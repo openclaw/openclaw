@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { asFiniteNumber } from "@openclaw/normalization-core";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
@@ -5,7 +6,8 @@ import type { ModelRef } from "../../agents/model-ref-shared.js";
 import { normalizeModelRef } from "../../agents/model-selection-normalize.js";
 import { makeZeroUsageSnapshot } from "../../agents/usage.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import type { Api, Message } from "../../llm/types.js";
+import { diagnosticErrorFailureKind } from "../../infra/diagnostic-error-metadata.js";
+import type { Api, AssistantMessage, Message } from "../../llm/types.js";
 import { getChildLogger } from "../../logging.js";
 import { AsyncWorkScope, captureAsyncWorkTracker } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -118,11 +120,45 @@ function buildMessages(params: {
     );
 }
 
+function readDiagnosticLabel(value: string | undefined): string | undefined {
+  return value && /^[a-zA-Z0-9_.:-]{1,128}$/.test(value) ? value : undefined;
+}
+
+function summarizeCompletionFailure(result: AssistantMessage) {
+  const { stopReason, errorCode, errorType, errorMessage } = result;
+  if (stopReason !== "error" && stopReason !== "aborted") {
+    return undefined;
+  }
+  const details = result.diagnostics?.findLast(
+    (entry) => entry.type === "provider_transport_failure",
+  )?.details;
+  const { phase, eventsEmitted } = details ?? {};
+  const transportFailure = {
+    ...(phase === "before_message_stream_start" || phase === "after_message_stream_start"
+      ? { phase }
+      : {}),
+    ...(typeof eventsEmitted === "boolean" ? { eventsEmitted } : {}),
+  };
+  const failureKind = diagnosticErrorFailureKind({ code: errorCode, message: errorMessage });
+  const safeErrorCode = readDiagnosticLabel(errorCode);
+  const safeErrorType = readDiagnosticLabel(errorType);
+  return {
+    ...(failureKind ? { failureKind } : {}),
+    ...(safeErrorCode ? { errorCode: safeErrorCode } : {}),
+    ...(safeErrorType ? { errorType: safeErrorType } : {}),
+    ...(transportFailure.phase || transportFailure.eventsEmitted !== undefined
+      ? { transportFailure }
+      : {}),
+  };
+}
+
 export async function finalizePluginLlmCompletion(params: {
   cfg: OpenClawConfig;
   assertCurrent: () => void;
   hostPluginId?: string;
   suppressUsage?: boolean;
+  runId?: string;
+  failure?: ReturnType<typeof summarizeCompletionFailure>;
   rawUsage: unknown;
   result: Omit<LlmCompleteResult, "usage">;
 }): Promise<LlmCompleteResult> {
@@ -149,6 +185,9 @@ export async function finalizePluginLlmCompletion(params: {
         model: params.result.model,
         executionMode: params.result.execution.mode,
         executionOwner: params.result.execution.owner,
+        ...(params.runId ? { runId: params.runId } : {}),
+        ...(params.result.stopReason ? { stopReason: params.result.stopReason } : {}),
+        ...params.failure,
         usage: recordedUsage,
       }),
   });
@@ -310,6 +349,7 @@ export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
         resolveAuthorizedSelection();
       }
 
+      const completionRunId = randomUUID();
       const callerResult = createDeferredCore<LlmCompleteResult>();
       const reject = (error: unknown, assertAuthorized: () => void) => {
         try {
@@ -368,6 +408,7 @@ export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
         try {
           callerResult.resolve(
             await work.track(async () => {
+              let attempt = 0;
               const result = await completeWithAuthProfileFailover({
                 prepared,
                 cfg,
@@ -423,6 +464,12 @@ export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
                     cfg,
                     agentId,
                     context,
+                    transportContext: {
+                      ...(audit.sessionKey ? { sessionKey: audit.sessionKey } : {}),
+                      runId: completionRunId,
+                      requestId: `${completionRunId}:${++attempt}`,
+                      priority: "background",
+                    },
                     options: {
                       maxTokens: asFiniteNumber(params.maxTokens),
                       temperature: asFiniteNumber(params.temperature),
@@ -447,6 +494,8 @@ export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
                 cfg,
                 assertCurrent: assertPreparedCurrent,
                 hostPluginId: pluginPolicyId,
+                runId: completionRunId,
+                failure: summarizeCompletionFailure(result),
                 suppressUsage:
                   !text.trim() || !["stop", "length", "toolUse"].includes(result.stopReason),
                 rawUsage: result.usage,

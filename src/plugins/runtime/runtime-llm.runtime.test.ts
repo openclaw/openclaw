@@ -11,8 +11,12 @@ import {
 } from "../../agents/prepared-model-runtime.errors.js";
 import * as preparedRuntime from "../../agents/prepared-model-runtime.js";
 import { resolveSimpleCompletionSelectionForAgent } from "../../agents/simple-completion-selection.js";
+import { makeAssistantMessageFixture } from "../../agents/test-helpers/assistant-message-fixtures.js";
 import { makeProviderModelFixture } from "../../agents/test-helpers/provider-model-fixture.js";
-import { createRuntimeLlmUsageFixture } from "../../agents/test-helpers/usage-fixtures.js";
+import {
+  createRuntimeLlmUsageFixture,
+  createUsageFixture,
+} from "../../agents/test-helpers/usage-fixtures.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginEntryConfig } from "../../config/types.plugins.js";
 import { AsyncWorkScopeClosedError } from "../../shared/async-work-scope.js";
@@ -658,6 +662,7 @@ describe("runtime.llm.complete", () => {
       getConfig: () => cfg,
       authority: {
         caller: { kind: "host", id: "ignored-host" },
+        sessionKey: "agent:main:trusted-session",
         allowComplete: true,
       },
     });
@@ -667,14 +672,178 @@ describe("runtime.llm.complete", () => {
         messages: [{ role: "user", content: "Ping" }],
         purpose: "identity-test",
         caller: { kind: "plugin", id: "spoofed-plugin" },
-      } as Parameters<typeof llm.complete>[0] & { caller: unknown }),
+        sessionKey: "spoofed-session",
+      } as Parameters<typeof llm.complete>[0] & { caller: unknown; sessionKey: string }),
     );
 
     expect(result.audit.caller).toEqual({ kind: "plugin", id: "trusted-plugin" });
-    expectSingleLogPayload(logger.info as unknown as MockCalls, "plugin llm completion", {
+    expect(result.audit.sessionKey).toBe("agent:main:trusted-session");
+    const { runId } = expectSingleLogPayload(logger.info, "plugin llm completion", {
       caller: { kind: "plugin", id: "trusted-plugin" },
       purpose: "identity-test",
+      sessionKey: "agent:main:trusted-session",
+      runId: expect.any(String),
+      stopReason: "stop",
     });
+    expectSingleCallFirstArg(hoisted.completeWithPreparedSimpleCompletionModel, {
+      transportContext: {
+        sessionKey: "agent:main:trusted-session",
+        runId,
+        requestId: `${String(runId)}:1`,
+        priority: "background",
+      },
+    });
+  });
+
+  it("uses one run ID and distinct request IDs across auth profile failover", async () => {
+    const primary = createPreparedModel();
+    const backup = createPreparedModel();
+    primary.auth.profileId = "openai:primary";
+    backup.auth.profileId = "openai:backup";
+    const prepare = vi.fn().mockResolvedValue(backup);
+    hoisted.acquireSimpleCompletionModelForAgent.mockResolvedValueOnce({
+      ...primary,
+      authProfiles: {
+        store: { version: 1, profiles: {} },
+        profileIds: ["openai:primary", "openai:backup"],
+        prepare,
+      },
+    });
+    hoisted.completeWithPreparedSimpleCompletionModel.mockResolvedValueOnce(
+      makeAssistantMessageFixture({
+        content: [],
+        errorMessage: "connection reset",
+        errorCode: "ECONNRESET",
+        diagnostics: [
+          {
+            type: "provider_transport_failure",
+            timestamp: 0,
+            details: { eventsEmitted: false, phase: "before_message_stream_start" },
+          },
+        ],
+      }),
+    );
+    const llm = createRuntimeLlm({
+      getConfig: () => cfg,
+      authority: { allowComplete: true, sessionKey: "agent:main:failover-session" },
+    });
+
+    await expect(
+      llm.complete({ messages: [{ role: "user", content: "Ping" }] }),
+    ).resolves.toMatchObject({ text: "done", stopReason: "stop" });
+
+    expect(prepare).toHaveBeenCalledExactlyOnceWith("openai:backup", expect.any(Function));
+    const { runId } = expectSingleLogPayload(hoisted.logger.info, "plugin llm completion", {
+      runId: expect.any(String),
+      stopReason: "stop",
+    });
+    expect(
+      hoisted.completeWithPreparedSimpleCompletionModel.mock.calls.map(([params]) => [
+        params.auth.profileId,
+        params.transportContext,
+      ]),
+    ).toEqual(
+      ["openai:primary", "openai:backup"].map((profileId, index) => [
+        profileId,
+        {
+          sessionKey: "agent:main:failover-session",
+          runId,
+          requestId: `${String(runId)}:${index + 1}`,
+          priority: "background",
+        },
+      ]),
+    );
+  });
+
+  it("logs classified failure details for a resolved provider error without leaking echoed text", async () => {
+    const credential = "sk-proj-fixtureSecret1234567890abcdef";
+    const echoedPrompt = "ECHOED_USER_PROMPT_MARKER";
+    const echoedRaw = "ECHOED_METADATA_RAW_MARKER";
+    const errorMessage = `request timed out: Bearer ${credential} ${echoedPrompt} ${echoedRaw}`;
+    hoisted.completeWithPreparedSimpleCompletionModel.mockResolvedValueOnce(
+      makeAssistantMessageFixture({
+        content: [{ type: "text", text: "partial response" }],
+        errorCode: "ETIMEDOUT",
+        errorType: "transport_timeout",
+        errorMessage,
+        usage: createUsageFixture(11, 7, 18),
+        diagnostics: [
+          {
+            type: "provider_transport_failure",
+            timestamp: 0,
+            details: {
+              phase: "after_message_stream_start",
+              eventsEmitted: true,
+              payload: "private diagnostic payload",
+            },
+          },
+        ],
+      }),
+    );
+    const llm = createRuntimeLlm({ getConfig: () => cfg, authority: { allowComplete: true } });
+
+    const result = await llm.complete({ messages: [{ role: "user", content: echoedPrompt }] });
+    expect(result).toStrictEqual({
+      text: "partial response",
+      provider: "openai",
+      model: "gpt-5.5",
+      responseModel: undefined,
+      stopReason: "error",
+      agentId: "main",
+      execution: { mode: "direct-provider", owner: { kind: "provider", id: "openai" } },
+      audit: { caller: { kind: "unknown" } },
+      usage: expect.objectContaining({ inputTokens: 11, outputTokens: 7 }),
+    });
+    expect(hoisted.completeWithPreparedSimpleCompletionModel).toHaveBeenCalledOnce();
+    const payload = expectSingleLogPayload(hoisted.logger.info, "plugin llm completion", {
+      runId: expect.any(String),
+      stopReason: "error",
+      failureKind: "timeout",
+      errorCode: "ETIMEDOUT",
+      errorType: "transport_timeout",
+      transportFailure: { phase: "after_message_stream_start", eventsEmitted: true },
+      usage: result.usage,
+    });
+    expect(payload).not.toHaveProperty("errorMessage");
+    expect(payload).not.toHaveProperty("outcome");
+    const logged = JSON.stringify(payload);
+    for (const privateText of [
+      credential,
+      echoedPrompt,
+      echoedRaw,
+      "private diagnostic payload",
+      result.text,
+    ]) {
+      expect(logged).not.toContain(privateText);
+    }
+  });
+
+  it("drops non-label errorCode and errorType values containing free-form provider text", async () => {
+    hoisted.completeWithPreparedSimpleCompletionModel.mockResolvedValueOnce(
+      makeAssistantMessageFixture({
+        content: [],
+        errorCode: "invalid prompt ECHOED_CODE_TEXT",
+        errorType: "bad request ECHOED_TYPE_TEXT",
+        errorMessage: "400 invalid input ECHOED_BODY_TEXT",
+      }),
+    );
+    const llm = createRuntimeLlm({ getConfig: () => cfg, authority: { allowComplete: true } });
+
+    await expect(
+      llm.complete({ messages: [{ role: "user", content: "ECHOED_BODY_TEXT" }] }),
+    ).resolves.toMatchObject({ stopReason: "error" });
+
+    const payload = expectSingleLogPayload(hoisted.logger.info, "plugin llm completion", {
+      runId: expect.any(String),
+      stopReason: "error",
+    });
+    expect(payload).not.toHaveProperty("errorCode");
+    expect(payload).not.toHaveProperty("errorType");
+    expect(payload).not.toHaveProperty("errorMessage");
+    const logged = JSON.stringify(payload);
+    for (const marker of ["ECHOED_CODE_TEXT", "ECHOED_TYPE_TEXT", "ECHOED_BODY_TEXT"]) {
+      expect(logged).not.toContain(marker);
+    }
   });
 
   it("denies plugin model overrides by default", async () => {

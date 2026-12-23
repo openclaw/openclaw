@@ -21,7 +21,10 @@ import {
   getModelCompletionTransport,
   getModelLlmRuntime,
 } from "../llm/model-runtime-binding.js";
-import { getModelTransportContext } from "../llm/model-transport-context.js";
+import {
+  getModelTransportContext,
+  withModelTransportContext,
+} from "../llm/model-transport-context.js";
 import { completeSimple } from "../llm/stream.js";
 import type { AssistantMessage, Model, SimpleStreamOptions } from "../llm/types.js";
 import { isInsideModelRequestPolicy } from "../plugins/hook-model.js";
@@ -69,6 +72,12 @@ type PreparedCompletionParams = {
   cfg?: OpenClawConfig;
   agentId?: string;
   options?: SimpleCompletionModelOptions;
+  transportContext?: {
+    sessionKey?: string;
+    runId?: string;
+    requestId?: string;
+    priority?: "interactive" | "background";
+  };
 };
 
 export async function completeWithPreparedSimpleCompletionModel(
@@ -142,11 +151,28 @@ async function completePreparedModel(params: PreparedCompletionParams): Promise<
       modelId: params.model.id,
     });
   }
-  if (
-    !isDiagnosticsTimelineEnabled({ config: params.cfg }) &&
-    (!areDiagnosticsEnabledForProcess() || !hasInternalDiagnosticEventListeners())
-  ) {
+  const observe =
+    isDiagnosticsTimelineEnabled({ config: params.cfg }) ||
+    (areDiagnosticsEnabledForProcess() && hasInternalDiagnosticEventListeners());
+  const { transportContext } = params;
+  if (!observe && !transportContext) {
     return await complete(completionModel, params.context, completionOptions);
+  }
+  const callId = randomUUID();
+  const runId = transportContext?.runId ?? callId;
+  const requestId = transportContext?.requestId ?? callId;
+  const sessionKey = transportContext?.sessionKey;
+  const priority = transportContext?.priority ?? getModelTransportContext()?.priority;
+  if (!observe) {
+    return await withModelTransportContext(
+      {
+        ...(sessionKey ? { sessionKey } : {}),
+        runId,
+        requestId,
+        ...(priority ? { priority } : {}),
+      },
+      () => complete(completionModel, params.context, completionOptions),
+    );
   }
   const [{ createModelLifecycle }, { createModelObserver }] = await Promise.all([
     import("./embedded-agent-runner/run/attempt.model-diagnostic-lifecycle.js"),
@@ -154,20 +180,20 @@ async function completePreparedModel(params: PreparedCompletionParams): Promise<
   ]);
   completionOptions.signal?.throwIfAborted();
 
-  const callId = randomUUID();
   const lifecycle = createModelLifecycle({
     modelReasoning: completionModel.reasoning,
     ctx: {
       config: params.cfg,
-      runId: callId,
+      ...(sessionKey ? { sessionKey } : {}),
+      runId,
       provider: params.model.provider,
       model: params.model.id,
       api: params.model.api,
       transport: "auto",
       trace: getActiveDiagnosticTraceContext() ?? createDiagnosticTraceContext(),
-      nextCallId: () => callId,
+      nextCallId: () => requestId,
       suppressPluginHooks: true,
-      priority: getModelTransportContext()?.priority,
+      priority,
     },
     options: completionOptions,
     createObserver: (capturePromptStats, captureByteStats) =>

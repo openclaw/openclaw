@@ -1,11 +1,16 @@
+import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { defaultLlmRuntime } from "@openclaw/ai/internal/runtime";
+import { assignTransportErrorDetails } from "@openclaw/ai/transports";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as modelsConfigState from "../../agents/models-config-state.js";
 import {
   publishModelsJsonCostSource,
   MODELS_JSON_STATE,
 } from "../../agents/models-config-state.js";
+import { makeAssistantMessageFixture } from "../../agents/test-helpers/assistant-message-fixtures.js";
 import { makeProviderModelFixture } from "../../agents/test-helpers/provider-model-fixture.js";
 import { createRuntimeLlmUsageFixture } from "../../agents/test-helpers/usage-fixtures.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -15,6 +20,10 @@ import {
   type DiagnosticEventPayload,
 } from "../../infra/diagnostic-events.js";
 import { markTrustedOtelDiagnosticListener } from "../../infra/diagnostic-otel-listener-provenance.js";
+import { flushDiagnosticsTimeline } from "../../infra/diagnostics-timeline.js";
+import { bindModelLlmRuntime } from "../../llm/model-runtime-binding.js";
+import { flushLogger, setLoggerOverride } from "../../logging/logger.js";
+import { withEnvAsync } from "../../test-utils/env.js";
 import { createRuntimeLlm } from "./runtime-llm.runtime.js";
 
 const hoisted = vi.hoisted(() => ({
@@ -39,6 +48,8 @@ const cfg = {
     },
   },
 } satisfies OpenClawConfig;
+
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 const preparedModel = {
   async [Symbol.asyncDispose]() {},
@@ -356,11 +367,95 @@ describe("runtime.llm.complete diagnostics", () => {
 
     await expect(
       llm.complete({ messages: [{ role: "user", content: "Ping" }] }),
-    ).resolves.toMatchObject({ text: expectedText });
+    ).resolves.toMatchObject({ text: expectedText, stopReason });
     usageEvents.stop();
 
     expect(usageEvents.events).toEqual([]);
   });
+
+  it.each([false, true])(
+    "correlates the real transport warning with completion logs with timeline enabled=%s",
+    async (timeline) => {
+      const { completeWithPreparedSimpleCompletionModel } =
+        await import("../../agents/simple-completion-execution.js");
+      hoisted.completeWithPreparedSimpleCompletionModel.mockImplementationOnce(
+        completeWithPreparedSimpleCompletionModel,
+      );
+      const model = preparedModel.model;
+      hoisted.acquireSimpleCompletionModelForAgent.mockResolvedValueOnce({
+        ...preparedModel,
+        model: bindModelLlmRuntime(
+          model,
+          {
+            ...defaultLlmRuntime,
+            completeSimple: async (current) => {
+              const output = makeAssistantMessageFixture({
+                api: current.api,
+                provider: current.provider,
+                model: current.id,
+                content: [],
+              });
+              assignTransportErrorDetails(
+                output,
+                Object.assign(new Error("connection reset"), { code: "ECONNRESET" }),
+              );
+              return output;
+            },
+          },
+          model,
+        ),
+      });
+
+      const sessionKey = "agent:main:transport-session";
+      const llm = createRuntimeLlm({
+        getConfig: () => cfg,
+        authority: {
+          caller: { kind: "host", id: "runtime-test" },
+          allowComplete: true,
+          sessionKey,
+        },
+      });
+      const dir = tempDirs.make("runtime-llm-transport-");
+      const logFile = path.join(dir, "openclaw.log");
+      setLoggerOverride({ level: "info", consoleLevel: "silent", file: logFile });
+      try {
+        await withEnvAsync(
+          {
+            OPENCLAW_DIAGNOSTICS: timeline ? "timeline" : undefined,
+            OPENCLAW_DIAGNOSTICS_TIMELINE_PATH: timeline
+              ? path.join(dir, "timeline.jsonl")
+              : undefined,
+          },
+          async () => {
+            await expect(
+              llm.complete({ messages: [{ role: "user", content: "Ping" }] }),
+            ).resolves.toMatchObject({ stopReason: "error", audit: { sessionKey } });
+          },
+        );
+      } finally {
+        flushDiagnosticsTimeline();
+        await flushLogger();
+        setLoggerOverride(null);
+      }
+      const logs: Array<{ message?: string; "1"?: unknown }> = (await readFile(logFile, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      const terminal = logs
+        .filter(({ message }) => message === "plugin llm completion")
+        .map((record) => record["1"]);
+      expect(terminal).toEqual([
+        expect.objectContaining({ sessionKey, runId: expect.any(String), stopReason: "error" }),
+      ]);
+      const runId = expect.stringMatching(
+        /^Model request failed sessionKey="agent:main:transport-session" runId="([^"]+)" requestId="\1:1" requestNumber=1$/u,
+      );
+      const warnings = logs.filter(({ message }) => message?.startsWith("Model request failed"));
+      expect(warnings).toEqual([expect.objectContaining({ message: runId })]);
+      const warningRunId = warnings[0]?.message?.match(/runId="([^"]+)"/u)?.[1];
+      expect(terminal[0]).toMatchObject({ runId: warningRunId });
+    },
+  );
 
   it("emits no usage when the provider fails", async () => {
     const usageEvents = captureUsageEvents();

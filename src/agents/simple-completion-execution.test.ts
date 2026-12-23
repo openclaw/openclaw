@@ -6,6 +6,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { findSourceImportBackedges } from "../../test/helpers/source-import-closure.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { hasInternalDiagnosticEventListeners } from "../infra/diagnostic-event-listener-presence.js";
+import {
+  onInternalDiagnosticEvent,
+  waitForDiagnosticEventsDrained,
+} from "../infra/diagnostic-events.js";
 import { flushDiagnosticsTimeline } from "../infra/diagnostics-timeline.js";
 import { bindModelCompletionOwner, bindModelLlmRuntime } from "../llm/model-runtime-binding.js";
 import {
@@ -202,6 +206,87 @@ it("preserves the caller's transport context when diagnostics are disabled", asy
   );
   expect(completionOptions()[0]).not.toHaveProperty("requestId");
 });
+
+it.each([false, true])(
+  "isolates concurrent explicit transport identities with timeline enabled=%s",
+  async (timeline) => {
+    const file = path.join(tempDirs.make("simple-completion-explicit-context-"), "timeline.jsonl");
+    const outerWait = vi.fn();
+    const outer = {
+      sessionKey: "foreground-session",
+      runId: "foreground-run",
+      requestId: "foreground-call",
+      priority: "interactive" as const,
+      onRateLimitWait: outerWait,
+    };
+    const identities = [
+      { sessionKey: "completion-a", runId: "run-a", requestId: "call-a", priority: "background" },
+      { sessionKey: "completion-b", runId: "run-b", requestId: "call-b", priority: "background" },
+    ] as const;
+    const started = vi.fn();
+    const stop = timeline
+      ? onInternalDiagnosticEvent(started, { include: ["model.call.started"] })
+      : undefined;
+    for (const identity of identities) {
+      mocks.complete.mockImplementationOnce(async () => {
+        const transport = getModelTransportContext();
+        expect(transport).toMatchObject(identity);
+        await Promise.resolve();
+        expect(getModelTransportContext()).toBe(transport);
+        if (timeline) {
+          expect(transport?.onRateLimitWait).toEqual(expect.any(Function));
+          expect(transport?.onRateLimitWait).not.toBe(outerWait);
+          transport?.onRateLimitWait?.(Date.now())?.();
+        } else {
+          expect(transport?.onRateLimitWait).toBeUndefined();
+        }
+        return makeAssistantMessageFixture({ stopReason: "stop" });
+      });
+    }
+    try {
+      await withEnvAsync(
+        {
+          OPENCLAW_DIAGNOSTICS: timeline ? "timeline" : undefined,
+          OPENCLAW_DIAGNOSTICS_TIMELINE_PATH: timeline ? file : undefined,
+        },
+        () =>
+          withModelTransportContext(outer, async () => {
+            await Promise.all(
+              identities.map((transportContext) =>
+                complete({ model: baseModel, transportContext }),
+              ),
+            );
+            expect(getModelTransportContext()).toBe(outer);
+          }),
+      );
+      await waitForDiagnosticEventsDrained();
+    } finally {
+      stop?.();
+      flushDiagnosticsTimeline();
+    }
+    expect(outerWait).not.toHaveBeenCalled();
+    if (timeline) {
+      const events = readFileSync(file, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      const requests = events.filter((event) => event.type === "provider.request");
+      expect(requests).toHaveLength(2);
+      for (const { sessionKey, runId, requestId } of identities) {
+        expect(requests).toContainEqual(expect.objectContaining({ runId, spanId: requestId }));
+        expect(started).toHaveBeenCalledWith(
+          expect.objectContaining({
+            type: "model.call.started",
+            sessionKey,
+            runId,
+            callId: requestId,
+          }),
+          expect.anything(),
+        );
+      }
+    }
+  },
+);
 
 it.each([
   "src/agents/host-prepared-isolated-completion.ts",
