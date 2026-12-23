@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { CLAUDE_CODE_BROWSER_LOGIN } from "../../../../packages/gateway-protocol/src/server-capabilities.ts";
 import type { ChatImageRenditionWidth } from "../../../../src/shared/chat-image-renditions.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { SessionsListResult } from "../../api/types.ts";
@@ -560,14 +561,15 @@ describe("failed run recovery actions", () => {
     expect(state.handleSendChat).toHaveBeenCalledOnce();
   });
   it.each([
-    ["claude-cli", "operator.admin", true, false, true, false],
-    ["anthropic", "operator.admin", true, false, false, true],
-    ["claude-cli", "operator.admin", true, true, false, true],
-    ["claude-cli", "operator.read", true, false, false, false],
-    ["claude-cli", "operator.admin", false, false, false, false],
+    ["claude-cli", "operator.admin", true, false, true, false, true],
+    ["anthropic", "operator.admin", true, false, false, true, true],
+    ["claude-cli", "operator.admin", true, true, false, true, true],
+    ["claude-cli", "operator.read", true, false, false, false, true],
+    ["claude-cli", "operator.admin", false, false, false, false, true],
+    ["claude-cli", "operator.admin", true, false, false, false, false],
   ] as const)(
-    "gates %s login for %s, method=%s cloud=%s",
-    (provider, scope, advertised, cloud, allowed, remote) => {
+    "gates %s login for %s, method=%s cloud=%s, case %#",
+    (provider, scope, advertised, cloud, allowed, remote, nativeLogin) => {
       const client = createGatewayBrowserClientFixture();
       const key = "agent:main:main";
       const state = createTestPageState(makeChatHost({ client, sessionKey: key, connected: true }));
@@ -600,10 +602,14 @@ describe("failed run recovery actions", () => {
         ],
       };
       const context = createInitializationContext(client);
-      context.gateway.snapshot.hello = gatewayHelloForMethods(
-        advertised ? ["models.authLogin"] : [],
-        [scope],
-      );
+      const hello = gatewayHelloForMethods(advertised ? ["models.authLogin"] : [], [scope]);
+      context.gateway.snapshot.hello = {
+        ...hello,
+        features: {
+          ...hello.features,
+          capabilities: nativeLogin ? [CLAUDE_CODE_BROWSER_LOGIN] : [],
+        },
+      };
       const actions = bindChatPaneRunRecovery(
         state,
         context,
@@ -616,7 +622,7 @@ describe("failed run recovery actions", () => {
         summary: "Failed",
         cause: { provider, failoverReason: "auth" as const },
       };
-      if (!advertised || scope !== "operator.admin") {
+      if (!advertised || !nativeLogin || scope !== "operator.admin") {
         expect(actions.readClaudeSignInTarget).toBeUndefined();
       }
       expect(Boolean(actions.readClaudeSignInTarget?.(notice))).toBe(allowed);

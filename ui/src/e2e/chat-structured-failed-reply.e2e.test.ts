@@ -69,6 +69,7 @@ suite.define(() => {
       const gateway = await installMockGateway(page, {
         sessionKey,
         operatorScopes: ["operator.admin"],
+        featureCapabilities: ["claude-code-browser-login-v1"],
         featureMethods: [
           ...defaultControlUiFeatureMethods.filter((m) => !m.startsWith("terminal.")),
           "models.authLogin",

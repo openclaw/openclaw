@@ -1,10 +1,11 @@
+import { CLAUDE_CODE_BROWSER_LOGIN } from "../../../../packages/gateway-protocol/src/server-capabilities.ts";
 import type { RunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorSelfReadAccess } from "../../app/operator-access.ts";
 import { isCloudWorkerPlacementState } from "../../components/session-row-badge-presentation.ts";
 import { normalizeChatModelProviderId } from "../../lib/chat/model-ref.ts";
-import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
+import { canCallGatewayMethod, isGatewayCapabilityAdvertised } from "../../lib/gateway-methods.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import {
   readModelProviderSettingsAction,
@@ -63,6 +64,7 @@ export function bindChatPaneRunRecovery(
       agentId &&
       client &&
       selected() &&
+      isGatewayCapabilityAdvertised(context.gateway.snapshot, CLAUDE_CODE_BROWSER_LOGIN) &&
       canCallGatewayMethod(context.gateway.snapshot, "models.authLogin", "operator.admin")
         ? (notice) =>
             state.client === client && selected() && !remote(notice.cause?.provider)
