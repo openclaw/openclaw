@@ -1,13 +1,15 @@
 import { randomUUID } from "node:crypto";
 import type { Component, OverlayHandle, SelectItem } from "@earendil-works/pi-tui";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { truncateToVisibleWidth } from "../../packages/terminal-core/src/ansi.js";
 import { tryProcessCwd } from "../infra/safe-cwd.js";
 import { getProcessSupervisor, type ManagedRun } from "../process/supervisor/index.js";
 import { createSearchableSelectList } from "./components/selectors.js";
-import { formatTuiErrorMessage } from "./tui-formatters.js";
+import { formatTuiErrorMessage, sanitizeRenderableLine } from "./tui-formatters.js";
 
 type LocalShellDeps = {
   chatLog: {
+    children: readonly Component[];
     addSystem: (line: string) => void;
   };
   tui: {
@@ -102,6 +104,7 @@ export function createLocalShellRunner(deps: LocalShellDeps) {
     }
 
     deps.chatLog.addSystem(`[local] $ ${cmd}`);
+    const commandEntry = deps.chatLog.children.at(-1);
     deps.tui.requestRender();
 
     let stdout = "";
@@ -138,7 +141,17 @@ export function createLocalShellRunner(deps: LocalShellDeps) {
       -maxChars,
     ).trimEnd();
 
-    if (combined) {
+    if (commandEntry && !deps.chatLog.children.includes(commandEntry)) {
+      deps.chatLog.addSystem(
+        [
+          truncateToVisibleWidth(
+            `[local] $ ${sanitizeRenderableLine(cmd)}`,
+            Math.max(0, (process.stdout.columns ?? 80) - 2),
+          ),
+          ...(combined ? combined.split("\n").map((lineLocal) => `[local] ${lineLocal}`) : []),
+        ].join("\n"),
+      );
+    } else if (combined) {
       for (const lineLocal of combined.split("\n")) {
         deps.chatLog.addSystem(`[local] ${lineLocal}`);
       }
