@@ -1822,6 +1822,13 @@ async function prepareCliRunContextWithinReadFence(
       bindQuestionAnswerAuthority,
       sessionEventSourcePolicy,
       effectiveAuthProfileId,
+      // Claude Code may use its own login or an account supplied by OpenClaw.
+      attemptedAuthMode:
+        backendResolved.id === "claude-cli"
+          ? usesNativeAuthProfile
+            ? "native"
+            : authCredential?.type
+          : undefined,
       ...(authStore ? { authProfileStore: authStore } : {}),
       agentDir,
       started,

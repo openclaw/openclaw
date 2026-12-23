@@ -192,6 +192,7 @@ export type PreparedCliRunContext = {
   sessionEventSourcePolicy?: SessionEventSourcePolicy;
   bindQuestionAnswerAuthority?: (assertActive: () => void) => PreparedQuestionAnswerAuthority;
   effectiveAuthProfileId?: string;
+  attemptedAuthMode?: string;
   authProfileStore?: AuthProfileStore;
   agentDir?: string;
   started: number;

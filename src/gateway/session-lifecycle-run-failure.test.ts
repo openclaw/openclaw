@@ -211,7 +211,13 @@ describe("durable pre-reply run failure", () => {
     }));
     const projected = projectChatDisplayMessages(messages);
     expect(projected.map((message) => message.openclawRunError)).toMatchObject([
-      { presentation: claudeLogin },
+      {
+        presentation: {
+          title: claudeLogin.title,
+          description:
+            "If you sign in through Claude Code, run claude auth login on the computer running Claude Code. If you use a saved account, reconnect it in Models.",
+        },
+      },
       { presentation: { title: "Couldn't sign in to Anthropic.", recoveries: ["open_models"] } },
     ]);
     expect(projected[0]?.openclawRunError).not.toHaveProperty("presentation.recoveries");

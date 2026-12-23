@@ -101,6 +101,12 @@ export const CLAUDE_CODE_HOST_LOGIN_PRESENTATION = {
     "On the computer running OpenClaw, run claude auth login as the same user who runs OpenClaw. Then try again.",
 } satisfies RunFailurePresentation;
 
+export const CLAUDE_CODE_UNKNOWN_LOGIN_PRESENTATION = {
+  title: CLAUDE_CODE_HOST_LOGIN_PRESENTATION.title,
+  description:
+    "If you sign in through Claude Code, run claude auth login on the computer running Claude Code. If you use a saved account, reconnect it in Models.",
+} satisfies RunFailurePresentation;
+
 export function describeRunFailureRecovery(presentation: RunFailurePresentation | undefined) {
   return (
     presentation?.description || "An unexpected error stopped the reply before it was complete."

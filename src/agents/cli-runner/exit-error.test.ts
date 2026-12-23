@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
 import type { FailoverError } from "../failover-error.js";
-import { createCliExitFailoverError } from "./exit-error.js";
+import { createCliExitFailoverError, resolveCliRunError } from "./exit-error.js";
 
 const context: Pick<FailoverError, "provider" | "model" | "sessionId" | "lane"> = {
   provider: "anthropic",
@@ -73,6 +74,27 @@ describe("createCliExitFailoverError resume rejection", () => {
     expect(error.reason).toBe("unknown");
   });
 });
+
+it.each(["native", "oauth", "token", "api_key", undefined])(
+  "preserves the selected CLI credential mode (%s) for the same Claude rejection",
+  (attemptedAuthMode) => {
+    const failure = createCliExitFailoverError({
+      context: { ...context, provider: "claude-cli" },
+      candidates: [
+        "Failed to authenticate: this login reached its time limit and cannot be renewed. Run claude auth login to sign in again.",
+      ],
+      retryEmptyFailure: false,
+    });
+    const prepared = buildPreparedCliRunContext({
+      provider: "claude-cli",
+      model: "claude-sonnet-4-6",
+    });
+    expect(resolveCliRunError(failure, { ...prepared, attemptedAuthMode })).toMatchObject({
+      reason: "auth",
+      authMode: attemptedAuthMode,
+    });
+  },
+);
 
 describe("createCliExitFailoverError Claude Code login", () => {
   it("classifies a Claude Code login that reached its time limit as an auth failure", () => {

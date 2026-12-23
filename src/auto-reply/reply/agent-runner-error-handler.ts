@@ -42,7 +42,10 @@ import { GatewayDrainingError } from "../../process/command-queue.js";
 import { defaultRuntime } from "../../runtime.js";
 import { hasReplyOperationExecutionStarted } from "../../sessions/session-controller.state.js";
 import { resolveProviderFailure } from "../../shared/provider-failure-notice.js";
-import { CLAUDE_CODE_HOST_LOGIN_PRESENTATION } from "../../shared/provider-run-failure-presentation.js";
+import {
+  CLAUDE_CODE_HOST_LOGIN_PRESENTATION,
+  CLAUDE_CODE_UNKNOWN_LOGIN_PRESENTATION,
+} from "../../shared/provider-run-failure-presentation.js";
 import { formatRunFailurePresentationText } from "../../shared/run-failure-notice.js";
 import { WorkerNodeLostError } from "../../worker/worker-node-loss.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
@@ -453,11 +456,16 @@ export async function handleAgentExecutionError(params: {
     isFailoverError(err) &&
     err.reason === "auth" &&
     !err.attempts?.length &&
+    (err.authMode === "native" || (!err.authMode && !err.profileId)) &&
     isClaudeCliAuthError(err.rawError ?? message, err.provider)
   ) {
     return await settleFailure(
       {
-        text: formatRunFailurePresentationText(CLAUDE_CODE_HOST_LOGIN_PRESENTATION),
+        text: formatRunFailurePresentationText(
+          err.authMode === "native"
+            ? CLAUDE_CODE_HOST_LOGIN_PRESENTATION
+            : CLAUDE_CODE_UNKNOWN_LOGIN_PRESENTATION,
+        ),
         summaryAsTitle: true,
       },
       { errorObservation: { provider: "claude-cli", failoverReason: "auth" } },
