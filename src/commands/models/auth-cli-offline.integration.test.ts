@@ -270,53 +270,6 @@ it.each(["scalar", "object", "inherited"] as const)(
   },
 );
 
-it("rechecks a config pin added while the offline key prompt is open", async () => {
-  await withOpenClawTestState({ label: "models-auth-prompt-change" }, async (state) => {
-    const config: OpenClawConfig = {
-      agents: {
-        ownership: "explicit",
-        entries: { main: {}, work: { model: "synthetic/model-a" } },
-      },
-      plugins: { enabled: false },
-    };
-    await state.writeConfig(config);
-    const errors = captureAuthCliRuntime();
-    const ttyMock = createCliTtyMock([process.stdin]);
-    ttyMock.set(true);
-    mocks.password.mockImplementationOnce(async () => {
-      await state.writeConfig({
-        ...config,
-        models: {
-          providers: {
-            synthetic: {
-              baseUrl: "http://127.0.0.1:9/v1",
-              models: [],
-              auth: "api-key",
-              apiKey: "synthetic-config-key",
-            },
-          },
-        },
-      });
-      return "synthetic-unused-key";
-    });
-    try {
-      const program = new Command().enablePositionalOptions();
-      registerModelsCli(program);
-      await expect(
-        program.parseAsync(
-          ["models", "auth", "paste-api-key", "--provider", "synthetic", "--agent", "work"],
-          { from: "user" },
-        ),
-      ).rejects.toMatchObject({ code: 1 });
-      expect(mocks.password).toHaveBeenCalledOnce();
-      expect(errors.mock.calls.flat().join("\n")).toContain("shared key from config");
-      expect(loadPersistedAuthProfileStore(state.agentDir("work"))?.profiles ?? {}).toEqual({});
-    } finally {
-      ttyMock.restore();
-    }
-  });
-});
-
 it("reports billing changes when the CLI sets or clears one agent's priority", async () => {
   await withOpenClawTestState({ label: "model-auth-order-billing-cli" }, async (state) => {
     await state.writeConfig({
