@@ -71,7 +71,8 @@ const enLinkReader = {
       "This view doesn’t show a line-by-line comparison. Open the original to inspect this file.",
     unavailableTitle: "Couldn’t load this item",
     reconnectGitHub: "Reconnect the agent’s GitHub identity in Settings to read links in OpenClaw.",
-    checkingGitHub: "Checking GitHub link…",
+    checkGitHubToken:
+      "Check gateway.controlUi.github.token and its host binding to restore GitHub links in OpenClaw.",
     previewNotAvailable: "Preview not available",
     previewUnavailable: "Couldn’t load preview",
     previewPullRequest: "PR {reference}",

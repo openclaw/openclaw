@@ -389,7 +389,12 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       linkReaders: availableLinkReaders(this.context.gateway.snapshot),
       linkReaderPresented: slotPresentation("link-reader"),
       linkReaderTabsInHeader: sidebarMainPanel(sidebarLayout)?.slot !== "link-reader",
-      onCloseLinkReader: () => closePanelSlot("link-reader"),
+      onCloseLinkReader: (reason) => {
+        if (reason === "external") {
+          mobileHost?.close();
+        }
+        closePanelSlot("link-reader");
+      },
       terminalTabsInHeader: sidebarMainPanel(sidebarLayout)?.slot !== "terminal",
       onCloseTerminal: () => closePanelSlot("terminal"),
       browserRefreshOnPresentation: !this.pendingPanelToggles.requests.has("browser"),

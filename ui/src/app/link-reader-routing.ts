@@ -1,6 +1,5 @@
 import type { ControlUiLinkReaderDescriptor } from "../../../src/shared/control-ui-link-reader.js";
-import { openGitHubLink } from "../components/link-reader-github.ts";
-import { linkReaderHovercardBootstrap } from "../components/link-reader-hovercard-registration.ts";
+import { reserveGitHubFallback, takeGitHubFallback } from "../components/link-reader-github.ts";
 import { resolveLinkReaderTarget, EMPTY_LINK_READERS } from "../components/link-reader-target.ts";
 import {
   LINK_READER_PANEL_TOGGLE_EVENT,
@@ -133,14 +132,13 @@ export function startLinkReaderRouting(
         ...(activation ? { activation } : {}),
       },
     });
-    if (target.reader.linkReader.detailMethod === "github.detail" && gateway.client) {
-      const provider = linkReaderHovercardBootstrap.providerFor(anchor);
-      event.preventDefault();
-      openGitHubLink(target, request, gateway.client, provider, snapshot);
-      return;
+    if (target.reader.linkReader.detailMethod === "github.detail") {
+      reserveGitHubFallback(request.detail, target.href);
     }
     if (!window.dispatchEvent(request)) {
       event.preventDefault();
+    } else {
+      takeGitHubFallback(request.detail)?.close();
     }
   };
   return { dispose: listen(document, "click", handleClick) };

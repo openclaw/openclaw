@@ -320,6 +320,7 @@ describe("openclaw-link-reader-hovercard-provider", () => {
     expect(externalLink?.textContent?.trim()).toBe("Open on " + scenario.reader.label);
     expect(externalLink?.href).toBe(scenario.url);
     expect(externalLink?.target).toBe("_blank");
+    expect(externalLink?.hasAttribute("data-link-reader-external")).toBe(true);
     expect(card()?.querySelector("button")).toBeNull();
     leave(anchor);
     await vi.advanceTimersByTimeAsync(120);

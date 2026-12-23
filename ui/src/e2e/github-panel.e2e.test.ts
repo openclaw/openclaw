@@ -320,8 +320,10 @@ suite.define(() => {
         await issueTab.click();
         await heading(panel, issue.title);
 
+        const reads = await gateway.getRequests("github.detail");
         await named(chat, "link", "pull request").click();
         await heading(panel, pull.title);
+        expect(await gateway.getRequests("github.detail")).toHaveLength(reads.length);
         await waitText(panel, "Merged");
         await active.locator(".lr-files .lr-file summary").click();
         await active.locator(".lr-files .lr-diff").waitFor();
@@ -436,6 +438,7 @@ suite.define(() => {
       await destination.waitForURL(pullUrl);
       expect(await destination.evaluate(() => window.opener === null)).toBe(true);
       expect(page.url()).toBe(original);
+      await page.locator(".chat-mobile-host__header").first().waitFor({ state: "hidden" });
       expect(await page.locator(".lr-status[role=alert]").count()).toBe(0);
     });
   });
@@ -458,6 +461,9 @@ suite.define(() => {
         },
       });
       await page.goto(suite.server.baseUrl + "chat");
+      await page.evaluate(() => {
+        window.open = () => null;
+      });
       await named(page, "link", "pull request").click();
       const panel = page.locator("openclaw-link-reader-panel");
       const disclosure = panel.locator(".lr-checks");
