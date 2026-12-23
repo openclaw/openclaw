@@ -5,6 +5,11 @@ import { resolveAgentDir } from "../agents/agent-scope-config.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { loadConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
+import {
+  isLegacySessionRecordOwnedByTarget,
+  readLegacySessionStoreEntries,
+  shouldFilterLegacySessionRecordsByTarget,
+} from "../config/sessions/legacy-store-inspection.js";
 import { selectSessionStoreMaintenanceTargets } from "../config/sessions/targets-maintenance.js";
 import { shouldSkipDiscoveryError } from "../config/sessions/targets-path-validation.js";
 import {
@@ -19,6 +24,7 @@ import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { readDeferredPluginSessionImport } from "../infra/deferred-plugin-session-sources.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { isPathInside } from "../infra/path-guards.js";
+import type { DoctorSessionSqliteIssue } from "../infra/session-sqlite-migration-issues.js";
 import {
   canonicalMigrationFilePath,
   type SessionSqliteMigrationTargetInput,
@@ -77,22 +83,53 @@ export function needsOfflineSessionImport(
   env: NodeJS.ProcessEnv,
 ) {
   const targets = selectImportTargets(candidates, cfg, env);
-  const pending = withExistingOpenClawStateDatabaseCurrentReadOnly(
-    ({ db }) =>
-      targets.filter(
-        ({ target, sqlitePath }) =>
-          !readDeferredPluginSessionImport({
-            database: db,
-            target,
-            sqlitePath,
-            cfg,
-            env,
-            purpose: "readiness",
-          }),
-      ),
+  const pending = new Set(targets.map(({ target }) => target));
+  const retained = new Set<string>();
+  withExistingOpenClawStateDatabaseCurrentReadOnly(
+    ({ db }) => {
+      for (const { target, sqlitePath } of targets) {
+        const receipt = readDeferredPluginSessionImport({
+          database: db,
+          target,
+          sqlitePath,
+          cfg,
+          env,
+          purpose: "readiness",
+        });
+        if (receipt) {
+          pending.delete(target);
+          if (shouldFilterLegacySessionRecordsByTarget(target)) {
+            receipt.sources.forEach(({ path }) => retained.add(path));
+          }
+        }
+      }
+    },
     { env, allowNativeRead: true },
   );
-  return Boolean(bulkSessionSources((pending ?? targets).map(({ target }) => target)));
+  const shared = new Set(
+    [...pending].filter(shouldFilterLegacySessionRecordsByTarget).map((target) => target.storePath),
+  );
+  for (const storePath of shared) {
+    const owners = candidates.filter((owner) => owner.storePath === storePath);
+    if (owners.every((owner) => pending.has(owner))) {
+      continue;
+    }
+    const issues: DoctorSessionSqliteIssue[] = [];
+    const { entries } = readLegacySessionStoreEntries({ storePath }, issues);
+    if (
+      !issues.length &&
+      entries.length &&
+      entries.every(({ sessionKey }) => {
+        const matches = owners.filter((owner) =>
+          isLegacySessionRecordOwnedByTarget(cfg, owner, sessionKey),
+        );
+        return matches.length === 1 && !pending.has(matches[0]!);
+      })
+    ) {
+      owners.forEach((owner) => pending.delete(owner));
+    }
+  }
+  return Boolean(bulkSessionSources([...pending], "preflight", retained));
 }
 
 export async function prepareDoctorSessionSqliteTargets(

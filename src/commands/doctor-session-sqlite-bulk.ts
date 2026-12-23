@@ -21,9 +21,11 @@ const BACKUP_DIRECTORY = "before-import";
 
 export function bulkSessionSources(
   targets: readonly SessionStoreTarget[],
-  purpose: "preflight" | "import" = "preflight",
+  purpose: "estimate" | "preflight" | "import" = "estimate",
+  retained?: ReadonlySet<string>,
 ) {
   const directories = new Map<string, Set<string>>();
+  let unreadable: string | undefined;
   let count = 0;
   let resuming = false;
   for (const store of new Set(targets.map((target) => target.storePath))) {
@@ -34,11 +36,13 @@ export function bulkSessionSources(
     let sources = directories.get(directory);
     if (!sources) {
       try {
-        sources = new Set(listLegacySessionTranscriptFiles(directory));
+        const files = listLegacySessionTranscriptFiles(directory);
+        sources = new Set(retained ? files.filter((file) => !retained.has(file)) : files);
       } catch (error) {
         if (purpose === "import" || !shouldSkipDiscoveryError(error)) {
           throw error;
         }
+        unreadable ??= directory;
         sources = new Set();
       }
       count += sources.size;
@@ -52,7 +56,15 @@ export function bulkSessionSources(
       fs.existsSync(path.join(directory, BACKUP_DIRECTORY)) &&
       (sources.size > 1 || !sources.has(store) || !isEmptyLegacySessionIndex(store));
   }
-  return resuming || count >= OFFLINE_IMPORT_THRESHOLD ? directories : undefined;
+  if (!resuming && count < OFFLINE_IMPORT_THRESHOLD) {
+    return undefined;
+  }
+  if (purpose === "preflight" && unreadable) {
+    throw new Error(
+      `Doctor needs access to ${unreadable} to import your chat history. Keep OpenClaw running, restore access for the service account and retry the update.`,
+    );
+  }
+  return directories;
 }
 
 export async function backupBulkSessionSources(

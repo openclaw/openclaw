@@ -1,5 +1,6 @@
 import { formatCliCommand } from "../cli/command-format.js";
 import { quietPluginJsonLogger as logger } from "../cli/plugins-json-logger.js";
+import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { projectLegacyConfigForUpdateAdmission } from "../commands/doctor-automatic-heartbeat-repair.js";
 import { bulkSessionSources } from "../commands/doctor-session-sqlite-bulk.js";
 import { planLegacyConfigWithPluginContracts } from "../commands/doctor/legacy-config-repair.js";
@@ -12,6 +13,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { validateConfigObjectRaw } from "../config/validation-core.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { findGitRoot } from "../infra/git-root.js";
+import { readInstallOwner } from "../infra/install-owner.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { prepareBundledDiscoveryMode } from "../plugins/bundled-discovery-state.js";
 import { isConfiguredPluginPathDiagnosticCode } from "../plugins/discovery-availability.js";
@@ -19,7 +21,7 @@ import { readPluginDoctorContracts } from "../plugins/doctor-contract-registry.j
 import { getPersistedInstalledPluginIndexCacheEntry } from "../plugins/installed-plugin-index-record-state.js";
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { buildPluginRegistrySnapshotReport } from "../plugins/status-snapshot.js";
-import { withLiveStateReads } from "../state/artifact-preserving-state-reads.js";
+import * as state from "../state/artifact-preserving-state-reads.js";
 import { isUpgradeRestorePath, preflightStateUpgrade } from "../state/state-upgrade-databases.js";
 import { resolveRuntimeServiceBuildProvenance, VERSION } from "../version.js";
 import { restoreBundledFiles } from "./bundled-files.js";
@@ -32,7 +34,7 @@ export type CheckReleaseResult = {
   warnings?: { code: string; message: string }[];
 };
 
-export const checkRelease = () => withLiveStateReads(checkCandidate);
+export const checkRelease = () => state.withLiveStateReads(checkCandidate);
 
 async function checkCandidate(): Promise<CheckReleaseResult> {
   const env = { ...process.env };
@@ -59,23 +61,18 @@ async function checkCandidate(): Promise<CheckReleaseResult> {
     const included = io.resolveConfigIncludesForRead(parsed.parsed, configPath, deps);
     const { resolvedConfigRaw } = io.resolveConfigForRead(included, env);
     const validated = validateConfigObjectRaw(resolvedConfigRaw, { env });
-    let config: OpenClawConfig;
+    let config: OpenClawConfig | undefined;
     if (validated.ok) {
       config = validated.config;
     } else {
-      const { snapshot, writeOptions } = await createConfigIO({
-        env,
-        configPath,
-        observe: false,
-        pluginValidation: "core-only",
-      }).readConfigFileSnapshotForWrite();
-      let projected: OpenClawConfig | undefined;
+      const opts = { env, configPath, observe: false, pluginValidation: "core-only" } as const;
+      const reader = createConfigIO(opts);
+      const { snapshot, writeOptions } = await reader.readConfigFileSnapshotForWrite();
       if (snapshot.includedPaths?.length) {
-        const contracts = await readPluginDoctorContracts({
-          config: snapshot.sourceConfig,
-          env,
-          surface: "configRepair",
-        });
+        const params = { config: snapshot.sourceConfig, env, surface: "configRepair" } as const;
+        const contracts = await state.withArtifactPreservingStateReads(() =>
+          readPluginDoctorContracts(params),
+        );
         const plan = planLegacyConfigWithPluginContracts(contracts, snapshot, writeOptions);
         if (plan?.changes.length) {
           const { nextConfig } = plan;
@@ -87,12 +84,12 @@ async function checkCandidate(): Promise<CheckReleaseResult> {
               `The release trial cannot restore changed included config ${include}. Run openclaw doctor --fix before retrying the update. Nothing live was changed.`,
             );
           }
-          projected = plan.config;
+          config = plan.config;
         }
       } else {
-        projected = await projectLegacyConfigForUpdateAdmission(snapshot, env, false);
+        config = await projectLegacyConfigForUpdateAdmission(snapshot, env, false);
       }
-      if (!projected) {
+      if (!config) {
         return refuse(
           `config-invalid: ${validated.issues.map((issue) => `${issue.path}: ${issue.message}`).join("; ")}`,
         );
@@ -101,23 +98,21 @@ async function checkCandidate(): Promise<CheckReleaseResult> {
       if (mountRefusal) {
         return refuse(mountRefusal);
       }
-      config = projected;
     }
     const { metadataRows, registeredAgents } = await preflightStateUpgrade(env, config);
-    const candidates = resolveAllAgentSessionStoreCandidateTargetsSync(config, {
-      env,
-      registeredDatabases: registeredAgents,
-    });
-    if (
-      bulkSessionSources(candidates) &&
-      (await import("../commands/doctor-session-sqlite-targets.js")).needsOfflineSessionImport(
-        candidates,
-        config,
-        env,
-      )
-    ) {
-      const doctor = formatCliCommand("openclaw doctor", env);
-      const command = `${doctor} --session-sqlite import --session-sqlite-all-agents`;
+    const stores = { env, registeredDatabases: registeredAgents };
+    const candidates = resolveAllAgentSessionStoreCandidateTargetsSync(config, stores);
+    const bulk = bulkSessionSources(candidates);
+    const doctor = bulk && (await import("../commands/doctor-session-sqlite-targets.js"));
+    if (doctor?.needsOfflineSessionImport(candidates, config, env)) {
+      const owner = (await readInstallOwner(root))?.owner;
+      const app = owner === "macos-app" || owner === "desktop-app";
+      let cli = formatCliCommand("openclaw", env);
+      if (app) {
+        const runtime = `${quoteCliArg(process.execPath)} ${quoteCliArg(`${root}/openclaw.mjs`)}`;
+        cli = cli.replace("openclaw", () => runtime);
+      }
+      const command = `${cli} doctor --session-sqlite import --session-sqlite-all-agents`;
       const build = resolveRuntimeServiceBuildProvenance();
       const git = root && findGitRoot(root, { maxDepth: 1 });
       const published = build?.buildId.startsWith(`${VERSION}-release-`);
@@ -125,10 +120,12 @@ async function checkCandidate(): Promise<CheckReleaseResult> {
       const steps = [
         "Your chat history is too large to import during an update.",
         "Use the service account and its OPENCLAW_STATE_DIR and OPENCLAW_CONFIG_PATH for every step.",
-        `Run \`${formatCliCommand("openclaw gateway stop", env)}\` when you can take OpenClaw offline.`,
-        git
-          ? `In a separate checkout of ${build?.commit ?? "the new version"}, run \`pnpm install --frozen-lockfile\` and \`pnpm ${command}\` to back up and import your chats.`
-          : `${published ? "" : "Save the update package as openclaw.tgz in an empty folder and run the import there. "}Use the new Doctor to back up and import your chats with \`npm exec --package=${source} -- ${command}\`.`,
+        `Run \`${cli} gateway stop\` when you can take OpenClaw offline.`,
+        app
+          ? `Use the bundled Doctor to back up and import your chats with \`${command}\`.`
+          : git
+            ? `In a separate checkout of ${build?.commit ?? "the new version"}, run \`pnpm install --frozen-lockfile\` and \`pnpm ${command}\` to back up and import your chats.`
+            : `${published ? "" : "Save the update package as openclaw.tgz in an empty folder and run the import there. "}Use the new Doctor to back up and import your chats with \`npm exec --package=${source} -- ${command}\`.`,
         "If interrupted, repeat the import. After it succeeds, start OpenClaw and retry the update.",
         "Learn more at https://docs.openclaw.ai/cli/doctor/sqlite-maintenance#large-chat-histories",
       ];
@@ -141,7 +138,9 @@ async function checkCandidate(): Promise<CheckReleaseResult> {
       );
       activate();
       getPersistedInstalledPluginIndexCacheEntry({ env }, () => metadata("plugins.installedIndex"));
-      const report = buildPluginRegistrySnapshotReport({ config, env, logger });
+      const report = state.withArtifactPreservingStateReads(() =>
+        buildPluginRegistrySnapshotReport({ config, env, logger }),
+      );
       for (const { id: plugin, error } of report.plugins) {
         surfaces.push({ plugin, surface: "manifest", ...(error && { error }) });
       }

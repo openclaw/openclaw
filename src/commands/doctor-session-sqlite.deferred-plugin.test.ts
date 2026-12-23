@@ -9,6 +9,7 @@ import {
 import { loadTranscriptEventsSync } from "../config/sessions/session-accessor.sqlite-read.js";
 import { resolveSqliteTargetFromSessionStorePath as resolveTarget } from "../config/sessions/session-sqlite-target.js";
 import { assertSessionStoreMigrationComplete as assertMigrated } from "../config/sessions/startup-migration.js";
+import { resolveAllAgentSessionStoreCandidateTargetsSync } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   readDeferredPluginMigrations as readPending,
@@ -32,6 +33,7 @@ import {
 } from "../state/openclaw-state-db.js";
 import { beginAgentDeletionJournal } from "../test-utils/agent-deletion-journal.js";
 import { withOpenClawTestState as withState } from "../test-utils/openclaw-test-state.js";
+import { needsOfflineSessionImport } from "./doctor-session-sqlite-targets.js";
 import {
   editAndDeleteImportedSessions,
   seedConcurrentDeferredPluginMigration as seedConcurrent,
@@ -559,6 +561,23 @@ it.each(["unindexed history", "a removed receipt database"] as const)(
       expect(fs.readFileSync(storePath, "utf8")).toBe("{}");
     }),
 );
+
+it("admits a shared backup when only the receipt owner has chats", () =>
+  withState({ label: "shared-receipt" }, async (state) => {
+    const { cfg, storePath } = await seedSource(state);
+    const { env } = state;
+    await importSessions(cfg, env);
+    closeAgentHandles();
+    closeStateHandles();
+    cfg.agents = { entries: { main: {}, ops: {} } };
+    fs.mkdirSync(path.join(path.dirname(storePath), "before-import"));
+    const targets = resolveAllAgentSessionStoreCandidateTargetsSync(cfg, { env });
+    expect(needsOfflineSessionImport(targets, cfg, env)).toBe(false);
+    const entries = JSON.parse(fs.readFileSync(storePath, "utf8"));
+    entries["agent:ops:pending"] = { sessionId: "pending", updatedAt: 1 };
+    writeJson(storePath, entries);
+    expect(needsOfflineSessionImport(targets, cfg, env)).toBe(true);
+  }));
 
 it("admits a configured shared source only after the live owner has a verified import", () =>
   withState({ label: "deferred-mixed-retained-owner" }, async (state) => {

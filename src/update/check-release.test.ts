@@ -4,8 +4,11 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as legacy from "../config/sessions/legacy-store-inspection.js";
 import { listDirectoryTreeStrictSync } from "../infra/directory-walk.js";
+import * as install from "../infra/install-owner.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import * as sqliteSource from "../infra/sqlite-snapshot-source.js";
+import * as registry from "../plugins/doctor-contract-registry.js";
+import { createPluginSourceAdmissionPublisher } from "../plugins/plugin-source-admission-store.js";
 import { mockLinuxMountInfo } from "../plugins/test-helpers/linux-mountinfo.js";
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
@@ -83,6 +86,23 @@ it.each([
   },
 );
 
+it("keeps plugin publication disabled while checking an included legacy config", async () => {
+  const read = registry.readPluginDoctorContracts;
+  const publishers: boolean[] = [];
+  using contracts = vi.spyOn(registry, "readPluginDoctorContracts");
+  contracts.mockImplementation((params) => {
+    publishers.push(Boolean(createPluginSourceAdmissionPublisher()));
+    return read(params);
+  });
+  await fs.writeFile(configPath, JSON.stringify({ $include: "settings.json" }));
+  await fs.writeFile(
+    path.join(root, "settings.json"),
+    JSON.stringify({ agents: { defaults: { heartbeat: { every: "4h" } } } }),
+  );
+  await checkRelease();
+  expect(publishers).toEqual([false]);
+});
+
 it("checks bulk imports across agents in place without a live owner and admits the retry", async ({
   onTestFinished,
 }) => {
@@ -116,16 +136,30 @@ it("checks bulk imports across agents in place without a live owner and admits t
     ok: false,
     reason: expect.stringContaining("doctor --session-sqlite import --session-sqlite-all-agents"),
   });
-  expect(snapshot).not.toHaveBeenCalled();
-  expect(asyncSnapshot).not.toHaveBeenCalled();
-  expect(listDirectoryTreeStrictSync(root)).toEqual(before);
-  await fs.mkdir(path.join(root, "agents", "main", "sessions", "before-import"));
+  using owner = vi.spyOn(install, "readInstallOwner");
+  owner.mockResolvedValueOnce({
+    owner: "macos-app",
+    displayName: "OpenClaw.app",
+    updateHint: "Update the app.",
+  });
+  vi.stubEnv("OPENCLAW_PROFILE", "work");
+  const { reason } = await checkRelease();
+  expect.soft(reason).toContain("openclaw.mjs");
+  expect(reason).toContain("--profile work doctor --session-sqlite import");
+  expect.soft(reason).not.toContain("npm exec");
+  let count = 60_000;
   listing.mockImplementation((dir) => {
     if (path.basename(path.dirname(dir)) === "second") {
       throw Object.assign(new Error("unreadable sessions"), { code: "EACCES" });
     }
-    return [];
+    return Array.from({ length: count }, (_, i) => path.join(dir, `${i}.jsonl`));
   });
+  expect((await checkRelease()).reason).toContain("Doctor needs access to");
+  expect(snapshot).not.toHaveBeenCalled();
+  expect(asyncSnapshot).not.toHaveBeenCalled();
+  expect(listDirectoryTreeStrictSync(root)).toEqual(before);
+  await fs.mkdir(path.join(root, "agents", "main", "sessions", "before-import"));
+  count = 0;
   expect((await checkRelease()).ok).toBe(true);
 });
 
