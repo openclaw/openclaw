@@ -831,10 +831,8 @@ it("defers an over-budget row in createUsageCostTranscriptReader before decoding
     const sessionId = "s-replay-budget";
     const opened = openOpenClawAgentDatabase({ agentId, env: state.env });
     const row0Json = JSON.stringify(stamp(makeRow(0, "a0", null, 10).event, 0));
-    const row1Json = JSON.stringify({
-      ...stamp(makeRow(1, "a1", "a0", 20).event, 1),
-      pad: "x".repeat(2048),
-    });
+    // Invalid JSON proves the over-budget row is deferred before JSON.parse/decode runs.
+    const row1Json = `{not-valid-json-${"x".repeat(2048)}`;
     const row0Bytes = Buffer.byteLength(row0Json, "utf8");
     const row1Bytes = Buffer.byteLength(row1Json, "utf8");
     runOpenClawAgentWriteTransaction(
