@@ -22,6 +22,11 @@ export function updateRealtimeTalkConversation(
   state: RealtimeTalkConversationState,
   update: RealtimeTalkTranscriptUpdate,
 ): RealtimeTalkConversationState {
+  // The consult reply already shows what this turn speaks, so it gets no live caption.
+  // The Gateway saves the spoken copy only when it cannot find that reply.
+  if (update.consultDelivery) {
+    return state;
+  }
   const applied = applyRealtimeTalkTranscript(state, update);
   let next = applied;
   if (applied !== state) {
