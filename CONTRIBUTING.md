@@ -122,8 +122,10 @@ must declare their own development dependencies rather than rely on hoisting.
   - These commands also cover the shared integration/smoke files that the default unit lane skips
   - For broader runtime changes, select focused tests that cover the touched contracts; PR CI runs the wider lanes (`pnpm test:extensions`, `pnpm test:channels`, or `pnpm test`) before landing
 - If you touched bundled-plugin boundaries in shared code, run the matching inventories:
-  - `node --import tsx scripts/check-src-extension-import-boundary.mts --json` for `src/**`
-  - `node --import tsx scripts/check-sdk-package-extension-import-boundary.mts --json` for `src/plugin-sdk/**` and `packages/**`
+  - `pnpm lint:plugins:no-extension-imports` for `src/plugins/**` importing bundled plugin files
+  - `pnpm lint:extensions:no-src-outside-plugin-sdk` for `extensions/**` importing `src/**` outside `src/plugin-sdk/**`
+  - `pnpm lint:extensions:no-relative-outside-package` for relative imports that escape a plugin package root
+  - `pnpm lint:extensions:no-normalization-core-bypass` for direct `@openclaw/normalization-core` imports
   - `node --import tsx scripts/check-test-helper-extension-import-boundary.mts --json` for `test/helpers/**`
 - Shared test helpers must use `src/test-utils/bundled-plugin-public-surface.ts` instead of repo-relative `extensions/**` imports. Keep plugin-local deep mocks inside the owning bundled plugin package.
 - Local review is strongly encouraged for contributors: use autoreview or optional local ClawSweeper. Follow the [local review route](https://github.com/openclaw/openclaw/blob/main/contributing/reference/pull-request-review-flow.md#local-review-before-a-pr) for public setup, maintainer requirements, and review evidence. Address actionable findings before asking for review.
