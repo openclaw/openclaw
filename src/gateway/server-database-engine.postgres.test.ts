@@ -680,9 +680,18 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
       const firstGateway = await startGateway();
       try {
         await firstGateway.startupSettled;
+        // Keep startup orphan retirement from removing the migration fixtures.
+        const storePath = resolveOpenClawAgentSqlitePath({ agentId: "main", env: current.env });
+        for (const sessionId of ["active", "reclaimed", "failed", "local"]) {
+          await replaceSessionEntry(
+            { agentId: "main", sessionKey: `agent:main:${sessionId}`, storePath },
+            { sessionId, updatedAt: Date.now() },
+          );
+        }
       } finally {
         await firstGateway.close({ reason: "PostgreSQL schema created" });
       }
+      await closeOpenClawAgentDatabasesAsync(current.stateDir);
       await closeStateDatabaseForTest();
       const anchor = await readPostgresAnchor(current);
       if (!anchor) {
