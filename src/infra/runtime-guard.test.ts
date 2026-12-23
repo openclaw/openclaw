@@ -1,6 +1,11 @@
 import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
-import { emitNodeSecurityWarning, PROCESS_NODE_VERSION_CHECK } from "../../node-version.mjs";
+import {
+  emitNodeSecurityWarning,
+  formatNodeSecurityWarning,
+  PROCESS_NODE_VERSION_CHECK,
+  readNodeSecurityWarning,
+} from "../../node-version.mjs";
 import {
   assertSupportedRuntime,
   isSupportedBunVersion,
@@ -108,9 +113,16 @@ describe("runtime-guard", () => {
       emitNodeSecurityWarning(details.version, runtime.error);
       await assertSupportedRuntime(runtime, details);
       expect(runtime.exit).not.toHaveBeenCalled();
-      expect(runtime.error).toHaveBeenCalledExactlyOnceWith(
-        expect.stringContaining("SECURITY WARNING"),
-      );
+      expect(runtime.error).toHaveBeenCalledTimes(1);
+      const output = runtime.error.mock.calls[0]?.[0];
+      expect(output.split("\n")).toEqual([
+        `openclaw: SECURITY WARNING: ${formatNodeSecurityWarning("24.21.0")}`,
+        "openclaw: To upgrade Node.js, see https://docs.openclaw.ai/install/node",
+      ]);
+      expect(readNodeSecurityWarning(output)).toEqual({
+        version: "24.21.0",
+        recommended: "24.24.0",
+      });
     } finally {
       if (prior === undefined) {
         delete globals[warningKey];
