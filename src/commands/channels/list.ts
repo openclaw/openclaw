@@ -1,13 +1,12 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { formatDocsLink } from "../../../packages/terminal-core/src/links.js";
 import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
+import { projectSafeChannelAccountSnapshotFields } from "../../channels/account-snapshot-fields.js";
 import { isChannelVisibleInConfiguredLists } from "../../channels/plugins/exposure.js";
 import { listReadOnlyChannelPluginsForConfigAsync } from "../../channels/plugins/read-only.js";
-import {
-  buildChannelAccountSnapshotFromAccount,
-  resolveChannelAccountSnapshot,
-} from "../../channels/plugins/status.js";
+import { resolveChannelAccountSnapshot } from "../../channels/plugins/status.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type { ChannelAccountSnapshot } from "../../channels/plugins/types.public.js";
 import { normalizeRuntimeChannelAccountSnapshots } from "../../channels/status/read-model.js";
@@ -42,6 +41,12 @@ async function readGatewayChannelStatus(signal?: AbortSignal) {
 
 function formatEnabled(value: boolean | undefined): string {
   return value === false ? theme.error("disabled") : theme.success("enabled");
+}
+
+function hasSavedChannelSettings(value: unknown): boolean {
+  return Object.keys(asOptionalRecord(value) ?? {}).some(
+    (key) => key !== "enabled" && key !== "accounts",
+  );
 }
 
 function formatPresence(label: string, value: boolean): string {
@@ -156,13 +161,14 @@ export async function channelsListCommand(
   );
   const isInstalled = (channelId: string): boolean => installedByChannelId.get(channelId) ?? true;
 
-  const accountLines: Parameters<typeof formatAccountLine>[0][] = [];
+  const accountLines: string[] = [];
   const accountIdsByPlugin = new Map(
     plugins.map((plugin) => [plugin.id, plugin.config.listAccountIds(cfg) ?? []]),
   );
   const renderedPlugins = plugins.filter(
     (plugin) =>
       (accountIdsByPlugin.get(plugin.id)?.length ?? 0) > 0 ||
+      !isAccountEnabled(cfg.channels?.[plugin.id]) ||
       (showAll && isChannelVisibleInConfiguredLists(plugin.meta)),
   );
   const renderedChannelIds = new Set(renderedPlugins.map((plugin) => plugin.id));
@@ -170,8 +176,16 @@ export async function channelsListCommand(
   for (const plugin of opts.json ? [] : renderedPlugins) {
     const accountIds = accountIdsByPlugin.get(plugin.id) ?? [];
     const disabled = !isAccountEnabled(cfg.channels?.[plugin.id]);
+    if (
+      disabled &&
+      (accountIds.length === 0 || hasSavedChannelSettings(cfg.channels?.[plugin.id]))
+    ) {
+      accountLines.push(
+        `- ${theme.accent(sanitizeTerminalText(plugin.meta.label ?? plugin.id))}: ${formatPresence("installed", isInstalled(plugin.id))}, ${formatEnabled(false)}`,
+      );
+    }
     let snapshots: ChannelAccountSnapshot[];
-    if (accountIds.length > 0) {
+    if (accountIds.length > 0 || disabled) {
       const runtimeAccounts = disabled ? [] : (runtimeAccountsByChannel.get(plugin.id) ?? []);
       snapshots = [];
       for (const accountId of uniqueStrings([
@@ -181,12 +195,14 @@ export async function channelsListCommand(
         snapshots.push(
           runtimeAccounts.find((account) => account.accountId === accountId) ??
             (disabled
-              ? await buildChannelAccountSnapshotFromAccount({
-                  plugin,
-                  cfg,
+              ? {
+                  ...projectSafeChannelAccountSnapshotFields(
+                    plugin.config.resolveAccount(cfg, accountId),
+                  ),
                   accountId,
-                  account: plugin.config.resolveAccount(cfg, accountId),
-                })
+                  configured: true,
+                  enabled: false,
+                }
               : await resolveChannelAccountSnapshot({ plugin, cfg, accountId })),
         );
       }
@@ -198,7 +214,7 @@ export async function channelsListCommand(
       snapshots = [runtimeSnapshot ?? snapshot];
     }
     for (const snapshot of snapshots) {
-      accountLines.push({ plugin, snapshot, installed: isInstalled(plugin.id) });
+      accountLines.push(formatAccountLine({ plugin, snapshot, installed: isInstalled(plugin.id) }));
     }
   }
 
@@ -246,7 +262,10 @@ export async function channelsListCommand(
         accounts: accountIds,
         ...metadata,
         installed,
-        origin: accountIds.length > 0 ? "configured" : "available",
+        origin:
+          accountIds.length > 0 || !isAccountEnabled(cfg.channels?.[plugin.id])
+            ? "configured"
+            : "available",
         ...(!isAccountEnabled(cfg.channels?.[plugin.id]) ? { enabled: false as const } : {}),
       };
     }
@@ -276,9 +295,7 @@ export async function channelsListCommand(
       theme.muted(showAll ? "- no chat channels found" : NO_CONFIGURED_CHAT_CHANNELS_LINE),
     );
   } else {
-    for (const line of accountLines) {
-      lines.push(formatAccountLine(line));
-    }
+    lines.push(...accountLines);
     for (const { entry, installed, configured, repairHint } of catalogOnlyLines) {
       const bits = [
         formatPresence("installed", installed),

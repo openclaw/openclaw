@@ -75,50 +75,50 @@ function inventoryEntry(label: string, installed: boolean, origin: string) {
   return { accounts: [], label, installed, origin };
 }
 
-it("lists only saved disabled accounts without using stale runtime accounts", async () => {
-  mocks.config = {
-    channels: {
-      "installed-chat": {
-        enabled: false,
-        accounts: { work: { enabled: true }, spare: { enabled: true } },
+it.each([
+  [{ accounts: { work: { enabled: true }, spare: { enabled: true } } }, ["spare", "work"], false],
+  [{ botToken: "saved-root-token", accounts: { work: {} } }, ["work"], true],
+  [{ dmPolicy: "disabled" }, [], true],
+] as const)(
+  "lists disabled saved settings without inferred accounts (%#)",
+  async (settings, accountIds, channelRow) => {
+    mocks.config = { channels: { "installed-chat": { enabled: false, ...settings } } };
+    mocks.resolvePluginMetadataSnapshot.mockReturnValue(
+      createPluginMetadataSnapshotFixture({
+        plugins: [
+          { id: "installed-chat-plugin", name: "installed-chat", channels: ["installed-chat"] },
+        ],
+      }),
+    );
+    mocks.callGateway.mockResolvedValue({
+      channelAccounts: {
+        "installed-chat": [
+          { accountId: "work", name: "stale-name", enabled: true },
+          { accountId: "unsaved", enabled: true },
+        ],
       },
-    },
-  };
-  mocks.resolvePluginMetadataSnapshot.mockReturnValue(
-    createPluginMetadataSnapshotFixture({
-      plugins: [
-        { id: "installed-chat-plugin", name: "installed-chat", channels: ["installed-chat"] },
-      ],
-    }),
-  );
-  mocks.callGateway.mockResolvedValue({
-    channelAccounts: {
-      "installed-chat": [
-        { accountId: "work", name: "stale-name", enabled: true },
-        { accountId: "unsaved", enabled: true },
-      ],
-    },
-  });
+    });
 
-  for (const all of [false, true]) {
-    for (const json of [false, true]) {
-      const runtime = createTestRuntime();
-      await channelsListCommand({ all, json }, runtime);
-      const output = stripAnsi(String(runtime.log.mock.calls[0]?.[0]));
-      if (json) {
-        expect(JSON.parse(output).chat["installed-chat"]).toEqual({
-          accounts: ["spare", "work"],
-          label: "installed-chat",
-          installed: true,
-          origin: "configured",
-          enabled: false,
-        });
-      } else {
-        expect(output).toContain("installed-chat spare: installed, configured, disabled");
-        expect(output).toContain("installed-chat work: installed, configured, disabled");
+    for (const all of [false, true]) {
+      for (const json of [false, true]) {
+        const runtime = createTestRuntime();
+        await channelsListCommand({ all, json }, runtime);
+        const output = stripAnsi(String(runtime.log.mock.calls[0]?.[0]));
+        if (json) {
+          expect(JSON.parse(output).chat["installed-chat"]).toEqual({
+            accounts: accountIds,
+            label: "installed-chat",
+            installed: true,
+            origin: "configured",
+            enabled: false,
+          });
+        } else {
+          expect(output.split("\n").filter((line) => line.startsWith("- installed-chat"))).toEqual([
+            ...(channelRow ? ["- installed-chat: installed, disabled"] : []),
+            ...accountIds.map((id) => `- installed-chat ${id}: installed, configured, disabled`),
+          ]);
+        }
       }
-      expect(output).not.toContain("unsaved");
-      expect(output).not.toContain("stale-name");
     }
-  }
-});
+  },
+);
