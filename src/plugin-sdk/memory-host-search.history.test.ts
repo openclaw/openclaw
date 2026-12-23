@@ -192,7 +192,7 @@ it("keeps failed and disappeared partial history pending through the scribe bind
         .mockImplementationOnce(f.complete.getMockImplementation()!)
         .mockRejectedValueOnce(new Error("extraction unavailable"));
       await expect(f.run()).rejects.toThrow("extraction unavailable");
-      expect(work.report()).toMatch(/^Scribe status: needs attention/);
+      expect(work.report()).toMatch(/^Scribe status: failed/);
       const hidden = path.join(tempDirs.make("history-unavailable-"), "partial.jsonl");
       await fs.rename(archive, hidden);
       await expect(f.run()).rejects.toThrow("unavailable");
@@ -217,8 +217,8 @@ it("keeps failed and disappeared partial history pending through the scribe bind
           ),
         ),
       ).resolves.toMatchObject({ files: [{ path: "MEMORY.md" }] });
-      expect(noteWork.report()).toMatch(/^Scribe status: needs attention.*past conversations/u);
-      expect(work.report()).toMatch(/^Scribe status: needs attention/);
+      expect(noteWork.report()).toMatch(/^Scribe status: failed.*past conversations/u);
+      expect(work.report()).toMatch(/^Scribe status: failed/);
       await fs.rename(hidden, archive);
       const publications = (await f.service.history({}, f.tool)).mutations;
       f.complete.mockClear();
