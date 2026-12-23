@@ -621,12 +621,10 @@ export async function handleChatAbortRequestWithLifecycle(
   if (!authorizeRunTarget(getChatRunAbortAuthority(active))) {
     return;
   }
-  const cancelPendingReply = active.adapter.cancelPendingReply;
-  if (cancelPendingReply) {
+  if (active.adapter.pendingReplyAfterAdoption) {
     const { aborted } = abortChatRunById(ops, {
       runId,
       expectedEntry: active,
-      cancel: cancelPendingReply,
       assertCurrent,
       stopReason: "rpc",
       diagnosticReason: params.userInitiated ? "user-stop" : "rpc",

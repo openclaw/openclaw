@@ -339,7 +339,10 @@ export function submitTalkRealtimeRelayToolResult(
   );
   void Promise.resolve(completion).then(
     () => {
-      if (session.toolCalls.isAgentCompleted(params.callId)) {
+      if (
+        params.options?.suppressResponse !== true &&
+        session.toolCalls.isAgentCompleted(params.callId)
+      ) {
         acceptSteeredConsultReply(session.id, runId);
       }
     },

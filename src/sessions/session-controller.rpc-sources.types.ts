@@ -51,8 +51,8 @@ export type RpcSourceAdapter = SessionControllerSourceAdapter & {
   projectSessionTerminalObservedAt?: number;
   projectSessionTerminalPersistence?: Promise<void>;
   kind?: "chat-send" | "agent";
-  /** Cancels work that still answers this source after another turn accepted its input. */
-  cancelPendingReply?: () => boolean;
+  /** Set while this source still owes a reply after another turn accepted its input. */
+  pendingReplyAfterAdoption?: true;
 };
 
 export type RpcSourceRef = Readonly<{ input: SessionControllerInput; adapter: RpcSourceAdapter }>;
