@@ -166,6 +166,7 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
           ? "unavailable"
           : (page.capabilityFilterIncomplete ?? state.result.capabilityFilterIncomplete);
       state.result = {
+        ...(page.nextCursor && page.remoteError ? { remoteError: page.remoteError } : {}),
         ...(incomplete ? { capabilityFilterIncomplete: incomplete } : {}),
         ...(page.manualContinuation ? { manualContinuation: true } : {}),
         items:
@@ -208,6 +209,7 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
       }
     }
     state.result = {
+      ...(page.nextCursor && page.remoteError ? { remoteError: page.remoteError } : {}),
       items: page.overview && previews ? previews.items : page.items,
       ...(page.capabilityFilterIncomplete
         ? { capabilityFilterIncomplete: page.capabilityFilterIncomplete }

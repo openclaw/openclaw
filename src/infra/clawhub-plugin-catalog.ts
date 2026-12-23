@@ -1,4 +1,4 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { SchemaContract } from "../../packages/gateway-protocol/src/schema-contract.js";
 import type {
@@ -69,7 +69,7 @@ export type ClawHubPluginCatalogEntry = {
   ownerHandle?: string;
   isOfficial: boolean;
   categories: string[];
-  capabilities?: string[];
+  capabilities?: string[] | null;
   latestVersion?: string;
   runtimeId?: string;
   iconUrl?: string;
@@ -182,6 +182,20 @@ function readOptionalBoolean(
   return value[field] == null ? undefined : readRequiredBoolean(value, field, context);
 }
 
+function isCatalogContractMap(value: unknown): value is Record<string, string[]> {
+  return isRecord(value) && Object.values(value).every(isStringArray);
+}
+
+function readCatalogCapabilities(value: Record<string, unknown>): string[] | null | undefined {
+  if (value.capabilities !== undefined) {
+    return isStringArray(value.capabilities) ? value.capabilities : null;
+  }
+  if (value.contracts === undefined) {
+    return undefined;
+  }
+  return isCatalogContractMap(value.contracts) ? declaredPluginCapabilities(value.contracts) : null;
+}
+
 function parseCatalogPackage(
   value: unknown,
   context: string,
@@ -222,15 +236,7 @@ function parseCatalogPackage(
     family,
     isOfficial: readOptionalBoolean(value, "isOfficial", context) === true,
     categories: readClawHubStringArrayField(value, "categories", context) ?? [],
-    ...(includeCapabilities && value.capabilities != null
-      ? { capabilities: readClawHubStringArrayField(value, "capabilities", context) }
-      : includeCapabilities && value.contracts != null
-        ? {
-            capabilities: declaredPluginCapabilities(
-              parseClawHubPluginCapabilities({ contracts: value.contracts }).contracts,
-            ),
-          }
-        : {}),
+    ...(includeCapabilities ? { capabilities: readCatalogCapabilities(value) } : {}),
     ...display,
     ...(iconUrl ? { iconUrl } : {}),
     ...(verificationTier ? { verificationTier } : {}),
@@ -553,17 +559,19 @@ export async function fetchClawHubPluginCatalog(
   const budget = new AbortController();
   const signal = caller ? AbortSignal.any([caller, budget.signal]) : budget.signal;
   let completed: CatalogReadResult | undefined;
+  let invalidDeclaration = false;
   let support: Awaited<ReturnType<typeof registryFiltersCapabilities>> | undefined;
 
   function project(page: CatalogReadResult, manual: boolean): CatalogReadResult {
     const items = page.items.filter(({ capabilities: declared }) =>
       declared === undefined
         ? support === "supported"
-        : requested.every((slug) => declared.includes(slug)),
+        : declared !== null && requested.every((slug) => declared.includes(slug)),
     );
-    const verification =
-      support ??
-      (page.items.some((item) => item.capabilities === undefined) ? "unavailable" : undefined);
+    const verification = invalidDeclaration
+      ? "unavailable"
+      : (support ??
+        (page.items.some((item) => item.capabilities === undefined) ? "unavailable" : undefined));
     return {
       ...page,
       items,
@@ -602,6 +610,7 @@ export async function fetchClawHubPluginCatalog(
         signal.throwIfAborted();
         const next = nextCursor && !visited.has(nextCursor) ? nextCursor : undefined;
         completed = { ...result, ...(next ? { nextCursor: next } : {}) };
+        invalidDeclaration ||= result.items.some((item) => item.capabilities === null);
         if (!support && result.items.some((item) => item.capabilities === undefined)) {
           support = await registryFiltersCapabilities(baseUrl, requested, signal);
         }

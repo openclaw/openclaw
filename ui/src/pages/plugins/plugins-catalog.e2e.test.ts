@@ -42,10 +42,10 @@ describeControlUiE2e("Control UI installed plugin catalog", () => {
             items: [local],
             manualContinuation: true,
             nextCursor: "later",
+            capabilityFilterIncomplete: "unavailable",
             ...(scenario === "rate-limited"
               ? {
                   remoteError: "Rate limited (resets in 9s)",
-                  capabilityFilterIncomplete: "unavailable",
                 }
               : {}),
           }
@@ -76,6 +76,9 @@ describeControlUiE2e("Control UI installed plugin catalog", () => {
             0,
           );
         }
+        if (scenario === "bounded") {
+          await page.getByRole("button", { name: "Retry capability check" }).waitFor();
+        }
         await resume.waitFor();
       } else {
         await page.getByText(/Results may be incomplete/).waitFor();
@@ -94,7 +97,7 @@ describeControlUiE2e("Control UI installed plugin catalog", () => {
         await page.getByRole("button", { name: "Retry capability check", exact: true }).click();
       }
       await page.getByRole("link", { name: "Published Reader", exact: true }).waitFor();
-      if (scenario === "rate-limited") {
+      if (resumable) {
         await page.getByRole("button", { name: "Retry capability check" }).waitFor();
         const requests = await gateway.getRequests("plugins.catalog.browse");
         const filters = {

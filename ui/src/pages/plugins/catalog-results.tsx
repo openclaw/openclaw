@@ -781,7 +781,9 @@ export function renderPluginCatalogResults(props: PluginCatalogResultsProps): JS
         props.result?.capabilityFilterIncomplete === "unavailable"
           ? renderError(
               t("pluginsPage.capabilityVerificationUnavailable"),
-              props.result.manualContinuation ? undefined : props.onRetry,
+              props.result.nextCursor && (props.result.remoteError || props.loadMoreError)
+                ? undefined
+                : props.onRetry,
               true,
               t("pluginsPage.retryCapabilityCheck"),
             )

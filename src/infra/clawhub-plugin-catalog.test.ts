@@ -198,6 +198,45 @@ it.each(["overview", "browse", "search"])(
   },
 );
 
+it.each([false, true])(
+  "keeps verified matches beside malformed declarations (search: %s)",
+  async (search) => {
+    const rows = [
+      { ...remotePlugin, capabilities: ["web-fetch"] },
+      { ...remotePlugin, name: "malformed-slugs", capabilities: { webFetch: true } },
+      { ...remotePlugin, name: "malformed-contracts", contracts: "legacy" },
+      { ...remotePlugin, name: "unlabelled" },
+    ];
+    const cursors: Array<string | null> = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (url.pathname.endsWith("/capabilities")) {
+        return jsonResponse({
+          capabilities: [{ contractKey: "webFetchProviders", slug: "web-fetch" }],
+        });
+      }
+      const cursor = url.searchParams.get("cursor");
+      cursors.push(cursor);
+      return jsonResponse(
+        search
+          ? { results: rows.map((pkg) => ({ package: pkg })) }
+          : cursor
+            ? { items: [rows[0], rows[3]], nextCursor: "after-match" }
+            : { items: rows.slice(1, 3), nextCursor: "after-invalid" },
+      );
+    });
+    const page = await fetchClawHubPluginCatalog({
+      baseUrl: "https://mixed.example",
+      capabilities: "web-fetch",
+      query: search ? "reader" : undefined,
+    });
+    expect(page.items.map((item) => item.packageName)).toEqual(["memory-plus", "unlabelled"]);
+    expect(page.capabilityFilterIncomplete).toBe("unavailable");
+    expect(page.nextCursor).toBe(search ? undefined : "after-match");
+    expect(cursors).toEqual(search ? [null] : [null, "after-invalid"]);
+  },
+);
+
 it("browses the combined plugin endpoint with an opaque cursor", async () => {
   const { result, url } = await catalog(
     {
