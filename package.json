@@ -384,6 +384,7 @@
     "!dist/extensions/raft/**",
     "!dist/extensions/radius/**",
     "!dist/extensions/pixverse/**",
+    "!dist/extensions/plivo-stt/**",
     "!dist/extensions/qa-channel/**",
     "!dist/extensions/qa-lab/**",
     "!dist/extensions/openshell/**",

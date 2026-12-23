@@ -886,6 +886,10 @@
   - changed-files:
       - any-glob-to-any-file:
           - "extensions/gradium/**"
+"extensions: plivo-stt":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "extensions/plivo-stt/**"
 "extensions: groq":
   - changed-files:
       - any-glob-to-any-file:

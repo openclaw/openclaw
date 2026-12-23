@@ -404,7 +404,7 @@
           {
             "id": "firecrawl-free",
             "label": "Firecrawl Search (Free)",
-            "hint": "Free web search via Firecrawl's hosted starter tier — no API key required",
+            "hint": "Free web search via Firecrawl's hosted starter tier \u2014 no API key required",
             "onboardingScopes": [
               "text-inference"
             ],
@@ -481,6 +481,32 @@
         "install": {
           "clawhubSpec": "clawhub:@openclaw/gradium-speech",
           "npmSpec": "@openclaw/gradium-speech",
+          "defaultChoice": "npm",
+          "minHostVersion": ">=2026.6.8"
+        }
+      }
+    },
+    {
+      "name": "@openclaw/plivo-stt",
+      "description": "OpenClaw Plivo (Mayna) speech-to-text plugin.",
+      "source": "official",
+      "kind": "plugin",
+      "openclaw": {
+        "plugin": {
+          "id": "plivo-stt",
+          "label": "Plivo"
+        },
+        "contracts": {
+          "mediaUnderstandingProviders": [
+            "plivo"
+          ],
+          "realtimeTranscriptionProviders": [
+            "plivo"
+          ]
+        },
+        "install": {
+          "clawhubSpec": "clawhub:@openclaw/plivo-stt",
+          "npmSpec": "@openclaw/plivo-stt",
           "defaultChoice": "npm",
           "minHostVersion": ">=2026.6.8"
         }
@@ -688,7 +714,7 @@
           {
             "id": "parallel-free",
             "label": "Parallel Search (Free)",
-            "hint": "Free web search via Parallel's hosted Search MCP — no API key required",
+            "hint": "Free web search via Parallel's hosted Search MCP \u2014 no API key required",
             "onboardingScopes": [
               "text-inference"
             ],
@@ -723,21 +749,28 @@
             "id": "perplexity-decisions",
             "name": "Perplexity Decisions",
             "docs": "/providers/perplexity-provider",
-            "categories": ["cloud", "llm"],
-            "envVars": ["PERPLEXITY_API_KEY"]
+            "categories": [
+              "cloud",
+              "llm"
+            ],
+            "envVars": [
+              "PERPLEXITY_API_KEY"
+            ]
           }
         ],
         "contracts": {
           "webSearchProviders": [
             "perplexity"
           ],
-          "decisionProviders": ["perplexity-decisions"]
+          "decisionProviders": [
+            "perplexity-decisions"
+          ]
         },
         "webSearchProviders": [
           {
             "id": "perplexity",
             "label": "Perplexity Search",
-            "hint": "Requires Perplexity API key or OpenRouter API key · structured results",
+            "hint": "Requires Perplexity API key or OpenRouter API key \u00b7 structured results",
             "onboardingScopes": [
               "text-inference"
             ],

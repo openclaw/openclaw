@@ -1,0 +1,51 @@
+{
+  "id": "plivo-stt",
+  "categories": [
+    "voice"
+  ],
+  "providerNames": {
+    "plivo": "Plivo"
+  },
+  "capabilityCatalogEntry": "./capability-catalog.ts",
+  "activation": {
+    "onStartup": false
+  },
+  "setup": {
+    "providers": [
+      {
+        "id": "plivo",
+        "envVars": [
+          "PLIVO_AUTH_ID",
+          "PLIVO_AUTH_TOKEN"
+        ]
+      }
+    ]
+  },
+  "contracts": {
+    "mediaUnderstandingProviders": [
+      "plivo"
+    ],
+    "realtimeTranscriptionProviders": [
+      "plivo"
+    ]
+  },
+  "mediaUnderstandingProviderMetadata": {
+    "plivo": {
+      "capabilities": [
+        "audio"
+      ],
+      "defaultModels": {
+        "audio": "mayna-v1"
+      },
+      "autoPriority": {
+        "audio": 25
+      }
+    }
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  },
+  "description": "Plivo Mayna speech-to-text for voice notes and live calls."
+}

@@ -168,6 +168,7 @@ Run `openclaw infer audio providers` to see providers on this host.
 | `mistral`    | [mistral](/plugins/reference/mistral)       | [Install separately](/plugins/reference/mistral#distribution)   | `voxtral-mini-latest`           |
 | `openai`     | [openai](/plugins/reference/openai)         | Included in OpenClaw                                            | `gpt-transcribe`                |
 | `openrouter` | [openrouter](/plugins/reference/openrouter) | Included in OpenClaw                                            | `openai/whisper-large-v3-turbo` |
+| `plivo`      | [plivo-stt](/plugins/reference/plivo-stt)   | [Install separately](/plugins/reference/plivo-stt#distribution) | `mayna-v1`                      |
 | `xai`        | [xai](/plugins/reference/xai)               | Included in OpenClaw                                            | Not declared                    |
 
 <!-- openclaw-plugin-inventory:audio-end -->
