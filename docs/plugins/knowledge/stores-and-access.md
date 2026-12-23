@@ -14,8 +14,8 @@ the [Knowledge plugin](/plugins/knowledge) guide.
 
 ## Stores
 
-Every agent has an effective knowledge store: its own isolated store by default,
-or a named shared store assigned in configuration.
+Every agent has a knowledge store: its own by default, or a named shared store
+you assign in configuration.
 
 ```json5
 {
@@ -33,39 +33,30 @@ or a named shared store assigned in configuration.
 }
 ```
 
-- `stores` sets each agent's store. An agent in no named store uses its own
-  isolated store.
-- An agent listed in two named stores is unavailable until the duplicate is
-  removed. Knowledge never resolves it by first match.
-- A named store with an empty `agents` list remains in the inventory.
-- Removing a named entry does not delete its storage. The store stays listed as
-  unassigned and can be joined again.
-- Agents removed from the host lose access; their stores are not deleted.
-- Membership edits under `plugins.entries.knowledge.config.stores` apply
-  without a plugin reload.
-- Stores are created on an agent's first authorized use. Settings discovery,
-  operator inspection, and status polling never create one.
-- A store that existed and then lost its directory, manifest, or database is
-  reported unavailable. It is never re-created empty.
+- An agent in no named store uses its own store.
+- An agent listed in two named stores has no Knowledge until you remove the
+  duplicate.
+- Removing a named entry or an agent does not delete storage. A removed named
+  store stays listed as unassigned and can be joined again.
+- Membership changes apply without a plugin reload.
+- Stores are created on an agent's first use.
+- A store that lost its directory, manifest, or database is reported unavailable.
+  It is never re-created empty.
 
 ### Manage stores from the Control UI
 
-**Settings → Stores & sharing** in the Knowledge page lists each agent, its
-store, and every known store including unused isolated stores and unassigned
-named stores. Changes there require `operator.admin` and edit the `stores`
+**Settings → Stores & sharing** in the Knowledge page lists each agent and every
+known store. Changes there require `operator.admin` and edit the `stores`
 configuration:
 
-- **Share this store** names the agent's existing isolated store and adds other
-  agents. The store is renamed, not copied. Agents already in another named
-  store switch to it.
+- **Share this store** names the agent's existing store and adds other agents.
+  The store is renamed, not copied. Agents already in another named store switch
+  to it.
 - **Use shared store** moves an agent to an existing named store. Nothing from
   the agent's current store is moved or merged.
-- **Use own store** returns an agent to its previous isolated store, or to a new
-  empty one that is created on first use. Nothing from the shared store is copied
-  or removed.
-
-When an agent shares its isolated store, that store becomes the named store. If
-that agent later chooses its own store, it gets a new empty store.
+- **Use own store** returns an agent to its previous store, or to a new empty one
+  if it had none or shared it. Nothing from the shared store is copied or
+  removed.
 
 ## Conversation access
 
@@ -79,25 +70,19 @@ access** (requires `operator.admin`, and the agent within the operator's role):
 - **Can read and save** reads and saves the private partition, like an
   owner-direct turn.
 
-Grants are keyed by conversation session key:
+A grant belongs to one conversation:
 
-- Thread, topic, and other sessions whose key extends a granted key with `:`
-  inherit its grant. The most specific grant wins. Spawned children already
-  share their root conversation's audience.
+- Threads and topics in the conversation inherit its grant. The most specific
+  grant wins.
 - Read grants also include the
   [Knowledge index](/plugins/knowledge/memory-provider#knowledge-index) and
-  automatic recall candidates.
-- Read-and-save grants also allow approving automatic recall with
-  `knowledge_recall`.
+  automatic recall. Read-and-save grants also allow approving automatic recall
+  with `knowledge_recall`.
 - There is no save-only grant, because save results would reveal existing
   private records.
-- Grants are kept in `registry.sqlite`, not configuration, and apply
-  immediately. A revoked or narrowed grant fails in-flight work and returns the
-  conversation to its own partition.
-- An existing grant shows the conversation name when available and always its
-  session key. If the session list is incomplete, a grant may show only its
-  key. When the complete list has no match, the grant is marked **No known
-  conversation**.
+- Grants are not stored in configuration. Changes apply immediately, and work in
+  progress under a revoked grant fails.
+- A grant marked **No known conversation** no longer matches a session.
 
 Removing access stops future reads and saves. It cannot remove what the
 conversation already retrieved.
@@ -109,10 +94,10 @@ default, or `$OPENCLAW_STATE_DIR`):
 
 ```text
 <state dir>/knowledge/
-  registry.sqlite             # store identities, bindings, assignment journal, conversation grants, maintenance schedule
-  registry.id                 # sentinel: a missing or emptied registry needs recovery
+  registry.sqlite             # store identities, assignments, conversation grants, maintenance schedule
+  registry.id                 # marks that a registry must exist
   stores/<vaultId>/
-    state.sqlite              # journal, history, search index, Git queue, Recent projection, scribe progress
+    state.sqlite              # receipts, history, search index, scribe progress
     vault/
       vault.json              # store manifest
       .git/                   # local history, created automatically in writable mode
@@ -125,22 +110,8 @@ default, or `$OPENCLAW_STATE_DIR`):
         …                     # same layout, scoped to one conversation
 ```
 
-Configuration sets membership; the registry holds store identities and paths.
-A store created outside `stores/` by an earlier release keeps its location.
-
-`vault.json` is a strict JSON object owned by the store:
-
-```json
-{
-  "format": "knowledge-vault-v2",
-  "vaultId": "11111111-1111-4111-8111-111111111111",
-  "generation": 0,
-  "publicationId": "22222222-2222-4222-8222-222222222222"
-}
-```
-
-The manifest is bound to the store's `state.sqlite`. Identity mismatches and an
-older vault paired with a newer database fail closed.
+Do not edit `vault.json` or mix files from different backups. A vault that does
+not match its database is refused.
 
 <Warning>
 There is no complete backup/restore procedure. Back up `registry.sqlite`, each
@@ -151,7 +122,8 @@ rebuilt from Markdown or Git.
 
 ## Partitions
 
-Each store has a private partition and one partition per conversation. There are no cross-partition links or artifact reads. The shipped ontology applies in every
+Each store has a private partition and one partition per conversation. Links and
+attachments do not cross partitions. The shipped ontology applies in every
 partition; private ontology extensions do not apply to conversations.
 
 Records carry a store-owned scope that must match their partition:
@@ -167,43 +139,30 @@ scope:
   sessionId: 33333333-3333-4333-8333-333333333333
 ```
 
-Records with missing, invalid, or mismatched scope are withheld and never
-relabeled. History records which agent wrote each revision, so a shared store
-keeps each revision's author.
+Records with a missing or mismatched scope are withheld. History shows which agent
+wrote each revision.
 
 ## Caller authority
 
-| Caller                                             | Required trusted evidence                                                                                                                                           | Scope                                                                                         |
-| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| Control UI or operator RPC                         | Authenticated connection, host `operator.read` (or write/admin), `operatorRead: true`, the agent within the caller's role, and `operator.admin` on a shared Gateway | Private partition of the default agent's store, or of an agent selected in the Knowledge page |
-| Operator changing assignments or grants            | `operator.admin`, and the grant's agent within the caller's role                                                                                                    | Store membership and conversation grants only; never knowledge edits                          |
-| Agent, owner-private audience                      | Host-minted `owner-private` memory audience and current invocation guard                                                                                            | Private partition of that agent's store                                                       |
-| Agent, conversation audience                       | Host-minted `conversation` memory audience with its session key and UUID, and invocation guard                                                                      | That session's conversation partition in the agent's store                                    |
-| Agent, conversation audience with an owner grant   | The conversation audience above, and an owner grant covering its session key                                                                                        | Private partition of the agent's store for the granted reads or saves; otherwise as above     |
-| Spawned child                                      | Root audience validated and delegated by the host                                                                                                                   | Same partition as the originating root                                                        |
-| Missing or stale audience, sandboxed provider call | Insufficient authority                                                                                                                                              | Denied                                                                                        |
+| Caller                                  | Requires                                                                                                                      | Reaches                                                                            |
+| --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| Control UI or operator RPC              | `operator.read` or higher, `operatorRead: true`, the agent within the caller's role, and `operator.admin` on a shared Gateway | Reads the private partition of the default agent, or of an agent you select        |
+| Operator changing assignments or grants | `operator.admin`, and the grant's agent within the caller's role                                                              | Store membership and conversation grants only                                      |
+| Agent in an owner session               | A turn from the owner                                                                                                         | Private partition of that agent's store                                            |
+| Agent in a conversation                 | A turn in that conversation                                                                                                   | That conversation's partition                                                      |
+| Agent in a conversation with a grant    | An owner grant covering the conversation                                                                                      | Private partition for the granted reads or saves; otherwise the conversation's own |
+| Spawned child                           | A parent turn with access                                                                                                     | Same partition as the parent                                                       |
+| Sandboxed session                       | Not available                                                                                                                 | Denied                                                                             |
 
-Operator browsing reads an agent's private partition. A named operator role
-limits it to the role's agents. When several people share the Gateway, it also
-requires `operator.admin`, the same owner status that gives session turns the
-owner-private audience.
+Operator read access cannot save. No caller can browse or recall across
+conversation partitions.
 
-Agent writes use the same scope mapping as reads, except that a read-only grant
-refuses them. Operator
-read access cannot save. Cross-conversation recall, background host access, and operator browsing
-of conversation partitions are not exposed.
+<a id="runtime" />
 
-## Runtime
+## Recovery
 
-Each physical store has one runtime, shared by every agent using it. Vault
-scans, evidence checks, SQLite, and Git run off the Gateway main thread. The
-private partition is watched for external edits; conversation partitions are
-not. Pending or conflicted publications block ordinary reads rather than
-serving a partial catalog.
-
-If Knowledge reports that the vault root identity changed, pause retries and
-ask the store owner to review recovery. An accepted write belongs to the
-original vault directory; repeating the request cannot move it to another one.
+If Knowledge reports that the vault root identity changed, stop retrying and ask
+the store owner to review recovery.
 
 ### Recover an interrupted edit after a device number change
 
@@ -249,7 +208,5 @@ store and investigate before proceeding.
 | Frontmatter nesting                         | 20 levels                                  |
 | Diagnostics per response                    | 1,000 findings, with truncation reported   |
 
-Original source files are hash-verified with streaming reads; see
-[Evidence files](/plugins/knowledge/evidence). An incomplete scan fails instead
-of returning a partial or empty result. File access rejects symlinks and
-hardlinks.
+An incomplete scan fails instead of returning a partial result. Symlinks and
+hardlinks are rejected. See [Evidence files](/plugins/knowledge/evidence).

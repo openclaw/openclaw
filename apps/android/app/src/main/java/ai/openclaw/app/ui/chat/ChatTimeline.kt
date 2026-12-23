@@ -575,6 +575,17 @@ private fun classifyTranscriptMessage(
     )
   }
 
+  if (message.role == "assistant" && message.deliveryMirror?.kind == "model-fallback") {
+    val body = chatMessagePlainText(message.content)
+    if (body.isBlank()) return null
+    val keySuffix = message.entryId ?: message.idempotencyKey ?: "${message.timestampMs ?: "missing"}:$index"
+    return ChatTimelineItem.SystemNotice(
+      key = "system-notice:model-fallback:$keySuffix",
+      label = nativeString("System"),
+      body = body,
+    )
+  }
+
   return message.takeIf { it.content.isNotEmpty() }?.let(ChatTimelineItem::Message)
 }
 

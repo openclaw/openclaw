@@ -93,6 +93,13 @@ it.each([true, false])(
     const output = vi.spyOn(console, "error").mockImplementation(() => {});
     await runCallsiteGuard({
       ...fixture(),
+      sourceRoots: [
+        "src/a.ts",
+        "src/b.tsx",
+        "src/unrelated.ts",
+        "src/skip.ts",
+        "src/ignored.test.ts",
+      ],
       sortViolations: sort,
       allowCallsite: (site) => site === "src/a.ts:1",
       findCallLines: (_content, _file, source) =>

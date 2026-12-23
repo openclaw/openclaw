@@ -19,6 +19,7 @@ import { AgentHarnessModelRequestPolicyError } from "../../agents/harness/errors
 import { isProviderAuthError } from "../../agents/model-auth-runtime-shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { collectErrorGraphCandidates, readErrorCauses } from "../../infra/errors.js";
+import { readGatewayCredentialFailure } from "../../shared/assistant-error-format.js";
 import {
   isProviderErrorDetailsEnabled,
   stripProviderErrorDetails,
@@ -118,10 +119,19 @@ export function resolveSharedProviderFailureText(params: {
       : undefined;
   const credentialReason =
     ownCause && facts.reason !== "context_overflow" ? resolveCredentialReason(error) : undefined;
+  const gateway = blockingAttempt
+    ? readGatewayCredentialFailure(
+        blockingAttempt.error,
+        blockingAttempt.code,
+        blockingAttempt.status,
+      )
+    : facts.specificProviderAccessFailure;
   const reason =
-    facts.code === API_KEY_EXPIRED_ERROR_CODE
-      ? "expired_key"
-      : (blockingAttempt?.reason ?? credentialReason ?? facts.reason);
+    gateway === "gateway_credential_missing" || gateway === "gateway_provider_not_in_session"
+      ? gateway
+      : facts.code === API_KEY_EXPIRED_ERROR_CODE
+        ? "expired_key"
+        : (blockingAttempt?.reason ?? credentialReason ?? facts.reason);
   const selected = requested
     ? attempts?.findLast((a) => a.provider === requested.provider && a.model === requested.model)
     : undefined;

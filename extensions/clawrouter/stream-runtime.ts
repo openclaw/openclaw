@@ -7,6 +7,7 @@ import { buildProviderStreamFamilyHooks } from "openclaw/plugin-sdk/provider-str
 import {
   createAnthropicThinkingPrefillPayloadWrapper,
   createOpenAIHostedWebSearchWrapper,
+  inlineOpenAIResponsesAudio,
   wrapProviderPayloadHook,
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
@@ -116,36 +117,6 @@ const cohereCompatibility = buildProviderStreamFamilyHooks("cohere-compatibility
 const xaiReasoning = buildProviderStreamFamilyHooks("xai-responses-reasoning");
 const log = createSubsystemLogger("clawrouter-stream");
 
-function inlineResponsesAudio(payload: unknown, replacement: unknown) {
-  const body = readRecord(replacement ?? payload);
-  if (!Array.isArray(body?.input)) {
-    return replacement;
-  }
-  let input: unknown[] | undefined;
-  for (const [index, item] of body.input.entries()) {
-    const message = readRecord(item);
-    if (message?.role !== "user" || !Array.isArray(message.content)) {
-      continue;
-    }
-    let content: unknown[] | undefined;
-    for (const [offset, part] of message.content.entries()) {
-      const block = readRecord(part);
-      const audio = block?.type === "input_audio" ? readRecord(block.input_audio) : undefined;
-      if (typeof audio?.data !== "string" || (audio.format !== "wav" && audio.format !== "mp3")) {
-        continue;
-      }
-      content ??= [...message.content];
-      const mime = audio.format === "wav" ? "audio/wav" : "audio/mpeg";
-      content[offset] = { type: "input_audio", audio_url: `data:${mime};base64,${audio.data}` };
-    }
-    if (content) {
-      input ??= [...body.input];
-      input[index] = { ...message, content };
-    }
-  }
-  return input ? { ...body, input } : replacement;
-}
-
 export function wrapClawRouterStream(
   ctx: ProviderWrapStreamFnContext,
   streamFn: StreamFn,
@@ -246,7 +217,7 @@ export function wrapClawRouterStream(
             ...requestOptions,
             onPayload: wrapProviderPayloadHook(
               requestOptions?.onPayload,
-              inlineResponsesAudio,
+              inlineOpenAIResponsesAudio,
               undefined,
               true,
             ),

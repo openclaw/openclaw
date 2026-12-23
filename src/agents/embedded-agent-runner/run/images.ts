@@ -8,15 +8,17 @@ import {
 import { normalizeMimeType } from "@openclaw/media-core/mime";
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import type {
-  ModelInputContent,
-  ProviderContext,
+import {
+  isMediaUserMessage,
+  type ModelInputContent,
+  type ProviderContext,
 } from "../../../../packages/ai/src/provider-types.js";
 import type { Context, ImageContent, TextContent } from "../../../llm/types.js";
 import { DEFAULT_MEDIA_TOTAL_TIMEOUT_MS } from "../../../media/fetch.js";
 import { parseInboundMediaUri } from "../../../media/inbound-media-uri.js";
 import {
   applyRunHydrationSuppression,
+  isRecordedAudioFact,
   isImageMediaFact,
   isVideoMediaFact,
   normalizeMediaFacts,
@@ -53,6 +55,7 @@ import {
 import { getAgentWorkspaceAccess } from "../../workspace-access.js";
 import { log } from "../logger.js";
 import {
+  audioUploadText,
   mediaFactToImageRef,
   isOpenClawCliImageCachePath,
   resolveMediaFactLocalRef,
@@ -341,10 +344,11 @@ export async function detectAndLoadPromptImages(
   );
   const mediaImageLayout =
     (message ? readPersistedMediaImageLayout(message) : undefined) ?? params.mediaImageLayout;
-  const suppressed = new Set([
-    ...(mediaImageLayout?.suppressedFactIndexes ?? []),
-    ...media.flatMap((fact, index) => (fact.hydrationSuppressed === true ? [index] : [])),
-  ]);
+  const omittedFactIndexes = new Set(mediaImageLayout?.suppressedFactIndexes ?? []);
+  const hydrationSuppressedFactIndexes = new Set(
+    media.flatMap((fact, index) => (fact.hydrationSuppressed === true ? [index] : [])),
+  );
+  const suppressed = new Set([...omittedFactIndexes, ...hydrationSuppressedFactIndexes]);
   const imageFactIndexes = media.flatMap((fact, factIndex) =>
     isImageMediaFact(fact) && !suppressed.has(factIndex) ? [factIndex] : [],
   );
@@ -377,9 +381,15 @@ export async function detectAndLoadPromptImages(
           : ("offloaded" as const),
     }));
   })();
+  // Hydration suppression only blocks reloading a fact from its source; inline
+  // slots keep replaying already-persisted image blocks. Explicit layout
+  // omissions drop the slot entirely.
   const slots = mediaImageLayout?.slots.length
     ? mediaImageLayout.slots.filter(
-        (slot) => slot.factIndex === undefined || !suppressed.has(slot.factIndex),
+        (slot) =>
+          slot.factIndex === undefined ||
+          (!omittedFactIndexes.has(slot.factIndex) &&
+            !(slot.kind === "offloaded" && hydrationSuppressedFactIndexes.has(slot.factIndex))),
       )
     : inferredSlots;
   const layoutInlineIndexes = (mediaImageLayout?.slots ?? slots).flatMap((slot) =>
@@ -396,7 +406,7 @@ export async function detectAndLoadPromptImages(
       image,
       factIndex: existingIndexes?.[index] ?? null,
     }))
-    .filter((entry) => entry.factIndex === null || !suppressed.has(entry.factIndex));
+    .filter((entry) => entry.factIndex === null || !omittedFactIndexes.has(entry.factIndex));
   const takeExisting = (
     factIndex: number | undefined,
     allowUnowned: boolean,
@@ -599,6 +609,10 @@ async function materializeAudioFact(
   current: boolean,
 ): Promise<ModelInputContent> {
   if (!options.supportsNativeAudio) {
+    const upload = audioUploadText(fact);
+    if (upload) {
+      return { type: "text", text: upload };
+    }
     if (current) {
       throw new Error("Choose a model that accepts audio input to send this recording.");
     }
@@ -630,13 +644,41 @@ async function materializeAudioFact(
   ) {
     if (current) {
       throw new Error(
-        "Unable to load the recording. Choose Record audio to record a new clip, then send it again.",
+        fact.audioUpload
+          ? "This upload is unavailable. Attach the original audio file again."
+          : "Unable to load the recording. Choose Record audio to record a new clip, then send it again.",
       );
     }
     return { type: "text", text: "(audio omitted: recording unavailable)" };
   }
   budget.remaining -= loaded.buffer.length;
   return { type: "audio", data: loaded.buffer.toString("base64"), mimeType };
+}
+
+export async function materializeCurrentInputAudio(
+  media: readonly MediaFact[],
+  options: Omit<PromptMediaOptions, "model" | "provider" | "supportsNativeAudio">,
+) {
+  const budget = { remaining: MAX_AUDIO_BYTES };
+  const clips: { mimeType: string; data: string }[] = [];
+  for (const fact of media) {
+    if (!fact.nativeAudio) {
+      continue;
+    }
+    const block = await materializeAudioFact(
+      fact,
+      { ...options, model: {}, supportsNativeAudio: true },
+      budget,
+      true,
+    );
+    if (block.type === "audio") {
+      clips.push({ mimeType: block.mimeType, data: block.data });
+    }
+  }
+  if (!clips.length) {
+    throw new Error("Unable to load the recording. Attach the original audio again.");
+  }
+  return clips;
 }
 
 async function materializeVideoFact(
@@ -677,13 +719,7 @@ async function materializePromptMediaMessages(
   let hydrated: AgentMessage[] | undefined;
   const videoBudget = { remaining: MAX_VIDEO_BYTES };
   const audioBudget = { remaining: MAX_AUDIO_BYTES };
-  const activeUserIndex = messages.findLastIndex(
-    (message) =>
-      message.role === "user" &&
-      !message.runtimeContextCarrier &&
-      !message.runtimeContext &&
-      !message.operatorMessage,
-  );
+  const activeUserIndex = messages.findLastIndex(isMediaUserMessage);
   const newestFirst = options.provider && options.supportsNativeAudio;
   for (let offset = 0; offset < messages.length; offset++) {
     const index = newestFirst ? messages.length - 1 - offset : offset;
@@ -731,7 +767,11 @@ async function materializePromptMediaMessages(
         (block): block is TextContent =>
           block.type === "text" && block !== unsupportedAudio && block !== unsupportedVideo,
       );
-      if (nativeAudio && !options.provider && !options.supportsNativeAudio) {
+      if (
+        !options.provider &&
+        !options.supportsNativeAudio &&
+        resolvedMedia.some(isRecordedAudioFact)
+      ) {
         projected.push(unsupportedAudio);
       }
       if (!nativeAudio && !resolvedMedia.some(isVideoMediaFact)) {

@@ -351,6 +351,7 @@ export async function handoffSessionTool(
                     agentId: caller.agentId,
                     sessionKey: caller.sessionKey,
                     source: "tool_handoff",
+                    sourceRunId: runId,
                     handoffLane,
                     contextKey,
                     ...(completedToolCall ? { completedToolCall } : {}),
