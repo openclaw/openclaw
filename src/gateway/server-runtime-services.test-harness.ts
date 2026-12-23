@@ -36,6 +36,7 @@ const runtimeServiceMocks = vi.hoisted(() => {
     countPendingDeliveryQueueEntries: vi.fn(async () => 0),
     drainPendingDeliveries: vi.fn<DrainPendingDeliveries>(async () => undefined),
     waitForContinuationBootFenceReady: vi.fn(async () => {}),
+    whenContinuationCustodyReady: vi.fn(async () => undefined),
     recoverPendingProducedSessionDeliveries: vi.fn(async () => undefined),
     recoverPendingContinuationDelegates: vi.fn(async () => ({
       sessions: 0,
@@ -125,7 +126,7 @@ vi.mock("../auto-reply/continuation/work-dispatch.js", () => ({
 // which would leave recovery's root-work admission open across these tests.
 vi.mock("../auto-reply/continuation/custody/custody-store.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../auto-reply/continuation/custody/custody-store.js")>()),
-  whenContinuationCustodyReady: async () => undefined,
+  whenContinuationCustodyReady: runtimeServiceMocks.whenContinuationCustodyReady,
   pruneContinuationRecords: async () => ({ deletedRecordIds: [] }),
 }));
 
@@ -230,6 +231,7 @@ export function resetRuntimeServiceMocks() {
   runtimeServiceMocks.drainPendingDeliveries.mockReset();
   runtimeServiceMocks.drainPendingDeliveries.mockResolvedValue(undefined);
   runtimeServiceMocks.waitForContinuationBootFenceReady.mockReset().mockResolvedValue(undefined);
+  runtimeServiceMocks.whenContinuationCustodyReady.mockReset().mockResolvedValue(undefined);
   runtimeServiceMocks.recoverPendingProducedSessionDeliveries.mockClear();
   runtimeServiceMocks.deliverQueuedSessionDelivery.mockClear();
   runtimeServiceMocks.settleQueuedSessionDelivery.mockClear();
