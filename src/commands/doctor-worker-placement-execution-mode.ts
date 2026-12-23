@@ -9,13 +9,13 @@ import {
 import { tryResolveConfiguredAgentWorkspaceDir } from "../agents/agent-scope.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { DEVICE_WORKER_PROVIDER_ID } from "../gateway/worker-environments/device-provider-identity.js";
+import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
 import {
   jsonFirstStringValue,
   jsonNativeFieldsValid,
   jsonSetPath,
   jsonType,
 } from "../infra/database-engine/json-values.js";
-import { formatErrorMessage } from "../infra/errors.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import { normalizeSqliteNumber } from "../infra/sqlite-number.js";
@@ -318,71 +318,71 @@ export async function migrateWorkerPlacementExecutionMode(
   }
   const pluginProviders = inspected.providers.filter((id) => id !== DEVICE_WORKER_PROVIDER_ID);
   let confirmed: ReadonlySet<string> = new Set();
-  let loadError = "";
   if (pluginProviders.length > 0) {
     try {
       confirmed = await (
         options.resolveRemoteExecProviders ?? pluginRemoteExecProviders(options.config)
       )(pluginProviders);
-    } catch (error) {
-      loadError = ` (${formatErrorMessage(error)})`;
+    } catch {
+      confirmed = new Set();
     }
   }
   const providers = [
     DEVICE_WORKER_PROVIDER_ID,
     ...pluginProviders.filter((id) => confirmed.has(id)),
   ];
-  const missing = pluginProviders.filter((id) => !confirmed.has(id)).toSorted();
-  const unsupported = missing.map((id) => `${id}${loadError}`);
-  const rewritten = runOpenClawStateWriteTransaction(
-    ({ db }) => {
-      const kysely = getNodeSqliteKysely<MigrationDatabase>(db);
-      const hasEnvironments = tableExists(db, "worker_environments");
-      // Snapshots first: a mode-less snapshot matches only while its placement is still legacy.
-      const environments = hasEnvironments
-        ? executeSqliteQuerySync(
+  const unsupported = pluginProviders.filter((id) => !confirmed.has(id)).toSorted();
+  const rewritten = withEngineStoreAdmission(() =>
+    runOpenClawStateWriteTransaction(
+      ({ db }) => {
+        const kysely = getNodeSqliteKysely<MigrationDatabase>(db);
+        const hasEnvironments = tableExists(db, "worker_environments");
+        // Snapshots first: a mode-less snapshot matches only while its placement is still legacy.
+        const environments = hasEnvironments
+          ? executeSqliteQuerySync(
+              db,
+              kysely
+                .updateTable("worker_environments")
+                .set((eb) => ({
+                  profile_snapshot_json: jsonSetPath(
+                    db,
+                    eb.ref("profile_snapshot_json"),
+                    eb.val("$.executionMode"),
+                    eb.val("remote-exec"),
+                  ),
+                }))
+                .where(migratableEnvironment(db, refusedOnly, providers)),
+            ).numAffectedRows
+          : 0;
+        const update = () =>
+          kysely
+            .updateTable("worker_session_placements")
+            .set({ execution_mode: "remote-exec" })
+            .where(migratablePlacement(hasEnvironments, refusedOnly, providers));
+        const workerTurn = executeSqliteQuerySync(
+          db,
+          update().where("execution_mode", "=", "worker-turn"),
+        ).numAffectedRows;
+        const unset = executeSqliteQuerySync(
+          db,
+          update().where("execution_mode", "is", null),
+        ).numAffectedRows;
+        return {
+          workerTurn: Number(workerTurn),
+          unset: Number(unset),
+          environments: Number(environments),
+          blocked: executeSqliteQuerySync(
             db,
             kysely
-              .updateTable("worker_environments")
-              .set((eb) => ({
-                profile_snapshot_json: jsonSetPath(
-                  db,
-                  eb.ref("profile_snapshot_json"),
-                  eb.val("$.executionMode"),
-                  eb.val("remote-exec"),
-                ),
-              }))
-              .where(migratableEnvironment(db, refusedOnly, providers)),
-          ).numAffectedRows
-        : 0;
-      const update = () =>
-        kysely
-          .updateTable("worker_session_placements")
-          .set({ execution_mode: "remote-exec" })
-          .where(migratablePlacement(hasEnvironments, refusedOnly, providers));
-      const workerTurn = executeSqliteQuerySync(
-        db,
-        update().where("execution_mode", "=", "worker-turn"),
-      ).numAffectedRows;
-      const unset = executeSqliteQuerySync(
-        db,
-        update().where("execution_mode", "is", null),
-      ).numAffectedRows;
-      return {
-        workerTurn: Number(workerTurn),
-        unset: Number(unset),
-        environments: Number(environments),
-        blocked: executeSqliteQuerySync(
-          db,
-          kysely
-            .selectFrom("worker_session_placements")
-            .select("session_key")
-            .where(migratablePlacement(hasEnvironments, refusedOnly)),
-        ).rows.map((entry) => entry.session_key),
-      };
-    },
-    { env },
-    { operationLabel: "doctor.worker-placement-execution-mode" },
+              .selectFrom("worker_session_placements")
+              .select("session_key")
+              .where(migratablePlacement(hasEnvironments, refusedOnly)),
+          ).rows.map((entry) => entry.session_key),
+        };
+      },
+      { env },
+      { operationLabel: "doctor.worker-placement-execution-mode" },
+    ),
   );
   return withWarnings(
     [

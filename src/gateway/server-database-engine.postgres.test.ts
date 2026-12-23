@@ -20,6 +20,7 @@ import { resetConfigRuntimeState } from "../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { getDatabaseProcessRole } from "../infra/database-engine/admission-scope.js";
 import { resetDatabaseEngineSelectionForTest } from "../infra/database-engine/context.test-support.js";
 import { computeBackoffMs } from "../infra/delivery-recovery.shared.js";
 import { migrateLegacyDesktopStreamOptOuts } from "../infra/device-pairing-node-desktop-migration.js";
@@ -660,6 +661,63 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
         {},
       );
       expect(agents.map(({ id }) => id)).toContain("helper");
+    });
+  }, 90_000);
+
+  it("updates old machine chats when the Gateway starts on PostgreSQL", async () => {
+    const { anchor } = await bootstrapped();
+    const schema = quoteIdentifier(anchor.namespace);
+    await queryRows(
+      `INSERT INTO ${schema}.worker_environments (
+        environment_id, provider_id, profile_id, profile_snapshot_json, provision_operation_id,
+        state, created_at_ms, updated_at_ms, state_changed_at_ms
+      ) VALUES ('env-old', 'device', 'laptop', $1, 'op-old', 'failed', 1, 2, 3)`,
+      [JSON.stringify({ provider: "device", settings: {}, executionMode: "worker-turn" })],
+    );
+    await queryRows(
+      `INSERT INTO ${schema}.worker_session_placements (
+        session_id, agent_id, session_key, execution_mode, state, environment_id,
+        transition_generation, active_owner_epoch, workspace_base_manifest_ref,
+        remote_workspace_dir, worker_bundle_hash, recovery_error, created_at_ms, updated_at_ms,
+        state_changed_at_ms, terminal_at_ms
+      ) VALUES
+        ('reclaimed', 'main', 'agent:main:reclaimed', 'worker-turn', 'reclaimed', 'env-old',
+          4, 3, 'manifest-1', '/remote/workspace', 'bundle-1', NULL, 1, 2, 3, 5),
+        ('failed', 'main', 'agent:main:failed', NULL, 'failed', 'env-gone',
+          4, 3, NULL, NULL, NULL, 'worker lost', 1, 2, 3, 5),
+        ('local', 'main', 'agent:main:local', NULL, 'local', NULL,
+          0, NULL, NULL, NULL, NULL, NULL, 1, 2, 3, NULL)`,
+      [],
+    );
+    await withEnvAsync({ OPENCLAW_TEST_MINIMAL_GATEWAY: "0" }, async () => {
+      const claim = await acquireTestPortBlock({ offsets: [0, 1, 2, 3, 4] });
+      const gateway = await startClaimedGateway(claim, () =>
+        startGatewayServer(claim.port, {
+          bind: "loopback",
+          auth: { mode: "token", token: "postgres-bootstrap-synthetic-token" },
+          controlUiEnabled: false,
+        }),
+      );
+      try {
+        await gateway.startupSettled;
+        expect(getDatabaseProcessRole()).toBe("gateway");
+        expect(
+          await queryRows(
+            `SELECT session_id AS id, execution_mode AS mode FROM ${schema}.worker_session_placements
+             UNION ALL
+             SELECT environment_id, profile_snapshot_json::jsonb ->> 'executionMode'
+             FROM ${schema}.worker_environments ORDER BY id`,
+            [],
+          ),
+        ).toEqual([
+          { id: "env-old", mode: "remote-exec" },
+          { id: "failed", mode: "remote-exec" },
+          { id: "local", mode: null },
+          { id: "reclaimed", mode: "remote-exec" },
+        ]);
+      } finally {
+        await gateway.close({ reason: "PostgreSQL old chat test complete" });
+      }
     });
   }, 90_000);
 

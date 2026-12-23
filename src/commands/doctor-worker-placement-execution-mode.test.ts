@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -13,6 +14,13 @@ import {
 import { runLegacyStateMigrationSteps } from "../infra/state-migrations.steps.js";
 import type { LegacyStateMigrationInvocationPurpose } from "../infra/state-migrations.types.js";
 import { EMPTY_LEGACY_SESSION_SURFACES } from "../plugins/legacy-session-surfaces.types.js";
+import {
+  cleanupPluginLoaderFixturesForTest,
+  resetPluginLoaderTestStateForTest,
+  useNoBundledPlugins,
+  writePlugin,
+} from "../plugins/loader.test-fixtures.js";
+import { updatePluginManifest } from "../plugins/loader.test-harness.js";
 import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
@@ -605,36 +613,66 @@ describe("Doctor worker placement execution mode migration", () => {
     expect(rows()).toEqual(after);
   });
 
-  it("loads a provider at Gateway start only for refused chats and names them when it fails", async () => {
-    const cloud = JSON.stringify({
-      provider: "cloudbox",
-      settings: {},
-      executionMode: "worker-turn",
-    });
-    seedEnvironment("env-cloud", "worker-turn", cloud, "destroyed", "cloudbox");
-    seed("local", "local", null);
-    let loads = 0;
-    const start = () =>
-      migrateWorkerPlacementExecutionMode(state.env, {
-        config: {},
-        refusedOnly: true,
-        resolveRemoteExecProviders: async () => {
-          loads += 1;
-          throw new Error("plugin failed to load");
-        },
+  it("loads provider plugins at Gateway start only for refused chats, and a broken one holds back only its own", async () => {
+    useNoBundledPlugins();
+    try {
+      const loads = path.join(state.stateDir, "plugin-loads");
+      const plugins = ["broken", "healthy"].map((id) => {
+        const plugin = writePlugin({
+          id: `${id}-plugin`,
+          registration: `require("node:fs").appendFileSync(${JSON.stringify(loads)}, "${id} ");
+            ${id === "broken" ? 'throw new Error("register boom");' : ""}
+            api.registerWorkerProvider({
+              id: "${id}",
+              supportedExecutionModes: ["remote-exec"],
+              resolveAllocation: async () => ({ leaseId: "unused", sharedHost: false }),
+              provision: async () => { throw new Error("not called"); },
+              inspect: async () => ({ status: "unknown" }),
+              destroy: async () => {},
+            });`,
+        });
+        updatePluginManifest(plugin, { contracts: { workerProviders: [id] } });
+        const cloud = JSON.stringify({ provider: id, settings: {}, executionMode: "worker-turn" });
+        seedEnvironment(`env-${id}`, "worker-turn", cloud, "destroyed", id);
+        return plugin;
       });
-    expect(await start()).toEqual({ changes: [], warnings: [] });
-    expect(loads).toBe(0);
+      seed("local", "local", null);
+      const start = () =>
+        migrateWorkerPlacementExecutionMode(state.env, {
+          config: {
+            plugins: {
+              allow: plugins.map((plugin) => plugin.id),
+              load: { paths: plugins.map((plugin) => plugin.file) },
+              slots: { memory: "none" },
+            },
+          },
+          refusedOnly: true,
+        });
+      expect(await start()).toEqual({ changes: [], warnings: [] });
+      expect(fs.existsSync(loads)).toBe(false);
 
-    seed("cloud", "reclaimed", "worker-turn", undefined, "env-cloud");
-    seed("device", "reclaimed", "worker-turn");
-    const result = await start();
-    expect(loads).toBe(1);
-    expect(result.warnings).toEqual([
-      expect.stringMatching(
-        /provider\(s\) cloudbox \(plugin failed to load\) .*Affected chat\(s\): agent:main:cloud\./,
-      ),
-    ]);
-    expect(modes()).toEqual({ local: null, cloud: "worker-turn", device: "remote-exec" });
+      seed("broken", "reclaimed", "worker-turn", undefined, "env-broken");
+      seed("healthy", "reclaimed", "worker-turn", undefined, "env-healthy");
+      seed("device", "reclaimed", "worker-turn");
+      const result = await start();
+      expect(fs.readFileSync(loads, "utf8").trim().split(" ").toSorted()).toEqual([
+        "broken",
+        "healthy",
+      ]);
+      expect(result.warnings).toEqual([
+        expect.stringMatching(
+          /provider\(s\) broken at .*openclaw doctor --fix.*Affected chat\(s\): agent:main:broken\.$/,
+        ),
+      ]);
+      expect(modes()).toEqual({
+        local: null,
+        broken: "worker-turn",
+        healthy: "remote-exec",
+        device: "remote-exec",
+      });
+    } finally {
+      resetPluginLoaderTestStateForTest();
+      cleanupPluginLoaderFixturesForTest();
+    }
   });
 });
