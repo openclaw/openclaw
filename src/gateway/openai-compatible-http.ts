@@ -33,7 +33,7 @@ import {
   type ToolChoiceConstraint,
 } from "./openai-tool-choice.js";
 
-export const OPENAI_COMPATIBLE_SSE_KEEPALIVE_INTERVAL_MS = 15_000;
+const OPENAI_COMPATIBLE_SSE_KEEPALIVE_INTERVAL_MS = 15_000;
 
 type StreamError = { message: string; type: string; code?: string };
 type StreamResult = {
