@@ -221,7 +221,7 @@ export async function buildCliAssistantTranscriptUsage(params: {
     if (parentCost) {
       counters.cost = parentCost;
     }
-    let measured = Boolean(parentCost);
+    let measured = parentCost !== undefined && parentCost.status !== "unavailable";
     let partial = params.childUsage.incomplete || !parentCost || parentCost.status !== undefined;
     counters.contextUsage ??= { state: "unavailable" };
     let unmeasured = unmeasuredCacheInput(counters);
@@ -241,7 +241,7 @@ export async function buildCliAssistantTranscriptUsage(params: {
         counters.cacheWrite1h = (counters.cacheWrite1h ?? 0) + usage.cacheWrite1h;
       }
       if (cost) {
-        measured = true;
+        measured ||= cost.status !== "unavailable";
         partial ||= cost.status !== undefined;
         counters.cost.total += cost.total;
       } else {

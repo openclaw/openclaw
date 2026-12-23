@@ -200,6 +200,26 @@ it.each([
   expect(result.costUsd).toBeUndefined();
 });
 
+it("reports a combined turn as unavailable when no call has a known price", async () => {
+  const modelId = "unpriced-cli-child-test";
+  const provider = "claude-cli";
+  const config = sourcePricing(provider, modelId, {
+    input: 2,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    unpriced: ["cacheWrite"],
+  });
+  const result = await buildCliAssistantTranscriptUsage({
+    runParams: { provider, config },
+    modelId,
+    usage: { cacheWrite: 10 },
+    childUsage: { calls: [{ model: modelId, usage: { cacheWrite: 5 } }], incomplete: false },
+  });
+  expect(result.usage.cost).toMatchObject({ total: 0, status: "unavailable" });
+  expect(result.costUsd).toBeUndefined();
+});
+
 it("keeps a CLI turn's known subtotal without reporting it as the full cost", async () => {
   const modelId = "partial-cli-test";
   const provider = "claude-cli";

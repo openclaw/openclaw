@@ -94,7 +94,11 @@ it.each([
     tokens: { input: 1_008_000, cacheWrite: 3 },
     suffix: " · cache 0 cached / 3 new · est ≥$1.50",
   },
-  { name: "no known price", tokens: { cacheWrite: 3 }, suffix: " · cache 0 cached / 3 new" },
+  {
+    name: "no known price",
+    tokens: { cacheWrite: 3 },
+    suffix: " · cache 0 cached / 3 new · est ≥$0.50",
+  },
 ])("reports a turn with unpriced tokens and $name", async ({ tokens, suffix }) => {
   const rates = { input: 1, output: 0, cacheRead: 0, cacheWrite: 0 };
   const unpriced = normalizeUsage({

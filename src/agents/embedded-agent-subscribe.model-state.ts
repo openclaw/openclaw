@@ -125,15 +125,18 @@ export function createEmbeddedModelState(
     if (!hasObservedModelUsage(usage)) {
       return;
     }
-    const cost = usage.cost;
+    const { cost, costStatus } = usage;
     const next =
-      !usage.usageReport && pending && !hasNonzeroUsage(usage) ? { ...pending, cost } : usage;
+      !usage.usageReport && pending && !hasNonzeroUsage(usage)
+        ? { ...pending, cost, costStatus }
+        : usage;
     if (
       usage.usageReport?.state !== "unavailable" &&
       pending?.cost?.totalOrigin === "provider-billed" &&
       cost?.totalOrigin !== "provider-billed"
     ) {
       next.cost = pending.cost;
+      delete next.costStatus;
     }
     pending = next;
   };
