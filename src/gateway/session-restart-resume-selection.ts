@@ -17,7 +17,7 @@ import {
   resolveRootSubagentRequester,
   restartSessionOwnerKey,
 } from "../agents/subagents/registry/subagent-registry-read.js";
-import { resolveRestartResumeWriter } from "../config/sessions/session-restart-resume-scope.js";
+import { matchesRestartResumeWriter } from "../config/sessions/session-restart-resume-scope.js";
 import { restartResumeSkipReason } from "../config/sessions/session-run-lifecycle-projection.js";
 import { preparePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
 import { matchesSessionTranscriptRef } from "../config/sessions/transcript-store-identity.js";
@@ -78,11 +78,12 @@ export function resolveRestartSelectionForWrite(
   if (!operation || !isAgentRunResetAbortReason(operation.abortSignal.reason)) {
     return session;
   }
-  const writer = resolveRestartResumeWriter(entry);
+  const writer = entry.activeWriterRunId;
   const selected = writer ? session.independentRuns?.get(writer) : undefined;
   if (
     !writer ||
     !selected ||
+    !matchesRestartResumeWriter(entry, Boolean(selected.child)) ||
     getAgentRunContext(writer) !== selected.context ||
     getAgentRunContextOwnership(writer) !== selected.ownership ||
     !matchesSessionTranscriptRef(selected.context, session.sessionKey, entry.sessionId) ||

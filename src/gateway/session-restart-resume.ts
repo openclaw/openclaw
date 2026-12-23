@@ -237,7 +237,9 @@ async function persistRunningSessions(
                       session.interruptedOperation)));
             const recoverRetainedRequester = retainedRequesterRunId && !ownsCurrentRequester;
             const marker = createLiveRestartResumeMarker(entry, {
-              stagedWriter: Boolean(session.interruptedOperation && !recoverRetainedRequester),
+              stagedWriter: Boolean(
+                (session.interruptedOperation || session.liveChild) && !recoverRetainedRequester,
+              ),
               sourceRunId: recoverRetainedRequester
                 ? entry.resumeAfterRestart?.sourceRunId
                 : session.sourceRunId,

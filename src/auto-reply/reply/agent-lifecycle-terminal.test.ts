@@ -224,6 +224,16 @@ describe("createAgentLifecycleTerminalBackstop", () => {
     expect(data).not.toHaveProperty("errorObservation");
   });
 
+  it("keeps an explicit owner Stop when a backend reports a generic abort without a start event", () => {
+    const terminal = createTerminal({
+      resolveTerminationFields: () => ({ aborted: true, stopReason: "stop" }),
+    });
+    terminal.emit("end", { meta: { aborted: true, stopReason: "aborted" } });
+    const { data } = emitted();
+    expect(data.aborted).toBe(true);
+    expect(data).not.toHaveProperty("executionStarted");
+  });
+
   it.each(["preparation", "started", "reported"] as const)(
     "does not attribute a pre-start cancellation to the prior turn (%s)",
     (attempt) => {

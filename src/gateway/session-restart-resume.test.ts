@@ -623,6 +623,9 @@ it.each([
   "independent",
   "independent-during",
   "child",
+  "staged-child",
+  "finished-child",
+  "staged-nonchild",
   "retired-child",
   "new-arrival",
   "retired",
@@ -631,7 +634,10 @@ it.each([
 ] as const)("does not resume a reset backend while preserving other work (%s)", (timing) =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     setRuntimeConfigSnapshot({});
-    const child = timing === "child" || timing === "retired-child";
+    const staged = timing === "staged-child" || timing === "staged-nonchild";
+    const finished = timing === "finished-child";
+    const child =
+      timing === "child" || timing === "retired-child" || timing === "staged-child" || finished;
     const target = {
       agentId: "main",
       sessionKey: child
@@ -641,7 +647,8 @@ it.each([
     };
     const runId = "reset-backend";
     const otherId = "independent-backend";
-    const independent = child || timing === "independent" || timing === "independent-during";
+    const independent =
+      staged || child || timing === "independent" || timing === "independent-during";
     const requester = {
       kind: "channel-owner",
       sender: { channelId: "discord", accountId: "default", senderId: "111" },
@@ -653,7 +660,8 @@ it.each([
       lifecycleRevision: "current",
       sessionId: target.sessionId,
       updatedAt: 1,
-      lifecycleRunId: writer,
+      lifecycleRunId: staged || finished ? undefined : writer,
+      ...(finished ? { lastRunId: writer, status: "done" as const } : {}),
       activeWriterRunId: writer,
     });
     const { operation, release } = await withSessionTurn(target, async (active) => {
@@ -689,7 +697,14 @@ it.each([
       };
       const select = restartSelection.selectLiveRestartResumeSessions;
       using selection = vi.spyOn(restartSelection, "selectLiveRestartResumeSessions");
-      if (child || timing === "during" || timing === "independent-during" || late || retired) {
+      if (
+        staged ||
+        child ||
+        timing === "during" ||
+        timing === "independent-during" ||
+        late ||
+        retired
+      ) {
         selection.mockImplementationOnce(async (...args) => {
           const selected = await select(...args);
           expect([...selected.values()]).toContainEqual(
@@ -739,9 +754,9 @@ it.each([
       assert(queued);
       await persistRunningSessionsForRestart({ cfg: {} });
       expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual(
-        timing === "child"
+        timing === "child" || timing === "staged-child"
           ? { sourceRunId: otherId, operatorSource: requester }
-          : independent && !child
+          : independent && !child && !staged
             ? { sourceRunId: otherId }
             : undefined,
       );

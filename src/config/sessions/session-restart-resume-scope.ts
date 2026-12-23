@@ -30,10 +30,22 @@ export function hasCompletedPendingFinalDeliveryForRun(
   );
 }
 
-export function resolveRestartResumeWriter(
-  entry: Pick<InternalSessionEntry, "lifecycleRunId" | "activeWriterRunId">,
-): string | undefined {
-  return entry.lifecycleRunId === entry.activeWriterRunId ? entry.lifecycleRunId : undefined;
+export function matchesRestartResumeWriter(
+  entry: Pick<
+    InternalSessionEntry,
+    "lifecycleRunId" | "activeWriterRunId" | "lastRunId" | "resumeAfterRestart"
+  >,
+  liveChild: boolean,
+): boolean {
+  const writer = entry.activeWriterRunId;
+  if (!writer || entry.lifecycleRunId) {
+    return Boolean(writer && entry.lifecycleRunId === writer);
+  }
+  return (
+    liveChild &&
+    entry.lastRunId !== writer &&
+    (!entry.resumeAfterRestart || entry.resumeAfterRestart.sourceRunId === writer)
+  );
 }
 
 export function isCompletedRestartResumeSelection(
