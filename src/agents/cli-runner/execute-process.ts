@@ -416,7 +416,7 @@ export async function executeCliProcess(params: {
     });
   const onLaunch = runParams.beforePrompt ? signalSpawn : undefined;
   const assertLaunchCurrent = onLaunch ? runParams.assertCurrent : undefined;
-  if (!onLaunch) {
+  if (!onLaunch && !params.useManagedClaudeLiveSession) {
     signalSpawn();
   }
   const interruptedOutput = () => {
@@ -543,8 +543,11 @@ export async function executeCliProcess(params: {
           ? {
               liveSession: {
                 requiredGeneration: requiredLiveGeneration,
-                onProcessReused: () => {
-                  reusedLiveProcess = true;
+                onProcessActivated: (reused) => {
+                  reusedLiveProcess = reused;
+                  if (!onLaunch) {
+                    signalSpawn();
+                  }
                 },
               },
             }

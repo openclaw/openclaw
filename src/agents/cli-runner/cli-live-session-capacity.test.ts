@@ -81,7 +81,11 @@ async function settleWithSavedLogin(error: unknown): Promise<string[]> {
   return authProfiles.markAuthProfileFailure.mock.calls.map(([params]) => params.reason);
 }
 
-async function presentFailure(error: unknown, controlUi: boolean) {
+async function presentFailure(
+  error: unknown,
+  controlUi: boolean,
+  exec?: { started?: boolean; firstRefusedAtMs?: number },
+) {
   let notice: unknown;
   const result = await handleAgentExecutionError({
     turn: {
@@ -90,6 +94,7 @@ async function presentFailure(error: unknown, controlUi: boolean) {
       followupRun: {
         run: {
           sessionId: "session",
+          inputProvenance: exec && { kind: "internal_system", sourceTool: "exec" },
           internalEventExecution: {
             onTerminalEvent: (event: { data: Record<string, unknown> }) => {
               notice = event.data.errorNotice;
@@ -108,13 +113,16 @@ async function presentFailure(error: unknown, controlUi: boolean) {
       turnStartedAtMs: Date.now(),
     } as never,
     liveModelSwitchRetries: 0,
-    threadBusyRetry: { attempts: 0 },
-    nativeWorkStarted: false,
+    threadBusyRetry: { attempts: 0, firstRefusedAtMs: exec?.firstRefusedAtMs },
+    nativeWorkStarted: exec?.started ?? false,
     shouldSurfaceToControlUi: controlUi,
     timing: { logIfSlow: () => {} } as never,
     resolveVisibleReplyDelivery: async () => false,
     modelPatch: { fail: async () => {} },
   });
+  if (result.kind === "retry") {
+    return { retry: true, notice, message: undefined };
+  }
   return { message: result.kind === "final" ? result.payload.text : undefined, notice };
 }
 
@@ -135,11 +143,34 @@ describe("a local CLI live-session refusal versus a provider rate limit", () => 
     }
   });
 
-  it("explains the host's session limit instead of blaming the provider", async () => {
+  function refuseAtCapacity() {
     for (let index = 0; index < 16; index += 1) {
       expect(registerBusyLiveSession(`busy-${index}`)).toBeUndefined();
     }
-    const refusal = registerBusyLiveSession("over-limit");
+    return registerBusyLiveSession("over-limit");
+  }
+
+  it("retries only unstarted exec completions and explains when the host stays full", async ({
+    onTestFinished,
+  }) => {
+    const refusal = refuseAtCapacity();
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const waiting = presentFailure(refusal, true, {});
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(await waiting).toEqual({ retry: true, notice: undefined });
+    expect(await presentFailure(refusal, true, { started: true })).toMatchObject({
+      notice: LIVE_SESSION_LIMIT_COPY,
+    });
+    expect(
+      await presentFailure(refusal, true, { firstRefusedAtMs: Date.now() - 10 * 60_000 }),
+    ).toMatchObject({ notice: expect.stringContaining("check the process result") });
+  });
+
+  it("explains the host's session limit instead of blaming the provider", async () => {
+    const refusal = refuseAtCapacity();
 
     expect(refusal).toMatchObject({ reason: "overloaded", status: undefined });
     expect(await settleWithSavedLogin(refusal)).toEqual([]);
