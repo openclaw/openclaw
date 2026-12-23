@@ -1731,6 +1731,32 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     },
   );
 
+  it.runIf(process.platform !== "win32").each(["mawk", "gawk"])(
+    "checks the resolved %s target before using a mawk skill under AWKPATH",
+    async (target) => {
+      const bin = fixtureDir("mawk-bin-");
+      const resolvedPath = fs.realpathSync(executable(fixtureDir("awk-target-"), target));
+      fs.symlinkSync(resolvedPath, path.join(bin, "mawk"));
+      vi.stubEnv("PATH", bin);
+      vi.stubEnv("AWKPATH", fixtureDir("awk-search-"));
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "off", "deny", { main: { autoAllowSkills: true } }),
+      );
+      const args = ["-f", "rules.awk", "input.txt"];
+      const invoke = await runLocal({
+        security: "allowlist",
+        ask: "off",
+        command: ["mawk", ...args],
+        skillBinsCurrent: async () => [{ name: "mawk", resolvedPath }],
+      });
+      if (target === "mawk") {
+        expect(runArgv(invoke.runCommand)).toEqual([resolvedPath, ...args]);
+      } else {
+        expect(invoke.runCommand).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it.runIf(process.platform !== "win32").each([
     ["-i", "./lib.awk", "-f", "./rules.awk"],
     ["-f", "rules.awk", "-f", "lib.awk"],

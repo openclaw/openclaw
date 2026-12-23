@@ -530,7 +530,9 @@ async function resolveSegmentSatisfaction(params: {
     return "allowlist";
   }
   const argv = params.effectiveArgv;
+  const execution = resolveExecutionTargetResolution(params.segment.resolution);
   const program = resolveProgramFile(argv, normalizeExecutableToken(argv[0] ?? ""), {
+    resolvedExecutable: path.basename(execution?.resolvedRealPath ?? ""),
     sourceArgv: params.segment.argv,
     env: params.context.env,
   });
@@ -538,8 +540,8 @@ async function resolveSegmentSatisfaction(params: {
     return null;
   }
   const safe = await isSafeBinUsage({
-    argv: params.effectiveArgv,
-    resolution: resolveExecutionTargetResolution(params.segment.resolution),
+    argv,
+    resolution: execution,
     safeBins: params.context.safeBins,
     safeBinProfiles: params.context.safeBinProfiles,
     platform: params.context.platform,
