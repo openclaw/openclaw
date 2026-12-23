@@ -6,6 +6,7 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { callGateway as gatewayCall } from "../../gateway/call.js";
+import { readSessionRecovery } from "../../gateway/in-process-session-recovery.js";
 import { waitForGatewayDispatch } from "../../gateway/server-in-process-dispatch.js";
 import { GatewayTransportError } from "../../gateway/transport-error.js";
 import { createSessionVisibilityChecker } from "../../plugin-sdk/session-visibility.js";
@@ -17,10 +18,10 @@ import {
 import { buildAgentPeerSessionKey, resolveThreadSessionKeys } from "../../routing/session-key.js";
 import { createSessionConversationTestRegistry } from "../../test-utils/session-conversation-registry.js";
 import { finalizeAgentTools } from "../agent-tools.finalize.js";
+import type { RequesterOrigin } from "../requester-origin.js";
 import { wrapToolWithSessionReadInvocationPolicy } from "../session-read-invocation-policy.js";
 import { describeSessionLinkRule } from "../tool-description-presets.js";
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
-import { createSessionsHistoryTool } from "./sessions-history-tool.js";
 import {
   createSessionsSearchTool,
   SESSIONS_SEARCH_NO_MATCH_WARNING,
@@ -79,6 +80,7 @@ function createTool(params: {
   config?: OpenClawConfig;
   agentId?: string;
   agentSessionKey?: string;
+  agentThreadId?: string | number;
   sessionReadScopeKey?: string;
   sessionReadAgentOnly?: boolean;
   sandboxed?: boolean;
@@ -99,6 +101,7 @@ function createTool(params: {
     },
     agentId: params.agentId,
     agentSessionKey: params.agentSessionKey,
+    agentThreadId: params.agentThreadId,
     sessionReadScopeKey: params.sessionReadScopeKey,
     sessionReadAgentOnly: params.sessionReadAgentOnly,
     sandboxed: params.sandboxed,
@@ -164,39 +167,87 @@ describe("sessions_search tool", () => {
 
   const topic = "agent:main:telegram:group:-100001:topic:31";
   const sibling = "agent:main:telegram:group:-100001:topic:32";
+  const telegram: RequesterOrigin = {
+    sessionKey: topic,
+    accountId: "default",
+    messageProvider: "telegram",
+    chatType: "group",
+    conversationId: "-100001",
+    messageThreadId: 31,
+  };
+  const direct: RequesterOrigin = {
+    ...telegram,
+    sessionKey: "agent:main:main:thread:42001:77",
+    chatType: "direct",
+    conversationId: "42001",
+    messageThreadId: 77,
+  };
+  const slack: RequesterOrigin = {
+    sessionKey: "agent:main:slack:channel:c123",
+    accountId: "default",
+    messageProvider: "slack",
+    chatType: "channel",
+    conversationId: "C123",
+    groupSpace: "T111",
+  };
+  async function asCaller<T>(
+    run: () => Promise<T>,
+    requesterOrigin = telegram,
+    userTurnEntryId?: string,
+  ) {
+    const registry = captureActivePluginRegistrySnapshot();
+    try {
+      setActivePluginRegistry(createSessionConversationTestRegistry());
+      return await withGatewayToolCallerIdentity(
+        {
+          agentId: "main",
+          sessionKey: requesterOrigin.sessionKey,
+          requesterOrigin,
+          userTurnEntryId,
+        },
+        run,
+      );
+    } finally {
+      restoreActivePluginRegistrySnapshot(registry);
+    }
+  }
 
   it.each([
     [{}, 5],
     [{ limit: 25 }, 5],
     [{ sessionKey: "current", limit: 2 }, 2],
   ] as const)("bounds current recovery at the Gateway with %j", async (input, limit) => {
-    const { requests, result, tool } = await searchFixture(
-      {
-        config: fixtureConfig("all"),
-        agentSessionKey: topic,
-        results: [
-          hit({ sessionKey: sibling }),
-          ...Array.from({ length: 6 }, (_, n) =>
-            hit({ sessionKey: topic, messageId: `message-${n}` }),
-          ),
-        ],
-      },
-      { recoverCurrent: true, ...input },
+    const { requests, result, tool } = await asCaller(() =>
+      searchFixture(
+        {
+          config: fixtureConfig("all"),
+          agentSessionKey: topic,
+          results: [
+            hit({ sessionKey: sibling, role: "user" }),
+            hit({ sessionKey: topic }),
+            ...Array.from({ length: 6 }, (_, n) =>
+              hit({ sessionKey: topic, role: "user", messageId: `message-${n}` }),
+            ),
+          ],
+        },
+        { recoverCurrent: true, ...input },
+      ),
     );
     expect(requests.map(({ method, params }) => ({ method, params }))).toEqual([
-      {
-        method: "sessions.search",
-        params: { query: "text", limit, agentId: "main", sessionKeys: [topic] },
-      },
+      { method: "sessions.search", params: { limit, agentId: "main", sessionKeys: [topic] } },
     ]);
-    expect(result.details).toMatchObject({
-      results: Array.from({ length: limit }, () =>
-        expect.objectContaining({
-          sessionKey: topic,
-          sessionId: "session-main",
-          messageId: expect.any(String),
-        }),
-      ),
+    expect(readSessionRecovery(requests[0]?.params)).toMatchObject({
+      query: "text",
+      topic: { ...telegram, messageThreadId: "31" },
+    });
+    expect(result.details).toEqual({
+      results: Array.from({ length: limit }, () => ({
+        sessionKey: topic,
+        timestamp: 123,
+        role: "user",
+        snippet: "matching text",
+        score: 1,
+      })),
       truncated: true,
     });
     expect(tool.parameters).toMatchObject({ properties: { recoverCurrent: { type: "boolean" } } });
@@ -210,9 +261,8 @@ describe("sessions_search tool", () => {
     { agentSessionKey: topic, sessionReadAgentOnly: true },
     { agentSessionKey: topic, agentId: "work" },
   ])("refuses recovery without an eligible current topic: %j", async (options) => {
-    const { requests, result } = await searchFixture(
-      { config: fixtureConfig("all"), ...options },
-      { recoverCurrent: true },
+    const { requests, result } = await asCaller(() =>
+      searchFixture({ config: fixtureConfig("all"), ...options }, { recoverCurrent: true }),
     );
     expect(requests).toEqual([]);
     expect(result.details).toMatchObject({ status: "forbidden" });
@@ -247,6 +297,47 @@ describe("sessions_search tool", () => {
     expectSearch(requests, "main", [shared]);
     expect(tool.description).toContain('explicit main/global requests, use sessionKey: "current"');
   });
+
+  it.each([
+    ["main", "default", "t111"],
+    ["main", "second", "t222"],
+    ["home", "default", "t111"],
+  ])(
+    "refuses Slack workspace-qualified shared main (%s, %s, %s)",
+    async (mainKey, account, team) => {
+      const sessionKey = `agent:main:${mainKey}:account:${account}:team:${team}`;
+      const requests: CallGatewayRequest[] = [];
+      const tool = createTool({
+        config: { ...fixtureConfig("all"), session: { mainKey } },
+        agentSessionKey: sessionKey,
+        requests,
+        results: [hit({ sessionKey })],
+      });
+      await withGatewayToolCallerIdentity(
+        {
+          agentId: "main",
+          sessionKey,
+          requesterOrigin: {
+            ...slack,
+            sessionKey,
+            accountId: account,
+            groupSpace: team,
+            chatType: "direct",
+          },
+        },
+        async () => {
+          expect((await search(tool, { recoverCurrent: true })).details).toMatchObject({
+            status: "forbidden",
+          });
+          expect(requests).toEqual([]);
+          expect((await search(tool, { sessionKey: "current" })).details).toMatchObject({
+            results: [{ messageId: "message-1" }],
+          });
+        },
+      );
+      expectSearch(requests, "main", [sessionKey]);
+    },
+  );
 
   it("keeps global-session reads explicit when different conversations share a key", async () => {
     const requests: CallGatewayRequest[] = [];
@@ -298,37 +389,82 @@ describe("sessions_search tool", () => {
   });
 
   it.each([
-    [topic, 31],
-    ["agent:main:discord:channel:4321", "4321"],
-    ["agent:main:slack:channel:alpha:thread:3.21", "3.21"],
-  ] as const)(
-    "checks the active thread against its routed key: %s",
-    async (sessionKey, threadId) => {
-      const registry = captureActivePluginRegistrySnapshot();
-      try {
-        setActivePluginRegistry(createSessionConversationTestRegistry());
-        const requests: CallGatewayRequest[] = [];
-        const tool = createTool({
-          agentSessionKey: sessionKey,
-          requests,
-          results: [hit({ sessionKey })],
-        });
-        const recover = (messageThreadId: string | number) =>
-          withGatewayToolCallerIdentity(
-            { agentId: "main", sessionKey, requesterOrigin: { sessionKey, messageThreadId } },
-            () => search(tool, { recoverCurrent: true }),
-          );
-        expect((await recover("other")).details).toMatchObject({ status: "forbidden" });
-        expect(requests).toEqual([]);
-        expect((await recover(threadId)).details).toMatchObject({
-          results: [{ messageId: "message-1" }],
-        });
-        expect(requests.map((r) => r.params)).toEqual([
-          { agentId: "main", sessionKeys: [sessionKey], query: "text", limit: 5 },
-        ]);
-      } finally {
-        restoreActivePluginRegistrySnapshot(registry);
-      }
+    direct,
+    { ...direct, sessionKey: "agent:main:telegram:direct:42001:thread:42001:77" },
+    { ...direct, sessionKey: "agent:main:telegram:default:direct:42001:thread:42001:77" },
+    { ...slack, messageThreadId: "3.21", sessionKey: slack.sessionKey + ":thread:3.21" },
+    {
+      ...slack,
+      sessionKey: "agent:main:discord:channel:4321",
+      messageProvider: "discord",
+      conversationId: "4321",
+      messageThreadId: "4321",
+    },
+  ])("accepts only the active thread for $sessionKey", async (origin) => {
+    const requests: CallGatewayRequest[] = [];
+    const tool = createTool({ agentSessionKey: origin.sessionKey, requests });
+    const run = () => search(tool, { recoverCurrent: true });
+    for (const conflict of [
+      { messageThreadId: "other" },
+      { accountId: undefined },
+      { conversationId: undefined },
+      { messageProvider: undefined },
+    ]) {
+      expect((await asCaller(run, { ...origin, ...conflict })).details).toMatchObject({
+        status: "forbidden",
+      });
+    }
+    expect(requests).toEqual([]);
+    expect((await asCaller(run, origin)).details).toMatchObject({ results: [] });
+    expect(readSessionRecovery(requests[0]?.params)?.topic).toMatchObject({
+      ...origin,
+      messageThreadId: String(origin.messageThreadId),
+    });
+  });
+
+  it.each([
+    { ...direct, conversationId: "42002" },
+    { ...telegram, messageThreadId: 32 },
+    { ...direct, sessionKey: "agent:main:telegram:second:direct:42001:thread:42001:77" },
+    { ...direct, messageProvider: "slack" },
+    {
+      ...slack,
+      chatType: "direct" as const,
+      sessionKey: "agent:main:slack:direct:team:t111:user:u222",
+    },
+    { ...slack, messageThreadId: "3.21" },
+    {
+      ...slack,
+      sessionKey: "agent:main:slack:channel:team:t222:channel:c123:thread:3.21",
+      messageThreadId: "3.21",
+    },
+    { ...slack, sessionKey: slack.sessionKey + ":thread:3.21" },
+    { ...telegram, messageThreadId: undefined },
+  ])("refuses unverified or conflicting routes: %j", async (origin) => {
+    const { requests, result } = await asCaller(
+      () => searchFixture({ agentSessionKey: origin.sessionKey }, { recoverCurrent: true }),
+      origin,
+    );
+    expect(requests).toEqual([]);
+    expect(result.details).toMatchObject({ status: "forbidden" });
+  });
+
+  it.each([undefined, "3.21"])(
+    "requires stored root evidence for Slack reply anchors: %s",
+    async (messageThreadId) => {
+      const { requests } = await asCaller(
+        () =>
+          searchFixture(
+            { agentSessionKey: slack.sessionKey, agentThreadId: messageThreadId },
+            { recoverCurrent: true },
+          ),
+        { ...slack, messageThreadId },
+        "current-entry",
+      );
+      expect(readSessionRecovery(requests[0]?.params)?.topic).toMatchObject({
+        ...slack,
+        rootEntryId: "current-entry",
+      });
     },
   );
 
@@ -343,49 +479,26 @@ describe("sessions_search tool", () => {
       ),
     ).toMatchObject(denied);
     for (const policy of [{ sessionReadScopeKey: sibling }, { sessionReadAgentOnly: true }]) {
-      expect(await recover(wrapToolWithSessionReadInvocationPolicy(tool, policy))).toMatchObject(
-        denied,
-      );
+      expect(
+        await asCaller(() => recover(wrapToolWithSessionReadInvocationPolicy(tool, policy))),
+      ).toMatchObject(denied);
     }
     expect(requests).toEqual([]);
   });
 
-  it("keeps a bounded history read anchored to the hit even with stray sibling results", async () => {
-    const requests: CallGatewayRequest[] = [];
-    const options = {
-      config: fixtureConfig("all"),
+  it("keeps history anchors only on ordinary searches", async () => {
+    const tool = createTool({
       agentSessionKey: topic,
-      callGateway: async <T>(request: CallGatewayRequest): Promise<T> => {
-        requests.push(request);
-        if (request.method === "sessions.search") {
-          return { results: [hit({ sessionKey: sibling }), hit({ sessionKey: topic })] } as T;
-        }
-        if (request.method === "sessions.resolve") {
-          return { key: topic, agentId: "main" } as T;
-        }
-        return { messages: [] } as T;
-      },
-    };
-    const result = await search(createSessionsSearchTool(options), { recoverCurrent: true });
-    const { results } = result.details as {
-      results: Array<{ sessionKey: string; sessionId: string; messageId: string }>;
-    };
-    expect(results).toHaveLength(1);
-    const { sessionKey, messageId, sessionId } = results[0]!;
-    await createSessionsHistoryTool(options).execute("read", {
-      sessionKey,
-      messageId,
-      sessionId,
-      limit: 4,
+      results: [hit({ sessionKey: topic, role: "user" })],
     });
-    expect(requests.at(-1)).toMatchObject({
-      method: "chat.history",
-      params: {
-        sessionKey: topic,
-        messageId: "message-1",
-        sessionId: "session-main",
-        limit: 4,
-      },
+    const recover = () => search(tool, { recoverCurrent: true });
+    expect((await recover()).details).toMatchObject({ status: "forbidden" });
+    const scoped = await asCaller(recover);
+    expect(scoped.details).toMatchObject({ results: [{ snippet: "matching text" }] });
+    expect(scoped.details).not.toHaveProperty("results.0.messageId");
+    expect(scoped.details).not.toHaveProperty("results.0.sessionId");
+    expect((await search(tool, { sessionKey: "current" })).details).toMatchObject({
+      results: [{ sessionId: "session-main", messageId: "message-1" }],
     });
   });
 
@@ -402,7 +515,9 @@ describe("sessions_search tool", () => {
     );
     await expect(search(tool, { recoverCurrent: "true" })).rejects.toThrow(/recoverCurrent/);
     expect(requests).toEqual([]);
-    expect((await search(tool, { recoverCurrent: true })).details).toMatchObject({ results: [] });
+    expect((await asCaller(() => search(tool, { recoverCurrent: true }))).details).toMatchObject({
+      results: [],
+    });
     expect(requests).toHaveLength(1);
     for (const params of [{}, { recoverCurrent: false, sessionKey: sibling }]) {
       expect((await search(tool, params)).details).toMatchObject({
@@ -560,7 +675,9 @@ describe("sessions_search tool", () => {
             throw failure;
           },
         });
-        await expect(search(recovery, { recoverCurrent: true })).rejects.toMatchObject({
+        await expect(
+          asCaller(() => search(recovery, { recoverCurrent: true })),
+        ).rejects.toMatchObject({
           message: expect.stringMatching(/Retry sessions_search with recoverCurrent: true/),
           cause: failure,
         });

@@ -1,6 +1,8 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expressionBuilder, sql, type Compilable, type InferResult } from "kysely";
 import { admitStoreSearch } from "../../infra/database-engine/adapters.js";
 import { DatabaseSearchCapabilityUnavailableError } from "../../infra/database-engine/capability-unavailable.js";
+import { jsonPathValue, jsonType } from "../../infra/database-engine/json-values.js";
 import { engineStringPosition } from "../../infra/database-engine/scalar.js";
 import { hasFullTextWordTokens } from "../../infra/database-engine/text-tokens.worker.js";
 import {
@@ -44,6 +46,9 @@ import type {
   SessionTranscriptSearchReadResult,
   SessionTranscriptSearchResult,
 } from "./session-transcript-search.types.js";
+import { transcriptEventJsonSql } from "./transcript-payload-read.js";
+
+const RECOVERY_WINDOW = 256;
 
 export function searchSessionTranscriptsReadOnlySync(
   params: SessionTranscriptSearchParams,
@@ -173,6 +178,126 @@ function* readSessionTranscriptSearch(
     .$if(params.sessionId !== undefined, (builder) =>
       builder.where("session_id", "=", params.sessionId!),
     );
+  const topic = params.recoveryTopic;
+  let recoveryIds: number[] | undefined;
+  let recoveryTruncated = false;
+  if (topic) {
+    if (
+      params.sessionKeys?.length !== 1 ||
+      params.sessionKeys[0] !== topic.sessionKey ||
+      filtered
+    ) {
+      return { found: false, hits: [], truncated: false };
+    }
+    const candidates = db
+      .selectFrom("session_transcript_fts_rows as mapped")
+      .innerJoin(selectedWindows.as("window"), "window.session_id", "mapped.session_id")
+      .innerJoin("transcript_event_identities as identity", (join) =>
+        join
+          .onRef("identity.session_id", "=", "mapped.session_id")
+          .onRef("identity.event_id", "=", "mapped.message_id"),
+      )
+      .innerJoin("session_transcript_active_events as active", (join) =>
+        join
+          .onRef("active.session_id", "=", "identity.session_id")
+          .onRef("active.event_seq", "=", "identity.seq"),
+      )
+      .innerJoin("session_transcript_index_state as state", "state.session_id", "mapped.session_id")
+      .where("state.needs_rebuild", "=", 0)
+      .where((eb) =>
+        eb.not(
+          eb.exists(
+            eb
+              .selectFrom("session_transcript_cold_archives as cold")
+              .select("cold.session_id")
+              .whereRef("cold.session_id", "=", "mapped.session_id"),
+          ),
+        ),
+      )
+      .where("active.context_eligible", "=", 1)
+      .select(["mapped.id", "identity.session_id", "identity.seq", "identity.event_id"])
+      .orderBy("mapped.id", "desc")
+      .limit(RECOVERY_WINDOW + 1);
+    const event = transcriptEventJsonSql(connection, "event");
+    const originPath = sql.val("$.message.__openclaw.requesterOrigin");
+    const events = db
+      .selectFrom(candidates.as("candidate"))
+      .innerJoin("transcript_events as event", (join) =>
+        join
+          .onRef("event.session_id", "=", "candidate.session_id")
+          .onRef("event.seq", "=", "candidate.seq"),
+      )
+      .select((eb) => [
+        "candidate.id",
+        "candidate.event_id",
+        eb
+          .case()
+          .when(
+            eb.and([
+              eb("event.message_role", "=", "user"),
+              eb(jsonType(connection, event, originPath), "=", "object"),
+            ]),
+          )
+          .then(jsonPathValue(connection, event, originPath, "json"))
+          .else(null)
+          .end()
+          .as("origin"),
+      ])
+      .$if(Boolean(topic.rootEntryId), (builder) =>
+        builder.select((eb) => [
+          jsonPathValue(connection, event, eb.val("$.message.__openclaw.transport.messageId")).as(
+            "messageId",
+          ),
+          jsonPathValue(connection, event, eb.val("$.message.__openclaw.transport.replyToId")).as(
+            "replyToId",
+          ),
+        ]),
+      )
+      .orderBy("candidate.id", "desc");
+    const rows = executeSqliteQuerySync(connection, events).rows;
+    recoveryTruncated = rows.length > RECOVERY_WINDOW;
+    recoveryIds = [];
+    let verified = !topic.rootEntryId;
+    for (const row of rows.slice(0, RECOVERY_WINDOW)) {
+      if (!row.origin) {
+        continue;
+      }
+      const origin: unknown = JSON.parse(row.origin);
+      if (
+        !isRecord(origin) ||
+        origin.sessionKey !== topic.sessionKey ||
+        origin.messageProvider !== topic.messageProvider ||
+        origin.accountId !== topic.accountId ||
+        origin.chatType !== topic.chatType ||
+        origin.conversationId !== topic.conversationId ||
+        origin.groupSpace !== topic.groupSpace
+      ) {
+        continue;
+      }
+      const thread =
+        typeof origin.messageThreadId === "number" && Number.isSafeInteger(origin.messageThreadId)
+          ? String(origin.messageThreadId)
+          : origin.messageThreadId;
+      if (topic.rootEntryId) {
+        if (
+          !row.messageId ||
+          row.replyToId != null ||
+          (thread !== undefined && thread !== row.messageId)
+        ) {
+          continue;
+        }
+        if (row.event_id === topic.rootEntryId && thread === topic.messageThreadId) {
+          verified = true;
+        }
+      } else if (thread !== topic.messageThreadId) {
+        continue;
+      }
+      recoveryIds.push(row.id);
+    }
+    if (!verified || !recoveryIds.length) {
+      return { found: true, hits: [], truncated: recoveryTruncated };
+    }
+  }
   const cold = db
     .selectFrom("session_transcript_cold_archives as cold")
     .innerJoin(selectedWindows.as("window"), "window.session_id", "cold.session_id");
@@ -289,6 +414,11 @@ function* readSessionTranscriptSearch(
             .crossJoin("session_transcript_fts")
       )
         .where("mapped.id", "=", fullText.identity(textIndex))
+        .$if(recoveryIds !== undefined, (builder) =>
+          builder
+            .where("mapped.id", "in", sqliteNumberSet(recoveryIds!))
+            .where("role", "=", "user"),
+        )
         .whereRef("window.session_id", "=", "mapped.session_id")
         .where((eb) =>
           eb.not(
@@ -675,7 +805,7 @@ function* readSessionTranscriptSearch(
   return {
     found: true,
     hits: hits.slice(0, limit),
-    truncated: hits.length > limit || scanTruncated,
+    truncated: hits.length > limit || scanTruncated || recoveryTruncated,
     ...(archivedTranscriptsExcluded > 0 ? { archivedTranscriptsExcluded } : {}),
   };
 }

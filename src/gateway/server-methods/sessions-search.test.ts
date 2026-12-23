@@ -31,6 +31,7 @@ vi.mock("../../config/sessions/targets-runtime.js", async (importOriginal) => ({
     resolveExistingAgentSessionStoreTargetsAsyncMock(...args),
 }));
 
+import { bindSessionRecovery } from "../in-process-session-recovery.js";
 import { gatewayWithRole } from "../operator-role.test-support.js";
 import { expectRpcError } from "./rpc-response.test-support.js";
 import { sessionReadHandlers } from "./sessions-read.js";
@@ -132,6 +133,29 @@ describe("sessions.search gateway method", () => {
     readSessionEntrySummariesMock.mockResolvedValue([]);
     resolveExistingAgentSessionStoreTargetsAsyncMock.mockReset();
     resolveExistingAgentSessionStoreTargetsAsyncMock.mockResolvedValue([]);
+  });
+
+  it("keeps the search term and topic together across authorization or rejects a detached request", async () => {
+    const topic = {
+      sessionKey: "agent:main:telegram:group:-100001:topic:31",
+      messageProvider: "telegram",
+      chatType: "group",
+      accountId: "default",
+      conversationId: "-100001",
+      messageThreadId: "31",
+    };
+    const request = bindSessionRecovery({ agentId: "main", query: "needle", limit: 5 }, topic);
+    expect((await callSearch(structuredClone(request))).mock.calls[0]?.[0]).toBe(false);
+    expect(searchSessionTranscriptsMock).not.toHaveBeenCalled();
+    expect((await callSearch(request)).mock.calls[0]?.[0]).toBe(true);
+    expect(searchSessionTranscriptsMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        query: "needle",
+        sessionKeys: [topic.sessionKey],
+        limit: 5,
+        recoveryTopic: topic,
+      }),
+    );
   });
 
   it("finds visible rows in a cold retired main store without an explicit key filter", async () => {

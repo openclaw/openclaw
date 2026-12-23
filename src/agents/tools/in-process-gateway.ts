@@ -10,6 +10,7 @@ import type { AgentRuntimeIdentity } from "../../gateway/agent-runtime-identity-
 import type { CallGatewayOptions } from "../../gateway/call.js";
 import { withInProcessAgentRuntimeIdentity } from "../../gateway/in-process-agent-runtime-identity.js";
 import { readInProcessSessionDeliveryGeneration } from "../../gateway/in-process-session-delivery.js";
+import { readSessionRecovery } from "../../gateway/in-process-session-recovery.js";
 import {
   bindInProcessSubagentResume,
   readInProcessSubagentResume,
@@ -242,6 +243,9 @@ async function callAgentToolGatewayRequestBound<T>(
   const scopes =
     request.scopes ?? resolveLeastPrivilegeOperatorScopesForMethod(method, request.params);
   if (forceTransport || !getInProcessGatewayRequestContext(boundGateway?.resolve)) {
+    if (readSessionRecovery(request.params)) {
+      throw new Error("Conversation recovery requires its admitted in-process Gateway.");
+    }
     if (request.agentToolCaller?.requesterOrigin) {
       throw new Error("Requester provenance requires trusted in-process Gateway dispatch.");
     }

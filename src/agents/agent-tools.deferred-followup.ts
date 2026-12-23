@@ -19,7 +19,7 @@ const TOOL_FOLLOWUPS = [
     "sessions_search",
     "sessions_history",
     "Search visible past sessions for matching user and assistant text.",
-    "Search visible past sessions for matching user and assistant text. Follow up with sessions_history only if needed, using a returned sessionKey, sessionId, and messageId with a small limit for neighboring context.",
+    "Search visible past sessions for matching user and assistant text. Follow up with sessions_history only for ordinary searches, not recovery. Use the returned sessionKey, sessionId, and messageId with a small limit.",
   ],
   [
     "conversations_send",

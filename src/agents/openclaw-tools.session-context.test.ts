@@ -327,7 +327,7 @@ describe("openclaw session lookup context", () => {
     });
   });
 
-  it("keeps recovery on the assembled tool's active thread without a Gateway caller", async () => {
+  it("refuses assembled recovery without an admitted origin even on a matching thread", async () => {
     setEmbeddedMode(true);
     const runSessionKey = "agent:research:slack:channel:alpha:thread:3.21";
     const lookup = { query: "needle", recoverCurrent: true };
@@ -339,10 +339,8 @@ describe("openclaw session lookup context", () => {
       });
     await expectForbidden(build("other"), "sessions_search", lookup);
     expect(embeddedGatewayCalls).not.toHaveBeenCalled();
-    await expect(build("3.21")("sessions_search", lookup)).resolves.toMatchObject({
-      details: { results: [] },
-    });
-    expectGateway("sessions.search", { sessionKeys: [runSessionKey], limit: 5 });
+    await expectForbidden(build("3.21"), "sessions_search", lookup);
+    expect(embeddedGatewayCalls).not.toHaveBeenCalled();
   });
 
   it("binds nested session lookups to the durable caller", async () => {

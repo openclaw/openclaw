@@ -84,6 +84,120 @@ async function searchFixture(
   };
 }
 
+it("recovers only attributable user turns in a mixed transcript after reopening the store", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const sessionKey = "agent:main:telegram:group:-100001:topic:31";
+    const scope = { agentId: "main", storePath: state.statePath("mixed.sqlite"), env: state.env };
+    const topic = {
+      sessionKey,
+      messageProvider: "telegram",
+      accountId: "first",
+      conversationId: "-100001",
+      chatType: "group",
+      messageThreadId: "31",
+    };
+    const origins = [
+      topic,
+      ...Array.from({ length: 247 }, () => undefined),
+      { ...topic, messageThreadId: 31 },
+      { ...topic, messageThreadId: 32 },
+      { ...topic, accountId: "second" },
+      { ...topic, conversationId: "-100002" },
+      { ...topic, sessionKey: "agent:main:other" },
+      { ...topic, messageProvider: "other" },
+      { ...topic, chatType: "direct" },
+      undefined,
+      topic,
+    ];
+    await replaceTranscriptEvents({ ...scope, sessionKey, sessionId: "mixed" }, [
+      { type: "session", id: "mixed", version: 3 },
+      ...origins.map((requesterOrigin, index) =>
+        timedMessageEvent(`turn-${index}`, index ? `turn-${index - 1}` : null, index + 1, {
+          role: index === origins.length - 1 ? "assistant" : "user",
+          content:
+            index === 0 ? "needle older" : index === 248 ? "needle approved" : "needle excluded",
+          ...(requesterOrigin ? { __openclaw: { requesterOrigin } } : {}),
+        }),
+      ),
+    ]);
+    await waitForSessionTranscriptIndexReconcile({
+      agentId: "main",
+      path: scope.storePath,
+      env: state.env,
+    });
+    await closeOpenClawAgentDatabaseByPathAsync(scope.storePath, "main");
+    const request = { ...scope, query: "needle", sessionKeys: [sessionKey] };
+    expect((await searchSessionTranscripts({ ...request, query: "older" })).hits).toMatchObject([
+      { messageId: "turn-0" },
+    ]);
+    expect(
+      (await searchSessionTranscripts({ ...request, query: "excluded" })).hits.length,
+    ).toBeGreaterThan(1);
+    const recovery = { ...request, recoveryTopic: topic, limit: 1 };
+    expect(await searchSessionTranscripts(recovery)).toMatchObject({
+      truncated: true,
+      hits: [{ messageId: "turn-248", snippet: "needle approved" }],
+    });
+    expect((await searchSessionTranscripts({ ...recovery, query: "older" })).hits).toEqual([]);
+    expect((await searchSessionTranscripts({ ...recovery, query: "excluded" })).hits).toEqual([]);
+  });
+});
+
+it("separates Slack channel roots from replies even when their timestamps coincide", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const sessionKey = "agent:main:slack:channel:c123";
+    const scope = { agentId: "main", storePath: state.statePath("room.sqlite"), env: state.env };
+    const topic = {
+      sessionKey,
+      messageProvider: "slack",
+      chatType: "channel",
+      accountId: "default",
+      groupSpace: "T111",
+      conversationId: "C123",
+    };
+    const turns = [
+      { messageId: "1.21" },
+      { messageId: "2.21", threadId: "2.21" },
+      { messageId: "3.21", threadId: "3.21", replyToId: "3.21" },
+      { messageId: "4.21", threadId: "3.21", replyToId: "3.21" },
+    ];
+    await replaceTranscriptEvents({ ...scope, sessionKey, sessionId: "room" }, [
+      { type: "session", id: "room", version: 3 },
+      ...turns.map((transport, i) =>
+        timedMessageEvent(transport.messageId, turns[i - 1]?.messageId ?? null, i + 1, {
+          role: "user",
+          content: "needle",
+          __openclaw: {
+            transport,
+            requesterOrigin: { ...topic, messageThreadId: transport.threadId },
+          },
+        }),
+      ),
+    ]);
+    await waitForSessionTranscriptIndexReconcile({
+      agentId: "main",
+      path: scope.storePath,
+      env: state.env,
+    });
+    for (const turn of turns) {
+      const result = await searchSessionTranscripts({
+        ...scope,
+        sessionKeys: [sessionKey],
+        query: "needle",
+        order: "recent",
+        recoveryTopic: {
+          ...topic,
+          messageThreadId: turn.threadId,
+          rootEntryId: turn.messageId,
+        },
+      });
+      expect(result.hits.map((hit) => hit.messageId)).toEqual(
+        turn.replyToId ? [] : ["2.21", "1.21"],
+      );
+    }
+  });
+});
+
 it("reenters the cold projection writer and keeps search independent of foreground readers", async (context) => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const { storePath, database, request } = await searchFixture(

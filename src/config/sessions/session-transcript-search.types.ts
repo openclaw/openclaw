@@ -13,7 +13,19 @@ export type SessionTranscriptSearchReadResult = Omit<SessionTranscriptSearchResu
   found: boolean;
 };
 
+export type SessionRecoveryTopic = Readonly<{
+  sessionKey: string;
+  messageProvider: string;
+  accountId: string;
+  chatType: string;
+  conversationId: string;
+  messageThreadId?: string;
+  groupSpace?: string;
+  rootEntryId?: string;
+}>;
+
 export type SessionTranscriptSearchParams = {
+  recoveryTopic?: SessionRecoveryTopic;
   agentId: string;
   env?: NodeJS.ProcessEnv;
   limit?: number;

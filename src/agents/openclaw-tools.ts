@@ -711,7 +711,7 @@ function* createOpenClawToolsSteps(
     }),
     createSessionsSearchTool({
       ...sessionLookupToolOptions,
-      agentThreadId: options?.agentThreadId ?? options?.currentThreadTs,
+      agentThreadId: options?.agentThreadId,
       agentId: sessionAgentId,
       sessionReadScopeKey: options?.sessionReadScopeKey,
       sessionReadAgentOnly,

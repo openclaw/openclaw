@@ -64,7 +64,7 @@ export function previousSearchDeclaration<
     !isDeepStrictEqual(properties.recoverCurrent, {
       type: "boolean",
       description:
-        "Search only this conversation for a missing detail. Omit sessionKey. At most 5 hits; never falls back to other chats.",
+        "Find verified user snippets in the current topic. Omit sessionKey. At most 5 hits; never falls back to other chats.",
     })
   ) {
     return undefined;
@@ -78,7 +78,7 @@ export function previousSearchDeclaration<
   search.description = search.description
     .slice(introduction.length)
     .replace(
-      "Follow up with sessions_history only if needed, using a returned sessionKey, sessionId, and messageId with a small limit for neighboring context.",
+      "Follow up with sessions_history only for ordinary searches, not recovery. Use the returned sessionKey, sessionId, and messageId with a small limit.",
       "Follow up with sessions_history using a returned sessionKey, sessionId, and messageId for neighboring context.",
     );
   return search;

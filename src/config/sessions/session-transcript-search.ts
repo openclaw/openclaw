@@ -49,6 +49,9 @@ export async function searchSessionTranscripts(
     { assertCurrent() {}, authorize() {} },
   );
   if (memory) {
+    if (params.recoveryTopic) {
+      return { hits: [], indexing: false, truncated: false };
+    }
     const query = { type: "session.history.search" as const, input: structuredClone(params) };
     if (memory.binding?.agentId === memory.agentId && memory.binding.path === memory.path) {
       return memory.binding.actor.storage!.read(query, memory.authority);

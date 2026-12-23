@@ -12,7 +12,9 @@ import {
   transcriptSearchPhrases,
   type Phrase,
 } from "../../config/sessions/session-transcript-search-tokens.js";
+import type { SessionRecoveryTopic } from "../../config/sessions/session-transcript-search.types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { bindSessionRecovery } from "../../gateway/in-process-session-recovery.js";
 import { isGatewayTransportError } from "../../gateway/transport-error.js";
 import { jsonUtf8Bytes } from "../../infra/json-utf8-bytes.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -20,9 +22,11 @@ import { renderCreatorReadAudienceRefusal } from "../../plugin-sdk/session-visib
 import {
   isIncognitoSessionKey,
   parseAgentSessionKey,
+  parseSessionDeliveryRoute,
   parseThreadSessionSuffix,
 } from "../../routing/session-key.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
+import type { RequesterOrigin } from "../requester-origin.js";
 import { optionalPositiveIntegerSchema, requesterProfileSchema } from "../schema/typebox.js";
 import { getSessionReadInvocationPolicy } from "../session-read-invocation-policy.js";
 import {
@@ -120,7 +124,7 @@ const SessionsSearchToolSchema = Type.Object({
   sessionKey: Type.Optional(Type.String()),
   recoverCurrent: Type.Optional(
     Type.Boolean({
-      description: `Search only this conversation for a missing detail. Omit sessionKey. At most ${RECOVERY_LIMIT} hits; never falls back to other chats.`,
+      description: `Find verified user snippets in the current topic. Omit sessionKey. At most ${RECOVERY_LIMIT} hits; never falls back to other chats.`,
     }),
   ),
   limit: optionalPositiveIntegerSchema({
@@ -227,23 +231,84 @@ function capSearchHits(
   return { items: selected, truncated: false };
 }
 
-function matchesRecoveryThread(
+function resolveRecoveryTopic(
   key: string,
   bound: string | number | undefined,
-  origin: string | number | null | undefined,
-): boolean {
-  if (bound == null && origin == null) {
-    return true;
+  origin: RequesterOrigin | undefined,
+  entry: string | (() => string | undefined) | undefined,
+): SessionRecoveryTopic | undefined {
+  if (
+    origin?.sessionKey !== key ||
+    !origin.messageProvider ||
+    !origin.accountId ||
+    !origin.chatType ||
+    !origin.conversationId
+  ) {
+    return undefined;
   }
-  const thread = normalizeOptionalStringifiedId(bound ?? origin);
-  if (!thread || (origin != null && thread !== normalizeOptionalStringifiedId(origin))) {
-    return false;
+  const { messageProvider, accountId, chatType, conversationId } = origin;
+  const messageThreadId = normalizeOptionalStringifiedId(origin.messageThreadId);
+  if (
+    (bound != null && normalizeOptionalStringifiedId(bound) !== messageThreadId) ||
+    (origin.messageThreadId != null && !messageThreadId)
+  ) {
+    return undefined;
+  }
+  const topic = {
+    sessionKey: key,
+    messageProvider,
+    accountId,
+    chatType,
+    conversationId,
+    messageThreadId,
+    groupSpace: origin.groupSpace ?? undefined,
+  };
+  const suffix = parseThreadSessionSuffix(key);
+  const delivery = parseSessionDeliveryRoute(key);
+  if (
+    delivery &&
+    (delivery.channel !== messageProvider ||
+      (delivery.accountId && delivery.accountId !== accountId))
+  ) {
+    return undefined;
+  }
+  if (chatType === "direct" && messageProvider === "telegram") {
+    return messageThreadId &&
+      suffix.threadId === `${conversationId}:${messageThreadId}` &&
+      (!delivery || (delivery.peerKind === "direct" && delivery.peerId === conversationId))
+      ? topic
+      : undefined;
   }
   const route = resolveSessionConversationRef(key, { bundledFallback: false });
-  const routedThread = route?.threadId ?? parseThreadSessionSuffix(key).threadId;
-  return routedThread
-    ? routedThread === thread
-    : route?.kind === "channel" && route.rawId === thread;
+  if (messageProvider === "slack" && chatType !== "direct") {
+    const room = route?.baseConversationId.toLowerCase();
+    const workspaceRoom =
+      origin.groupSpace && `team:${origin.groupSpace}:channel:${conversationId}`.toLowerCase();
+    if (!room || (room !== conversationId.toLowerCase() && room !== workspaceRoom)) {
+      return undefined;
+    }
+    if (!suffix.threadId) {
+      const rootEntryId = typeof entry === "function" ? entry() : entry;
+      return rootEntryId ? { ...topic, rootEntryId } : undefined;
+    }
+  }
+  const routedThread = route?.threadId ?? suffix.threadId;
+  if (!messageThreadId || (route && route.channel !== messageProvider)) {
+    return undefined;
+  }
+  if (
+    messageProvider === "telegram" &&
+    (route?.baseConversationId !== conversationId || chatType !== "group")
+  ) {
+    return undefined;
+  }
+  return (
+    routedThread
+      ? routedThread === messageThreadId
+      : route?.kind === "channel" && route.rawId === messageThreadId
+  )
+    ? topic
+    : undefined;
 }
 
 export function createSessionsSearchTool(opts?: {
@@ -301,6 +366,7 @@ export function createSessionsSearchTool(opts?: {
           a2aPolicy,
           creatorReads,
         } = await resolveSessionReadToolContext(opts, gatewayCall);
+        let recoveryTopic: SessionRecoveryTopic | undefined;
         if (recoverCurrent) {
           if (inputKey && inputKey !== "current") {
             throw new ToolInputError("Omit sessionKey when using recoverCurrent");
@@ -309,6 +375,15 @@ export function createSessionsSearchTool(opts?: {
           const parsed = parseAgentSessionKey(key);
           const caller = getGatewayToolCallerIdentity();
           const inherited = getSessionReadInvocationPolicy();
+          recoveryTopic =
+            key && parsed
+              ? resolveRecoveryTopic(
+                  key,
+                  opts?.agentThreadId,
+                  caller?.requesterOrigin,
+                  caller?.userTurnEntryId,
+                )
+              : undefined;
           if (
             !key ||
             !parsed ||
@@ -316,12 +391,9 @@ export function createSessionsSearchTool(opts?: {
             isSessionToolMainAlias(parsed.rest, { mainKey, alias }) ||
             isIncognitoSessionKey(key) ||
             (opts?.agentId && opts.agentId !== parsed.agentId) ||
-            (caller && (caller.sessionKey !== key || caller.agentId !== parsed.agentId)) ||
-            !matchesRecoveryThread(
-              key,
-              opts?.agentThreadId,
-              caller?.requesterOrigin?.messageThreadId,
-            ) ||
+            caller?.sessionKey !== key ||
+            caller.agentId !== parsed.agentId ||
+            !recoveryTopic ||
             (opts?.sessionReadScopeKey !== undefined && opts.sessionReadScopeKey !== key) ||
             inherited?.sessionReadAgentOnly ||
             (inherited?.sessionReadScopeKey !== undefined && inherited.sessionReadScopeKey !== key)
@@ -442,6 +514,16 @@ export function createSessionsSearchTool(opts?: {
             sessionTarget.expectedSessionId = access.expectedSessionId;
           }
         }
+        if (
+          recoveryTopic &&
+          (sessionTarget?.key !== recoveryTopic.sessionKey ||
+            sessionTarget.agentId !== requesterAgentId)
+        ) {
+          return jsonResult({
+            status: "forbidden",
+            error: "Cannot verify the current conversation. Ask for the missing detail.",
+          });
+        }
         const runSearch = () =>
           gatewayCall<{
             results?: GatewaySearchHit[];
@@ -451,29 +533,31 @@ export function createSessionsSearchTool(opts?: {
           }>({
             method: "sessions.search",
             timeoutMs: 90_000,
-            params: {
-              query,
-              limit: recoverCurrent ? limit : SESSIONS_SEARCH_MAX_LIMIT,
-              ...(sessionTarget
-                ? {
-                    agentId: sessionTarget.agentId,
-                    sessionKeys: [sessionTarget.key],
-                  }
-                : {
-                    recall: {
-                      requesterAgentId,
-                      requesterSessionKey: effectiveRequesterKey,
-                      visibility,
-                      mainSessionKey,
-                      restrictToSpawned,
-                      agentToAgent: {
-                        enabled: a2aPolicy.enabled,
-                        allow: cfg.tools?.agentToAgent?.allow,
-                      },
-                      ...(opts?.sandboxed ? { sandboxed: true } : {}),
-                    },
-                  }),
-            },
+            params: recoveryTopic
+              ? bindSessionRecovery({ query, limit, agentId: requesterAgentId }, recoveryTopic)
+              : {
+                  query,
+                  limit: SESSIONS_SEARCH_MAX_LIMIT,
+                  ...(sessionTarget
+                    ? {
+                        agentId: sessionTarget.agentId,
+                        sessionKeys: [sessionTarget.key],
+                      }
+                    : {
+                        recall: {
+                          requesterAgentId,
+                          requesterSessionKey: effectiveRequesterKey,
+                          visibility,
+                          mainSessionKey,
+                          restrictToSpawned,
+                          agentToAgent: {
+                            enabled: a2aPolicy.enabled,
+                            allow: cfg.tools?.agentToAgent?.allow,
+                          },
+                          ...(opts?.sandboxed ? { sandboxed: true } : {}),
+                        },
+                      }),
+                },
           });
         let result: Awaited<ReturnType<typeof runSearch>>;
         try {
@@ -526,6 +610,13 @@ export function createSessionsSearchTool(opts?: {
             hit: sessionTarget ? { ...hit, sessionKey: sessionTarget.key } : hit,
           });
           if (sanitized) {
+            if (recoverCurrent) {
+              if (sanitized.role !== "user") {
+                continue;
+              }
+              delete sanitized.messageId;
+              delete sanitized.sessionId;
+            }
             visibleHits.push(sanitized);
           }
         }
