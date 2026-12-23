@@ -466,7 +466,7 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
             explicitWorkspace ?? resolveAgentWorkspaceDir(currentConfig, agentId);
           if (explicitWorkspace) {
             const issue = inspectWorkspacePath(workspaceDir);
-            if (issue) {
+            if (issue && !issue.missingLinkTarget) {
               throw new InvalidWorkspaceError(`Invalid --workspace: ${issue.message}`);
             }
           }
