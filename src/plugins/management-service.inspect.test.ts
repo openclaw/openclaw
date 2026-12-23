@@ -225,9 +225,7 @@ describe("managed plugin inspection", () => {
       const request = vi
         .spyOn(clawhubClient, "fetchClawHubJson")
         .mockImplementation(async (params) =>
-          response(
-            String(params.search?.version ?? (scenario === "historical" ? "2.0.0" : published)),
-          ),
+          response(params.search?.version ?? (scenario === "historical" ? "2.0.0" : published)),
         );
       const inspect = () => inspectManagedPlugin({ config: {}, env: {}, pluginId: id });
       const cold = await inspect();

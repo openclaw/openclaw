@@ -345,15 +345,17 @@ async function runInstalledPluginUpdate(
       installedManifest = readInstalledPackageManifest(installPath) as PackageManifest | undefined;
       currentVersion =
         typeof installedManifest?.version === "string" ? installedManifest.version : undefined;
-      if (
-        !currentVersion &&
-        record.source === "clawhub" &&
-        record.clawhubFamily === "bundle-plugin"
-      ) {
+      if (record.source === "clawhub" && record.clawhubFamily === "bundle-plugin") {
         const bundleFormat = detectBundleManifestFormat(installPath);
         const bundle = bundleFormat && loadBundleManifest({ rootDir: installPath, bundleFormat });
         if (bundle?.ok && bundle.manifest.id === pluginId) {
-          currentVersion = bundle.manifest.version;
+          currentVersion =
+            bundle.manifest.version ??
+            (record.clawhubPackage &&
+            record.integrity &&
+            record.clawhubBundleManifestVersion === null
+              ? record.version
+              : undefined);
         }
       }
     } catch (err) {

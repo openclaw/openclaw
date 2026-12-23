@@ -178,40 +178,55 @@ it("populates a retained bundle receipt once without treating presentation as a 
   });
 });
 
-it("keeps the registry version and presentation when the upgraded bundle omits its version", async () => {
-  await withPluginState("clawhub-upgrade-unversioned", async (state) => {
-    const { config } = await prepareBundle(state);
-    const version = "1.2.5";
-    const entries = {
-      [bundleManifest]: JSON.stringify({ name: "demo", skills: ["./skills"] }),
-      "skills/demo/SKILL.md": "---\nname: demo\ndescription: New skill\n---\n",
-    };
-    const { integrity } = await mockRelease(entries, version, { officialBundle: true });
-    vi.mocked(packages.fetchClawHubPackageVersion).mockResolvedValue({
-      package: { name: "demo", displayName: "Latest", family: "bundle-plugin" },
-      version: {
+it.each([undefined, "0.9.0"])(
+  "keeps the registry version and presentation for a versionless bundle with package version %s",
+  async (packageVersion) => {
+    await withPluginState("clawhub-upgrade-unversioned", async (state) => {
+      const { config, installPath } = await prepareBundle(state);
+      const version = "1.2.5";
+      const entries = {
+        ...(packageVersion
+          ? { "package.json": JSON.stringify({ name: "demo", version: packageVersion }) }
+          : {}),
+        [bundleManifest]: JSON.stringify({ name: "demo", skills: ["./skills"] }),
+        "skills/demo/SKILL.md": "---\nname: demo\ndescription: New skill\n---\n",
+      };
+      const { integrity } = await mockRelease(entries, version, { officialBundle: true });
+      vi.mocked(packages.fetchClawHubPackageVersion).mockResolvedValue({
+        package: { name: "demo", displayName: "Latest", family: "bundle-plugin" },
+        version: {
+          version,
+          createdAt: 0,
+          changelog: "",
+          pluginManifestSummary: { presentation: { displayName: "Versionless release" } },
+        },
+      });
+      const result = await updateNpmInstalledPlugins({
+        config,
+        onCapabilityConsent: acceptCapabilities,
+      });
+      expect(result.config.plugins?.installs?.demo).toMatchObject({
         version,
-        createdAt: 0,
-        changelog: "",
-        pluginManifestSummary: { presentation: { displayName: "Versionless release" } },
-      },
+        integrity,
+        clawhubReleasePresentation: {
+          packageName: "demo",
+          version,
+          displayName: "Versionless release",
+        },
+      });
+      expect(result.outcomes[0]).toMatchObject({ status: "updated", nextVersion: version });
+      const before = await fs.stat(path.join(installPath, bundleManifest));
+      for (const dryRun of [true, false]) {
+        const repeat = await updateNpmInstalledPlugins({ config: result.config, dryRun });
+        expect(repeat.outcomes).toMatchObject([
+          { status: "unchanged", currentVersion: version, nextVersion: version },
+        ]);
+        expect(repeat.changed).toBe(false);
+        expect((await fs.stat(path.join(installPath, bundleManifest))).ino).toBe(before.ino);
+      }
     });
-    const result = await updateNpmInstalledPlugins({
-      config,
-      onCapabilityConsent: acceptCapabilities,
-    });
-    expect(result.config.plugins?.installs?.demo).toMatchObject({
-      version,
-      integrity,
-      clawhubReleasePresentation: {
-        packageName: "demo",
-        version,
-        displayName: "Versionless release",
-      },
-    });
-    expect(result.outcomes[0]).toMatchObject({ status: "updated", nextVersion: version });
-  });
-});
+  },
+);
 
 it("binds a release to the registry version even when its bundle declares an older version", async () => {
   await withPluginState("clawhub-override-display", async (state) => {

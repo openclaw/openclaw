@@ -916,10 +916,8 @@ export async function installPluginFromClawHub(
         clawhubPackage: canonicalPackageName,
         clawhubFamily,
         clawhubChannel: pkg.channel,
-        ...(clawhubFamily === "bundle-plugin" &&
-        manifestVersion &&
-        manifestVersion !== resolvedVersion
-          ? { clawhubBundleManifestVersion: manifestVersion }
+        ...(clawhubFamily === "bundle-plugin" && manifestVersion !== resolvedVersion
+          ? { clawhubBundleManifestVersion: manifestVersion ?? null }
           : {}),
         ...(presentation ? { clawhubReleasePresentation: presentation } : {}),
         version: resolvedVersion,

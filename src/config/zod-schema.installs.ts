@@ -89,7 +89,7 @@ const SourceSnapshotDigestsSchema = z
 
 export const StrictPluginInstallRecordSchema = z.object({
   ...InstallRecordShape,
-  clawhubBundleManifestVersion: z.string().min(1).optional().catch(undefined),
+  clawhubBundleManifestVersion: z.string().min(1).nullable().optional().catch(undefined),
   clawhubReleasePresentation: ClawHubReleasePresentationSchema.optional().catch(undefined),
   source: z.union([InstallSourceSchema, z.literal("marketplace")]),
   contextEngineIdsByPlugin: z.record(z.string().min(1), z.array(z.string().min(1))).optional(),

@@ -73,7 +73,10 @@ export function isInstalledClawHubBundle({
 export function matchesInstalledClawHubRelease(params: InstalledPresentationInput): boolean {
   const { installRecord, record, manifest } = params;
   const version = installRecord?.version;
-  const embedded = installRecord?.clawhubBundleManifestVersion ?? version;
+  const embedded =
+    installRecord?.clawhubBundleManifestVersion === undefined
+      ? version
+      : installRecord.clawhubBundleManifestVersion;
   return Boolean(
     version &&
     isInstalledClawHubBundle(params) &&

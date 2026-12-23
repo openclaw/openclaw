@@ -648,7 +648,7 @@ function resolveLegacyInstalledClawHubRelease(params: {
     return undefined;
   }
   const pin = spec?.version && isExactRegistryVersion(spec.version) ? spec.version : undefined;
-  if (installRecord.clawhubBundleManifestVersion && pin && pin !== version) {
+  if (installRecord.clawhubBundleManifestVersion !== undefined && pin && pin !== version) {
     return undefined;
   }
   return {
@@ -658,7 +658,7 @@ function resolveLegacyInstalledClawHubRelease(params: {
     integrity: installRecord.integrity,
     artifactKind: installRecord.artifactKind,
     installedAt: installRecord.installedAt,
-    pinned: Boolean(pin || installRecord.clawhubBundleManifestVersion),
+    pinned: Boolean(pin || installRecord.clawhubBundleManifestVersion !== undefined),
   };
 }
 
