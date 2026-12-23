@@ -52,6 +52,7 @@ import {
   buildSessionCreationStamp,
   type SessionCreatedVia,
 } from "../config/sessions/session-entry-provenance.js";
+import type { inheritSessionSelection } from "../config/sessions/session-entry-selection.js";
 import {
   advancePendingModelFallback,
   createAgentPatchedSessionModelFallback,
@@ -108,6 +109,7 @@ type SessionPatchProjectionParams = {
   cfg: OpenClawConfig;
   creation?: { via: SessionCreatedVia; actor?: SessionEntry["createdActor"] };
   existingEntry?: SessionEntry;
+  initialSelection?: ReturnType<typeof inheritSessionSelection>;
   isLabelInUse: (label: string) => boolean;
   storeKey: string;
   agentId?: string;
@@ -266,6 +268,7 @@ function* projectSessionPatchSteps(
     : Math.max(existing?.updatedAt ?? 0, now);
   const next: SessionEntry = {
     ...existing,
+    ...params.initialSelection,
     sessionId: existing?.sessionId || randomUUID(),
     ...(existing?.sessionId ? {} : { lifecycleRevision: randomUUID() }),
     updatedAt: nextUpdatedAt,

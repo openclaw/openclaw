@@ -715,10 +715,11 @@ async function createGatewaySessionInScope(
         }
         const patched = await projectSessionsPatchEntry({
           cfg: params.cfg,
-          existingEntry:
+          existingEntry: targetEntry,
+          initialSelection:
             currentParentSessionEntry && !requestedModel && !params.catalogTarget
-              ? { ...targetEntry, ...inheritSessionSelection(currentParentSessionEntry) }
-              : targetEntry,
+              ? inheritSessionSelection(currentParentSessionEntry)
+              : undefined,
           isLabelInUse: () => labelInUse,
           storeKey: target.canonicalKey,
           agentId: target.agentId,
