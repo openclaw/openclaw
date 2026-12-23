@@ -95,7 +95,10 @@ export function createCronCreatorAuthorityRunScope(
   isCurrent?: () => boolean,
   channelRequester?: CronAuthenticatedChannelRequester,
   callerScopedCreation?: true,
-  personal?: Pick<CronCreatorAuthorityRunScope, "personalProfileId" | "personalEditsOnly">,
+  personal?: Pick<
+    CronCreatorAuthorityRunScope,
+    "personalProfileId" | "personalEditsOnly" | "queuedPersonalEditor"
+  >,
 ): CronCreatorAuthorityRunScope {
   const abortController = new AbortController();
   const requester = normalizeCronAuthenticatedChannelRequester(channelRequester);
@@ -109,6 +112,7 @@ export function createCronCreatorAuthorityRunScope(
     ...(callerScopedCreation ? { callerScopedCreation } : {}),
     ...(personal?.personalProfileId ? { personalProfileId: personal.personalProfileId } : {}),
     ...(personal?.personalEditsOnly ? { personalEditsOnly: true } : {}),
+    ...(personal?.queuedPersonalEditor ? { queuedPersonalEditor: true } : {}),
     ...(isCurrent ? { isCurrent } : {}),
     active: true,
     abort: () => {

@@ -72,6 +72,7 @@ export type ToolSearchCatalogEntry = {
   description: string;
   directVisible?: boolean;
   deferredByPin?: true;
+  dispatchOnly?: boolean;
   requiresExactId?: boolean;
   onDemand?: true;
   listedMcpInputSchema?: AnyAgentTool["parameters"] | null;

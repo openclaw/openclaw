@@ -144,6 +144,7 @@ export function buildRunGrantedToolDirectory(catalogRef: ToolSearchCatalogRef | 
     .filter(
       (entry) =>
         !entry.directVisible &&
+        !entry.dispatchOnly &&
         isRunGrantedDirectoryEntry(entry) &&
         isAgentToolExecutionAvailable(entry.tool),
     )

@@ -28,6 +28,11 @@ In a channel or group, use the account linked to your OpenClaw profile.
 If a tool policy disables automations in that chat, use **Edit** on the
 **Automations** page. If the job is not yours, ask its owner or creator.
 
+If your message waited behind another reply, the agent may only be able to
+list, inspect, edit, start, and check the history of your own automations.
+If the agent says the queue limited your request, send it again when the chat
+is idle. OpenClaw does not retry a refused action automatically.
+
 ### Command ladder
 
 ```bash

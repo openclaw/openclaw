@@ -29,7 +29,7 @@ function getCatalog(entries: readonly ToolSearchCatalogEntry[]) {
   let catalog = preparedCatalogs.get(descriptors);
   if (!catalog) {
     catalog = {
-      bindings: bindCodeModeCatalogNames(descriptors),
+      bindings: bindCodeModeCatalogNames(descriptors).filter(({ entry }) => !entry.dispatchOnly),
     };
     preparedCatalogs.set(descriptors, catalog);
   }

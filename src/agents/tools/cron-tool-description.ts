@@ -1,7 +1,18 @@
 import { buildCronSelfDescription } from "./cron-tool-presentation.js";
 
+const buildRunGuidance = (canReadRuns: boolean) =>
+  `run jobId (runMode:"due" by default, manual runs need runMode:"force"; an unfinished run returns runId: ${canReadRuns ? "check it later with runs, never with a verification job" : "report it and that the run is pending; never create a verification job"})`;
+const PLAN_GUIDANCE =
+  "Before add, call plan with ALL requested names in order, then add each job. For multiple jobs, include the one-based position.";
+const UPDATE_GUIDANCE = "update jobId job (partial; null clears)";
+const ENABLED_GUIDANCE =
+  "New jobs are enabled by default. Use enabled:false only for an explicit pause.";
+const INVENTORY_GUIDANCE =
+  "an empty list or not-found never proves an automation is absent; never recreate a known one, report the limit instead.";
+
 export function buildCronToolDescription(params: {
   triggersEnabled: boolean;
+  personal?: { actions: readonly string[]; scopeHint: string };
   callerScoped: boolean;
   selfRemoveOnly?: boolean;
   activeRun?: boolean;
@@ -22,16 +33,39 @@ export function buildCronToolDescription(params: {
   const scope = params.callerScoped
     ? "Gateway policy limits every model turn to caller-visible automations"
     : "Other turns than configured channel owners and Control UI administrators see caller-visible automations only";
+  const personal = params.personal;
+  const canCreate =
+    !personal || (personal.actions.includes("plan") && personal.actions.includes("add"));
+  const canEdit = canCreate || personal.actions.includes("update");
+  const actions = personal
+    ? [
+        personal.scopeHint,
+        personal.actions.includes("update") && `${UPDATE_GUIDANCE}.`,
+        personal.actions.includes("run") && buildRunGuidance(personal.actions.includes("runs")),
+        personal.actions.includes("runs") && "runs jobId [runId].",
+        canCreate && PLAN_GUIDANCE,
+        `Restricted inventory: ${INVENTORY_GUIDANCE}`,
+        canCreate && ENABLED_GUIDANCE,
+      ]
+        .filter(Boolean)
+        .join(" ")
+    : `ACTIONS: status | list (includeDisabled, follow nextOffset) | get jobId | plan names | add job | ${UPDATE_GUIDANCE} | remove jobId | ${buildRunGuidance(true)} | runs jobId [runId] | wake text | bind jobId. ${PLAN_GUIDANCE} ${scope}: ${INVENTORY_GUIDANCE} ${ENABLED_GUIDANCE}`;
+  if (!canEdit) {
+    return actions + commandPolicySuffix;
+  }
   const resultRoute = params.defaultDestinationConfigured
     ? "the configured default destination when the job names no route, else this conversation"
     : "this conversation";
-  const choice = params.triggersEnabled
-    ? `When the agent should run on schedule, use an agentTurn and omit job.trigger, even if some runs should stay quiet. Omit sessionTarget to use the current conversation’s context.
+  const example = canCreate
+    ? `
 Example for a recurring task:
 {"action":"plan","names":["Team digest"]}
-{"action":"add","job":{"name":"Team digest","schedule":{"kind":"every","everyMs":3600000},"payload":{"kind":"agentTurn","message":"Summarize new team updates."},"sessionTarget":"isolated"}}
+{"action":"add","job":{"name":"Team digest","schedule":{"kind":"every","everyMs":3600000},"payload":{"kind":"agentTurn","message":"Summarize new team updates."},"sessionTarget":"isolated"}}`
+    : "";
+  const choice = params.triggersEnabled
+    ? `When the agent should run on schedule, use an agentTurn and omit job.trigger, even if some runs should stay quiet. Omit sessionTarget to use the current conversation’s context.${example}
 
-Use job.trigger {script, once?} only when a separate read-only check should decide whether to run the payload on an every/cron schedule. On add, include the payload that runs when the check fires. The script runs in headless Code Mode JavaScript (30s, 5 tool calls, 16KB state). Node.js APIs such as require are unavailable. Await the check and return an object with a boolean fire on every path. For example, to detect uncommitted changes:
+Use job.trigger {script, once?} only when a separate read-only check should decide whether to run the payload on an every/cron schedule. ${canCreate ? "On add, include" : "Include"} the payload that runs when the check fires. The script runs in headless Code Mode JavaScript (30s, 5 tool calls, 16KB state). Node.js APIs such as require are unavailable. Await the check and return an object with a boolean fire on every path. For example, to detect uncommitted changes:
 const r = await exec({command:"git status --porcelain"}); return {fire: r.status !== "completed" || r.exitCode !== 0 || r.aggregated.trim() !== ""};
 fire:false saves state without a model turn. fire:true runs the payload with optional message appended. Return optional state (available next time as frozen trigger.state) so an unchanged check stays quiet. Actions belong in the payload. once:true disables after the first fire.
 exec({command}) resolves to {status, exitCode, aggregated, durationMs, warningText?, message?}. aggregated is stdout and stderr together; there is no stdout or output field. status "completed" includes non-zero exits (aggregated then ends with "(Command exited with code N)"); status "failed" (command not found, timeout, signal) carries message. Throw to record a failure; a returned {error} counts as success.
@@ -48,7 +82,7 @@ Triggers, scripts and record_result: continue healthy checks. For a broken check
 
 ${choice}
 
-ACTIONS: status | list (includeDisabled, follow nextOffset) | get jobId | plan names | add job | update jobId job (partial; null clears) | remove jobId | run jobId (runMode:"due" by default, manual runs need runMode:"force"; an unfinished run returns runId: check it later with runs, never with a verification job) | runs jobId [runId] | wake text | bind jobId. Before add, call plan with ALL requested names in order, then add each job. For multiple jobs, include the one-based position. ${scope}: an empty list or not-found never proves an automation is absent; never recreate a known one, report the limit instead. New jobs are enabled by default. Use enabled:false only for an explicit pause.
+${actions}
 
 SCHEDULE: for local times use the requested zone or this turn's sender_time_zone (ask if null); count "tomorrow" from the sender's date.
 - {kind:"at",at:"YYYY-MM-DDTHH:mm",tz:"Area/City"}: one-shot; copy the local clock time, no Z, no UTC conversion. Deleted after success.
