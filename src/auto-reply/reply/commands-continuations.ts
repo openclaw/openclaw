@@ -1,6 +1,7 @@
 // Continuation (karmaterminal): /continuations lists the session's live continuation elections and
 // cancels the ones the owner names: the explicit "stop the search" that /new and /reset never
 // perform implicitly.
+import type { SessionEntry } from "../../config/sessions/types.js";
 import { commandReply, defineAuthorizedTextCommand, matchCommandPrefix } from "./command-gates.js";
 import { resolveCommandSourceSessionKey } from "./command-source-session-key.js";
 import type { CommandHandler } from "./commands-types.js";
@@ -50,7 +51,9 @@ async function listLiveElections(
     import("../../config/sessions/session-accessor.js"),
     import("../continuation/requester-occurrence.js"),
   ]);
-  let currentOwnerEntry: { sessionId: string; lifecycleRevision?: string } | undefined;
+  let currentOwnerEntry:
+    | Pick<SessionEntry, "sessionId" | "lifecycleRevision" | "owner">
+    | undefined;
   try {
     const storePath = resolveSessionStorePathCore(getRuntimeConfig().session?.store, { agentId });
     const loaded = loadSessionEntry({
@@ -63,6 +66,7 @@ async function listLiveElections(
       currentOwnerEntry = {
         sessionId: loaded.sessionId,
         ...(loaded.lifecycleRevision ? { lifecycleRevision: loaded.lifecycleRevision } : {}),
+        ...(loaded.owner ? { owner: loaded.owner } : {}),
       };
     }
   } catch {

@@ -58,6 +58,7 @@ import {
 import {
   captureRequesterOccurrence,
   loadRequesterSessionEntry,
+  matchesRequesterOccurrence,
   type RequesterOccurrence,
 } from "./requester-occurrence.js";
 import type { ChainState, PendingContinuationDelegate } from "./types.js";
@@ -364,15 +365,24 @@ export async function consumePendingDelegates(
     return delegates;
   }
   let requesterOccurrence = options.requesterOccurrence;
-  if (!requesterOccurrence) {
-    try {
-      const currentEntry = loadRequesterSessionEntry(sessionKey, options.ownerAgentId);
-      if (!options.requesterSessionId || options.requesterSessionId === currentEntry?.sessionId) {
-        requesterOccurrence = captureRequesterOccurrence(currentEntry);
+  try {
+    const currentEntry = loadRequesterSessionEntry(sessionKey, options.ownerAgentId);
+    if (requesterOccurrence) {
+      // The caller's snapshot carries no owner fact; add it only while that session is still current.
+      if (
+        matchesRequesterOccurrence(currentEntry, requesterOccurrence) &&
+        captureRequesterOccurrence(currentEntry)?.ownerAbsent
+      ) {
+        requesterOccurrence = { ...requesterOccurrence, ownerAbsent: true };
       }
-    } catch {
-      // Best-effort authoritative capture; if unavailable, claim remains unproven and held at recovery.
+    } else if (
+      !options.requesterSessionId ||
+      options.requesterSessionId === currentEntry?.sessionId
+    ) {
+      requesterOccurrence = captureRequesterOccurrence(currentEntry);
     }
+  } catch {
+    // Best-effort authoritative capture; if unavailable, claim remains unproven and held at recovery.
   }
   for (const record of queuedRecords) {
     if (!isQueuedDelegateWithinCutoff(record, options)) {

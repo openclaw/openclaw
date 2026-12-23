@@ -63,7 +63,10 @@ vi.mock("../../logging/subsystem.js", async (importOriginal) => {
 });
 
 import { clearRuntimeConfigSnapshot } from "../../config/config.js";
-import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import {
+  assignSessionOwner,
+  upsertSessionEntryCore,
+} from "../../config/sessions/session-accessor.js";
 import { resetContinuationTracer } from "../../infra/continuation-tracer.js";
 import { loadPendingSessionDeliveries } from "../../infra/session-delivery-queue-storage.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
@@ -298,4 +301,175 @@ describe("fanout error isolation", () => {
         ?.status,
     ).toBe("succeeded");
   });
+});
+
+describe("interrupted-spawn notice for the admitted requester", () => {
+  const sessionKey = "agent:main:discord:channel:interrupted";
+  const scope = { agentId: "main", sessionKey };
+  const owner = { type: "human" as const, id: "owner" };
+  const task = "interrupted-task";
+
+  async function seedRequester(lifecycleRevision?: string): Promise<void> {
+    await upsertSessionEntryCore(scope, {
+      sessionId: "admitted-session",
+      ...(lifecycleRevision ? { lifecycleRevision } : {}),
+      updatedAt: Date.now(),
+    });
+  }
+
+  function assignOwner(): void {
+    assignSessionOwner(scope, { owner, assignedBy: owner, assignedAt: Date.now() });
+  }
+
+  async function interruptSpawn(
+    options: {
+      ownerSessionKey?: string;
+      freshSpawnRequesterOccurrence?: { sessionId: string; lifecycleRevision?: string };
+      beforeThrow?: () => void | Promise<void>;
+    } = {},
+  ): Promise<string> {
+    const ownerSessionKey = options.ownerSessionKey ?? sessionKey;
+    await enqueuePendingDelegate(ownerSessionKey, { task });
+    const [record] = await listCustodyRecordsForTest({
+      ownerSessionKey,
+      kinds: ["delegate"],
+      statuses: ["queued"],
+    });
+    const { recordId } = expectDefined(record, "queued delegate");
+    spawnSubagentDirectMock.mockReset().mockImplementationOnce(async () => {
+      await options.beforeThrow?.();
+      throw new Error("spawn lost");
+    });
+    await dispatchToolDelegates({
+      sessionKey: ownerSessionKey,
+      chainState: { currentChainCount: 0, chainStartedAt: Date.now(), accumulatedChainTokens: 0 },
+      ctx: { sessionKey: ownerSessionKey },
+      maxChainLength: 10,
+      ...(options.freshSpawnRequesterOccurrence
+        ? { freshSpawnRequesterOccurrence: options.freshSpawnRequesterOccurrence }
+        : {}),
+    });
+    expect(spawnSubagentDirectMock).toHaveBeenCalledTimes(1);
+    expect(await readCustodyRecordForTest(recordId)).toMatchObject({
+      status: "failed",
+      failureReason: "spawn-interrupted",
+    });
+    return recordId;
+  }
+
+  function interruptedNoticeEvents(): unknown[] {
+    return enqueueSystemEventMock.mock.calls.filter(([text]) =>
+      String(text).includes(CONTINUATION_SPAWN_INTERRUPTED_NOTICE_TAG),
+    );
+  }
+
+  async function expectOneNotice(recordId: string, occurrence: object): Promise<void> {
+    const rows = await loadPendingSessionDeliveries(captureContinuationQueueContext());
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      kind: "systemEvent",
+      idempotencyKey: `continuation-spawn-interrupted:record:${recordId}`,
+    });
+    expect(rows[0]).toHaveProperty("expectedRequesterOccurrence", occurrence);
+    expect(interruptedNoticeEvents()).toHaveLength(1);
+  }
+
+  it.each([
+    { name: "without a lifecycleRevision", lifecycleRevision: undefined, key: sessionKey },
+    { name: "with a lifecycleRevision", lifecycleRevision: "life-1", key: sessionKey },
+    {
+      name: "elected with an unscoped key",
+      lifecycleRevision: undefined,
+      key: "discord:channel:interrupted",
+    },
+  ])("delivers once to an ownerless requester $name", async ({ lifecycleRevision, key }) => {
+    await seedRequester(lifecycleRevision);
+    const recordId = await interruptSpawn({ ownerSessionKey: key });
+    await expectOneNotice(recordId, {
+      sessionId: "admitted-session",
+      ...(lifecycleRevision ? { lifecycleRevision } : {}),
+      ownerAbsent: true,
+    });
+  });
+
+  it("delivers once when the caller names the ownerless requester", async () => {
+    await seedRequester("life-1");
+    const occurrence = { sessionId: "admitted-session", lifecycleRevision: "life-1" };
+    const recordId = await interruptSpawn({ freshSpawnRequesterOccurrence: occurrence });
+    await expectOneNotice(recordId, { ...occurrence, ownerAbsent: true });
+  });
+
+  it("still delivers once to an owned requester", async () => {
+    await seedRequester("life-1");
+    assignOwner();
+    const recordId = await interruptSpawn();
+    await expectOneNotice(recordId, {
+      sessionId: "admitted-session",
+      lifecycleRevision: "life-1",
+    });
+  });
+
+  it.each<{
+    name: string;
+    lifecycleRevision?: string;
+    freshSpawn?: boolean;
+    arrange?: () => void;
+    beforeThrow?: () => void | Promise<void>;
+  }>([
+    {
+      name: "an owned requester has no lifecycleRevision",
+      arrange: assignOwner,
+    },
+    {
+      name: "an owner is assigned before the notice is written",
+      beforeThrow: assignOwner,
+    },
+    {
+      name: "the caller-named requester gains an owner",
+      lifecycleRevision: "life-1",
+      freshSpawn: true,
+      beforeThrow: assignOwner,
+    },
+    {
+      name: "the occupant is replaced before the notice is written",
+      beforeThrow: async () => {
+        await upsertSessionEntryCore(scope, { sessionId: "replacement", updatedAt: Date.now() });
+      },
+    },
+    {
+      name: "the occupant gains a lifecycleRevision before the notice is written",
+      beforeThrow: async () => {
+        await upsertSessionEntryCore(scope, { lifecycleRevision: "life-2", updatedAt: Date.now() });
+      },
+    },
+  ])(
+    "holds the notice when $name",
+    async ({ lifecycleRevision, freshSpawn, arrange, beforeThrow }) => {
+      await seedRequester(lifecycleRevision);
+      arrange?.();
+      const recordId = await interruptSpawn({
+        ...(freshSpawn
+          ? { freshSpawnRequesterOccurrence: { sessionId: "admitted-session", lifecycleRevision } }
+          : {}),
+        beforeThrow,
+      });
+
+      expect(await readCustodyRecordForTest(recordId)).toMatchObject({
+        terminalNoticePending: "delegate-spawn-interrupted",
+      });
+      expect(await loadPendingSessionDeliveries(captureContinuationQueueContext())).toEqual([]);
+      expect(interruptedNoticeEvents()).toEqual([]);
+
+      const { handleContinuationsCommand } = await import("../reply/commands-continuations.js");
+      const { baseCommandTestConfig, buildCommandTestParams } =
+        await import("../reply/commands.test-harness.js");
+      const command = buildCommandTestParams("/continuations", baseCommandTestConfig);
+      command.sessionKey = sessionKey;
+      command.command.senderIsOwner = true;
+      const listing = (await handleContinuationsCommand(command, true))?.reply?.text ?? "";
+      expect(listing).toContain("Held recovery claims (1, payload omitted):");
+      expect(listing).toContain(recordId);
+      expect(listing).not.toContain(task);
+    },
+  );
 });
