@@ -74,8 +74,8 @@ export function resolveLocalGitSourcePath(url: string): string | undefined {
       return undefined;
     }
   }
-  // Git treats a colon before the first slash as a remote, except for drive paths.
-  if (!path.isAbsolute(url) && /^[^/]*:/.test(url)) {
+  // A Windows drive prefix (including C:repo.git) is a root even if the path is relative.
+  if (/^[^/]*:/.test(url) && !path.parse(url).root) {
     return undefined;
   }
   return path.resolve(url);

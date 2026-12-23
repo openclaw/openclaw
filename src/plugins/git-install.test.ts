@@ -255,6 +255,13 @@ describe("parseGitPluginSpec", () => {
     });
   });
 
+  it("treats a drive-relative Git source as local only on Windows", () => {
+    const { url } = expectParsedGitSpec("git:C:demo.git");
+    expect(resolveLocalGitSourcePath(url)).toBe(
+      process.platform === "win32" ? path.resolve("C:demo.git") : undefined,
+    );
+  });
+
   it.each(["host:/team/demo.git", "git@host:team/demo.git"])(
     "does not resolve SSH source %s under the install directory",
     (url) => {
