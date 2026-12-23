@@ -3,6 +3,8 @@
   "doctorHealthChecks": true,
   "doctorContract": { "configRepair": true },
   "categories": ["models"],
+  "homepage": "https://openai.com/api/",
+  "termsOfServiceUrl": "https://openai.com/policies/services-agreement/",
   "capabilityCatalogEntry": "./capability-catalog.ts",
   "providerCatalogEntry": "./provider-discovery.ts",
   "sessionRouteStateOwners": [
