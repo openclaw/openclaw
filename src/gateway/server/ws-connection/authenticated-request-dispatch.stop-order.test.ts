@@ -132,7 +132,8 @@ it("keeps disjoint chats on the same connection responsive while a clear is appl
       );
     }
     requests.push(
-      dispatch("patch-alpha", "sessions.patch", { key: alpha, label: "renamed" }),
+      dispatch("patch-beta", "sessions.patch", { key: beta, label: "renamed" }),
+      dispatch("send-after-patch", "chat.send", { ...send, sessionKey: beta }),
       dispatch("after-patch", "sessions.abort", { key: beta, userInitiated: true }),
       dispatch("unknown-stop", "sessions.abort", { runId: "run" }),
     );
@@ -152,7 +153,38 @@ it("keeps disjoint chats on the same connection responsive while a clear is appl
     apply.release();
     await Promise.all(requests);
   }
-  expect(starts.slice(-4)).toEqual(["alpha-send", "patch-alpha", "after-patch", "unknown-stop"]);
+  expect(starts.slice(-5)).toEqual([
+    "alpha-send",
+    "patch-beta",
+    "send-after-patch",
+    "after-patch",
+    "unknown-stop",
+  ]);
+});
+
+it("wakes a parked browser send when an earlier patch fails profile preparation", async () => {
+  const dispatch = browser("viewer");
+  const prepare = createEnteredGate();
+  vi.spyOn(expectedProfile, "createExpectedProfileBinding").mockImplementationOnce(async () => {
+    await prepare.wait();
+    throw new Error("fixture profile unavailable");
+  });
+  const starts: string[] = [];
+  handle.mockImplementation(({ req }) => {
+    starts.push(req.id);
+  });
+  const patch = dispatch("patch", "sessions.patch", { key, label: "renamed" }, "selected");
+  const failed = expect(patch).rejects.toThrow("fixture profile unavailable");
+  await prepare.entered;
+  const dependent = dispatch("send", "chat.send", send);
+  try {
+    await dispatch("marker", "health");
+    expect.soft(starts).toEqual(["marker"]);
+  } finally {
+    prepare.release();
+    await Promise.all([failed, dependent]);
+  }
+  expect(starts).toEqual(["marker", "send"]);
 });
 
 it.each(["applied", "failed", "cancelled"] as const)(

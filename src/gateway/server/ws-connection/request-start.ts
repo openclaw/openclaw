@@ -265,7 +265,6 @@ function browserQueueReceipt(
 export function createBrowserStopOrder() {
   const pendingStarts = new Set<BrowserReceipt>();
   const mutations = new Set<BrowserReceipt>();
-  const stops = new Set<BrowserReceipt>();
   let pendingControls = 0;
   return (
     frameBytes: number,
@@ -294,7 +293,7 @@ export function createBrowserStopOrder() {
       (request.method === "chat.abort" &&
         typeof params?.sessionKey === "string" &&
         (params.runId === undefined || params.discardPendingInput === true));
-    const before = !stop ? stops : policy.interrupt ? mutations : pendingStarts;
+    const before = stop && !policy.interrupt ? pendingStarts : mutations;
     const sessionObservation =
       request.method === "sessions.subscribe" ||
       request.method === "sessions.messages.subscribe" ||
@@ -317,9 +316,6 @@ export function createBrowserStopOrder() {
     if (!policy.preparation && !sessionObservation) {
       mutations.add(receipt);
     }
-    if (stop) {
-      stops.add(receipt);
-    }
     return {
       policy,
       waiting: dependencies.length
@@ -333,10 +329,7 @@ export function createBrowserStopOrder() {
             pendingControls--;
           }
           mutations.delete(receipt);
-          if (stops.size) {
-            stops.delete(receipt);
-            notifyQueueChanged?.();
-          }
+          notifyQueueChanged?.();
         }
       },
     };
