@@ -260,6 +260,21 @@ describe("AppSidebar catalog event refresh", () => {
     await advance(request, 1_000, 2);
   });
 
+  it("catches up once when the tab returns while the sidebar is collapsed", async () => {
+    const setVisibility = visibilityFixture();
+    const { request, sidebar } = await mountTab();
+    sidebar.navigationCollapsed = true;
+    await settleLitElement(sidebar);
+    setVisibility("hidden");
+    await advance(request, 10_000, 1);
+    setVisibility("visible");
+    await advance(request, 10_000, 1);
+    sidebar.navigationCollapsed = false;
+    await settleLitElement(sidebar);
+    await advance(request, 5_000, 2);
+    await advance(request, 60_000, 2);
+  });
+
   it.each(["document", "navigation"] as const)(
     "rechecks %s visibility after queued background admission",
     async (surface) => {

@@ -258,6 +258,9 @@ export function scheduleSessionCatalogRefresh(owner: SessionCatalogDataOwner): v
   const visible = Boolean(visibleSessionCatalogClient(owner));
   owner.sessionCatalogLive.setVisible(visible);
   if (!visible) {
+    if (document.visibilityState !== "hidden" && !owner.sessionCatalogRowsVisible) {
+      owner.sessionCatalogLive.skipHiddenRefresh();
+    }
     return;
   }
   owner.sessionCatalogLive.scheduleActivation(() => requestSessionCatalogRefresh(owner));

@@ -34,14 +34,13 @@ suite.define(() => {
       for (const reopened of [2, 3]) {
         await collapse.click();
         await expect.poll(() => collapse.isVisible()).toBe(false);
-        // Neither the poll nor tab activation may read rows nobody can see.
         await page.evaluate(() => {
           window.dispatchEvent(new Event("focus"));
           document.dispatchEvent(new Event("visibilitychange"));
         });
         await advance(125_001);
         expect(await reads()).toHaveLength(reopened - 1);
-        await page.keyboard.press("Control+b");
+        await page.keyboard.press("ControlOrMeta+B");
         await expect.poll(() => collapse.isVisible()).toBe(true);
         await advance(5_001);
         await expect.poll(async () => (await reads()).length).toBe(reopened);
