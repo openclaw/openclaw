@@ -70,7 +70,7 @@ describe("Models provider login", () => {
     click(page, "[data-models-login-api-key]");
     await page.updateComplete;
     expect(page.querySelector("[data-models-key-dialog]")?.textContent).toContain(
-      "Replace the API key for Studio",
+      "Replace the API key for Studio · Shared with all agents",
     );
     page.view.props.onAddProviderKeyChange("synthetic-replacement");
     await page.updateComplete;
