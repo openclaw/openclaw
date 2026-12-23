@@ -9,6 +9,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureAmbientGatewayOperatorAuthority } from "../../gateway/operator-invocation-authority.js";
 import { createMediaAssistantTextCoercer } from "../../media-understanding/assistant-text.js";
 import { providerSupportsNativePdfDocument } from "../../media-understanding/defaults.js";
+import { DEFAULT_MEDIA_TOTAL_TIMEOUT_MS } from "../../media/fetch.js";
 import {
   classifyMediaReferenceSource,
   normalizeMediaReferenceSource,
@@ -246,7 +247,12 @@ export function createPdfTool(options?: {
           : {
               localRoots,
               ...(options?.workspaceDir ? { workspaceDir: options.workspaceDir } : {}),
-              ...(isHttpUrl ? { readIdleTimeoutMs: REMOTE_MEDIA_READ_IDLE_TIMEOUT_MS } : {}),
+              ...(isHttpUrl
+                ? {
+                    readIdleTimeoutMs: REMOTE_MEDIA_READ_IDLE_TIMEOUT_MS,
+                    bodyTimeoutMs: DEFAULT_MEDIA_TOTAL_TIMEOUT_MS,
+                  }
+                : {}),
               ssrfPolicy: remoteMediaSsrfPolicy,
               ...(signal ? { requestInit: { signal } } : {}),
             }),
@@ -516,6 +522,7 @@ export function createPdfTool(options?: {
               auth,
               context,
               cfg: effectiveCfg,
+              agentId,
               options: {
                 maxTokens: resolvePdfToolMaxTokens(model.maxTokens),
                 signal: modelSignal,

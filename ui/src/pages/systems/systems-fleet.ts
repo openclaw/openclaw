@@ -33,28 +33,7 @@ export function busyPercent(row: SystemsInventoryRow): number | undefined {
     : undefined;
 }
 
-/**
- * Sessions on a machine, including the ones placed in workspaces on it. Retained (reclaimed or
- * failed) placements are history: kept for a machine's own list, left out of fleet counts.
- */
-export function machineSessions(
-  machine: SystemsInventoryRow,
-  rows: readonly SystemsInventoryRow[],
-  options: { retained?: boolean } = {},
-): SystemsInventoryRow["sessions"] {
-  const seen = new Set<string>();
-  return [machine, ...rows.filter((row) => workerHostId(row) === machine.environment.id)].flatMap(
-    (row) =>
-      row.sessions.filter(
-        (relation) =>
-          (options.retained || relation.kind !== "retained-placement") &&
-          !seen.has(relation.session.key) &&
-          seen.add(relation.session.key),
-      ),
-  );
-}
-
-export type SystemsAbility = {
+type SystemsAbility = {
   id: "commands" | "files" | "browser" | "screen" | "models" | "mcp" | "agents" | "camera";
   icon: IconName;
 };

@@ -1,13 +1,15 @@
 import { createHash } from "node:crypto";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { backupRestoreCommand } from "../commands/backup-restore.js";
 import { backupCreateCommand } from "../commands/backup.js";
 import { createTestRuntime } from "../commands/test-runtime-config-helpers.js";
 import { resolveSessionArtifactDirectory } from "../config/sessions/paths.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
+import { prepareSessionArchiveSnapshot } from "../config/sessions/session-cold-storage-backup.js";
 import { resolveSessionColdArchivePath } from "../config/sessions/session-cold-storage-codec.js";
 import {
   restoreSessionColdTranscript,
@@ -22,11 +24,21 @@ import {
   setTranscriptActivity,
 } from "../config/sessions/session-cold-storage.test-support.js";
 import { buildBackupArchivePath } from "../infra/backup-archive-path-policy.js";
+import * as snapshots from "../infra/sqlite-snapshot.js";
+import { deleteSessionEntry } from "../plugin-sdk/session-store-runtime.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { readTrajectoryLog, trajectoryLogPath } from "../trajectory/runtime-log.js";
+import * as retention from "../trajectory/runtime-retention.js";
+import { loadSqliteTrajectoryRuntimeEventRowsSync } from "../trajectory/runtime-store.sqlite.js";
+import {
+  appendSqliteTrajectoryRuntimeEvents,
+  createTrajectoryEvent,
+} from "../trajectory/runtime-store.test-support.js";
+import { createTrajectoryRuntimeRecorder } from "../trajectory/runtime.js";
 import { restoreGitBackupDirectory } from "./git-backup-codec.js";
 import { createGitBackup } from "./git-backup.js";
 import { createLocalSqliteSnapshotProvider } from "./local-repository.js";
@@ -41,11 +53,13 @@ afterEach(async () => {
   }
 });
 
-async function createColdFixture() {
+async function createColdFixture(custom = false) {
   const state = await createOpenClawTestState({ layout: "state-only", scenario: "minimal" });
   states.push(state);
   const { root, stateDir } = state;
-  const sourcePath = path.join(state.agentDir(), "openclaw-agent.sqlite");
+  const sourcePath = custom
+    ? path.join(stateDir, "sessions", "shared.sqlite")
+    : path.join(state.agentDir(), "openclaw-agent.sqlite");
   const transcript = await createSessionColdStorageFixture(sourcePath, sessionKey);
   const database = transcript.database();
   expect(
@@ -66,8 +80,13 @@ async function createColdFixture() {
   return { root, stateDir, sourcePath, ...transcript, archivePath };
 }
 
-type BackupKind = "full archive capture" | "SQLite snapshot" | "Git backup";
-const backupKinds: BackupKind[] = ["full archive capture", "SQLite snapshot", "Git backup"];
+const backupKinds = [
+  "full archive capture",
+  "SQLite snapshot",
+  "Git backup",
+  "SDK repair backup",
+] as const;
+type BackupKind = (typeof backupKinds)[number];
 
 async function captureFullState({ root, sourcePath }: { root: string; sourcePath: string }) {
   const runtime = createTestRuntime();
@@ -89,7 +108,19 @@ async function captureFixture(
   const { root, stateDir, sourcePath } = fixture;
   const targetPath = path.join(root, "restored.sqlite");
   if (kind === "full archive capture") {
-    await fs.copyFile(await captureFullState(fixture), targetPath);
+    return captureFullState(fixture);
+  } else if (kind === "SDK repair backup") {
+    const backupDir = path.join(root, "repair");
+    expect(
+      await deleteSessionEntry({
+        agentId: "main",
+        sessionKey,
+        storePath: path.join(stateDir, "agents", "main", "sessions", "sessions.json"),
+        backupDir,
+        archiveTranscript: true,
+      }),
+    ).toBe(true);
+    return path.join(backupDir, path.basename(sourcePath));
   } else if (kind === "SQLite snapshot") {
     const provider = createLocalSqliteSnapshotProvider({
       repositoryPath: path.join(root, "snapshots"),
@@ -111,18 +142,66 @@ async function captureFixture(
       () =>
         createGitBackup({ repositoryPath, stateDir, databases: [{ path: sourcePath, identity }] }),
     );
-    await restoreGitBackupDirectory({
-      sourcePath: path.join(repositoryPath, "agents", "main"),
-      targetPath,
-      expectedIdentity: identity,
-    });
+    const restore = () =>
+      restoreGitBackupDirectory({
+        sourcePath: path.join(repositoryPath, "agents", "main"),
+        targetPath,
+        expectedIdentity: identity,
+      });
+    const logs = targetPath + ".trajectories";
+    await fs.cp(sourcePath + ".trajectories", logs, { recursive: true });
+    await expect(restore()).rejects.toThrow("restore path already exists");
+    await fs.rename(logs, logs + ".previous");
+    await restore();
   }
   return targetPath;
 }
 
 it.each(backupKinds)("%s restores exact events without the source archive", async (kind) => {
-  const fixture = await createColdFixture();
+  const fixture = await createColdFixture(kind === "full archive capture");
+  const target = { ...fixture.scope, sessionId: currentId };
+  const text = "logged context ".repeat(500);
+  const legacy = createTrajectoryEvent({
+    sessionId: currentId,
+    runId: "legacy-run",
+    type: "session.ended",
+    payloadSize: 4096,
+    ts: new Date().toISOString(),
+  });
+  appendSqliteTrajectoryRuntimeEvents(target, [legacy]);
+  const rows = () =>
+    fixture.database().prepare("SELECT count(*) AS n FROM trajectory_runtime_events").get()?.n;
+  expect(rows()).toBe(1);
+  const sweep = vi.spyOn(retention, "scheduleSqliteTrajectoryRuntimeRetention");
+  try {
+    const recorder = await createTrajectoryRuntimeRecorder({
+      ...target,
+      sessionTarget: target,
+      runId: "snapshot-run",
+    });
+    if (!recorder) {
+      throw new Error("Missing trajectory recorder");
+    }
+    recorder.recordEvent("context.compiled", { text });
+    recorder.recordEvent("session.ended");
+    await recorder.flush();
+    await sweep.mock.results.at(-1)?.value;
+  } finally {
+    sweep.mockRestore();
+  }
+  expect(rows()).toBe(0);
   const restoredPath = await captureFixture(kind, fixture);
+  expect(
+    loadSqliteTrajectoryRuntimeEventRowsSync({ ...target, storePath: restoredPath }),
+  ).toMatchObject([
+    { seq: 0, event: legacy },
+    { seq: 1, event: { type: "context.compiled", data: { text } } },
+    { seq: 2, event: { type: "session.ended" } },
+  ]);
+  expect(rows()).toBe(0);
+  if (kind === "SDK repair backup") {
+    return;
+  }
   const source = fixture.database();
   expect(
     source.prepare("SELECT storage, archive_blob FROM session_transcript_cold_archives").get(),
@@ -143,6 +222,250 @@ it.each(backupKinds)("%s restores exact events without the source archive", asyn
   ).toEqual([{ message_id: "history-assistant" }]);
   expect(restored.prepare("PRAGMA quick_check").get()).toEqual({ quick_check: "ok" });
   expect(restored.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+});
+
+it.each(["append", "create", "publish", "roll", "delete"] as const)(
+  "restores the captured trajectory generation after a %s during SQLite copy",
+  async (action) => {
+    const fixture = await createColdFixture();
+    fixture
+      .database()
+      .exec(
+        "CREATE TABLE backup_padding(data BLOB); INSERT INTO backup_padding VALUES (zeroblob(2097152));",
+      );
+    const target = { ...fixture.scope, sessionId: currentId };
+    const legacy = createTrajectoryEvent({
+      sessionId: currentId,
+      runId: "legacy",
+      type: "session.ended",
+    });
+    appendSqliteTrajectoryRuntimeEvents(target, [legacy]);
+    const sweep = vi.spyOn(retention, "scheduleSqliteTrajectoryRuntimeRetention");
+    try {
+      const recorder = await createTrajectoryRuntimeRecorder({
+        ...target,
+        sessionTarget: target,
+        runId: "captured",
+      });
+      if (!recorder) {
+        throw new Error("Missing trajectory recorder");
+      }
+      recorder.recordEvent("session.ended");
+      await recorder.flush();
+      await sweep.mock.results.at(-1)?.value;
+    } finally {
+      sweep.mockRestore();
+    }
+    const file = trajectoryLogPath(fixture.sourcePath, currentId);
+    const log = await readTrajectoryLog(file);
+    if (!log) {
+      throw new Error("Missing trajectory log");
+    }
+    const payload = JSON.stringify(
+      createTrajectoryEvent({ sessionId: currentId, runId: "later", type: "session.ended" }),
+    );
+    const later = {
+      seq: (log.records.at(-1)?.seq ?? -1) + 1,
+      at: 1,
+      observed: 1,
+      bytes: Buffer.byteLength(payload) + 1,
+      runId: "later",
+      payload,
+    };
+    const encode = (records: typeof log.records) => {
+      const blocks: Buffer[] = [
+        Buffer.from(
+          JSON.stringify({ sessionId: log.sessionId, importedDigest: log.importedDigest }),
+        ),
+      ];
+      for (const record of records) {
+        const { payload: recordPayload, ...meta } = record;
+        blocks.push(Buffer.from(`\x1e${JSON.stringify(meta)}\t`));
+        blocks.push(
+          typeof recordPayload === "string"
+            ? Buffer.from(recordPayload, meta.compressed ? "latin1" : "utf8")
+            : recordPayload,
+        );
+      }
+      blocks.push(Buffer.from("\n"));
+      return Buffer.concat(blocks);
+    };
+    const create = snapshots.createVerifiedSqliteSnapshot;
+    let mutated = false;
+    using capture = vi
+      .spyOn(snapshots, "createVerifiedSqliteSnapshot")
+      .mockImplementationOnce((params) =>
+        create({
+          ...params,
+          onProgress: (progress) => {
+            params.onProgress?.(progress);
+            if (mutated || progress.remainingPages === 0) {
+              return;
+            }
+            mutated = true;
+            if (action === "append") {
+              const { payload: appendPayload, ...meta } = later;
+              fsSync.appendFileSync(file, `${JSON.stringify(meta)}\t${appendPayload}\n`);
+            } else if (action === "create") {
+              fsSync.writeFileSync(
+                trajectoryLogPath(fixture.sourcePath, "later-session"),
+                `${JSON.stringify({ sessionId: "later-session" })}\n`,
+              );
+            } else if (action === "publish") {
+              fsSync.writeFileSync(file + ".tmp", encode([...log.records, later]));
+              fsSync.renameSync(file + ".tmp", file);
+            } else if (action === "roll") {
+              fsSync.writeFileSync(file + ".tmp", encode(log.records.slice(1)));
+              fsSync.renameSync(file + ".tmp", file);
+            } else {
+              fsSync.unlinkSync(file);
+            }
+          },
+          transform: async (copy) => {
+            expect(mutated).toBe(true);
+            await params.transform?.(copy);
+          },
+        }),
+      );
+    const restoredPath = await captureFixture("SQLite snapshot", fixture);
+    expect(
+      loadSqliteTrajectoryRuntimeEventRowsSync({ ...target, storePath: restoredPath }).map(
+        (row) => row.seq,
+      ),
+    ).toEqual(log.records.map((row) => row.seq));
+    expect(capture).toHaveBeenCalledOnce();
+    expect(mutated).toBe(true);
+  },
+);
+
+it("recaptures a log removed during initial staging through the SQLite snapshot entry", async () => {
+  const fixture = await createColdFixture();
+  const file = trajectoryLogPath(fixture.sourcePath, currentId);
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(file, "log removed before its first copy");
+  const copyFile = fs.copyFile;
+  let removed = false;
+  const copy = vi.spyOn(fs, "copyFile").mockImplementation(async (source, target, mode) => {
+    if (source === file && !removed) {
+      removed = true;
+      fsSync.unlinkSync(file);
+    }
+    return copyFile(source, target, mode);
+  });
+  try {
+    const restoredPath = await captureFixture("SQLite snapshot", fixture);
+    expect(removed).toBe(true);
+    using restored = new DatabaseSync(restoredPath, { readOnly: true });
+    expect(restored.prepare("PRAGMA quick_check").get()).toEqual({ quick_check: "ok" });
+  } finally {
+    copy.mockRestore();
+  }
+});
+
+it("retries a trajectory change between staging and the SQLite read cut", async () => {
+  const fixture = await createColdFixture();
+  const file = trajectoryLogPath(fixture.sourcePath, currentId);
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(file, "header\n");
+  const prepared = await prepareSessionArchiveSnapshot(fixture.sourcePath, fixture.root);
+  const database = fixture.database();
+  let cuts = 0;
+  try {
+    await expect(
+      prepared.captureSource(
+        () => {
+          database.exec("BEGIN;");
+          database.prepare("PRAGMA schema_version;").get();
+          cuts++;
+          fsSync.appendFileSync(file, "later\n");
+        },
+        () => database.exec("ROLLBACK;"),
+      ),
+    ).rejects.toThrow("Trajectory files changed during backup capture");
+    expect(cuts).toBe(3);
+    expect(database.isTransaction).toBe(false);
+  } finally {
+    await prepared.cleanup();
+  }
+});
+
+it.each(["create", "delete", "replace", "truncate", "temporary file churn"] as const)(
+  "recaptures the trajectory generation when a %s lands before the SQLite read cut",
+  async (action) => {
+    const fixture = await createColdFixture();
+    const file = trajectoryLogPath(fixture.sourcePath, currentId);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, "header\nold\n");
+    const prepared = await prepareSessionArchiveSnapshot(fixture.sourcePath, fixture.root);
+    const database = fixture.database();
+    let cuts = 0;
+    try {
+      await prepared.captureSource(
+        () => {
+          if (cuts === 0) {
+            if (action === "create") {
+              fsSync.writeFileSync(trajectoryLogPath(fixture.sourcePath, "new-session"), "new\n");
+            } else if (action === "delete") {
+              fsSync.unlinkSync(file);
+            } else if (action === "replace") {
+              fsSync.writeFileSync(file + ".tmp", "header\nnew\n");
+              fsSync.renameSync(file + ".tmp", file);
+            } else if (action === "truncate") {
+              fsSync.truncateSync(file, 7);
+            } else {
+              fsSync.writeFileSync(file + ".tmp", "temporary\n");
+              fsSync.unlinkSync(file + ".tmp");
+            }
+          }
+          database.exec("BEGIN;");
+          database.prepare("PRAGMA schema_version;").get();
+          cuts++;
+        },
+        () => database.exec("ROLLBACK;"),
+      );
+      expect(cuts).toBe(2);
+      expect(database.isTransaction).toBe(true);
+      database.exec("ROLLBACK;");
+    } finally {
+      await prepared.cleanup();
+    }
+  },
+);
+
+it("rejects a trajectory write during artifact-preserving SQLite acquisition", async () => {
+  const fixture = await createColdFixture();
+  const file = trajectoryLogPath(fixture.sourcePath, currentId);
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(file, `${JSON.stringify({ sessionId: currentId })}\n`);
+  const capture = await prepareSessionArchiveSnapshot(fixture.sourcePath, fixture.root);
+  let mutated = false;
+  try {
+    await expect(
+      snapshots.createVerifiedSqliteSnapshot({
+        sourcePath: fixture.sourcePath,
+        targetPath: path.join(fixture.root, "preserved.sqlite"),
+        preserveRowIds: true,
+        sourceAcquisition: {
+          mode: "isolated-process",
+          stagingRoot: fixture.root,
+          preserveSourceArtifacts: true,
+        },
+        captureSource: capture,
+        onStage: (stage, phase) => {
+          if (stage === "source-acquisition" && phase === "start") {
+            queueMicrotask(() => {
+              fsSync.appendFileSync(file, "later\n");
+              mutated = true;
+            });
+          }
+        },
+        transform: capture.embed,
+      }),
+    ).rejects.toThrow("Trajectory files changed during backup capture");
+    expect(mutated).toBe(true);
+  } finally {
+    await capture.cleanup();
+  }
 });
 
 it("restores detached session artifacts only with a full-state backup", async () => {

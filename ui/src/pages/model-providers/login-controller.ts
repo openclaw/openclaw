@@ -51,6 +51,7 @@ export function createModelProviderLogin(options: {
   let currentPicker: {
     providers?: string[];
     pluginId?: string;
+    signInAs?: string;
     allowSetup: boolean;
     isCurrent: () => boolean;
     inventory: { value: ModelAuthStatusResult | Promise<ModelAuthStatusResult | null> };
@@ -198,11 +199,12 @@ export function createModelProviderLogin(options: {
   function loginProviders(
     providers?: string[],
     authStatus = options.getScope().authStatus,
-    pluginId?: string,
+    filter?: { pluginId?: string; signInAs?: string },
   ) {
     return buildLoginProviders({
       providers,
-      pluginId,
+      pluginId: filter?.pluginId,
+      oauthOnly: filter?.signInAs !== undefined,
       authStatus,
       allowQuickApiKey: Boolean(options.onApiKey),
     });
@@ -210,7 +212,7 @@ export function createModelProviderLogin(options: {
 
   async function open(
     providers?: string[],
-    { pluginId, select }: { pluginId?: string; select?: string } = {},
+    { pluginId, select, signInAs }: { pluginId?: string; select?: string; signInAs?: string } = {},
   ): Promise<void> {
     if (!options.canStart() || busy()) {
       return;
@@ -220,7 +222,7 @@ export function createModelProviderLogin(options: {
     if (!client || !scope.agentId) {
       return;
     }
-    const allowSetup = !pluginId && !selection().modelRef;
+    const allowSetup = signInAs === undefined && !pluginId && !selection().modelRef;
     const currentGeneration = ++generation;
     const request = {
       controller: new AbortController(),
@@ -240,6 +242,7 @@ export function createModelProviderLogin(options: {
     const picker = {
       providers,
       pluginId,
+      signInAs,
       isCurrent,
       allowSetup,
       inventory: { value: scope.authStatus ?? request.result.promise },
@@ -258,7 +261,7 @@ export function createModelProviderLogin(options: {
           signal: request.controller.signal,
         }));
       if (inventoryRequest === request && isCurrent()) {
-        const available = loginProviders(providers, authStatus, pluginId);
+        const available = loginProviders(providers, authStatus, picker);
         const only =
           (providers || pluginId) && available.length === 1 ? available[0]?.id : undefined;
         const provider = available.find((group) => group.id === (select ?? only));
@@ -361,9 +364,10 @@ export function createModelProviderLogin(options: {
       return null;
     }
     const canSelect = () => currentPicker === picker && Boolean(authStatus) && picker.isCurrent();
-    const groups = authStatus ? loginProviders(picker.providers, authStatus, picker.pluginId) : [];
+    const groups = authStatus ? loginProviders(picker.providers, authStatus, picker) : [];
     const provider = groups.find((group) => group.id === providerSelection());
-    const accounts = provider ? providerAccounts(provider, authStatus) : [];
+    const accounts =
+      provider && picker.signInAs === undefined ? providerAccounts(provider, authStatus) : [];
     const docsUrl =
       provider?.choices.find((choice) => choice.docsUrl)?.docsUrl ??
       "https://docs.openclaw.ai/concepts/model-providers";
@@ -386,13 +390,16 @@ export function createModelProviderLogin(options: {
       showDiscover: !picker.providers && !picker.pluginId && Boolean(options.onDiscover),
       showBack: !picker.providers,
       discoverDisabled: !picker.isCurrent(),
-      description: recovery
-        ? t("modelProviders.login.useAccountDescription", { model: recovery.model })
-        : picker.allowSetup
-          ? t("modelProviders.login.setupDescription")
-          : provider?.choices.some((choice) => choice.requiresSetup)
-            ? t("modelProviders.login.nativeDescription")
-            : t("modelProviders.login.description"),
+      description:
+        picker.signInAs !== undefined
+          ? t("modelProviders.profiles.signInAgainFor", { account: picker.signInAs })
+          : recovery
+            ? t("modelProviders.login.useAccountDescription", { model: recovery.model })
+            : picker.allowSetup
+              ? t("modelProviders.login.setupDescription")
+              : provider?.choices.some((choice) => choice.requiresSetup)
+                ? t("modelProviders.login.nativeDescription")
+                : t("modelProviders.login.description"),
       onClose: () => reset(),
       onQuery: (value: string) => {
         setQuery(value);
@@ -648,6 +655,9 @@ export function createModelProviderLogin(options: {
       return {
         canMutate: options.canStart(),
         loginBusy: busy(),
+        canSignInAgain: (provider: string, signInAs: string) =>
+          loginProviders([provider], undefined, { signInAs }).length > 0,
+        onSignInAgain: (provider: string, signInAs: string) => open([provider], { signInAs }),
         onConnect: (card: ModelProviderCard) => open([card.id, ...card.credentialProviderIds]),
       };
     },
@@ -678,6 +688,7 @@ export function createModelProviderLogin(options: {
     },
     saving: presentation.wizardSaving,
     doneAction,
+    completionPickerRequested: () => modelSelection.requested,
     completionModelPicker: () => {
       view.read();
       return modelSelection.picker();

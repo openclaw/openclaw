@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { afterEach, beforeEach, expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished } from "vitest";
 import { LoadingState } from "../../components/solid/loading-state.tsx";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -10,16 +10,9 @@ import {
   getComposerTextarea,
   renderChatPropsInto,
 } from "./chat-view.test-helpers.ts";
-import {
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
-} from "./components/chat-transcript.test-support.ts";
+import { useTranscriptDom } from "./components/chat-transcript.test-support.ts";
 
-beforeEach(installTranscriptDomMocks);
-afterEach(() => {
-  resetChatViewState();
-  resetTranscriptTestDom();
-});
+useTranscriptDom(resetChatViewState);
 
 it("keeps the pre-history chat shell neutral without removing its composer", () => {
   const { container } = mountSolid(() => <LoadingState route composer />);

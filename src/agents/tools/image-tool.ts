@@ -11,6 +11,7 @@ import {
   resolveAutoMediaKeyProviders,
   resolveDefaultMediaModel,
 } from "../../media-understanding/defaults.js";
+import { DEFAULT_MEDIA_TOTAL_TIMEOUT_MS } from "../../media/fetch.js";
 import { decodeDataUrl } from "../../media/image-data-url.js";
 import {
   classifyMediaReferenceSource,
@@ -468,7 +469,10 @@ export function createImageTool(options?: {
                       inboundRoots: mediaInboundRoots,
                       ssrfPolicy: remoteMediaSsrfPolicy,
                       ...(isHttpUrl
-                        ? { readIdleTimeoutMs: REMOTE_MEDIA_READ_IDLE_TIMEOUT_MS }
+                        ? {
+                            readIdleTimeoutMs: REMOTE_MEDIA_READ_IDLE_TIMEOUT_MS,
+                            bodyTimeoutMs: DEFAULT_MEDIA_TOTAL_TIMEOUT_MS,
+                          }
                         : {}),
                       ...(signal ? { requestInit: { signal } } : {}),
                     }),

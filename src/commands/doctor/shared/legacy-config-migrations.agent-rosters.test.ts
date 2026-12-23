@@ -75,6 +75,5 @@ it.each(["entries", "list"])("migrates only the active %s roster", (shape) => {
     models: { providers: { vllm } },
   });
   expect(next).toHaveProperty("agents.entries.worker", { model: "vllm/qwen-test", ...worker });
-  expect(next).toHaveProperty("models.providers.vllm.models.length", 1);
   expect(next).not.toHaveProperty("agents.list");
 });

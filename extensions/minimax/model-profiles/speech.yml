@@ -4,6 +4,8 @@ metadata:
   namespace: openclaw
   name: minimax-speech
   sources:
+    - uri: https://github.com/openclaw/openclaw/blob/1f4f086573fa8f09fa16dbe741a06ef3ac480a3d/extensions/minimax/speech-provider-factory.ts#L270-L307
+      revision: 1f4f086573fa8f09fa16dbe741a06ef3ac480a3d
     - uri: https://github.com/openclaw/openclaw/blob/28093c2ab78246e82ffa5c3c2423e07d158fc16b/extensions/minimax/speech-provider-factory.ts#L91-L95
       revision: 28093c2ab78246e82ffa5c3c2423e07d158fc16b
     - uri: https://github.com/openclaw/openclaw/blob/28093c2ab78246e82ffa5c3c2423e07d158fc16b/extensions/minimax/speech-provider-factory.ts#L265
@@ -19,3 +21,4 @@ spec:
       synthesis:
         voice: English_expressive_narrator
         speed: 1
+        outputFormat: mp3

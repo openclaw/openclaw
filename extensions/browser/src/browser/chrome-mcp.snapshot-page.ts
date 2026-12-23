@@ -1,11 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
-import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   evaluateChromeMcpScript,
   takeChromeMcpScreenshotOnTarget,
-  takeChromeMcpSnapshotOnTarget,
+  captureChromeMcpLabelRefs,
   type ChromeMcpScreenshotOptions,
 } from "./chrome-mcp-actions.js";
 import {
@@ -15,44 +13,20 @@ import {
 } from "./chrome-mcp-contracts.js";
 import { extractJsonMessage } from "./chrome-mcp-result.js";
 import { resolveChromeMcpSnapshotRef, withChromeMcpTarget } from "./chrome-mcp-routing.js";
-import { buildChromeMcpRouteSnapshot } from "./chrome-mcp.snapshot-result.js";
-import type { SnapshotUrlEntry } from "./snapshot-urls.js";
+import { SNAPSHOT_URL_SCRIPT, parseSnapshotUrls, type SnapshotUrlEntry } from "./snapshot-urls.js";
 
 const CHROME_MCP_OVERLAY_ATTR = "data-openclaw-mcp-overlay";
 
 export async function collectChromeMcpSnapshotUrls(
   params: ChromeMcpTargetOperation,
+  maskedAnchorRefs?: ReadonlySet<string>,
 ): Promise<SnapshotUrlEntry[]> {
   const result = await evaluateChromeMcpScript({
     ...params,
-    fn: `() => {
-      const seen = new Set();
-      const out = [];
-      for (const anchor of document.querySelectorAll("a[href]")) {
-        const href = anchor.href || "";
-        if (!href || seen.has(href)) continue;
-        const text = (anchor.innerText || anchor.textContent || anchor.getAttribute("aria-label") || "")
-          .replace(/\\s+/g, " ")
-          .trim()
-          .slice(0, 121) || href;
-        seen.add(href);
-        out.push({ text, url: href });
-        if (out.length >= 100) break;
-      }
-      return out;
-    }`,
+    args: maskedAnchorRefs?.size ? [...maskedAnchorRefs] : undefined,
+    fn: SNAPSHOT_URL_SCRIPT,
   }).catch(() => []);
-  return Array.isArray(result)
-    ? result
-        .filter(
-          (entry: unknown): entry is { text: string; url: string } =>
-            isRecord(entry) && typeof entry.text === "string" && typeof entry.url === "string",
-        )
-        .map((entry) => {
-          entry.text = truncateUtf16Safe(entry.text, 120) || entry.url;
-          return entry;
-        })
-    : [];
+  return parseSnapshotUrls(result);
 }
 
 export async function takeChromeMcpLabeledScreenshot(
@@ -62,11 +36,11 @@ export async function takeChromeMcpLabeledScreenshot(
   return await withChromeMcpTarget(params, async (target) => {
     const built = params.refs
       ? undefined
-      : buildChromeMcpRouteSnapshot({ root: await takeChromeMcpSnapshotOnTarget(params, target) });
+      : await captureChromeMcpLabelRefs(params.targetId, target);
     if (built) {
       await target.assertDocumentAllowed?.(target.capturedDocument?.uid);
     }
-    const refs = params.refs ?? Object.keys(built?.refs ?? {});
+    const refs = params.refs ?? built?.refs ?? [];
     const documents = new Map<string, { refs: string[]; uids: string[] }>();
     for (const ref of refs) {
       const binding = resolveChromeMcpSnapshotRef(target.session, params.targetId, ref);

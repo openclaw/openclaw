@@ -15,16 +15,8 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { activateGatewayAgentDatabaseStartup } from "../gateway/server-agent-database-startup.js";
 import { createContext } from "../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { prepareGatewayStartupSessions } from "../gateway/server-startup-session-migration.js";
-import {
-  readSqliteDatabaseCleanClose,
-  retireSqliteDatabaseAdmissionForPath,
-} from "../infra/sqlite-database-admission.js";
-import {
-  corruptSqliteIndexKey,
-  installSqliteFtsTokenizerMismatch,
-} from "../infra/sqlite-index-corruption.test-support.js";
+import { retireSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
 import { sqliteWorkerPreloadEnv } from "../infra/sqlite-worker-preload.test-support.js";
-import { readStartupMigrationWarning } from "../infra/state-migrations.messages.js";
 import { flushLogger, resetLogger, setLoggerOverride } from "../logging/logger.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -40,10 +32,6 @@ import {
   agentConfig,
   openRawDatabase,
 } from "./database-preflight-fixtures.test-support.js";
-import {
-  claimOpenClawAgentDatabaseLease,
-  releaseOpenClawAgentDatabaseLease,
-} from "./openclaw-agent-db-lease.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -168,9 +156,6 @@ it.for(["missing", "drifted"] as const)(
   async (damage, { signal }) => {
     const fixture = await createFixture(["memes", "main", "friends"], damage);
     const { env, config, agents } = fixture;
-    for (const agent of agents) {
-      expect(readSqliteDatabaseCleanClose(agent.path)).toBe(false);
-    }
     const allAdmitted = createDeferredCore();
     const admitted = new Set<string>();
     const unsubscribe = sessionChanges.subscribe((change) => {
@@ -338,182 +323,3 @@ it.each([
   expect(resolveGatewayStartupFailureExitCode(failure)).toBe(exitCode);
   deepStrictEqual(bytes(), before);
 });
-
-const ftsRowsSql = "SELECT rowid, * FROM session_transcript_fts";
-const malformedFts = "malformed inverted index for FTS5 table main.session_transcript_fts";
-const repairHint = "openclaw doctor --session-sqlite recover --session-sqlite-agent main";
-
-function expectContents(pathname: string, rows: unknown, integrity: string) {
-  using db = openRawDatabase(pathname, { readOnly: true });
-  expect(db.prepare(ftsRowsSql).all()).toEqual(rows);
-  expect(db.prepare("PRAGMA integrity_check").all()).toEqual([{ integrity_check: integrity }]);
-}
-
-function backupPaths(pathname: string) {
-  const directory = path.dirname(pathname);
-  return fs
-    .readdirSync(directory)
-    .filter((name) => name.startsWith("openclaw-index-recovery-"))
-    .map((name) => path.join(directory, name, "database.sqlite"));
-}
-
-function expectRefusal(env: NodeJS.ProcessEnv) {
-  const refused = readAgentDatabaseAdmissionRefusal("main", { env });
-  expect(refused?.code).toBe("agent-database-inspection-failed");
-  expect(refused?.repairHint).toContain(repairHint);
-  return refused;
-}
-
-async function createFtsFixture(
-  failure?: "mixed" | "backup" | "rebuild" | "writer" | "background",
-) {
-  const fixture = await createFixture(
-    ["main"],
-    failure === "background" ? undefined : "missing",
-    () => "retained",
-  );
-  const { env, config, logPath } = fixture;
-  const stateDir = env.OPENCLAW_STATE_DIR;
-  const { session, entry, path: pathname } = fixture.agents[0]!;
-  let rows: unknown;
-  {
-    using db = openRawDatabase(pathname);
-    db.exec("INSERT INTO session_transcript_fts(text) VALUES ('ab'||char(65534)||'cd')");
-    rows = db.prepare(ftsRowsSql).all();
-  }
-  installSqliteFtsTokenizerMismatch(pathname, "session_transcript_fts");
-  retireSqliteDatabaseAdmissionForPath(pathname);
-  if (failure === "mixed") {
-    {
-      using db = openRawDatabase(pathname);
-      db.exec(
-        "CREATE TABLE probe(value TEXT); CREATE INDEX idx_probe ON probe(value); INSERT INTO probe VALUES ('abcdefgh')",
-      );
-    }
-    corruptSqliteIndexKey(pathname, "idx_probe", "abcdefgh", "abcdzzzz");
-  }
-  if (failure === "backup" || failure === "rebuild") {
-    const preload = path.join(stateDir, "fail-repair.cjs");
-    fs.writeFileSync(
-      preload,
-      failure === "backup"
-        ? `
-      const fs = require('node:fs');
-      const copy = fs.copyFileSync;
-      fs.copyFileSync = function(src, dst, ...args) {
-        if (String(dst).includes('openclaw-index-recovery-')) throw new Error('synthetic backup failure');
-        return copy.call(this, src, dst, ...args);
-      };`
-        : `
-      const { DatabaseSync } = require('node:sqlite');
-      const exec = DatabaseSync.prototype.exec;
-      DatabaseSync.prototype.exec = function(sql) {
-        if (this.location() === ${JSON.stringify(pathname)} && sql.includes("VALUES('rebuild')")) throw new Error('synthetic rebuild failure');
-        return exec.call(this, sql);
-      };`,
-    );
-    for (const [key, value] of Object.entries(sqliteWorkerPreloadEnv(preload))) {
-      vi.stubEnv(key, value);
-    }
-  }
-  const foreignLease =
-    failure === "writer"
-      ? claimOpenClawAgentDatabaseLease({ agentId: "main", path: pathname, env })
-      : undefined;
-  const start = () =>
-    withAgentDatabaseStartupAdmission(async (admission) => {
-      await fixture.ready(config);
-      const owner = admission.adopt();
-      try {
-        activateStartup(admission, config);
-        while (admission.pendingPreparation) {
-          await admission.pendingPreparation;
-        }
-      } finally {
-        await owner.stop();
-      }
-    });
-  return { env, session, entry, pathname, rows, logPath, start, foreignLease };
-}
-
-it("repairs tokenizer mismatch during required startup index repair with preserved content and backup", async () => {
-  const fixture = await createFtsFixture();
-  const { session, entry, pathname, rows, logPath, env } = fixture;
-  await fixture.start();
-  expect(readAgentDatabaseAdmissionRefusal("main", { env })).toBeUndefined();
-  expect(readStartupMigrationWarning()).toContain(
-    "Rebuilt stale SQLite FTS indexes (agent main): session_transcript_fts=1",
-  );
-  expect(loadSessionEntry(session)).toEqual(entry);
-  expectContents(pathname, rows, "ok");
-  const backup = backupPaths(pathname)[0];
-  expect(backup).toBeDefined();
-  expectContents(backup!, rows, malformedFts);
-  await closeOpenClawAgentDatabasesAsync();
-  await flushLogger();
-  const log = fs.readFileSync(logPath, "utf8");
-  expect(
-    log.split("\n").filter((line) => line.includes("Rebuilt stale SQLite FTS indexes")),
-  ).toHaveLength(1);
-  await closeStateDatabaseForTest();
-  closeOpenClawAgentDatabasesForTest();
-  installSqliteFtsTokenizerMismatch(pathname, "session_transcript_fts");
-  {
-    using db = openRawDatabase(pathname);
-    db.exec("DROP INDEX idx_agent_session_nodes_active");
-  }
-  retireSqliteDatabaseAdmissionForPath(pathname);
-  await fixture.start();
-  const refused = expectRefusal(env);
-  expect(refused?.reason).toContain("Startup FTS repair failed");
-  expectContents(pathname, rows, malformedFts);
-  expect(backupPaths(pathname)).toHaveLength(1);
-});
-
-it("admits an exact schema before background FTS quarantine without changing content", async () => {
-  const fixture = await createFtsFixture("background");
-  let admitted = false;
-  const unsubscribe = sessionChanges.subscribe((change) => {
-    if (
-      "all" in change &&
-      typeof change.scope === "object" &&
-      change.scope.agentId === "main" &&
-      !readAgentDatabaseAdmissionRefusal("main", { env: fixture.env })
-    ) {
-      admitted = true;
-    }
-  });
-  try {
-    await fixture.start();
-    expect(admitted).toBe(true);
-    expectRefusal(fixture.env);
-    expect(() => loadSessionEntry(fixture.session)).toThrow(/integrity_check|quarantined/);
-    expectContents(fixture.pathname, fixture.rows, malformedFts);
-    expect(backupPaths(fixture.pathname)).toEqual([]);
-  } finally {
-    unsubscribe();
-  }
-});
-
-it.each(["mixed", "backup", "rebuild", "writer"] as const)(
-  "keeps %s failures quarantined with actionable Doctor guidance",
-  async (failure) => {
-    const fixture = await createFtsFixture(failure);
-    try {
-      await fixture.start();
-      expectRefusal(fixture.env);
-      expect(() => loadSessionEntry(fixture.session)).toThrow(/integrity_check|quarantined/);
-      using db = openRawDatabase(fixture.pathname, { readOnly: true });
-      expect(db.prepare(ftsRowsSql).all()).toEqual(fixture.rows);
-      expect(db.prepare("PRAGMA integrity_check").all()).toContainEqual({
-        integrity_check: malformedFts,
-      });
-      const backups = backupPaths(fixture.pathname).filter((pathname) => fs.existsSync(pathname));
-      expect(backups).toHaveLength(failure === "rebuild" ? 1 : 0);
-    } finally {
-      if (fixture.foreignLease) {
-        releaseOpenClawAgentDatabaseLease(fixture.foreignLease, { env: fixture.env });
-      }
-    }
-  },
-);

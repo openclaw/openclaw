@@ -32,7 +32,7 @@ describe("runDoctorSessionSqlite", () => {
       duplicate.manifest.completedAt = manifest.completedAt;
       writeSessionSqliteMigrationManifest(duplicate);
       const original = fs.readFileSync(archivePath);
-      using reads = vi.spyOn(fs, "readFileSync");
+      using reads = vi.spyOn(fs, "openSync");
       const cleanup = retire(store, async () => {
         if (changed) {
           duplicate.manifest.startedAt = "2026-01-01T00:00:00.000Z";
@@ -212,7 +212,9 @@ describe("runDoctorSessionSqlite", () => {
         return true;
       });
       if (phase === "confirmation") {
-        await expect(cleanup).rejects.toThrow(/destination/i);
+        await expect(cleanup).rejects.toThrow(
+          change === "WAL commit" ? /selection changed/i : /destination/i,
+        );
       } else {
         const result = await cleanup;
         expect(result.status).toBe("blocked");

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createOAuthRefreshError } from "../../shared/oauth-refresh-outcome.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { createOAuthRefreshCredential } from "./credential-fixtures.test-support.js";
 import { expectTerminal, useOAuthCoordinationFixture } from "./oauth-coordination.test-support.js";
 import { createOAuthManager } from "./oauth-manager.js";
@@ -80,8 +81,7 @@ describe("OAuth refresh failure ownership", () => {
       saveAuthProfileStore({ version: 1, profiles: { [profileId]: credential } }, dir);
     }
     const release = createDeferredCore();
-    const secondEntered = createDeferredCore();
-    const releaseSecond = createDeferredCore();
+    const secondGate = createEnteredGate();
     const admissions = [
       createDeferredCore(),
       createDeferredCore(),
@@ -120,8 +120,7 @@ describe("OAuth refresh failure ownership", () => {
         throw failure();
       })
       .mockImplementationOnce(async () => {
-        secondEntered.resolve();
-        await releaseSecond.promise;
+        await secondGate.hold();
         throw failure();
       })
       .mockRejectedValueOnce(failure());
@@ -130,7 +129,7 @@ describe("OAuth refresh failure ownership", () => {
     const requests: Promise<unknown>[] = [];
     fx.settle(async () => {
       release.resolve();
-      releaseSecond.resolve();
+      secondGate.release();
       await Promise.allSettled(requests);
       vi.restoreAllMocks();
     });
@@ -149,7 +148,7 @@ describe("OAuth refresh failure ownership", () => {
     await admissions[3].promise;
     release.resolve();
     await Promise.race([
-      secondEntered.promise,
+      secondGate.entered,
       other.then(() => {
         throw new Error("different path did not reach the provider");
       }),
@@ -158,7 +157,7 @@ describe("OAuth refresh failure ownership", () => {
     expect(await same).toMatchObject({ retryable: true });
     expect(refreshCredential).toHaveBeenCalledTimes(2);
     saveAuthProfileStore({ version: 1, profiles: { [profileId]: nextGeneration } }, firstDir);
-    releaseSecond.resolve();
+    secondGate.release();
     expect(await other).toMatchObject({ retryable: true });
     expect(await next).toMatchObject({ retryable: true });
     expect(refreshCredential.mock.calls.map(([input]) => input)).toEqual([

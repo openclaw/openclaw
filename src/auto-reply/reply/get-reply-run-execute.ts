@@ -1,12 +1,9 @@
 import crypto from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeArrayBackedTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
+import { decideSessionExecutionGrant } from "../../agents/admitted-run-context.js";
 import { resolveAgentConfig, resolveAgentRunCwd } from "../../agents/agent-scope-config.js";
-import {
-  hasLegacyAutoFallbackWithoutOrigin,
-  hasSessionAutoModelFallbackProvenance,
-  resolveAgentModelFallbacksOverride,
-} from "../../agents/agent-scope.js";
+import { resolveAgentModelFallbacksOverride } from "../../agents/agent-scope.js";
 import {
   runWithCronCreatorAuthorityCapability,
   isFreshChannelCronAuthorityTurn,
@@ -14,14 +11,12 @@ import {
 import { resolveFastModeState } from "../../agents/fast-mode.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook-helpers.js";
 import { bindReplyInputChannel } from "../../agents/harness/host-private-capabilities.js";
+import { sessionModelFallbackSelection } from "../../agents/model-selection-config.js";
 import { resolveOwnerPromptNumbers } from "../../agents/owner-display.js";
 import { captureRequesterOrigin } from "../../agents/requester-origin.js";
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { revokeRequesterCronAuthority } from "../../agents/subagents/requester-cron-authority.js";
-import {
-  attachToolAllowlistIntersection,
-  readToolAllowlistIntersection,
-} from "../../agents/tool-policy.js";
+import { copyToolGrant } from "../../agents/tool-policy-shared.js";
 import { readChannelContextAdmissionEvidence } from "../../channels/message-access/admission-evidence.js";
 import { copyChildSessionPublication } from "../../channels/message-access/child-session-publication.js";
 import type { OpenClawConfig } from "../../config/config.js";
@@ -43,10 +38,12 @@ import {
   resolvePersistedUserTurnText,
 } from "../../sessions/user-turn-transcript.js";
 import { buildChannelUserTurnSender } from "../../sessions/user-turn-transcript.metadata.js";
+import { readToolGrant } from "../../shared/tool-grant.js";
 import { isInternalMessageChannel, normalizeMessageChannel } from "../../utils/message-channel.js";
 import { isReasoningTagProvider } from "../../utils/provider-utils.js";
 import { bindCommandOwnerAuthority, getCommandOwnerAuthority } from "../command-owner-authority.js";
 import { getCommandSenderAuthority } from "../command-sender-authority.js";
+import { readChannelCommandSource } from "../command-source.js";
 import { shouldHandleTextCommands } from "../commands-text-routing.js";
 import { getGroupThreadTurn } from "../group-thread-context.js";
 import { getRequesterProfile, transferRequesterProfile } from "../requester-profile.js";
@@ -72,6 +69,7 @@ import { hasInboundAudio } from "./inbound-media.js";
 import { normalizeMessageTimestampMs } from "./message-timestamp.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
 import {
+  canOfferLogs,
   prepareProviderFailurePayload,
   type ProviderNoticeOptions,
 } from "./provider-failure-payload.js";
@@ -181,17 +179,11 @@ export async function executePreparedReplyRun(
     elevatedAllowed,
   } = params;
 
-  const runModelOverrideSource = preparedSessionState.sessionEntry?.modelOverrideSource;
-  const runHasSessionModelOverride =
-    runModelOverrideSource !== "default" &&
-    Boolean(
-      normalizeOptionalString(preparedSessionState.sessionEntry?.modelOverride) ||
-      normalizeOptionalString(preparedSessionState.sessionEntry?.providerOverride),
-    ) &&
-    !hasLegacyAutoFallbackWithoutOrigin(preparedSessionState.sessionEntry);
-  const runHasAutoFallbackProvenance =
-    runHasSessionModelOverride &&
-    hasSessionAutoModelFallbackProvenance(preparedSessionState.sessionEntry);
+  const fallbackSelection = sessionModelFallbackSelection(
+    preparedSessionState.sessionEntry,
+    { provider, model },
+    opts?.modelOverride,
+  );
   const originatingThreadId = resolveRoutedDeliveryThreadId({ ctx, sessionKey });
   const queuedFollowupAbortSignal =
     opts?.turnAdoptionLifecycle || inboundEventKind === "room_event"
@@ -232,19 +224,17 @@ export async function executePreparedReplyRun(
     ctx.CommandInterpretationSuppressed !== true &&
     !isRoomEvent &&
     !opts?.scheduledAutomation &&
-    (!inputProvenance || inputProvenance.kind === "external_user") &&
-    preparedSessionState.sessionEntry?.modelSelectionLocked !== true;
+    (!inputProvenance || inputProvenance.kind === "external_user");
+  const canChangeModel =
+    sourceCanRecoverHere && preparedSessionState.sessionEntry?.modelSelectionLocked !== true;
   const authority = opts?.operatorAuthority;
-  // Channel command permission is not Settings access. Require a linked Gateway
-  // admin in their own direct reply, and leave the Control UI's checks in place.
+  // Channel command permission alone does not establish access to the Control UI.
+  const canViewLogs = sourceCanRecoverHere && canOfferLogs(authority, replyRoute.chatType);
   const canOfferFallbackSetting =
-    sourceCanRecoverHere &&
-    replyRoute.chatType === "direct" &&
+    canChangeModel &&
+    canViewLogs &&
     authority?.grant.owner === true &&
-    authority.canonicalIdentity !== null &&
-    authority.channelRecoverySource !== undefined &&
-    !authority.participationCeiling &&
-    !runHasSessionModelOverride &&
+    !fallbackSelection.hasSessionModelOverride &&
     !opts?.modelOverride &&
     !isSubagentSessionKey(sessionKey) &&
     !preparedSessionState.sessionEntry?.spawnDepth;
@@ -252,13 +242,13 @@ export async function executePreparedReplyRun(
     ? {
         cfg,
         channel: noticeChannel,
+        canViewLogs,
         askGatewayOwnerOnAuth:
-          !sourceCanRecoverHere &&
-          (replyRoute.chatType === "group" || replyRoute.chatType === "channel")
+          !canChangeModel && (replyRoute.chatType === "group" || replyRoute.chatType === "channel")
             ? true
             : undefined,
         allowedRecovery:
-          sourceCanRecoverHere &&
+          canChangeModel &&
           ctx.CommandAuthorized === true &&
           command.isAuthorizedSender &&
           shouldHandleTextCommands({ cfg, surface: noticeChannel })
@@ -397,6 +387,7 @@ export async function executePreparedReplyRun(
     userTurnTranscriptText !== undefined || userTurnMediaForPersistence.length > 0
       ? {
           text: userTurnTranscriptText,
+          externalReply: sessionCtx.ExternalReply,
           senderIsOwner: command.senderIsOwner,
           requesterOrigin,
           ...(inputIdempotencyKey ? { idempotencyKey: inputIdempotencyKey } : {}),
@@ -449,13 +440,7 @@ export async function executePreparedReplyRun(
   const replyPolicyChannel =
     (replyRoute.channel as OriginatingChannelType | undefined) ??
     (messageProvider as OriginatingChannelType | undefined);
-  const queuedToolsAllow = opts?.toolsAllow ? [...opts.toolsAllow] : opts?.toolsAllow;
-  const queuedToolIntersections = opts?.toolsAllow
-    ? readToolAllowlistIntersection(opts.toolsAllow)
-    : undefined;
-  if (queuedToolsAllow && queuedToolIntersections) {
-    attachToolAllowlistIntersection(queuedToolsAllow, queuedToolIntersections);
-  }
+  const queuedToolsAllow = copyToolGrant(readToolGrant(opts));
   const admittedSessionSettings =
     opts?.admittedSessionSettings ?? preparedSessionState.sessionEntry;
   const groupTurn = getGroupThreadTurn();
@@ -508,6 +493,23 @@ export async function executePreparedReplyRun(
         ? { ...groupParticipation, promptComponentByMode: assessedConversationContextByMode }
         : undefined,
     prompt: queuedBody,
+    voiceTranscript:
+      sourceTurnId &&
+      !opts?.userTurnTranscriptRecorder &&
+      !opts?.internalEventExecution &&
+      ctx.SourceModality === "voice" &&
+      !readChannelCommandSource(sessionCtx)?.text.trim() &&
+      replyRoute.chatType === "direct" &&
+      !ctx.rawText?.trim() &&
+      !ctx.RawBody?.trim() &&
+      !ctx.CommandBody?.trim() &&
+      ctx.Transcript &&
+      userTurnMediaForPersistence.length === 1 &&
+      userTurnMediaForPersistence[0]?.source !== "quote" &&
+      queuedBody === prefixedCommandBody &&
+      transcriptBody === transcriptCommandBody
+        ? ctx.Transcript
+        : undefined,
     readAdmissionConfig,
     sourceTurnId: resolveReplySourceTurnId({
       sourceTurnId,
@@ -630,10 +632,12 @@ export async function executePreparedReplyRun(
       cwd:
         normalizeOptionalString(preparedSessionState.sessionEntry?.spawnedCwd) ??
         resolveAgentRunCwd(cfg, agentId),
-      permissionMode: admittedSessionSettings?.permissionMode,
-      sessionRoot:
-        opts?.operatorAuthority?.participationCeiling?.source?.root ??
-        normalizeOptionalString(preparedSessionState.sessionEntry?.sessionRoot),
+      ...decideSessionExecutionGrant({
+        permissionMode: admittedSessionSettings?.permissionMode,
+        sessionRoot: normalizeOptionalString(preparedSessionState.sessionEntry?.sessionRoot),
+        operatorAuthority: opts?.operatorAuthority,
+        senderPermissionMode: opts?.senderPermissionMode,
+      }),
       blindPrompt: preparedSessionState.sessionEntry?.blindPrompt,
       config: cfg,
       toolOverrides: admittedSessionSettings?.toolOverrides,
@@ -642,10 +646,7 @@ export async function executePreparedReplyRun(
       model,
       requestedRouteResolution,
       modelSelectionLocked: preparedSessionState.sessionEntry?.modelSelectionLocked === true,
-      hasSessionModelOverride: runHasSessionModelOverride,
-      modelOverrideSource: runHasSessionModelOverride ? runModelOverrideSource : undefined,
-      hasAutoFallbackProvenance: runHasAutoFallbackProvenance || undefined,
-      subagentSpawnLineage: (preparedSessionState.sessionEntry?.spawnDepth ?? 0) > 0,
+      ...fallbackSelection,
       autoFallbackPrimaryProbe: params.autoFallbackPrimaryProbe,
       authProfileId,
       authProfileIdSource,

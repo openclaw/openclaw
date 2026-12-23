@@ -2,7 +2,7 @@ import "./attempt-selectors.test-support.js";
 import fsp from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { Tool as SdkTool } from "@github/copilot-sdk";
+import type { Tool as SdkTool } from "@microsoft/copilot-sdk";
 import { expectDefined } from "@openclaw/normalization-core";
 import * as agentHarnessRuntime from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
@@ -50,6 +50,7 @@ import {
   runCopilotAttempt,
   type FakeSdk,
   type FakeSession,
+  type SdkConfig,
   type SessionEventShape,
 } from "./attempt.test-support.js";
 import { createCopilotTestHostCapabilities } from "./host-capability.test-support.js";
@@ -277,11 +278,11 @@ function requireSession(sdk: FakeSdk): FakeSession {
   return expectDefined(sdk.sessions[0], "first Copilot SDK session");
 }
 
-function requireCreateSessionConfig(sdk: FakeSdk): Record<string, unknown> {
+function requireCreateSessionConfig(sdk: FakeSdk): SdkConfig {
   return expectDefined(sdk.createSession.mock.calls[0]?.[0], "Copilot createSession config");
 }
 
-function requireResumeSessionConfig(sdk: FakeSdk): Record<string, unknown> {
+function requireResumeSessionConfig(sdk: FakeSdk): SdkConfig {
   return expectDefined(sdk.resumeSession.mock.calls[0]?.[1], "Copilot resumeSession config");
 }
 
@@ -290,8 +291,8 @@ function requireSystemMessage(sdk: FakeSdk) {
   return expectDefined(systemMessage?.content, "SDK developer instructions");
 }
 
-function requirePermissionHandler(config: Record<string, unknown>) {
-  return config.onPermissionRequest as (
+function requirePermissionHandler(config: SdkConfig) {
+  return config.permissions?.onRequest as (
     request: { kind: string },
     invocation: { sessionId: string },
   ) => Promise<{ kind: string; feedback?: string }>;
@@ -413,10 +414,7 @@ function makeAttempt(options: Parameters<typeof makeFakeSdk>[0] = {}) {
 }
 
 function makeTurnAttempt(
-  turn: (
-    session: FakeSession,
-    config: Record<string, unknown>,
-  ) => ReturnType<FakeSession["sendAndWait"]>,
+  turn: (session: FakeSession, config: SdkConfig) => ReturnType<FakeSession["sendAndWait"]>,
 ) {
   return makeAttempt((session, config) => {
     session.sendAndWait.mockImplementationOnce(() => turn(session, config));
@@ -523,7 +521,7 @@ describe("runCopilotAttempt", () => {
         });
         expect(result.terminal).toEqual({ kind: "ok" });
         const config = resume ? requireResumeSessionConfig(sdk) : requireCreateSessionConfig(sdk);
-        expect(config).toMatchObject({ model: "fusion", capi: { fusionTier } });
+        expect(config).toMatchObject({ model: "fusion", github: { capi: { fusionTier } } });
       }
     },
   );
@@ -558,18 +556,18 @@ describe("runCopilotAttempt", () => {
       await run("omitted");
       expect(requireCreateSessionConfig(sdk)).toMatchObject({
         model: "fusion",
-        capi: { fusionTier: "standard" },
+        github: { capi: { fusionTier: "standard" } },
       });
       await run("configured", "high", "standard");
       expect(sdk.resumeSession).toHaveBeenCalledExactlyOnceWith(
         "sess-1",
-        expect.objectContaining({ model: "fusion", capi: { fusionTier: "standard" } }),
+        expect.objectContaining({ model: "fusion", github: { capi: { fusionTier: "standard" } } }),
       );
       await run("model-only", "high");
       expect(sdk.resumeSession).toHaveBeenCalledOnce();
       expect(sdk.createSession).toHaveBeenCalledTimes(2);
       expect(sdk.createSession).toHaveBeenLastCalledWith(
-        expect.objectContaining({ model: "fusion", capi: { fusionTier: "high" } }),
+        expect.objectContaining({ model: "fusion", github: { capi: { fusionTier: "high" } } }),
       );
     } finally {
       await harness.dispose?.();
@@ -606,7 +604,10 @@ describe("runCopilotAttempt", () => {
         resolvedApiKey: mode === "prepared header auth" ? "header-secret" : "byok-token",
         authProfileId: `${model.provider}:main`,
       });
-      const provider = requireCreateSessionConfig(sdk).provider;
+      const config = requireCreateSessionConfig(sdk);
+      expect(config.github?.capi?.enabled).toBe(false);
+      expect(config.github?.token).toBeUndefined();
+      const provider = config.inference?.providers?.[0];
       if (mode === "token auth") {
         const [key, options] = expectDefined(pool.acquire.mock.calls[0], "pool acquisition");
         expect(key).toMatchObject({ authMode: "byok", authProfileId: "custom-openai:main" });
@@ -656,9 +657,9 @@ describe("runCopilotAttempt", () => {
       await run(overrides);
       const cfg = requireCreateSessionConfig(sdk);
       if (mode === "logged-in") {
-        expect(cfg).not.toHaveProperty("gitHubToken");
+        expect(cfg.github?.token).toBeUndefined();
       } else if (mode === "resolved token") {
-        expect(cfg.gitHubToken).toBe("contract-token-xyz");
+        expect(cfg.github?.token).toBe("contract-token-xyz");
       } else {
         const [key, options] = expectDefined(pool.acquire.mock.calls[0], "pool acquisition");
         expect(key).toMatchObject({
@@ -667,7 +668,7 @@ describe("runCopilotAttempt", () => {
           authProfileVersion: "v1",
         });
         expect(options).toMatchObject({ gitHubToken: "token", useLoggedInUser: false });
-        expect(cfg.gitHubToken).toBe("token");
+        expect(cfg.github?.token).toBe("token");
       }
     },
   );
@@ -741,8 +742,8 @@ describe("runCopilotAttempt", () => {
 
         const created = requireCreateSessionConfig(sdk);
         const resumed = requireResumeSessionConfig(sdk);
-        expect(created.reasoningEffort).toBe("low");
-        expect(resumed.reasoningEffort).toBe("high");
+        expect(created.inference?.reasoningEffort).toBe("low");
+        expect(resumed.inference?.reasoningEffort).toBe("high");
         expectHook(llmOutput, { runId: "start", reasoningEffort: "low" });
         expectHook(llmOutput, { runId: "resume", reasoningEffort: "high" });
         expect(created.systemMessage).toEqual({
@@ -753,30 +754,70 @@ describe("runCopilotAttempt", () => {
         });
         expect(resumed.systemMessage).toEqual(created.systemMessage);
         for (const config of [created, resumed]) {
+          expect(config.events?.streaming).toBeUndefined();
           if (native) {
             expect(config).toMatchObject({
               model: "fusion",
-              capi: { fusionTier: "max" },
-              gitHubToken: "fixture-copilot-token",
+              github: { capi: { fusionTier: "max" }, token: "fixture-copilot-token" },
             });
-            expect(config).not.toHaveProperty("provider");
+            expect(config.inference?.providers).toBeUndefined();
           } else {
             expect(config).toMatchObject({
-              model: "Fusion",
-              provider: {
-                type: "openai",
-                modelId: "Fusion",
-                wireModel: "Fusion",
-                apiKey: "fixture-byok-token",
+              model: "openclaw/Fusion",
+              github: { capi: { enabled: false } },
+              inference: {
+                providers: [{ name: "openclaw", type: "openai", apiKey: "fixture-byok-token" }],
+                models: [
+                  { provider: "openclaw", id: "Fusion", modelId: "Fusion", wireModel: "Fusion" },
+                ],
               },
             });
-            expect(config).not.toHaveProperty("capi");
-            expect(config).not.toHaveProperty("gitHubToken");
+            expect(config.github?.token).toBeUndefined();
           }
         }
       } finally {
         await harness.dispose?.();
       }
+    },
+  );
+
+  it.each([false, true])(
+    "applies the native model profile inside prompt hooks (replace=%s)",
+    async (replace) => {
+      const { sdk, run } = makeAttempt();
+      const llmInput = vi.fn();
+      installHooks({
+        before_prompt_build: () => ({
+          prependSystemContext: "PRE-RULE",
+          appendSystemContext: "POST-RULE",
+          ...(replace ? { systemPrompt: "REPLACEMENT-RULE" } : {}),
+        }),
+        llm_input: llmInput,
+      });
+      const model = makeCopilotModel();
+      const runtimePlan = agentHarnessRuntime.buildAgentRuntimePlan({
+        config: {},
+        agentId: "agent-1",
+        provider: model.provider,
+        modelId: model.id,
+        model,
+        harnessRuntime: "copilot",
+      });
+      expect(runtimePlan.modelProfile?.resolved.profileId).toBe("openclaw/gpt-5");
+      const result = await run({ model, runtimePlan, extraSystemPrompt: "CALLER-RULE" });
+      expect(result.terminal.kind).toBe("ok");
+      const content = requireSystemMessage(sdk);
+      expect(
+        content.match(/PRE-RULE|POST-RULE|REPLACEMENT-RULE|<persona_latch>|CALLER-RULE/gu),
+      ).toEqual([
+        "PRE-RULE",
+        ...(replace ? ["REPLACEMENT-RULE"] : ["<persona_latch>", "CALLER-RULE"]),
+        "POST-RULE",
+      ]);
+      expect(llmInput).toHaveBeenCalledWith(
+        expect.objectContaining({ systemPrompt: content }),
+        expect.any(Object),
+      );
     },
   );
 
@@ -787,7 +828,7 @@ describe("runCopilotAttempt", () => {
       reasoningEffort: "xhigh",
       thinkLevel: "medium",
     });
-    expect(requireCreateSessionConfig(sdk).reasoningEffort).toBe("xhigh");
+    expect(requireCreateSessionConfig(sdk).inference?.reasoningEffort).toBe("xhigh");
   });
 
   const adjustable = { compat: { supportsReasoningEffort: true } };
@@ -822,7 +863,7 @@ describe("runCopilotAttempt", () => {
     async (_name, thinkLevel, model, expected) => {
       const { sdk, run } = makeAttempt();
       await run({ model: makeCopilotModel(model), thinkLevel });
-      expect(requireCreateSessionConfig(sdk).reasoningEffort).toBe(expected);
+      expect(requireCreateSessionConfig(sdk).inference?.reasoningEffort).toBe(expected);
     },
   );
 
@@ -1054,7 +1095,7 @@ describe("runCopilotAttempt", () => {
     });
     installHooks({ llm_input: llmInput });
     const { sdk, run } = makeTurnAttempt(async (session, cfg) => {
-      const hooks = cfg.hooks as {
+      const hooks = cfg.hooks?.handlers as {
         onUserPromptSubmitted?: (
           input: { prompt: string },
           invocation: { sessionId: string },
@@ -1067,7 +1108,7 @@ describe("runCopilotAttempt", () => {
     await run({ hooksConfig: { onPreToolUse, onUserPromptSubmitted } } as never);
     await waitForEventLoopTurn();
 
-    expect(requireCreateSessionConfig(sdk).hooks).toMatchObject({
+    expect(requireCreateSessionConfig(sdk).hooks?.handlers).toMatchObject({
       onPreToolUse: expect.any(Function),
     });
     expect(onUserPromptSubmitted).toHaveBeenCalledWith(
@@ -1366,11 +1407,18 @@ describe("runCopilotAttempt", () => {
     await run({ sourceReplyDeliveryMode: "message_tool_only" });
 
     expect(
-      ((requireCreateSessionConfig(sdk).tools as SdkTool[] | undefined) ?? []).map(
-        (tool) => tool.name,
-      ),
+      (requireCreateSessionConfig(sdk).tools?.definitions ?? []).map((tool) => tool.name),
     ).toEqual(["message"]);
     expect(requireSystemMessage(sdk)).toContain("This turn has no current conversation.");
+  });
+
+  it("passes served exec/process tool names after developerInstructions.build runs", async () => {
+    const spy = vi.spyOn(agentHarnessRuntime, "resolveAgentHarnessBeforePromptBuildResult");
+    const { run } = makeAttempt();
+    stubToolBridge(() => createStubToolBridge([makeSdkTool("exec"), makeSdkTool("process")]));
+    await run();
+    const call = spy.mock.calls.at(-1)?.[0];
+    expect(call?.execContext?.toolNames()).toEqual(["exec", "process"]);
   });
 
   it("F7: preserves an accepted session spawn when the tool bridge yields the attempt", async () => {
@@ -1493,7 +1541,7 @@ describe("runCopilotAttempt", () => {
     const onBlockReply = vi.fn();
     const { sdk, pool } = makeTurnAttempt(async (session, cfg) => {
       session.emit("user.message", { __eventId: "initial-user", content: "hello" });
-      const handler = cfg.onUserInputRequest;
+      const handler = cfg.interaction?.onUserInputRequest;
       if (typeof handler !== "function") {
         throw new Error("expected onUserInputRequest handler");
       }
@@ -1521,7 +1569,7 @@ describe("runCopilotAttempt", () => {
       const result = await vi.waitFor(() => attempt);
 
       const cfg = requireCreateSessionConfig(sdk);
-      expect(typeof cfg.onUserInputRequest).toBe("function");
+      expect(typeof cfg.interaction?.onUserInputRequest).toBe("function");
       expect(onBlockReply.mock.calls[0]?.[0]).toEqual(
         expect.objectContaining({ text: expect.stringContaining("Pick a mode") }),
       );
@@ -1637,7 +1685,12 @@ describe("runCopilotAttempt", () => {
     async ({ toolsAllow }) => {
       const { sdk, run } = makeAttempt();
       const llmInput = vi.fn();
-      installHooks({ before_prompt_build: () => ({ toolsAllow }), llm_input: llmInput });
+      const agentEnd = vi.fn();
+      installHooks({
+        before_prompt_build: () => ({ toolsAllow }),
+        llm_input: llmInput,
+        agent_end: agentEnd,
+      });
       const makeTool = (name: string): AnyAgentTool => ({
         name,
         label: name,
@@ -1659,7 +1712,7 @@ describe("runCopilotAttempt", () => {
         ]),
       });
       expect(result.terminal).toEqual({ kind: "ok" });
-      const submitted = requireCreateSessionConfig(sdk) as { tools?: SdkTool[] };
+      const submitted = requireCreateSessionConfig(sdk).tools?.definitions;
       const content = requireSystemMessage(sdk);
       expect(content).toContain("Permission blocks:");
       await waitForEventLoopTurn();
@@ -1668,13 +1721,16 @@ describe("runCopilotAttempt", () => {
         expect.any(Object),
       );
       if (toolsAllow?.length === 0) {
-        expect(submitted.tools).toEqual([]);
+        expect(submitted).toEqual([]);
+        expect(agentEnd.mock.calls.at(-1)?.[1]?.toolNames).toEqual([]);
         expect(content).not.toContain("Deferred tools:");
         expect(content).not.toContain("fixture_allowed");
       } else {
         expect(content).toContain("Deferred tools: fixture_allowed");
+        expect(agentEnd.mock.calls.at(-1)?.[1]?.toolNames).toContain("fixture_allowed");
+        expect(agentEnd.mock.calls.at(-1)?.[1]?.toolNames).not.toContain("fixture_denied");
         expect(content).not.toContain("Allowed catalog capability.");
-        expect(submitted.tools?.map((tool) => tool.name)).not.toContain("fixture_allowed");
+        expect(submitted?.map((tool) => tool.name)).not.toContain("fixture_allowed");
         expect(content).toContain("Call dispatch_action");
         expect(content).not.toContain("Call a unique name directly");
         expect(content).not.toContain("fixture_denied");
@@ -2317,40 +2373,38 @@ describe("runCopilotAttempt", () => {
         expect.objectContaining({ mode: "empty" }),
       );
       const cfg = requireResumeSessionConfig(sdk);
-      expect(cfg.reasoningEffort).toBeUndefined();
+      expect(cfg.inference?.reasoningEffort).toBeUndefined();
       expect(cfg).toMatchObject({
-        availableTools: [],
-        coauthorEnabled: false,
         continuePendingWork: false,
-        customAgents: [],
         suppressResumeEvent: true,
-        customAgentsLocalOnly: true,
-        embeddingCacheStorage: "in-memory",
         enableConfigDiscovery: false,
-        enableFileHooks: false,
-        enableHostGitOperations: false,
-        enableOnDemandInstructionDiscovery: false,
-        enableSessionStore: false,
-        enableSkills: false,
-        excludedTools: ["builtin:*", "mcp:*", "custom:*"],
-        includeSubAgentStreamingEvents: false,
-        infiniteSessions: { enabled: false },
-        instructionDirectories: [],
-        manageScheduleEnabled: false,
-        mcpOAuthTokenStorage: "in-memory",
-        mcpServers: {},
-        memory: { enabled: false },
-        pluginDirectories: [],
-        requestCanvasRenderer: false,
-        requestExtensions: false,
-        skillDirectories: [],
-        skipCustomInstructions: true,
-        skipEmbeddingRetrieval: true,
-        tools: [],
+        agents: { definitions: [], localDiscoveryOnly: true },
+        canvases: { requestRenderer: false },
+        events: { includeSubAgentStreamingEvents: false },
+        extensions: { enabled: false },
+        git: { coauthorEnabled: false, enableHostGitOperations: false },
+        hooks: { enableRepositoryHooks: false, enableHostHooks: false },
+        instructions: { directories: [], onDemandDiscovery: false, skipCustomInstructions: true },
+        mcp: { servers: {}, oauthTokenStorage: "in-memory" },
+        plugins: { directories: [] },
+        skills: { enabled: false, directories: [] },
+        state: {
+          enableCrossSessionStore: false,
+          embeddingCacheStorage: "in-memory",
+          infiniteSessions: { enabled: false },
+          memory: { enabled: false },
+          skipEmbeddingRetrieval: true,
+        },
+        tools: {
+          definitions: [],
+          availableTools: [],
+          excludedTools: ["builtin:*", "mcp:*", "custom:*"],
+          manageScheduleEnabled: false,
+        },
       });
-      expect(cfg).not.toHaveProperty("hooks");
+      expect(cfg.hooks?.handlers).toBeUndefined();
       expect(sdk.sessions[0]?.rpc.remote.disable).toHaveBeenCalledOnce();
-      expect(cfg).not.toHaveProperty("onUserInputRequest");
+      expect(cfg.interaction?.onUserInputRequest).toBeUndefined();
       expect(cfg).toHaveProperty(
         "systemMessage",
         expect.objectContaining({
@@ -2408,7 +2462,7 @@ describe("runCopilotAttempt", () => {
       ...(restricted ? { pluginHarnessToolPolicyRestricted: true } : {}),
       ...(host ? { toolsAllow: ["openclaw"] } : {}),
     });
-    expect(requireCreateSessionConfig(sdk).availableTools).toEqual(expected);
+    expect(requireCreateSessionConfig(sdk).tools?.availableTools).toEqual(expected);
   });
 
   it.each([false, true])(

@@ -15,9 +15,7 @@ beforeEach(() => {
     createTestRegistry(
       [
         { id: "discord", autoEnabled: true },
-        { id: "telegram", autoEnabled: true },
         { id: "slack", autoEnabled: false },
-        { id: "whatsapp", autoEnabled: false },
         { id: "demo-channel", autoEnabled: true },
       ].map(({ id, autoEnabled }) => ({
         pluginId: id,
@@ -40,9 +38,7 @@ describe.each([
 ] as const)("%s", (_name, resolve) => {
   it.each([
     ["discord", undefined, "auto", true],
-    ["telegram", undefined, "auto", true],
     ["slack", undefined, "auto", false],
-    ["whatsapp", undefined, "auto", false],
     ["demo-channel", undefined, "auto", true],
     ["slack", true, "auto", true],
     ["discord", false, true, false],

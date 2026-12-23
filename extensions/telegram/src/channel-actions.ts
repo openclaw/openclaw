@@ -22,11 +22,18 @@ import {
   resolveTelegramPollActionGateState,
 } from "./accounts.js";
 import { TELEGRAM_MESSAGE_ACTION_MAP } from "./action-names.js";
-import { readTelegramMessageEffectId } from "./action-params.js";
+import {
+  readTelegramMessageEffectId,
+  resolveTelegramChatIdDeliveryTarget,
+} from "./action-params.js";
 import { isTelegramInlineButtonsEnabled } from "./inline-buttons.js";
 import { rejectTelegramNativeButtonParams } from "./native-button-params.js";
 
 const loadTelegramActionRuntime = createLazyRuntimeModule(() => import("./action-runtime.js"));
+const TELEGRAM_TOPIC_TARGET_ALIASES = {
+  aliases: ["chatId", "chat_id"],
+  resolveDeliveryTarget: resolveTelegramChatIdDeliveryTarget,
+};
 
 const TELEGRAM_HISTORY_READ_ACTIONS = ["read", "download-file"] as const;
 const TELEGRAM_HISTORY_READ_RUNTIME_ACTIONS = new Set<string>(
@@ -226,6 +233,8 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
     react: { aliases: ["messageId"], deliveryTargetAliases: [] },
     edit: { aliases: ["messageId"], deliveryTargetAliases: [] },
     delete: { aliases: ["messageId"], deliveryTargetAliases: [] },
+    "topic-create": TELEGRAM_TOPIC_TARGET_ALIASES,
+    "topic-edit": TELEGRAM_TOPIC_TARGET_ALIASES,
   },
   prepareSendPayload: async ({ ctx, to, payload }) => {
     rejectTelegramNativeButtonParams(ctx.params);

@@ -70,11 +70,11 @@ it("keeps a focused draft independent of queued prompts while still announcing n
   flush();
   expect(props.draft).toBe("axb");
   expect(visits).toBe(0);
-  const last = { ...items[2]!, sendState: "waiting-model" as const, sendRunId: "run" };
+  const last = { ...items[2]!, sendState: "sending" as const, sendRunId: "run" };
   const updated = { ...props, queue: [...items.slice(0, 2), last] };
   const announcement = container.querySelector(".agent-chat__run-status-announcement")!;
   renderComposerInto(container, updated);
-  expect(announcement.textContent).toBe("Preparing model");
+  expect(announcement.textContent).toBe("Sending message");
   renderComposerInto(container, {
     ...updated,
     runStatus: { phase: "done", sessionKey: "main", runId: "run", occurredAt: 1 },
@@ -84,12 +84,81 @@ it("keeps a focused draft independent of queued prompts while still announcing n
   expect(input.selectionStart).toBe(2);
 });
 
+it("distinguishes stopped messages from later follow-ups as the queue changes", async () => {
+  const first = {
+    id: "first",
+    text: "Earlier follow-up",
+    createdAt: 1,
+    sendState: "waiting-idle" as const,
+  };
+  const second = {
+    id: "second",
+    text: "New follow-up",
+    createdAt: 2,
+    sendState: "waiting-idle" as const,
+  };
+  const { container, props } = renderComposerFixture({
+    queue: [first],
+    pausedQueueIds: new Set([first.id]),
+    onQueueResume: vi.fn(),
+    onQueueClear: vi.fn(),
+  });
+  document.body.append(container);
+  onTestFinished(() => resetComposerFixture());
+  const earlier = page.elementLocator(container).getByText(first.text, { exact: true });
+  const row = (id: string) => container.querySelector(`[data-chat-queue-item="${id}"]`);
+  const state = (id: string) => row(id)?.querySelector(".chat-queue__state")?.textContent;
+  await expect.element(earlier).toBeVisible();
+  await expect.poll(() => state(first.id)).toBe("Paused");
+
+  renderComposerInto(container, { ...props, queue: [first, second] });
+  await expect.element(page.getByText("1 paused", { exact: true })).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "Resume paused", exact: true }))
+    .toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "Clear paused messages", exact: true }))
+    .toHaveTextContent("Clear paused");
+  expect(state(first.id)).toBe("Paused");
+  expect(state(second.id)).toBe("Queued");
+
+  renderComposerInto(container, { ...props, queue: [second] });
+  await expect.element(earlier).not.toBeInTheDocument();
+  expect(container.querySelector(".chat-queue__paused")).toBeNull();
+  expect(state(second.id)).toBeUndefined();
+
+  const attention = (["failed", "held"] as const).map((sendState, index) => ({
+    id: sendState,
+    text: `Follow-up needing attention ${index}`,
+    createdAt: index + 3,
+    sendState,
+  }));
+  const steer = { ...first, id: "steer", text: "Steered follow-up", queueMode: "steer" as const };
+  const pausedProps = {
+    ...props,
+    queue: [second, ...attention, steer],
+    pausedQueueIds: new Set([second.id, ...attention.map((item) => item.id), steer.id]),
+  };
+  renderComposerInto(container, pausedProps);
+  await expect.poll(() => state(second.id)).toBe("Paused");
+  expect(row("failed")?.querySelector(".chat-queue__badge")?.textContent).toBe("Failed");
+  expect(row("held")?.querySelector(".chat-queue__badge")?.textContent).toBe("Needs review");
+  expect(row("steer")?.querySelector(".chat-queue__badge")?.textContent).toBe("Steer");
+  for (const item of pausedProps.queue) {
+    expect(state(item.id)).toBe("Paused");
+  }
+
+  renderComposerInto(container, { ...pausedProps, offline: true });
+  await expect.poll(() => row(second.id)?.textContent).toContain("Waiting for reconnect");
+  expect(state(second.id)).toBe("Paused");
+});
+
 it("uses the current composer send shortcut when editing a paused queued message", async () => {
   const onEditSubmit = vi.fn();
   const onEditChange = vi.fn();
   const { container, props } = renderComposerFixture({
     sendShortcut: "modifier-enter",
-    queuePaused: true,
+    pausedQueueIds: new Set(["queued"]),
     queue: [{ id: "queued", text: "Queued follow-up", createdAt: 1 }],
     queuedEdit: {
       editingId: "queued",

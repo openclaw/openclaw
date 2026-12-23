@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildOpenAIRealtimeVoiceProvider } from "./realtime-voice-provider.js";
 import { createOpenAIRealtimeTestSupport } from "./realtime-voice-test-support.js";
 
@@ -17,6 +17,7 @@ vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => ({
   fetchWithSsrFGuard: mocks.fetchWithSsrFGuardMock,
 }));
 
+const profileAutoResponse = vi.hoisted(() => vi.fn<() => boolean | undefined>());
 vi.mock("./model-profiles/realtime-conversation.generated.js", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("./model-profiles/realtime-conversation.generated.js")>();
@@ -27,6 +28,12 @@ vi.mock("./model-profiles/realtime-conversation.generated.js", async (importOrig
       voice: "cedar",
       turnDetection: {
         ...actual.OPENAI_REALTIME_CONVERSATION_DEFAULTS.turnDetection,
+        get createResponse() {
+          return (
+            profileAutoResponse() ??
+            actual.OPENAI_REALTIME_CONVERSATION_DEFAULTS.turnDetection.createResponse
+          );
+        },
         threshold: 0.37,
         prefixPaddingMs: 180,
         silenceDurationMs: 720,
@@ -40,6 +47,7 @@ const {
   createNativeBridge,
   createQuicksilverBrowserBrokerFixture,
   emitServerEvent,
+  hasSentEventType,
   mockRealtimeClientSecretResponse,
   parseSent,
   requireFetchJsonBody,
@@ -168,6 +176,85 @@ describe("OpenAI conversational turn detection", () => {
     }
   });
 
+  describe("manual-only profile", () => {
+    beforeEach(() => {
+      profileAutoResponse.mockReturnValue(false);
+    });
+    afterEach(() => {
+      profileAutoResponse.mockReset();
+    });
+
+    it.each([
+      ["OpenAI", {}, undefined, [false]],
+      ["explicit automatic", {}, true, [true, false, true]],
+      ["Azure GA", { azureEndpoint }, undefined, [false]],
+      [
+        "Azure preview",
+        { azureEndpoint, azureApiVersion: "2024-10-01-preview" },
+        undefined,
+        [false],
+      ],
+    ] as const)(
+      "preserves %s response creation after a greeting",
+      async (_, config, autoRespondToAudio, expected) => {
+        const bridge = createNativeBridge({
+          providerConfig: { ...providerConfig, ...config },
+          autoRespondToAudio,
+        });
+        try {
+          const socket = await connectReadyBridge(bridge);
+          bridge.triggerGreeting?.("Say hello.");
+          expect(hasSentEventType(socket, "response.create")).toBe(true);
+          emitServerEvent(socket, { type: "response.done" });
+          const updates = parseSent(socket)
+            .filter((event) => event.type === "session.update")
+            .map(({ session }) => session?.audio?.input?.turn_detection ?? session?.turn_detection);
+          expect(updates.map((vad) => vad?.create_response)).toEqual(expected);
+          for (const vad of updates) {
+            if ("azureEndpoint" in config) {
+              expect(vad).not.toHaveProperty("interrupt_response");
+            } else {
+              expect(vad).toHaveProperty("interrupt_response", true);
+            }
+          }
+        } finally {
+          await bridge.close();
+        }
+      },
+    );
+
+    it("keeps response creation separate from interruption in both browser sessions", async () => {
+      const { broker, createBrowserSession } = createQuicksilverBrowserBrokerFixture();
+      const provider = buildOpenAIRealtimeVoiceProvider({
+        quicksilverBrowserSessionBroker: broker,
+      });
+      mockRealtimeClientSecretResponse();
+      await provider.createBrowserSession?.({ providerConfig });
+      const direct = requireNestedRecord(requireFetchJsonBody(), ["session", "audio", "input"]);
+      expect(direct.turn_detection).toStrictEqual({
+        type: "server_vad",
+        create_response: false,
+        interrupt_response: true,
+      });
+
+      await provider.createBrowserSession?.({
+        providerConfig,
+        clientControl: { owner: "gateway" },
+        gatewayControl: { bindBridge: vi.fn(), bindControl: vi.fn() },
+      });
+      const routed = requireNestedRecord(createBrowserSession.mock.calls[0]?.[0], [
+        "gaSession",
+        "audio",
+        "input",
+      ]);
+      expect(routed.turn_detection).toStrictEqual({
+        ...generatedVad,
+        create_response: false,
+        interrupt_response: true,
+      });
+    });
+  });
+
   it("applies request, provider and profile values independently on gateway calls", async () => {
     const { broker, createBrowserSession } = createQuicksilverBrowserBrokerFixture();
     const provider = buildOpenAIRealtimeVoiceProvider({ quicksilverBrowserSessionBroker: broker });
@@ -213,5 +300,116 @@ describe("OpenAI conversational turn detection", () => {
     for (const key of ["vadThreshold", "prefixPaddingMs", "silenceDurationMs"]) {
       expect(request).not.toHaveProperty(key);
     }
+  });
+});
+
+describe("OpenAI conversation input defaults", () => {
+  const configured = { inputTranscriptionModel: " custom ", interruptResponseOnInputAudio: true };
+  const azurePreview = { azureEndpoint, azureApiVersion: "2024-10-01-preview" };
+  let buildProvider: typeof buildOpenAIRealtimeVoiceProvider;
+
+  beforeAll(async () => {
+    vi.resetModules();
+    vi.doMock(
+      "./model-profiles/azure-realtime-conversation.generated.js",
+      async (importOriginal) => ({
+        ...(await importOriginal<
+          typeof import("./model-profiles/azure-realtime-conversation.generated.js")
+        >()),
+        OPENAI_AZURE_REALTIME_CONVERSATION_DEFAULTS: {
+          inputTranscriptionModel: "azure-transcribe",
+        },
+      }),
+    );
+    vi.doMock("./model-profiles/realtime-conversation.generated.js", async (importOriginal) => {
+      const actual =
+        await importOriginal<
+          typeof import("./model-profiles/realtime-conversation.generated.js")
+        >();
+      const defaults = actual.OPENAI_REALTIME_CONVERSATION_DEFAULTS;
+      return {
+        ...actual,
+        OPENAI_REALTIME_CONVERSATION_DEFAULTS: {
+          ...defaults,
+          inputTranscriptionModel: "fixture-transcribe",
+          turnDetection: { ...defaults.turnDetection, interruptResponse: false },
+        },
+      };
+    });
+    buildProvider = (await import("./realtime-voice-provider.js")).buildOpenAIRealtimeVoiceProvider;
+  });
+  afterAll(() => {
+    vi.doUnmock("./model-profiles/azure-realtime-conversation.generated.js");
+    vi.doUnmock("./model-profiles/realtime-conversation.generated.js");
+    vi.resetModules();
+  });
+  beforeEach(resetTestState);
+  afterEach(restoreTestEnvironment);
+
+  it.each([
+    ["profile", {}, undefined, "fixture-transcribe", false],
+    ["automatic", { inputTranscriptionModel: " " }, true, "fixture-transcribe", true],
+    ["configured", configured, false, "custom", true],
+    ["Azure GA", { azureEndpoint }, undefined, "azure-transcribe", false],
+    ["Azure preview", azurePreview, undefined, "azure-transcribe", false],
+    ["configured Azure GA", { azureEndpoint, ...configured }, false, "custom", true],
+    ["configured Azure preview", { ...azurePreview, ...configured }, false, "custom", true],
+  ] as const)("honors %s input policy", async (_, config, auto, model, interrupt) => {
+    const onClearAudio = vi.fn();
+    const bridge = buildProvider().createBridge({
+      providerConfig: { ...providerConfig, ...config },
+      autoRespondToAudio: auto,
+      onAudio: vi.fn(),
+      onClearAudio,
+      getPlaybackState: () => [{ itemId: "assistant", audioEndMs: 300 }],
+    });
+    try {
+      const socket = await connectReadyBridge(bridge);
+      const session = parseSent(socket)[0]?.session;
+      const input = session?.audio?.input;
+      const vad = input?.turn_detection ?? session?.turn_detection;
+      expect(input?.transcription ?? session?.input_audio_transcription).toStrictEqual({ model });
+      expect(vad).toHaveProperty("create_response", auto ?? true);
+      if ("azureEndpoint" in config) {
+        expect(vad).not.toHaveProperty("interrupt_response");
+      } else {
+        expect(vad).toHaveProperty("interrupt_response", interrupt);
+      }
+      emitServerEvent(socket, { type: "input_audio_buffer.speech_started" });
+      expect(onClearAudio).toHaveBeenCalledTimes(interrupt ? 1 : 0);
+      expect(hasSentEventType(socket, "conversation.item.truncate")).toBe(interrupt);
+    } finally {
+      await bridge.close();
+    }
+  });
+
+  it.each([
+    [{}, "fixture-transcribe", false],
+    [configured, "custom", true],
+  ] as const)("uses browser and gateway input policy for %j", async (config, model, interrupt) => {
+    const { broker, createBrowserSession } = createQuicksilverBrowserBrokerFixture();
+    const provider = buildProvider({ quicksilverBrowserSessionBroker: broker });
+    const request = { providerConfig: { ...providerConfig, ...config } };
+    mockRealtimeClientSecretResponse();
+    await provider.createBrowserSession?.(request);
+    const direct = requireNestedRecord(requireFetchJsonBody(), ["session", "audio", "input"]);
+    expect(direct.transcription).toStrictEqual({ model });
+    expect(direct.turn_detection).toStrictEqual({
+      type: "server_vad",
+      create_response: true,
+      interrupt_response: false,
+    });
+    await provider.createBrowserSession?.({
+      ...request,
+      clientControl: { owner: "gateway" },
+      gatewayControl: { bindBridge: vi.fn(), bindControl: vi.fn() },
+    });
+    const brokerRequest = createBrowserSession.mock.calls[0]?.[0];
+    const input = requireNestedRecord(brokerRequest, ["gaSession", "audio", "input"]);
+    expect(input.transcription).toStrictEqual({ model });
+    expect(input.turn_detection).toMatchObject({
+      create_response: true,
+      interrupt_response: interrupt,
+    });
   });
 });

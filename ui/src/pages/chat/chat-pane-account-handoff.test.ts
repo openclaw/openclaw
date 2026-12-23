@@ -1,10 +1,11 @@
 /* @vitest-environment jsdom */
 import { setImmediate as settle } from "node:timers/promises";
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import * as drafts from "../../lib/chat/composer-draft-store.runtime.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { restorePaneStagedAttachments } from "./chat-pane-attachment-handoff.ts";
 import { createTestChatPane } from "./chat-pane.test-support.ts";
@@ -12,10 +13,7 @@ import { loadChatComposerState } from "./composer-draft-storage.ts";
 import { ChatComposerPersistence } from "./composer-persistence.ts";
 import { admitStoredChatComposerQueueItemResult } from "./composer-queue-persistence.ts";
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ unstubGlobals: true });
 it("keeps A offline input with A when a same-client B hello replaces the pane before recovery settles", async () => {
   vi.stubGlobal("sessionStorage", createStorageMock());
   vi.spyOn(drafts, "prepareDurableComposerRecovery").mockResolvedValue({

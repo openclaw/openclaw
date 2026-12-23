@@ -191,6 +191,7 @@ it.each([true, false])(
           cfg: {},
           env: state.env,
           shouldRepair: false,
+          integrityCheck: "quick",
           postSessionPluginMigrationPlanBound: true,
         });
         const message = note.mock.calls

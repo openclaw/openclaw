@@ -316,6 +316,32 @@ describe("file-transfer node invoke policy", () => {
     expect(invokeNode).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [
+      "drops padding segments",
+      `/home/u/${"./".repeat(130)}notes//report.txt${"/.".repeat(40)}`,
+      "/home/u/notes/report.txt/",
+    ],
+    ["keeps a POSIX backslash", "/tmp/notes\\.", "/tmp/notes\\."],
+  ])("prompt title %s", async (_case, requested, shown) => {
+    const approvals = {
+      request: vi.fn(async () => ({ id: "approval-1", decision: "deny" })),
+    } as unknown as NonNullable<OpenClawPluginNodeInvokePolicyContext["approvals"]>;
+    const { ctx } = createCtx({
+      params: { path: requested },
+      pluginConfig: nodeConfig({ ask: "on-miss", allowReadPaths: ["/allowed/**"] }),
+      approvals,
+    });
+
+    await policy.handle(ctx);
+    expect(approvals.request).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: `Read file: ${shown}`,
+        description: expect.stringContaining(`\nPath: ${requested}\n`),
+      }),
+    );
+  });
+
   it("marks node transport failures as unavailable", async () => {
     const { ctx, invokeNode } = createCtx({ params: { path: "/tmp/file.txt" } });
     invokeNode.mockResolvedValueOnce({

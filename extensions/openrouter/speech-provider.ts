@@ -31,7 +31,7 @@ export function buildOpenRouterSpeechProvider(): SpeechProviderPlugin {
     normalizeSpeed: (speed, model) =>
       model.startsWith("elevenlabs/") ? Math.min(1.2, Math.max(0.7, speed)) : speed,
     responseFormats: OPENROUTER_TTS_RESPONSE_FORMATS,
-    defaultResponseFormat: "mp3",
+    defaultResponseFormat: OPENROUTER_SPEECH_DEFAULTS.outputFormat,
     voiceCompatibleResponseFormats: ["mp3"],
     baseUrlPolicy: { kind: "canonical", aliases: ["https://openrouter.ai/v1"], allowCustom: true },
     apiErrorLabel: "OpenRouter TTS API error",

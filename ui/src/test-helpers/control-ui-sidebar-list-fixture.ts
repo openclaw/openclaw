@@ -33,7 +33,7 @@ export type TeamScaleLiveEvent = {
   sessionMutation?: TeamScaleSessionMutation;
 };
 
-export type TeamScaleSidebarListInventory = {
+type TeamScaleSidebarListInventory = {
   rows: GatewaySessionRow[];
   viewerProfileId: string;
   now: number;

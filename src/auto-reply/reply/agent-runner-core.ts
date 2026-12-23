@@ -1,7 +1,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { hasSessionAutoModelFallbackProvenance } from "../../agents/agent-scope.js";
 import { hasVisibleCommittedMessagingToolDeliveryEvidence } from "../../agents/embedded-agent-runner/delivery-evidence.js";
-import { MODEL_FALLBACK_SKIPPED_CODE } from "../../agents/model-fallback.types.js";
+import { renderOverloadCause } from "../../agents/failover/user-copy.js";
 import type { ModelRef } from "../../agents/model-ref-shared.js";
 import { areRuntimeModelRefsEquivalent } from "../../agents/model-runtime-aliases.js";
 import {
@@ -113,26 +113,19 @@ export function buildSilentFallbackFailurePayload(params: {
       config: params.cfg,
     }),
   );
-  let primary = `⚠️ The configured model backend ${selected} produced no usable reply. `;
-  if (
+  // A raw diagnostic can be local, and 503 can be synthesized from the overload reason.
+  const hasConfirmedOverload =
     selectedAttempts.length > 0 &&
-    selectedAttempts.every((attempt) => attempt.code !== MODEL_FALLBACK_SKIPPED_CODE) &&
-    attempts.every((attempt) => attempt.provider.trim() && attempt.model.trim())
-  ) {
-    if (
-      selectedAttempts.every(({ reason }) =>
-        ["timeout", "server_error", "overloaded", "tls_certificate"].includes(reason),
-      )
-    ) {
-      primary = `⚠️ I couldn't reach the configured model backend ${selected}. `;
-    } else if (
-      selectedAttempts.every(({ reason }) => reason === "format" || reason === "empty_response")
-    ) {
-      primary = `⚠️ The configured model backend ${selected} responded but produced no usable reply. `;
-    }
-  }
+    selectedAttempts.every(
+      ({ reason, status, errorIsProviderDiagnostic }) =>
+        reason === "overloaded" && status === 529 && errorIsProviderDiagnostic === true,
+    ) &&
+    attempts.every((attempt) => attempt.provider.trim() && attempt.model.trim());
+  const primary = hasConfirmedOverload
+    ? renderOverloadCause(selected)
+    : `OpenClaw couldn’t confirm a usable reply from ${selected}.`;
   return markReplyPayloadForSourceSuppressionDelivery({
-    text: `${primary}Fallback used ${active}, but it produced no visible reply.`,
+    text: `⚠️ ${primary} The backup model ${active} returned no visible reply.`,
     isError: true,
   });
 }

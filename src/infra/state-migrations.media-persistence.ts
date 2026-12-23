@@ -41,6 +41,7 @@ import {
   clearOpenClawAgentDatabaseOpenFailure,
 } from "../state/openclaw-agent-db.js";
 import { AGENT_FTS_SCHEMAS } from "../state/openclaw-agent-fts-schema.js";
+import { repairSessionWindowOrphans } from "../state/openclaw-agent-session-window-repair.js";
 import { readOpenClawDatabaseQuarantineFailure } from "../state/openclaw-quarantine-store.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "../state/openclaw-state-db.js";
@@ -94,7 +95,6 @@ import {
   type PreparedAgentDatabaseMigrationDiscovery,
 } from "./state-migrations.media-persistence-targets.js";
 import { transformMediaArchiveContent } from "./state-migrations.media-persistence-transform.js";
-import { repairDoctorSessionWindowOrphans } from "./state-migrations.session-window-repair.js";
 import {
   MEDIA_ARCHIVE_VERIFICATION_KEY,
   migrateCanonicalTranscriptArchives,
@@ -122,7 +122,7 @@ async function migrateAgentDatabase(params: {
   if (agentEngineInput()) {
     return inspectPostgresMediaPersistence(params);
   }
-  const { pathname, integrityCheck: check = "quick", migratedFromVersion } = params;
+  const { pathname, integrityCheck: check, migratedFromVersion } = params;
   const database = openNodeSqliteDatabase(pathname);
   const schemaWarnings: string[] = [];
   const schemaOptions = {
@@ -175,6 +175,16 @@ async function migrateAgentDatabase(params: {
         finalVersion: userVersion,
       };
     }
+    // Only a checked Doctor run may repair a quarantined store; unchecked reads can spin on corrupt B-trees.
+    const quarantined =
+      !check &&
+      readOpenClawDatabaseQuarantineFailure("agent", params.pathname, {
+        env: params.env,
+        fresh: true,
+      });
+    if (quarantined) {
+      throw quarantined;
+    }
     if (migratedFromVersion === undefined) {
       invalidateOpenClawAgentDatabaseIntegrityBeforeMutation(params.pathname);
     }
@@ -208,7 +218,7 @@ async function migrateAgentDatabase(params: {
       }
       if (userVersion >= AGENT_MEDIA_SCHEMA_VERSION) {
         if (migratedFromVersion !== undefined) {
-          if (!readSqliteDatabaseIntegrityVerification(database)) {
+          if (check && !readSqliteDatabaseIntegrityVerification(database)) {
             await runSchema(sqliteIntegrityCheckSteps(database, pathname, undefined, { check }));
           }
           ensureOpenClawAgentSchema(database, params.agentId, params.pathname);
@@ -237,10 +247,11 @@ async function migrateAgentDatabase(params: {
         assertCurrent,
       });
       if (integrityChanges.length === 0) {
-        integrityChanges = await repairDoctorSessionWindowOrphans(
+        integrityChanges = repairSessionWindowOrphans(
           database,
           params.pathname,
           assertCurrent,
+          true,
         );
       }
       params.changes.push(...integrityChanges);
@@ -248,11 +259,12 @@ async function migrateAgentDatabase(params: {
     }
     if (
       integrityChanges.length > 0 ||
-      agentDatabaseLifecycle.terminal.peek(params.pathname) ||
-      readOpenClawDatabaseQuarantineFailure("agent", params.pathname, {
-        env: params.env,
-        fresh: true,
-      })
+      (check &&
+        (agentDatabaseLifecycle.terminal.peek(params.pathname) ||
+          readOpenClawDatabaseQuarantineFailure("agent", params.pathname, {
+            env: params.env,
+            fresh: true,
+          })))
     ) {
       runSqliteImmediateTransactionSync(
         database,
@@ -316,7 +328,7 @@ async function migrateAgentDatabase(params: {
     const schemaSql = getOpenClawAgentMigrationSchema(userVersion);
     if (userVersion === PREVIOUS_MEDIA_SCHEMA_VERSION) {
       repairCanonicalSqliteIndexes(database, params.pathname, schemaSql, {
-        integrity: { check: params.integrityCheck ?? "quick" },
+        integrity: params.integrityCheck ? { check: params.integrityCheck } : undefined,
         validateAfterRepair: () =>
           assertOpenClawAgentSchemaContains(database, params.pathname, schemaSql, schemaMode),
       });
@@ -457,7 +469,6 @@ export async function migrateLegacyMediaPersistence(
     configuredAgentDatabaseTargets?: readonly { agentId: string; path: string }[];
     preparedDiscovery?: PreparedAgentDatabaseMigrationDiscovery;
     integrityCheck?: "quick" | "full";
-    reuseCleanCloseIntegrity?: boolean;
     onPreparedRepairTargets?: (targets: readonly AgentDatabaseMigrationTarget[]) => void;
     onAdmittedTargets?: (targets: readonly AgentDatabaseMigrationTarget[]) => void;
     isSessionEntryStatePrepared?: (target: AgentDatabaseMigrationTarget) => boolean;
@@ -476,6 +487,7 @@ export async function migrateLegacyMediaPersistence(
   let leaseLoss: MigrationMessages["leaseLoss"];
   let recoverableWarningCount = 0;
   const refusedAgentDatabasePaths: string[] = [];
+  const refusedArchiveDirectories = new Set<string>();
   const recoveredAgentDatabasePaths = new Set<string>();
   const preparedRepairTargets: AgentDatabaseMigrationTarget[] = [];
   const admittedTargets: AgentDatabaseMigrationTarget[] = [];
@@ -485,6 +497,18 @@ export async function migrateLegacyMediaPersistence(
       configuredAgentDatabaseTargets: params.configuredAgentDatabaseTargets ?? [],
       preparedDiscovery: params.preparedDiscovery,
     });
+    for (const corrupt of preparedDiscovery.discovery.corruptTargets) {
+      refusedAgentDatabasePaths.push(corrupt.path);
+      refusedArchiveDirectories.add(resolveSqliteTranscriptArchiveDirectory(corrupt));
+      warnings.push(
+        formatSchemaMigrationFailure(
+          "Skipped agent database migration",
+          corrupt.path,
+          corrupt.refusal,
+        ),
+      );
+      notices.push(corrupt.refusal.refusal.repairHint);
+    }
     const advisory = agentDatabaseMigrationAdvisory(preparedDiscovery.discovery);
     if (advisory) {
       params.onPreparedRepairTargets?.([]);
@@ -495,7 +519,6 @@ export async function migrateLegacyMediaPersistence(
       configuredAgentDatabaseTargets: params.configuredAgentDatabaseTargets ?? [],
       preparedDiscovery,
       integrityCheck: params.integrityCheck,
-      reuseCleanCloseIntegrity: params.reuseCleanCloseIntegrity,
       isSessionEntryStatePrepared: params.prepareSessionEntryState
         ? (target) => params.isSessionEntryStatePrepared?.(target) === true
         : undefined,
@@ -506,9 +529,7 @@ export async function migrateLegacyMediaPersistence(
     };
     if (unchanged.all) {
       unchanged.targets.forEach(recordUnchanged);
-      params.onPreparedRepairTargets?.(preparedRepairTargets);
-      params.onAdmittedTargets?.(admittedTargets);
-      return { changes, warnings };
+      return finish();
     }
     const { discovery, recoveries } = await withAgentDatabaseMaintenanceLease(
       { env, processBound: true },
@@ -548,7 +569,6 @@ export async function migrateLegacyMediaPersistence(
     const seenPaths = new Set<string>();
     const archiveDirectories = new Set<string>();
     const canonicalArchivePaths = new Set<string>();
-    const refusedArchiveDirectories = new Set<string>();
     for (const entry of discovery.targets) {
       inspectionSignal?.throwIfAborted();
       const pathname = entry.path;
@@ -681,21 +701,25 @@ export async function migrateLegacyMediaPersistence(
     warnings.push(`Agent database maintenance deferred: ${formatErrorMessage(error)}`);
     leaseLoss ??= createUpdateErrorFact("media-persistence", error, env).leaseLoss;
   }
-  params.onPreparedRepairTargets?.(preparedRepairTargets);
-  params.onAdmittedTargets?.(admittedTargets);
-  return {
-    changes,
-    warnings,
-    ...(leaseLoss ? { leaseLoss } : {}),
-    ...(notices.length > 0 ? { notices } : {}),
-    ...(recoveredAgentDatabasePaths.size > 0
-      ? { recoveredAgentDatabasePaths: [...recoveredAgentDatabasePaths] }
-      : {}),
-    ...(warnings.length > 0 && warnings.length === recoverableWarningCount
-      ? { warningDisposition: "recoverable" as const }
-      : warnings.length === recoverableWarningCount + refusedAgentDatabasePaths.length &&
-          refusedAgentDatabasePaths.length > 0
-        ? { refusedAgentDatabasePaths }
+  return finish();
+
+  function finish(): MigrationMessages {
+    params.onPreparedRepairTargets?.(preparedRepairTargets);
+    params.onAdmittedTargets?.(admittedTargets);
+    return {
+      changes,
+      warnings,
+      ...(leaseLoss ? { leaseLoss } : {}),
+      ...(notices.length > 0 ? { notices } : {}),
+      ...(recoveredAgentDatabasePaths.size > 0
+        ? { recoveredAgentDatabasePaths: [...recoveredAgentDatabasePaths] }
         : {}),
-  };
+      ...(warnings.length > 0 && warnings.length === recoverableWarningCount
+        ? { warningDisposition: "recoverable" as const }
+        : warnings.length === recoverableWarningCount + refusedAgentDatabasePaths.length &&
+            refusedAgentDatabasePaths.length > 0
+          ? { refusedAgentDatabasePaths }
+          : {}),
+    };
+  }
 }

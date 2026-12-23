@@ -6,6 +6,7 @@ import { assertDirectoryIdentitySync, readDirectoryIdentity } from "@openclaw/fs
 import type { MovePathPublicationReceipt } from "@openclaw/fs-safe/atomic";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { runCommandWithTimeout } from "../process/exec.js";
+import { resolvePathViaExistingAncestorSync } from "./boundary-path.js";
 import { hasErrnoCode } from "./errno.js";
 import { isRemovalIoError, removePathWithinRoot } from "./fs-safe-remove.js";
 import { FsSafeError, pathExists } from "./fs-safe.js";
@@ -16,6 +17,8 @@ import {
   assertCanonicalPathWithinBase,
   assertInstallBaseStable,
   INSTALL_BASE_CHANGED_ERROR_MESSAGE,
+  INSTALL_ROLLBACK_DIR_PREFIX,
+  INSTALL_STAGE_DIR_PREFIX,
   INSTALL_TRANSACTION_DIR_PREFIX,
   resolveInstallPublishTarget,
 } from "./install-safe-path.js";
@@ -23,6 +26,7 @@ import { formatNpmCommandFailureOutput } from "./install-source-utils.js";
 import { retainMutationAuthority } from "./mutation-authority.js";
 import { resolveNpmCommand } from "./npm-command.js";
 import { movePackageRoot } from "./package-update-filesystem.js";
+import { isPathInside, isPathStrictlyInside } from "./path-guards.js";
 import { createSafeNpmInstallArgs, createSafeNpmInstallEnv } from "./safe-package-install.js";
 import { copyWindowsJunction } from "./windows-junction-copy.js";
 
@@ -85,6 +89,34 @@ async function restoreProjectNpmConfigAfterInstall(
 
 function isInstallBaseChangedError(error: unknown): boolean {
   return error instanceof Error && error.message === INSTALL_BASE_CHANGED_ERROR_MESSAGE;
+}
+
+// A source nested inside the target would be deleted with the backup after publish.
+// The target itself is a safe source because it is staged before it moves.
+// The source also must not contain stageParentDir, which receives the staged copy.
+function describeInstallSourceOverlap(params: {
+  sourceDir?: string;
+  sourceArchivePath?: string;
+  targetDir: string;
+  stageParentDir: string;
+}): string | undefined {
+  const targetDir = resolvePathViaExistingAncestorSync(params.targetDir);
+  const inputs = [params.sourceDir, params.sourceArchivePath].filter(
+    (input) => input !== undefined,
+  );
+  for (const input of inputs) {
+    if (isPathStrictlyInside(targetDir, resolvePathViaExistingAncestorSync(input))) {
+      return `source ${input} is inside the install directory ${params.targetDir}`;
+    }
+  }
+  if (params.sourceDir === undefined) {
+    return undefined;
+  }
+  const sourceDir = resolvePathViaExistingAncestorSync(params.sourceDir);
+  if (isPathInside(sourceDir, resolvePathViaExistingAncestorSync(params.stageParentDir))) {
+    return `source ${params.sourceDir} contains ${params.stageParentDir}, where the install is staged`;
+  }
+  return undefined;
 }
 
 export type PackageDirInstallTransaction = {
@@ -159,6 +191,8 @@ export async function installPackageDir<
   TAfterInstallFailure extends InstallPackageDirFailure = InstallPackageDirFailure,
 >(params: {
   sourceDir?: string;
+  /** Local archive that sourceDir was extracted from; the install must not delete it. */
+  sourceArchivePath?: string;
   targetDir: string;
   mode: "install" | "update";
   timeoutMs: number;
@@ -208,8 +242,20 @@ export async function installPackageDir<
   });
   params.logger?.info?.(terminalText`Installing to ${params.targetDir}…`);
   const installBaseDir = path.dirname(params.targetDir);
+  const stageParentDir = params.publishDependenciesOnly
+    ? path.dirname(installBaseDir)
+    : installBaseDir;
   let initialInstallBaseRealPath: string;
   try {
+    const sourceOverlap = describeInstallSourceOverlap({
+      sourceDir: params.sourceDir,
+      sourceArchivePath: params.sourceArchivePath,
+      targetDir: params.targetDir,
+      stageParentDir,
+    });
+    if (sourceOverlap) {
+      return { ok: false, error: `${params.copyErrorPrefix}: ${sourceOverlap}` };
+    }
     if (!params.publishDependenciesOnly) {
       await fs.mkdir(installBaseDir, { recursive: true });
     }
@@ -309,7 +355,7 @@ export async function installPackageDir<
       }
       if (!quarantine) {
         const directory = await fs.mkdtemp(
-          path.join(installBaseRealPath, `${INSTALL_TRANSACTION_DIR_PREFIX}rollback-`),
+          path.join(installBaseRealPath, INSTALL_ROLLBACK_DIR_PREFIX),
         );
         const identity = await readDirectoryIdentity(directory);
         try {
@@ -459,7 +505,7 @@ export async function installPackageDir<
     stageDir = await fs.mkdtemp(
       path.join(
         params.publishDependenciesOnly ? path.dirname(installBaseRealPath) : installBaseRealPath,
-        `${INSTALL_TRANSACTION_DIR_PREFIX}stage-`,
+        INSTALL_STAGE_DIR_PREFIX,
       ),
     );
     if (params.sourceDir !== undefined) {

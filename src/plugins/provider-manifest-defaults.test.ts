@@ -33,6 +33,7 @@ vi.mock("./provider-manifest-defaults.generated.js", async (importOriginal) => (
       profileId: "fixture/model",
       pluginId: "fixture",
       providerCatalogEntry: "provider-discovery.ts",
+      packagedProviderCatalogEntry: "./dist/provider-discovery.js",
       provider: "fixture",
       model: "model",
       defaultThinkingLevel: "high",
@@ -145,11 +146,76 @@ describe("manifest profile default source", () => {
     expect(captureProfileDefaultSources([sibling?.compat])).toEqual([]);
   });
 
-  it("keeps installed discovery catalogs unmarked even with a matching scalar", () => {
+  it("keeps an installed source entry unmarked even with a matching scalar", () => {
     const models = [{ id: "model", compat: { defaultThinkingLevel: "high" } }];
     const modelCatalog = { providers: { fixture: { models } } };
     const prepared = prepare({ origin: "global", officialProviders: ["fixture"], modelCatalog });
     expect(prepared.modelCatalog).toBe(modelCatalog);
+    expect(prepared.defaults).toBeUndefined();
+  });
+
+  const packagedDiscovery = {
+    origin: "global",
+    officialProviders: ["fixture"],
+    providerCatalogEntry: "./dist/provider-discovery.js",
+    providerDiscoverySource: "/plugins/fixture/dist/provider-discovery.js",
+  };
+
+  function discoveryCatalog(...levels: (string | undefined)[]) {
+    const models = levels.map((defaultThinkingLevel) => ({
+      id: "model",
+      compat: { defaultThinkingLevel },
+    }));
+    return { providers: { fixture: { models } } };
+  }
+
+  it.each(["global", "config"])("binds an official packaged discovery default for %s", (origin) => {
+    const modelCatalog = discoveryCatalog("high");
+    const prepared = prepare({ ...packagedDiscovery, origin, modelCatalog });
+    const compat = prepared.modelCatalog?.providers?.fixture?.models[0]?.compat;
+    expect(compat?.defaultThinkingLevel).toBe("high");
+    const sources = captureProfileDefaultSources([compat]);
+    const [source] = sources;
+    expect(source).toStrictEqual({
+      profileId: "fixture/model",
+      pluginId: "fixture",
+      provider: "fixture",
+      model: "model",
+      providerCatalogEntry: "provider-discovery.ts",
+      packagedProviderCatalogEntry: "./dist/provider-discovery.js",
+      defaultThinkingLevel: "high",
+      scope: "catalog",
+    });
+    const scoped = prepared.defaults?.fixture?.models[0]?.compat;
+    expect(captureProfileDefaultSources([scoped])[0]).toBe(source);
+    expect(isCatalogOnlyProfileDefault(scoped)).toBe(true);
+    const worker = structuredClone({
+      compat,
+      bindings: captureProfileDefaultBindings([compat], sources),
+    });
+    expect(hasProfileDefaultOrigin(worker.compat)).toBe(false);
+    restoreProfileDefaultBindings(sources, worker.bindings);
+    expect(captureProfileDefaultSources([worker.compat])[0]).toBe(source);
+    expect(isCatalogOnlyProfileDefault(worker.compat)).toBe(true);
+  });
+
+  it.each([
+    { origin: "bundled" },
+    { origin: "workspace" },
+    { officialProviders: undefined },
+    { officialProviders: ["other"] },
+    { providerCatalogEntry: undefined, providerDiscoverySource: undefined },
+    { providerCatalogEntry: "./dist/other.js" },
+    { providerDiscoverySource: undefined },
+    { providerDiscoverySource: "   " },
+    { modelCatalog: discoveryCatalog(undefined) },
+    { modelCatalog: discoveryCatalog("low") },
+    { modelCatalog: discoveryCatalog("high", "high") },
+    { modelCatalog: discoveryCatalog("low", "high") },
+  ])("leaves unowned or ambiguous packaged discovery defaults unmarked for %j", (overrides) => {
+    const params = { ...packagedDiscovery, modelCatalog: discoveryCatalog("high"), ...overrides };
+    const prepared = prepare(params);
+    expect(prepared.modelCatalog).toBe(params.modelCatalog);
     expect(prepared.defaults).toBeUndefined();
   });
 

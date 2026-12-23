@@ -22,7 +22,11 @@ import {
   type VideoGenerationSourceAsset,
 } from "openclaw/plugin-sdk/video-generation";
 import { resolveOpenRouterGenerationRequestContext } from "./generation-request-context.js";
-import { fetchOpenRouterVideoGet, resolveOpenRouterVideoUrl } from "./video-http.js";
+import {
+  fetchOpenRouterVideoGet,
+  resolveOpenRouterVideoUrl,
+  usesOpenRouterVideoAuth,
+} from "./video-http.js";
 import { resolveOpenRouterVideoModelCapabilities } from "./video-model-catalog.js";
 
 export { listOpenRouterVideoModelCatalog } from "./video-model-catalog.js";
@@ -146,6 +150,7 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
         enabled: true,
         maxVideos,
         maxInputImages: 4,
+        supportedImageRoles: ["first_frame", "last_frame", "reference_image"],
         ...imageToVideoCapabilities,
       },
       videoToVideo: {
@@ -192,6 +197,11 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
           frameImages.push({ ...toImagePart(image), frame_type: frameType });
           frameTypes.add(frameType);
           continue;
+        }
+        if (role === "first_frame" || role === "last_frame") {
+          throw new Error(
+            `OpenRouter already has a ${role} image. Supply one image for each frame.`,
+          );
         }
         inputReferences.push(toImagePart(image));
       }
@@ -284,6 +294,7 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
           label: "OpenRouter video generation",
         });
         completed = await pollProviderOperation({
+          deadline: pollDeadline,
           maxAttempts: MAX_POLL_ATTEMPTS,
           timeoutMessage: "OpenRouter video generation did not finish in time",
           wait: () =>
@@ -329,9 +340,6 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
           `videos/${encodeURIComponent(completedJobId)}/content?index=0`,
           baseUrl,
         );
-      const deliveryProtocol = unsignedUrl ? URL.parse(unsignedUrl)?.protocol : undefined;
-      const deliveryUrl =
-        deliveryProtocol === "https:" || deliveryProtocol === "http:" ? unsignedUrl : undefined;
       const downloadTimeoutMs = resolveProviderOperationTimeoutMs({
         deadline,
         defaultTimeoutMs: DEFAULT_HTTP_TIMEOUT_MS,
@@ -357,7 +365,8 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
           label: "OpenRouter generated video download",
           maxBytes,
           validateBinaryResponse: true,
-          overflowUrl: deliveryUrl,
+          overflowUrl:
+            unsignedUrl && !usesOpenRouterVideoAuth(unsignedUrl, baseUrl) ? unsignedUrl : undefined,
           readOptions: { chunkTimeoutMs: 0 },
         });
       } finally {

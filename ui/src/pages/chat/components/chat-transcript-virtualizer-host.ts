@@ -18,6 +18,7 @@ import {
   initialTranscriptRect,
   isTranscriptRangeCommitted,
   createPositionRailGutter,
+  transcriptRowLayoutHeight,
 } from "./chat-transcript-geometry.ts";
 import { commitTranscriptRows, reconcileTranscriptHeaderMargin } from "./chat-transcript-header.ts";
 import { TranscriptInitialRange } from "./chat-transcript-initial-range.ts";
@@ -381,6 +382,9 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     this.#rowRefs.observeConnected();
     this.searchReturn.commitSearchReturn(this.callbacks.onRequestEnd ?? this.#followEnd);
     this.#position.queueReconcile();
+    if (this.virtualizer.isScrolling && this.#position.ownsReader) {
+      this.renderer.queueAfterCommit(this.#measureVisibleRows);
+    }
     if (!this.initialRange.pending || (this.layout.ready && this.#rowKeys.length === 0)) {
       applyPendingScrollOffset(this.#scrollRestoreHost);
       if (this.initialRange.pending) {
@@ -391,6 +395,42 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     this.#queueLayout();
     this.initialRange.didCommit();
     this.layout.persistRows(this.virtualizer, this.initialRange.pending);
+  };
+
+  readonly #measureVisibleRows = () => {
+    const { virtualizer, layout } = this;
+    const range = virtualizer.calculateRange();
+    if (!range || !this.#position.ownsReader) {
+      return;
+    }
+    const measurements = [];
+    let refresh = false;
+    for (const { index, key, size } of virtualizer.getVirtualItems()) {
+      const row = virtualizer.elementsCache.get(key);
+      const visible = index >= range.startIndex && index <= range.endIndex;
+      if (!row?.isConnected || (row.dataset.preparedRow && !row.dataset.preparingRow)) {
+        refresh ||= visible;
+        continue;
+      }
+      if (
+        layout.rowHeights.get(row) === size ||
+        (row.dataset.preparedRow ? !visible : row.offsetHeight === size)
+      ) {
+        continue;
+      }
+      const height = transcriptRowLayoutHeight(row);
+      layout.rowHeights.set(row, height);
+      if (height !== size) {
+        measurements.push({ index, height });
+      }
+      refresh ||= Boolean(row.dataset.preparedRow);
+    }
+    for (const { index, height } of measurements) {
+      virtualizer.resizeItem(index, height);
+    }
+    if (refresh || measurements.length) {
+      this.#renderPreviousRows?.();
+    }
   };
 
   disconnect(): void {
@@ -610,7 +650,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
   }
 
   cancelScroll(preserveEnd = false): void {
-    this.#position.release();
+    this.#position.release(preserveEnd);
     if (preserveEnd) {
       this.initialRange.finishEndWhenSettled();
       this.#endAnchor.capture(this.scrollElement);
