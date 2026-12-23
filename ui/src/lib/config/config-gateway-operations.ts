@@ -368,9 +368,7 @@ function isDeferredApplication(details: Record<string, unknown>): boolean {
   return isRecord(details.application) && details.application.status === "deferred";
 }
 
-export function persistedConfigReceipt(
-  error: unknown,
-): { ack: ConfigWriteAck; deferred: boolean } | null {
+function persistedConfigReceipt(error: unknown): { ack: ConfigWriteAck; deferred: boolean } | null {
   return error instanceof GatewayRequestError &&
     isGatewayProtocolResponseError(error) &&
     error.gatewayCode === ErrorCodes.UNAVAILABLE &&

@@ -342,7 +342,7 @@ extensions/line/src/setup-core.ts	1
 extensions/line/src/webhook-spool.ts	2
 extensions/llm-task/doctor-contract-api.ts	1
 extensions/llm-task/src/llm-task-tool.ts	2
-extensions/lobster/src/lobster-runner.ts	2
+extensions/lobster/src/lobster-runner.ts	1
 extensions/logbook/index.ts	5
 extensions/logbook/src/analyze.ts	5
 extensions/logbook/src/service.ts	5
@@ -488,7 +488,7 @@ extensions/msteams/src/qa/bot-framework-server.ts	2
 extensions/msteams/src/qa/private-runtime.ts	1
 extensions/msteams/src/reply-stream-controller.ts	1
 extensions/msteams/src/sdk-proactive.ts	1
-extensions/msteams/src/sdk.ts	3
+extensions/msteams/src/sdk.ts	2
 extensions/msteams/src/sqlite-state.ts	1
 extensions/msteams/src/user-agent.ts	1
 extensions/nextcloud-talk/src/channel.ts	2
@@ -521,7 +521,7 @@ extensions/onepassword/index.ts	2
 extensions/openai/embedding-batch.ts	2
 extensions/openai/index.ts	1
 extensions/openai/provider-policy-api.ts	2
-extensions/opencode/provider-catalog.ts	2
+extensions/opencode/provider-catalog.ts	1
 extensions/opencode/session-catalog-plugin.ts	1
 extensions/openrouter/music-generation-provider.ts	2
 extensions/openrouter/provider-routing.ts	2
@@ -877,7 +877,7 @@ packages/ai/src/providers/clean-for-gemini.ts	4
 packages/ai/src/providers/google-shared.ts	1
 packages/ai/src/providers/mistral.ts	1
 packages/ai/src/providers/openai-chatgpt-responses-protocol.ts	1
-packages/ai/src/providers/openai-chatgpt-responses.ts	15
+packages/ai/src/providers/openai-chatgpt-responses.ts	14
 packages/ai/src/providers/openai-completions.ts	1
 packages/ai/src/providers/openai-reasoning-effort.ts	5
 packages/ai/src/providers/openai-responses-shared.ts	4

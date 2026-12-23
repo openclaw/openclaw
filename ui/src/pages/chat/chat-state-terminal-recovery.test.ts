@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { BOUNDED_CONTEXT_NOTICE } from "../../../../src/context-engine/transcript-byte-limit.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import {
@@ -17,6 +18,7 @@ import {
   renderedTranscript,
 } from "./chat-state.test-support.ts";
 import { reduceChatSessionProjection } from "./history-merge.ts";
+import { cacheChatSessionSnapshot, readChatMessagesFromCache } from "./session-message-cache.ts";
 
 function withAuthStatus(request: GatewayRequestHandler): GatewayRequestHandler {
   return (method, ...args) =>
@@ -195,6 +197,166 @@ describe("terminal reply recovery", () => {
       request.mockClear();
       emitGatewayEvent(state, "chat", terminal);
       expect(request).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps a late bounded notice separate without reloading an already delivered answer", () => {
+    const runId = "streamed-turn";
+    const { state, request } = fixture(runId, "Finish", []);
+    event(state, { runId, state: "final", message: assistant("Done") })();
+    const notice = { type: "text", text: BOUNDED_CONTEXT_NOTICE, openclawStatusNotice: true };
+    event(state, { runId, state: "final", message: { role: "assistant", content: [notice] } })();
+    emitGatewayEvent(state, "agent", {
+      sessionKey: state.sessionKey,
+      runId,
+      seq: 2,
+      ts: Date.now(),
+      stream: "compaction",
+      data: { phase: "context_bounded", message: notice.text },
+    });
+    expect(state.guardianNotices).toMatchObject([
+      { runId, source: "webchat", message: notice.text },
+    ]);
+    expect(renderedTranscript(state)).toEqual(
+      transcript(["user", "Finish"], ["assistant", "Done"]),
+    );
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { presented: true, terminal: "error" },
+    { presented: false, terminal: "error" },
+    { presented: true, terminal: "aborted" },
+    { presented: false, terminal: "aborted" },
+  ])("keeps delivered notices through terminal replay: %o", ({ presented, terminal }) => {
+    const runId = "replayed-notice";
+    const { state } = fixture(runId, "Finish", []);
+    event(state, { runId, state: "final", message: assistant("Done") }, presented)();
+    const notice = { type: "text", text: BOUNDED_CONTEXT_NOTICE, openclawStatusNotice: true };
+    const finish = (timestamp: number) =>
+      event(
+        state,
+        { runId, state: "final", message: { role: "assistant", content: [notice], timestamp } },
+        presented,
+      )();
+    finish(1);
+    const delivered = state.guardianNotices?.[0];
+    expect(delivered).toMatchObject({ runId, source: "webchat", timestamp: 1 });
+    finish(2);
+    for (const webchatNotice of [false, true]) {
+      handlePageGatewayEvent(
+        state,
+        gatewayEventFrame("agent", {
+          sessionKey: state.sessionKey,
+          runId,
+          seq: webchatNotice ? 3 : 2,
+          ts: 3,
+          stream: "compaction",
+          data: { phase: "context_bounded", message: notice.text, webchatNotice },
+        }),
+        () => presented,
+      );
+    }
+    event(state, { runId, state: terminal, errorMessage: "Late terminal replay" }, presented)();
+    expect(state.guardianNotices).toHaveLength(1);
+    expect(state.guardianNotices?.[0]).toBe(delivered);
+    expect(state.pendingHistoryNotice ?? null).toBeNull();
+    expect(renderedTranscript(state)).toEqual(
+      transcript(["user", "Finish"], ["assistant", "Done"]),
+    );
+  });
+
+  it.each([false, true])(
+    "retains a background warning in its own cache (combined=%s)",
+    (combined) => {
+      const runId = "background-notice";
+      const cache = new Map();
+      const { state } = fixture("foreground-run", "Stay here", [], {
+        chatMessagesBySession: cache,
+      });
+      const target = { sessionKey: "agent:main:background" };
+      cacheChatSessionSnapshot(cache, state, target, {
+        messages: [],
+        pagination: { hasMore: false, completeSnapshot: true },
+        sessionId: "background-session",
+      });
+      const notice = { type: "text", text: BOUNDED_CONTEXT_NOTICE, openclawStatusNotice: true };
+      const frame = gatewayEventFrame("chat", {
+        ...target,
+        runId,
+        state: "final",
+        message: {
+          role: "assistant",
+          content: combined ? [...assistant("Background answer").content, notice] : [notice],
+        },
+      });
+      const finish = () => handlePageGatewayEvent(state, frame);
+      finish();
+      finish();
+      const cached = readChatMessagesFromCache(cache, state, target);
+      expect(cached).toHaveLength(1);
+      expect(JSON.stringify(cached)).toContain(BOUNDED_CONTEXT_NOTICE);
+      if (combined) {
+        expect(JSON.stringify(cached)).toContain("Background answer");
+      }
+      expect(state.guardianNotices ?? []).toHaveLength(0);
+      expect(renderedTranscript(state)).toEqual(transcript(["user", "Stay here"]));
+    },
+  );
+
+  it("leaves quoted notice text alone and ignores another session's warning", () => {
+    const runId = "quote-turn";
+    const { state } = fixture(runId, "Quote", []);
+    const message = assistant(BOUNDED_CONTEXT_NOTICE);
+    event(state, {
+      sessionKey: "agent:main:other",
+      runId: "other",
+      state: "final",
+      message: {
+        role: "assistant",
+        content: [{ ...message.content[0], openclawStatusNotice: true }],
+      },
+    })();
+    event(state, { runId, state: "final", message })();
+    expect(state.guardianNotices ?? []).toHaveLength(0);
+    expect(renderedTranscript(state)).toEqual(
+      transcript(["user", "Quote"], ["assistant", BOUNDED_CONTEXT_NOTICE]),
+    );
+  });
+
+  it.each(["late", "combined", "queued"])(
+    "keeps the answer and one bounded notice (%s)",
+    async (order) => {
+      const runId = "bounded-turn";
+      const answer = assistant("Done");
+      const { state, persistedReply } = fixture(runId, "Finish", answer.content);
+      const notice = { type: "text", text: BOUNDED_CONTEXT_NOTICE, openclawStatusNotice: true };
+      if (order === "late") {
+        event(state, { runId, state: "final" })();
+        await vi.waitFor(() => expect(state.chatMessages).toContainEqual(persistedReply));
+      }
+      if (order === "queued") {
+        event(state, { runId, state: "delta", replace: true, message: assistant(notice.text) })();
+      }
+      const finish = event(state, {
+        runId,
+        state: "final",
+        message: {
+          role: "assistant",
+          content: order === "combined" ? [notice, ...answer.content] : [notice],
+          text: order === "combined" ? notice.text + "\nDone" : notice.text,
+        },
+      });
+      finish();
+      if (order === "queued") {
+        await vi.waitFor(() => expect(state.chatMessages).toContainEqual(persistedReply));
+      }
+      finish();
+      expect(state.guardianNotices).toMatchObject([{ runId, message: notice.text }]);
+      expect(renderedTranscript(state)).toEqual(
+        transcript(["user", "Finish"], ["assistant", "Done"]),
+      );
+      expect(state.chatRunId).toBeNull();
     },
   );
 

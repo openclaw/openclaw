@@ -296,7 +296,12 @@ it("offers personal sign-in with write access, without requiring admin access", 
   expect(h.text()).toContain("New sessions use the shared default account.");
   await h.openSignIn();
   expect(h.query(auth("link-input"))).toBeNull();
-  expect(h.button(auth("provider .picker-select__trigger")).disabled).toBe(false);
+  const provider = h.button(auth("provider .picker-select__trigger"));
+  expect(provider.disabled).toBe(false);
+  expect(document.activeElement).toBe(provider.closest('[role="group"]'));
+  h.button(auth("connect-cancel")).click();
+  flush();
+  expect(document.activeElement).toBe(h.button(auth("add-account")));
 });
 
 it.each([false, true])(
@@ -679,6 +684,7 @@ it("waits for cancellation and ignores a late completion from the cancelled atte
   await waitForSolid(() =>
     expect(h.request).toHaveBeenCalledWith("users.authConnect.answer", expect.anything()),
   );
+  h.button(auth("connect-cancel")).focus();
   h.button(auth("connect-cancel")).click();
   flush();
   h.expectCall("users.authConnect.cancel", { connectId: "connect-1" });
@@ -689,6 +695,7 @@ it("waits for cancellation and ignores a late completion from the cancelled atte
   await advance(0);
   expect(h.text()).toContain(copy("notices.cancelled"));
   expect(h.button(auth("add-account")).disabled).toBe(false);
+  expect(document.activeElement).toBe(h.button(auth("add-account")));
 });
 
 it("retains drafts through a blip, then retires the old client and its held poll", async () => {

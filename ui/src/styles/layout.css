@@ -397,10 +397,6 @@ html.openclaw-native-macos.openclaw-native-web-chrome
     transparent var(--rail-header-height)
   );
 
-  .content--plugin-embed .plugin-tab-embed {
-    margin-top: var(--rail-header-height);
-  }
-
   .content:not(.content--chat, .content--custodian, .content--workboard, .content--plugin-embed) {
     margin-top: var(--rail-header-height);
     padding-top: max(
@@ -412,6 +408,8 @@ html.openclaw-native-macos.openclaw-native-web-chrome
     );
   }
 
+  .content.content--custodian,
+  .content.content--plugin-embed,
   .content.content--systems {
     padding-top: var(--rail-header-height);
   }
@@ -987,15 +985,13 @@ div.shell.shell--onboarding {
   padding-right: var(--sidebar-pad-x);
 }
 
-@supports selector(::-webkit-scrollbar) {
-  .sidebar-shell:hover .sidebar-shell__body::-webkit-scrollbar-thumb {
-    background-color: var(--scrollbar-thumb-near);
-  }
+.sidebar-shell:hover .sidebar-shell__body::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb-near);
+}
 
-  .sidebar-shell .sidebar-shell__body::-webkit-scrollbar-thumb:hover,
-  .sidebar-shell .sidebar-shell__body::-webkit-scrollbar-thumb:active {
-    background-color: var(--scrollbar-thumb-hover);
-  }
+.sidebar-shell .sidebar-shell__body::-webkit-scrollbar-thumb:hover,
+.sidebar-shell .sidebar-shell__body::-webkit-scrollbar-thumb:active {
+  background-color: var(--scrollbar-thumb-hover);
 }
 
 @supports not selector(::-webkit-scrollbar) {
@@ -1014,7 +1010,8 @@ div.shell.shell--onboarding {
 }
 
 .sidebar-session-content {
-  display: contents;
+  display: flex;
+  flex-direction: column;
 }
 
 .sidebar-session-content[hidden] {
@@ -1749,10 +1746,6 @@ div.shell.shell--onboarding {
 
 .sidebar-session-catalog-project__sessions[hidden] {
   display: none;
-}
-
-.sidebar-session-catalog-project > .sidebar-session-pagination--catalog {
-  padding-left: calc(var(--sidebar-text-offset) + var(--sidebar-lead));
 }
 
 .sidebar-session-pagination {
@@ -3596,6 +3589,18 @@ openclaw-tooltip.sidebar-hover-tooltip {
 
 .content > :where(:not(:first-child)) {
   margin-top: 20px;
+}
+
+.shell--settings
+  .content:not(
+    .content--chat,
+    .content--custodian,
+    .content--workboard,
+    .content--plugin-embed,
+    .content--logs-page,
+    .content--terminal-page
+  ) {
+  scrollbar-gutter: stable;
 }
 
 .content--chat,

@@ -1064,7 +1064,7 @@ suite.define(() => {
     }
   });
 
-  it("keeps both paging buttons still while hidden activity changes", async () => {
+  it("keeps status on the collapsed header and off both paging buttons", async () => {
     const context = await suite.browser.newContext({
       viewport: { width: 1440, height: 1600 },
       serviceWorkers: "block",
@@ -1072,12 +1072,12 @@ suite.define(() => {
     try {
       const page = await context.newPage();
       const key = "agent:main:status-34";
-      const rows = (busy: boolean, attention = busy) =>
+      const rows = (busy: boolean) =>
         Array.from({ length: 35 }, (_, i) => ({
           ...sessionRow(`agent:main:status-${i}`, `Status ${i}`, 100 - i),
           ...(i === 0 ? { category: "Planning" } : {}),
           ...(busy && i === 34 ? { yieldWaitReasons: ["background-command"] } : {}),
-          ...(attention && i === 33
+          ...(busy && i === 33
             ? {
                 status: "failed",
                 lastRunError: "Fixture failed",
@@ -1093,8 +1093,8 @@ suite.define(() => {
       const other = page.locator('[data-session-section="ungrouped"]');
       const more = other.getByRole("button", { name: "Show more", exact: true });
       const less = other.getByRole("button", { name: "Collapse", exact: true });
-      const setActivity = async (busy: boolean, attention = busy) => {
-        await gateway.setSessionsListResponse(sessionsListResponse(rows(busy, attention)));
+      const setActivity = async (busy: boolean) => {
+        await gateway.setSessionsListResponse(sessionsListResponse(rows(busy)));
         await gateway.emitGatewayEvent("sessions.changed", {
           reason: "update",
           sessionKey: key,
@@ -1104,38 +1104,20 @@ suite.define(() => {
       const toggle = other.locator(".sidebar-session-group-toggle");
       await toggle.click();
       const spinner = other.locator(".sidebar-session-group-status .sidebar-session-group-running");
-      await setActivity(true, false);
+      await setActivity(true);
       await spinner.waitFor();
       await setActivity(false);
       await spinner.waitFor({ state: "detached" });
       expect(await toggle.getAttribute("aria-expanded")).toBe("false");
+      await setActivity(true);
+      await spinner.waitFor();
       await toggle.click();
       await more.click();
       await less.waitFor();
-      await page.evaluate(() => document.fonts.ready);
-      const boxes = () => Promise.all([more.boundingBox(), less.boundingBox()]);
-      const before = await boxes();
-      for (const busy of [true, false]) {
-        await setActivity(busy);
-        for (const kind of ["running", "attention"]) {
-          await more
-            .locator(`.sidebar-session-group-${kind}`)
-            .waitFor({ state: busy ? "visible" : "hidden" });
-        }
-        expect(await boxes()).toEqual(before);
+      for (const button of [more, less]) {
+        expect(await button.getAttribute("aria-description")).toBeNull();
+        expect(await button.locator(":scope > *").count()).toBe(0);
       }
-      await setActivity(true);
-      await more.locator(".sidebar-session-group-running").waitFor();
-      await gateway.setOnline(false);
-      await waitForControlUiGatewayReconnecting(page);
-      await expect.poll(() => more.getAttribute("aria-description")).toBeNull();
-      expect(await more.isVisible()).toBe(true);
-      expect(await more.locator(".sidebar-session-group-running").isVisible()).toBe(false);
-      expect(await more.locator(".sidebar-session-group-attention").isVisible()).toBe(false);
-      await gateway.setOnline(true);
-      await waitForControlUiGatewayReady(page);
-      await more.locator(".sidebar-session-group-running").waitFor();
-      await more.locator(".sidebar-session-group-attention").waitFor();
     } finally {
       await context.close();
     }
