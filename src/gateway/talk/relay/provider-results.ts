@@ -130,7 +130,7 @@ export function submitFinalProviderToolResult(params: {
     return pending;
   }
   const options = params.silent ? suppressedToolResultOptions(params.session) : params.options;
-  const send = () => {
+  const send = (): void | Promise<void> => {
     if (params.session.toolCalls.isProviderCompleted(providerCallId)) {
       if (!speech.isRetiredProviderCall(providerCallId)) {
         params.onSubmitted?.();
