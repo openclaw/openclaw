@@ -236,7 +236,7 @@ describe("createClackPrompter", () => {
     expect(spin.start).toHaveBeenCalledWith(theme.accent("👨‍👩‍👧‍👦A…"));
   });
 
-  it("shrinks active progress labels without expanding past the initial width", () => {
+  it("shrinks active progress labels and restores them up to the initial width", () => {
     stubStdoutColumns(20);
     const initialResizeListeners = process.stdout.listenerCount("resize");
     const { progress, spin } = startProgress("123456789ABC");
@@ -248,7 +248,8 @@ describe("createClackPrompter", () => {
     progress.stop();
 
     expect(spin.message).toHaveBeenNthCalledWith(1, theme.accent("123…"));
-    expect(spin.message).toHaveBeenNthCalledWith(2, theme.accent("ABC…"));
+    expect(spin.message).toHaveBeenNthCalledWith(2, theme.accent("123456789…"));
+    expect(spin.message).toHaveBeenNthCalledWith(3, theme.accent("ABCDEFGHI…"));
     expect(process.stdout.listenerCount("resize")).toBe(initialResizeListeners);
   });
 
