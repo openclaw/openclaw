@@ -127,7 +127,6 @@ export function readSessionActorMemoryBoundedTail(
   }
   return {
     ...checked,
-    ...(options.includeTerminalModel && !offset ? { terminalModel: navigation.terminalModel } : {}),
     activeLeafEntryId: navigation.tree.leafId,
     events: selected.toReversed().map(messageEvent),
     newestContiguousEventCount: newestContiguousEventCount ?? selected.length,
@@ -398,12 +397,7 @@ export function readSessionActorMemoryHistoryFacts(
     default:
       break;
   }
-  const navigation = createSessionActorMemoryHistoryNavigation(
-    window,
-    query.type === "session.history.bounded-tail" &&
-      query.input.options.includeTerminalModel &&
-      !query.input.options.offset,
-  );
+  const navigation = createSessionActorMemoryHistoryNavigation(window);
   switch (query.type) {
     case "session.history.visibility-inputs": {
       const runIds = new Set(query.input.runIds);

@@ -1,18 +1,8 @@
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { resolveIntegerOption } from "@openclaw/normalization-core/number-coercion";
-import { readStoredSessionRowTranscriptProjection } from "../../gateway/session-row-transcript-preview.js";
-import {
-  executeSqliteQueryTakeFirstSync,
-  iterateSqliteQuerySync,
-} from "../../infra/kysely-sync.js";
-import { readSessionTranscriptTerminalEvidence } from "../../sessions/transcript-terminal-model.js";
-import { findOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
-import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import { iterateSqliteQuerySync } from "../../infra/kysely-sync.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
-import { readSessionEntryRow } from "./session-accessor.sqlite-entry-read.js";
 import {
-  getActiveTranscriptKysely,
-  readCurrentProjectionSnapshot,
   selectActiveTranscriptEventRows,
   parseActiveTranscriptMessageRow,
   readProjectionTranscriptPayload,
@@ -31,9 +21,7 @@ import {
   resolveVisibleMessagePositions,
   resolveTranscriptBoundaryWindow,
 } from "./session-accessor.sqlite-reset-window.js";
-import type { ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
 import { MAX_VISIBLE_MESSAGE_MAX_MESSAGES } from "./session-accessor.sqlite-visible-cursor.js";
-import { SYNC_REBUILD_MAX_BYTES, SYNC_REBUILD_MAX_ROWS } from "./session-transcript-index.js";
 
 export function readRecentSessionTranscriptMessageEventsFromProjection(
   projection: CurrentTranscriptProjection,
@@ -131,62 +119,6 @@ export function withRecentSessionTranscriptActiveEventsInSnapshot<T>(
   }
 }
 
-export function recoverRewrittenRefreshEvidence(
-  database: OpenClawAgentDatabase,
-  scope: ResolvedTranscriptScope,
-) {
-  if (!findOpenClawAgentDatabaseIdentity(database)) {
-    return undefined;
-  }
-  const entry = readSessionEntryRow(database, scope.sessionKey)?.entry;
-  if (entry?.sessionId !== scope.sessionId || !entry.fallbackNotice) {
-    return undefined;
-  }
-  const result = readCurrentProjectionSnapshot(database, scope, (projection) => {
-    const page = readSessionTranscriptBoundedMessageTailPageFromProjection(projection, {
-      maxMessages: SYNC_REBUILD_MAX_ROWS,
-      maxBytes: SYNC_REBUILD_MAX_BYTES,
-      offset: 0,
-    });
-    const evidence = readSessionTranscriptTerminalEvidence(
-      page.events,
-      page.newestContiguousEventCount,
-      page.snapshot.boundarySeq,
-    );
-    return evidence?.terminalModel && evidence.refreshInputKey
-      ? {
-          ...evidence,
-          hasMessages: true,
-          lastAssistantMessage: "unknown" as const,
-          lastMessagePreview: null,
-          indexedSeq: page.snapshot.indexedSeq,
-        }
-      : undefined;
-  });
-  return result.kind === "value" ? result.value : undefined;
-}
-
-export function readCurrentRowTranscript(projection: CurrentTranscriptProjection) {
-  const { database, resolved, state, version } = projection;
-  if (version.updatedAt === null || !state.activeMessageCount) {
-    return undefined;
-  }
-  const row = executeSqliteQueryTakeFirstSync(
-    database.db,
-    getActiveTranscriptKysely(database)
-      .selectFrom("session_windows")
-      .select(["row_transcript_json", "row_transcript_updated_at"])
-      .where("session_id", "=", resolved.sessionId)
-      .where("transcript_updated_at", "=", version.updatedAt),
-  );
-  return readStoredSessionRowTranscriptProjection({
-    json: row?.row_transcript_json,
-    updatedAt: row?.row_transcript_updated_at,
-    transcriptUpdatedAt: version.updatedAt,
-    indexedSeq: state.indexedSeq,
-  });
-}
-
 export function readSessionTranscriptBoundedMessageTailPageFromProjection(
   projection: CurrentTranscriptProjection,
   options: SessionTranscriptBoundedMessageTailOptions,
@@ -272,11 +204,8 @@ export function readSessionTranscriptBoundedMessageTailPageFromProjection(
         ? []
         : [parseActiveTranscriptMessageRow({ ...row, ...payload }, projection)];
     });
-  const row =
-    options.includeTerminalModel && !offset ? readCurrentRowTranscript(projection) : undefined;
   return {
     ...checked,
-    ...(row ? { terminalModel: row.terminalModel } : {}),
     activeLeafEntryId: projection.state.leafEventId,
     events,
     newestContiguousEventCount: newestContiguousEventCount ?? selected.length,

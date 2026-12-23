@@ -72,16 +72,3 @@ it("hides steered refresh input using its own provenance", () => {
   } as AgentMessage;
   expect(project(input)).toMatchObject({ display: false });
 });
-
-it("tags hidden Refresh output with its runtime owner without tagging ordinary output", () => {
-  const message = makeAgentAssistantMessage({
-    stopReason: "toolUse",
-    content: [{ type: "toolCall", id: "read", name: "read", arguments: {} }],
-  });
-  const options = { hidden: false, runId: "refresh-owner", message };
-  expect(
-    projectAgentHarnessTranscriptMessageForDisplay({ ...options, inputProvenance: refresh }),
-  ).toMatchObject({ display: false, __openclaw: { runId: "refresh-owner" } });
-  expect(projectAgentHarnessTranscriptMessageForDisplay(options)).toBe(message);
-  expect(Reflect.get(message, "display")).toBeUndefined();
-});

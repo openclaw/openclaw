@@ -6,7 +6,6 @@ import {
   normalizeInputProvenance,
   type InputProvenance,
 } from "../../sessions/input-provenance.js";
-import { attachSessionTranscriptRunId } from "../../sessions/transcript-events.js";
 import type { AgentMessage } from "../runtime/index.js";
 
 export function projectAgentHarnessTranscriptMessageForDisplay<T extends AgentMessage>(params: {
@@ -41,9 +40,6 @@ export function projectAgentHarnessTranscriptMessageForDisplay<T extends AgentMe
     !executionOnly
   ) {
     return params.message;
-  }
-  if (isProgressCardRefreshInputProvenance(inputProvenance) && params.runId) {
-    return { ...attachSessionTranscriptRunId(params.message, params.runId), display: false };
   }
   if (Reflect.get(params.message, "display") === false) {
     return params.message;

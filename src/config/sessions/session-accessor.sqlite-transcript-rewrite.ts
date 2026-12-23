@@ -6,7 +6,6 @@ import {
   withSqliteDatabaseWriteScope,
 } from "../../infra/sqlite-database-admission.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
-import { recoverRewrittenRefreshEvidence } from "./session-accessor.sqlite-active-events-read.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import { preparePriorWorkspaceRewriteInTransaction } from "./session-accessor.sqlite-prior-workspace.js";
 import { readTranscriptEventId } from "./session-accessor.sqlite-read.js";
@@ -205,10 +204,6 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
       if (options.touchMutation !== false) {
         touchTranscriptMutationInTransaction(database, resolved.sessionId, {
           projectionReady: projectionUnchanged || rebuildSynchronously,
-          rowTranscript:
-            !options.legacyTextStorage && (projectionUnchanged || rebuildSynchronously)
-              ? recoverRewrittenRefreshEvidence(database, resolved)
-              : undefined,
           forwardSearchAppend: projectionUnchanged && admissionUnchanged,
           unchangedPrefix,
           destructiveRewrite: generation !== undefined,

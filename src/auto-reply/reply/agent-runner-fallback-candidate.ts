@@ -176,7 +176,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         modelSelectionLocked: progressRefresh || explicitCli || queuedRun.modelSelectionLocked,
         context: {
           ...buildModelResolveContext({
-            run: queuedRun,
+            run: turn.followupRun.run,
             replyRoute: turn.followupRun,
             sessionCtx: turn.sessionCtx,
             hasRepliedRef: turn.opts?.hasRepliedRef,

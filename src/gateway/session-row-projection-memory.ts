@@ -119,13 +119,7 @@ export async function withMemorySessionRows<T>(
                   type: "session.history.bounded-tail",
                   input: {
                     sessionId: entry.sessionId,
-                    options: {
-                      maxBytes: 256 * 1024,
-                      maxMessages: 8,
-                      offset: 0,
-                      readOnly: true,
-                      includeTerminalModel: true,
-                    },
+                    options: { maxBytes: 256 * 1024, maxMessages: 8, offset: 0, readOnly: true },
                   },
                 },
                 authority,
@@ -248,7 +242,6 @@ export async function withMemorySessionRows<T>(
                   entry,
                   tail?.events ?? [],
                   tail?.newestContiguousEventCount,
-                  tail,
                 ),
               },
             });

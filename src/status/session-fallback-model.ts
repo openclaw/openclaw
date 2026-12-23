@@ -1,6 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveSelectedAndActiveModel } from "../auto-reply/model-runtime.js";
-import type { SessionTranscriptBoundedMessageTailPage } from "../config/sessions/session-accessor.js";
 import type { SessionTranscriptReadScope } from "../config/sessions/session-accessor.types.js";
 import {
   isSessionTranscriptProjectionUnavailableError,
@@ -89,19 +88,12 @@ export async function readSessionFallbackModelAsync(
   try {
     const page = await readSessionTranscriptBoundedMessageTailPageAsync(
       { ...completed.scope, sessionId: completed.entry.sessionId },
-      {
-        maxBytes: 256 * 1024,
-        maxMessages: 8,
-        offset: 0,
-        readOnly: true,
-        includeTerminalModel: true,
-      },
+      { maxBytes: 256 * 1024, maxMessages: 8, offset: 0, readOnly: true },
     );
     terminalModel = selectSessionTerminalFallbackModel(
       completed.entry,
       page.events,
       page.newestContiguousEventCount,
-      page,
     );
   } catch (error) {
     if (
@@ -116,18 +108,10 @@ export async function readSessionFallbackModelAsync(
 
 export function selectSessionTerminalFallbackModel(
   entry: InternalSessionEntry,
-  events: readonly { event: unknown; eventSeq?: number }[],
+  events: readonly { event: unknown }[],
   newestContiguousEventCount?: number,
-  page?: Pick<SessionTranscriptBoundedMessageTailPage, "snapshot" | "terminalModel">,
 ): SessionTerminalModel | undefined {
-  const terminal =
-    page?.terminalModel === undefined
-      ? readSessionTranscriptTerminalModelFromTail(
-          events,
-          newestContiguousEventCount,
-          page?.snapshot?.boundarySeq,
-        )
-      : page.terminalModel;
+  const terminal = readSessionTranscriptTerminalModelFromTail(events, newestContiguousEventCount);
   return terminal && terminal.runId === entry.lastRunId
     ? { modelProvider: terminal.modelProvider, model: terminal.model }
     : undefined;

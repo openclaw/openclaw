@@ -419,10 +419,10 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     const payloadPin = payloadModel ? splitTrailingAuthProfile(payloadModel).profile : undefined;
     const jobPin = payloadPin === params.configuredProfileId ? payloadPin : undefined;
     const legacyProfileId = jobPin ? undefined : resolveCronLegacyPinnedProfileId(job, provider);
-    const configuredProfileId = jobPin ?? legacyProfileId ?? params.configuredProfileId;
+    const configuredProfileId =
+      jobPin ?? legacyProfileId ?? params.configuredProfileId ?? modelState.refreshProfileId;
     if (
       useFastReplyRuntime &&
-      !progressRefresh &&
       !configuredProfileId &&
       !modelState.operatorModelOverride &&
       !opts?.scheduledAutomation

@@ -68,7 +68,6 @@ export type SessionRowTranscriptProjection = {
   lastMessagePreview: string | null;
   lastAssistantMessage: SessionRowAssistantMessageUpdate;
   terminalModel: SessionTranscriptTerminalModel | null;
-  refreshInputKey?: string;
   indexedSeq: number | null;
 };
 
@@ -101,9 +100,7 @@ export function projectSessionRowTranscriptFields(
   serializedBytes: number,
   indexedSeq: number,
   previousAssistantMessage: SessionRowAssistantMessageUpdate,
-  markerFacts:
-    | Pick<SessionRowTranscriptProjection, "hasMessages" | "terminalModel" | "refreshInputKey">
-    | undefined,
+  markerFacts: Pick<SessionRowTranscriptProjection, "hasMessages" | "terminalModel"> | undefined,
 ): SessionRowTranscriptProjection | undefined {
   if (!message || (isRecord(event) && event.type === "custom_message" && !markerFacts)) {
     return undefined;
@@ -117,7 +114,6 @@ export function projectSessionRowTranscriptFields(
   }
   return {
     hasMessages: markerFacts ? markerFacts.hasMessages : true,
-    ...(markerFacts?.refreshInputKey ? { refreshInputKey: markerFacts.refreshInputKey } : {}),
     lastMessagePreview: projected
       ? Buffer.from(projected.text, "utf16le").toString("utf16le")
       : null,
@@ -169,9 +165,6 @@ export function readStoredSessionRowTranscriptProjection(params: {
               ? "unknown"
               : value.lastAssistantMessage,
           terminalModel: value.terminalModel,
-          ...(typeof value.refreshInputKey === "string"
-            ? { refreshInputKey: value.refreshInputKey }
-            : {}),
           indexedSeq: params.indexedSeq ?? null,
         }
       : undefined;

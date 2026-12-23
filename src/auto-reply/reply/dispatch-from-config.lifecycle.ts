@@ -13,6 +13,7 @@ import {
   type ExecRequestOwner,
 } from "../../infra/exec-request-context.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
+import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import { withSessionControllerSource } from "../../sessions/session-controller.context.js";
 import {
   type ReplyOperation,
@@ -305,7 +306,8 @@ export function createDispatchReplyOperationCoordinator(
       !activeRunSafe &&
       !explicitQueueCommandTurn;
     const queueEligible =
-      replyTurnKind === "visible" || params.replyOptions?.internalEventExecution !== undefined;
+      !isProgressCardRefreshInputProvenance(params.ctx.InputProvenance) &&
+      (replyTurnKind === "visible" || params.replyOptions?.internalEventExecution !== undefined);
     const allowQueuePreparation =
       queueEligible &&
       !commandRequiresTurn &&

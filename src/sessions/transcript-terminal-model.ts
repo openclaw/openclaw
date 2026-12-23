@@ -1,12 +1,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { isTranscriptArtifactProvider } from "../../packages/agent-core/src/harness/session/transcript-model.js";
 import { projectSessionDisplayMessage } from "../gateway/session-display-projection.js";
-import {
-  isProgressCardRefreshInputProvenance,
-  normalizeInputProvenance,
-} from "./input-provenance.js";
 import { readSessionTranscriptRunId } from "./transcript-events.js";
-import { buildRunUserTurnIdempotencyKey } from "./user-turn-transcript.metadata.js";
 
 export type SessionTranscriptTerminalModel = {
   runId: string;
@@ -31,50 +26,6 @@ export function readSessionTranscriptTerminalModel(
     : null;
 }
 
-export function progressRefreshTranscriptKey(
-  value: unknown,
-  previousKey?: string,
-): string | undefined {
-  const message = asOptionalRecord(value);
-  if (message?.display !== false) {
-    return undefined;
-  }
-  if (message.role === "user") {
-    if (!isProgressCardRefreshInputProvenance(normalizeInputProvenance(message.provenance))) {
-      return undefined;
-    }
-    const key = message.idempotencyKey ?? asOptionalRecord(message["__openclaw"])?.idempotencyKey;
-    return typeof key === "string" ? key : undefined;
-  }
-  const runId = readSessionTranscriptRunId(message);
-  return previousKey && runId && buildRunUserTurnIdempotencyKey(runId) === previousKey
-    ? previousKey
-    : undefined;
-}
-
-export type SessionTranscriptTerminalEvidence = {
-  terminalModel: SessionTranscriptTerminalModel | null;
-  refreshInputKey?: string;
-};
-
-export function projectSessionTranscriptTerminalEvidence(
-  event: unknown,
-  previous?: SessionTranscriptTerminalEvidence,
-): SessionTranscriptTerminalEvidence | undefined {
-  if (asOptionalRecord(event)?.type === "reset") {
-    return { terminalModel: null };
-  }
-  const message = asOptionalRecord(asOptionalRecord(event)?.message);
-  if (!message || isSessionTranscriptModelArtifact(message)) {
-    return previous;
-  }
-  const refreshInputKey = progressRefreshTranscriptKey(message, previous?.refreshInputKey);
-  if (refreshInputKey) {
-    return previous && { terminalModel: previous.terminalModel, refreshInputKey };
-  }
-  return { terminalModel: readSessionTranscriptTerminalModel(event), refreshInputKey: undefined };
-}
-
 export function isSessionTranscriptModelArtifact(value: unknown): boolean {
   const message = asOptionalRecord(value);
   return Boolean(
@@ -86,33 +37,19 @@ export function isSessionTranscriptModelArtifact(value: unknown): boolean {
 }
 
 export function readSessionTranscriptTerminalModelFromTail(
-  events: readonly { event: unknown; eventSeq?: number }[],
+  events: readonly { event: unknown }[],
   newestContiguousEventCount = events.length,
-  resetSeq?: number,
 ): SessionTranscriptTerminalModel | null {
-  return (
-    readSessionTranscriptTerminalEvidence(events, newestContiguousEventCount, resetSeq)
-      ?.terminalModel ?? null
-  );
-}
-
-export function readSessionTranscriptTerminalEvidence(
-  events: readonly { event: unknown; eventSeq?: number }[],
-  newestContiguousEventCount = events.length,
-  resetSeq?: number,
-): SessionTranscriptTerminalEvidence | undefined {
-  let evidence: SessionTranscriptTerminalEvidence | undefined;
-  for (
-    let index = Math.max(0, events.length - newestContiguousEventCount);
-    index < events.length;
-    index++
-  ) {
-    const row = events[index]!;
-    if (resetSeq === undefined || (row.eventSeq !== undefined && row.eventSeq > resetSeq)) {
-      evidence = projectSessionTranscriptTerminalEvidence(row.event, evidence);
+  const first = events.length - newestContiguousEventCount;
+  for (let index = events.length - 1; index >= first; index -= 1) {
+    const event = events[index]?.event;
+    const message = asOptionalRecord(asOptionalRecord(event)?.message);
+    if (isSessionTranscriptModelArtifact(message)) {
+      continue;
     }
+    return readSessionTranscriptTerminalModel(event);
   }
-  return evidence;
+  return null;
 }
 
 export function isSessionTranscriptTerminalModel(

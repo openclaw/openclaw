@@ -22,7 +22,6 @@ import {
 } from "../../infra/sqlite-transaction.js";
 import { oversizedTranscriptStandIn } from "../../sessions/transcript-display-row.js";
 import type { TranscriptReadWindow } from "../../sessions/transcript-read-window.js";
-import type { SessionTranscriptTerminalModel } from "../../sessions/transcript-terminal-model.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type {
@@ -114,7 +113,6 @@ export type SessionTranscriptMessageAnchorPage = SessionTranscriptMessageEventPa
 
 export type SessionTranscriptBoundedMessageTailPage = SessionTranscriptMessageEventPage & {
   hasOversizedMessages?: boolean;
-  terminalModel?: SessionTranscriptTerminalModel | null;
   newestContiguousEventCount: number;
   scannedMessages: number;
   serializedBytes: number;
@@ -130,7 +128,6 @@ export type SessionTranscriptBoundedMessageTailOptions = {
   maxMessages: number;
   offset: number;
   readOnly?: boolean;
-  includeTerminalModel?: boolean;
   oversizedMessageCheck?: { roles: readonly string[]; includeEarlier?: boolean };
 };
 

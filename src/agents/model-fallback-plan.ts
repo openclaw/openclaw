@@ -120,6 +120,17 @@ export function planModelFallback(
   };
 }
 
+export function planSessionModelFallback(params: Selection, policy?: PreparedOperatorModelPolicy) {
+  return planModelFallback(
+    {
+      ...params,
+      stickySessionFallback: true,
+      stickyRefusalFallback: resolveEmbeddedCyberFailoverConfig(params.cfg).mode === "auto",
+    },
+    policy,
+  );
+}
+
 export function previewModelFallbackAttempt(
   params: Selection & {
     agentId: string;
@@ -127,14 +138,7 @@ export function previewModelFallbackAttempt(
     operatorModelPolicy?: PreparedOperatorModelPolicy;
   },
 ): (ModelFallbackCandidate & { cooldownProbe?: true }) | undefined {
-  const plan = planModelFallback(
-    {
-      ...params,
-      stickySessionFallback: true,
-      stickyRefusalFallback: resolveEmbeddedCyberFailoverConfig(params.cfg).mode === "auto",
-    },
-    params.operatorModelPolicy,
-  );
+  const plan = planSessionModelFallback(params, params.operatorModelPolicy);
   const { authStore, sessionId } = params;
   const { candidates } = plan.orderByRateLimit(authStore);
   for (const candidate of candidates) {

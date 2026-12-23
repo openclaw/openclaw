@@ -8,7 +8,6 @@ import {
   withSqliteDatabaseWriteScope,
 } from "../../infra/sqlite-database-admission.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
-import { recoverRewrittenRefreshEvidence } from "./session-accessor.sqlite-active-events-read.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import { preparePriorWorkspaceRewriteInTransaction } from "./session-accessor.sqlite-prior-workspace.js";
 import { selectActiveTranscriptIdentityRows } from "./session-accessor.sqlite-projection-read.js";
@@ -568,9 +567,6 @@ export function replaceSqliteTranscriptSuffixInTransaction(
   }
   touchTranscriptMutationInTransaction(database, resolved.sessionId, {
     projectionReady: projectionIsHealthy,
-    rowTranscript: projectionIsHealthy
-      ? recoverRewrittenRefreshEvidence(database, resolved)
-      : undefined,
     unchangedPrefix: previousGeneration
       ? { previousGeneration, firstChangedSeq: plan.startSeq }
       : undefined,

@@ -7,15 +7,14 @@ import { resolveModelContextTokenProjection } from "../../agents/context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../agents/defaults.js";
 import { resolveFastModeState } from "../../agents/fast-mode.js";
 import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
-import type { ModelFallbackCandidate } from "../../agents/model-fallback.types.js";
 import type { ModelAliasIndex } from "../../agents/model-selection.js";
 import { resolveSandboxRuntimeStatusAsync } from "../../agents/sandbox/runtime-status.js";
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import type { SessionEntry } from "../../config/sessions.js";
+import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
-import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import {
   expandExplicitSkillReferences,
@@ -113,7 +112,7 @@ export async function resolveReplyDirectives(params: {
   provider: string;
   model: string | undefined;
   hasResolvedTurnModelOverride?: boolean;
-  progressFallback?: ModelFallbackCandidate;
+  progressRefresh?: InternalSessionEntry;
   typing: TypingController;
   opts?: InternalGetReplyOptions;
   skillFilter?: string[];
@@ -575,8 +574,7 @@ export async function resolveReplyDirectives(params: {
       model,
       hasModelDirective: directives.hasModelDirective,
       hasResolvedTurnModelOverride,
-      progressRefresh: isProgressCardRefreshInputProvenance(ctx.InputProvenance),
-      progressFallback: params.progressFallback,
+      progressRefresh: params.progressRefresh,
       preparedModelCatalog,
       operatorAuthority: opts?.operatorAuthority,
     });

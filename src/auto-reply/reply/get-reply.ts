@@ -28,6 +28,7 @@ import type { ExtractedFileImage } from "../../media-understanding/extracted-fil
 import { hasStagedMediaFacts, isWorkspaceMediaCandidate } from "../../media/media-facts.js";
 import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import { defaultRuntime } from "../../runtime.js";
+import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import {
   isModelSelectionLocked,
   ModelSelectionLockedError,
@@ -496,6 +497,9 @@ async function resolveReplyFromConfig(
     const replySession = { sessionEntry, sessionStore, sessionKey, storePath };
     const replyContext = { ...workspaceContext, ...replySession };
     const sessionModelSelectionLocked = isModelSelectionLocked(sessionEntry);
+    const progressRefresh = isProgressCardRefreshInputProvenance(finalized.InputProvenance)
+      ? sessionEntry
+      : undefined;
     const scheduledModel = opts?.scheduledAutomation
       ? await resolveScheduledSessionModelSelection({
           automation: opts.scheduledAutomation,
@@ -624,7 +628,7 @@ async function resolveReplyFromConfig(
       defaultModel,
       primaryProvider,
       primaryModel,
-      sessionModelSelectionLocked,
+      sessionModelSelectionLocked: sessionModelSelectionLocked || Boolean(progressRefresh),
       hasResolvedTurnModelOverride,
     });
     if (storedModelOverride) {
@@ -680,6 +684,7 @@ async function resolveReplyFromConfig(
         provider,
         model,
         hasResolvedTurnModelOverride,
+        progressRefresh,
         typing,
         opts: withExtractedFileImages(resolvedOpts, extractedFileImages),
         skillFilter: mergedSkillFilter,

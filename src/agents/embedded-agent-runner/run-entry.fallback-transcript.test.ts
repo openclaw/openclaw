@@ -217,18 +217,15 @@ describe("run entry durable fallback notices", () => {
     return { scope, entry, candidates, steps, run, [Symbol.dispose]: () => admission.close() };
   }
 
-  it.each(["clear", "replace", "create", "access"] as const)(
+  it.each(["replace", "access"] as const)(
     "keeps fallback notices out of progress refresh (%s)",
     async (scenario) => {
-      const saved =
-        scenario === "clear" || scenario === "replace"
-          ? { model: primary, speed: "fast" as const }
-          : undefined;
+      const saved = scenario === "replace" ? { model: primary, speed: "fast" as const } : undefined;
       using f = await fixture({
         progressRefresh: true,
         entry: { ultrafastFallbackNotice: saved },
         accessFallback: scenario === "access",
-        ultrafastFallback: { current: scenario === "clear" ? undefined : "standard" },
+        ultrafastFallback: { current: "standard" },
       });
       const before = await loadTranscriptEvents(f.scope);
       const result = await f.run();

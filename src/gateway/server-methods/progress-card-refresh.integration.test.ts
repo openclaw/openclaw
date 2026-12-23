@@ -3,7 +3,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { dispatchInboundMessage } from "../../auto-reply/dispatch.js";
 import { createQueueTestRun } from "../../auto-reply/reply/queue.test-helpers.js";
 import { prepareReplyToolAuthority } from "../../auto-reply/reply/reply-tool-authority.js";
-import { loadTranscriptEventsSync } from "../../config/sessions/session-accessor.js";
+import {
+  loadTranscriptEventsSync,
+  patchSessionEntryCore,
+} from "../../config/sessions/session-accessor.js";
 import {
   getAgentRunContext,
   registerAgentRunContext,
@@ -393,8 +396,8 @@ describe("registered progress refresh admission", () => {
       }
     },
   );
-  it.each([false, true])(
-    "steers duplicate active refreshes without answering questions or cancelling work (unconfirmed=%s)",
+  it.each([false, true, "pending pick"] as const)(
+    "routes active refreshes without injecting a pending pick into the old run (unconfirmed=%s)",
     async (unconfirmed) => {
       const f = await createFixture({ active: true, preserveContent: true });
       const operation = f.activeRun!;
@@ -440,7 +443,7 @@ describe("registered progress refresh admission", () => {
           assertCurrent();
           options?.onQueueAccepted?.(true);
           steeringAccepted.resolve();
-          if (unconfirmed) {
+          if (unconfirmed === true) {
             return { transcriptCommit: "unconfirmed", errorMessage: "Receipt still pending" };
           }
           return undefined;
@@ -470,6 +473,25 @@ describe("registered progress refresh admission", () => {
       try {
         expect(captured).toBeDefined();
         await putCard(f, "Working");
+        if (unconfirmed === "pending pick") {
+          await patchSessionEntryCore(f.scope, () => ({
+            providerOverride: "openai",
+            modelOverride: "gpt-4o",
+            modelOverrideSource: "user",
+            liveModelSwitchPending: true,
+          }));
+          const response = await refreshCard(f, "new-model");
+          await vi.waitFor(() =>
+            expect(
+              queueMessage.mock.calls.length || dispatchInboundMessageMock.mock.calls.length,
+            ).toBeGreaterThan(0),
+          );
+          expect(queueMessage).not.toHaveBeenCalled();
+          const claimed = await claimRefreshOperation(f, acceptedRunId(response));
+          claimed.release();
+          await f.finishDispatch();
+          return;
+        }
         const responses = await refreshBurst(f, ["active-refresh", "active-refresh"]);
         for (const response of responses) {
           expect(response).toHaveBeenCalledExactlyOnceWith(...acceptedResponse());

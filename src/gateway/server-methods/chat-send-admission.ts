@@ -237,7 +237,10 @@ export async function admitChatSend(
       cfg,
       channel: originatingRoute.originatingChannel,
       sessionEntry: entry,
-      inlineMode: request.participating ? "followup" : p.queueMode,
+      inlineMode:
+        request.participating || (progressRefresh && entry?.liveModelSwitchPending)
+          ? "followup"
+          : p.queueMode,
     }),
     authority: { assertCurrent: () => assertSourceAuthority?.() },
     runId: clientRunId,
