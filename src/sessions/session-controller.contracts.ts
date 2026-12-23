@@ -671,7 +671,7 @@ export type SessionControllerSourceInjection = {
   admit(): Promise<boolean>;
   accepted(accepted: boolean): void;
   /** Authoritative final custody; only proven withdrawal can undo native acceptance. */
-  finish(consumed: boolean): void;
+  finish(consumed: boolean, target?: ReplyMessageInjectionTarget): void;
 };
 
 export type SessionControllerWithdrawalHold = (() => void) & {

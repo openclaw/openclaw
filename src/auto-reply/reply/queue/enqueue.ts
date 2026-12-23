@@ -8,6 +8,7 @@ import {
 } from "../../../logging/diagnostic-runtime.js";
 import { channelRouteDedupeKey } from "../../../plugin-sdk/channel-route.js";
 import { defaultRuntime } from "../../../runtime.js";
+import type { ReplyMessageInjectionTarget } from "../../../sessions/session-controller.contracts.js";
 import { settleSessionControllerSourceInjectionOrder } from "../../../sessions/session-controller.mailbox-source.js";
 import {
   beginSessionControllerSourceInjection,
@@ -494,7 +495,7 @@ type MailboxSteerReservation = {
   /** Native outcome settled without consumption, or no native handoff occurred. */
   fallback: () => void;
   /** Native outcome settled; accepted/uncertain input must never be replayed. */
-  consume: (disposition?: "consumed") => void;
+  consume: (disposition?: "consumed", target?: ReplyMessageInjectionTarget) => void;
 };
 
 export function reserveSteerCandidate(
@@ -520,7 +521,11 @@ export function reserveSteerCandidate(
     queue.wake();
     return undefined;
   }
-  const finish = (consume: boolean, disposition?: "consumed") => {
+  const finish = (
+    consume: boolean,
+    disposition?: "consumed",
+    target?: ReplyMessageInjectionTarget,
+  ) => {
     if (input.injection !== receipt) {
       return;
     }
@@ -539,7 +544,7 @@ export function reserveSteerCandidate(
         // remembering the steering callback must leave the mailbox dormant.
         queue.dispatchEnabled = true;
       }
-      injection.finish(consume);
+      injection.finish(consume, target);
       reapplyDeferredOverflow(queue);
     } finally {
       queue.clearing = wasClearing;
@@ -586,6 +591,6 @@ export function reserveSteerCandidate(
     },
     accepted: (accepted) => injection.accepted(accepted),
     fallback: () => finish(false),
-    consume: (disposition) => finish(true, disposition),
+    consume: (disposition, target) => finish(true, disposition, target),
   };
 }

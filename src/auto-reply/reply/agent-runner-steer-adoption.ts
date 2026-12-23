@@ -459,7 +459,7 @@ export async function runActiveReplySteer(
     }
     // Accepted or indeterminate input cannot be abandoned for replay, even
     // when the source's later adoption callback rejects.
-    parked.consume("consumed");
+    parked.consume("consumed", injectionTarget);
     custodyFinished = true;
     if (finalization.status === "indeterminate") {
       // The runtime's error describes its receipt transport; the sender needs only the outcome.
@@ -505,7 +505,7 @@ export async function runActiveReplySteer(
           }
         }
         if (replayForbidden) {
-          parked.consume("consumed");
+          parked.consume("consumed", injectionTarget);
         } else {
           parked.fallback();
         }

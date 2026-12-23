@@ -114,10 +114,8 @@ export function beginSessionControllerSourceInjection(
   });
   let started = false;
   let finished = false;
-  // Retries supply a target up front. Channel steering binds it on acceptance,
-  // before source retirement can clear the steer-now control.
-  const receivingTurn = options.target?.[replyMessageInjectionTargetOwner].ownerSettlement;
-  const finish = (consumed: boolean) => {
+  // Channel steering can recover a detached backend after reserving the source.
+  const finish = (consumed: boolean, target = options.target) => {
     if (finished || input.injection !== pending) {
       return;
     }
@@ -137,7 +135,7 @@ export function beginSessionControllerSourceInjection(
     input.injection = undefined;
     input.phase = phase;
     if (consumed) {
-      input.consumingTurnSettlement = receivingTurn;
+      input.consumingTurnSettlement = target?.[replyMessageInjectionTargetOwner].ownerSettlement;
     }
     pending.settle(consumed);
     if (
