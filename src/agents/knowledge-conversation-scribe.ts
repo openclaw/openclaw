@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { statusFromText } from "../../extensions/knowledge/scribe-status-api.js";
 import { prepareAgentRunTerminalReply } from "./agent-run-terminal-reply.js";
 
 export class ConversationScribeWork {
@@ -27,7 +28,6 @@ export class ConversationScribeWork {
   };
   private more = true;
   private listOffset = 0;
-  statusFromText?: (text: string) => { state: string } | undefined;
   explicitPages = false;
   private lastHint?: string;
   private stalls = 0;
@@ -369,14 +369,8 @@ export class ConversationScribeWork {
 
   checkReply(finalText: string) {
     const { text } = prepareAgentRunTerminalReply({ rawText: finalText });
-    const state = this.statusFromText?.(text)?.state;
-    if (state === "failed" || (!this.statusFromText && /^Scribe status: failed\b/im.test(text))) {
-      return undefined;
-    }
-    return this.check(
-      state === "needs-attention" ||
-        (!this.statusFromText && /^Scribe status: needs[ -]attention\b/im.test(text)),
-    );
+    const state = statusFromText(text)?.state;
+    return state === "failed" ? undefined : this.check(state === "needs-attention");
   }
 
   check(allowIncomplete = false): string | undefined {
@@ -453,12 +447,6 @@ export function createConversationScribeToolBindings(
   getWork: () => ConversationScribeWork | undefined,
 ) {
   return {
-    knowledge_conversation_status: (parse: ConversationScribeWork["statusFromText"]) => {
-      const work = getWork();
-      if (work) {
-        work.statusFromText = parse;
-      }
-    },
     knowledge_conversation_recover_boundary: (key: string, offset: number) =>
       getWork()?.recoverBoundary(key, offset),
     knowledge_conversation_history_after: (key: string) => getWork()?.historyAfter(key),

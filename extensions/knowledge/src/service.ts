@@ -57,7 +57,6 @@ import {
   REMEMBER_ATTRIBUTION_MAX_CHARS,
   RememberInput,
 } from "./remember-contract.js";
-import { statusFromText } from "./scribe-status.js";
 import { previousMemorySources, scribeById, scribeSetup, setupPrompt } from "./scribes-catalog.js";
 import type { StorageOperations } from "./storage-host.js";
 import { canonical, scopeKey } from "./storage-types.js";
@@ -106,14 +105,6 @@ const operatorOnly = () =>
   new Error(
     "Selecting an agent's store is an operator inspection; it is not available to agent tools.",
   );
-
-function bindConversationStatus(context: FeatureInvocationContext) {
-  const bind =
-    context.source === "tool" && context.tool.toolBindings?.knowledge_conversation_status;
-  if (typeof bind === "function") {
-    bind(statusFromText);
-  }
-}
 
 export function createKnowledgeService(
   api: OpenClawPluginApi,
@@ -369,7 +360,6 @@ export function createKnowledgeService(
         if (context.source !== "tool") {
           return Promise.reject(chatOnly());
         }
-        bindConversationStatus(context);
         const inventory = context.tool.toolBindings?.knowledge_conversation_inventory;
         const batch: unknown = typeof inventory === "function" ? inventory() : undefined;
         if (batch !== undefined) {
@@ -796,7 +786,6 @@ export function createKnowledgeService(
         git: { state: "idle" as const, pending: 0, message: "Nothing saved here yet." },
       })),
       status: async (_, context) => {
-        bindConversationStatus(context);
         const opened = await stores.open(
           featurePrincipal(
             context,

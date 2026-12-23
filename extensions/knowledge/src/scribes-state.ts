@@ -1,8 +1,8 @@
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { isCronRunSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { statusFromText, type ScribeResult } from "../scribe-status-api.js";
 import type { Page } from "./page-context.js";
-import { statusFromText, type ScribeResult } from "./scribe-status.js";
 import {
   checkRunMessage,
   previousMemorySources,
