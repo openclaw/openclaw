@@ -45,6 +45,9 @@ import {
 import { allowProviderModelsInConfig } from "./auth-model-policy.js";
 import { loadValidConfigSnapshotOrThrow, updateConfig } from "./shared.js";
 
+const EXPORT_LINE =
+  /^(export\s+[A-Za-z_]\w*\s*=(?:(["`])(?:\\.|(?!\2)[^\\])*\2|'[^']*'|\\.|[^\s;"'`\\]|[\s;]+(?![\s;#]|$))*)(?:[\s;]+#.*|[\s;]*)$/;
+
 export async function saveModelProviderApiKey(params: {
   config?: OpenClawConfig;
   provider: string;
@@ -61,7 +64,8 @@ export async function saveModelProviderApiKey(params: {
 }> {
   const provider = normalizeManualAuthProvider(params.provider);
   const pasted = normalizeSecretInput(params.apiKey);
-  const key = /^export\s+[A-Za-z_]\w*\s*=/.test(pasted) ? normalizeApiKeyInput(pasted) : pasted;
+  const exportLine = EXPORT_LINE.exec(pasted)?.[1];
+  const key = exportLine ? normalizeApiKeyInput(`${exportLine};`) : pasted;
   registerSecretValueForRedaction(key);
   const validationError = !key
     ? "API key is required"

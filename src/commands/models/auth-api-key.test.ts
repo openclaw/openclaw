@@ -785,13 +785,29 @@ it("does not retry a pending credential write when its cleanup also failed", asy
 });
 
 it.each([
-  ['export SAMPLE_API_KEY="synthetic-pasted";', "synthetic-pasted"],
-  ["tenant=synthetic-literal;", "tenant=synthetic-literal;"],
+  ['export SAMPLE_API_KEY="synthetic #1"; # pragma: allowlist secret', "synthetic #1"],
+  ["export SAMPLE_API_KEY=synthetic#1 # it's mine", "synthetic#1"],
+  ["export SAMPLE_API_KEY=synthetic#it's", "export SAMPLE_API_KEY=synthetic#it's"],
+  ["export SAMPLE_API_KEY='synthetic\\';# note", "synthetic\\"],
+  ["export SAMPLE_API_KEY=`synthetic #1` # note", "synthetic #1"],
+  ["export SAMPLE_API_KEY=synthetic\\$key # note", "synthetic\\$key"],
+  ["export SAMPLE_API_KEY=synthetic\\ # inside", "synthetic\\ # inside"],
+  ['export SAMPLE_API_KEY="synthetic\\" # inside"', 'synthetic\\" # inside'],
+  ["tenant=synthetic # literal;", "tenant=synthetic # literal;"],
   ["export synthetic-literal;", "export synthetic-literal;"],
 ])("saves pasted %j as %j", async (pasted, key) => {
   await save(pasted);
   expect(savedProfile()).toEqual(keyCredential(key));
 });
+
+it.each(["export SAMPLE_API_KEY=", "export SAMPLE_API_KEY= #paste-key-here"])(
+  "keeps the saved key when pasted %j has none",
+  async (pasted) => {
+    await save("synthetic-saved");
+    await expect(save(pasted)).rejects.toThrow("API key is required");
+    expect(savedProfile()).toEqual(keyCredential("synthetic-saved"));
+  },
+);
 
 it("reports saved key material separately from failed config application and redacts it", async () => {
   vi.spyOn(configWriter, "updateConfig").mockRejectedValueOnce(new Error("config write failed"));
