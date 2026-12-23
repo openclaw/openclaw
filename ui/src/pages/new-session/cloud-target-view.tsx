@@ -11,7 +11,9 @@ import { Icon, type IconName } from "../../components/solid/icon.tsx";
 import "../../components/tooltip.ts";
 import { MenuHeading } from "../../components/solid/menu-heading.tsx";
 import { formatUiError } from "../../lib/format-error.ts";
+import { elementRef } from "../../lib/reactive/element-ref.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { listen } from "../../lib/reactive/listener.ts";
 import { nativeListener } from "../../lib/solid-native-listener.ts";
 import { machineShapeText, type CloudChoiceMenuItemsOptions } from "./cloud-target.ts";
 import {
@@ -139,7 +141,7 @@ function DeviceUpdateAction(props: {
   );
 }
 
-/** Keeps an open card from shrinking out from under the pointer until it closes. */
+/** Keeps an open card from shrinking out from under the pointer. Its next opening resets the size. */
 function holdCardSize(content: HTMLElement) {
   const card = content.closest<HTMLElement>(".new-session-page__environment-card");
   if (!card) {
@@ -148,15 +150,16 @@ function holdCardSize(content: HTMLElement) {
   const { width, height } = card.getBoundingClientRect();
   card.style.minWidth = `${width}px`;
   card.style.minHeight = `${height}px`;
-  card.closest("openclaw-tooltip")?.addEventListener(
-    "overlay-after-hide",
-    () => {
-      card.style.minWidth = "";
-      card.style.minHeight = "";
-    },
-    { once: true },
-  );
 }
+
+const resetCardSizeOnOpen = () =>
+  elementRef((tooltip: HTMLElement) =>
+    listen(tooltip, "overlay-show", () => {
+      const card = tooltip.querySelector<HTMLElement>(".new-session-page__environment-card");
+      card?.style.removeProperty("min-width");
+      card?.style.removeProperty("min-height");
+    }),
+  );
 
 function UnavailableReason(props: {
   reason: string;
@@ -217,6 +220,7 @@ export function SessionMenuItem(props: {
 }) {
   const optionRef = pickerOptionRef();
   const guidance = createHostedReasonScroll();
+  const cardSizeRef = resetCardSizeOnOpen();
   let rowElement: HTMLButtonElement | undefined;
   const unavailableReason = () =>
     props.item.disabled ? props.item.title || props.item.description : undefined;
@@ -292,7 +296,7 @@ export function SessionMenuItem(props: {
       {props.item.compact && (!props.item.hideDetails || accessibleBlocker()) ? (
         <openclaw-tooltip
           class="new-session-page__environment-details"
-          ref={props.hosted ? guidance.keydown : undefined}
+          ref={[props.hosted ? guidance.keydown : undefined, cardSizeRef]}
           placement="right-start"
           prop:openOnClick={Boolean(accessibleBlocker() || touchDetails())}
           prop:hoverDismissDelay={

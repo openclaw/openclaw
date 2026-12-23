@@ -142,6 +142,9 @@ it("keeps the card open under the pointer for a retry after a long error", async
   await expectOpen("Updated to 2027.1.1");
   await userEvent.keyboard("{Escape}");
   await expect.poll(() => tooltip.hasAttribute("open")).toBe(false);
+  await page.elementLocator(outside).hover();
+  await page.elementLocator(row).hover();
+  await expect.poll(() => tooltip.hasAttribute("open")).toBe(true);
   expect(card.style.minHeight).toBe("");
 });
 
