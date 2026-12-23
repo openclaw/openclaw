@@ -925,12 +925,10 @@ describe("recoverEmbeddedRunAttempt", () => {
 
   describe("provider refusal after settled tool work", () => {
     const runId = "run:transport-drop";
-    const refusalOf = (category: string) =>
+    const refusalOf = (category: string, provider = "anthropic") =>
       ({
         errorMessage: `Anthropic refusal (category: ${category}).`,
-        diagnostics: [
-          { type: "provider_refusal", timestamp: 1, details: { provider: "anthropic", category } },
-        ],
+        diagnostics: [{ type: "provider_refusal", timestamp: 1, details: { provider, category } }],
         content: [],
         fallbackConfigured: true,
         isFinalFallbackAttempt: false,
@@ -940,6 +938,8 @@ describe("recoverEmbeddedRunAttempt", () => {
 
     it.each<[string, TransportDropScenario]>([
       ["finished tools", {}],
+      ["finished read-only tools and progress", { replaySafe: true, preToolText: "Checking." }],
+      ["an OpenAI cyber refusal with side effects", refusalOf("cyber", "openai")],
       ["streamed progress text", { preToolText: "Checking now." }],
       ...settledEffectsOwingReply.map(([name, priorEffects]): [string, TransportDropScenario] => [
         name,
@@ -956,6 +956,8 @@ describe("recoverEmbeddedRunAttempt", () => {
       ...unsettledBatches,
       ...settledEffectsCoveringReply,
       ["the category ends the turn", refusalOf("reasoning_extraction")],
+      ["no finished tools", { noTools: true }],
+      ["Access escalation still available", { ...refusalOf("cyber", "openai"), replaySafe: true }],
       ["this is the final fallback candidate", { isFinalFallbackAttempt: true }],
       ["no model fallback is configured", { fallbackConfigured: false }],
       ["the user stopped the run", { terminal: { kind: "aborted", source: "external" } }],
