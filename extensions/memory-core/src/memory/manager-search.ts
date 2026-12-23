@@ -557,7 +557,12 @@ export async function searchKeyword(
             ]),
           ).values(),
         ]
-          .filter((word) => !/^\p{L}{3,}$/u.test(word) || extractKeywords(word, params).length > 0)
+          .filter(
+            (word) =>
+              prioritizeCoverage ||
+              !/^\p{L}{3,}$/u.test(word) ||
+              extractKeywords(word, params).length > 0,
+          )
           .map((word) => ({
             word,
             matcher: UNSPACED_SCRIPT_WORD.test(word)
@@ -630,7 +635,7 @@ export async function searchKeyword(
     );
     for (const [position, result] of results.entries()) {
       if (isWhole[position] && result.score <= partial) {
-        result.score = partial + (1 - partial) * result.score * 1e-3;
+        result.score = partial + (1 - partial) * result.score * 1e-6;
       }
     }
   }

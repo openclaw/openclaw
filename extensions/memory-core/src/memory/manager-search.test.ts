@@ -53,6 +53,22 @@ itWithTrigramFts("ranks short trigram hits before limiting candidates", async ()
   expect((await search("AI ai Ai UK US", options)).map((hit) => hit.id)).toEqual(["region"]);
 });
 
+itWithTrigramFts("counts every query word before promoting mixed-script matches", async () => {
+  const { db, search } = createKeywordSearch("trigram");
+  for (const id of ["a", "b", "c"]) {
+    insertKeywordFixture(db, {
+      id,
+      path: `memory/${id}.md`,
+      text: "which would supplier refunded",
+    });
+  }
+  const text = `supplier refund ${"other ".repeat(100)}`;
+  insertKeywordFixture(db, { id: "fewer", path: "memory/fewer.md", text });
+  const options = { limit: 2, boostFallbackRanking: true, matchAny: true };
+  const hits = await search("which would supplier refund 有虫", options);
+  expect(hits.map((hit) => hit.id)).not.toContain("fewer");
+});
+
 itWithTrigramFts(
   "keeps notes with short CJK words when a longer word fills the candidates",
   async () => {
