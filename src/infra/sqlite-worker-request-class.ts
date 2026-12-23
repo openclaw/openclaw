@@ -477,6 +477,7 @@ export const workerTaskKinds: ReadonlySet<string> = new Set([
   "session-corpus-inventory",
   "session-row-presence",
   "session-row-availability",
+  "continuation-route-block",
   "session-runtime-target",
   "session-transcript-instances",
   "sqlite-target",

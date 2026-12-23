@@ -1,4 +1,5 @@
 export const databaseWorkerCoreTestFiles = [
+  "src/agents/continuation-route-clearance.test.ts",
   "src/agents/core-coding-tools.sandbox.test.ts",
   "src/agents/embedded-agent-runner/run/request-boundary-compaction.test.ts",
   "src/agents/tools/agents-wait-tool.results.test.ts",
