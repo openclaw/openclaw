@@ -295,7 +295,8 @@ async function synthesizeCli(
         if (outputFormat === "pcm") {
           args.push("-c:a", "pcm_s16le", "-ar", "16000", "-ac", "1", "-f", "s16le");
         } else if (outputFormat === "opus") {
-          args.push("-c:a", "libopus", "-b:a", "64k", "-f", "opus");
+          const bitrate = target === "voice-note" ? "32k" : "64k";
+          args.push("-c:a", "libopus", "-b:a", bitrate, "-f", "opus");
         } else if (outputFormat === "wav") {
           args.push("-c:a", "pcm_s16le", "-f", "wav");
         } else {
