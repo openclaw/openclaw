@@ -514,7 +514,7 @@ export async function runAnthropicStreamLifecycle(params: {
                 id: typeof contentBlock.id === "string" ? contentBlock.id : "",
                 name:
                   typeof contentBlock.name === "string"
-                    ? isOAuthToken
+                    ? isOAuthToken || hosted.has("web_fetch")
                       ? resolveOriginalAnthropicToolName(contentBlock.name, toolProjection)
                       : contentBlock.name
                     : "",
