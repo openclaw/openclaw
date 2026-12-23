@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isLocalProviderBaseUrl } from "./model-provider-local.js";
+import { isLocalProviderBaseUrl, isLocalProviderHostname } from "./model-provider-local.js";
 
 describe("isLocalProviderBaseUrl", () => {
   it("accepts RFC 6598 carrier-grade NAT IPv4 addresses", () => {
@@ -20,5 +20,27 @@ describe("isLocalProviderBaseUrl", () => {
     expect(isLocalProviderBaseUrl("http://172.16.0.5:11434/v1")).toBe(true);
     expect(isLocalProviderBaseUrl("http://192.168.1.10:11434/v1")).toBe(true);
     expect(isLocalProviderBaseUrl("not-a-url")).toBe(false);
+  });
+
+  it.each([
+    ["http://localhost.:8080/v1", true],
+    ["http://inference.local.:8080/v1", true],
+    ["http://localhost:8080/v1", true],
+    ["http://inference.local.example.:8080/v1", false],
+    ["http://localhost..:8080/v1", false],
+  ])("classifies provider endpoint %s with an optional DNS root dot", (baseUrl, local) => {
+    expect(isLocalProviderBaseUrl(baseUrl)).toBe(local);
+  });
+});
+
+describe("isLocalProviderHostname", () => {
+  it.each([
+    ["localhost.", true],
+    ["inference.local.", true],
+    ["localhost", true],
+    ["inference.local.example.", false],
+    ["localhost..", false],
+  ])("classifies provider hostname %s with an optional DNS root dot", (hostname, local) => {
+    expect(isLocalProviderHostname(hostname)).toBe(local);
   });
 });

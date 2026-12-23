@@ -31,6 +31,7 @@ export function isLocalProviderHostname(hostname: string): boolean {
   if (host.startsWith("[") && host.endsWith("]")) {
     host = host.slice(1, -1);
   }
+  host = host.replace(/\.$/, "");
   if (
     host === "localhost" ||
     host === "0.0.0.0" ||
@@ -99,6 +100,7 @@ export function isLocalProviderBaseUrl(
     if (host.startsWith("[") && host.endsWith("]")) {
       host = host.slice(1, -1);
     }
+    host = host.replace(/\.$/, "");
     return (
       host === "localhost" ||
       host === "0.0.0.0" ||
