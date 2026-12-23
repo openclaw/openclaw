@@ -864,26 +864,10 @@ export type SessionUsageSourceCheckpoint = {
   rollupFacts: string | null;
 };
 
-export type FullRefreshSqliteUsageState = {
-  currentSqlite: Set<string>;
-  missingSqlite: Set<string>;
-  nonSqliteUpdates: Map<string, number>;
-};
-
-export function readFullRefreshSqliteUsageStateInDatabase(
+export function readNonSqliteSessionUsageUpdatesInDatabase(
   db: EngineConnection,
-  params: {
-    sqliteSources: ReadonlyArray<{
-      rollupKey: string;
-      mtimeMs: number;
-      generation?: string | null;
-    }>;
-    pricingFingerprint: string;
-    unpricedFingerprint: string;
-    minMtimeMs?: number;
-    checkProgress?: () => void;
-  },
-): FullRefreshSqliteUsageState | undefined {
+  checkProgress?: () => void,
+): Map<string, number> | undefined {
   if (
     isPostgresSqlConnection(db) ||
     !hasSessionUsageTables(db) ||
@@ -893,84 +877,24 @@ export function readFullRefreshSqliteUsageStateInDatabase(
     return undefined;
   }
   const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
-  const nonSqliteUpdates = new Map<string, number>();
+  const updates = new Map<string, number>();
   // Two indexed ranges skip the entire sqlite: prefix without scanning historical SQLite rows.
-  const nonSqliteQuery = kysely
+  const query = kysely
     .selectFrom("session_usage_sources")
     .select(["rollup_key", "rollup_updated_at"]);
-  let scannedNonSqlite = 0;
+  let scanned = 0;
   for (const range of [
-    nonSqliteQuery.where("rollup_key", "<", "sqlite:"),
-    nonSqliteQuery.where("rollup_key", ">=", "sqlite;"),
+    query.where("rollup_key", "<", "sqlite:"),
+    query.where("rollup_key", ">=", "sqlite;"),
   ]) {
     for (const row of iterateSqliteQuerySync(db, range)) {
-      if (scannedNonSqlite++ % 256 === 0) {
-        params.checkProgress?.();
+      if (scanned++ % 256 === 0) {
+        checkProgress?.();
       }
-      nonSqliteUpdates.set(row.rollup_key, row.rollup_updated_at);
+      updates.set(row.rollup_key, row.rollup_updated_at);
     }
   }
-  const currentSqlite = new Set<string>();
-  const missingSqlite = new Set<string>();
-  const candidates =
-    params.minMtimeMs === undefined
-      ? params.sqliteSources
-      : params.sqliteSources.filter((source) => source.mtimeMs >= params.minMtimeMs!);
-  for (const batch of chunkItems(candidates, 500)) {
-    params.checkProgress?.();
-    const byKey = new Map(batch.map((source) => [source.rollupKey, source]));
-    const keys = [...byKey.keys()];
-    const query = kysely
-      .selectFrom("session_usage_sources")
-      .select([
-        "rollup_key",
-        "pricing_fingerprint",
-        "checkpoint_mtime_ms",
-        "checkpoint_generation",
-        "timed",
-      ])
-      .select((eb) =>
-        eb
-          .case()
-          .when(
-            eb.fn<string>("substr", [
-              "rollup_facts",
-              eb.val(1),
-              eb.val(USAGE_COST_ROLLUP_FACTS_PREFIXES[0].length),
-            ]),
-            "in",
-            [...USAGE_COST_ROLLUP_FACTS_PREFIXES],
-          )
-          .then(eb.val(1))
-          .else(eb.val(0))
-          .end()
-          .as("facts_valid"),
-      )
-      .where("rollup_key", "in", keys);
-    const seen = new Set<string>();
-    for (const row of iterateSqliteQuerySync(db, query)) {
-      seen.add(row.rollup_key);
-      const source = byKey.get(row.rollup_key);
-      if (
-        source &&
-        row.timed === 1 &&
-        (row.pricing_fingerprint === params.pricingFingerprint ||
-          row.pricing_fingerprint === params.unpricedFingerprint) &&
-        row.checkpoint_mtime_ms !== null &&
-        row.checkpoint_mtime_ms === source.mtimeMs &&
-        (row.checkpoint_generation ?? null) === (source.generation ?? null) &&
-        row.facts_valid === 1
-      ) {
-        currentSqlite.add(row.rollup_key);
-      }
-    }
-    for (const key of keys) {
-      if (!seen.has(key)) {
-        missingSqlite.add(key);
-      }
-    }
-  }
-  return { currentSqlite, missingSqlite, nonSqliteUpdates };
+  return updates;
 }
 
 export function readSessionUsageSourceCheckpointsInDatabase(

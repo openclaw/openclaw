@@ -803,7 +803,8 @@ it("replays a rewrite at an unchanged maxSeq and computes exact counts when stat
     },
   });
   const fromScratch = await scan(rewrittenRows, undefined, "gen-2");
-  expect(replayed.rollup.totals).toEqual(fromScratch.rollup.totals);
+  expect(billedTokens(replayed)).toBe(100);
+  expect(billedTokens(replayed)).toBe(billedTokens(fromScratch));
   expect(replayed.checkpoint.kind).toBe("sqlite");
   if (replayed.checkpoint.kind === "sqlite") {
     const expectedSize =

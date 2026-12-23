@@ -45,7 +45,7 @@ import {
 } from "./session-cost-usage-partitions.js";
 import {
   readBehindSessionUsageSourcesPageInDatabase,
-  readFullRefreshSqliteUsageStateInDatabase,
+  readNonSqliteSessionUsageUpdatesInDatabase,
   readSessionCostUsageRollupWithPartitionsInDatabase,
   readSessionUsageArchiveUpdatesInDatabase,
   readSessionUsageSourceCheckpointsInDatabase,
@@ -482,10 +482,9 @@ export async function executeUsageCostWorker(
   const minMtimeMs = operation.sessionFiles ? undefined : operation.startMs;
   const sqliteSourcesForFullRefresh = operation.sessionFiles
     ? []
-    : [...sourcesByPath.entries()].flatMap(([rollupKey, source]) =>
-        source.kind === "sqlite"
-          ? [{ rollupKey, mtimeMs: source.mtimeMs, generation: source.generation }]
-          : [],
+    : [...sourcesByPath.entries()].filter(
+        ([, source]) =>
+          source.kind === "sqlite" && (minMtimeMs === undefined || source.mtimeMs >= minMtimeMs),
       );
   const [quarterGaps, legacyUpdates, initialSqliteCheckpoints, fullRefreshSqlite] =
     await readCacheOrEmpty(
@@ -498,15 +497,48 @@ export async function executeUsageCostWorker(
             return [new Set<string>(), undefined, checkpoints, undefined] as const;
           }
         } else {
-          const state = readFullRefreshSqliteUsageStateInDatabase(db, {
-            sqliteSources: sqliteSourcesForFullRefresh,
-            pricingFingerprint: operation.pricingFingerprint,
-            unpricedFingerprint: USAGE_COST_UNPRICED_FINGERPRINT,
-            minMtimeMs,
-            checkProgress,
-          });
-          if (state !== undefined) {
-            return [new Set<string>(), undefined, undefined, state] as const;
+          const nonSqliteUpdates = readNonSqliteSessionUsageUpdatesInDatabase(db, checkProgress);
+          if (nonSqliteUpdates !== undefined) {
+            const currentSqlite = new Set<string>();
+            const missingSqlite = new Set<string>();
+            for (let index = 0; index < sqliteSourcesForFullRefresh.length; index += 500) {
+              checkProgress();
+              const batch = sqliteSourcesForFullRefresh.slice(index, index + 500);
+              const checkpoints = readSessionUsageSourceCheckpointsInDatabase(
+                db,
+                batch.map(([key]) => key),
+                { includeFacts: false },
+              );
+              for (const [key, source] of batch) {
+                const cp = checkpoints?.get(key);
+                if (!cp) {
+                  missingSqlite.add(key);
+                  continue;
+                }
+                if (
+                  cp.timed === 1 &&
+                  (cp.pricingFingerprint === operation.pricingFingerprint ||
+                    cp.pricingFingerprint === USAGE_COST_UNPRICED_FINGERPRINT) &&
+                  cp.checkpointMtimeMs !== null &&
+                  matchesUsageCostSqliteMutation(
+                    {
+                      mtimeMs: cp.checkpointMtimeMs,
+                      generation: cp.checkpointGeneration ?? undefined,
+                    },
+                    source,
+                  ) &&
+                  cp.factsValid
+                ) {
+                  currentSqlite.add(key);
+                }
+              }
+            }
+            return [
+              new Set<string>(),
+              undefined,
+              undefined,
+              { currentSqlite, missingSqlite, nonSqliteUpdates },
+            ] as const;
           }
         }
         return [
@@ -581,31 +613,7 @@ export async function executeUsageCostWorker(
           currentSqlite.add(key);
         }
       }
-    } else if (initialSqliteCheckpoints !== undefined) {
-      for (const [key, source] of sourcesByPath) {
-        if (source.kind !== "sqlite") {
-          continue;
-        }
-        const cp = initialSqliteCheckpoints.get(key);
-        if (
-          cp &&
-          !behindRebuild.has(key) &&
-          !rebuildByPath.has(key) &&
-          cp.timed === 1 &&
-          (cp.pricingFingerprint === operation.pricingFingerprint ||
-            cp.pricingFingerprint === USAGE_COST_UNPRICED_FINGERPRINT) &&
-          cp.checkpointMtimeMs !== null &&
-          matchesUsageCostSqliteMutation(
-            { mtimeMs: cp.checkpointMtimeMs, generation: cp.checkpointGeneration ?? undefined },
-            source,
-          ) &&
-          cp.factsValid &&
-          (minMtimeMs === undefined || source.mtimeMs >= minMtimeMs)
-        ) {
-          currentSqlite.add(key);
-        }
-      }
-    } else {
+    } else if (!usesSqliteUsageTables) {
       for await (const rows of metadataPages({
         include: ({ key, updatedAt }) => {
           archiveIndex?.remember(key, updatedAt);
@@ -776,18 +784,6 @@ export async function executeUsageCostWorker(
           continue;
         }
         await pruner.prune({ key, valueJson: "", updatedAt });
-        changed = true;
-      }
-    } else if (initialSqliteCheckpoints !== undefined) {
-      for (const [key, cp] of initialSqliteCheckpoints) {
-        if (
-          livePaths.has(key) ||
-          parseSqliteSessionFileMarker(key) ||
-          supersededArchiveKey?.(key)
-        ) {
-          continue;
-        }
-        await pruner.prune({ key, valueJson: "", updatedAt: cp.updatedAt });
         changed = true;
       }
     } else {
@@ -1101,6 +1097,9 @@ export async function executeUsageCostWorker(
         }))
       ) {
         entry = await scan(undefined);
+      }
+      if (entry.checkpoint.kind === "sqlite" && entry.checkpoint.size > file.size) {
+        replayBytes += entry.checkpoint.size - file.size;
       }
     } catch (error) {
       if (

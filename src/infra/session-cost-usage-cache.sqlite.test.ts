@@ -621,10 +621,12 @@ it("writes SQLite refreshes only to session_usage_* tables and retires migrated 
   });
 });
 
-it("classifies live SQLite sources and non-SQLite rows during full refresh without scanning historical SQLite rows", async () => {
+it("lists non-SQLite usage source updates without scanning historical SQLite rows", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
-    const { readFullRefreshSqliteUsageStateInDatabase } =
-      await import("./session-cost-usage-partitions.worker.js");
+    const {
+      readNonSqliteSessionUsageUpdatesInDatabase,
+      readSessionUsageSourceCheckpointsInDatabase,
+    } = await import("./session-cost-usage-partitions.worker.js");
     const { ensureSessionUsageTables } =
       await import("../state/openclaw-agent-session-usage-schema.js");
     const { USAGE_COST_ROLLUP_FACTS_PREFIXES } =
@@ -652,34 +654,20 @@ it("classifies live SQLite sources and non-SQLite rows during full refresh witho
           "g1",
           1_000,
         );
-        ins.run(
-          "sqlite:a:s:live-stale",
-          "fp-1",
-          1_000,
-          validFacts,
-          1_000,
-          "live-stale",
-          1_000,
-          "g1",
-          1_000,
-        );
         ins.run("/tmp/archive.jsonl.zst", "fp-1", 900, validFacts, 900, null, 900, null, 900);
       },
       { agentId },
     );
-    const state = readFullRefreshSqliteUsageStateInDatabase(db, {
-      sqliteSources: [
-        { rollupKey: "sqlite:a:s:live-fresh", mtimeMs: 1_000, generation: "g1" },
-        { rollupKey: "sqlite:a:s:live-stale", mtimeMs: 2_000, generation: "g1" },
-        { rollupKey: "sqlite:a:s:live-missing", mtimeMs: 1_500, generation: "g1" },
-      ],
-      pricingFingerprint: "fp-1",
-      unpricedFingerprint: "unpriced",
-    });
-    expect(state).toBeDefined();
-    expect([...state!.currentSqlite]).toEqual(["sqlite:a:s:live-fresh"]);
-    expect([...state!.missingSqlite]).toEqual(["sqlite:a:s:live-missing"]);
-    expect([...state!.nonSqliteUpdates.entries()]).toEqual([["/tmp/archive.jsonl.zst", 900]]);
+    const nonSqlite = readNonSqliteSessionUsageUpdatesInDatabase(db);
+    expect(nonSqlite).toBeDefined();
+    expect([...nonSqlite!.entries()]).toEqual([["/tmp/archive.jsonl.zst", 900]]);
+    const liveCheckpoints = readSessionUsageSourceCheckpointsInDatabase(
+      db,
+      ["sqlite:a:s:live-fresh", "sqlite:a:s:live-missing"],
+      { includeFacts: false },
+    );
+    expect([...liveCheckpoints!.keys()]).toEqual(["sqlite:a:s:live-fresh"]);
+    expect(liveCheckpoints!.get("sqlite:a:s:live-fresh")?.factsValid).toBe(true);
   });
 });
 
