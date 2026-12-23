@@ -137,6 +137,12 @@ describe("Telegram setup", () => {
     { name: "deleted", telegram: { enabled: true, accounts: {} } },
     { name: "disabled", telegram: { enabled: false, botToken: "bot-secret" } },
     {
+      name: "a duplicate of another account",
+      telegram: {
+        accounts: { alerts: { botToken: "bot-secret" }, default: { botToken: "bot-secret" } },
+      },
+    },
+    {
       name: "replaced by another account",
       telegram: { accounts: { other: { botToken: "other-secret" } } },
     },

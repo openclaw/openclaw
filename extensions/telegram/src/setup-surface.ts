@@ -193,9 +193,11 @@ export const telegramSetupWizard: ChannelSetupWizard = {
           if (!token || readAll === undefined || readAll === current) {
             return;
           }
+          const saved = inspectTelegramAccount({ cfg: savedCfg, accountId });
           if (
             !savedCfg.channels?.telegram ||
-            !inspectTelegramAccount({ cfg: savedCfg, accountId }).enabled ||
+            !saved.enabled ||
+            !saved.configured ||
             (await resolveSavedToken(savedCfg, accountId)) !== token
           ) {
             runtime.log(
