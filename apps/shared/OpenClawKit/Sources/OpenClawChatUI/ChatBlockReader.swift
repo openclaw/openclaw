@@ -56,18 +56,17 @@ private struct ChatBlockReaderSheet: View {
     @State private var showsSecondView = false
     @State private var tree: [ChatJSONRow]?
     @State private var diagramFailed = false
+    @State private var loadedDiagram: String?
 
     var body: some View {
         NavigationStack {
-            Group {
-                if let svg = self.diagram, !self.showsSecondView {
-                    ChatMermaidSvgView(svg: svg, background: "transparent", onFailure: { self.diagramFailed = true })
-                        .id(svg)
-                        .ignoresSafeArea(edges: .bottom)
-                        .accessibilityLabel("Diagram")
-                } else if let tree = self.tree, self.showsSecondView {
+            ZStack {
+                if let svg = self.diagram {
+                    self.drawing(svg)
+                }
+                if let tree = self.tree, self.showsSecondView {
                     ChatJSONTree(rows: tree)
-                } else {
+                } else if self.diagram == nil || self.showsSecondView {
                     ChatCodeReader(block: self.item.block)
                         .ignoresSafeArea()
                 }
@@ -97,6 +96,24 @@ private struct ChatBlockReaderSheet: View {
 
     private var diagram: String? {
         self.diagramFailed ? nil : self.item.svg
+    }
+
+    /// Stays in place behind the source, because loading it again takes a moment.
+    private func drawing(_ svg: String) -> some View {
+        ChatMermaidSvgView(
+            svg: svg,
+            background: "transparent",
+            onLoad: { self.loadedDiagram = svg },
+            onFailure: { self.diagramFailed = true })
+            .id(svg)
+            .ignoresSafeArea(edges: .bottom)
+            .accessibilityLabel("Diagram")
+            .overlay {
+                if self.loadedDiagram != svg { ProgressView() }
+            }
+            .opacity(self.showsSecondView ? 0 : 1)
+            .allowsHitTesting(!self.showsSecondView)
+            .accessibilityHidden(self.showsSecondView)
     }
 
     private var picker: some View {

@@ -416,10 +416,11 @@ private struct ChatMermaidPreviewView: View {
 struct ChatMermaidSvgView {
     let svg: String
     let background: String
+    var onLoad: @MainActor () -> Void = {}
     let onFailure: @MainActor () -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onFailure: self.onFailure)
+        Coordinator(onLoad: self.onLoad, onFailure: self.onFailure)
     }
 
     func makeWebView(coordinator: Coordinator) -> WKWebView {
@@ -460,9 +461,15 @@ struct ChatMermaidSvgView {
 
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate {
+        private let onLoad: @MainActor () -> Void
         private let onFailure: @MainActor () -> Void
-        init(onFailure: @escaping @MainActor () -> Void) {
+        init(onLoad: @escaping @MainActor () -> Void, onFailure: @escaping @MainActor () -> Void) {
+            self.onLoad = onLoad
             self.onFailure = onFailure
+        }
+
+        func webView(_: WKWebView, didFinish _: WKNavigation!) {
+            self.onLoad()
         }
 
         func webViewWebContentProcessDidTerminate(_: WKWebView) {
