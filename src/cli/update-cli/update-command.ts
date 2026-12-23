@@ -9,6 +9,7 @@ import { tryProcessCwd } from "../../infra/safe-cwd.js";
 import { UPDATE_RUN_ID_ENV } from "../../infra/update-control-plane-sentinel.js";
 import type { RetainUpdateRuntime } from "../../infra/update-retained-runtime.js";
 import { finishUpdateRun, recordUpdateRunPhase } from "../../infra/update-run-ledger.js";
+import { isUpdateGatewayReadinessPending } from "../../infra/update-run-step.js";
 import { DEFAULT_UPDATE_STEP_TIMEOUT_MS } from "../../infra/update-run-timeouts.js";
 import { reportUpdateStepCompletion } from "../../infra/update-runner-command.js";
 import type { UpdateStepResult } from "../../infra/update-step-result.js";
@@ -73,6 +74,14 @@ export async function updateCommand(
     (inputOpts.channel || inputOpts.tag || inputOpts.sha)
       ? path.join(resolveStateDir(), "node-runtime")
       : undefined;
+  let readinessPending = false;
+  const opts: UpdateCommandOptions = {
+    ...inputOpts,
+    onResult(result) {
+      readinessPending = isUpdateGatewayReadinessPending(result);
+      inputOpts.onResult?.(result);
+    },
+  };
   await withSystemPackageOwnershipRun(() =>
     withDeferredDebugProxyCapture(async () => {
       const { tryRunImmutableUpdateCommand } = await import("./update-command-immutable.js");
@@ -85,10 +94,10 @@ export async function updateCommand(
         const { withRetainedUpdateRuntime } =
           await import("../../infra/update-retained-runtime.js");
         await withRetainedUpdateRuntime(import.meta.url, (retainRuntime) =>
-          updateCommandWithRuntime(inputOpts, retainRuntime, executorOptions),
+          updateCommandWithRuntime(opts, retainRuntime, executorOptions),
         );
       }
-      if (nodeRuntime && !process.exitCode) {
+      if (nodeRuntime && !readinessPending && !process.exitCode) {
         try {
           for (const name of ["current.previous", "current"]) {
             rmSync(path.join(nodeRuntime, name), { force: true });

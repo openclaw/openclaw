@@ -44,7 +44,12 @@ import type * as InitializationRunModule from "./update-command-initialization-r
 import type * as InitializationModule from "./update-command-initialization.js";
 import type * as RunModule from "./update-command-run.js";
 import { admitUpdateCommandRun } from "./update-command-run.js";
-import { recordUpdatePackageCompletion } from "./update-command-terminal.js";
+import {
+  deferMigratedUpdateCommandTerminalResult,
+  deferUpdateCommandTerminalResult,
+  recordUpdatePackageCompletion,
+  withUpdateCommandTerminalResult,
+} from "./update-command-terminal.js";
 import { updateCommand } from "./update-command.js";
 
 const defaultFacts = vi.hoisted(() => ({
@@ -65,7 +70,9 @@ const release = vi.hoisted(() =>
   vi.fn<typeof ReleaseCliModule.runReleaseUpdateCli>(async () => undefined),
 );
 const legacy = vi.hoisted(() =>
-  vi.fn(async (_opts: unknown, _prepared: { nodeOnlyTrial?: Trial }) => {}),
+  vi.fn(
+    async (_opts: SharedModule.UpdateCommandOptions, _prepared: { nodeOnlyTrial?: Trial }) => {},
+  ),
 );
 
 vi.mock("../../update/cli.js", async (original) => ({
@@ -153,8 +160,10 @@ vi.mock("./update-command-initialization.js", async (original) => ({
 }));
 vi.mock("./update-command-initialization-run.js", async (original) => ({
   ...(await original<typeof InitializationRunModule>()),
-  initializeAndRunUpdate: async (opts: unknown, prepared: { nodeOnlyTrial?: Trial }) =>
-    legacy(opts, prepared),
+  initializeAndRunUpdate: async (
+    opts: SharedModule.UpdateCommandOptions,
+    prepared: { nodeOnlyTrial?: Trial },
+  ) => legacy(opts, prepared),
 }));
 vi.mock("./update-command-admitted.js", async (original) => ({
   ...(await original<typeof AdmittedModule>()),
@@ -211,6 +220,20 @@ it.each([
   { name: "automatic file target", tag: "file:/installed", automatic: true, keep: true },
   { name: "dry run", channel: "stable", dryRun: true, keep: true },
   { name: "internal rerun", channel: "stable", internal: true, keep: true },
+  {
+    name: "unconfirmed direct restart",
+    tag: "1.0.0",
+    nodeOnly: true,
+    pending: "direct",
+    keep: true,
+  },
+  {
+    name: "unconfirmed migrated restart",
+    tag: "1.0.0",
+    nodeOnly: true,
+    pending: "migrated",
+    keep: true,
+  },
   { name: "declined downgrade", channel: "stable", declined: true, keep: true },
   { name: "failed update", channel: "stable", failed: true, keep: true },
   { name: "unremovable selector", channel: "stable", blocked: true, keep: true },
@@ -223,6 +246,7 @@ it.each([
     automatic,
     dryRun,
     internal,
+    pending,
     declined,
     failed,
     blocked,
@@ -244,14 +268,42 @@ it.each([
     }
     vi.stubEnv("OPENCLAW_UPDATE_AUTO_TARGET", automatic ? "1" : undefined);
     const warning = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
-    (nodeOnly || dryRun ? legacy : release).mockImplementationOnce(async () => {
-      expect(process.env.OPENCLAW_UPDATE_AUTO_TARGET).toBeUndefined();
-      if (declined) {
-        return defaultRuntime.exit(0);
-      }
-      process.exitCode = failed ? 1 : 0;
+    const observer = vi.fn();
+    (nodeOnly || dryRun ? legacy : release).mockImplementationOnce(
+      async (opts: SharedModule.UpdateCommandOptions) => {
+        expect(process.env.OPENCLAW_UPDATE_AUTO_TARGET).toBeUndefined();
+        if (declined) {
+          return defaultRuntime.exit(0);
+        }
+        process.exitCode = failed ? 1 : 0;
+        if (pending) {
+          const run = { runId: createUpdateRun({ trigger: "cli" }).runId, env: process.env };
+          const result: UpdateRunResult = {
+            status: "skipped",
+            reason: "gateway-readiness-unverified",
+            mode: "npm",
+            steps: readinessPending.steps ?? [],
+            durationMs: 0,
+          };
+          await withUpdateCommandTerminalResult(async (registerRun) => {
+            registerRun(run);
+            if (pending === "migrated") {
+              deferMigratedUpdateCommandTerminalResult(run, { result, exitCode: 0 }, "");
+            } else {
+              deferUpdateCommandTerminalResult(run, async () => result);
+            }
+          }, opts);
+          expect(observer).toHaveBeenCalledWith(result);
+        }
+      },
+    );
+    const updating = updateCommand({
+      channel,
+      tag,
+      dryRun,
+      onResult: observer,
+      ...(internal ? options() : {}),
     });
-    const updating = updateCommand({ channel, tag, dryRun, ...(internal ? options() : {}) });
     if (declined) {
       await expect(updating).rejects.toMatchObject({ name: "ExitError", code: 0 });
     } else {
