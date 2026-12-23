@@ -101,20 +101,35 @@ struct ChatModelFavoritesTests {
         #expect(await profile.saved == model.modelPickerFavorites)
     }
 
-    @Test func `favorites kept on this device join the profile once`() async throws {
+    @Test func `device favorites remain local until an explicit change to that model`() async throws {
         let profile = FavoritesProfile(["openai/astra"])
-        let (model, store) = try Self.model(profile, onDevice: ["anthropic/opus", "openai/astra"])
+        let local = ["private/offline", "openai/astra"]
+        let (model, store) = try Self.model(profile, onDevice: local)
         await model.loadModelFavorites()
-        #expect(model.modelPickerFavorites == ["openai/astra", "anthropic/opus"])
-        #expect(await profile.saved == model.modelPickerFavorites)
-        #expect(store.favorites.isEmpty)
+        await model.loadModelFavorites()
+        #expect(model.modelPickerFavorites == ["openai/astra", "private/offline"])
+        #expect(await profile.saved == ["openai/astra"])
+        #expect(await profile.writes == 0)
+        #expect(store.favorites == local)
 
+        model.toggleModelPinned("openai/sol")
+        await model.modelFavoriteWrite?.value
+        #expect(await profile.saved == ["openai/astra", "openai/sol"])
+        #expect(store.favorites == local)
         model.toggleModelPinned("openai/astra")
-        model.toggleModelPinned("anthropic/opus")
+        model.toggleModelPinned("openai/sol")
         await model.modelFavoriteWrite?.value
         await model.loadModelFavorites()
-        #expect(model.modelPickerFavorites.isEmpty)
+        #expect(model.modelPickerFavorites == ["private/offline"])
+        #expect(store.favorites == ["private/offline"])
         #expect(await profile.saved == nil)
+
+        await profile.set(mode: .noProfile)
+        await model.loadModelFavorites()
+        #expect(model.modelPickerFavorites == ["private/offline"])
+        model.toggleModelPinned("private/offline")
+        #expect(model.modelPickerFavorites.isEmpty)
+        #expect(store.favorites.isEmpty)
     }
 
     @Test func `a failed read keeps the list and a failed save puts the star back`() async throws {

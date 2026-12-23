@@ -92,22 +92,20 @@ extension OpenClawChatViewModel {
         let revision = self.modelFavoritesRevision
         guard self.modelFavoriteWrites == 0 else { return }
         do {
-            var saved = try await self.transport.loadModelFavorites(agentID: agentID)
-            let onDevice = self.modelPickerStore.favorites
-            if saved != nil, !onDevice.isEmpty {
-                saved = try await self.transport.updateModelFavorites(agentID: agentID) { current in
-                    current + onDevice.filter { !current.contains($0) }
-                }
-                if saved != nil { self.modelPickerStore.removeAllFavorites() }
-            }
+            let saved = try await self.transport.loadModelFavorites(agentID: agentID)
             guard self.showsFavorites(of: agentID), revision == self.modelFavoritesRevision else { return }
             self.modelFavoritesAgentID = .some(agentID)
             self.modelFavoritesAreShared = saved != nil
-            let next = saved ?? onDevice
+            let next = self.visibleFavorites(saved ?? [])
             if self.modelPickerFavorites != next { self.modelPickerFavorites = next }
         } catch {
             chatUILogger.error("model favorites read failed \(error.localizedDescription, privacy: .public)")
         }
+    }
+
+    private func visibleFavorites(_ profile: [String]) -> [String] {
+        let shared = Set(profile)
+        return profile + self.modelPickerStore.favorites.filter { !shared.contains($0) }
     }
 
     func handlePreferenceEvent(_ event: OpenClawChatTransportEvent) -> Task<Void, Never>? {
@@ -122,6 +120,7 @@ extension OpenClawChatViewModel {
 
     public func toggleModelPinned(_ selectionID: String) {
         guard self.modelFavoritesAreShared else {
+            self.modelFavoritesRevision &+= 1
             self.modelPickerStore.toggleFavorite(selectionID)
             self.modelPickerFavorites = self.modelPickerStore.favorites
             return
@@ -134,19 +133,28 @@ extension OpenClawChatViewModel {
         self.modelFavoriteWrites += 1
         self.modelFavoriteWrite = Task {
             await previous?.value
-            let saved = try? await self.transport.updateModelFavorites(agentID: agentID) {
-                Self.favorites($0, setting: selectionID, to: adds)
+            let saved: [String]? = if self.showsFavorites(of: agentID) {
+                try? await self.transport.updateModelFavorites(agentID: agentID) {
+                    Self.favorites($0, setting: selectionID, to: adds)
+                }
+            } else {
+                nil
             }
             self.modelFavoritesRevision &+= 1
             self.modelFavoriteWrites -= 1
-            guard self.showsFavorites(of: agentID) else { return }
+            guard self.showsFavorites(of: agentID) else {
+                if !self.isTransportDetached { self.loadModelFavoritesIfNeeded() }
+                return
+            }
             if let saved {
-                if self.modelFavoriteWrites == 0 { self.modelPickerFavorites = saved }
+                if !adds { self.modelPickerStore.removeFavorite(selectionID) }
+                if self.modelFavoriteWrites == 0 { self.modelPickerFavorites = self.visibleFavorites(saved) }
                 return
             }
             self.modelPickerFavorites = Self.favorites(self.modelPickerFavorites, setting: selectionID, to: !adds)
             self.reportSettingsChangeFailure(String(localized: "Couldn’t save favorites")) { [weak self] in
-                guard let self, self.modelPickerFavorites.contains(selectionID) != adds else { return }
+                guard let self, self.showsFavorites(of: agentID),
+                      self.modelPickerFavorites.contains(selectionID) != adds else { return }
                 self.toggleModelPinned(selectionID)
             }
         }

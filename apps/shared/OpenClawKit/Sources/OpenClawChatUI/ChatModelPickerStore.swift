@@ -78,9 +78,11 @@ public final class ChatModelPickerStore {
         self.defaults.set(self.favorites, forKey: Self.favoritesKey)
     }
 
-    func removeAllFavorites() {
-        self.favorites = []
-        self.defaults.removeObject(forKey: Self.favoritesKey)
+    func removeFavorite(_ selectionID: String) {
+        self.favorites = self.defaults.stringArray(forKey: Self.favoritesKey) ?? []
+        guard self.isFavorite(selectionID) else { return }
+        self.favorites.removeAll { $0 == selectionID }
+        self.defaults.set(self.favorites, forKey: Self.favoritesKey)
     }
 
     public func recordRecent(_ selectionID: String) {
