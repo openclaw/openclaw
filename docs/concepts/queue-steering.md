@@ -64,15 +64,16 @@ The fallback is quiet. OpenClaw confirms queueing only when you send `/followup`
 ### Runtime differences
 
 - **Codex** receives all messages from the debounce window as one `turn/steer` request and applies it at its next model step. See [Codex queue steering](/plugins/codex-harness/queue-and-feedback#queue-steering).
-- **The local Claude CLI backend** accepts text and images. Claude decides whether a steer joins the current answer or starts another answer in the same run.
+- **The local Claude CLI backend** accepts text and images. Claude decides whether a steer joins the current answer or starts another answer in the same run. A message from a person ends the wait for an OpenClaw command, background process, or subagent, from every client including the Control UI. The command continues in the background and the agent can collect its output. A command waiting for approval keeps waiting for that decision. Claude's own tools, such as its web search, finish first.
 - **CLI backends from plugins** accept steering when the plugin supports it. See [CLI backend plugins](/plugins/cli-backend-plugins).
 
 ### In the Control UI
 
 Waiting messages are labeled **Queued** and appear above the composer, including
 after a reconnect. **Queue** waits until the turn ends. **Steer** gives one message
-priority. If the current reply cannot take it, it starts the next turn under its
-sender's permissions. **Stop** ends the current turn.
+priority and shows **Steering…** until the message enters the conversation. If the
+current reply cannot take it, it starts the next turn under its sender's
+permissions. **Stop** ends the current turn.
 
 A message that appears in the chat, or a send that was acknowledged, has not
 necessarily been read by the model yet.
