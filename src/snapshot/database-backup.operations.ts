@@ -584,10 +584,6 @@ export type BackupTask =
       };
     }
   | {
-      operation: "prune";
-      params: { sourcePath: string; config: OpenClawConfig; directoryPrefix: string };
-    }
-  | {
       operation: "fingerprint";
       params: {
         sourcePath: string;

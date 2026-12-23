@@ -170,6 +170,7 @@ export async function backupDoctorMigrationDatabases(params: {
   check?: "quick" | "full";
   repair?: { key: string; validate?: (database: DatabaseSync) => void };
   sqliteAuthority?: DoctorSqliteMaintenanceAuthority;
+  onPostgresCleanupWarning?: (warning: string) => void;
 }): Promise<
   MigrationMessages & {
     versionMigrations?: NonNullable<OpenClawDatabaseSchemaPreflight["pendingMigrations"]>;
@@ -259,7 +260,11 @@ export async function backupDoctorMigrationDatabases(params: {
     for (const [pathname, input] of postgresPaths) {
       const backup = await backupDoctorPostgresMigration(pathname, input, maintenance);
       changes.push(...backup.changes);
-      warnings.push(...backup.warnings);
+      if (params.onPostgresCleanupWarning) {
+        backup.cleanupWarnings.forEach(params.onPostgresCleanupWarning);
+      } else {
+        warnings.push(...backup.cleanupWarnings);
+      }
       if (backup.generation !== undefined) {
         postgresGenerations[pathname] = backup.generation;
       }

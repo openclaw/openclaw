@@ -291,14 +291,16 @@ export function preparePostgresRestore({ assertCurrent, ...params }: Restore) {
   >({ operation: "restore", params }, assertCurrent);
 }
 
-export function prunePostgresSchemaCaptures(
-  sourcePath: string,
+export async function prunePostgresSchemaCaptures(
   config: OpenClawConfig,
-  directoryPrefix: string,
+  params: Parameters<
+    typeof import("./database-backup-core.worker.js").pruneOrphanedPostgresCaptures
+  >[1],
 ) {
-  return runBackupTask<string[]>(
-    { operation: "prune", params: { sourcePath, config, directoryPrefix } },
-    () => {},
+  const { withDatabasePortConnection } = await import("../infra/database-engine/port-provider.js");
+  const { pruneOrphanedPostgresCaptures } = await import("./database-backup-core.worker.js");
+  return withDatabasePortConnection(config, (client) =>
+    pruneOrphanedPostgresCaptures(client, params),
   );
 }
 

@@ -466,7 +466,7 @@ With `database.postgres.recoveryCaptures: "server"`, the rows are copied into a 
 
 - If you lose the server, you lose the copy. Run `openclaw backup create` as well.
 - Copies use database disk space. A successful update deletes its own. To delete a Doctor copy, delete its local directory.
-- To limit Doctor copies, set `database.postgres.recoveryCaptureRetention`. After each new copy, Doctor removes older copies of that store beyond `maxEntries` (2 or more; the new copy counts) or older than `maxAgeDays`, and drops their schemas. It always keeps the newest copy and never touches live store schemas.
+- To bound Doctor’s verified server copies, set `database.postgres.recoveryCaptureRetention`: `maxEntries` (at least 2, counting protected copies) and/or `maxAgeDays`. The run’s first verified copy and newest copy survive both limits. Other expired copies and their schemas are removed. Unverifiable copies are preserved, excluded from counting, and reported. Cleanup failures warn and retry next capture; lost ownership or a changed anchor stops cleanup. Live schemas, update captures and portable copies are untouched.
 - Shared-state update copies stay local.
 - Remove this setting before you downgrade to a version that does not support it.
 

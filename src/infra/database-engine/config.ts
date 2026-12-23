@@ -59,7 +59,6 @@ async function resolveDatabasePostgresInput(
         : "The PostgreSQL connection is missing. Set database.postgres.connection to your database address.",
     );
   }
-  const retention = config.database?.postgres?.recoveryCaptureRetention;
   return Object.freeze({
     connection: value,
     schemaPrefix: config.database?.postgres?.schemaPrefix ?? "openclaw",
@@ -67,7 +66,6 @@ async function resolveDatabasePostgresInput(
     ...(config.database?.postgres?.recoveryCaptures === "server"
       ? { serverRecoveryCaptures: true as const }
       : {}),
-    ...(retention ? { recoveryCaptureRetention: Object.freeze({ ...retention }) } : {}),
     ...(config.database?.postgres?.ownership === "installation"
       ? { ownership: "installation" as const }
       : {}),

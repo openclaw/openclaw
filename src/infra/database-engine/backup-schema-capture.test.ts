@@ -12,6 +12,7 @@ import {
   updateFinishCommand,
   updateMigrateCommand,
 } from "../../cli/update-cli/update-command-migrate.js";
+import { captureFreshDoctorMigrationTables } from "../../commands/doctor-migration-backup.js";
 import { backupDoctorPostgresMigration } from "../../commands/doctor-postgres-migration.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as doctor from "../../flows/doctor-health.js";
@@ -28,6 +29,7 @@ import {
   readBackupEngine,
   verifyMatchedPostgresBackup,
 } from "../../snapshot/database-backup.js";
+import * as databaseBackup from "../../snapshot/database-backup.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../../state/openclaw-agent-db-contract.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -37,6 +39,11 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
 import * as updateDatabaseBackup from "../update-database-backup.js";
 import { formatUpdateDatabaseSnapshotReceipt } from "../update-database-snapshot-receipt.js";
+import { runWithDoctorMigrationBackup } from "../update-doctor-migration-attribution.js";
+import {
+  type DoctorPostgresRetention,
+  setDoctorPostgresRetention,
+} from "../update-doctor-migration-context.js";
 import {
   createUpdateRun,
   finishUpdateRun,
@@ -52,6 +59,13 @@ import { inspectDatabasePort, materializeDatabasePort } from "./port.worker.js";
 
 const configured = getEnvironmentData("openclaw.test.workboard.connection");
 const connection = typeof configured === "string" ? configured : undefined;
+
+function withDoctorRetention<T>(limits: DoctorPostgresRetention["limits"], run: () => Promise<T>) {
+  return runWithDoctorMigrationBackup(captureFreshDoctorMigrationTables, () => {
+    setDoctorPostgresRetention(limits);
+    return run();
+  });
+}
 
 type Seeded = {
   state: Parameters<Parameters<typeof withOpenClawTestState>[1]>[0];
@@ -298,6 +312,7 @@ it.skipIf(!connection).each(["before", "after"] as const)(
           storeId,
           namespace,
           directoryPrefix: prefix,
+          assertCurrent() {},
         }),
       ).toEqual([gate.namespace]);
       expect(await schemaExists(client, namespace)).toBe(true);
@@ -429,14 +444,19 @@ it.skipIf(!connection)(
       await fs.rm(removed, { recursive: true });
       await fs.rm(path.dirname(update), { recursive: true });
 
-      expect(await prunePostgresSchemaCaptures(anchorPath, config, prefix)).toEqual([
-        schemas.removed,
-      ]);
+      const prune = () =>
+        prunePostgresSchemaCaptures(config, {
+          storeId,
+          namespace: readBackupEngineNamespace(anchorPath),
+          directoryPrefix: prefix,
+          assertCurrent() {},
+        });
+      expect(await prune()).toEqual([schemas.removed]);
       expect(await schemaExists(client, schemas.removed)).toBe(false);
       for (const schema of [schemas.kept, schemas.update, restored.namespace]) {
         expect(await schemaExists(client, schema), schema).toBe(true);
       }
-      expect(await prunePostgresSchemaCaptures(anchorPath, config, prefix)).toEqual([]);
+      expect(await prune()).toEqual([]);
     }),
 );
 
@@ -489,14 +509,13 @@ it.skipIf(!connection)(
         const server = {
           ...input,
           serverRecoveryCaptures: true as const,
-          recoveryCaptureRetention: { maxEntries: 2 },
         };
         const captures: { directory: string; schema: string }[] = [];
         let restored: string | undefined;
         for (let round = 0; round < 5; round++) {
-          const { changes } = await backupDoctorPostgresMigration(anchorPath, server, {
-            assertAdmission() {},
-          });
+          const { changes } = await withDoctorRetention({ maxEntries: 2 }, () =>
+            backupDoctorPostgresMigration(anchorPath, server, { assertAdmission() {} }),
+          );
           const directory = savedDirectory(changes);
           const { schema } = await verifyMatchedPostgresBackup(directory, "exact");
           assert(schema);
@@ -548,12 +567,14 @@ it.skipIf(!connection)(
         connection,
         schemaPrefix: "openclaw",
         serverRecoveryCaptures: true as const,
-        recoveryCaptureRetention: { maxAgeDays: 7 },
       };
       const capture = async () => {
         const directory = savedDirectory(
-          (await backupDoctorPostgresMigration(anchorPath, server, { assertAdmission() {} }))
-            .changes,
+          (
+            await withDoctorRetention({ maxAgeDays: 7 }, () =>
+              backupDoctorPostgresMigration(anchorPath, server, { assertAdmission() {} }),
+            )
+          ).changes,
         );
         const { schema } = await verifyMatchedPostgresBackup(directory, "exact");
         assert(schema);
@@ -590,24 +611,22 @@ it.skipIf(!connection)("keeps the new Doctor capture and warns when retention cl
       connection,
       schemaPrefix: "openclaw",
       serverRecoveryCaptures: true as const,
-      recoveryCaptureRetention: { maxEntries: 2 },
     };
-    const capture = async (
-      input: typeof server | Omit<typeof server, "recoveryCaptureRetention">,
-    ) => {
-      const result = await backupDoctorPostgresMigration(anchorPath, input, {
-        assertAdmission() {},
-      });
+    const capture = async (retain = false) => {
+      const run = () => backupDoctorPostgresMigration(anchorPath, server, { assertAdmission() {} });
+      const result = await (retain ? withDoctorRetention({ maxEntries: 2 }, run) : run());
       const directory = savedDirectory(result.changes);
       const { schema } = await verifyMatchedPostgresBackup(directory, "exact");
       assert(schema);
       namespaces.add(schema);
       return { ...result, directory, schema };
     };
-    const { recoveryCaptureRetention: _keepAll, ...keepAll } = server;
-    const oldest = await capture(keepAll);
-    const older = await capture(keepAll);
-    await capture(keepAll);
+    const oldest = await capture();
+    const older = await capture();
+    const recent = await capture();
+    await dateCapture(oldest.directory, "2000-01-01T00:00:00.000Z");
+    await dateCapture(older.directory, "2000-02-01T00:00:00.000Z");
+    await dateCapture(recent.directory, "2000-03-01T00:00:00.000Z");
     const rm = fs.rm;
     const refused = vi.spyOn(fs, "rm").mockImplementation(async (target, options) => {
       if (String(target) === oldest.directory) {
@@ -617,22 +636,272 @@ it.skipIf(!connection)("keeps the new Doctor capture and warns when retention cl
     });
     let newest: Awaited<ReturnType<typeof capture>>;
     try {
-      newest = await capture(server);
+      newest = await capture(true);
     } finally {
       refused.mockRestore();
     }
-    expect(newest.warnings).toEqual([
+    expect(newest.cleanupWarnings).toEqual([
       expect.stringMatching(
         /permission denied\. The next Doctor capture of this store retries it\.$/,
       ),
     ]);
     expect(newest.changes).toContainEqual(expect.stringContaining(`backup ${older.directory} (`));
     expect(await present(older.directory)).toBe(false);
+    expect(await schemaExists(client, older.schema)).toBe(false);
     expect(await present(newest.directory)).toBe(true);
     expect([await present(oldest.directory), await schemaExists(client, oldest.schema)]).toEqual([
       true,
       true,
     ]);
+    expect((await capture(true)).cleanupWarnings).toEqual([]);
+    expect(await present(oldest.directory)).toBe(false);
+    expect(await schemaExists(client, oldest.schema)).toBe(false);
+  }),
+);
+
+async function captureDoctorServer(
+  seeded: Pick<Seeded, "anchorPath" | "namespaces">,
+  maintenance = { assertAdmission() {} },
+) {
+  assert(connection);
+  const result = await backupDoctorPostgresMigration(
+    seeded.anchorPath,
+    { connection, schemaPrefix: "openclaw", serverRecoveryCaptures: true },
+    maintenance,
+  );
+  const directory = savedDirectory(result.changes);
+  const manifest = await verifyMatchedPostgresBackup(directory, "exact");
+  assert(manifest.schema);
+  seeded.namespaces.add(manifest.schema);
+  return { ...result, directory, schema: manifest.schema };
+}
+
+async function dateCapture(directory: string, createdAt: string) {
+  const file = path.join(directory, "manifest.json");
+  const manifest = JSON.parse(await fs.readFile(file, "utf8"));
+  await fs.writeFile(file, JSON.stringify({ ...manifest, createdAt }));
+}
+
+async function registerDoctorSchemas(seeded: Pick<Seeded, "anchorPath" | "namespaces">) {
+  for (const name of await fs.readdir(path.dirname(seeded.anchorPath))) {
+    if (!name.startsWith(path.basename(seeded.anchorPath) + ".pre-startup-migration-")) {
+      continue;
+    }
+    const file = path.join(path.dirname(seeded.anchorPath), name, "manifest.json");
+    const manifest = JSON.parse(await fs.readFile(file, "utf8"));
+    if (manifest.schema) {
+      seeded.namespaces.add(manifest.schema);
+    }
+  }
+}
+
+it.skipIf(!connection).each(["clock reversal", "timestamp tie", "third capture", "age limit"])(
+  "preserves and restores the run's original copy despite %s",
+  (scenario) =>
+    withSeededWorkboard(async (seeded) => {
+      const { client, namespace, namespaces, config, storeId, state } = seeded;
+      const old = await captureDoctorServer(seeded);
+      const future = "2099-01-01T00:00:00.000Z";
+      await dateCapture(old.directory, future);
+      await withDoctorRetention({ maxEntries: 2, maxAgeDays: 1 }, async () => {
+        const original = await captureDoctorServer(seeded);
+        await dateCapture(
+          original.directory,
+          scenario === "timestamp tie"
+            ? future
+            : scenario === "age limit"
+              ? "2000-01-01T00:00:00.000Z"
+              : "2098-01-01T00:00:00.000Z",
+        );
+        await client.query(`UPDATE "${namespace}".workboard_cards SET title = 'Migrated'`);
+        const second = await captureDoctorServer(seeded, { assertAdmission() {} });
+        expect(await present(original.directory)).toBe(true);
+        expect(await schemaExists(client, original.schema)).toBe(true);
+        expect(await present(old.directory)).toBe(false);
+        if (scenario === "third capture") {
+          const third = await captureDoctorServer(seeded);
+          expect(await present(second.directory)).toBe(false);
+          expect(await schemaExists(client, second.schema)).toBe(false);
+          expect(await present(third.directory)).toBe(true);
+        }
+        const restored = await preparePostgresRestore({
+          directory: original.directory,
+          anchorPath: state.path("original-restored.sqlite"),
+          config,
+          profile: "exact",
+          expectedSource: { storeId, namespace },
+          assertCurrent() {},
+        });
+        namespaces.add(restored.namespace);
+        expect(
+          (await client.query(`SELECT title FROM "${restored.namespace}".workboard_cards`)).rows,
+        ).toEqual([{ title: "Captured" }]);
+        expect(
+          (await client.query(`SELECT title FROM "${namespace}".workboard_cards`)).rows,
+        ).toEqual([{ title: "Migrated" }]);
+      });
+    }),
+);
+
+it.skipIf(!connection).each(["pending", "anchor", "timestamp", "unreadable"])(
+  "does not count or retire an unverifiable %s capture",
+  (failure) =>
+    withSeededWorkboard(async (seeded) => {
+      const good = await captureDoctorServer(seeded);
+      const bad = await captureDoctorServer(seeded);
+      await dateCapture(bad.directory, "2099-01-01T00:00:00.000Z");
+      if (failure === "pending") {
+        await fs.writeFile(path.join(bad.directory, ".pending"), "");
+      } else if (failure === "anchor") {
+        await fs.appendFile(path.join(bad.directory, "anchor.sqlite"), "invalid artifact");
+      } else if (failure === "timestamp") {
+        await dateCapture(bad.directory, "not-a-date");
+      } else {
+        const manifest = path.join(bad.directory, "manifest.json");
+        await fs.rename(manifest, path.join(bad.directory, "unavailable.json"));
+        await fs.mkdir(manifest);
+      }
+      const newest = await withDoctorRetention({ maxEntries: 2 }, () =>
+        captureDoctorServer(seeded),
+      );
+      expect(newest.cleanupWarnings).toEqual([expect.stringContaining(bad.directory)]);
+      for (const copy of [good, bad, newest]) {
+        expect(await present(copy.directory)).toBe(true);
+        expect(await schemaExists(seeded.client, copy.schema)).toBe(true);
+      }
+    }),
+);
+
+it.skipIf(!connection)(
+  "saves new copies while orphan pruning fails and retries the orphan later",
+  () =>
+    withSeededWorkboard(async (seeded) => {
+      const orphan = await captureDoctorServer(seeded);
+      await fs.rm(orphan.directory, { recursive: true });
+      const prune = vi
+        .spyOn(databaseBackup, "prunePostgresSchemaCaptures")
+        .mockRejectedValueOnce(new Error("schema drop timed out"))
+        .mockRejectedValueOnce(new Error("schema drop timed out"));
+      try {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const saved = await captureDoctorServer(seeded);
+          expect(saved.cleanupWarnings).toEqual([expect.stringContaining("schema drop timed out")]);
+          expect(await present(saved.directory)).toBe(true);
+          expect(await schemaExists(seeded.client, orphan.schema)).toBe(true);
+        }
+      } finally {
+        prune.mockRestore();
+      }
+      expect((await captureDoctorServer(seeded)).cleanupWarnings).toEqual([]);
+      expect(await schemaExists(seeded.client, orphan.schema)).toBe(false);
+    }),
+);
+
+it.skipIf(!connection).each(["ownership", "anchor"])(
+  "stops schema pruning when %s changes during the candidate scan",
+  (failure) =>
+    withSeededWorkboard(async (seeded) => {
+      const orphan = await captureDoctorServer(seeded);
+      await fs.rm(orphan.directory, { recursive: true });
+      let owned = true;
+      const stat = fs.lstat;
+      const change = vi.spyOn(fs, "lstat").mockImplementation((file, options) => {
+        if (String(file) === orphan.directory) {
+          if (failure === "ownership") {
+            owned = false;
+          } else {
+            using db = openNodeSqliteDatabase(seeded.anchorPath);
+            db.prepare("UPDATE openclaw_engine_anchor SET schema = ?").run(orphan.schema);
+          }
+        }
+        return stat(file, options);
+      });
+      try {
+        await expect(
+          captureDoctorServer(seeded, {
+            assertAdmission() {
+              if (!owned) {
+                throw new Error("maintenance ownership lost");
+              }
+            },
+          }),
+        ).rejects.toThrow(failure === "ownership" ? /ownership lost/ : /anchor changed/);
+        expect(await schemaExists(seeded.client, orphan.schema)).toBe(true);
+        expect(await schemaExists(seeded.client, seeded.namespace)).toBe(true);
+      } finally {
+        change.mockRestore();
+      }
+    }),
+);
+
+it.skipIf(!connection)("does not retire another directory or schema after custody is lost", () =>
+  withSeededWorkboard(async (seeded) => {
+    const prior = [
+      await captureDoctorServer(seeded),
+      await captureDoctorServer(seeded),
+      await captureDoctorServer(seeded),
+    ];
+    let owned = true;
+    const removed: string[] = [];
+    const rm = fs.rm;
+    const lose = vi.spyOn(fs, "rm").mockImplementation(async (file, options) => {
+      await rm(file, options);
+      if (prior.some((copy) => copy.directory === String(file))) {
+        removed.push(String(file));
+        owned = false;
+      }
+    });
+    try {
+      await expect(
+        withDoctorRetention({ maxEntries: 2 }, () =>
+          captureDoctorServer(seeded, {
+            assertAdmission() {
+              if (!owned) {
+                throw new Error("maintenance ownership lost");
+              }
+            },
+          }),
+        ),
+      ).rejects.toThrow("maintenance ownership lost");
+      expect(removed).toHaveLength(1);
+      for (const copy of prior) {
+        expect(await schemaExists(seeded.client, copy.schema)).toBe(true);
+      }
+    } finally {
+      lose.mockRestore();
+      await registerDoctorSchemas(seeded);
+    }
+  }),
+);
+
+it.skipIf(!connection)("rechecks custody before every orphan schema drop", () =>
+  withSeededWorkboard(async (seeded) => {
+    const a = await captureDoctorServer(seeded);
+    const b = await captureDoctorServer(seeded);
+    await fs.rm(a.directory, { recursive: true });
+    await fs.rm(b.directory, { recursive: true });
+    const dropped: string[] = [];
+    await expect(
+      prunePostgresSchemaCaptures(seeded.config, {
+        storeId: seeded.storeId,
+        namespace: seeded.namespace,
+        directoryPrefix: `${seeded.anchorPath}.pre-startup-migration-`,
+        dropped,
+        assertCurrent() {
+          if (dropped.length) {
+            throw new Error("maintenance ownership lost");
+          }
+        },
+      }),
+    ).rejects.toThrow("maintenance ownership lost");
+    expect(dropped).toHaveLength(1);
+    expect(
+      [
+        await schemaExists(seeded.client, a.schema),
+        await schemaExists(seeded.client, b.schema),
+      ].filter(Boolean),
+    ).toHaveLength(1);
+    expect(await schemaExists(seeded.client, seeded.namespace)).toBe(true);
   }),
 );
 
@@ -659,6 +928,7 @@ it.skipIf(!connection)("never drops the schema a store's anchor points at", asyn
         storeId,
         namespace: schema,
         directoryPrefix: prefix,
+        assertCurrent() {},
       }),
     ).toEqual([]);
     expect(await schemaExists(client, schema)).toBe(true);
@@ -704,6 +974,7 @@ it.skipIf(!connection)(
           storeId,
           namespace: `openclaw_${id()}`,
           directoryPrefix: prefix,
+          assertCurrent() {},
         }),
       ).toEqual([schemas[runtime]]);
       expect(await schemaExists(admin, schemas[foreign]!)).toBe(true);

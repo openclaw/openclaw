@@ -297,6 +297,11 @@ async function runDoctorHealthFlowWithResult(
           : await measure("doctor.database-preflight", () =>
               prepareDoctorDatabasePreflight(preflightOptions),
             );
+      if (maintenance && schemas.recoveryCaptureRetention) {
+        const { setDoctorPostgresRetention } =
+          await import("../infra/update-doctor-migration-context.js");
+        setDoctorPostgresRetention(schemas.recoveryCaptureRetention);
+      }
       const { recordAgentDatabaseAdmissions } =
         await import("../state/agent-database-admission.js");
       if (options.repair !== true && options.yes !== true) {

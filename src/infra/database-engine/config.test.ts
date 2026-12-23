@@ -109,7 +109,7 @@ describe("host database engine selection", () => {
     },
   );
 
-  it("passes recovery capture retention to the engine input", async () => {
+  it("keeps Doctor retention out of the shared engine input", async () => {
     const database = {
       engine: "postgres" as const,
       postgres: {
@@ -122,7 +122,6 @@ describe("host database engine selection", () => {
       connection,
       schemaPrefix: "openclaw",
       serverRecoveryCaptures: true,
-      recoveryCaptureRetention: { maxEntries: 3 },
     });
   });
 

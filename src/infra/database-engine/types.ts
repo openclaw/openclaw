@@ -5,7 +5,6 @@ export type DatabaseEngineInput =
       connectionEnvKey?: string;
       readOnly?: true;
       serverRecoveryCaptures?: true;
-      recoveryCaptureRetention?: Readonly<{ maxEntries?: number; maxAgeDays?: number }>;
       ownership?: "installation";
     }>
   | undefined;
