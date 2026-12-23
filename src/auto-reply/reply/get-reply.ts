@@ -497,9 +497,7 @@ async function resolveReplyFromConfig(
     const replySession = { sessionEntry, sessionStore, sessionKey, storePath };
     const replyContext = { ...workspaceContext, ...replySession };
     const sessionModelSelectionLocked = isModelSelectionLocked(sessionEntry);
-    const progressRefresh = isProgressCardRefreshInputProvenance(finalized.InputProvenance)
-      ? sessionEntry
-      : undefined;
+    const progressRefresh = isProgressCardRefreshInputProvenance(finalized.InputProvenance);
     const scheduledModel = opts?.scheduledAutomation
       ? await resolveScheduledSessionModelSelection({
           automation: opts.scheduledAutomation,
@@ -628,7 +626,7 @@ async function resolveReplyFromConfig(
       defaultModel,
       primaryProvider,
       primaryModel,
-      sessionModelSelectionLocked: sessionModelSelectionLocked || Boolean(progressRefresh),
+      sessionModelSelectionLocked,
       hasResolvedTurnModelOverride,
     });
     if (storedModelOverride) {
@@ -684,7 +682,9 @@ async function resolveReplyFromConfig(
         provider,
         model,
         hasResolvedTurnModelOverride,
-        progressRefresh,
+        progressRefresh: progressRefresh
+          ? { entry: sessionEntry, hasEffectiveStoredModelOverride }
+          : undefined,
         typing,
         opts: withExtractedFileImages(resolvedOpts, extractedFileImages),
         skillFilter: mergedSkillFilter,
@@ -793,6 +793,7 @@ async function resolveReplyFromConfig(
       return rejectSessionPreparation(new Error(NO_MODEL_CONFIGURED_MESSAGE));
     }
     let runAutoFallbackPrimaryProbe =
+      progressRefresh ||
       directives.hasModelDirective ||
       (autoFallbackPrimaryProbe &&
         resolvedOpts?.operatorAuthority?.modelPolicy &&

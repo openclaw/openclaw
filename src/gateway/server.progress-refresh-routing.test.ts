@@ -2,10 +2,12 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import { resolveAgentDir } from "../agents/agent-scope.js";
 import { updateAuthProfileStoreWithLock } from "../agents/auth-profiles/store-runtime.js";
 import * as embeddedAgent from "../agents/embedded-agent.js";
 import { FailoverError } from "../agents/failover-error.js";
+import { prepareOperatorModelPolicy } from "../agents/operator-model-policy.js";
 import { withFullRuntimeReplyConfig } from "../auto-reply/reply/get-reply-fast-path.js";
 import { getReplyFromConfig } from "../auto-reply/reply/get-reply.js";
 import { getRuntimeConfig } from "../config/config.js";
@@ -74,7 +76,8 @@ beforeEach(async () => {
   rejectRefresh = false;
   hold = undefined;
   await progressCardStore.put(sessionKey, { markdown: "Waiting" }, "main");
-  runEmbeddedAgent.mockImplementation(async ({ provider, model, inputProvenance }) => {
+  runEmbeddedAgent.mockImplementation(async (run) => {
+    const { provider, model, inputProvenance, authProfileId } = run;
     if (!provider || !model) {
       throw new Error("Missing runner route");
     }
@@ -83,7 +86,8 @@ beforeEach(async () => {
     if (!isRefresh) {
       await hold;
     }
-    if (isRefresh ? rejectRefresh : failureReason && provider + "/" + model !== backup) {
+    const answered = provider + "/" + model === backup && authProfileId !== "openai:primary";
+    if (isRefresh ? rejectRefresh : failureReason && !answered) {
       throw new FailoverError("Unavailable", {
         reason: failureReason ?? "model_not_found",
         provider,
@@ -146,7 +150,7 @@ async function fallback(reason: typeof failureReason = "model_not_found") {
   routes.length = 0;
 }
 
-async function seedAccounts(accounts: string[]) {
+async function seedAccounts(accounts: string[], order = accounts) {
   const seed = (enabled: boolean) =>
     updateAuthProfileStoreWithLock({
       agentDir: resolveAgentDir(getRuntimeConfig(), "main"),
@@ -159,7 +163,7 @@ async function seedAccounts(accounts: string[]) {
           }
         }
         if (enabled) {
-          store.order = { ...store.order, openai: accounts };
+          store.order = { ...store.order, openai: order };
         } else if (store.order) {
           delete store.order.openai;
         }
@@ -173,55 +177,52 @@ async function seedAccounts(accounts: string[]) {
 }
 
 describe("progress card model selection", () => {
-  it.each(["healthy", "previous fallback", "new fallback"])(
-    "waits for active work: %s",
-    async (mode) => {
-      const profile = "openai:queue";
-      if (mode === "previous fallback") {
-        await fallback();
-      }
-      if (mode === "new fallback") {
-        failureReason = "model_not_found";
-        await seedAccounts([profile]);
-        testState.agentConfig = { model: { primary, fallbacks: [backup + "@" + profile] } };
-        await prepareGatewayReplyRuntimeForTest({ force: true });
-      }
-      const release = Promise.withResolvers<void>();
-      hold = release.promise;
-      try {
-        await send();
-        await vi.waitFor(() => expect(routes).toEqual([primary]), { timeout: 15000 });
-        expect((await click())?.[0]).toBe(true);
-        await vi.waitFor(
-          () =>
-            expect(
-              getExistingSessionControllerMailbox(sessionKey)?.entries.some(
-                (e) => e.phase === "waiting",
-              ),
-            ).toBeTruthy(),
-          { timeout: 10000 },
-        );
-        expect(routes).toEqual([primary]);
-      } finally {
-        release.resolve();
-      }
-      await drain();
-      expect(routes).toEqual(failureReason ? [primary, backup, backup] : [primary, primary]);
-      if (mode === "new fallback") {
-        expect(runEmbeddedAgent.mock.calls.at(-1)?.[0].authProfileId).toBe(profile);
-      }
-      expect((await card())?.markdown).toBe("Checked");
-    },
-  );
+  it.each(["healthy", "new fallback"])("waits for active work: %s", async (mode) => {
+    const profile = "openai:queue";
+    if (mode === "new fallback") {
+      failureReason = "model_not_found";
+      await seedAccounts([profile]);
+      testState.agentConfig = { model: { primary, fallbacks: [backup + "@" + profile] } };
+      await prepareGatewayReplyRuntimeForTest({ force: true });
+    }
+    const release = Promise.withResolvers<void>();
+    hold = release.promise;
+    try {
+      await send();
+      await vi.waitFor(() => expect(routes).toEqual([primary]), { timeout: 15000 });
+      expect((await click())?.[0]).toBe(true);
+      await vi.waitFor(
+        () =>
+          expect(
+            getExistingSessionControllerMailbox(sessionKey)?.entries.some(
+              (e) => e.phase === "waiting",
+            ),
+          ).toBeTruthy(),
+        { timeout: 10000 },
+      );
+      expect(routes).toEqual([primary]);
+    } finally {
+      release.resolve();
+    }
+    await drain();
+    expect(routes).toEqual(failureReason ? [primary, backup, backup] : [primary, primary]);
+    if (mode === "new fallback") {
+      expect(runEmbeddedAgent.mock.calls.at(-1)?.[0].authProfileId).toBe(profile);
+    }
+    expect((await card())?.markdown).toBe("Checked");
+  });
   it.each(["model_not_found", "rate_limit"] as const)(
     "keeps Refresh on the backup without changing chat: %s",
     async (reason) => {
+      testState.agentConfig = { model: { primary, fallbacks: [backup, "openai/gpt-4.1-mini"] } };
+      await prepareGatewayReplyRuntimeForTest({ force: true });
       await fallback(reason);
       await refresh();
       const checked = await card();
       expect(checked?.markdown).toBe("Checked");
       rejectRefresh = true;
       await refresh();
+      expect(routes).toEqual([backup, backup]);
       expect(await card()).toEqual(checked);
       rejectRefresh = false;
       await refresh();
@@ -285,6 +286,78 @@ describe("progress card model selection", () => {
       expect(runEmbeddedAgent.mock.calls.at(-1)?.[0].authProfileId).toBe("openai:personal");
     },
   );
+  it("never tries a backup when Refresh fails on the primary", async () => {
+    rejectRefresh = true;
+    await refresh();
+    expect(routes).toEqual([primary]);
+  });
+  it.each([false, true])(
+    "respects the configured default outside the allowlist (fallback=%s)",
+    async (failed) => {
+      testState.agentConfig = {
+        model: { primary, fallbacks: [backup] },
+        modelPolicy: { allow: [backup] },
+      };
+      await prepareGatewayReplyRuntimeForTest({ force: true });
+      if (failed) {
+        await fallback();
+      } else {
+        await send();
+        await drain();
+        expect(routes).toEqual([primary]);
+        routes.length = 0;
+      }
+      await refresh();
+      expect(routes).toEqual([failed ? backup : primary]);
+    },
+  );
+  it("keeps the sticky account when the fallback uses the same model", async () => {
+    await seedAccounts(["openai:primary", "openai:backup"], ["openai:primary"]);
+    testState.agentConfig = { model: { primary: backup, fallbacks: [backup + "@openai:backup"] } };
+    await prepareGatewayReplyRuntimeForTest({ force: true });
+    failureReason = "rate_limit";
+    await send();
+    await drain();
+    const accounts = () => runEmbeddedAgent.mock.calls.map(([run]) => run.authProfileId);
+    expect(accounts()).toEqual(["openai:primary", "openai:backup"]);
+    const winner = accounts().at(-1);
+    await refresh();
+    expect(accounts()).toEqual(["openai:primary", winner, winner]);
+  });
+  it.each(["notice", "pending", "denied origin", "denied fallback"])(
+    "respects operator model limits: %s",
+    async (state) => {
+      if (state === "notice" || state === "denied fallback") {
+        await fallback();
+      } else {
+        await pick(backup);
+        if (state === "pending") {
+          await pick(primary);
+        }
+      }
+      const denied = state === "denied origin" || state === "denied fallback";
+      if (!denied) {
+        expect(loadSessionEntry(scope())?.modelOverride).toBeUndefined();
+      }
+      const operatorAuthority = createTestOperatorAuthority({
+        profileId: "limited-operator",
+        scopes: ["operator.read", "operator.write"],
+        modelPolicy: prepareOperatorModelPolicy({
+          cfg: getRuntimeConfig(),
+          policy: { allow: [denied ? primary : backup] },
+        }),
+      });
+      gatewayReplyMock.mockImplementation((ctx, opts, cfg) =>
+        getReplyFromConfig(
+          ctx,
+          { ...opts, operatorAuthority },
+          withFullRuntimeReplyConfig(cfg ?? getRuntimeConfig()),
+        ),
+      );
+      await refresh();
+      expect(routes).toEqual(denied ? [] : [backup]);
+    },
+  );
   it("uses the primary after chat recovers", async () => {
     await fallback();
     failureReason = undefined;
@@ -296,35 +369,54 @@ describe("progress card model selection", () => {
   it.each([backup, primary])("keeps a new pick pending: %s", async (model) => {
     if (model === primary) {
       await fallback("rate_limit");
-      await pick(backup);
-      await pick(primary);
-    } else {
-      await pick(backup);
+      failureReason = undefined;
     }
+    await pick(model);
     await refresh();
-    expect(routes).toEqual([model]);
     expect(loadSessionEntry(scope())?.liveModelSwitchPending).toBe(true);
+    const refreshed = routes.splice(0);
+    await send();
+    await drain();
+    expect(routes).toEqual([backup]);
+    expect(refreshed).toEqual(routes);
   });
   it.each([true, false])(
     "preserves the automatic override without probing (recorded origin=%s)",
     async (recorded) => {
-      await fallback();
+      const origin = "openai/gpt-4.1-mini";
+      await seedAccounts(["openai:personal", "openai:work"]);
+      testState.agentConfig = { model: { primary: origin, fallbacks: [] } };
+      await prepareGatewayReplyRuntimeForTest({ force: true });
       const pin = {
+        authProfileOverride: "openai:work",
+        authProfileOverrideSource: "user" as const,
         providerOverride: "openai",
         modelOverride: "gpt-4o",
         modelOverrideSource: "auto" as const,
         ...(recorded
           ? {
-              modelOverrideFallbackOriginProvider: "anthropic",
-              modelOverrideFallbackOriginModel: "claude-sonnet-4-6",
+              modelOverrideFallbackOriginProvider: "openai",
+              modelOverrideFallbackOriginModel: "gpt-4.1-mini",
             }
           : {}),
       };
       await patchSessionEntryCore(scope(), () => pin);
       await refresh();
       await refresh();
-      expect(routes).toEqual([backup, backup]);
       expect(loadSessionEntry(scope())).toMatchObject(pin);
+      if (recorded) {
+        expect(routes).toEqual([backup, backup]);
+        return;
+      }
+      const refreshed = routes.splice(0);
+      const accounts = runEmbeddedAgent.mock.calls.map(([run]) => run.authProfileId);
+      await send();
+      await drain();
+      expect(routes).toEqual([origin]);
+      const account = runEmbeddedAgent.mock.calls.at(-1)?.[0].authProfileId;
+      expect(account).toBe(pin.authProfileOverride);
+      expect(accounts).toEqual([account, account]);
+      expect(refreshed).toEqual([routes[0], routes[0]]);
     },
   );
   it("refuses a removed fallback", async () => {

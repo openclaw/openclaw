@@ -42,11 +42,7 @@ import {
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import { SessionWorkStartInvalidatedError } from "../../config/sessions/lifecycle.js";
-import {
-  hasSessionAutoModelSelection,
-  hasSessionActiveAutoModelFallback,
-  hasLegacyAutoFallbackWithoutOrigin,
-} from "../../config/sessions/model-override-provenance.js";
+import { hasSessionAutoModelSelection } from "../../config/sessions/model-override-provenance.js";
 import {
   adoptPersistedSessionSnapshot,
   sessionModelOverrideChangesApplied,
@@ -178,7 +174,7 @@ export async function createModelSelectionState(params: {
   hasModelDirective: boolean;
   skipStoredModelOverride?: boolean;
   hasResolvedTurnModelOverride?: boolean;
-  progressRefresh?: InternalSessionEntry;
+  progressRefresh?: { entry: InternalSessionEntry; hasEffectiveStoredModelOverride: boolean };
   preparedModelCatalog?: ModelCatalogSnapshot;
   operatorAuthority?: AdmittedRunOperatorAuthority;
 }): Promise<ModelSelectionState> {
@@ -222,7 +218,7 @@ export async function createModelSelectionState(params: {
   let { provider, model } = params;
   const primaryProvider = params.primaryProvider ?? defaultProvider;
   const primaryModel = params.primaryModel ?? defaultModel;
-  const refresh = params.progressRefresh;
+  const refresh = params.progressRefresh?.entry;
   const agentEntry = params.agentId ? resolveAgentConfig(cfg, params.agentId) : undefined;
 
   const createVisibilityPolicy = (catalog: ModelCatalog) =>
@@ -268,11 +264,12 @@ export async function createModelSelectionState(params: {
       allowPluginNormalization: runtimeModelNormalization.allowPluginNormalization,
       manifestPlugins: runtimeModelNormalization.manifestPlugins,
     });
-  const effectiveStoredModelOverride = resolveStoredOverride();
-  const pinned =
-    effectiveStoredModelOverride || refresh?.liveModelSwitchPending || refresh?.fallbackNotice;
-  const modelSelectionLocked =
-    sessionEntry?.modelSelectionLocked === true || Boolean(refresh && pinned);
+  const effectiveStoredModelOverride =
+    params.progressRefresh?.hasEffectiveStoredModelOverride === false
+      ? null
+      : resolveStoredOverride();
+  const lockStoredSelection = Boolean(refresh && effectiveStoredModelOverride);
+  const modelSelectionLocked = sessionEntry?.modelSelectionLocked === true || lockStoredSelection;
   const selectionContext = {
     cfg,
     agentId: params.agentId,
@@ -405,7 +402,7 @@ export async function createModelSelectionState(params: {
     model = primaryModel;
   }
 
-  const storedOverride = resolveStoredOverride();
+  const storedOverride = refresh ? effectiveStoredModelOverride : resolveStoredOverride();
   const skipStoredOverride =
     params.skipStoredModelOverride === true ||
     params.hasResolvedTurnModelOverride === true ||
@@ -454,7 +451,7 @@ export async function createModelSelectionState(params: {
   }
 
   const skipResolveSelection =
-    params.hasModelDirective || modelSelectionLocked || usesStoredAutomaticSelection;
+    params.hasModelDirective || sessionEntry?.modelSelectionLocked || usesStoredAutomaticSelection;
   if (!skipResolveSelection && model) {
     const allowedInitialSelection = visibilityPolicy.resolveSelection({
       provider,
@@ -466,6 +463,12 @@ export async function createModelSelectionState(params: {
       throw new Error(
         `Configured default model "${buildModelCatalogRef(provider, model)}" is not allowed by ${policyPath}, and no allowed model is available.`,
       );
+    }
+    if (
+      lockStoredSelection &&
+      (allowedInitialSelection.provider !== provider || allowedInitialSelection.model !== model)
+    ) {
+      throw new ModelSelectionLockedError("Selected model unavailable for progress refresh.");
     }
     ({ provider, model } = allowedInitialSelection);
   }
@@ -490,70 +493,55 @@ export async function createModelSelectionState(params: {
   let refreshProfileId: string | undefined;
   if (refresh && model) {
     const { agentId } = params;
-    const automatic =
-      hasSessionActiveAutoModelFallback(refresh) || hasLegacyAutoFallbackWithoutOrigin(refresh);
-    const pending = refresh.liveModelSwitchPending && !automatic;
-    const selectedModel = automatic ? primaryModel : model;
-    if (!selectedModel) {
-      throw new ModelSelectionLockedError("No eligible fallback for progress refresh.");
-    }
-    const origin = { provider: automatic ? primaryProvider : provider, model: selectedModel };
-    if (!visibilityPolicy.allows(origin)) {
-      throw new ModelSelectionLockedError("Selected model unavailable for progress refresh.");
-    }
-    assertOperatorModelAllowed(operatorAuthority, origin);
-    if (!pending) {
-      const policy = resolveSessionModelFallbackAvailability(
-        cfg,
-        agentId,
-        sessionKey,
-        refresh,
-        origin,
-        "chat",
-      );
-      const { planSessionModelFallback } = await import("../../agents/model-fallback-plan.js");
-      const { candidates, stickyFallback } = planSessionModelFallback({
-        cfg,
-        agentId,
-        sessionKey,
-        sessionId: refresh.sessionId,
-        ...origin,
-        requestedRouteResolution: "resolved",
-        fallbacksOverride: policy.kind === "active" ? policy.models : [],
+    const origin = { provider, model };
+    const policy = resolveSessionModelFallbackAvailability(
+      cfg,
+      agentId,
+      sessionKey,
+      refresh,
+      origin,
+      "chat",
+    );
+    const { planSessionModelFallback } = await import("../../agents/model-fallback-plan.js");
+    const { candidates, stickyFallback } = planSessionModelFallback({
+      cfg,
+      agentId,
+      sessionKey,
+      sessionId: refresh.sessionId,
+      ...origin,
+      requestedRouteResolution: "resolved",
+      fallbacksOverride: policy.kind === "active" ? policy.models : [],
+    });
+    let route = stickyFallback?.attempts.length ? candidates[0] : undefined;
+    if (!route) {
+      const active = resolveActiveFallbackModel({
+        selectedProvider: provider,
+        selectedModel: model,
+        entry: refresh,
+        config: cfg,
       });
-      const sticky = stickyFallback?.attempts.length ? candidates[0] : undefined;
-      const recorded = automatic ? refresh : undefined;
-      const winner = sticky ??
-        resolveActiveFallbackModel({
-          selectedProvider: recorded?.modelOverrideFallbackOriginProvider ?? origin.provider,
-          selectedModel: recorded?.modelOverrideFallbackOriginModel ?? origin.model,
-          entry: refresh,
-          config: cfg,
-        }) ?? { provider, model };
-      if (winner.provider !== origin.provider || winner.model !== origin.model) {
-        const route = candidates.find(
-          (c) => c.provider === winner.provider && c.model === winner.model,
+      if (active) {
+        route = candidates.find(
+          (c) =>
+            c.routeOrigin === "configured-fallback" &&
+            c.provider === active.provider &&
+            c.model === active.model,
         );
-        if (route?.routeOrigin !== "configured-fallback") {
+        if (!route) {
           throw new ModelSelectionLockedError("No eligible fallback for progress refresh.");
         }
-        assertOperatorModelAllowed(operatorAuthority, route);
-        if (!automatic || route.provider !== provider || route.model !== model) {
-          const pin = resolveSessionAuthProfilePreference({
-            cfg,
-            agentId,
-            provider,
-            modelId: model,
-          });
-          refreshProfileId =
-            pin &&
-            resolveProviderIdForAuth(provider, { config: cfg }) ===
-              resolveProviderIdForAuth(route.provider, { config: cfg })
-              ? pin.profileId
-              : route.configuredFallbackProfileId;
-        }
-        ({ provider, model } = route);
       }
+    }
+    if (route) {
+      assertOperatorModelAllowed(operatorAuthority, route);
+      const pin = resolveSessionAuthProfilePreference({ cfg, agentId, provider, modelId: model });
+      refreshProfileId =
+        pin &&
+        resolveProviderIdForAuth(provider, { config: cfg }) ===
+          resolveProviderIdForAuth(route.provider, { config: cfg })
+          ? pin.profileId
+          : route.configuredFallbackProfileId;
+      ({ provider, model } = route);
     }
   }
 

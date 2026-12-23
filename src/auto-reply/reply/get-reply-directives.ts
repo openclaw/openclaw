@@ -12,7 +12,6 @@ import { resolveSandboxRuntimeStatusAsync } from "../../agents/sandbox/runtime-s
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import type { SessionEntry } from "../../config/sessions.js";
-import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
@@ -112,7 +111,7 @@ export async function resolveReplyDirectives(params: {
   provider: string;
   model: string | undefined;
   hasResolvedTurnModelOverride?: boolean;
-  progressRefresh?: InternalSessionEntry;
+  progressRefresh?: Parameters<typeof createModelSelectionState>[0]["progressRefresh"];
   typing: TypingController;
   opts?: InternalGetReplyOptions;
   skillFilter?: string[];
