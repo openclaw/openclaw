@@ -354,6 +354,138 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
     }
   });
 
+  it.each([
+    { mode: "partial", source: "partial", format: "presentation", richMessages: false },
+    { mode: "partial", source: "partial", format: "presentation", richMessages: true },
+    { mode: "partial", source: "partial", format: "native", richMessages: false },
+    { mode: "partial", source: "partial", format: "web app", richMessages: true },
+    { mode: "partial", source: "partial", format: "fallback text", richMessages: true },
+    { mode: "partial", source: "two partials", format: "presentation", richMessages: false },
+    { mode: "partial", source: "block", format: "presentation", richMessages: false },
+    { mode: "progress", source: "block", format: "presentation", richMessages: false },
+    { mode: "progress", source: "block after a tool", format: "presentation", richMessages: false },
+  ] as const)(
+    "keeps the answer above a buttons-only final ($mode, $source, $format, rich=$richMessages)",
+    async ({ mode, source, format, richMessages }) => {
+      const answer = "The report is ready. Which version should I send to the team?";
+      const url = "https://example.com/short";
+      const button = { label: "Short", ...(format === "web app" ? { webApp: { url } } : { url }) };
+      const finalReply: ReplyPayload =
+        format === "native"
+          ? { channelData: { telegram: { buttons: [[{ text: "Short", url }]] } } }
+          : {
+              presentation: { blocks: [{ type: "buttons", buttons: [button] }] },
+              ...(format === "fallback text"
+                ? { text: `- Short: ${url}`, presentationTextMode: "fallback" }
+                : {}),
+            };
+      await runTurn(
+        async (options) => {
+          if (source === "two partials") {
+            const start = "The report is ready. Which version";
+            await options?.onPartialReply?.({ text: start });
+            await waitForBotApiCall((call) => JSON.stringify(call.fields).includes(start));
+            await options?.onPartialReply?.({ text: answer });
+          } else if (source === "partial") {
+            await options?.onPartialReply?.({ text: answer });
+            await waitForBotApiCall((call) => JSON.stringify(call.fields).includes(answer));
+          } else {
+            if (source === "block after a tool") {
+              await tool(options, "exec", "first");
+              await waitForBotApiCall((call) => call.method === "sendMessage");
+            }
+            await options?.onBlockReply?.({ text: answer });
+          }
+        },
+        {
+          mode,
+          toolProgress: source === "block after a tool",
+          telegramCfg: { richMessages },
+          finalReply,
+        },
+      );
+      const visible = JSON.stringify([...visibleMessages.values()]);
+      expect(visible.split(answer)).toHaveLength(2);
+      assertExcludes(visible, "Choose an option.");
+      const withButtons = [...visibleMessages.keys()].filter((id) =>
+        JSON.stringify(visibleMarkup.get(id) ?? null).includes(url),
+      );
+      expect(withButtons).toHaveLength(1);
+      expect(JSON.stringify(visibleMessages.get(withButtons[0]!))).toContain(answer);
+    },
+  );
+
+  it.each([
+    { mode: "partial", name: "buttons in the next message", text: undefined },
+    { mode: "partial", name: "a written prompt", text: "Choose an option." },
+    { mode: "progress", name: "buttons in the next message", text: undefined },
+  ] as const)(
+    "shows an earlier answer once and $name on its own ($mode)",
+    async ({ mode, text }) => {
+      const answer = "The report is ready.";
+      const url = "https://example.com/short";
+      const sentAtOnce: ReplyPayload = {
+        presentation: {
+          blocks: [
+            { type: "buttons", buttons: [{ label: "Open", url: "https://example.com/report" }] },
+          ],
+        },
+      };
+      await runTurn(
+        async (options) => {
+          await options?.onBlockReply?.({
+            text: answer,
+            ...(mode === "progress" ? sentAtOnce : {}),
+          });
+          await waitForBotApiCall((call) => JSON.stringify(call.fields).includes(answer));
+          await options?.onAssistantMessageStart?.();
+        },
+        {
+          mode,
+          finalReply: {
+            text,
+            presentation: { blocks: [{ type: "buttons", buttons: [{ label: "Short", url }] }] },
+          },
+        },
+      );
+      const visible = [...visibleMessages.entries()].map(([id, message]) => ({
+        message: JSON.stringify(message),
+        markup: JSON.stringify(visibleMarkup.get(id) ?? null),
+      }));
+      expect(visible.filter((item) => item.message.includes(answer))).toHaveLength(1);
+      const withButtons = visible.filter((item) => item.markup.includes(url));
+      expect(withButtons).toHaveLength(1);
+      expect(withButtons[0]!.message).toContain("Choose an option.");
+    },
+  );
+
+  it("does not add the preview to a final that writes its own prompt", async () => {
+    const answer = "The report is ready. Which version should I send to the team?";
+    const url = "https://example.com/short";
+    await runTurn(
+      async (options) => {
+        await options?.onPartialReply?.({ text: answer });
+        await waitForBotApiCall((call) => JSON.stringify(call.fields).includes(answer));
+      },
+      {
+        finalReply: {
+          presentation: {
+            blocks: [
+              { type: "text", text: "Choose an option." },
+              { type: "buttons", buttons: [{ label: "Short", url }] },
+            ],
+          },
+        },
+      },
+    );
+    const withButtons = [...visibleMessages.entries()].filter(([id]) =>
+      JSON.stringify(visibleMarkup.get(id) ?? null).includes(url),
+    );
+    expect(withButtons).toHaveLength(1);
+    expect(JSON.stringify(withButtons[0]![1])).toContain("Choose an option.");
+    expect(JSON.stringify(withButtons[0]![1])).not.toContain(answer);
+  });
+
   it.each(["control-only", "immediate", "buffered"] as const)(
     "delivers presentation controls through %s",
     async (branch) => {
