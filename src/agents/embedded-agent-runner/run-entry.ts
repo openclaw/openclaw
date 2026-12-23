@@ -14,7 +14,10 @@ import { requireActivePluginRegistry } from "../../plugins/runtime.js";
 import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
 import { modelKey } from "../../shared/model-key.js";
 import { mergeAcceptedSessionSpawnsForRun } from "../accepted-session-spawn.js";
-import { readPreparedRunOperatorAuthority } from "../admitted-run-context.js";
+import {
+  assertOperatorModelAllowed,
+  readPreparedRunOperatorAuthority,
+} from "../admitted-run-context.js";
 import { createAssistantErrorTranscript } from "../assistant-error-transcript.js";
 import { resolveCliBackendConfig } from "../cli-backends.js";
 import { isFailoverError, resolveModelFallbackError } from "../failover-error.js";
@@ -28,6 +31,7 @@ import { resolveAgentHarnessPolicy } from "../harness/policy.js";
 import { ensureSelectedAgentHarnessPlugin } from "../harness/runtime-plugin.js";
 import { selectAgentHarness } from "../harness/selection.js";
 import { clearLiveModelSwitchPending, LiveSessionModelSwitchError } from "../live-model-switch.js";
+import { resolveModelCandidateChain } from "../model-fallback-candidates.js";
 import { runWithModelFallback } from "../model-fallback-runner.js";
 import { forgetStickyRefusalFallback } from "../model-fallback-sticky.js";
 import {
@@ -574,6 +578,23 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
               runOptions.forceFallbackRetry ? undefined : options.configuredFallbackProfileId,
             );
             const target = route.kind === "embedded" ? resolvedModelSelection : undefined;
+            // A hook can redirect the first attempt without replacing the fallback chain.
+            // Planning can open the target's native catalog before model setup runs.
+            if (
+              operatorAuthority?.modelPolicy &&
+              target &&
+              (target.provider !== provider || target.modelId !== model)
+            ) {
+              const [redirected] = resolveModelCandidateChain({
+                cfg: selection.cfg,
+                agentId: params.identity.agentId,
+                provider: target.provider,
+                model: target.modelId,
+                requestedRouteResolution: "raw",
+                fallbacksOverride: [],
+              });
+              assertOperatorModelAllowed(operatorAuthority, redirected);
+            }
             const plan = await planCandidate(
               target?.provider ?? provider,
               target?.modelId ?? model,

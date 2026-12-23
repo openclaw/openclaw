@@ -10,6 +10,7 @@ import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
+import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
 import { FailoverError } from "../failover-error.js";
 import { resetFallbackSkipCacheForTest } from "../fallback-skip-cache.test-support.js";
 import { resetStickySessionFallbacksForTest } from "../model-fallback-sticky.test-support.js";
@@ -17,6 +18,7 @@ import {
   prepareCandidateModelProfile,
   prepareProvisionalModelProfile,
 } from "../model-profile-selection.js";
+import { prepareOperatorModelPolicy } from "../operator-model-policy.js";
 import { createModelFallbackConfig } from "../test-helpers/model-fallback-config-fixture.js";
 import { runEmbeddedAgentEntry } from "./run-entry.js";
 import { createDirectHarness, makeResult } from "./run-entry.test-support.js";
@@ -30,6 +32,63 @@ afterEach(() => {
   resetGlobalHookRunner();
   resetPluginRuntimeStateForTest();
   resetFallbackSkipCacheForTest();
+});
+
+it("checks a hook redirect before loading the target's thinking catalog", async () => {
+  await withOpenClawTestState({ label: "hook-catalog-policy" }, async (state) => {
+    const cfg = createModelFallbackConfig("fixture/primary", []);
+    setRuntimeConfigSnapshot(cfg);
+    const runId = "hook-catalog-policy";
+    const authority = createTestOperatorAuthority({
+      profileId: "model-reader",
+      scopes: ["operator.write"],
+      modelPolicy: prepareOperatorModelPolicy({
+        cfg,
+        policy: { sourceAgent: "main", allow: ["fixture/primary"] },
+        manifestPlugins: [],
+      }),
+    });
+    const admission = prepareSystemAgentRunAdmission(
+      cfg,
+      runId,
+      "main",
+      "routing-test",
+      undefined,
+      authority,
+    );
+    const registry = createEmptyPluginRegistry();
+    registry.typedHooks.push({
+      pluginId: "local-routing",
+      hookName: "before_model_resolve",
+      source: "test",
+      handler: () => ({ modelOverride: "private" }),
+    });
+    setActivePluginRegistry(registry);
+    initializeGlobalHookRunner(registry);
+    const loadCatalog = vi.fn(async () => []);
+    const attempt = vi.fn(async (provider: string, model: string) =>
+      makeResult({ provider, model }),
+    );
+    try {
+      await expect(
+        runEmbeddedAgentEntry({
+          preparedRunAdmission: admission,
+          selection: { cfg, provider: "fixture", model: "primary", agentDir: state.agentDir() },
+          thinking: { loadCatalog },
+          modelResolve: { prompt: "Synthetic catalog routing" },
+          identity: { runId, agentId: "main", sessionId: runId },
+          harness: createDirectHarness(state.workspaceDir, "openclaw"),
+          behavior: { kind: "maintenance" },
+          sessionOverride: { kind: "preserve" },
+          runCandidate: attempt,
+        }),
+      ).rejects.toThrow("Your operator role cannot use this model");
+      expect(loadCatalog).not.toHaveBeenCalled();
+      expect(attempt).not.toHaveBeenCalled();
+    } finally {
+      admission.close();
+    }
+  });
 });
 
 it("stops a late routing result when the logical run closes before admission", async () => {

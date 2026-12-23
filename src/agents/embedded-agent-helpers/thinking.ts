@@ -1,5 +1,7 @@
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import {
+  ALL_THINKING_LEVELS,
+  THINKING_LEVEL_RANKS,
   isProviderThinkLevel,
   normalizeThinkLevel,
   type ThinkLevel,
@@ -26,9 +28,17 @@ export function pickFallbackThinkingLevel(params: {
     return undefined;
   }
   const canRetry = (level: ThinkLevel) =>
-    !params.attempted.has(level) && params.canRetry?.(level) !== false;
-  if (requiresReasoning && canRetry("minimal")) {
-    return "minimal";
+    !(requiresReasoning && level === "off") &&
+    !params.attempted.has(level) &&
+    params.canRetry?.(level) !== false;
+  if (requiresReasoning) {
+    // Try the route's minimum once. A repeated refusal must not escalate the effort.
+    const minimum = ALL_THINKING_LEVELS.filter(isProviderThinkLevel)
+      .toSorted((a, b) => THINKING_LEVEL_RANKS[a] - THINKING_LEVEL_RANKS[b])
+      .find((level) => level !== "off" && params.canRetry?.(level) !== false);
+    if (minimum && !params.attempted.has(minimum)) {
+      return minimum;
+    }
   }
   const fragment = raw.match(/supported values(?: are)?:\s*([^\n.]+)/i)?.[1] ?? "";
   const quoted = Array.from(fragment.matchAll(/['"]([^'"]+)['"]/g), ([, value]) => value);

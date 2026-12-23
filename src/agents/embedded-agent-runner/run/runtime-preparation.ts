@@ -526,6 +526,7 @@ export async function prepareEmbeddedRunTransport(input: {
         authState.lastProfileId = forwardedPluginHarnessProfileId;
       }
     }
+    let decisionModel = models.effective;
     let decision =
       input.refreshTransport?.thinkingDecision ??
       resolveAttemptThinking(authState.profileIndex > 0);
@@ -536,6 +537,7 @@ export async function prepareEmbeddedRunTransport(input: {
         return false;
       }
       decision = resolveAttemptThinking(true);
+      decisionModel = models.effective;
       retry = undefined;
       attemptedThinking.clear();
       return true;
@@ -562,20 +564,7 @@ export async function prepareEmbeddedRunTransport(input: {
       pluginHarnessOwnsAuthBootstrap,
       attemptedThinking,
       advanceAttemptAuthProfile,
-      maybeRefreshRuntimeAuthForAuthError: async (errorText: string, retried: boolean) => {
-        const previous = resolvedRuntimeModel;
-        const refreshed = await authController.maybeRefreshRuntimeAuthForAuthError(
-          errorText,
-          retried,
-        );
-        if (refreshed && previous !== resolvedRuntimeModel) {
-          decision = resolveAttemptThinking(authState.profileIndex > 0);
-          if (retry && !decision.canRetryThinkingLevel(retry.level)) {
-            retry = undefined;
-          }
-        }
-        return refreshed;
-      },
+      maybeRefreshRuntimeAuthForAuthError: authController.maybeRefreshRuntimeAuthForAuthError,
       stopRuntimeAuthRefreshTimer: authController.close,
       getApiKeyInfo: () => authState.apiKeyInfo,
       setThinkLevel: (next: ThinkLevel | undefined) => {
@@ -599,6 +588,15 @@ export async function prepareEmbeddedRunTransport(input: {
         );
       },
       snapshot: () => {
+        // Scheduled and error-driven refreshes can replace only the effective endpoint.
+        // Recheck the next attempt once without changing a snapshot already in flight.
+        if (decisionModel !== models.effective) {
+          decision = resolveAttemptThinking(true);
+          decisionModel = models.effective;
+          if (retry && !decision.canRetryThinkingLevel(retry.level)) {
+            retry = undefined;
+          }
+        }
         const thinking = retry ?? decision.thinking;
         return {
           agentHarness,

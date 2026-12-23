@@ -5,6 +5,7 @@ import { setCurrentPluginMetadataSnapshot } from "../../../plugins/current-plugi
 import { loadPluginManifest } from "../../../plugins/manifest.js";
 import { clearPluginMetadataLifecycleCaches } from "../../../plugins/plugin-metadata-lifecycle.js";
 import { createPluginMetadataSnapshotFixture } from "../../../plugins/plugin-metadata.test-support.js";
+import * as providerRuntime from "../../../plugins/provider-runtime.js";
 import * as providerThinking from "../../../plugins/provider-thinking.js";
 import { createEmptyPluginRegistry } from "../../../plugins/registry-empty.js";
 import {
@@ -41,6 +42,7 @@ import { makeEmbeddedRunnerAttempt } from "../../test-helpers/embedded-agent-run
 import { createEmptyPreparedModelRuntimeFixture } from "../model.fixture.test-support.js";
 import { createEmptyAgentDiscoveryStores } from "../model.js";
 import { createRunEntryCandidatePlanner } from "../run-entry-runtime.js";
+import { RUNTIME_AUTH_REFRESH_MIN_DELAY_MS } from "./helpers.js";
 import { createModelOwnershipFixture } from "./model-setup.ownership.test-support.js";
 import { prepareEmbeddedRunRuntime } from "./runtime.js";
 import type { NativeAwareEmbeddedRunAttemptParams } from "./types.js";
@@ -242,6 +244,63 @@ describe("selected route thinking metadata at runtime preparation", () => {
     );
     return { runtime, plan, order, next };
   }
+
+  it.each(["scheduled", "auth error"] as const)(
+    "updates effort after %s moves the endpoint",
+    async (reason) => {
+      const scheduled = reason === "scheduled";
+      using exchange = vi
+        .spyOn(providerRuntime, "prepareProviderRuntimeAuth")
+        .mockResolvedValueOnce({
+          apiKey: "synthetic-first",
+          baseUrl: SUBSCRIPTION,
+          ...(scheduled ? { expiresAt: Date.now() + 30_000 } : {}),
+        })
+        .mockResolvedValueOnce({ apiKey: "synthetic-second", baseUrl: PLATFORM });
+      using policy = vi.spyOn(providerThinking, "resolveEffectiveThinkingProfile").mockReturnValue({
+        levels: [{ id: "low" }, { id: "high" }],
+        defaultLevel: "low",
+      });
+      if (scheduled) {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      }
+      try {
+        const { runtime } = await prepareEmbeddedRoute("subscription", false, true, false);
+        try {
+          const first = runtime.snapshot();
+          expect(first.effectiveModel.baseUrl).toBe(SUBSCRIPTION);
+          expect(first.thinkLevel).toBe("low");
+          runtime.setThinkLevel("high");
+          expect(runtime.snapshot().thinkLevel).toBe("high");
+          policy
+            .mockClear()
+            .mockReturnValue({ levels: [{ id: "medium" }], defaultLevel: "medium" });
+          if (scheduled) {
+            await vi.advanceTimersByTimeAsync(RUNTIME_AUTH_REFRESH_MIN_DELAY_MS);
+          } else {
+            expect(
+              await runtime.maybeRefreshRuntimeAuthForAuthError("401 invalid API key", false),
+            ).toBe(true);
+          }
+          expect(exchange).toHaveBeenCalledTimes(2);
+          const next = runtime.snapshot();
+          expect(next.effectiveModel.baseUrl).toBe(PLATFORM);
+          expect(next.thinkLevel).toBe("medium");
+          expect(next.canRetryThinkingLevel("high")).toBe(false);
+          expect(first.canRetryThinkingLevel("high")).toBe(true);
+          runtime.snapshot();
+          expect(policy).toHaveBeenCalledOnce();
+        } finally {
+          runtime.stopRuntimeAuthRefreshTimer();
+        }
+      } finally {
+        selectedHarness.id = "codex";
+        if (scheduled) {
+          vi.useRealTimers();
+        }
+      }
+    },
+  );
 
   it.each([
     [undefined, true, "medium"],

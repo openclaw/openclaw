@@ -31,10 +31,28 @@ describe("pickFallbackThinkingLevel", () => {
         allowed.has("max") ? "max" : allowed.has("low") ? "low" : undefined,
       );
       expect(pick("400 think value is not supported")).toBe(allowed.has("off") ? "off" : undefined);
+      const minimum = levels.find((level) => level !== "off" && allowed.has(level));
       expect(pick("Reasoning is mandatory for this endpoint")).toBe(
-        allowed.has("minimal") ? "minimal" : undefined,
+        minimum === "high" ? undefined : minimum,
       );
     }
+  });
+
+  it("uses the lowest eligible enabled level when the endpoint refuses off", () => {
+    expect(
+      pickFallbackThinkingLevel({
+        message: "Reasoning is mandatory for this endpoint",
+        attempted: new Set(["off"]),
+        canRetry: (level) => level === "off" || level === "low",
+      }),
+    ).toBe("low");
+    expect(
+      pickFallbackThinkingLevel({
+        message: "Reasoning is mandatory for this endpoint",
+        attempted: new Set(["off", "low"]),
+        canRetry: (level) => level === "low" || level === "high",
+      }),
+    ).toBeUndefined();
   });
 
   it("skips already attempted values", () => {
