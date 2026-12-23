@@ -1665,10 +1665,15 @@ describe("talk realtime gateway relay", () => {
     return await submitSteeredReply(text, activeRunId);
   }
 
-  function submitSteeredReply(text: string, activeRunId: string) {
+  function submitSteeredReply(
+    text: string,
+    activeRunId: string,
+    signal = new AbortController().signal,
+  ) {
     return submitTalkRealtimeRelayRunResult({
       connId: "conn-1",
       runId: "run-steered",
+      signal,
       result: { result: text },
       spoken: { activeRunId, text },
     });
@@ -1858,6 +1863,181 @@ describe("talk realtime gateway relay", () => {
       );
     },
   );
+
+  async function createSteeredPlaybackFixture(
+    withdrawToolResult = vi.fn((_callId: string) => false),
+  ) {
+    vi.useFakeTimers();
+    const submitToolResult = vi.fn<RealtimeVoiceBridge["submitToolResult"]>();
+    const acknowledgeMark = vi.fn();
+    const { session, captured, events } = await createEventRelay(
+      makeRelayTransport({ submitToolResult, acknowledgeMark, withdrawToolResult }),
+    );
+    ensureActiveRelayTurnId(session.relaySessionId);
+    consultCall(captured.request, "call-1", "call-1", "Check the storage");
+    consultCall(captured.request, "item-steered", "steered-call", "And the photos?");
+    await registerRun(session, "call-1", "run-1");
+    await registerRun(session, "steered-call", "run-steered");
+    return {
+      session,
+      request: captured.request,
+      events,
+      submitToolResult,
+      acknowledgeMark,
+      /** One second of PCM16 audio at 24 kHz. */
+      speak: () => captured.request?.onAudio(Buffer.alloc(48_000)),
+      acknowledge: (markName: string) =>
+        acknowledgeTalkRealtimeRelayMark({ ...relayTarget(session), markName }),
+      playbackMark: () => String(findEventPayload(events, "mark").markName),
+    };
+  }
+
+  it("holds a steered reply until its client played the queued audio", async () => {
+    const fixture = await createSteeredPlaybackFixture();
+    fixture.speak();
+    const submission = submitSteeredReply("Photos are added.", "run-1");
+    const activeFinal = submitResult(fixture.session, "call-1", {
+      result: "Photos are added.\n\nStorage is fine.",
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
+    fixture.acknowledge("provider-mark");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fixture.submitToolResult).not.toHaveBeenCalled();
+
+    fixture.acknowledge(fixture.playbackMark());
+    await expect(submission).resolves.toBe(true);
+    await activeFinal;
+
+    expect(fixture.submitToolResult.mock.calls).toEqual([
+      ["steered-call", { result: "Photos are added." }, undefined],
+      ["call-1", { result: "Storage is fine." }, undefined],
+    ]);
+    expect(fixture.acknowledgeMark.mock.calls).toEqual([["provider-mark"]]);
+  });
+
+  it.each([
+    { label: "cleared playback", release: "clear" },
+    { label: "a client that never acknowledges", release: "timeout" },
+  ])("releases a held steered reply after $label", async ({ release }) => {
+    const fixture = await createSteeredPlaybackFixture();
+    fixture.speak();
+    const submission = submitSteeredReply("Photos are added.", "run-1");
+    await vi.advanceTimersByTimeAsync(10_900);
+    expect(fixture.submitToolResult).not.toHaveBeenCalled();
+
+    if (release === "clear") {
+      fixture.request?.onClearAudio("barge-in");
+    } else {
+      await vi.advanceTimersByTimeAsync(200);
+    }
+
+    await expect(submission).resolves.toBe(true);
+    expect(fixture.submitToolResult).toHaveBeenCalledExactlyOnceWith(
+      "steered-call",
+      { result: "Photos are added." },
+      undefined,
+    );
+  });
+
+  it.each([
+    { label: "a stop", end: "stop", expected: true },
+    { label: "a turn cancellation", end: "cancel", expected: true },
+    { label: "a hang-up", end: "hang-up", expected: true },
+    { label: "the client's own result", end: "client", expected: true },
+    { label: "a provider failure", end: "failure", expected: false },
+  ])("drops a held steered reply after $label", async ({ end, expected }) => {
+    const fixture = await createSteeredPlaybackFixture();
+    const controller = new AbortController();
+    fixture.speak();
+    const submission = submitSteeredReply("Photos are added.", "run-1", controller.signal);
+    if (end === "stop") {
+      controller.abort();
+    } else if (end === "cancel") {
+      void cancelTurn(
+        fixture.session,
+        ensureActiveRelayTurnId(fixture.session.relaySessionId),
+        "user",
+      );
+    } else if (end === "hang-up") {
+      void stopRelay(relayTarget(fixture.session));
+    } else if (end === "client") {
+      await submitResult(fixture.session, "steered-call", { result: "" });
+      fixture.acknowledge(fixture.playbackMark());
+    } else {
+      fixture.request?.onClose?.("error");
+    }
+    await vi.advanceTimersByTimeAsync(0);
+
+    await expect(submission).resolves.toBe(expected);
+    expect(fixture.submitToolResult).not.toHaveBeenCalledWith(
+      "steered-call",
+      { result: "Photos are added." },
+      undefined,
+    );
+    expect(relaySessions.get(fixture.session.relaySessionId)?.spokenSteeredReplies).toBeUndefined();
+  });
+
+  it.each([
+    { label: "native", forced: false, withdrawn: true },
+    { label: "native already sent", forced: false, withdrawn: false },
+    { label: "forced with a native call", forced: true, withdrawn: true },
+  ])(
+    "replaces a held provider result with the cancellation on stop: $label",
+    async ({ forced, withdrawn }) => {
+      const acceptance = createDeferred();
+      const fixture = await createForcedConsultFixture(forced ? ["native-call"] : [], {
+        firstSubmission: acceptance.promise,
+      });
+      const withdrawToolResult = vi.fn((_callId: string) => {
+        acceptance.resolve();
+        return withdrawn;
+      });
+      Object.assign(fixture.bridge, { withdrawToolResult });
+      const callId = forced ? fixture.callId : "steered-call";
+      const providerCallId = forced ? "native-call" : "steered-call";
+      if (!forced) {
+        consultCall(fixture.bridgeRequest, "item-steered", callId, "And the photos?");
+      }
+      await registerRun(fixture.session, callId, "run-steered");
+      const controller = new AbortController();
+      const submission = submitSteeredReply("Photos are added.", "run-active", controller.signal);
+      expect(fixture.submitToolResult).toHaveBeenCalledOnce();
+
+      controller.abort();
+      const joined = submitResult(fixture.session, callId, { result: "" });
+      await expect(submission).resolves.toBe(true);
+      await joined;
+
+      expect(withdrawToolResult).toHaveBeenCalledExactlyOnceWith(providerCallId);
+      expect(fixture.submitToolResult.mock.calls.slice(1)).toEqual(
+        withdrawn ? [[providerCallId, CANCELLED_RESULT, undefined]] : [],
+      );
+      expect(fixture.sendUserMessage).not.toHaveBeenCalledWith(
+        expect.stringContaining("Photos are added."),
+      );
+      expect(eventPayloads(fixture.events, "toolResult", callId).at(-1)).toMatchObject({
+        talkEvent: { final: true, payload: { result: CANCELLED_RESULT } },
+      });
+      expect(hasTalkRealtimeRelayRunCall("conn-1", "run-steered")).toBe(false);
+      expect(
+        relaySessions.get(fixture.session.relaySessionId)?.spokenSteeredReplies,
+      ).toBeUndefined();
+    },
+  );
+
+  it("does not fail the client when a continuity reset drops a pending result", async () => {
+    const acceptance = createDeferred();
+    const submitToolResult = vi.fn<RealtimeVoiceBridge["submitToolResult"]>();
+    submitToolResult.mockReturnValueOnce(acceptance.promise);
+    const { captured, session } = await createRunRelay({ submitToolResult });
+    consultCall(captured.request, "call-1", "call-1", "Check the storage");
+    const submission = submitResult(session, "call-1", { result: "Storage is fine." });
+
+    resetContinuity(captured.request);
+    acceptance.reject(new Error("context lost"));
+
+    await expect(submission).resolves.toBeUndefined();
+  });
 
   it("leaves the call to the client when the provider rejects the run result", async () => {
     const submitToolResult = vi.fn<RealtimeVoiceBridge["submitToolResult"]>();

@@ -1,4 +1,5 @@
 import { buildRealtimeVoiceAgentCancelProviderResult } from "../../../talk/agent-run-control-shared.js";
+import type { InternalRealtimeVoiceBridge } from "../../../talk/provider-internal.js";
 import type { RealtimeVoiceToolResultOptions } from "../../../talk/provider-types.js";
 import {
   broadcastToOwner,
@@ -7,6 +8,9 @@ import {
   resolveRelayProviderToolCallId,
   type RelaySession,
 } from "./state.js";
+
+export const CANCELLED_CONSULT_MESSAGE =
+  "OpenClaw cancelled this consult before completion. Do not restart it.";
 
 export function suppressedToolResultOptions(
   session: RelaySession,
@@ -78,11 +82,45 @@ export function trackToolResultCompletion(
   return tracked;
 }
 
+/** Submits a result; an abort replaces it with the cancellation while the provider still holds it. */
+function submitReplaceableProviderToolResult(params: {
+  session: RelaySession;
+  providerCallId: string;
+  result: unknown;
+  options?: RealtimeVoiceToolResultOptions;
+  signal?: AbortSignal;
+}): void | Promise<void> {
+  const { session, providerCallId, signal } = params;
+  const submitCancellation = () =>
+    session.bridge.submitToolResult(
+      providerCallId,
+      buildRealtimeVoiceAgentCancelProviderResult(CANCELLED_CONSULT_MESSAGE),
+      suppressedToolResultOptions(session),
+    );
+  if (signal?.aborted) {
+    return submitCancellation();
+  }
+  const submission = session.bridge.submitToolResult(providerCallId, params.result, params.options);
+  if (!submission || !signal) {
+    return submission;
+  }
+  const bridge: InternalRealtimeVoiceBridge = session.bridge.bridge;
+  let withdrawn = false;
+  const withdraw = () => {
+    withdrawn = bridge.withdrawToolResult?.(providerCallId) === true;
+  };
+  signal.addEventListener("abort", withdraw, { once: true });
+  return submission
+    .finally(() => signal.removeEventListener("abort", withdraw))
+    .then(() => (withdrawn ? submitCancellation() : undefined));
+}
+
 export function submitFinalProviderToolResult(params: {
   session: RelaySession;
   callId: string;
   result: unknown;
   options?: RealtimeVoiceToolResultOptions;
+  signal?: AbortSignal;
   onAccepted?: () => void;
 }): void | Promise<void> {
   const epoch = params.session.toolResultEpoch;
@@ -100,8 +138,7 @@ export function submitFinalProviderToolResult(params: {
   if (pending) {
     return pending;
   }
-  const submit = () =>
-    params.session.bridge.submitToolResult(providerCallId, params.result, params.options);
+  const submit = () => submitReplaceableProviderToolResult({ ...params, providerCallId });
   const working = params.session.pendingWorkingToolResults.get(params.callId);
   const submitAfterWorking = async () => {
     if (relaySessions.get(params.session.id) !== params.session) {
@@ -114,9 +151,7 @@ export function submitFinalProviderToolResult(params: {
       const cancellationEpoch = params.session.toolResultEpoch;
       await params.session.bridge.submitToolResult(
         providerCallId,
-        buildRealtimeVoiceAgentCancelProviderResult(
-          "OpenClaw cancelled this consult before completion. Do not restart it.",
-        ),
+        buildRealtimeVoiceAgentCancelProviderResult(CANCELLED_CONSULT_MESSAGE),
         suppressedToolResultOptions(params.session),
       );
       if (
@@ -153,11 +188,23 @@ export function submitFinalProviderToolResult(params: {
     accept();
     return;
   }
-  const completion = submission.then((submitted) => {
-    if (submitted !== false) {
-      accept();
-    }
-  });
+  const completion = submission.then(
+    (submitted) => {
+      if (submitted !== false) {
+        accept();
+      }
+    },
+    (error: unknown) => {
+      // A provider that lost its context cannot take the reply, but the call goes on without it.
+      if (
+        relaySessions.get(params.session.id) !== params.session ||
+        params.session.toolResultEpoch === epoch ||
+        params.session.toolCalls.hasCancelled(params.callId)
+      ) {
+        throw error;
+      }
+    },
+  );
   return trackToolResultCompletion(
     params.session.pendingProviderToolResults,
     params.callId,

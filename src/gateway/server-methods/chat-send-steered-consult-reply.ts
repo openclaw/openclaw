@@ -275,6 +275,7 @@ export function beginSteeredConsultReply(params: {
       const submission = submitTalkRealtimeRelayRunResult({
         connId,
         runId: consultRunId,
+        signal: abortSignal,
         result:
           settled.kind === "text"
             ? { result: settled.text }

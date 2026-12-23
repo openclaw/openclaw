@@ -34,6 +34,7 @@ import {
   registerTalkRealtimeRelayAgentRun,
   prepareTalkRealtimeRelayAgentControl,
 } from "./operations.js";
+import { RelayPlaybackBoundary } from "./playback.js";
 import { submitFinalProviderToolResult, suppressedToolResultOptions } from "./provider-results.js";
 import {
   pruneInactiveRelayAgentRuns,
@@ -132,9 +133,11 @@ export function createTalkRealtimeRelaySession(
     const relay = relayRef.current;
     return relay && relaySessions.get(relay.id) === relay ? relay : undefined;
   };
+  const playback = new RelayPlaybackBoundary((markName) => emit({ type: "mark", markName }));
   const clearPlayback = (reason?: RelayClearReason) => {
     const turnId = playbackTurnId;
     playbackTurnId = undefined;
+    playback.release();
     const audioReason = reason === "session.continuity.reset" ? "clear" : (reason ?? "clear");
     emit(
       { type: "clear", ...(reason ? { reason } : {}) },
@@ -282,6 +285,7 @@ export function createTalkRealtimeRelaySession(
             Math.min(offset + RELAY_OUTPUT_AUDIO_FRAME_BYTES, audio.byteLength),
           );
           playbackTurnId = outputTurnId;
+          playback.queued(frame.byteLength);
           emit(
             {
               type: "audio",
@@ -336,6 +340,7 @@ export function createTalkRealtimeRelaySession(
         }
         playbackTurnId = undefined;
         if (talkEvent) {
+          playback.release();
           emit({
             type: "clear",
             talkEvent,
@@ -629,6 +634,7 @@ export function createTalkRealtimeRelaySession(
     harness,
     capabilities: params.capabilities,
     outputOwnership,
+    playback,
     sessionTarget: params.sessionTarget,
     expiresAtMs,
     cleanupTimer: setTimeout(() => {

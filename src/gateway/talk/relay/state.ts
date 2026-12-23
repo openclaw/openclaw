@@ -29,6 +29,7 @@ import type { GatewayRequestContext } from "../../server-methods/shared-types.js
 import type { TalkClientRunAuthority } from "../client-run-authority.js";
 import type { TalkAgentConsultAuthority } from "../client-tool-authority.js";
 import type { PreparedTalkSessionTarget } from "../session-target.types.js";
+import type { RelayPlaybackBoundary } from "./playback.js";
 import type { RelayToolCallLedger } from "./tool-call-ledger.js";
 
 export const RELAY_SESSION_TTL_MS = 30 * 60 * 1000;
@@ -94,6 +95,7 @@ export type ForcedTerminalProviderResult = {
   turnId: string;
   epoch: number;
   nativeCallIds?: readonly string[];
+  signal?: AbortSignal;
 };
 
 export type RelayAgentControlProviderSubmission = {
@@ -286,12 +288,14 @@ export type RelaySession = {
   harness: RealtimeVoiceSessionHarness;
   capabilities?: InternalRealtimeVoiceProviderCapabilities;
   outputOwnership: TalkRealtimeRelayOutputOwnership;
+  playback: RelayPlaybackBoundary;
   sessionTarget: PreparedTalkSessionTarget;
   expiresAtMs: number;
   cleanupTimer: ReturnType<typeof setTimeout>;
   activeAgentRuns: Map<string, RelayAgentRun>;
   unspokenAnswers?: Map<string, (writer: ClientVoiceSessionWriter) => Promise<void>>;
   spokenSteeredReplies?: Map<string, Set<string>>;
+  pendingSteeredReplies?: Map<string, Promise<unknown>>;
   provider: string;
   activeAgentToolCalls: Map<string, RelayAgentRunRegistration>;
   toolCalls: RelayToolCallLedger;

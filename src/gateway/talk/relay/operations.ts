@@ -39,6 +39,7 @@ import {
   submitRelayAgentControlProviderResults,
 } from "./forced-consults.js";
 import {
+  CANCELLED_CONSULT_MESSAGE,
   broadcastToolResultToOwner,
   clearRelayAgentToolCall,
   completeAfterToolResultSubmissions,
@@ -193,6 +194,7 @@ function finishRelaySessionClose(
   session.transcriptReadiness.close();
   session.harness.close();
   session.outputOwnership.drain?.resolve();
+  session.playback.release();
   relaySessions.delete(session.id);
   drainingRelaySessions.add(session);
   forgetUnifiedTalkSession(session.id);
@@ -303,7 +305,10 @@ export function acknowledgeTalkRealtimeRelayMark(params: {
   connId: string;
   markName: string;
 }): void {
-  getRelaySession(params.relaySessionId, params.connId).bridge.acknowledgeMark(params.markName);
+  const session = getRelaySession(params.relaySessionId, params.connId);
+  if (!session.playback.acknowledge(params.markName)) {
+    session.bridge.acknowledgeMark(params.markName);
+  }
 }
 
 type RelayToolResultParams = {
@@ -312,6 +317,7 @@ type RelayToolResultParams = {
   callId: string;
   result: unknown;
   options?: RealtimeVoiceToolResultOptions;
+  signal?: AbortSignal;
 };
 
 export function submitTalkRealtimeRelayToolResult(
@@ -321,6 +327,14 @@ export function submitTalkRealtimeRelayToolResult(
   const runId = session.activeAgentToolCalls.get(params.callId)?.run.runId;
   if (!runId || params.options?.willContinue === true) {
     return submitRelayToolResult(params);
+  }
+  const pendingReplies = session.pendingSteeredReplies?.get(runId);
+  if (pendingReplies && !session.toolCalls.hasCancelled(params.callId)) {
+    return pendingReplies.then(() =>
+      relaySessions.get(session.id) === session
+        ? submitTalkRealtimeRelayToolResult(params)
+        : undefined,
+    );
   }
   const spoken = removeSpokenSteeredReplies(
     params.result,
@@ -360,40 +374,62 @@ export function hasTalkRealtimeRelayRunCall(connId: string, runId: string): bool
   return relayCallsForRun(connId, runId).length > 0;
 }
 
+/** The browser holds its own final results the same way before it submits them. */
+function waitForRelayOutput(session: RelaySession, signal: AbortSignal): void | Promise<void> {
+  const drain =
+    session.outputOwnership.phase === "cancelling" ? session.outputOwnership.drain : undefined;
+  return drain
+    ? drain.promise.then(() => session.playback.wait(signal))
+    : session.playback.wait(signal);
+}
+
 /** Resolves once the provider settled every call; false if a live relay rejected one. */
 export async function submitTalkRealtimeRelayRunResult(params: {
   connId: string;
   runId: string;
   result: unknown;
+  signal: AbortSignal;
   spoken?: { activeRunId: string; text: string };
 }): Promise<boolean> {
-  const { connId, spoken } = params;
-  const submissions = relayCallsForRun(connId, params.runId).map(async ({ session, callId }) => {
+  const { connId, signal, spoken } = params;
+  const submit = async ({ session, callId }: { session: RelaySession; callId: string }) => {
     const epoch = session.toolResultEpoch;
-    const superseded =
+    const isSuperseded = () =>
       session.pendingFinalToolResults.has(callId) || session.toolCalls.hasCancelled(callId);
     // Forced consults speak a capped prompt, so a longer reply was not heard in full.
     const cut =
       isForcedConsultCall(session, callId) &&
       (spoken?.text.length ?? 0) > FORCED_CONSULT_RESULT_MAX_CHARS;
+    // A hung-up call or a cancelled turn no longer expects this reply.
+    const obsolete = () =>
+      session.closing?.reason === "completed" || session.toolResultEpoch !== epoch;
+    const outputSettled = isSuperseded() ? undefined : waitForRelayOutput(session, signal);
+    if (outputSettled) {
+      await outputSettled;
+      if (signal.aborted || obsolete() || session.toolCalls.isAgentCompleted(callId)) {
+        return true;
+      }
+    }
+    const superseded = isSuperseded();
     try {
       await submitTalkRealtimeRelayToolResult({
         relaySessionId: session.id,
         connId,
         callId,
         result: params.result,
+        signal,
       });
     } catch (error) {
       session.context.logGateway.warn(
         `failed to submit steered consult reply to realtime relay: ${formatError(error)}`,
       );
-      // A hung-up call or a cancelled turn no longer expects this reply.
-      return session.closing?.reason === "completed" || session.toolResultEpoch !== epoch;
+      return signal.aborted || obsolete();
     }
     if (
       spoken &&
       !cut &&
       !superseded &&
+      !signal.aborted &&
       session.toolResultEpoch === epoch &&
       session.toolCalls.isAgentCompleted(callId)
     ) {
@@ -404,8 +440,27 @@ export async function submitTalkRealtimeRelayRunResult(params: {
       );
     }
     return true;
-  });
+  };
+  const submissions = relayCallsForRun(connId, params.runId).map((call) =>
+    spoken ? trackSteeredReply(call.session, spoken.activeRunId, submit(call)) : submit(call),
+  );
   return (await Promise.all(submissions)).every(Boolean);
+}
+
+/** The active run's own answer waits for this reply, so that it can leave out what was spoken. */
+function trackSteeredReply(
+  session: RelaySession,
+  activeRunId: string,
+  submission: Promise<boolean>,
+): Promise<boolean> {
+  const replies = (session.pendingSteeredReplies ??= new Map<string, Promise<unknown>>());
+  const pending = Promise.allSettled([replies.get(activeRunId), submission]).then(() => {
+    if (replies.get(activeRunId) === pending) {
+      replies.delete(activeRunId);
+    }
+  });
+  replies.set(activeRunId, pending);
+  return submission;
 }
 
 function submitRelayToolResult(params: RelayToolResultParams): void | Promise<void> {
@@ -435,14 +490,13 @@ function submitRelayToolResult(params: RelayToolResultParams): void | Promise<vo
     return submitForcedTalkRealtimeRelayToolResult(session, forcedConsult, {
       result: params.result,
       options: params.options,
+      signal: params.signal,
     });
   }
 
   if (cancelledAgentCall) {
     const cancellationEpoch = session.toolResultEpoch;
-    const providerResult = buildRealtimeVoiceAgentCancelProviderResult(
-      "OpenClaw cancelled this consult before completion. Do not restart it.",
-    );
+    const providerResult = buildRealtimeVoiceAgentCancelProviderResult(CANCELLED_CONSULT_MESSAGE);
     const submitCancellation = () => {
       if (
         relaySessions.get(session.id) !== session ||
@@ -489,7 +543,9 @@ function submitRelayToolResult(params: RelayToolResultParams): void | Promise<vo
     broadcastToolResultToOwner(session, {
       callId: params.callId,
       turnId,
-      result: params.result,
+      result: params.signal?.aborted
+        ? buildRealtimeVoiceAgentCancelProviderResult(CANCELLED_CONSULT_MESSAGE)
+        : params.result,
       final,
     });
   };
@@ -499,6 +555,7 @@ function submitRelayToolResult(params: RelayToolResultParams): void | Promise<vo
       callId: params.callId,
       result: params.result,
       options: params.options,
+      signal: params.signal,
       onAccepted,
     });
     return trackToolResultCompletion(session.pendingFinalToolResults, params.callId, completion);
@@ -759,9 +816,7 @@ export async function cancelTalkRealtimeRelayTurn(params: {
   for (const { handle, nativeCallIds } of forcedConsults) {
     session.harness.forcedConsults.markCancelled(handle);
     session.forcedTerminalProviderResults.set(handle.id, {
-      result: buildRealtimeVoiceAgentCancelProviderResult(
-        "OpenClaw cancelled this consult before completion. Do not restart it.",
-      ),
+      result: buildRealtimeVoiceAgentCancelProviderResult(CANCELLED_CONSULT_MESSAGE),
       options: suppressedToolResultOptions(session),
       turnId,
       epoch: terminalEpoch,
@@ -771,6 +826,7 @@ export async function cancelTalkRealtimeRelayTurn(params: {
   session.outputOwnership.phase = "cancelling";
   session.outputOwnership.turnId = turnId;
   const cancellationDrained = (session.outputOwnership.drain = createDeferredCore());
+  session.playback.release();
   retireRelayAgentRuns(session, reason);
   cancelRelayTurn(session, turnId, reason);
   scheduleRelayCancellationDeadline(session, { turnId, reason, terminalEpoch });

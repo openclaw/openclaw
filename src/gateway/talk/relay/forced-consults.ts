@@ -10,6 +10,7 @@ import { readSpeakableRealtimeVoiceToolResult } from "../../../talk/consult-ques
 import type { RealtimeVoiceForcedConsultHandle } from "../../../talk/forced-consult-coordinator.js";
 import type { RealtimeVoiceToolResultOptions } from "../../../talk/provider-types.js";
 import {
+  CANCELLED_CONSULT_MESSAGE,
   broadcastToolResultToOwner,
   clearRelayAgentToolCall,
   completeAfterToolResultSubmissions,
@@ -224,6 +225,7 @@ function drainForcedTerminalProviderResults(
           callId,
           result: terminal.result,
           options: terminal.options,
+          signal: terminal.signal,
         }),
       )
       .filter((submission): submission is Promise<void> => submission !== undefined);
@@ -307,6 +309,7 @@ export function submitForcedTalkRealtimeRelayToolResult(
   params: {
     result: unknown;
     options?: RealtimeVoiceToolResultOptions;
+    signal?: AbortSignal;
   },
 ): void | Promise<void> {
   const callId = forcedConsult.id;
@@ -318,9 +321,7 @@ export function submitForcedTalkRealtimeRelayToolResult(
     throw new Error("Cancelled realtime consult is missing its original turn");
   }
   if (cancelled) {
-    const providerResult = buildRealtimeVoiceAgentCancelProviderResult(
-      "OpenClaw cancelled this consult before completion. Do not restart it.",
-    );
+    const providerResult = buildRealtimeVoiceAgentCancelProviderResult(CANCELLED_CONSULT_MESSAGE);
     const existing = session.forcedTerminalProviderResults.get(forcedConsult.id);
     const terminal: ForcedTerminalProviderResult =
       existing?.epoch === session.toolResultEpoch
@@ -381,6 +382,7 @@ export function submitForcedTalkRealtimeRelayToolResult(
     options: providerOptions ?? (params.options?.preferSilent ? { preferSilent: true } : undefined),
     turnId,
     epoch: session.toolResultEpoch,
+    signal: params.signal,
   };
   session.forcedTerminalProviderResults.set(forcedConsult.id, terminal);
   const submission = drainForcedTerminalProviderResults(session, forcedConsult, terminal);
@@ -388,19 +390,26 @@ export function submitForcedTalkRealtimeRelayToolResult(
     if (session.toolResultEpoch !== terminal.epoch) {
       return;
     }
-    session.harness.forcedConsults.markDelivered(forcedConsult);
+    const aborted = params.signal?.aborted === true;
+    if (aborted) {
+      session.harness.forcedConsults.markCancelled(forcedConsult);
+    } else {
+      session.harness.forcedConsults.markDelivered(forcedConsult);
+    }
     clearRelayAgentToolCall(session, callId);
     if (!session.toolCalls.markAgentCompleted([callId])) {
       return;
     }
     const hasNativeCalls = session.harness.forcedConsults.nativeCallIds(forcedConsult).length > 0;
-    if (!suppressResponse && text && (!hasNativeCalls || providerOptions)) {
+    if (!aborted && !suppressResponse && text && (!hasNativeCalls || providerOptions)) {
       session.bridge.sendUserMessage(buildForcedConsultSpeechPrompt(text));
     }
     broadcastToolResultToOwner(session, {
       callId,
       turnId,
-      result: params.result,
+      result: aborted
+        ? buildRealtimeVoiceAgentCancelProviderResult(CANCELLED_CONSULT_MESSAGE)
+        : params.result,
       forced: true,
       final: true,
     });

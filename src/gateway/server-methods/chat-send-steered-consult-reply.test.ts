@@ -132,7 +132,12 @@ describe("steered realtime Talk consult reply", () => {
     emit("lifecycle", { phase: "end" });
 
     expect(submissions("consult-1")).toEqual([
-      { connId: "talk-conn", runId: "consult-1", result: { result: "I'll add the photos too." } },
+      {
+        connId: "talk-conn",
+        runId: "consult-1",
+        signal: expect.any(AbortSignal),
+        result: { result: "I'll add the photos too." },
+      },
     ]);
   });
 
@@ -339,7 +344,10 @@ describe("steered realtime Talk consult reply", () => {
     emit("tool", { phase: "start" });
     await vi.waitFor(() => expect(submissions("consult-stopped-pending")).toHaveLength(1));
 
+    const { signal } = vi.mocked(submitTalkRealtimeRelayRunResult).mock.lastCall![0];
+    expect(signal.aborted).toBe(false);
     controller.abort();
+    expect(signal.aborted).toBe(true);
     await settledResults("consult-stopped-pending");
     expect(deliveryErrors.get("consult-stopped-pending")).toBeUndefined();
     submission.resolve(false);
