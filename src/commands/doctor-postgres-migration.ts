@@ -13,8 +13,10 @@ import {
   capturePostgresBackup,
   fingerprintPostgresBackup,
   prunePostgresSchemaCaptures,
+  retiringPostgresCapturePath,
   verifyMatchedPostgresBackup,
 } from "../snapshot/database-backup.js";
+import { readSnapshotExportEnvelope } from "../snapshot/export-envelope.js";
 import {
   classifyDoctorMigrationBackupPath,
   doctorMigrationBackupPath,
@@ -26,6 +28,7 @@ async function retireExpiredServerCaptures(params: {
   sourcePath: string;
   newest: string;
   storeId: string;
+  retained: Map<string, string>;
   retention: DoctorPostgresRetention;
   assertCurrent: () => Promise<void>;
   removed: string[];
@@ -36,14 +39,18 @@ async function retireExpiredServerCaptures(params: {
   const first = originals.get(storeId) ?? newest;
   if (first !== newest) {
     const original = await verifyMatchedPostgresBackup(first, "exact");
-    if (original.carrier !== "postgres-schema" || original.source.storeId !== storeId) {
+    if (
+      !original.schema ||
+      original.source.storeId !== storeId ||
+      params.retained.get(first) !== original.schema
+    ) {
       throw new Error("The protected original recovery capture changed.");
     }
   }
   originals.set(storeId, first);
   const protectedNames = new Set([path.basename(first), path.basename(newest)]);
   const folder = path.dirname(sourcePath);
-  const captures: { directory: string; createdAt: number }[] = [];
+  const captures: { directory: string; schema: string; createdAt: number }[] = [];
   for (const entry of await fs.readdir(folder, { withFileTypes: true })) {
     const directory = path.join(folder, entry.name);
     if (
@@ -54,26 +61,53 @@ async function retireExpiredServerCaptures(params: {
       continue;
     }
     try {
-      const verified = await verifyMatchedPostgresBackup(directory, "exact");
-      if (verified.carrier === "postgres-schema" && verified.source.storeId === storeId) {
-        captures.push({ directory, createdAt: Date.parse(verified.createdAt) });
+      const envelope = await readSnapshotExportEnvelope(directory);
+      if (
+        envelope.engine !== "postgres" ||
+        envelope.manifest.carrier !== "postgres-schema" ||
+        envelope.manifest.source.storeId !== storeId
+      ) {
+        continue;
       }
+      const verified = await verifyMatchedPostgresBackup(directory, "exact");
+      if (
+        !verified.schema ||
+        verified.source.storeId !== storeId ||
+        params.retained.get(directory) !== verified.schema
+      ) {
+        throw new Error(
+          "The marked PostgreSQL recovery schema is missing or does not match this capture.",
+        );
+      }
+      captures.push({
+        directory,
+        schema: verified.schema,
+        createdAt: Date.parse(verified.createdAt),
+      });
     } catch (error) {
       warn(directory, error);
     }
   }
   const now = Date.now();
   captures.sort((a, b) => b.createdAt - a.createdAt || a.directory.localeCompare(b.directory));
-  for (const [index, { directory, createdAt }] of captures.entries()) {
+  for (const [index, { directory, schema, createdAt }] of captures.entries()) {
     if (
       (limits.maxEntries === undefined || index + protectedNames.size < limits.maxEntries) &&
       (limits.maxAgeDays === undefined || now - createdAt <= limits.maxAgeDays * DAY_MS)
     ) {
       continue;
     }
-    await params.assertCurrent();
     try {
-      await fs.rm(directory, { recursive: true });
+      const files = await fs.readdir(directory);
+      if (
+        files.length !== 2 ||
+        !files.includes("manifest.json") ||
+        !files.includes("anchor.sqlite")
+      ) {
+        throw new Error("Unexpected files in PostgreSQL recovery capture.");
+      }
+      await params.assertCurrent();
+      await fs.rename(directory, retiringPostgresCapturePath(directory, schema));
       params.removed.push(directory);
     } catch (error) {
       warn(directory, error);
@@ -123,16 +157,24 @@ export async function backupDoctorPostgresMigration(
       `Could not clean up PostgreSQL recovery captures for ${target}: ${formatErrorMessage(error)}. The next Doctor capture of this store retries it.`,
     );
   };
-  const prune = async () => {
+  const retention = input.serverRecoveryCaptures
+    ? updateDoctorMigrationContext.getStore()?.postgresRetention
+    : undefined;
+  const retained = retention ? new Map<string, string>() : undefined;
+  const prune = async (inventory?: Map<string, string>) => {
     await prunePostgresSchemaCaptures(config, {
       ...anchor,
       directoryPrefix: prefix,
       assertCurrent,
       dropped: pruned,
-    }).catch((error: unknown) => warn(sourcePath, error));
+      retained: inventory,
+    }).catch((error: unknown) => {
+      inventory?.clear();
+      warn(sourcePath, error);
+    });
     await assertCurrent();
   };
-  await prune();
+  await prune(retained);
   const before = hasUpdateDoctorMigrationCapture()
     ? undefined
     : await fingerprintPostgresBackup(sourcePath, config);
@@ -156,14 +198,14 @@ export async function backupDoctorPostgresMigration(
   ) {
     throw new Error(`PostgreSQL changed during its pre-migration backup: ${sourcePath}`);
   }
-  const retention = updateDoctorMigrationContext.getStore()?.postgresRetention;
-  if (manifest.carrier === "postgres-schema" && retention) {
+  if (manifest.carrier === "postgres-schema" && retention && retained) {
     await verifyMatchedPostgresBackup(directory, "exact", anchor);
     await assertCurrent();
     await retireExpiredServerCaptures({
       sourcePath,
       newest: directory,
       storeId: anchor.storeId,
+      retained,
       retention,
       assertCurrent,
       removed: retired,

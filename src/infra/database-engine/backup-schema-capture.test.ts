@@ -627,12 +627,12 @@ it.skipIf(!connection)("keeps the new Doctor capture and warns when retention cl
     await dateCapture(oldest.directory, "2000-01-01T00:00:00.000Z");
     await dateCapture(older.directory, "2000-02-01T00:00:00.000Z");
     await dateCapture(recent.directory, "2000-03-01T00:00:00.000Z");
-    const rm = fs.rm;
-    const refused = vi.spyOn(fs, "rm").mockImplementation(async (target, options) => {
+    const rename = fs.rename;
+    const refused = vi.spyOn(fs, "rename").mockImplementation(async (target, destination) => {
       if (String(target) === oldest.directory) {
         throw Object.assign(new Error("permission denied"), { code: "EACCES" });
       }
-      return rm(target, options);
+      return rename(target, destination);
     });
     let newest: Awaited<ReturnType<typeof capture>>;
     try {
@@ -743,7 +743,9 @@ it.skipIf(!connection).each(["clock reversal", "timestamp tie", "third capture",
     }),
 );
 
-it.skipIf(!connection).each(["pending", "anchor", "timestamp", "unreadable"])(
+it
+  .skipIf(!connection)
+  .each(["pending", "anchor", "timestamp", "unreadable", "missing schema", "wrong marker"])(
   "does not count or retire an unverifiable %s capture",
   (failure) =>
     withSeededWorkboard(async (seeded) => {
@@ -756,6 +758,10 @@ it.skipIf(!connection).each(["pending", "anchor", "timestamp", "unreadable"])(
         await fs.appendFile(path.join(bad.directory, "anchor.sqlite"), "invalid artifact");
       } else if (failure === "timestamp") {
         await dateCapture(bad.directory, "not-a-date");
+      } else if (failure === "missing schema") {
+        await seeded.client.query(`DROP SCHEMA "${bad.schema}" CASCADE`);
+      } else if (failure === "wrong marker") {
+        await seeded.client.query(`COMMENT ON SCHEMA "${bad.schema}" IS NULL`);
       } else {
         const manifest = path.join(bad.directory, "manifest.json");
         await fs.rename(manifest, path.join(bad.directory, "unavailable.json"));
@@ -767,9 +773,43 @@ it.skipIf(!connection).each(["pending", "anchor", "timestamp", "unreadable"])(
       expect(newest.cleanupWarnings).toEqual([expect.stringContaining(bad.directory)]);
       for (const copy of [good, bad, newest]) {
         expect(await present(copy.directory)).toBe(true);
-        expect(await schemaExists(seeded.client, copy.schema)).toBe(true);
+        expect(await schemaExists(seeded.client, copy.schema)).toBe(
+          copy !== bad || failure !== "missing schema",
+        );
       }
     }),
+);
+
+it.skipIf(!connection)("finishes a partially removed retired capture on retry", () =>
+  withSeededWorkboard(async (seeded) => {
+    const old = await captureDoctorServer(seeded);
+    await dateCapture(old.directory, "2000-01-01T00:00:00.000Z");
+    const run = () => withDoctorRetention({ maxAgeDays: 1 }, () => captureDoctorServer(seeded));
+    const unlink = fs.unlink;
+    const refuse = vi.spyOn(fs, "unlink").mockImplementation(async (file) => {
+      if (
+        String(file).startsWith(old.directory) &&
+        path.basename(String(file)) === "anchor.sqlite"
+      ) {
+        throw new Error("anchor is busy");
+      }
+      return unlink(file);
+    });
+    try {
+      expect((await run()).cleanupWarnings).toEqual([expect.stringContaining("anchor is busy")]);
+      expect(await present(old.directory)).toBe(false);
+      expect(await schemaExists(seeded.client, old.schema)).toBe(true);
+    } finally {
+      refuse.mockRestore();
+    }
+    expect((await run()).cleanupWarnings).toEqual([]);
+    expect(await schemaExists(seeded.client, old.schema)).toBe(false);
+    expect(
+      (await fs.readdir(path.dirname(old.directory))).some((name) =>
+        name.startsWith(path.basename(old.directory)),
+      ),
+    ).toBe(false);
+  }),
 );
 
 it.skipIf(!connection)(
@@ -843,9 +883,9 @@ it.skipIf(!connection)("does not retire another directory or schema after custod
     ];
     let owned = true;
     const removed: string[] = [];
-    const rm = fs.rm;
-    const lose = vi.spyOn(fs, "rm").mockImplementation(async (file, options) => {
-      await rm(file, options);
+    const rename = fs.rename;
+    const lose = vi.spyOn(fs, "rename").mockImplementation(async (file, destination) => {
+      await rename(file, destination);
       if (prior.some((copy) => copy.directory === String(file))) {
         removed.push(String(file));
         owned = false;

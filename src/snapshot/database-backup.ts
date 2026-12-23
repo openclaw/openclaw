@@ -28,7 +28,11 @@ import { resolveDefaultSecretProviderAlias } from "../secrets/ref-contract.js";
 import type { BackupTask, Capture, Restore } from "./database-backup.operations.js";
 import type { PostgresExportEnvelope } from "./export-envelope.js";
 import type { GitBackupIdentity, GitBackupManifest } from "./git-backup-codec.js";
-export { captureDatabaseArtifact, assertDatabaseArtifact } from "./database-backup-core.worker.js";
+export {
+  captureDatabaseArtifact,
+  assertDatabaseArtifact,
+  retiringPostgresCapturePath,
+} from "./database-backup-core.worker.js";
 export {
   inspectPostgresUpgrade,
   verifyMatchedPostgresBackup,

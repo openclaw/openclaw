@@ -290,6 +290,10 @@ export async function discardPostgresNamespace(client: Client, namespace: string
   await client.query(`DROP SCHEMA IF EXISTS "${namespace}" CASCADE`);
 }
 
+export function retiringPostgresCapturePath(directory: string, schema: string) {
+  return `${directory}.retiring-${schema}`;
+}
+
 export async function pruneOrphanedPostgresCaptures(
   client: Client,
   params: {
@@ -298,6 +302,7 @@ export async function pruneOrphanedPostgresCaptures(
     directoryPrefix: string;
     assertCurrent: () => void | Promise<void>;
     dropped?: string[];
+    retained?: Map<string, string>;
   },
 ) {
   const marked = await client.query<{ schema: string; note: string }>(
@@ -325,13 +330,31 @@ export async function pruneOrphanedPostgresCaptures(
       continue;
     }
     const directory = `${params.directoryPrefix}${capture.captureId}.postgres.bak`;
-    if (await fs.lstat(directory).catch(ignoreMissingPath)) {
+    const existing = await fs.lstat(directory).catch(ignoreMissingPath);
+    if (existing && !params.retained) {
       continue;
     }
     const meta = await client.query<{ store_id: string }>(
       `SELECT store_id FROM "${schema}".openclaw_schema_meta`,
     );
     if (meta.rows.length === 1 && meta.rows[0]!.store_id === params.storeId) {
+      if (existing) {
+        params.retained?.set(directory, schema);
+        continue;
+      }
+      const retired = retiringPostgresCapturePath(directory, schema);
+      const pending = await fs.lstat(retired).catch(ignoreMissingPath);
+      if (pending) {
+        if (!pending.isDirectory()) {
+          throw new Error(`Unexpected PostgreSQL retirement path: ${retired}`);
+        }
+        for (const file of ["manifest.json", "anchor.sqlite"]) {
+          await params.assertCurrent();
+          await fs.unlink(path.join(retired, file)).catch(ignoreMissingPath);
+        }
+        await params.assertCurrent();
+        await fs.rmdir(retired);
+      }
       await params.assertCurrent();
       await discardPostgresNamespace(client, schema);
       dropped.push(schema);
