@@ -24,6 +24,7 @@ import {
 import { createTestConfigSnapshot } from "../commands/test-runtime-config-helpers.js";
 import type { OpenClawConfig } from "../config/config.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import { prepareRealInstallMetadata } from "./install-persistence.test-support.js";
 import type { PluginInstallRuntimeDeferral } from "./install-runtime-batch.js";
 import { hasRetainedManagedNpmInstallMarker } from "./managed-npm-retention.js";
@@ -621,3 +622,85 @@ it("keeps sensitive install details appropriate for the management audience", as
   expect(runtimeText).toContain(configuredSource);
   expect(runtimeText).toContain(install.installPath);
 });
+it.each([
+  [undefined, undefined, "openclaw plugins doctor"],
+  ["default", undefined, "openclaw --profile default plugins doctor"],
+  ["work", undefined, "openclaw --profile work plugins doctor"],
+  [undefined, "demo", "openclaw --container demo plugins doctor"],
+])(
+  "scopes shadowed-source repair hints (profile=%s, container=%s)",
+  async (profile, container, command) => {
+    const warn = vi.fn();
+    const config = mockEnabledPlugin("discord");
+    mockActiveSource("discord", "/tmp/openclaw/config-selected/discord/index.js");
+
+    await withEnvAsync({ OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: container }, () =>
+      persistNpm("discord", {
+        config,
+        install: npmInstall("discord", "/tmp/openclaw/npm/node_modules/discord"),
+        persistenceLogger: { warn },
+      }),
+    );
+
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(`Run \`${command}\``));
+  },
+);
+
+it.each([
+  [undefined, undefined, "openclaw plugins doctor"],
+  ["work", undefined, "openclaw --profile work plugins doctor"],
+  [undefined, "demo", "openclaw --container demo plugins doctor"],
+])(
+  "scopes cleanup repair hints (profile=%s, container=%s)",
+  async (profile, container, command) => {
+    const warn = vi.fn();
+    mockReplacedInstall("workboard", {
+      source: "clawhub",
+      spec: "clawhub:community/workboard",
+      installPath: "/private/previous-source/workboard",
+    });
+    removeDirectory.mockResolvedValueOnce({
+      directoryRemoved: false,
+      warnings: ["npm stderr cleanup failed"],
+    });
+    refreshRegistry.mockImplementationOnce(async () => {
+      expect(writeConfig).toHaveBeenCalledOnce();
+      throw new Error("registry refresh failed");
+    });
+    mockActiveSource("workboard", "/private/configured-source/workboard/index.js");
+
+    await withEnvAsync({ OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: container }, () =>
+      persistNpm("workboard", { config: {}, install, persistenceLogger: { warn } }),
+    );
+
+    const warnings = warn.mock.calls.map(([message]) => String(message));
+    expect(warnings).toHaveLength(3);
+    const warningText = warnings.join("\n");
+    expect(warningText).toContain(`Run \`${command}\``);
+    expect(warningText).not.toContain("/private/");
+  },
+);
+
+it.each([
+  [undefined, undefined, "openclaw plugins doctor"],
+  ["work", undefined, "openclaw --profile work plugins doctor"],
+  [undefined, "demo", "openclaw --container demo plugins doctor"],
+])(
+  "scopes generic install warning repair hints (profile=%s, container=%s)",
+  async (profile, container, command) => {
+    const warn = vi.fn();
+    mockEnabledPlugin("plain-plugin");
+
+    await withEnvAsync({ OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: container }, () =>
+      persistNpm("plain-plugin", {
+        config: {},
+        warningMessage: "Plugin installed with a non-fatal warning.",
+        persistenceLogger: { warn },
+      }),
+    );
+
+    expect(warn).toHaveBeenCalledWith(
+      `Plugin installation reported a warning. Run \`${command}\`.`,
+    );
+  },
+);

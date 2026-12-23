@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { theme } from "../../packages/terminal-core/src/theme.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { readConfigFileSnapshotForWrite } from "../config/config.js";
 import { ConfigMutationConflictError } from "../config/mutation-conflict.js";
 import { ensurePluginAllowlisted } from "../config/plugins-allowlist.js";
@@ -119,9 +120,9 @@ async function logShadowedNpmInstallWarning(params: {
       `Warning: installed plugin "${params.pluginId}" is not the active source because a config-selected plugin with the same id is currently selected:`,
       `  active config source: ${shortenHomePath(active.source)}`,
       `  installed npm source: ${shortenHomePath(installedSource)}`,
-      "Run `openclaw plugins doctor` for repair options.",
+      `Run \`${formatRecoveryCommand("openclaw plugins doctor")}\` for repair options.`,
     ].join("\n"),
-    `Installed plugin "${params.pluginId}" is shadowed by a configured plugin source. Run \`openclaw plugins doctor\`.`,
+    `Installed plugin "${params.pluginId}" is shadowed by a configured plugin source. Run \`${formatRecoveryCommand("openclaw plugins doctor")}\`.`,
   );
 }
 
@@ -603,7 +604,7 @@ async function persistPluginInstallOwned(
           reportWarning = (message: string) =>
             warn(
               message,
-              "A previous plugin installation could not be fully cleaned up. Run `openclaw plugins doctor`.",
+              `A previous plugin installation could not be fully cleaned up. Run \`${formatRecoveryCommand("openclaw plugins doctor")}\`.`,
             ),
         ) => {
           const removalResult = await tracePluginLifecyclePhaseAsync(
@@ -663,7 +664,8 @@ async function persistPluginInstallOwned(
       if (warningMessage) {
         warn(
           warningMessage,
-          configWarning ?? "Plugin installation reported a warning. Run `openclaw plugins doctor`.",
+          configWarning ??
+            `Plugin installation reported a warning. Run \`${formatRecoveryCommand("openclaw plugins doctor")}\`.`,
         );
       }
       runtime.log(
