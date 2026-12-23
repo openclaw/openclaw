@@ -1,6 +1,7 @@
 // @vitest-environment node
 import {
   createSessionProjection,
+  readSessionMessageIdentity,
   reduceSessionProjection,
   type SessionProjectionScope,
 } from "@openclaw/gateway-client/browser";
@@ -608,4 +609,28 @@ it("does not consume a retained correction for a case-distinct sibling thread", 
     "sending",
   );
   expect(sibling.chatMessages).toEqual([]);
+});
+
+it("keeps a local-presentation usage card across a same-thread history reload", () => {
+  const owner = emptyPane();
+  const scope: SessionProjectionScope = {
+    sessionKey: "agent:main:shared",
+    sessionId: "shared-session",
+  };
+  const card = {
+    role: "system",
+    content: "Usage cost (partial)",
+    timestamp: 1,
+    __openclaw: { id: "usage-card-1", localPresentation: true },
+  };
+  const cardPresent = () =>
+    owner.chatMessages.some((msg) => readSessionMessageIdentity(msg)?.id === "usage-card-1");
+
+  publishMessages(owner, [card], { scope });
+  expect(cardPresent()).toBe(true);
+
+  // A same-thread history reload replays only the server transcript; the locally injected
+  // card has no server entry, so reconciliation would drop it unless it is kept live.
+  snapshot(owner, [persistedMessage("user", "hello", "srv-1", 1)], { scope });
+  expect(cardPresent()).toBe(true);
 });

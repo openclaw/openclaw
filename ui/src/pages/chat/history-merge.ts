@@ -686,6 +686,12 @@ export function publishChatSessionProjectionMessages(
   const entries = createSessionProjection(scope, acceptedMessages).entries.map(
     (entry) => occurrences.get(entry.message)?.pop() ?? entry,
   );
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index];
+    if (entry && !entry.live && isLocalPresentationMessage(entry.message)) {
+      entries[index] = { ...entry, live: true };
+    }
+  }
   const projection: SessionProjectionState = {
     ...current,
     scope: { ...current.scope, ...scope },
@@ -694,6 +700,12 @@ export function publishChatSessionProjectionMessages(
   };
   publishChatSessionProjection(owner, projection);
   return projection;
+}
+
+// Marks locally injected presentation (e.g. the /usage cost card) to be kept live across
+// same-thread history reconciliation so a pending in-place update can still find it.
+function isLocalPresentationMessage(message: unknown): boolean {
+  return asNullableRecord(asNullableRecord(message)?.["__openclaw"])?.localPresentation === true;
 }
 
 const userIdentities = new WeakMap<

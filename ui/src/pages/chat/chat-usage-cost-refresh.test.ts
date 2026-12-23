@@ -1,6 +1,7 @@
 import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { t } from "../../i18n/index.ts";
 import { formatCost } from "../../lib/format.ts";
 import type { ChatCommandHost } from "./chat-commands.ts";
 import { runUsageCostCardRefresh } from "./chat-usage-cost-refresh.ts";
@@ -51,9 +52,15 @@ function makeClient(on30d: (windowRead: number) => unknown) {
 }
 
 function cardHost(messageId: string): ChatCommandHost {
+  const cacheNote = t("chat.commandResults.usage.costCacheNote", { status: "partial" });
   return {
     chatMessages: [
-      { role: "system", content: "partial card", timestamp: 1, __openclaw: { id: messageId } },
+      {
+        role: "system",
+        content: `partial card\n${cacheNote}`,
+        timestamp: 1,
+        __openclaw: { id: messageId },
+      },
     ],
   } as unknown as ChatCommandHost;
 }
@@ -110,6 +117,9 @@ describe("runUsageCostCardRefresh", () => {
     });
     expect(publishChatSessionProjectionMessages).toHaveBeenCalledTimes(1);
     expect(refreshedCard("card-1")?.content).toContain(formatCost(0.05));
+    expect(refreshedCard("card-1")?.content).not.toContain(
+      t("chat.commandResults.usage.costCacheNote", { status: "partial" }),
+    );
     const windowReads = request.mock.calls.filter(
       ([, params]) => (params as { range?: string } | undefined)?.range === "30d",
     );

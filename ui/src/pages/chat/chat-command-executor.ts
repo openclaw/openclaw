@@ -65,8 +65,12 @@ type SlashCommandResult = {
   trackRunId?: string;
   pendingInputRunId?: string;
   failed?: boolean;
-  /** True when the cost card was rendered from a non-fresh cache and a background refresh should converge it. */
-  usageCostRefresh?: boolean;
+  /**
+   * Set when the cost card was rendered from a non-fresh cache and a background refresh
+   * should converge it. Carries the resolved agent query so the refresh reads with the
+   * same scope as the initial command instead of falling back to all visible agents.
+   */
+  usageCostRefresh?: { agentId?: string };
 };
 
 type SlashCommandContext = {
@@ -648,7 +652,7 @@ async function executeUsageCost(
     const cacheFresh = !usageWindow.cacheStatus || usageWindow.cacheStatus.status === "fresh";
     return {
       content: renderUsageCostCard(lifetime, usageWindow, sessionKey),
-      usageCostRefresh: !cacheFresh,
+      usageCostRefresh: cacheFresh ? undefined : { agentId },
     };
   } catch (err) {
     return commandFailure("chat.commandResults.usage.failed", err);

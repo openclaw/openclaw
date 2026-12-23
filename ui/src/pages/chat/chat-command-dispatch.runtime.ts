@@ -261,7 +261,9 @@ export async function dispatchCapturedChatSlashCommand(
       host,
       client: target.client,
       sessionKey: target.sessionKey,
-      agentId: target.agentId,
+      // Carry the agent scope the command resolved, not the routing override: an ordinary
+      // agent key has no target.agentId, and refreshing with it would read all agents.
+      agentId: result.usageCostRefresh?.agentId,
       cardMessageId: usageCostCardMessageId,
       isCurrent: targetIsCurrent,
     });
@@ -282,7 +284,9 @@ function injectCommandResult(host: ChatCommandHost, content: string, trackMessag
       role: "system",
       content,
       timestamp: Date.now(),
-      ...(trackMessageId ? { __openclaw: { id: trackMessageId } } : {}),
+      // localPresentation keeps the card in the thread projection across same-thread
+      // history reloads so a background usage-cost refresh can still update it in place.
+      ...(trackMessageId ? { __openclaw: { id: trackMessageId, localPresentation: true } } : {}),
     },
   ]);
 }

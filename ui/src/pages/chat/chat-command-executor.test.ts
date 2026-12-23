@@ -579,7 +579,7 @@ describe("executeSlashCommand directives", () => {
     );
     const result = await runCommand(request, "usage", "cost");
     expect(result.failed).toBeUndefined();
-    expect(result.usageCostRefresh).toBe(true);
+    expect(result.usageCostRefresh).toEqual({ agentId: "main" });
     expect(result.content?.endsWith(resultText("usage.costCacheNote", { status: "partial" }))).toBe(
       true,
     );
@@ -598,7 +598,7 @@ describe("executeSlashCommand directives", () => {
     );
     const result = await runCommand(request, "usage", "cost");
     expect(result.failed).toBeUndefined();
-    expect(result.usageCostRefresh).toBe(false);
+    expect(result.usageCostRefresh).toBeUndefined();
     expect(result.content).not.toContain(resultText("usage.costCacheNote", { status: "partial" }));
   });
 
