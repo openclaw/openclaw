@@ -541,10 +541,17 @@ describe("automatic client credential preparation", () => {
     expect(fs.readFileSync(fixture.local)).toEqual(bytes);
   });
 
-  it.each(["missing", "empty", "replaced"] as const)(
+  it.each(["missing", "legacy", "native-v0", "empty", "replaced"] as const)(
     "keeps the recovery advice when the shared database is %s",
     async (state) => {
       const fixture = await bootstrap();
+      if (state === "legacy") {
+        restoreLegacyBootstrapReceipt(fixture.env);
+      } else if (state === "native-v0") {
+        editReceipt(fixture.env, (receipt) => {
+          receipt.source!.engine = "native-v0";
+        });
+      }
       const bytes = fs.readFileSync(fixture.local);
       fs.renameSync(fixture.shared, `${fixture.shared}.previous`);
       if (state === "empty") {
@@ -558,7 +565,7 @@ describe("automatic client credential preparation", () => {
         /Restore the matching database and local credentials from a trusted full backup/,
       );
       expect(fs.readFileSync(fixture.local)).toEqual(bytes);
-      if (state === "missing") {
+      if (state !== "empty" && state !== "replaced") {
         expect(fs.existsSync(fixture.shared)).toBe(false);
       }
     },

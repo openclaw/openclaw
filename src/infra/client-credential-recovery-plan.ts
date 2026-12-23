@@ -8,6 +8,7 @@ import {
   readClientCredentialReceipt,
 } from "./client-credential-readiness.js";
 import {
+  type ClientCredentialReceipt,
   isSameClientCredentialFile,
   readClientCredentialFileIdentity,
 } from "./client-credential-receipt.js";
@@ -23,8 +24,8 @@ export function hasAuthoritativeSharedClientCredentials(source: EngineConnection
   );
 }
 
-function databaseMismatch(source: EngineConnection) {
-  return isPostgresSqlConnection(source)
+function databaseMismatch(source: EngineConnection, previous: ClientCredentialReceipt["source"]) {
+  return isPostgresSqlConnection(source) || previous?.engine === "postgres"
     ? new Error("Local credentials do not match the shared database; restore their matched backup.")
     : new ClientCredentialDatabaseMismatchError(
         "Local credentials do not match the shared database.",
@@ -57,7 +58,7 @@ export function planClientCredentialReceiptRecovery(
   const original = stored.receipt.sharedFile;
   const sameFile = isSameClientCredentialFile(original, file);
   if (!provenance && !sameFile) {
-    throw databaseMismatch(source);
+    throw databaseMismatch(source, provenance);
   }
   if (provenance?.kind === "independent") {
     throw new Error(
@@ -71,7 +72,7 @@ export function planClientCredentialReceiptRecovery(
       ? String(readEngineAnchor(source.anchor, "identity", true)?.[0]?.store_id)
       : `${file.path}:${String(metadata?.created_at ?? 0)}`;
     if (provenance.identity !== identity && !sameNativeBootstrap) {
-      throw databaseMismatch(source);
+      throw databaseMismatch(source, provenance);
     }
     if (sameNativeBootstrap) {
       provenance.engine = isPostgresSqlConnection(source) ? "postgres" : "sqlite";

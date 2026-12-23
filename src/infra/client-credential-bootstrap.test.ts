@@ -146,7 +146,9 @@ function expectSqliteRebindRefused(f: ReturnType<typeof fixture>) {
   using source = openNodeSqliteDatabase(f.sourcePath);
   createSqliteSource(source, 23);
   expect(() => bind(source, f)).toThrow(
-    /previous shared database.*[Rr]estore.*matching.*full backup/,
+    previous.receipt?.receipt.source?.engine === "postgres"
+      ? /previous shared database.*Restore their matched backup/
+      : /previous shared database.*[Rr]estore.*matching.*full backup/,
   );
   expect(localSnapshot(f.env)).toEqual(previous);
   expect(source.prepare("SELECT value FROM bootstrap_sentinel").get()).toEqual({ value: 23 });
@@ -345,7 +347,9 @@ describe("fresh PostgreSQL client credential binding", () => {
     bind(source, f);
     const previous = localSnapshot(f.env);
     source.prepare("UPDATE openclaw_engine_anchor SET store_id = ?").run("another-store");
-    expect(() => bind(source, f)).toThrow(/previous shared database/);
+    expect(() => bind(source, f)).toThrow(
+      "Existing client credentials belong to a previous shared database. Restore their matched backup.",
+    );
     expect(localSnapshot(f.env)).toEqual(previous);
   });
 

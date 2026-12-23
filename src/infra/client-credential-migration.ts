@@ -162,9 +162,10 @@ export function hasMissingClientCredentialDatabase(env: NodeJS.ProcessEnv): bool
   const stored = readClientCredentialReceipt(owner.database);
   return (
     stored?.phase === "complete" &&
-    stored.receipt.source?.kind === "canonical" &&
-    stored.receipt.source.engine === "sqlite" &&
     stored.receipt.sharedFile !== null &&
+    // Legacy bootstraps recorded the shared file before they recorded provenance.
+    stored.receipt.source?.kind !== "independent" &&
+    stored.receipt.source?.engine !== "postgres" &&
     !isPristineSqliteBootstrap(owner.database, stored)
   );
 }
@@ -272,6 +273,11 @@ export function bindFreshClientCredentialStore(
       (previousSource && !samePostgresBootstrap && !pristineSqliteBootstrap) ||
       (previousFile && !sameSharedFile && !pristineSqliteBootstrap)
     ) {
+      if (postgres || previousSource?.engine === "postgres") {
+        throw new Error(
+          "Existing client credentials belong to a previous shared database. Restore their matched backup.",
+        );
+      }
       throw new ClientCredentialDatabaseMismatchError();
     }
     const receipt: ClientCredentialReceipt = {
