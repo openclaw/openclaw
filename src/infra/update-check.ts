@@ -211,7 +211,7 @@ export async function resolveExtendedStablePackage(params: {
     selector: "extended-stable",
     version: selector.version,
     nodeEngine: exact.nodeEngine,
-    schemaVersions: exact.schemaVersions,
+    ...(exact.schemaVersions ? { schemaVersions: exact.schemaVersions } : {}),
     packageSpec: `${registryTarget.packageName}@${selector.version}`,
   };
 }

@@ -165,6 +165,7 @@ it("offers Create Template from the pinned agent menu", async () => {
   rightClick(pinned(sidebar)!);
   await vi.waitFor(() => expect(menuItem(sidebar, "create-template")).not.toBeNull());
   menuItem(sidebar, "create-template").click();
+  await vi.dynamicImportSettled();
   await vi.waitFor(() =>
     expect(request).toHaveBeenCalledWith("templates.drafts.create", { agentId: "main" }),
   );
