@@ -335,7 +335,8 @@ export function applySessionForkRequest(
 ): void {
   const { api, allowedTools } = run;
   const prepared = fork.preparedRequest;
-  const changedTarget = prepared !== undefined && prepared.model !== payload.model;
+  const changedTarget =
+    prepared !== undefined && payload.model !== undefined && prepared.model !== payload.model;
   if (changedTarget && fork.cachePrewarm) {
     throw promptCachePrewarmRefusal("a changed model route");
   }
