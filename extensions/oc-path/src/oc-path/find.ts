@@ -601,16 +601,17 @@ function shorterMdSegment<T extends AstBlock | AstItem>(
   node: T,
   original: string,
 ): string | undefined {
-  for (const slug of [asciiSlug(node.slug), node.slug.normalize("NFC")]) {
+  let shortest = original;
+  for (const slug of [asciiSlug(node.slug), node.slug, node.slug.normalize("NFC")]) {
     const segment = quoteSeg(slug);
     if (
-      Buffer.byteLength(segment) < Buffer.byteLength(original) &&
+      Buffer.byteLength(segment) < Buffer.byteLength(shortest) &&
       findBySlug(nodes, slug) === node
     ) {
-      return segment;
+      shortest = segment;
     }
   }
-  return undefined;
+  return shortest === original ? undefined : shortest;
 }
 
 function reusableMdPath(

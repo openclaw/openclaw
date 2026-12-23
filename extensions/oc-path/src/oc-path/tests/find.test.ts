@@ -503,6 +503,23 @@ describe("findOcPaths — Markdown", () => {
     expect(setOcPath(ast, parseOcPath(address), "Carl").raw).toBe(raw.replace("Ben", "Carl"));
   });
 
+  it("uses the exact duplicate slug only for its own item when the ordinal is too long", () => {
+    const section = "a".repeat(4074);
+    const key = "e\u0301";
+    const raw =
+      "## " +
+      section +
+      "\n- e: Keep\n" +
+      "- plain: ignore\n".repeat(99) +
+      "- e\u0301: Ben\n- e\u0301: Cy\n";
+    const ast = parseMd(raw);
+    const address = "oc://notes.md/" + section + "/" + key + "/" + key;
+    const out = find(ast, "oc://notes.md/*/*/" + key);
+    expect(formattedPaths(out)).toEqual([address]);
+    expect(leafValues(out)).toEqual(["Ben"]);
+    expect(setOcPath(ast, parseOcPath(address), "Carl").raw).toBe(raw.replace("Ben", "Carl"));
+  });
+
   it("prints one address for a target matched by its old and new address", () => {
     const ast = parseMd("## R\u00e9sum\u00e9\n- caf\u00e9: Anna\n");
     for (const pattern of [

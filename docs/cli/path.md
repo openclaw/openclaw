@@ -37,13 +37,13 @@ openclaw path find 'oc://session.jsonl/[event=tool_call]/name'
 
 ## Subcommands
 
-| Subcommand              | Purpose                                                                     |
-| ----------------------- | --------------------------------------------------------------------------- |
-| `resolve <oc-path>`     | Print the one match at the path. Rejects wildcards.                         |
-| `find <pattern>`        | List every match for a pattern. Wildcards are not allowed in the file name. |
-| `set <oc-path> <value>` | Write one value, or insert a new one. Rejects wildcards.                    |
-| `validate <oc-path>`    | Check the syntax and show the parts of the path. Does not read files.       |
-| `emit <file>`           | Parse a file and print it back. The output should match the input exactly.  |
+| Subcommand              | Purpose                                                                    |
+| ----------------------- | -------------------------------------------------------------------------- |
+| `resolve <oc-path>`     | Print the one match at the path. Rejects wildcards.                        |
+| `find <pattern>`        | List matches. File names cannot contain wildcards.                         |
+| `set <oc-path> <value>` | Write one value, or insert a new one. Rejects wildcards.                   |
+| `validate <oc-path>`    | Check the syntax and show the parts of the path. Does not read files.      |
+| `emit <file>`           | Parse a file and print it back. The output should match the input exactly. |
 
 ## Global flags
 
@@ -118,8 +118,8 @@ $ openclaw path resolve 'oc://x.md/tools/gh/gh' --human
 leaf @ L6: "GitHub CLI" (string)
 ```
 
-Use slugs for headings and items: `## 客服` → `客服`, `## Tools` → `tools`, `send_email` → `send-email`.
-Use the field name as written.
+Use slugs (`客服`, `send_email` → `send-email`) and literal field names.
+`find` skips matches without an address that fits in 4096 bytes.
 
 ### JSONC
 
