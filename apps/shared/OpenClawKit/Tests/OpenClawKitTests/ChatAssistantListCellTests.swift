@@ -271,6 +271,55 @@ struct ChatAssistantListCellTests {
     }
 
     @MainActor
+    @Test func `Jump to latest stays offered when a code block in view grows as its reply finishes`() async throws {
+        func reply(codeLines: Int) -> String {
+            let code = (1...codeLines).map { "let value\($0) = \"\(String(repeating: "wide ", count: 30))\"" }
+            let after = (1...30).map { "Paragraph \($0) after the code." }
+            return (["Intro.", "```swift\n\(code.joined(separator: "\n"))\n```"] + after).joined(separator: "\n\n")
+        }
+        let chat = try await HostedChat((0..<99).map { "Message \($0)" } + [reply(codeLines: 2)])
+        defer { chat.close() }
+        let list = chat.list
+        let follow = try #require(chat.follow)
+        func codeBlockInView() -> Bool {
+            var views = list.subviews
+            while let view = views.popLast() {
+                if let scroller = view as? UIScrollView, scroller.contentSize.width > scroller.bounds.width + 1 {
+                    let frame = scroller.convert(scroller.bounds, to: list)
+                    if frame.minY >= list.bounds.minY, frame.maxY <= list.bounds.maxY { return true }
+                }
+                views += view.subviews
+            }
+            return false
+        }
+        chat.dragToEnd()
+        try await chat.settle()
+        chat.drag {
+            for _ in 0..<60 where !codeBlockInView() {
+                list.contentOffset.y -= list.bounds.height / 6
+                list.layoutIfNeeded()
+            }
+        }
+        try await chat.settle()
+        #expect(codeBlockInView())
+        #expect(follow.hasNewerContentBelow && !follow.isAtLiveEdge)
+
+        let streamed = try #require(chat.model.messages.last)
+        chat.model.messages[chat.model.messages.count - 1] = OpenClawChatMessage(
+            id: streamed.id,
+            role: "assistant",
+            content: [.init(type: "text", text: reply(codeLines: 5))],
+            timestamp: streamed.timestamp,
+            transcriptRunID: streamed.transcriptRunID)
+        chat.model.markTimelineChanged()
+        try await chat.settle()
+
+        #expect(codeBlockInView())
+        #expect(!follow.isAtLiveEdge)
+        #expect(follow.hasNewerContentBelow)
+    }
+
+    @MainActor
     @Test func `a recycled transcript cell drops the previous message before configuration`() {
         let cell = ChatTranscriptCell(frame: .zero)
         cell.contentConfiguration = UIHostingConfiguration { Text(verbatim: "Previous answer") }
