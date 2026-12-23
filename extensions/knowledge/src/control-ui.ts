@@ -239,9 +239,7 @@ export default defineControlUiPlugin({
         const recentExpanded = new Set<number | string>();
         const agentName = (id = s.agentId) => agentDisplayName(id, s.context.host.agents.rows);
         const askLabel = () =>
-          t(s.version ? "knowledge.ask.bringBack" : "knowledge.page.ask", {
-            agent: agentName() ?? t("knowledge.common.yourAgent"),
-          });
+          t("knowledge.page.ask", { agent: agentName() ?? t("knowledge.common.yourAgent") });
         const searchPlaceholder = () =>
           t("knowledge.page.searchPlaceholder", {
             agent: agentName() ?? t("knowledge.common.yourAgent"),
@@ -564,6 +562,7 @@ export default defineControlUiPlugin({
           }
         }
 
+        const reload = () => void load("background");
         async function load(mode?: "background" | "page"): Promise<boolean> {
           const background = mode === "background";
           if (s.disposed) {
@@ -667,6 +666,11 @@ export default defineControlUiPlugin({
                   .map((node) => evidenceLoaders.get(node)?.() ?? Promise.resolve()),
               );
               if (!live(n) || n !== s.generation) {
+                return false;
+              }
+              const menu = content.querySelector<HTMLElement>(":popover-open");
+              if (menu) {
+                menu.addEventListener("toggle", reload, { once: true });
                 return false;
               }
               reading = captureReadingState(content);

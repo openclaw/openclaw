@@ -560,9 +560,9 @@ export async function showDetail(
   grid.append(main, aside);
   detailTarget.replaceChildren(breadcrumb, head, grid);
   if (history) {
-    const shown = versionMenu(ui, r, result.links, history, { head, askButton, grid });
-    if (shown) {
-      pending.push(shown);
+    await versionMenu(ui, r, result, history, { head, askButton, grid });
+    if (!live(n)) {
+      return;
     }
   }
   if (r.kind === "claim" && meta?.entities?.length) {

@@ -1,6 +1,6 @@
 import { t } from "./i18n/index.js";
 import type { Page } from "./page-context.js";
-import { button, el, versionDate, type Detail } from "./page-dom.js";
+import { button, el, type Detail } from "./page-dom.js";
 
 type AskRecord = Pick<NonNullable<Detail["record"]>, "id" | "title" | "kind" | "revision" | "hash">;
 type Candidate = { id: string; title: string };
@@ -21,8 +21,7 @@ function recordReference(record: AskRecord, candidate?: Candidate) {
 
 export function ask(ui: Page, record: AskRecord, correct = false, candidate?: Candidate) {
   const { s, root, agentName, askLabel } = ui;
-  const host = s.context.host,
-    version = s.version;
+  const host = s.context.host;
   root.querySelector(".knowledge-chat-handoff")?.remove();
   // SAFETY: only focus() is called on it, which every focusable HTML or SVG element implements.
   const previousFocus = document.activeElement as HTMLElement | null;
@@ -35,18 +34,14 @@ export function ask(ui: Page, record: AskRecord, correct = false, candidate?: Ca
         ? t("knowledge.ask.correct", { agent: agentName() ?? t("knowledge.common.yourAgent") })
         : askLabel(),
   );
-  panel.append(el("h3", panel.getAttribute("aria-label")!));
-  if (!version) {
-    panel.append(
-      el("p", t("knowledge.ask.body", { agent: agentName() ?? t("knowledge.common.yourAgent") })),
-    );
-  }
+  panel.append(
+    el("h3", panel.getAttribute("aria-label")!),
+    el("p", t("knowledge.ask.body", { agent: agentName() ?? t("knowledge.common.yourAgent") })),
+  );
   const prompt = el("textarea");
   prompt.rows = 5;
   prompt.setAttribute("aria-label", t("knowledge.ask.request"));
-  prompt.value = version
-    ? `Bring back what this ${record.kind} lost since the ${versionDate(version.at)} version. Keep newer corrections and sources.`
-    : initialRequest(record, correct, candidate);
+  prompt.value = initialRequest(record, correct, candidate);
   const feedback = el("p");
   feedback.setAttribute("role", "status");
   const dismiss = () => {
@@ -59,8 +54,7 @@ export function ask(ui: Page, record: AskRecord, correct = false, candidate?: Ca
   });
   let sending = false;
   let createdKey: string | undefined;
-  const requestText = () =>
-    `${prompt.value.trim()}\n\n${recordReference(record, candidate)}${version ? `\nEarlier version: revision ${version.revision}, history sequence ${version.sequence}` : ""}`;
+  const requestText = () => `${prompt.value.trim()}\n\n${recordReference(record, candidate)}`;
   const openSession = (sessionKey: string) => {
     dismiss();
     void host.sessions.refresh().catch(() => {});

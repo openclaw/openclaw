@@ -2696,6 +2696,23 @@ details[open] > summary > .knowledge-disclosure-label > .knowledge-icon {
 .knowledge-menu-item[aria-checked="false"] > svg {
   visibility: hidden;
 }
+.knowledge-version-changes {
+  display: grid;
+  gap: 8px;
+}
+.knowledge-page .knowledge-version-changes > h4 {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.knowledge-version-changes > pre {
+  margin: 0;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .knowledge-store-inventory {
   display: grid;
   gap: 8px;

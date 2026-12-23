@@ -25,8 +25,10 @@ Open **Knowledge** from the Control UI sidebar.
 - Entity pages show a **Timeline** with one row per dated source, linked claims with
   evidence, connections, backlinks, and original files under **File details**.
 - The clock button on a page, claim, or connection with more than one version opens its
-  earlier versions. To recover something, open the version that has it and ask the agent
-  to bring it back.
+  earlier versions. On an active page, **Restore** brings back the title and text of the
+  version you are reading. It first lists what will be removed and what will come back, so
+  check for facts corrected since. The replaced version stays in the list. Aliases, fields,
+  sources, and linked claims stay as they are now. Restoring needs `operator.write`.
 - **Activity & issues** shows validation findings and local Git checkpoint state.
 - The agent selector chooses whose store to view.
 

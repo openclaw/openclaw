@@ -56,6 +56,7 @@ export type PageState = {
   mountedScreen: string;
   connectionPages: number;
   version: History["entries"][number] | undefined;
+  writesEnabled: boolean;
   timer: ReturnType<typeof setTimeout> | undefined;
   suggestGeneration: number;
   vocabulary: Awaited<ReturnType<typeof loadVocabulary>> | undefined;
@@ -118,6 +119,7 @@ export function createPageState(
     mountedScreen: "",
     connectionPages: 1,
     version: undefined,
+    writesEnabled: false,
     timer: undefined,
     suggestGeneration: 0,
     vocabulary: undefined,

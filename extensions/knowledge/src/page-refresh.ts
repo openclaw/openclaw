@@ -173,6 +173,7 @@ export async function refreshScope(ui: Page, replaceLocation = true) {
     s.identity = nextIdentity;
     s.agentId = report.agent;
     s.storeState = report.store;
+    s.writesEnabled = report.writesEnabled;
     s.recordCount = report.records;
     renderStoreContext();
     revealCopy(ui);

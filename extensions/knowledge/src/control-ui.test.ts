@@ -16,6 +16,7 @@ const answers: Record<string, unknown> = {
     store: "ready",
     snapshot: "s1",
     records: 614,
+    writesEnabled: true,
   },
   ontology: {
     view: "catalog",
@@ -94,8 +95,9 @@ function mount(
             ? (fixture.page ?? { sessions: [], hasMore: false })
             : { sessions: [] };
       }
+      const answer = actionAnswers[name];
       return name in actionAnswers && !failing.includes(name)
-        ? { ok: true, result: actionAnswers[name] }
+        ? { ok: true, result: typeof answer === "function" ? answer(params?.payload) : answer }
         : { ok: false, error: `${name} failed` };
     },
   );
@@ -889,17 +891,21 @@ it("points to Recent or Browse when the selected record is unavailable", async (
 
 it.each([
   ["page", "active", 1],
+  ["page", "active", 2],
   ["page", "withdrawn", 2],
   ["claim", "active", 2],
   ["relationship", "active", 2],
 ])("offers earlier versions of a %s (%s) with %i saved", async (kind, lifecycle, count) => {
   const saved = { id: "fictional_garden", path: "fictional-garden.md", provenance: "agent" };
+  const current = "<!-- Dec\n-->\n\nTwelve beds.\n## No\n## Yes\n- Ada\n";
+  const older = "<!-- Nov\n-->\n\nEight beds.\n## No\n- Ada\n## Yes\n";
   const failing = ["history"];
   const { request, host } = mount(
     [],
     failing,
     { record: saved.id },
     {
+      admin: true,
       actions: {
         record_detail: {
           view: "content",
@@ -912,7 +918,7 @@ it.each([
             revision: count,
             lifecycle,
             valid: true,
-            body: "Twelve beds.",
+            body: current,
           },
           content: { offset: 0, totalChars: 12, nextOffset: null },
         },
@@ -927,11 +933,12 @@ it.each([
           mutations: [],
           nextOffset: null,
         },
-        revision: {
-          title: "Old garden",
-          raw: "---\naliases: [Old name]\n---\nEight beds.\n",
+        revision: ({ sequence }: { sequence: number }) => ({
+          title: sequence === count ? "Fictional garden" : "Old garden",
+          raw: sequence === count ? current : `---\naliases: [Old name]\n---\n${older}`,
           content: { nextOffset: null },
-        },
+        }),
+        save_page: { state: "published" },
       },
     },
   );
@@ -942,13 +949,16 @@ it.each([
   await vi.waitFor(() =>
     expect($(".knowledge-content")!.textContent).not.toContain("history failed"),
   );
+  const rename = (name: string) => {
+    Object.assign(host.agents, { rows: [{ id: "main", name }] });
+    vi.mocked(host.subscribe).mock.calls.forEach(([notify]) => notify());
+  };
   for (const [name, fails] of [
     ["Ember", true],
     ["Main", false],
   ] as const) {
     failing.splice(0, 1, ...(fails ? ["history"] : []));
-    Object.assign(host.agents, { rows: [{ id: "main", name }] });
-    vi.mocked(host.subscribe).mock.calls.forEach(([notify]) => notify());
+    rename(name);
     await vi.waitFor(() =>
       expect($(".knowledge-content")!.textContent!.includes("history failed")).toBe(fails),
     );
@@ -969,5 +979,40 @@ it.each([
       "plugins.sessionAction",
       expect.objectContaining({ payload: expect.objectContaining({ sequence: 1 }) }),
     );
+    failing.splice(0, 1, "revision");
+    rename("Ember");
+    await vi.waitFor(() => expect($(".knowledge-page")!.textContent).toContain("Couldn’t refresh"));
+    expect($(".knowledge-content")!.textContent).toContain("Eight beds.");
+    const restore = [...document.querySelectorAll("button")].find(
+      (node) => node.textContent === "Restore" && !node.hidden,
+    );
+    expect(Boolean(restore)).toBe(kind === "page" && lifecycle === "active");
+    if (restore) {
+      HTMLDialogElement.prototype.showModal = () => {};
+      HTMLDialogElement.prototype.close = () => {};
+      restore.click();
+      expect(
+        [...document.querySelectorAll("dialog section")].map((node) => node.textContent),
+      ).toEqual([
+        "Will be removedFictional garden\n<!-- Dec\nTwelve beds.\n## Yes\n- Ada",
+        "Will come backOld garden\n<!-- Nov\nEight beds.\n## No\n- Ada",
+      ]);
+      $("dialog .knowledge-primary")!.click();
+      await vi.waitFor(() =>
+        expect(request).toHaveBeenCalledWith(
+          "plugins.sessionAction",
+          expect.objectContaining({
+            actionId: "save_page",
+            payload: expect.objectContaining({
+              title: "Old garden",
+              body: older,
+              expectedHash: "hash-2",
+              expectedRevision: 2,
+            }),
+          }),
+        ),
+      );
+      await shows("Twelve beds.");
+    }
   }
 });
