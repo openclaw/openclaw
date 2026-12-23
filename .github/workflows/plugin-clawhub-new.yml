@@ -1,5 +1,5 @@
 name: Plugin ClawHub New
-run-name: "plugin-clawhub-new.yml [${{ inputs.release_tag || inputs.ref }}] ${{ inputs.dry_run && 'validation' || 'publish' }} parent=${{ inputs.release_publish_run_id || 'manual' }}/${{ inputs.release_publish_run_attempt || '1' }}"
+run-name: "plugin-clawhub-new.yml [${{ inputs.release_tag || inputs.ref }}] ${{ inputs.readback_run_id && format('readback={0}/1', inputs.readback_run_id) || inputs.dry_run && 'validation' || 'publish' }} parent=${{ inputs.release_publish_run_id || 'manual' }}/${{ inputs.release_publish_run_attempt || '1' }}"
 
 on:
   workflow_dispatch:
@@ -46,6 +46,10 @@ on:
         required: false
         default: false
         type: boolean
+      readback_run_id:
+        description: Recover only a failed first-attempt postpublish readback from this run (requires dry_run=true)
+        required: false
+        type: string
       dry_run:
         description: Validate the token-gated ClawHub bootstrap handoff without publishing.
         required: false
@@ -149,6 +153,7 @@ jobs:
           fi
 
       - name: Setup Node environment
+        if: inputs.readback_run_id == ''
         uses: ./.github/actions/setup-node-env
         with:
           cache-mode: restore
@@ -168,8 +173,16 @@ jobs:
           RELEASE_PUBLISH_RUN_ATTEMPT: ${{ inputs.release_publish_run_attempt }}
           RELEASE_PUBLISH_RUN_ID: ${{ inputs.release_publish_run_id }}
           TARGET_REF: ${{ inputs.ref }}
+          READBACK_RUN_ID: ${{ inputs.readback_run_id }}
         run: |
           set -euo pipefail
+          if [[ -n "${READBACK_RUN_ID:-}" ]]; then
+            [[ "${READBACK_RUN_ID}" =~ ^[1-9][0-9]*$ && "${GITHUB_REF}" == refs/heads/main &&
+               "${DRY_RUN}" == true && "${PRETAG_VALIDATION}" == false && "${GITHUB_RUN_ATTEMPT}" == 1 ]] || {
+              echo 'Readback requires a fresh trusted-main dry run with a tagged release and numeric source run ID.' >&2
+              exit 1
+            }
+          fi
           if [[ "${RELEASE_TAG}" == *-alpha.* || "${TARGET_REF}" == *tideclaw/alpha/* || "${RELEASE_PUBLISH_BRANCH}" == *tideclaw/alpha/* ]]; then
             echo "Alpha releases are retired; use a beta prerelease." >&2
             exit 1
@@ -224,6 +237,7 @@ jobs:
           echo "sha=${TARGET_REF}" >> "$GITHUB_OUTPUT"
 
       - name: Checkout trusted planning tooling
+        if: inputs.readback_run_id == ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -232,6 +246,7 @@ jobs:
           fetch-depth: 1
 
       - name: Install trusted plugin tooling dependencies
+        if: inputs.readback_run_id == ''
         working-directory: .release-tooling
         env:
           CI: "true"
@@ -239,6 +254,7 @@ jobs:
         run: pnpm install --frozen-lockfile --prefer-offline --ignore-scripts
 
       - name: Validate publishable plugin metadata
+        if: inputs.readback_run_id == ''
         env:
           TSX_TSCONFIG_PATH: ${{ github.workspace }}/.release-tooling/tsconfig.json
           RELEASE_PLUGINS: ${{ inputs.plugins }}
@@ -252,6 +268,7 @@ jobs:
 
       - name: Resolve plugin bootstrap plan
         id: plan
+        if: inputs.readback_run_id == ''
         env:
           TSX_TSCONFIG_PATH: ${{ github.workspace }}/.release-tooling/tsconfig.json
           RELEASE_PLUGINS: ${{ inputs.plugins }}
@@ -346,7 +363,7 @@ jobs:
   validate_release_publish_approval:
     name: Validate release publish approval
     needs: resolve_bootstrap_plan
-    if: github.event_name == 'workflow_dispatch' && inputs.pretag_validation != true && needs.resolve_bootstrap_plan.outputs.has_bootstrap_candidates == 'true'
+    if: github.event_name == 'workflow_dispatch' && inputs.pretag_validation != true && (inputs.readback_run_id != '' || needs.resolve_bootstrap_plan.outputs.has_bootstrap_candidates == 'true')
     runs-on: ${{ vars.OPENCLAW_RELEASE_RUNNER_GROUP != '' && fromJSON(format('{{"group":{0},"labels":{1}}}', toJSON(vars.OPENCLAW_RELEASE_RUNNER_GROUP), toJSON('ubuntu-latest'))) || ('ubuntu-latest') }}
     timeout-minutes: 20
     permissions:
@@ -829,7 +846,7 @@ jobs:
         pack_bootstrap_plugins,
         validate_bootstrap_artifact,
       ]
-    if: always() && github.event_name == 'workflow_dispatch' && inputs.pretag_validation != true && inputs.dry_run != true && needs.resolve_bootstrap_plan.outputs.has_bootstrap_candidates == 'true' && needs.validate_release_publish_approval.result == 'success' && needs.validate_bootstrap_trusted_publisher_cli.result == 'success' && needs.pack_bootstrap_plugins.result == 'success' && needs.validate_bootstrap_artifact.result == 'success'
+    if: always() && github.event_name == 'workflow_dispatch' && inputs.pretag_validation != true && inputs.dry_run != true && inputs.readback_run_id == '' && needs.resolve_bootstrap_plan.outputs.has_bootstrap_candidates == 'true' && needs.validate_release_publish_approval.result == 'success' && needs.validate_bootstrap_trusted_publisher_cli.result == 'success' && needs.pack_bootstrap_plugins.result == 'success' && needs.validate_bootstrap_artifact.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     environment: clawhub-plugin-bootstrap
@@ -1028,9 +1045,40 @@ jobs:
             --registry "${CLAWHUB_REGISTRY}" \
             --terminal-run-attempt "${GITHUB_RUN_ATTEMPT}"
 
-      - name: Upload ClawHub bootstrap readback evidence
+      - &upload_bootstrap_readback
+        name: Upload ClawHub bootstrap readback evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: clawhub-bootstrap-readback-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/clawhub-bootstrap-readback.json
           if-no-files-found: error
+
+  recover_bootstrap_readback:
+    needs: [resolve_bootstrap_plan, validate_release_publish_approval]
+    if: inputs.readback_run_id != '' && inputs.dry_run && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: clawhub-plugin-bootstrap
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - name: Verify original publication and exact registry bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          READBACK_RUN_ID: ${{ inputs.readback_run_id }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_PLUGINS: ${{ inputs.plugins }}
+          RELEASE_PARENT: ${{ inputs.release_publish_run_id }}/${{ inputs.release_publish_run_attempt }}
+          APPROVED_WORKFLOW_SHA: ${{ inputs.bootstrap_workflow_sha }}
+          TARGET_SHA: ${{ needs.resolve_bootstrap_plan.outputs.ref_revision }}
+        run: node scripts/recover-clawhub-bootstrap-readback.mjs
+      - *upload_bootstrap_readback

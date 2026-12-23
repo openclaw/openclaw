@@ -49,15 +49,16 @@ Selecting a person does not mean that they asked for or approved the action.
 someone asks for a new session or task. It does not report back to the session that
 created it.
 
-| Parameter | Meaning                                                                   |
-| --------- | ------------------------------------------------------------------------- |
-| `message` | First message. Omit it to create an idle session.                         |
-| `label`   | Session name.                                                             |
-| `agentId` | Agent to run. Defaults to the requesting agent.                           |
-| `cwd`     | Working directory.                                                        |
-| `group`   | Sidebar group.                                                            |
-| `model`   | Model for the session.                                                    |
-| `user`    | Person to act for. Ignored for a channel sender without a linked profile. |
+| Parameter   | Meaning                                                                   |
+| ----------- | ------------------------------------------------------------------------- |
+| `message`   | First message. Omit it to create an idle session.                         |
+| `label`     | Session name.                                                             |
+| `agentId`   | Agent to run. Defaults to the requesting agent.                           |
+| `cwd`       | Working directory.                                                        |
+| `projectId` | [Project](/tools/session-project) for a new worktree.                     |
+| `group`     | Sidebar group.                                                            |
+| `model`     | Model for the session.                                                    |
+| `user`      | Person to act for. Ignored for a channel sender without a linked profile. |
 
 The result has `sessionKey`, `sessionId`, and `runStarted`, plus `runId` when a turn
 started. If the session was created but the turn failed to start, `runError` explains
