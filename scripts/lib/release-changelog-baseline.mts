@@ -85,13 +85,16 @@ export function loadChangelogShippedBaseline(
   const tagRef = "refs/tags/" + ref;
   const commit = git(rootDir, ["rev-parse", "--verify", tagRef + "^{commit}"]);
   let changelog = loadChangelogCollection({ rootDir, ref: commit, recordsOnly: true });
-  // Both shipped tags carry the same .33 record. Correct only its stale audit header.
-  if (
-    ((ref === "v2026.11.33" && commit === "72829c9f19d39b798a68fbd3d0a41d2fdfd6857c") ||
-      (ref === "v2026.11.34" && commit === "02100a9f4c5d7303a3c2bcf4cc29bb442bd1464c")) &&
-    git(rootDir, ["rev-parse", "--verify", commit + ":CHANGELOG/records/2026.11.33.md"]) ===
-      "7ea0eb85f7d51853f4b06ac6f8c70e09d2eaf47f"
-  ) {
+  // Later maintenance tags carry the same miscounted 11.33 record. Match its
+  // exact bytes, not the version of the enclosing release or a mutable tag.
+  const dot33Record = git(rootDir, [
+    "ls-tree",
+    "--format=%(objectname)",
+    commit,
+    "--",
+    "CHANGELOG/records/2026.11.33.md",
+  ]);
+  if (dot33Record === "7ea0eb85f7d51853f4b06ac6f8c70e09d2eaf47f") {
     changelog = changelog.replace(
       "## 2026.11.33\n\n### Complete contribution record\n\nThis audited record covers the complete v2026.10.34..6beb8394835aa78372c29120ea6470839c6d102b history: 18,455 in-range PRs + 0 retained seed-only PRs = 18,455 unique PRs.",
       "## 2026.11.33\n\n### Complete contribution record\n\nThis audited record covers the complete v2026.10.34..249b543aaa6755d9a50f614f7707a01abf2a1a94 history: 18,454 in-range PRs + 0 retained seed-only PRs = 18,454 unique PRs.",
