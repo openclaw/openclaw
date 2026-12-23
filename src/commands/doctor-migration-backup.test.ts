@@ -512,6 +512,69 @@ describe("Doctor table-scoped migration backup selection", () => {
     );
   });
 
+  // Copies a database out from under an open writer, as a killed Gateway leaves it.
+  function leaveUnappliedSidecar(databasePath: string, sidecar: "-wal" | "-journal") {
+    const crashed = path.join(tempDirs.make("openclaw-doctor-crashed-"), "writer.sqlite");
+    fs.copyFileSync(databasePath, crashed);
+    using writer = new DatabaseSync(crashed);
+    writer.exec(
+      sidecar === "-wal"
+        ? `PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;
+           UPDATE small SET value = 'committed in the WAL';`
+        : `PRAGMA journal_mode = DELETE; PRAGMA cache_size = 1; BEGIN IMMEDIATE;
+           UPDATE small SET value = 'never committed';
+           UPDATE retained SET payload = randomblob(4194304);`,
+    );
+    fs.copyFileSync(crashed, databasePath);
+    fs.copyFileSync(`${crashed}${sidecar}`, `${databasePath}${sidecar}`);
+  }
+
+  it.each([
+    ["agent", "-wal", "committed in the WAL"],
+    ["agent", "-journal", "before migration"],
+    ["shared", "-wal", "committed in the WAL"],
+    ["shared", "-journal", "before migration"],
+  ] as const)(
+    "takes a scoped image of a crashed %s store (%s) without touching it, and restores it",
+    async (store, sidecar, committed) => {
+      const databasePath = fixture[store];
+      leaveUnappliedSidecar(databasePath, sidecar);
+      const live = () => {
+        const directory = path.dirname(databasePath);
+        const name = path.basename(databasePath);
+        return fs
+          .readdirSync(directory)
+          .filter((entry) => entry === name || entry.startsWith(`${name}-`))
+          .map((entry) => [entry, fs.readFileSync(path.join(directory, entry))]);
+      };
+      const before = live();
+      expect(before.map(([entry]) => entry)).toEqual([
+        path.basename(databasePath),
+        `${path.basename(databasePath)}${sidecar}`,
+      ]);
+
+      const result = await backup(true, [databasePath]);
+
+      expect(result.warnings).toEqual([]);
+      expect(live()).toEqual(before);
+      const archives = listBackups(databasePath);
+      expect(archives).toHaveLength(1);
+      expect(archives[0]).toMatch(/\.scoped\.bak$/u);
+      {
+        using migrated = new DatabaseSync(databasePath);
+        migrated.exec("PRAGMA user_version = 27; UPDATE small SET value = 'after migration';");
+      }
+      await restoreDoctorMigrationBackup({
+        sourcePath: databasePath,
+        backupPath: archives[0]!,
+        env: fixture.env,
+      });
+      using restored = new DatabaseSync(databasePath, { readOnly: true });
+      expect(restored.prepare("SELECT value FROM small").get()?.value).toBe(committed);
+      expect(restored.prepare("PRAGMA user_version").get()?.user_version).toBe(26);
+    },
+  );
+
   it("reuses the original scoped image after one database has already migrated", async () => {
     const secondAgent = path.join(path.dirname(fixture.agent), "second.sqlite");
     seedDatabase(secondAgent);
