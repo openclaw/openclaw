@@ -598,6 +598,7 @@ final class NodeAppModel {
     var lastPublishedShareDestinations: ShareRecentDestinations?
     var shareDestinationStore: ShareDestinationStore? = ShareDestinationStore.shared
     private var gatewaySessionScope: String?
+    @ObservationIgnored private var chatSessionRoutingGatewayKey: GatewayStableIdentifier.Key?
     var gatewayAccentColorHex: String?
     private var focusedChatSessionKey: String?
     private var chatSessionPreview: ChatSessionPreview?
@@ -1065,7 +1066,10 @@ final class NodeAppModel {
     }
 
     private var chatTranscriptCacheGeneration = 0 {
-        didSet { self.invalidateChatSessionRoutingRestore() }
+        didSet {
+            self.chatSessionRoutingGatewayKey = nil
+            self.invalidateChatSessionRoutingRestore()
+        }
     }
 
     var hasSavedActiveGateway: Bool {
@@ -1185,6 +1189,7 @@ final class NodeAppModel {
         self.gatewaySessionScope = identity.scope
         self.mainSessionBaseKey = identity.mainSessionKey
         self.gatewayDefaultAgentId = identity.defaultAgentID
+        self.chatSessionRoutingGatewayKey = owner.gatewayKey
         self.synchronizeTalkSessionKey()
     }
 
@@ -2258,6 +2263,7 @@ final class NodeAppModel {
             self.gatewayDefaultAgentId = decoded.defaultid
             self.gatewayAgents = decoded.agents
             self.gatewaySessionScope = decoded.scope.value as? String
+            self.chatSessionRoutingGatewayKey = GatewayStableIdentifier.key(sourceGatewayID)
             self.applyMainSessionKey(decoded.mainkey)
 
             self.retireSelectedAgentIfRemoved(from: decoded.agents)
@@ -4344,10 +4350,15 @@ extension NodeAppModel {
         self.operatorEventTask?.cancel()
         self.operatorEventTask = nil
         LiveActivityManager.shared.endActivity(reason: "new_gateway_connect")
-        self.mainSessionBaseKey = "main"
-        self.gatewaySessionScope = nil
+        if self.chatSessionRoutingContract == nil ||
+            self.chatSessionRoutingGatewayKey != GatewayStableIdentifier.key(stableID)
+        {
+            self.mainSessionBaseKey = "main"
+            self.gatewaySessionScope = nil
+            self.gatewayDefaultAgentId = nil
+            self.chatSessionRoutingGatewayKey = nil
+        }
         self.gatewayAccentColorHex = nil
-        self.gatewayDefaultAgentId = nil
         self.gatewayAgents = []
         self.selectedAgentId = GatewaySettingsStore.loadGatewaySelectedAgentId(stableID: stableID)
         // Session keys are gateway-owned: transport reconnects keep the active chat,
@@ -5794,6 +5805,7 @@ extension NodeAppModel {
     private func configureLocalGatewayFixtureSession(_ fixture: LocalChatFixture) {
         self.mainSessionBaseKey = "main"
         self.gatewaySessionScope = "per-sender"
+        self.chatSessionRoutingGatewayKey = nil
         self.gatewayAccentColorHex = nil
         self.selectedAgentId = nil
         self.gatewayDefaultAgentId = fixture.defaultAgentID

@@ -378,6 +378,31 @@ struct ChatSessionRoutingRestoreTests {
         #expect(app.chatPresentation.presentationID == presentation)
     }
 
+    @Test @MainActor func `connecting to the restored gateway keeps the open chat`() async throws {
+        let fixture = try RoutingRestoreFixture()
+        let app = fixture.model
+        let owner = app.chatPresentation
+        defer {
+            owner.viewModel?.detachTransport()
+            fixture.close()
+        }
+        let identity = try await fixture.seed("main")
+        await app.restoreChatSessionRoutingIdentityIfNeeded()
+        owner.sync(appModel: app)
+        let chat = try #require(owner.viewModel)
+
+        app.prepareForGatewayConnect(stableID: fixture.gatewayID)
+        owner.sync(appModel: app)
+        #expect(app.chatSessionRoutingContract == identity.contract)
+        #expect(owner.viewModel === chat)
+        await app.chatSessionRoutingRestoreTask?.value
+        owner.sync(appModel: app)
+        #expect(owner.viewModel === chat)
+
+        app.prepareForGatewayConnect(stableID: fixture.gatewayID + "-other")
+        #expect(app.chatSessionRoutingContract == nil)
+    }
+
     @Test @MainActor func `missing snapshot can be retried`() async throws {
         let fixture = try RoutingRestoreFixture()
         defer { fixture.close() }
