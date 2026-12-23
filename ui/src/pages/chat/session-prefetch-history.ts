@@ -25,6 +25,11 @@ type ChatSessionSnapshotRequestResult =
   | (ChatHistoryDeltaResult & { sessionInfo: GatewaySessionRow })
   | ChatHistoryResetResult;
 
+export type PrefetchedChatHistory = Exclude<
+  ChatSessionSnapshotRequestResult,
+  ChatHistoryResetResult
+>;
+
 async function requestChatSessionSnapshot(
   client: GatewayBrowserClient,
   sessionKey: string,
@@ -91,6 +96,7 @@ export async function prefetchSessionHistory({
   isTargetCurrent,
   stillIntended,
   isOpen,
+  adoptOpened,
   noteAttempt,
 }: {
   client: GatewayBrowserClient;
@@ -104,17 +110,32 @@ export async function prefetchSessionHistory({
   isTargetCurrent: () => boolean;
   stillIntended: () => boolean;
   isOpen: () => boolean;
+  adoptOpened: (history: PrefetchedChatHistory, cursor?: string) => void;
   noteAttempt: () => void;
 }) {
   let ownsCache = store.captureReadScope(snapshotKey);
   const isCurrent = () => !signal.aborted && isTargetCurrent() && ownsCache.isCurrent();
-  const mayRequest = () => isCurrent() && stillIntended();
+  const mayRequest = () => isCurrent() && stillIntended() && !isOpen();
+  // An opened pane owns this cache entry, so its reader answers to the pane instead.
+  const mayReceive = () => (isOpen() ? !signal.aborted && isTargetCurrent() : mayRequest());
+  const handOff = (
+    history: ChatSessionSnapshotRequestResult,
+    cursor: string | undefined,
+  ): boolean => {
+    if (!isOpen()) {
+      return false;
+    }
+    if (mayReceive() && history.kind !== "reset") {
+      adoptOpened(history, cursor);
+    }
+    return true;
+  };
   const target = { sessionKey };
   const readSnapshot = () => readChatSessionSnapshot(cache, snapshotHost, target);
   const cacheSnapshot = (value: ChatSessionSnapshot) =>
     cacheChatSessionSnapshot(cache, snapshotHost, target, value);
   try {
-    if (!mayRequest() || isOpen()) {
+    if (!mayRequest()) {
       return;
     }
     let existing = readSnapshot();
@@ -134,11 +155,11 @@ export async function prefetchSessionHistory({
       client,
       sessionKey,
       owner,
-      mayRequest,
+      mayReceive,
       existing?.deltaCursor,
       signal,
     );
-    if (!isCurrent()) {
+    if (handOff(result, existing?.deltaCursor) || !isCurrent()) {
       return;
     }
     if (result.kind === "reset") {
@@ -156,16 +177,13 @@ export async function prefetchSessionHistory({
         client,
         sessionKey,
         owner,
-        mayRequest,
+        mayReceive,
         undefined,
         signal,
       );
-      if (!isCurrent()) {
+      if (handOff(result, undefined) || !isCurrent()) {
         return;
       }
-    }
-    if (isOpen()) {
-      return;
     }
     let cached: ChatSessionSnapshot;
     if (result.kind === "delta") {
