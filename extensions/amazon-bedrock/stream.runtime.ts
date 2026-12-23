@@ -86,11 +86,11 @@ import { buildBedrockSystemPrompt } from "./prompt-cache.runtime.js";
 import {
   isAmazonErgoModel,
   resolveBedrockGptEffort,
-  isOpaqueBedrockId,
-  rejectsReasoningReplay,
   resolveBedrockThinkingProfile,
   resolveOpenAiGptConverseModel,
+  resolveReasoningReplay,
   supportsBedrockNativeMaxEffort,
+  type BedrockReasoningReplay,
 } from "./thinking-policy.js";
 
 type Block = (TextContent | ThinkingContent | ToolCall) & { index?: number };
@@ -381,7 +381,7 @@ function streamBedrock(
           model,
           cachePoint,
           toolConfig !== undefined,
-          options.profileReplaysReasoning,
+          options.reasoningReplay ?? resolveReasoningReplay(model),
         ),
         system: buildBedrockSystemPrompt(context.systemPrompt, cacheRetention, cachePoint),
         inferenceConfig: {
@@ -711,24 +711,6 @@ function isAnthropicClaudeModel(model: Model<"bedrock-converse-stream">): boolea
   );
 }
 
-function omitsReasoningReplay(
-  model: Model<"bedrock-converse-stream">,
-  isSigned: boolean,
-  profileReplaysReasoning: boolean | undefined,
-): boolean {
-  const canonicalId = model.params?.canonicalModelId;
-  if (typeof canonicalId === "string") {
-    return rejectsReasoningReplay(canonicalId);
-  }
-  return (
-    rejectsReasoningReplay(model.id) ||
-    (isOpaqueBedrockId(model.id) &&
-      !isSigned &&
-      !profileReplaysReasoning &&
-      !isAnthropicClaudeModel(model))
-  );
-}
-
 function normalizeToolCallId(id: string): string {
   return id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64);
 }
@@ -787,7 +769,7 @@ function convertMessages(
   model: Model<"bedrock-converse-stream">,
   cachePoint: CachePointBlock | undefined,
   includeToolBlocks: boolean,
-  profileReplaysReasoning: boolean | undefined,
+  reasoningReplay: BedrockReasoningReplay,
 ): Message[] {
   const result: Message[] = [];
   let firstVolatileMessageIndex: number | undefined;
@@ -865,30 +847,29 @@ function convertMessages(
                 });
                 break;
               }
-              const isClaude = isAnthropicClaudeModel(model);
               const signature = c.thinkingSignature?.trim();
               const isCompatibilityMarker = signature === "reasoning_content";
               const isSigned = Boolean(signature) && !isCompatibilityMarker;
-              if (
-                omitsReasoningReplay(model, isSigned, profileReplaysReasoning) ||
-                (isClaude && isCompatibilityMarker)
-              ) {
+              if (reasoningReplay === "omit") {
                 continue;
               }
-              if (c.thinking.trim().length === 0 && !isSigned) {
-                continue;
-              }
-              if (isClaude && !isSigned) {
-                contentBlocks.push({ text: sanitizeSurrogates(c.thinking) });
+              if (isSigned) {
+                contentBlocks.push({
+                  reasoningContent: {
+                    reasoningText: { text: c.thinking, signature: c.thinkingSignature },
+                  },
+                });
                 break;
               }
-              contentBlocks.push({
-                reasoningContent: {
-                  reasoningText: isSigned
-                    ? { text: c.thinking, signature: c.thinkingSignature }
-                    : { text: sanitizeSurrogates(c.thinking) },
-                },
-              });
+              if (c.thinking.trim().length === 0) {
+                continue;
+              }
+              const text = sanitizeSurrogates(c.thinking);
+              if (reasoningReplay === "native") {
+                contentBlocks.push({ reasoningContent: { reasoningText: { text } } });
+              } else if (reasoningReplay === "claude" && !isCompatibilityMarker) {
+                contentBlocks.push({ text });
+              }
               break;
             }
             default:
