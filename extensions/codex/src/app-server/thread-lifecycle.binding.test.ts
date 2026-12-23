@@ -2944,6 +2944,8 @@ describe("Codex app-server thread lifecycle bindings", () => {
   it.each([
     ["direct", "protected"],
     ["searchable", "protected"],
+    ["direct", "supervision"],
+    ["searchable", "supervision"],
     ["direct", "restarted"],
     ["searchable", "restarted"],
   ] as const)(
@@ -2960,12 +2962,12 @@ describe("Codex app-server thread lifecycle bindings", () => {
       const tool = { name, label, description, parameters, execute };
       const options = {
         tools: [tool],
-        ...(mode === "protected"
-          ? { registeredSpecs, requireExactRegisteredDefinitions: true }
-          : {
+        ...(mode === "restarted"
+          ? {
               registeredTools: tools,
               reviewedToolsFingerprint: codexDynamicToolsFingerprint(prior),
-            }),
+            }
+          : { registeredSpecs, requireExactRegisteredDefinitions: mode === "protected" }),
         loading,
         signal: new AbortController().signal,
       };
@@ -2990,6 +2992,9 @@ describe("Codex app-server thread lifecycle bindings", () => {
       expect(denied.success).toBe(false);
       expect(JSON.stringify(denied.contentItems)).toContain("recoverCurrent is unavailable");
       expect(execute).toHaveBeenCalledTimes(1);
+      if (mode === "supervision") {
+        return;
+      }
       if (mode === "restarted") {
         const currentReview = createCodexDynamicToolBridge({
           ...options,

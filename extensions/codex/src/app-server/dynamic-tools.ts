@@ -207,6 +207,18 @@ export function createCodexDynamicToolBridge(params: {
       },
     ]),
   );
+  if (inheritedSpecs && !params.requireExactRegisteredDefinitions) {
+    const search = toolMap.get("sessions_search");
+    const accepted = flattenCodexDynamicToolFunctions(inheritedSpecs).find(
+      (spec) => spec.name === "sessions_search",
+    );
+    if (search && accepted && accepted.description !== search.description) {
+      const previous = matchCodexToolDeclaration(search, accepted);
+      if (previous) {
+        toolMap.set(search.name, previous);
+      }
+    }
+  }
   const quarantinedAvailableToolNames = new Set(
     availableProjection.quarantinedTools.map((tool) => tool.tool),
   );
