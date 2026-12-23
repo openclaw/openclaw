@@ -459,9 +459,18 @@ describe("channelsStatusCommand SecretRef fallback flow", () => {
       expect(errors).toEqual([]);
     });
 
-    it("reports configured Discord when only the CLI discovers its plugin", async () => {
-      respondWith({ channelAccounts: {} });
-      mocks.repairHints.mockReturnValueOnce([]);
+    it.each([
+      { name: "only the CLI discovers the plugin", channelAccounts: {}, missingIds: ["discord"] },
+      {
+        name: "the Gateway reports zero accounts",
+        channelAccounts: { DISCORD: [] },
+        missingIds: [],
+      },
+    ])("reports configured Discord when $name", async ({ channelAccounts, missingIds }) => {
+      respondWith({ channelAccounts });
+      mocks.repairHints.mockImplementation(({ channelIds }) =>
+        channelIds.includes("discord") && "DISCORD" in channelAccounts ? [discordRepairHint] : [],
+      );
       const { runtime, logs } = createCapturingTestRuntime();
       await channelsStatusCommand({}, runtime);
       const output = logs.join("\n");
@@ -469,6 +478,7 @@ describe("channelsStatusCommand SecretRef fallback flow", () => {
       expect(output).not.toContain("Missing official external plugins:");
       expect(output).not.toContain("no configured chat channels");
       expect(output).not.toContain(installCommand);
+      expect(mocks.repairHints).toHaveBeenCalledWith({ config, channelIds: missingIds });
     });
 
     it("keeps empty status when the Gateway has no configured channels", async () => {

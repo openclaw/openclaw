@@ -113,12 +113,16 @@ export async function resolveGatewayMissingOfficialExternalPluginRepairHints(
     return [];
   }
   const { config } = snapshot;
-  const reportedChannelIds = new Set(
-    Object.keys(payload.channelAccounts ?? {}).map((channelId) => channelId.toLowerCase()),
+  const reportedAccounts = new Map<string, unknown>(
+    Object.entries(payload.channelAccounts ?? {}).map(([id, accounts]) => [
+      id.toLowerCase(),
+      accounts,
+    ]),
   );
-  const channelIds = listExplicitConfiguredChannelIdsForConfig(config).filter(
-    (channelId) => !reportedChannelIds.has(channelId.toLowerCase()),
-  );
+  const channelIds = listExplicitConfiguredChannelIdsForConfig(config).filter((id) => {
+    const accounts = reportedAccounts.get(id.toLowerCase());
+    return accounts === undefined || (Array.isArray(accounts) && accounts.length === 0);
+  });
   const candidates = channelIds.flatMap((channelId) => {
     const hint = resolveOfficialExternalPluginRepairHint(channelId);
     return hint?.channelId === channelId ? [hint] : [];
@@ -154,9 +158,10 @@ export async function resolveGatewayMissingOfficialExternalPluginRepairHints(
   // The Gateway may resolve ${VAR} entries differently from this shell, so use its plugin policy.
   const normalizedConfig = normalizePluginsConfig(gatewayConfig.runtimeConfig.plugins);
   const missing = new Set(
-    resolveMissingOfficialExternalChannelPluginRepairHints({ config, channelIds }).map(
-      (hint) => hint.pluginId,
-    ),
+    resolveMissingOfficialExternalChannelPluginRepairHints({
+      config,
+      channelIds: channelIds.filter((id) => !reportedAccounts.has(id.toLowerCase())),
+    }).map((hint) => hint.pluginId),
   );
   return candidates.map((hint) => {
     // Installing a plugin also adds it to plugins.allow, so an allowlist does not block the advice.
