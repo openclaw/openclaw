@@ -77,8 +77,8 @@ revenue-graph with June's numbers".
 - **Tabs.** A board can have several tabs, each with its own layout. Tabs that do not
   fit are under **More dashboard tabs**.
 - **Full-width widgets.** When a tab has one full-width widget, its controls move to the
-  task toolbar's **…** menu. In the mobile apps, a plugin's own full-page board has
-  no controls; use the browser to resize or remove it.
+  task toolbar's **…** menu. In the iPhone and iPad app, a plugin's own full-page
+  board has no controls; use the browser to resize or remove it.
 
 If a change fails, the board shows the error. Retry from the widget menu.
 

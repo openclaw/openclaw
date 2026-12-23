@@ -292,9 +292,10 @@ describe("chat pane board shell", () => {
   );
 
   it.each([
-    ["stays closed when that board is removed", false],
-    ["opens for the next pinned widget", true],
-  ])("keeps the dashboard closed for a plugin's own board and %s", (_, pinned) => {
+    ["opens for the next pinned widget", true, true, true],
+    ["stays closed when that board is removed", true, false, false],
+    ["stays closed for later widgets after a reload", false, true, false],
+  ])("keeps the dashboard closed for a plugin's own board and %s", (_, live, pinned, opens) => {
     const pane = createTestPane(undefined, "agent:main:plugin-board");
     pane.boardProvider = createMockBoardProvider("agent:main:plugin-board");
     pane.routeFace = "chat";
@@ -313,11 +314,13 @@ describe("chat pane board shell", () => {
       presentation: "full-bleed",
       sizeW: 12,
     });
-    publish([], false);
+    if (live) {
+      publish([], false);
+    }
     publish([board]);
     expect(slots(pane)).not.toContain("dashboard");
     publish(pinned ? [board, createBoardWidget({ name: "chart", position: 1 })] : []);
-    expect(slots(pane).includes("dashboard")).toBe(pinned);
+    expect(slots(pane).includes("dashboard")).toBe(opens);
   });
 
   it("publishes conversation presentation per pane without overwriting shared session state", () => {

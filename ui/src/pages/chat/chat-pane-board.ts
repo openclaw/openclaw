@@ -485,7 +485,10 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
     if (sessionKey && board.provider.hasLoadedSnapshot) {
       const previous = this.observedBoardPresence.get(sessionKey);
       const { widgets } = board.snapshot;
-      const pluginPage = pluginPageName(widgets) && "plugin-page";
+      const pluginPage =
+        (previous === false || previous === "plugin-page") &&
+        pluginPageName(widgets) &&
+        "plugin-page";
       this.observedBoardPresence.set(sessionKey, pluginPage || board.hasBoard);
       if (
         this.presented &&
