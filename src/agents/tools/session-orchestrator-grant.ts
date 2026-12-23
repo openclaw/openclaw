@@ -9,7 +9,10 @@ import {
   getSessionControllerEntryForOperation,
   isCurrentSessionControllerOperation,
 } from "../../sessions/session-controller.identity.js";
-import { hasSteeredReplyInput } from "../../sessions/session-controller.original-reply.js";
+import {
+  hasOnlyOwnerInput,
+  hasSteeredReplyInput,
+} from "../../sessions/session-controller.original-reply.js";
 import { findSessionControllerOperationByRunId } from "../../sessions/session-controller.queries.js";
 import { getRpcSourceForGateway } from "../../sessions/session-controller.rpc-sources.js";
 import { ToolAuthorizationError } from "./common.js";
@@ -18,11 +21,11 @@ import type { SessionsSpawnToolOptions } from "./sessions-spawn-options.js";
 
 export const asUserRefusal = operatorRefusalText(
   "session-owner-required",
-  "start a session as you",
+  "act as you for this worker request",
 );
 
 type WorkerSend = {
-  revisionOf: string;
+  revisionOf?: string;
   source: CommunicationEndpoint;
   target: CommunicationEndpoint;
   caller: ReturnType<typeof getGatewayToolCallerIdentity>;
@@ -47,7 +50,8 @@ export function captureOrchestratorGrant(
   }
   const source = getRpcSourceForGateway(opts.requesterTurnRunId, gateway.resolveGatewayContext);
   const target = source?.input.target;
-  const review = !source && send ? captureWorkerReview(opts.requesterTurnRunId, send) : undefined;
+  const review =
+    !source && send?.revisionOf ? captureWorkerReview(opts.requesterTurnRunId, send) : undefined;
   const grant = source?.adapter.createSessionsAsUser ?? review;
   const operatorSource =
     source?.adapter.admittedOperatorAuthority?.source ?? review?.operatorSource;
@@ -58,18 +62,22 @@ export function captureOrchestratorGrant(
   ) {
     return undefined;
   }
-  const isOriginalInput = () => {
+  const isEligibleInput = () => {
     if (review) {
       return review.isCurrent();
     }
     const claim = source?.input.claim;
     return Boolean(
-      claim?.inputs.length === 1 && claim.operation && !hasSteeredReplyInput(claim.operation),
+      claim?.inputs.length === 1 &&
+      claim.operation &&
+      (send && !send.revisionOf
+        ? hasOnlyOwnerInput(claim.operation, grant.profileId)
+        : !hasSteeredReplyInput(claim.operation)),
     );
   };
   return {
     agentId,
-    isOriginalInput,
+    isEligibleInput,
     consumeReview: review?.consume,
     workerSource: source?.adapter.createSessionsAsUser?.source,
     profileId: grant.profileId,
@@ -90,7 +98,7 @@ export function captureOrchestratorGrant(
           gateway.resolveGatewayContext?.() !== gateway ||
           !gateway.isSessionOrchestrator?.(agentId) ||
           getRpcSourceForGateway(runId, gateway.resolveGatewayContext, target) !== source ||
-          !isOriginalInput()
+          !isEligibleInput()
         ) {
           throw new ToolAuthorizationError(asUserRefusal);
         }

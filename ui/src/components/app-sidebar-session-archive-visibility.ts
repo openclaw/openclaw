@@ -73,7 +73,7 @@ export function projectSidebarAgentVisibility(
   deletionAgent?: (key: string) => string,
 ) {
   const { sessionData } = host;
-  const { isLifecycleHidden, isSessionHidden, snoozed } = sidebarSessionFilter(
+  const { isLifecycleHidden, isSessionHidden } = sidebarSessionFilter(
     host,
     selectedAgentId,
     host.sessionsStatusFilter,
@@ -113,13 +113,8 @@ export function projectSidebarAgentVisibility(
       childWindowContains(sessionData.childSessionRowsByParent[parentKey], childKey)
     );
   };
-  // Answers that can change without a row change: archive and deletion state, and a snooze
-  // deadline crossed by the Gateway clock.
-  const liveHiddenState = (row: GatewaySessionRow) =>
-    (isLifecycleHidden(row.key) ? 1 : 0) | (row.snoozedUntil !== undefined && snoozed(row) ? 2 : 0);
   return {
     childSessionRowsByParent,
-    liveHiddenState,
     isSessionHidden,
     isChildSessionVisible,
     rows,

@@ -124,11 +124,22 @@ export async function restoreManagedWorktreeSnapshot(
     if (await worktreePathExists(preparedRecord.path)) {
       return preparedRecord;
     }
-    preparedRecord = requireManagedWorktreeRestoreRecord(
-      input.id,
-      (await retireMissingRegistryWorktree(env, preparedRecord, Date.now(), input.commitGuard))
-        .record,
+    const retirement = await retireMissingRegistryWorktree(
+      env,
+      preparedRecord,
+      Date.now(),
+      input.commitGuard,
     );
+    if (retirement.protection === "storage-unavailable") {
+      throw new WorktreeRestoreError(
+        "conflict",
+        "Worktree storage is temporarily unavailable. Reconnect or mount the original storage, then retry.",
+      );
+    }
+    preparedRecord = requireManagedWorktreeRestoreRecord(input.id, retirement.record);
+    if (retirement.protection === "checkout-reappeared" && preparedRecord.removedAt === undefined) {
+      return preparedRecord;
+    }
     if (preparedRecord.removedAt === undefined) {
       throw new WorktreeRestoreError(
         "conflict",

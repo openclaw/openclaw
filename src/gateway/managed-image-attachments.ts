@@ -10,6 +10,7 @@ import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { asNonNegativeFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { WorkerTaskError } from "@openclaw/worker-runtime";
 import type { ReplyMediaFailureCode } from "../auto-reply/reply-payload.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
@@ -296,6 +297,15 @@ function parseMediaDataUrl(
   };
 }
 
+function isWaitableMediaReadError(error: unknown): error is WorkerTaskError {
+  return (
+    error instanceof WorkerTaskError &&
+    error.code === "overloaded" &&
+    error.capacityAvailable !== undefined &&
+    error.recheckCapacity !== undefined
+  );
+}
+
 export async function cleanupManagedOutgoingMediaRecords(params?: {
   stateDir?: string;
   nowMs?: number;
@@ -393,6 +403,7 @@ export async function cleanupManagedOutgoingMediaRecords(params?: {
     ? Math.min(500, Math.floor(scheduled.intervalMs / (2 * history.size)))
     : 0;
   let firstSession = true;
+  let deferredRead: WorkerTaskError["recheckCapacity"] | "resumed";
   const assertCallerCurrent = captureChannelReadScope()?.assertCurrent ?? (() => {});
   for (const { sessionKey, agentId, messageIds, records } of history.values()) {
     if (scheduled) {
@@ -409,27 +420,50 @@ export async function cleanupManagedOutgoingMediaRecords(params?: {
           throw error;
         }
       }
+      // Use the existing pause between sessions. Never queue another read while still full.
+      if (typeof deferredRead === "function") {
+        if (deferredRead()) {
+          break;
+        }
+        deferredRead = "resumed";
+      }
       firstSession = false;
     }
-    const matches = await withManagedImageSessionRead<Set<string> | false>(
-      {
-        cfg: getCleanupConfig(),
-        agentId,
-        sessionKey,
-        stateDir,
-        assertCurrent: assertCallerCurrent,
-        unavailable: false,
-      },
-      async (scope, assertCurrent) => {
-        const index = await readManagedOutgoingAttachmentIndex(
-          scope,
-          messageIds,
-          scheduled ? { records, assertCurrent } : undefined,
-        );
-        assertCurrent();
-        return index ?? false;
-      },
-    );
+    let matches: Set<string> | false | null;
+    try {
+      matches = await withManagedImageSessionRead<Set<string> | false>(
+        {
+          cfg: getCleanupConfig(),
+          agentId,
+          sessionKey,
+          stateDir,
+          assertCurrent: assertCallerCurrent,
+          unavailable: false,
+          propagateReadError: scheduled ? isWaitableMediaReadError : undefined,
+        },
+        async (scope, assertCurrent) => {
+          const index = await readManagedOutgoingAttachmentIndex(
+            scope,
+            messageIds,
+            scheduled ? { records, assertCurrent } : undefined,
+          );
+          assertCurrent();
+          return index ?? false;
+        },
+      );
+    } catch (error) {
+      if (!scheduled || !isWaitableMediaReadError(error)) {
+        throw error;
+      }
+      if (deferredRead) {
+        break;
+      }
+      deferredRead = error.recheckCapacity;
+      createSubsystemLogger("media").warn(
+        "Keeping outgoing attachments until the next sweep because the session reader is busy",
+      );
+      continue;
+    }
     if (matches === false) {
       continue;
     }
@@ -440,6 +474,9 @@ export async function cleanupManagedOutgoingMediaRecords(params?: {
     }
   }
 
+  if (scheduled?.signal.aborted) {
+    return;
+  }
   await deleteAgedOrphanManagedImageFiles({
     stateDir,
     nowMs,

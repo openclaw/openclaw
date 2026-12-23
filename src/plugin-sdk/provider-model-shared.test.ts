@@ -67,7 +67,7 @@ describe("Claude model contracts", () => {
 
   it("recognizes native fast-mode Claude models", () => {
     expect(supportsClaudeFastMode({ id: "claude-opus-5" })).toBe(true);
-    expect(supportsClaudeFastMode({ id: "opus" })).toBe(true);
+    expect(supportsClaudeFastMode({ id: "opus" })).toBe(false);
     expect(supportsClaudeFastMode({ id: "opus-5" })).toBe(true);
     expect(supportsClaudeFastMode({ id: "global.anthropic.claude-opus-5" })).toBe(true);
     expect(supportsClaudeFastMode({ id: "claude-opus-4.8" })).toBe(true);
