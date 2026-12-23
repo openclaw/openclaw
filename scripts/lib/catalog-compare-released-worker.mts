@@ -694,8 +694,7 @@ for (const entry of catalog) {
   };
   rows.push(row);
   if (entry.inference?.chat === false) {
-    row.source = "catalog-row";
-    row.runtimeModel = entry;
+    row.catalogEntry = entry;
     continue;
   }
   row.profiles = { openclaw: profile("openclaw"), codex: profile("codex") };

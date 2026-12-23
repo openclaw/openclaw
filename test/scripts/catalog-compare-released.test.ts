@@ -56,6 +56,21 @@ describe("catalog compare released diff", () => {
     expect(diffRuns(run([kimiRow("high")]), run([kimiRow("high")]))).toEqual([]);
   });
 
+  it("shows a declared default even when a whole row is listed or dropped", () => {
+    const row = { ...kimiRow("low"), catalogDefault: "low" };
+    const listed = run([row]);
+    for (const [before, after, expected] of [
+      [run([]), listed, '(absent) → "low"'],
+      [listed, run([]), '"low" → (absent)'],
+    ] as const) {
+      const changes = diffRuns(before, after);
+      const report = formatReport([{ release: after.version, label: "latest", changes }]);
+      expect(report).toContain(`catalog.default: ${expected}`);
+      expect(report).toContain("row:");
+      expect(report).not.toContain("request.body");
+    }
+  });
+
   it("separates an alias and a newly reported profile preference from unchanged requests", () => {
     const before = kimiRow("high");
     const after = kimiRow("high");
@@ -168,7 +183,7 @@ describe("catalog compare released report", () => {
       function loadManifestModelCatalog() {
         return [
           {provider:"fixture",id:"team/model",params:{canonicalModelId:"backing"},compat:{defaultThinkingLevel:levels.length === 1 ? "low" : "high"}},
-          {provider:"fixture",id:"decision-only",inference:{chat:false}},
+          {provider:"fixture",id:"decision-only",inference:{chat:false},compat:{defaultThinkingLevel:levels.length === 1 ? "medium" : "low"}},
         ];
       }
       function hasProfileDefaultOrigin(compat) { return compat?.defaultThinkingLevel === "low" && levels.length === 1; }
@@ -246,7 +261,9 @@ describe("catalog compare released report", () => {
         fs.readFileSync(path.join(root, `${version}-candidate.json`), "utf8"),
       ) as ReleaseRun;
       const typed = dump.rows.find((row) => row.model === "fixture/decision-only");
-      expect(typed).toMatchObject({ requests: {}, runtimeModel: { inference: { chat: false } } });
+      expect(typed).toMatchObject({ requests: {}, catalogEntry: { inference: { chat: false } } });
+      expect(typed).not.toHaveProperty("runtimeModel");
+      expect(typed).not.toHaveProperty("source");
       expect(typed).not.toHaveProperty("profiles");
       const { releases } = JSON.parse(result.stdout) as {
         releases: Parameters<typeof formatReport>[0];
@@ -267,7 +284,16 @@ describe("catalog compare released report", () => {
         report.changes.find((change) => change.level === savedLevel && change.field === field);
       expect(changed("request.outcome")).toMatchObject({ model, before: `tested-${savedLevel}` });
       expect(changed("request.outcome")).not.toHaveProperty("after");
-      expect(report.changes.find((change) => change.field === "catalog.default")).toMatchObject({
+      const declared = report.changes.filter((change) => change.model === "fixture/decision-only");
+      expect(declared).toContainEqual(
+        expect.objectContaining({ field: "catalog.default", before: "low", after: "medium" }),
+      );
+      expect(declared.every(({ field }) => field.startsWith("catalog."))).toBe(true);
+      expect(
+        report.changes.find(
+          (change) => change.model === model && change.field === "catalog.default",
+        ),
+      ).toMatchObject({
         model,
         before: "high",
         after: "low",

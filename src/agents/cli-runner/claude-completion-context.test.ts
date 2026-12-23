@@ -58,7 +58,10 @@ for await (const line of createInterface({ input: process.stdin })) {
 
 async function captureClaudeTurn(
   root: string,
-  turn: Awaited<ReturnType<typeof prepareCliTurnPromptContext>>,
+  turn: Pick<
+    Awaited<ReturnType<typeof prepareCliTurnPromptContext>>,
+    "prompt" | "systemPrompt" | "promptContext"
+  >,
   modelId: string,
   openClaw: string[],
   live?: {

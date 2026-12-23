@@ -2073,6 +2073,7 @@ describe("prepareCliRunContext", () => {
       },
       config: createCliBackendConfig({ systemPromptWhen: "never" }),
     });
+    expect(context.systemPromptReport.modelProfile).toBeUndefined();
 
     expect(context.reusableCliSession).toEqual({
       mode: "invalidate",
@@ -2215,6 +2216,7 @@ describe("prepareCliRunContext", () => {
     const second = await prepareTurn();
 
     expect(second.systemPrompt).toBe(first.systemPrompt);
+    expect(second.systemPromptReport.modelProfile).toBeUndefined();
     expect(second.systemPrompt).toBe(
       `${wrappedPluginSystemContext("hook prepend system")}\n\nhook system${SYSTEM_PROMPT_CACHE_BOUNDARY}\nCurrent model identity: test-cli/test-model. If asked what model you are, answer with this value for the current run.`,
     );

@@ -1636,6 +1636,7 @@ async function prepareCliRunContextWithinReadFence(
         ? params.prompt
         : params.transcriptPrompt;
     let promptContext: CliBackendPromptContext | undefined;
+    let admitsModelProfile = false;
     let promptForHooks: string | undefined;
     let preparedPrompt = prepareCliToolResolvedPrompt(params, messageToolAvailable, preparedSkills);
     let historyPromptCurrentTurn = preparedPrompt;
@@ -1653,6 +1654,7 @@ async function prepareCliRunContextWithinReadFence(
       ({
         prompt: preparedPrompt,
         systemPrompt,
+        admitsModelProfile,
         promptContext,
         promptForHooks,
       } = await prepareCliTurnPromptContext({
@@ -1727,7 +1729,7 @@ async function prepareCliRunContextWithinReadFence(
     }
     const systemPromptReport = buildSystemPromptReport({
       source: "run",
-      modelProfile: profile?.modelProfile,
+      modelProfile: admitsModelProfile ? profile?.modelProfile : undefined,
       generatedAt: Date.now(),
       sessionId: params.sessionId,
       sessionKey: params.sessionKey,

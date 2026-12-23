@@ -10,6 +10,7 @@ export type RowObservation = {
   source?: string;
   catalogDefault?: string;
   catalogProfileDefault?: string;
+  catalogEntry?: unknown;
   runtimeModel?: unknown;
   error?: string;
   profiles?: Record<
@@ -73,6 +74,7 @@ function flattenRun(run: ReleaseRun): Map<string, unknown> {
     put(row.model, NO_LEVEL, "model.source", row.source);
     put(row.model, NO_LEVEL, "catalog.default", row.catalogDefault);
     put(row.model, NO_LEVEL, "catalog.profileDefault", row.catalogProfileDefault);
+    put(row.model, NO_LEVEL, "catalog.entry", row.catalogEntry);
     put(row.model, NO_LEVEL, "model", row.runtimeModel);
     for (const [runtime, profile] of Object.entries(row.profiles ?? {})) {
       put(row.model, NO_LEVEL, `${runtime}.offered`, profile.offered);
@@ -148,12 +150,18 @@ export function formatReport(
     );
     for (const change of changes) {
       const row = rowChanges.get(change.model);
-      if (row && change !== row) {
+      if (
+        row &&
+        change !== row &&
+        change.field !== "catalog.default" &&
+        change.field !== "catalog.profileDefault"
+      ) {
         continue;
       }
-      const fields = row ? changes.filter((other) => other.model === change.model).length : 0;
+      const fields =
+        change === row ? changes.filter((other) => other.model === change.model).length : 0;
       lines.push(
-        `  ${change.model}  ${change.level}  ${change.field}: ${show(change.before)} → ${show(change.after)}${row ? ` (${fields} fields)` : ""}`,
+        `  ${change.model}  ${change.level}  ${change.field}: ${show(change.before)} → ${show(change.after)}${fields ? ` (${fields} fields)` : ""}`,
       );
     }
   }

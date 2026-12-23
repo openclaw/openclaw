@@ -161,52 +161,63 @@ async function prepareTurn(
   });
 }
 
-it("reports the settled CLI profile after reopening the session without the original model", async () => {
-  const { dir, sessionTarget } = fixture.session;
-  const context = await prepareTurn(false, caller, { sessionId: sessionTarget.sessionId });
-  try {
-    const output = { text: "done" };
-    const { meta } = buildCliRunResult({
-      context,
-      output,
-      preparedReply: prepareCliRunTerminalReply(context, output),
-      usedHistoryPrompt: false,
-      userTurnHandled: true,
-      sessionBindingDisabled: true,
-      preparedContextAgentMeta: {},
-    });
-    const update = expectDefined(
-      prepareSessionUsageUpdate({
-        modelUsed: meta.agentMeta?.model,
-        providerUsed: meta.agentMeta?.provider,
-        systemPromptReport: meta.systemPromptReport,
+it.for(["enabled", "never"])(
+  "reports the settled CLI profile after reopening the session (%s)",
+  async (mode) => {
+    if (mode === "never") {
+      carrier = { systemPromptWhen: "never" };
+    }
+    const { dir, sessionTarget } = fixture.session;
+    const context = await prepareTurn(false, caller, { sessionId: sessionTarget.sessionId });
+    try {
+      const output = { text: "done" };
+      const { meta } = buildCliRunResult({
+        context,
+        output,
+        preparedReply: prepareCliRunTerminalReply(context, output),
+        usedHistoryPrompt: false,
+        userTurnHandled: true,
+        sessionBindingDisabled: true,
+        preparedContextAgentMeta: {},
+      });
+      const update = expectDefined(
+        prepareSessionUsageUpdate({
+          modelUsed: meta.agentMeta?.model,
+          providerUsed: meta.agentMeta?.provider,
+          systemPromptReport: meta.systemPromptReport,
+        }),
+        "settled usage",
+      );
+      await patchSessionEntryCore(sessionTarget, (entry) =>
+        projectSessionEntryUsageUpdate(entry, update),
+      );
+    } finally {
+      await context.preparedBackend.cleanup?.();
+    }
+    await cleanupSessionStateForTest({ stateDir: dir });
+    clearRuntimeConfigSnapshot();
+    const reply = await buildContextReply(
+      commandFixture("/context json", {
+        ...sessionTarget,
+        model: undefined,
+        sessionEntry: expectDefined(loadSessionEntry(sessionTarget), "reopened session"),
+        cfg: { agents: { defaults: { modelProfile: "fixture/not-installed" } } },
       }),
-      "settled usage",
     );
-    await patchSessionEntryCore(sessionTarget, (entry) =>
-      projectSessionEntryUsageUpdate(entry, update),
-    );
-  } finally {
-    await context.preparedBackend.cleanup?.();
-  }
-  await cleanupSessionStateForTest({ stateDir: dir });
-  clearRuntimeConfigSnapshot();
-  const reply = await buildContextReply(
-    commandFixture("/context json", {
-      ...sessionTarget,
-      model: undefined,
-      sessionEntry: expectDefined(loadSessionEntry(sessionTarget), "reopened session"),
-      cfg: { agents: { defaults: { modelProfile: "fixture/not-installed" } } },
-    }),
-  );
-  const text = expectDefined(reply.text, "context JSON");
-  expect(JSON.parse(text).report.modelProfile).toMatchObject({
-    status: "resolved",
-    profileId: "openclaw/gpt-5",
-    selectionSource: "defaults-explicit",
-  });
-  expect(text).not.toMatch(/fixture\/not-installed|Caller instructions stay|persona_latch/);
-});
+    const text = expectDefined(reply.text, "context JSON");
+    const reported = JSON.parse(text).report.modelProfile;
+    if (mode === "never") {
+      expect(reported).toBeUndefined();
+      return;
+    }
+    expect(reported).toMatchObject({
+      status: "resolved",
+      profileId: "openclaw/gpt-5",
+      selectionSource: "defaults-explicit",
+    });
+    expect(text).not.toMatch(/fixture\/not-installed|Caller instructions stay|persona_latch/);
+  },
+);
 
 it.for([
   { automatic: false, resumed: false, markedTurn: false },
@@ -309,6 +320,13 @@ it.for([
       expect(context.params.prompt).not.toContain("<persona_latch>");
       expect(context.params.prompt).not.toContain(caller);
       expect(context.systemPrompt).toContain("<persona_latch>");
+      if (value.systemPromptWhen === "never") {
+        expect(context.systemPromptReport.modelProfile).toBeUndefined();
+      } else {
+        expect(context.systemPromptReport.modelProfile).toMatchObject({
+          profileId: "openclaw/gpt-5",
+        });
+      }
     } finally {
       await context.preparedBackend.cleanup?.();
     }
