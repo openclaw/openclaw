@@ -599,7 +599,10 @@ function BoardWidgetCellContent(
       >
         <Show when={!props.pageChrome}>
           <div class="board-widget__chrome">
-            <header class="board-widget__bar">
+            <header
+              class="board-widget__bar"
+              style={props.fillsPage ? { "padding-inline-start": "16px" } : undefined}
+            >
               <Show when={canMutate() && !props.fillsPage}>
                 <span
                   class="board-widget__drag-handle"

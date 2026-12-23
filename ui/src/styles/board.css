@@ -626,10 +626,6 @@ openclaw-board-widget-cell {
   }
 }
 
-.board-view--plugin-page .board-widget__bar {
-  padding-inline-start: 16px;
-}
-
 .board-widget--page-chrome {
   grid-template-rows: minmax(0, 1fr);
 }
@@ -875,7 +871,6 @@ openclaw-board-widget-cell {
   .board-widget__bar,
   .board-widget__resize-handle,
   .board-tabs__tab {
-    animation: none;
     transition: none;
   }
 }
