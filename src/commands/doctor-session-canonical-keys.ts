@@ -608,12 +608,35 @@ export async function repairCanonicalSessionKeys(params: {
       }
     }
   }
-  let plan = collectCanonicalSessionRepairPlan({ cfg: params.cfg, env }, stores);
+  const repairContext = { cfg: params.cfg, env };
+  let plan = collectCanonicalSessionRepairPlan(repairContext, stores);
   const foundGroups = plan.groups.length;
   const removedRows = plan.groups.reduce((total, group) => total + group.removedRows, 0);
   const skipped = new Set<string>();
   if (params.apply) {
     while (plan.groups.length > 0) {
+      if (plan.preparation.length) {
+        const prepared = hydrateCanonicalSessionCandidates(plan.preparation, env);
+        const batches: SingleDatabaseCanonicalRepairGroup[] = [];
+        for (const candidates of groupRecords(prepared, (item) => item.canonicalKey).values()) {
+          const selected = selectCanonicalSessionCandidate(candidates, repairContext);
+          if (!selected) {
+            throw new Error("Cannot select a recovery session to preserve.");
+          }
+          const { agentId, storePath, sqlitePath } = candidates[0]!;
+          batches.push({
+            candidates,
+            selected: { ...selected, destination: { agentId, storePath, sqlitePath } },
+          });
+        }
+        await repairCanonicalSessionGroupsInSingleDatabase(batches, env);
+        repairBatches++;
+        const next = collectCanonicalSessionRepairPlan(repairContext, stores);
+        const pending = new Set(next.groups.map((group) => group.groupKey));
+        repairedGroups += plan.groups.filter((group) => !pending.has(group.groupKey)).length;
+        plan = next;
+        continue;
+      }
       const candidateGroups = plan.groups.slice(0, CANONICAL_SESSION_REPAIR_BATCH_GROUP_LIMIT);
       const hydrated = hydrateCanonicalSessionCandidates(
         candidateGroups.flatMap((candidateGroup) => candidateGroup.candidates),
@@ -675,7 +698,7 @@ export async function repairCanonicalSessionKeys(params: {
       }
       repairBatches += 1;
       repairedGroups += singleDatabaseGroup ? batch.length : 1;
-      plan = collectCanonicalSessionRepairPlan({ cfg: params.cfg, env }, stores);
+      plan = collectCanonicalSessionRepairPlan(repairContext, stores);
       if (skipped.size) {
         plan.groups = plan.groups.filter((group) => !skipped.has(group.groupKey));
       }

@@ -13,6 +13,7 @@ import {
   withOpenClawAgentDatabaseReadOnly,
   type OpenClawAgentReadOnlyDatabase,
 } from "../../state/openclaw-agent-db-readonly.js";
+import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import { readClaim } from "./legacy-main-session-migration-claims.js";
 import type {
   LegacyMainSessionMigrationResult,
@@ -91,6 +92,34 @@ function canonicalKeyFor(key: string, legacyAgentId: string, ownerAgentId: strin
   return prefix ? `agent:${ownerAgentId}:${key.slice(prefix.length)}` : null;
 }
 
+// A key still names a session for memory cleanup even after its live entry is gone.
+export function reserveRecoveryKeys(
+  database: Pick<OpenClawAgentReadOnlyDatabase, "db">,
+  agentId: string,
+  reserved: Set<string>,
+  includeNodes = false,
+) {
+  const tables = ["session_transcript_archives", "session_windows"] as const;
+  for (const table of includeNodes ? [...tables, "session_nodes" as const] : tables) {
+    if (!tableExists(database.db, table)) {
+      continue;
+    }
+    const keys = executeSqliteQuerySync(
+      database.db,
+      getSessionKysely(database.db)
+        .selectFrom(table)
+        .select("session_key")
+        .distinct()
+        .where(({ fn, eb }) =>
+          eb(fn<string>("lower", ["session_key"]), "like", "%legacy-main-conflict-%"),
+        ),
+    ).rows;
+    for (const { session_key } of keys) {
+      reserved.add(canonicalizeSessionKeyForAgent(agentId, session_key));
+    }
+  }
+}
+
 export function readClaimsFromStores(params: {
   legacyAgentId: string;
   ownerAgentId: string;
@@ -155,6 +184,11 @@ export function readClaimsFromStores(params: {
   const canonical: SessionClaim[] = [];
   const legacy: SessionClaim[] = [];
   for (const [store, keys] of candidates) {
+    if (targets.size > 0) {
+      readStore(store, (database) =>
+        reserveRecoveryKeys(database, store.databaseAgentId, reservedRecoveryKeys),
+      );
+    }
     const targeted = keys.filter(({ canonicalKey }) => targets.has(canonicalKey));
     if (targeted.length === 0) {
       continue;

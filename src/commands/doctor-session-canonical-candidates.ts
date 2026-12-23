@@ -1,11 +1,15 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { listAgentIds } from "../agents/agent-scope-config.js";
+import { reserveRecoveryKeys } from "../config/sessions/legacy-main-session-key-scan.js";
 import { resolveAgentMainSessionKey } from "../config/sessions/main-session.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
   listCanonicalSessionRepairFacts,
+  loadCanonicalSessionRepairEntries,
   type CanonicalSessionRepairFact,
 } from "../config/sessions/session-accessor.js";
+import { collectSessionStateIdsForEntry } from "../config/sessions/session-accessor.sqlite-references.js";
+import { getSessionKysely } from "../config/sessions/session-accessor.sqlite-scope.js";
 import { resolveDeliveryProvenCanonicalSessionKey } from "../config/sessions/store-entry.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -13,6 +17,7 @@ import {
   resolveSessionStoreAgentId,
   resolveStoredSessionKeyForAgentStore,
 } from "../gateway/session-store-key.js";
+import { executeSqliteQuerySync } from "../infra/kysely-sync.js";
 import {
   resolveTargetSqlitePath,
   type ExistingAgentDatabaseTarget,
@@ -25,6 +30,7 @@ import {
   parseAgentSessionKey,
 } from "../routing/session-key.js";
 import { matrixDmThreadEventId } from "../sessions/session-key-utils.js";
+import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import { createOpenClawAgentDatabasePathMatcher } from "../state/openclaw-agent-db.paths.js";
 
 export type CanonicalSessionCandidate = {
@@ -47,6 +53,7 @@ export type CanonicalSessionCandidateFact = Omit<
 > & {
   inventoryFact: CanonicalSessionRepairFact;
   lineageRepairRequired: boolean;
+  recoveryMove?: boolean;
   normalizedForkSourceSessionKey?: string;
   normalizedParentSessionKey?: string;
   normalizedSpawnedBy?: string;
@@ -58,8 +65,124 @@ type CanonicalSessionRepairGroup = {
   removedRows: number;
 };
 
+type RepairContext = {
+  cfg: OpenClawConfig;
+  env: NodeJS.ProcessEnv;
+};
+
+function separateRecoverySessions(
+  params: RepairContext,
+  stores: readonly ExistingAgentDatabaseTarget[],
+  inventory: {
+    canonicalKey: string;
+    sessionKey: string;
+    inventoryFact: CanonicalSessionRepairFact;
+    target: ExistingAgentDatabaseTarget;
+  }[],
+) {
+  const recovery = inventory.filter(({ canonicalKey }) =>
+    /^agent:[^:]+:legacy-main-conflict-[0-9]+$/u.test(canonicalKey),
+  );
+  let reserved: Set<string> | undefined;
+  const sameFile = createOpenClawAgentDatabasePathMatcher();
+  const moved = new Set<CanonicalSessionRepairFact>();
+  const claims = groupRecords(recovery, (item) => item.canonicalKey);
+  for (const [key, items] of claims) {
+    const identities = groupRecords(items, (item) => item.inventoryFact.currentSessionId);
+    if (identities.size < 2) {
+      continue;
+    }
+    if (!reserved) {
+      reserved = new Set(inventory.map((item) => item.canonicalKey));
+      for (const store of stores) {
+        const keys = reserved;
+        withOpenClawAgentDatabaseReadOnly(
+          (db) => reserveRecoveryKeys(db, store.agentId, keys, true),
+          { agentId: store.agentId, env: params.env, path: store.sqlitePath },
+        );
+      }
+    }
+    // Keep the destination's identity on the original key, even if a newer
+    // historical copy sorts first. Copies of the same session stay together.
+    const destination = resolveCanonicalSessionDestination({ ...params, canonicalKey: key });
+    const local = items.filter((item) => sameFile(item.target.sqlitePath, destination.sqlitePath));
+    const primary = local.find((item) => item.sessionKey === key) ?? local[0] ?? items[0]!;
+    // A previous generation can be referenced by two current entries. Never
+    // rehome its transcript window to a different owner during a split.
+    const generations = new Map<string, string>();
+    for (const item of items) {
+      const { agentId, storePath, sqlitePath } = item.target;
+      const [row] = loadCanonicalSessionRepairEntries({ agentId, storePath, env: params.env }, [
+        item.inventoryFact,
+      ]);
+      const ids = new Set(collectSessionStateIdsForEntry(row!.entry));
+      withOpenClawAgentDatabaseReadOnly(
+        (db) => {
+          const windows = executeSqliteQuerySync(
+            db.db,
+            getSessionKysely(db.db)
+              .selectFrom("session_windows")
+              .select("session_id")
+              .where("session_key", "=", item.sessionKey),
+          ).rows;
+          for (const window of windows) {
+            ids.add(window.session_id);
+          }
+        },
+        { agentId, path: sqlitePath, env: params.env },
+      );
+      for (const id of ids) {
+        const existing = generations.get(id);
+        if (existing && existing !== row!.entry.sessionId) {
+          throw new Error(
+            "Recovery sessions share transcript generations. Keep both database copies and resolve the shared history before retrying Doctor.",
+          );
+        }
+        generations.set(id, row!.entry.sessionId);
+      }
+    }
+    let index = 1;
+    for (const group of identities.values()) {
+      if (group.includes(primary)) {
+        continue;
+      }
+      const id = group[0]!.inventoryFact.currentSessionId;
+      // Another source may have committed the rename before a restart.
+      // Only reuse an allocation if it cannot participate in a rename chain.
+      const previous = recovery.filter(
+        (item) =>
+          item.inventoryFact.currentSessionId === id &&
+          item.canonicalKey !== key &&
+          item.canonicalKey.startsWith(`agent:${destination.agentId}:`),
+      );
+      let replacement =
+        previous.find((item) => sameFile(item.target.sqlitePath, destination.sqlitePath))
+          ?.canonicalKey ?? previous[0]?.canonicalKey;
+      if (
+        replacement &&
+        claims.get(replacement)?.some((item) => item.inventoryFact.currentSessionId !== id)
+      ) {
+        throw new Error(
+          "Cannot safely rename overlapping recovery keys. Keep both database copies and resolve the conflicting histories before retrying Doctor.",
+        );
+      }
+      if (!replacement) {
+        do {
+          replacement = `agent:${destination.agentId}:legacy-main-conflict-${index++}`;
+        } while (reserved.has(replacement));
+      }
+      reserved.add(replacement);
+      for (const item of group) {
+        item.canonicalKey = replacement;
+        moved.add(item.inventoryFact);
+      }
+    }
+  }
+  return moved;
+}
+
 function collectCanonicalSessionCandidateFacts(
-  params: { cfg: OpenClawConfig; env: NodeJS.ProcessEnv },
+  params: RepairContext,
   stores: readonly ExistingAgentDatabaseTarget[],
 ): CanonicalSessionCandidateFact[] {
   const defaultAgentRemoved = !listAgentIds(params.cfg).includes(DEFAULT_AGENT_ID);
@@ -135,6 +258,9 @@ function collectCanonicalSessionCandidateFacts(
   const canonicalKeysByStoredKey = new Map<string, Set<string>>();
   for (const item of inventory) {
     item.canonicalKey = resolveCanonicalKey(item);
+  }
+  const moved = separateRecoverySessions(params, stores, inventory);
+  for (const item of inventory) {
     const ownerAgentId = parseAgentSessionKey(item.storedKey)?.agentId ?? item.target.agentId;
     for (const key of [item.sessionKey, item.storedKey]) {
       for (const sqlitePath of [item.target.sqlitePath, "*"]) {
@@ -151,11 +277,23 @@ function collectCanonicalSessionCandidateFacts(
         canonicalKey === "global" || canonicalKey === "unknown"
           ? target.agentId
           : resolveSessionStoreAgentId(params.cfg, canonicalKey);
-      const canonicalizeLineageKey = (value: string | undefined) => {
+      const canonicalizeLineageKey = (value: string | undefined, id?: string) => {
         if (!value) {
           return undefined;
         }
         const storedKey = resolveStoredKey(canonicalAgentId, value);
+        if (moved.size && storedKey?.includes(":legacy-main-conflict-")) {
+          if (id) {
+            const identified = inventory.find(
+              (item) => item.storedKey === storedKey && item.inventoryFact.currentSessionId === id,
+            );
+            return identified?.canonicalKey ?? value;
+          }
+          const exact = bySessionKey.get(`${target.sqlitePath}\0${value}`);
+          if (exact) {
+            return exact.canonicalKey;
+          }
+        }
         const ownerAgentId = parseAgentSessionKey(storedKey)?.agentId ?? canonicalAgentId;
         for (const sqlitePath of [target.sqlitePath, "*"]) {
           for (const key of [value, storedKey]) {
@@ -167,14 +305,24 @@ function collectCanonicalSessionCandidateFacts(
         }
         return storedKey;
       };
-      const parentSessionKey = canonicalizeLineageKey(inventoryFact.parentSessionKey);
-      const spawnedBy = canonicalizeLineageKey(inventoryFact.spawnedBy);
-      const forkSourceSessionKey = canonicalizeLineageKey(inventoryFact.forkSourceSessionKey);
+      const parentSessionKey = canonicalizeLineageKey(
+        inventoryFact.parentSessionKey,
+        inventoryFact.parentSessionId,
+      );
+      const spawnedBy = canonicalizeLineageKey(
+        inventoryFact.spawnedBy,
+        inventoryFact.spawnedBySessionId ?? inventoryFact.parentSessionId,
+      );
+      const forkSourceSessionKey = canonicalizeLineageKey(
+        inventoryFact.forkSourceSessionKey,
+        inventoryFact.forkSourceSessionId,
+      );
       return Object.assign(
         {
           agentId: target.agentId,
           canonicalKey,
           inventoryFact,
+          recoveryMove: moved.has(inventoryFact),
           lineageRepairRequired:
             parentSessionKey !== inventoryFact.parentSessionKey ||
             spawnedBy !== inventoryFact.spawnedBy ||
@@ -211,14 +359,14 @@ export function resolveCanonicalSessionDestination(params: {
   return {
     agentId,
     storePath,
-    sqlitePath: resolveTargetSqlitePath({ agentId, storePath }),
+    sqlitePath: resolveTargetSqlitePath({ agentId, storePath }, params.env),
   };
 }
 
 export type CanonicalPlacementKey = { agentId: string; foldedKey: string; canonicalKey: string };
 
 export function collectCanonicalSessionRepairPlan(
-  params: { cfg: OpenClawConfig; env: NodeJS.ProcessEnv },
+  params: RepairContext,
   stores: readonly ExistingAgentDatabaseTarget[],
 ) {
   const candidates = collectCanonicalSessionCandidateFacts(params, stores);
@@ -277,5 +425,32 @@ export function collectCanonicalSessionRepairPlan(
       { groupKey, candidates: group, removedRows: group.length - (canonicalRowSurvives ? 1 : 0) },
     ];
   });
-  return { groups, placementKeys };
+  // Commit a collision rename and local lineage references in the same source
+  // transaction. A restart then sees the new key even before consolidation.
+  const moves = candidates.filter((item) => item.recoveryMove);
+  const source = moves[0]?.sqlitePath;
+  const preparation: CanonicalSessionCandidateFact[] = [];
+  if (source) {
+    const allocated = new Set(
+      moves.filter((item) => item.sqlitePath === source).map((item) => item.canonicalKey),
+    );
+    for (const item of candidates) {
+      if (item.sqlitePath !== source) {
+        continue;
+      }
+      if (item.recoveryMove) {
+        preparation.push(item);
+      } else if (
+        item.lineageRepairRequired &&
+        [
+          item.normalizedParentSessionKey,
+          item.normalizedSpawnedBy,
+          item.normalizedForkSourceSessionKey,
+        ].some((k) => k && allocated.has(k))
+      ) {
+        preparation.push({ ...item, canonicalKey: item.sessionKey });
+      }
+    }
+  }
+  return { groups, placementKeys, preparation };
 }

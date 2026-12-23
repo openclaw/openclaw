@@ -22,11 +22,15 @@ import type { SessionEntry } from "./types.js";
 type CanonicalRepairRow = InferResult<ReturnType<typeof canonicalRepairQuery>>[number];
 
 export type CanonicalSessionRepairFact = {
+  currentSessionId?: string;
   canonicalOwnerSessionKey?: string;
   delivery?: SessionEntry["delivery"];
   forkSourceSessionKey?: string;
+  forkSourceSessionId?: string;
   groupId?: string;
   parentSessionKey?: string;
+  parentSessionId?: string;
+  spawnedBySessionId?: string;
   rawCompareRequired: boolean;
   ownedSessionId?: string;
   sessionKey: string;
@@ -202,8 +206,11 @@ function scanCanonicalSessionFactsFromDatabase(
     const decision = {
       delivery: entry.delivery,
       forkSourceSessionKey: entry.forkSource?.sessionKey,
+      forkSourceSessionId: entry.forkSource?.sessionId,
       groupId: entry.groupId,
       parentSessionKey: entry.parentSessionKey,
+      parentSessionId: entry.parentSessionId,
+      spawnedBySessionId: entry.spawnedBySessionId,
       rawCompareRequired: row.entry_valid !== 1 || !persistedEntry || lineageProjectionMismatch,
       ...(row.current_window_owner_session_key === row.session_key
         ? { ownedSessionId: row.current_session_id }
@@ -237,6 +244,7 @@ function scanCanonicalSessionFactsFromDatabase(
     if (!isEmptyWindowOwner || canonicalOwnerSessionKey) {
       facts.push({
         ...fact.decision,
+        currentSessionId: fact.currentSessionId,
         ...(canonicalOwnerSessionKey ? { canonicalOwnerSessionKey } : {}),
       });
     }

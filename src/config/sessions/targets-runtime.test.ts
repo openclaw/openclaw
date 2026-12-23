@@ -239,6 +239,156 @@ it("keeps historical conflicts separate from a recovery key already in the activ
   });
 });
 
+it.each([
+  "distinct",
+  "copy",
+  "archive",
+  "interrupted",
+  "shared generation",
+  "copies",
+  "overlap",
+  "alias",
+] as const)("preserves recovery identities across consolidation (%s)", async (scenario) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const cfg: OpenClawConfig = { agents: { ownership: "explicit", entries: { scribe: {} } } };
+    const env = state.env;
+    const agentId = "scribe";
+    const active = state.statePath("agents", "scribe", "agent", "openclaw-agent.sqlite");
+    const retained = state.statePath("agents", "former", "agent", "openclaw-agent.sqlite");
+    const key = (n: number) => `agent:scribe:legacy-main-conflict-${n}`;
+    const files = scenario === "alias" ? [active] : [active, retained];
+    if (scenario === "copies") {
+      files.push(state.statePath("agents", "older", "agent", "openclaw-agent.sqlite"));
+    }
+    for (const path of files) {
+      openOpenClawAgentDatabase({ agentId, env, path });
+      runOpenClawAgentWriteTransaction(
+        (database) => {
+          if (path === active) {
+            database.db
+              .prepare(
+                "INSERT INTO session_transcript_archives (session_id,generation,session_key,reason,encoding,archive_blob,archive_sha256,archive_name,created_at,published_at) VALUES (?, 'generation', ?, 'deleted', 'identity', ?, ?, ?, 1, 1)",
+              )
+              .run("archived", key(2), Buffer.of(0), "0".repeat(64), "history.jsonl");
+            replaceSessionEntryInDatabase(database, key(1), {
+              sessionId: "current",
+              updatedAt: 1,
+            });
+            if (scenario === "alias") {
+              writeSessionEntry(
+                database,
+                key(1) + " ",
+                {
+                  sessionId: "historical",
+                  updatedAt: 1,
+                },
+                { allowStoredAliases: true, previousEntry: null },
+              );
+            }
+            if (scenario === "interrupted" || scenario === "overlap") {
+              replaceSessionEntryInDatabase(database, key(3), {
+                sessionId: "historical",
+                updatedAt: 1,
+              });
+            }
+            if (scenario === "archive") {
+              replaceSessionEntryInDatabase(database, "agent:scribe:chat", {
+                sessionId: "winner",
+                updatedAt: 2,
+              });
+            }
+          } else {
+            replaceSessionEntryInDatabase(
+              database,
+              scenario === "archive" ? "agent:main:chat" : key(1),
+              {
+                sessionId: scenario === "copy" ? "current" : "historical",
+                ...(scenario === "shared generation" ? { previousSessionId: "current" } : {}),
+                updatedAt: 1,
+              },
+            );
+            if (scenario === "overlap") {
+              replaceSessionEntryInDatabase(database, key(3), { sessionId: "third", updatedAt: 1 });
+            }
+            if (scenario === "distinct") {
+              replaceSessionEntryInDatabase(database, "agent:scribe:linked", {
+                sessionId: "linked",
+                spawnedBy: key(1),
+                parentSessionId: "current",
+                updatedAt: 2,
+              });
+              replaceSessionEntryInDatabase(database, "agent:scribe:child", {
+                sessionId: "child",
+                parentSessionKey: key(1),
+                updatedAt: 2,
+              });
+            }
+          }
+        },
+        { agentId, env, path },
+      );
+    }
+    await closeOpenClawAgentDatabasesAsync(state.stateDir);
+    if (scenario === "overlap") {
+      await expect(repairCanonicalSessionKeys({ cfg, env, apply: true })).rejects.toThrow(
+        "overlapping recovery keys",
+      );
+      return;
+    }
+    if (scenario === "shared generation") {
+      await expect(repairCanonicalSessionKeys({ cfg, env, apply: true })).rejects.toThrow(
+        "share transcript generations",
+      );
+      return;
+    }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await migrateLegacyMainSessionKeys({ cfg, env, mode: "doctor-fix" });
+      const result = await repairCanonicalSessionKeys({ cfg, env, apply: true });
+      if (scenario === "alias") {
+        expect(result.repairedGroups).toBe(attempt === 0 ? 1 : 0);
+        const db = openOpenClawAgentDatabase({ agentId, env, path: active });
+        expect(
+          db.db
+            .prepare("SELECT session_key FROM session_windows WHERE session_id = ?")
+            .get("current")?.session_key,
+        ).toBe(key(1));
+        expect(
+          db.db
+            .prepare("SELECT session_key FROM session_windows WHERE session_id = ?")
+            .get("historical")?.session_key,
+        ).toBe(key(3));
+      }
+      const read = (n: number) =>
+        loadSessionEntryReadOnly({ agentId, env, storePath: active, sessionKey: key(n) })
+          ?.sessionId;
+      expect([1, 2, 3, 4].map(read)).toEqual([
+        "current",
+        undefined,
+        scenario === "copy" ? undefined : "historical",
+        undefined,
+      ]);
+      if (scenario === "distinct") {
+        expect(
+          loadSessionEntryReadOnly({
+            agentId,
+            env,
+            storePath: active,
+            sessionKey: "agent:scribe:linked",
+          })?.spawnedBy,
+        ).toBe(key(1));
+        expect(
+          loadSessionEntryReadOnly({
+            agentId,
+            env,
+            storePath: active,
+            sessionKey: "agent:scribe:child",
+          })?.parentSessionKey,
+        ).toBe(key(3));
+      }
+    }
+  });
+});
+
 it("discovers committed owners and stores without executing host SQL", async () => {
   await withOpenClawTestState({ label: "target-discovery-worker" }, async (state) => {
     const storePath = state.path("shared.sqlite");

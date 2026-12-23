@@ -261,9 +261,8 @@ export function rehomeSessionWindows(
   previousKeys: Iterable<string>,
   postimages?: SessionEntryWritePostimages,
 ): void {
-  const legacyKeys = uniqueStrings([...previousKeys].map((key) => key.trim())).filter(
-    (key) => key && key !== canonicalKey,
-  );
+  // These are stored keys. Trimming an alias can move a different session's windows.
+  const legacyKeys = [...new Set(previousKeys)].filter((key) => key && key !== canonicalKey);
   if (legacyKeys.length === 0) {
     return;
   }
