@@ -107,6 +107,40 @@ final class ChatHistoryProjectionTests: XCTestCase {
         XCTAssertEqual(height(.reset), height(.compaction), accuracy: 1)
     }
 
+    func testConsecutiveForwardedMessagesNameTheirChatOnce() throws {
+        func forwarded(_ key: String) throws -> OpenClawChatMessage {
+            try JSONDecoder().decode(OpenClawChatMessage.self, from: Data("""
+            {"role":"assistant","content":"Update","provenance":{"kind":"inter_session","sourceTool":"sessions_send"},\
+            "senderSession":{"sessionKey":"\(key)","label":"Field notes"}}
+            """.utf8))
+        }
+        let run = try (0..<3).map { _ in try forwarded("agent:main:field") }
+        let other = try forwarded("agent:other:field"), resumed = try forwarded("agent:main:field")
+        let ordinary = OpenClawChatMessage(
+            role: "assistant",
+            content: [.init(type: "text", text: "Reply")],
+            timestamp: nil)
+        var media = try forwarded("agent:main:field")
+        media.content = [.init(type: "image", mimeType: "image/png")]
+        let messages = run + [other, resumed, media, ordinary]
+        let placements = ChatForwardedRuns.placements(in: messages.map(ChatTranscriptRow.message))
+        XCTAssertEqual(
+            messages.map { placements[$0.presentationID]?.showsSource },
+            [true, false, false, nil, nil, nil, nil])
+    }
+
+    func testForwardedMessageFoldsOnlyWhenItHidesSeveralLines() {
+        XCTAssertNil(ChatUserMessageDisclosurePolicy.forwardedPreview("The north trail is open again."))
+        XCTAssertNil(ChatUserMessageDisclosurePolicy.forwardedPreview("One\nTwo\nThree\nFour\nFive"))
+        for text in [(1...8).map { "- Stop \($0)" }.joined(separator: "\n"), String(repeating: "Trail ", count: 60)] {
+            XCTAssertEqual(ChatUserMessageDisclosurePolicy.forwardedPreview(text), text)
+        }
+        let long = String(repeating: "Trail ", count: 600)
+        XCTAssertEqual(
+            ChatUserMessageDisclosurePolicy.forwardedPreview(long),
+            ChatUserMessageDisclosurePolicy.collapsedPreview(long))
+    }
+
     func testWorkReplyClassificationPreservesVisibleText() {
         let cases: [([OpenClawChatMessageContent], Bool)] = [
             ([.init(type: "text", text: " Answer ")], true),
@@ -337,6 +371,8 @@ final class ChatHistoryProjectionTests: XCTestCase {
                 sources: [],
                 calls: [],
                 reply: nil,
+                forwarded: nil,
+                expanded: false,
                 tokens: nil,
                 variant: .standard,
                 options: [],

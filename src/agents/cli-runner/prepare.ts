@@ -606,7 +606,7 @@ async function prepareCliRunContextWithinReadFence(
   }
   const selectedModel = params.requesterModel ?? boundModel;
   const includeTurnContext = !skipsTurnPreparation && !params.isolatedCompletion;
-  const promptContribution = includeTurnContext
+  const profile = includeTurnContext
     ? resolveCliModelProfilePrompt({
         config: runConfig,
         agentId: sessionAgentId,
@@ -617,6 +617,7 @@ async function prepareCliRunContextWithinReadFence(
         previous: params.preparedModelProfile,
       })
     : undefined;
+  const promptContribution = profile?.promptContribution;
   const modelDisplay = `${selectedModel.provider}/${selectedModel.model}`;
   const requestedContextModelId = params.nativeModelId ?? modelId;
   const { contextWindowInfo, providerThinkingLevel, modelHasVision } = resolveCliModelCapabilities({
@@ -882,7 +883,7 @@ async function prepareCliRunContextWithinReadFence(
     hookFilteredProjectedTools,
     params.cliToolAvailability?.openClaw,
   );
-  params = withCliToolSearch(params, backendResolved.nativeToolSearch);
+  params = withCliToolSearch(params, backendResolved.nativeToolSearch, sessionAgentId);
   const projectedToolNames = projectedTools.map((tool) => tool.name);
   const projectedToolAuthorities = new Set(projectedTools.flatMap(toolPolicyNames));
   const hasFileWriteAuthority = (names: Iterable<string>) =>
@@ -1500,7 +1501,12 @@ async function prepareCliRunContextWithinReadFence(
             promptContribution,
             preparedTtsPreferences: params.preparedTtsPreferences,
             preparedSessionEntry: params.sessionEntry,
-            requester: { operatorAuthority, senderIsOwner: params.senderIsOwner },
+            requester: {
+              operatorAuthority,
+              senderIsOwner: params.senderIsOwner,
+              operationalRunInstance: (params.admittedRunContext ?? params.preparedRunAdmission)
+                ?.operationalRunInstance,
+            },
             workspaceDir,
             cwd,
             config: params.config,
@@ -1630,6 +1636,7 @@ async function prepareCliRunContextWithinReadFence(
         ? params.prompt
         : params.transcriptPrompt;
     let promptContext: CliBackendPromptContext | undefined;
+    let admitsModelProfile = false;
     let promptForHooks: string | undefined;
     let preparedPrompt = prepareCliToolResolvedPrompt(params, messageToolAvailable, preparedSkills);
     let historyPromptCurrentTurn = preparedPrompt;
@@ -1647,6 +1654,7 @@ async function prepareCliRunContextWithinReadFence(
       ({
         prompt: preparedPrompt,
         systemPrompt,
+        admitsModelProfile,
         promptContext,
         promptForHooks,
       } = await prepareCliTurnPromptContext({
@@ -1721,6 +1729,7 @@ async function prepareCliRunContextWithinReadFence(
     }
     const systemPromptReport = buildSystemPromptReport({
       source: "run",
+      modelProfile: admitsModelProfile ? profile?.modelProfile : undefined,
       generatedAt: Date.now(),
       sessionId: params.sessionId,
       sessionKey: params.sessionKey,

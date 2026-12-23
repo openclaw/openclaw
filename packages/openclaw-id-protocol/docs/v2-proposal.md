@@ -688,8 +688,9 @@ nonblank strings of at most 256 UTF-16 code units. The root pin and digests are 
 SHA-256 commitments supplied by the pinned trust and grant owners; their input formats
 belong to the corresponding v2 statements. Reject duplicate fields before decoding.
 
-The Gateway prepares a two-minute request from authenticated, active v2 authority and
-an independently approved registration. Retain that exact pending request. The client
+The Gateway prepares a request from authenticated, active v2 authority and an
+independently approved registration. It lasts 30 minutes when a member asks the owner to
+approve and five minutes otherwise, including kit recovery. Retain that exact pending request. The client
 checks the account binding, Gateway signature, method, time, local endpoint and signer
 pair and takes the grant and scope from that challenge. At completion the authority owner must run the supplied decision
 inside its atomic consume-and-enroll transaction with fresh authority and pending state.
@@ -803,18 +804,23 @@ Discovery session reaches the claw origin or Gateway.
    base64url of SHA-256 of the random ASCII `verifier`) and, for reset continuation
    only, the identifier below. Keep invitation secrets, reset codes, device material
    and kits at the claw origin.
-2. Bind this handoff to independent OIDC state. Use a separate nonce and PKCE verifier,
-   `prompt=login&max_age=0` and the account host's registered `/auth/callback`. Validate
-   the response and immediately use the new ID token, never a cached or refreshed session.
+2. Bind this handoff to independent OIDC state. Use a separate nonce and PKCE verifier
+   and the account host's registered `/auth/callback`. Send `prompt=login&max_age=0` for
+   every flow except `member` and `join`. Validate the response and use the new ID token,
+   never a cached or refreshed session. For those two, an active issuer session is enough,
+   unless the person signed out on this browser. Before minting a ticket, show the claw and
+   the signed-in account, and wait for the person to confirm or choose another account
+   (`prompt=login&max_age=0`). A link alone must never send a request or accept an invitation.
 3. From that exact account `Origin`, call Discovery `POST /v2/origin-tickets` with
-   `Authorization: Bearer <fresh ID token>` and `{hostname, flow, state, challenge,
+   `Authorization: Bearer <new ID token>` and `{hostname, flow, state, challenge,
    requestId?, operationId?}` → `{ticket, origin, expiresAt}`. Discovery verifies the
-   token and active sign-in, resolves the exact live v2 hostname to one claw ID, derives
-   its HTTPS origin and checks the account against the flow below. Reject reserved, unknown, ambiguous or
-   retired names. Store only a hash of the opaque ticket, bound to that claw ID,
-   hostname and origin, the verified account, email and verification status, issuer
+   token and active sign-in, and refuses the ticket at or after the flow's sign-in deadline:
+   the token's `exp` for `member` and `join`, otherwise the earlier of `exp` and
+   `auth_time + 300`. It resolves the exact live v2 hostname to one claw ID, derives its HTTPS origin and checks the account against
+   the flow below. Reject reserved, unknown, ambiguous or retired names. Store only a hash
+   of the opaque ticket, bound to that claw ID, hostname and origin, the verified account, email and verification status, issuer
    `sid`, `iat`, `auth_time` and `exp`, flow, state and challenge. The ticket expires
-   at the earlier of 60 seconds after minting and `freshUntil`.
+   at the earlier of 60 seconds after minting and that sign-in deadline.
 4. The account host checks `origin` against the validated target and redirects only to
    that origin's `/_loader/#ticket=…&state=…`. Accept no return URL, custom path or
    forwarded query. Capture and immediately scrub the fragment with `history.replaceState`
@@ -835,9 +841,13 @@ Discovery session reaches the claw origin or Gateway.
 current access and logout status on every call. Check the actual request ID, method
 and approver against that scope, not just the route. `expiresAt` and `freshUntil` are
 Unix seconds. The session expires 15 minutes after redemption and cannot be renewed.
-For every fresh call Discovery rejects requests at or after `freshUntil`, the earlier
-of the original `exp` and `auth_time + 300` from the verified ID token. Neither minting
-nor redemption restarts that clock. Record the original `auth_time` for reset approval.
+Redemption sets `freshUntil` to the earlier of the session's `expiresAt` and the sign-in
+deadline from step 3, using the original `exp` and `auth_time` from the verified ID token.
+For every fresh call Discovery rejects requests at or after `freshUntil`. The longer
+deadline for `member` and `join` is safe because both grant nothing until the owner
+compares the code and approves. A raw ID token still needs a recent `auth_time`
+for every fresh call, including `askOwner`. Neither minting nor redemption restarts that
+clock. Record the original `auth_time` for reset approval.
 Ordinary calls may finish after freshness expires, but never after session expiry or logout.
 
 | `flow`      | Required account                            | Fresh calls                                                                                 | Session calls                                                                        |
@@ -853,7 +863,7 @@ Enrollment follow-up means reading the challenge, submitting device proof (plus 
 proof for `kit`), cancelling or polling the matching enrollment. Only `member` can set
 `askOwner`. For `join`, Discovery matches the verified account to the signed target,
 supplies verified email when available and rechecks the session on result reads. After
-session expiry, sign in again to resume the existing pending join request.
+session expiry, return through the account host to resume the existing pending join request.
 Never accept the derived bearer for setup, account unlink, v1,
 another claw, session renewal or any unlisted operation. Native raw-token calls and
 ordinary account sessions retain their existing permissions.
@@ -973,7 +983,24 @@ account and `scopeDigest` against the caller and `memberScopeDigest(memberRole)`
 contains no grant ID. The Gateway checks the live grant incarnation, role and scope
 when issuing the challenge and again before committing enrollment.
 
-**Client enrollment** (two minutes, one open request per account and claw):
+**Client enrollment** (one open request per account and claw):
+
+A member's request for owner approval (`askOwner: true`) lasts 30 minutes. Approval from
+the account's own device and kit recovery last five minutes. Discovery, the Gateway and
+the client each apply this limit, and the earliest deadline wins. An accepted create
+request from the same account replaces its own waiting approval request, so the earlier
+code can no longer be approved. A kit request, or an approval the Gateway has claimed, returns `409` until it
+settles or expires.
+
+A member's request can outlast the 15-minute browser session. If the session ends while the
+page is polling for the owner's approval, polling stops and the page says the request is
+still open. If it ends earlier, the page says the sign-in expired. Either way, continuing
+returns to the account host, where an active issuer session is enough, and the request, its
+code and its deadline don't change. Until that deadline, the same browser can redeem a new
+`member` ticket and continue the saved request: read the challenge, submit proof or read the result.
+It doesn't create another request. The owner may approve while the page isn't polling, but
+enrollment completes only after the device has submitted its proof. If the owner's
+approval expires first, the owner approves again.
 
 1. Client: `POST /v2/claws/:clawId/enroll-requests` (fresh) `{keys, peerKey, method, askOwner?}`
    → `201 {requestId}`. The holder lists requests at the same path with `GET`.

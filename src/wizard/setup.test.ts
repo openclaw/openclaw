@@ -822,6 +822,38 @@ describe("runSetupWizard", () => {
     expect(persistedWizardConfigs()).toEqual([]);
   });
 
+  it("exits with an error when the requested Gateway service setup failed", async () => {
+    finalizeSetupWizard.mockResolvedValueOnce({
+      launchedTui: false,
+      requestedServiceFailed: true,
+    });
+    const runtime = createRuntime();
+
+    await runWizard({ installDaemon: true }, runtime);
+
+    expect(runtime.exit).toHaveBeenCalledExactlyOnceWith(1);
+  });
+
+  it("acknowledges a promoted import before exiting on a requested service failure", async () => {
+    const acknowledgePromotion = vi.fn(async () => {});
+    runSetupMigrationImport.mockResolvedValueOnce({
+      kind: "no-imported-inference",
+      acknowledgePromotion,
+    });
+    finalizeSetupWizard.mockResolvedValueOnce({
+      launchedTui: false,
+      requestedServiceFailed: true,
+    });
+    const runtime = createRuntime({ throwsOnExit: true });
+
+    await expect(
+      runWizard({ importSource: "~/.hermes", flow: undefined, installDaemon: true }, runtime),
+    ).rejects.toThrow("exit:1");
+
+    expect(acknowledgePromotion).toHaveBeenCalledOnce();
+    expect(runtime.exit).toHaveBeenCalledExactlyOnceWith(1);
+  });
+
   it("persists the optional memory choice before classic setup finalization", async () => {
     runMemorySetupFlow.mockImplementationOnce(async (config) => ({
       ...config,
@@ -1014,6 +1046,7 @@ describe("runSetupWizard", () => {
           mode: "local",
           gatewayPort: port,
           gatewayBind: "lan",
+          gatewayBindDisplay: "loopback",
           gatewayAuth: "password",
           gatewayPassword: password,
           ...(flow === "advanced" ? { gatewayToken: token, tailscale: "off" } : {}),
@@ -1037,6 +1070,7 @@ describe("runSetupWizard", () => {
           ...vi.mocked(runtime.error).mock.calls.flat(),
         ].join("\n");
         expect(visibleOutput).toContain(String(port));
+        expect(visibleOutput).toContain("Gateway bind: Loopback (127.0.0.1)");
         expect(visibleOutput).not.toContain("Keeping your current gateway settings:");
         expect(visibleOutput).not.toContain(password);
       }

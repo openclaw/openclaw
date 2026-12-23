@@ -755,6 +755,12 @@ openclaw-pending-session-create {
   user-select: none;
 }
 
+.chat-history-boundary--context {
+  box-sizing: border-box;
+  height: 56px;
+  padding-block-end: 12px;
+}
+
 .chat-history-boundary__line {
   position: relative;
   flex: 1 1 0;
@@ -2438,10 +2444,6 @@ openclaw-chat-ci-details {
 
 .agent-chat__disabled-banner--neutral {
   color: inherit;
-}
-
-.agent-chat__workspace-restore-error {
-  color: var(--warn);
 }
 
 .agent-chat__disabled-banner-icon {

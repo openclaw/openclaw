@@ -85,7 +85,10 @@ import {
 } from "./tools/goal-tools.js";
 import { createImageGenerateTool } from "./tools/image-generate-tool.js";
 import { createImageTool } from "./tools/image-tool.js";
-import { callAgentToolGatewayRequest } from "./tools/in-process-gateway.js";
+import {
+  callAgentToolGatewayRequest,
+  getInProcessGatewayToolContext,
+} from "./tools/in-process-gateway.js";
 import { createInstalledSkillTools } from "./tools/installed-skill-tools.js";
 import { createMessageTool, createMessageToolAsync } from "./tools/message-tool-execution.js";
 import { createMobileUiTool } from "./tools/mobile-ui-tool.js";
@@ -454,7 +457,9 @@ function* createOpenClawToolsSteps(
     inlineWidgetClientAvailable &&
     options?.clientCaps?.includes("inline-widgets") !== true;
   const { sessionReadAgentOnly } = resolveSessionReadInvocationPolicy(options);
+  const compactList = options?.toolBindings?.knowledge_conversation_compact;
   const historyAfter = options?.toolBindings?.knowledge_conversation_history_after;
+  const recoveryExhausted = options?.toolBindings?.knowledge_conversation_exhausted;
   const recoverBoundary = options?.toolBindings?.knowledge_conversation_recover_boundary;
   const sessionLookupToolOptions = {
     agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
@@ -685,6 +690,7 @@ function* createOpenClawToolsSteps(
       return refusal ? gateAgentToolExecution(tool, refusal) : tool;
     }),
     createSessionsListTool({
+      compact: typeof compactList === "function" ? (page) => compactList(page) === true : undefined,
       ...sessionLookupToolOptions,
       requesterAgentIdOverride: sessionAgentId,
       requesterProfileId: options?.gatewayUiCommandTarget?.profileId,
@@ -697,6 +703,10 @@ function* createOpenClawToolsSteps(
       ...sessionLookupToolOptions,
       ...(sessionReadAgentOnly && typeof historyAfter === "function"
         ? {
+            recoveryExhausted:
+              typeof recoveryExhausted === "function"
+                ? (key: string, offset: number) => recoveryExhausted(key, offset)
+                : undefined,
             recoverBoundary: (key: string, offset: number) =>
               typeof recoverBoundary === "function" && recoverBoundary(key, offset) === true,
             historyAfter: (key: string) => {
@@ -722,6 +732,9 @@ function* createOpenClawToolsSteps(
     ...swarmToolGroups.agentsWait,
     createSessionsYieldTool({
       ...options,
+      orchestrator:
+        !options?.requesterIsSubagent &&
+        getInProcessGatewayToolContext()?.startupRequiredAgentId === sessionAgentId,
       claimYield: createRequesterYieldCallback({
         ...options,
         requesterSessionKey,

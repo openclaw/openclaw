@@ -18,7 +18,7 @@ export function MessageWorkContext(props: { message: unknown }) {
           <span aria-hidden="true">
             <Icon name="layers" />
           </span>
-          {t("chat.messages.attachedContext.label")}
+          {snapshot().title || t("chat.messages.attachedContext.label")}
           <span class="chat-context-attachment__chevron" aria-hidden="true">
             <Icon name="chevronRight" />
           </span>

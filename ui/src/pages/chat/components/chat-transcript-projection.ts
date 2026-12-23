@@ -682,7 +682,6 @@ export function projectChatTranscript(
         onPermissionRetry: actions.onPermissionRetry,
         onOpenHelper: item.helperSessionKey ? subagentActions.onOpenSession : undefined,
         recovery: props,
-        allowTextRecovery: presented && !searchFiltering,
       };
     }
     return undefined;

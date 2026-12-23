@@ -623,6 +623,10 @@
   text-decoration: underline;
 }
 
+.chat-group.user:not(.chat-group--peer) .chat-group-footer .chat-steer-now {
+  order: 1;
+}
+
 .chat-message-actions-row--steer {
   align-items: start;
   min-height: 24px;
@@ -1121,6 +1125,12 @@ img.chat-avatar {
   font-weight: 400;
   line-height: 20px;
   white-space: nowrap;
+}
+
+.chat-reply-attribution.chat-reply-attribution--external {
+  grid-template-columns: minmax(0, 1fr);
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 :root {

@@ -134,12 +134,7 @@ export function snapshotSections(
   presentation?: Parameters<typeof snapshotSessions>[1],
 ) {
   const sections = source.flatMap(
-    ({
-      hiddenIncognitoCount = 0,
-      hiddenRunning: _running,
-      hiddenAttention: _attention,
-      ...section
-    }) => {
+    ({ hiddenIncognitoCount = 0, collapsedRunning: _running, ...section }) => {
       const rows = snapshotSessions(section.rows, presentation);
       if (section.rows.length > 0 && rows.length === 0) {
         return [];

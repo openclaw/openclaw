@@ -1,8 +1,6 @@
 import { getRuntimeConfig } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { normalizeOpenClawVersionBase } from "../config/version.js";
 import { listImportedBundledPluginFacadeIds } from "../plugin-sdk/facade-runtime.js";
-import { resolveCompatibilityHostVersion } from "../version.js";
 import { inspectBundleLspRuntimeSupport } from "./bundle-lsp.js";
 import {
   inspectBundleMcpRuntimeSupport,
@@ -39,6 +37,7 @@ import { normalizePluginIdScope } from "./plugin-scope.js";
 import { resolveBundledProviderCompatPluginIds } from "./providers.js";
 import { groupPluginRecords } from "./record-groups.js";
 import type { PluginRegistry } from "./registry.js";
+import { resolveReportedPluginVersion } from "./reported-version.js";
 import { listImportedRuntimePluginIds } from "./runtime.js";
 import { buildPluginRuntimeLoadOptions } from "./runtime/load-context.js";
 import { resolvePluginRuntimeLoadContext } from "./runtime/load-context.resolve.js";
@@ -163,20 +162,6 @@ function usesRemovedSessionTranscriptFileApi(
   ].filter((message): message is string => typeof message === "string" && message.length > 0);
   return messages.some((message) =>
     removedSessionTranscriptFileApiMarkers.some((marker) => message.includes(marker)),
-  );
-}
-
-function resolveReportedPluginVersion(
-  plugin: PluginRegistry["plugins"][number],
-  env: NodeJS.ProcessEnv | undefined,
-): string | undefined {
-  if (plugin.origin !== "bundled") {
-    return plugin.version;
-  }
-  return (
-    normalizeOpenClawVersionBase(resolveCompatibilityHostVersion(env)) ??
-    normalizeOpenClawVersionBase(plugin.version) ??
-    plugin.version
   );
 }
 

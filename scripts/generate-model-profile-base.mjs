@@ -32,6 +32,10 @@ const sparkStandardModels = /** @type {const} */ ([
   "muse-spark-1.2-contributor",
   "muse-spark-1.1",
 ]);
+const qwenChatDefault = /** @type {const} */ ({
+  defaultThinkingLevels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+  fallback: "defaultThinkingLevel",
+});
 const museDefault = /** @type {const} */ ({
   provider: "meta",
   runtime: "muse",
@@ -615,7 +619,7 @@ const profileSources = /** @type {const} */ ([
   [
     "QWEN_38_FLASH",
     "extensions/qwen/model-profiles/qwen-3-8-flash.yml",
-    { selector: { canonicalModelId: "qwen3.8-flash" } },
+    { ...qwenChatDefault, provider: "qwen", canonicalModelId: "qwen3.8-flash" },
   ],
   [
     "QWEN_TOKEN_PLAN_DEEPSEEK_V4_PRO",
@@ -656,7 +660,7 @@ const profileSources = /** @type {const} */ ([
   [
     "QWEN_38_MAX",
     "extensions/qwen/model-profiles/qwen-3-8-max.yml",
-    { selector: { canonicalModelId: "qwen3.8-max" } },
+    { ...qwenChatDefault, provider: "qwen", canonicalModelId: "qwen3.8-max" },
   ],
   [
     "QWEN_TOKEN_PLAN_GLM_5_1",
@@ -713,27 +717,17 @@ const profileSources = /** @type {const} */ ([
   [
     "QWEN_4_MAX",
     "extensions/qwen/model-profiles/qwen-4-max.yml",
-    {
-      provider: "qwen",
-      canonicalModelId: "qwen4-max",
-      defaultThinkingLevels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
-      fallback: "defaultThinkingLevel",
-    },
+    { ...qwenChatDefault, provider: "qwen", canonicalModelId: "qwen4-max" },
   ],
   [
     "QWEN_TOKEN_PLAN_QWEN_38_MAX",
     "extensions/qwen/model-profiles/token-plan-qwen-3-8-max.yml",
-    { selector: { canonicalModelId: "qwen3.8-max" } },
+    { ...qwenChatDefault, provider: "qwen-token-plan", canonicalModelId: "qwen3.8-max" },
   ],
   [
     "QWEN_TOKEN_PLAN_QWEN_4_MAX",
     "extensions/qwen/model-profiles/token-plan-qwen-4-max.yml",
-    {
-      provider: "qwen-token-plan",
-      canonicalModelId: "qwen4-max",
-      defaultThinkingLevels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
-      fallback: "defaultThinkingLevel",
-    },
+    { ...qwenChatDefault, provider: "qwen-token-plan", canonicalModelId: "qwen4-max" },
   ],
   [
     "QWEN_TOKEN_PLAN_THINKING_ONLY",
@@ -762,7 +756,7 @@ const profileSources = /** @type {const} */ ([
   [
     "QWEN_TOKEN_PLAN_QWEN_38_FLASH",
     "extensions/qwen/model-profiles/token-plan-qwen-3-8-flash.yml",
-    { selector: { canonicalModelId: "qwen3.8-flash" } },
+    { ...qwenChatDefault, provider: "qwen-token-plan", canonicalModelId: "qwen3.8-flash" },
   ],
   [
     "META_MUSE_SPARK_1_3",
