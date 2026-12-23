@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import type { SessionApprovalReplay } from "../../../packages/gateway-protocol/src/index.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createSessionMessageSubscriberRegistry } from "../server-chat-state.js";
 import { sharingPolicyClient } from "../session-sharing.test-utils.js";
@@ -81,6 +82,48 @@ function expectError(respond: Response, error: Record<string, unknown> = { code:
 }
 
 describe("sessions.messages.subscribe approval opt-in", () => {
+  it("keeps live delivery and approval replay when the initial page misses its deadline", async () => {
+    const key = "agent:main:child";
+    const replay = approvalReplay(key);
+    const { registry, client, request } = createContext({ replay });
+    const page = createEnteredGate();
+    const history = await import("./chat-history-handler.js");
+    const read = vi
+      .spyOn(history, "handleChatHistoryRequest")
+      .mockImplementation(async (options) => {
+        await page.wait();
+        options.respond(true, { messages: ["late"] });
+      });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const pending = request({ key, includeApprovals: true, initialHistory: { limit: 10 } });
+      await page.waitForEntry(pending, "subscription skipped initial history");
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(read.mock.calls[0]?.[0].signal?.aborted).toBe(true);
+      const respond = await pending;
+      expect(registry.get(key)).toContain(client.connId);
+      expect(registry.getApprovals(key)).toContain(client.connId);
+      page.release();
+      await read.mock.results[0]?.value;
+      expect(respond).toHaveBeenCalledExactlyOnceWith(
+        true,
+        expect.objectContaining({
+          subscribed: true,
+          approvalReplay: replay,
+          initialHistory: {
+            ok: false,
+            error: expect.objectContaining({ code: "UNAVAILABLE", retryable: true }),
+          },
+        }),
+        undefined,
+      );
+    } finally {
+      page.release();
+      vi.useRealTimers();
+      read.mockRestore();
+    }
+  });
+
   it("replaces narration through a configured main alias without changing approval delivery", async () => {
     const key = "agent:main:work";
     const replay = approvalReplay(key);

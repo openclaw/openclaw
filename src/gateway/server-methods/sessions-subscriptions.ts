@@ -1,11 +1,14 @@
 import {
   ErrorCodes,
   errorShape,
+  type ErrorShape,
   validateSessionsMessagesSubscribeParams,
   validateSessionsMessagesUnsubscribeParams,
   validateSessionsSubscribeParams,
   validateSessionsViewerPresenceSetParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import type { ChatHistoryParams } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { raceWithTimeout } from "../../../packages/retry/src/index.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { canSubscribeOperatorApprovals } from "../exec-approval-delivery.js";
 import { APPROVALS_SCOPE } from "../operator-scopes.js";
@@ -18,8 +21,62 @@ import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.j
 import { retainSessionScopedRead } from "./session-scoped-read.js";
 import { sessionsListHandler } from "./sessions-read.js";
 import { requireSessionKey } from "./sessions-shared.js";
-import type { GatewayRequestHandlers, PreparedSessionApprovalReplay, RespondFn } from "./types.js";
+import type {
+  GatewayRequestHandlerOptions,
+  GatewayRequestHandlers,
+  PreparedSessionApprovalReplay,
+} from "./types.js";
 import { assertValidParams, defineValidatedGatewayHandler } from "./validation.js";
+
+const INITIAL_HISTORY_TIMEOUT_MS = 2_000;
+
+type InitialHistory = { ok: true; payload: unknown } | { ok: false; error: ErrorShape };
+
+async function readInitialHistory(
+  options: Omit<GatewayRequestHandlerOptions, "params">,
+  params: ChatHistoryParams,
+): Promise<InitialHistory> {
+  const unavailable = errorShape(ErrorCodes.UNAVAILABLE, "initial chat history unavailable", {
+    retryable: true,
+  });
+  const fallback = { ok: false, error: unavailable } as const;
+  const deadline = new AbortController();
+  const signal = options.signal
+    ? AbortSignal.any([options.signal, deadline.signal])
+    : deadline.signal;
+  try {
+    return await raceWithTimeout(
+      async () => {
+        const { handleChatHistoryRequest } = await import("./chat-history-handler.js");
+        signal.throwIfAborted();
+        let result: InitialHistory = fallback;
+        await handleChatHistoryRequest({
+          ...options,
+          signal,
+          method: "chat.startup",
+          params,
+          req: { ...options.req, method: "chat.startup", params },
+          respond: (ok, payload, error) => {
+            result = ok ? { ok: true, payload } : { ok: false, error: error ?? unavailable };
+          },
+        });
+        return result;
+      },
+      INITIAL_HISTORY_TIMEOUT_MS,
+      () => {
+        deadline.abort();
+        return fallback;
+      },
+      { signal: options.signal },
+    );
+  } catch {
+    options.signal?.throwIfAborted();
+    options.context.logGateway.debug(
+      "initial chat history read failed during subscription admission",
+    );
+    return fallback;
+  }
+}
 
 export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
   "sessions.subscribe": async (options) => {
@@ -151,43 +208,14 @@ export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
               throw new Error("session approval replay changed during preparation");
             }
           }
-          let initialHistory:
-            | { ok: true; payload: unknown }
-            | { ok: false; error: NonNullable<Parameters<RespondFn>[2]> }
-            | undefined;
+          let initialHistory: InitialHistory | undefined;
           if (params.initialHistory) {
             mark?.("initialHistory");
-            const unavailable = errorShape(
-              ErrorCodes.UNAVAILABLE,
-              "initial chat history unavailable",
-              {
-                retryable: true,
-              },
-            );
-            initialHistory = { ok: false, error: unavailable };
-            const historyParams = {
+            initialHistory = await readInitialHistory(options, {
               ...params.initialHistory,
               sessionKey: canonicalKey,
               agentId: requestedAgentId,
-            };
-            try {
-              const { handleChatHistoryRequest } = await import("./chat-history-handler.js");
-              await handleChatHistoryRequest({
-                ...options,
-                method: "chat.startup",
-                params: historyParams,
-                req: { ...options.req, method: "chat.startup", params: historyParams },
-                respond: (ok, payload, error) => {
-                  initialHistory = ok
-                    ? { ok: true, payload }
-                    : { ok: false, error: error ?? unavailable };
-                },
-              });
-            } catch {
-              context.logGateway.debug(
-                "initial chat history read failed during subscription admission",
-              );
-            }
+            });
           }
           read?.assertCurrent();
           sessionMutationAuthorization?.assertCurrent();
