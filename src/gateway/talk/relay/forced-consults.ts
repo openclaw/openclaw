@@ -377,7 +377,7 @@ export function submitForcedTalkRealtimeRelayToolResult(
   const suppressResponse = params.options?.suppressResponse === true;
   const final = params.options?.willContinue !== true;
   if (!final) {
-    const pending = session.pendingWorkingToolResults.get(callId);
+    const pendingSpeech = session.pendingWorkingToolResults.get(callId);
     const working = asOptionalRecord(params.result)?.status === "working";
     const text = readSpeakableRealtimeVoiceToolResult(params.result, {
       maxChars: FORCED_CONSULT_RESULT_MAX_CHARS,
@@ -430,7 +430,7 @@ export function submitForcedTalkRealtimeRelayToolResult(
             ];
     const completion = completeAfterToolResultSubmissions(
       session,
-      [pending, ...submissions],
+      [pendingSpeech, ...submissions],
       () => {
         if (session.harness.forcedConsults.isCancelled(forcedConsult)) {
           return;
