@@ -321,6 +321,21 @@ describe("broker host scope settlement", () => {
     expect(native.lostChildCleanup).toHaveBeenCalledTimes(512);
   });
 
+  it("starts a retained child natively before the broker handles disconnect", () => {
+    const { host, worker, send } = brokerFixture();
+    const child = new ChildProcess();
+    native.spawn.mockReturnValueOnce(child);
+    let launched: ChildProcess | undefined;
+    worker.prependOnceListener("disconnect", () => {
+      launched = runWithSpawnBroker(host, () =>
+        spawnRetainedProcess("synthetic-agent", [], { stdio: "ignore" }),
+      );
+    });
+    worker.disconnect();
+    expect(launched).toBe(child);
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it("starts retained children natively during a broker outage but not during shutdown", async () => {
     const { host, worker } = brokerFixture();
     const launch = () =>

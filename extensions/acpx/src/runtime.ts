@@ -463,12 +463,14 @@ export class AcpxRuntime implements CompleteAcpRuntime {
       },
       list: () => this.agentRegistry.list(),
     };
-    const createBase = (overrides: Partial<Pick<AcpRuntimeOptions, "cwd" | "probeAgent">> = {}) =>
+    const createBase = (
+      overrides: Partial<Pick<AcpRuntimeOptions, "cwd" | "probeAgent" | "launchProcess">> = {},
+    ) =>
       new BaseAcpxRuntime(
         {
           ...options,
-          ...overrides,
           launchProcess: spawnRetainedProcess,
+          ...overrides,
           sessionStore: this.sessionStore,
           agentRegistry: this.scopedAgentRegistry,
           sessionPermissions: (context) => {
@@ -599,7 +601,8 @@ export class AcpxRuntime implements CompleteAcpRuntime {
     this.probe = new AcpxRuntimeProbe({
       getAgent: () =>
         normalizeAgentName(options.getProbeAgent?.() ?? options.probeAgent) ?? "codex",
-      createRuntime: (probeAgent) => createBase({ probeAgent, cwd: this.wrapperRoot ?? this.cwd }),
+      createRuntime: (probeAgent, launchProcess) =>
+        createBase({ probeAgent, launchProcess, cwd: this.wrapperRoot ?? this.cwd }),
       assertRunning: () => this.generationRegistry.assertRunning(),
       runWithLease: (agent, run) =>
         this.runWithLaunchLease({

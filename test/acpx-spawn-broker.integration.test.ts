@@ -12,6 +12,31 @@ import {
 } from "../extensions/acpx/test-api.js";
 import { runWithSpawnBroker } from "../src/process/spawn-broker/context.js";
 import { createSpawnBrokerHost } from "../src/process/spawn-broker/host.js";
+import * as protocol from "../src/process/spawn-broker/protocol.js";
+
+it.skipIf(process.platform !== "linux" || Boolean(process.versions.bun))(
+  "allows a session after capacity returns without repeating the startup probe",
+  async () => {
+    const broker = createSpawnBrokerHost();
+    try {
+      await broker.ready();
+      await withProcessRuntime(
+        "acpx-capacity",
+        ({ runtime }) =>
+          runWithSpawnBroker(broker, async () => {
+            const capacity = vi.spyOn(protocol, "childCapacityError").mockReturnValueOnce("full");
+            expect((await runtime.doctor()).ok).toBe(false);
+            capacity.mockRestore();
+            expect(runtime.isHealthy()).toBe(true);
+            await runtime.ensureSession({ ...fixtureSession("recovered"), agentId: "main" });
+          }),
+        { probeAgent: "fixture" },
+      );
+    } finally {
+      await broker.close();
+    }
+  },
+);
 
 it.skipIf(process.platform !== "linux" || Boolean(process.versions.bun))(
   "releases the agent and shuts down when the broker dies during an ACP terminal wait",

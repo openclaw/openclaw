@@ -164,7 +164,7 @@ class BrokerHost implements SpawnBrokerHost {
     if (this.closing) {
       return "refuse";
     }
-    if (this.available) {
+    if (this.available && this.process?.connected) {
       return "broker";
     }
     return childCapacityError(this.childAdmissions.values(), "mcp") ? "refuse" : "native";

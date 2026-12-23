@@ -281,7 +281,7 @@ Keys under `plugins.entries.acpx.config`. With the default hybrid reload mode, c
 
 There is no separate `acpx` binary to install. Gateway startup waits for one health check, up to `timeoutSeconds`. Set `OPENCLAW_ACPX_RUNTIME_STARTUP_PROBE=0` or `OPENCLAW_SKIP_ACPX_RUNTIME_PROBE=1` only where you intentionally want the check disabled.
 
-If the check fails, ACP spawns stay unavailable. Fix the cause and run `/acp doctor`; no restart is needed.
+If the broker is full, try again when a slot opens. A refused check leaves the previous result unchanged and doesn't block a first launch. If the adapter check fails, fix the cause and run `/acp doctor`; no restart is needed.
 
 <a id="health-probe-agent-configuration" />
 

@@ -1,8 +1,12 @@
 import type { AcpxRuntime, AcpRuntimeDoctorReport } from "acpx/runtime";
+import { spawnRetainedProcess } from "openclaw/plugin-sdk/process-runtime";
 
 type AcpxRuntimeProbeParams = {
   getAgent: () => string;
-  createRuntime: (agent: string) => Pick<AcpxRuntime, "doctor" | "shutdown">;
+  createRuntime: (
+    agent: string,
+    launchProcess: typeof spawnRetainedProcess,
+  ) => Pick<AcpxRuntime, "doctor" | "shutdown">;
   assertRunning: () => void;
   runWithLease: (
     agent: string,
@@ -26,10 +30,22 @@ export class AcpxRuntimeProbe {
     const probe = this.tail.then(async () => {
       this.params.assertRunning();
       const agent = this.params.getAgent();
-      const runtime = this.params.createRuntime(agent);
+      let refused = false;
+      const runtime = this.params.createRuntime(agent, (...args) => {
+        refused = false;
+        const child = spawnRetainedProcess(...args);
+        child.once("error", (error: NodeJS.ErrnoException) => {
+          refused = child.pid === undefined && error.code === "ERR_SPAWN_BROKER_UNAVAILABLE";
+        });
+        return child;
+      });
       try {
         const report = await this.params.runWithLease(agent, () => runtime.doctor());
-        this.health = { agent, ok: report.ok };
+        if (report.ok || !refused) {
+          this.health = { agent, ok: report.ok };
+        } else {
+          this.health ??= { agent, ok: true };
+        }
         return report;
       } finally {
         await runtime.shutdown();
