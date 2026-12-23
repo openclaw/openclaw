@@ -9,6 +9,11 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 const maxFetchDocumentBytes = 64 * 1024;
 const omittedBody =
   "[OpenClaw omitted this fetched document from replay because it exceeded the document byte budget.]";
+const omittedSource = Object.freeze({
+  type: "text",
+  media_type: "text/plain",
+  data: omittedBody,
+} as const);
 const encoder = new TextEncoder();
 const fetchErrors = new Set<string>([
   "invalid_tool_input",
@@ -64,10 +69,11 @@ function readDocument(
   budget.remaining = Math.max(0, budget.remaining - (fits ? bytes : omittedBody.length));
   return {
     type: "document",
-    source:
-      fits && type === "base64"
+    source: !fits
+      ? omittedSource
+      : type === "base64"
         ? { type, media_type: "application/pdf", data }
-        : { type: "text", media_type: "text/plain", data: fits ? data : omittedBody },
+        : { type: "text", media_type: "text/plain", data },
     ...(title !== undefined ? { title } : {}),
     ...(citations === null
       ? { citations: null }
@@ -76,6 +82,17 @@ function readDocument(
         : {}),
   };
 }
+export function pausedFetchResult(
+  block: WebFetchToolResultBlockParam,
+): WebFetchToolResultBlockParam {
+  return block.content.type === "web_fetch_result" && block.content.content.source === omittedSource
+    ? {
+        ...block,
+        content: { type: "web_fetch_tool_result_error", error_code: "content_too_large" },
+      }
+    : block;
+}
+
 export function readFetchResultContent(
   value: unknown,
   budget: ReturnType<typeof createFetchDocumentBudget>,

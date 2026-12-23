@@ -236,11 +236,10 @@ it.each(["url_not_allowed", "url_not_accessible", "max_uses_exceeded"])(
 
 it("bounds PDF replay at collection time without truncating the base64 into an invalid PDF", async () => {
   const fetched = result({ ...pdf, data: "AAAA".repeat(300_000) });
-  respond([start(0, use), stop(0), start(1, fetched), stop(1)], "pause_turn");
+  respond([start(0, use), stop(0), start(1, fetched), stop(1)]);
   const { message } = await request([question]);
-  expect(message.endTurn).toBe(false);
   expect(JSON.stringify(message).length).toBeLessThan(4096);
-  const { history } = await request([question, structuredClone(message)]);
+  const { history } = await request([question, structuredClone(message), question]);
   expect(history[1].content).toEqual([
     use,
     {

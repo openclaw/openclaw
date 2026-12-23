@@ -23,6 +23,7 @@ import { shortHash } from "../utils/hash.js";
 import { resolveAnthropicMessagesUrl } from "./anthropic-endpoint.js";
 import {
   createFetchDocumentBudget,
+  pausedFetchResult,
   readFetchHistory,
   readFetchResultContent,
 } from "./anthropic-fetch-document.js";
@@ -268,7 +269,15 @@ export function saveHostedWebReplay(
       v: 1,
       type: includesFetch ? fetchReplayType : searchReplayType,
       ...scope(model, options),
-      data: JSON.stringify(entries),
+      data: JSON.stringify(
+        output.endTurn === false && includesFetch
+          ? entries.map((entry) =>
+              entry.block.type === "web_fetch_tool_result"
+                ? { index: entry.index, block: pausedFetchResult(entry.block) }
+                : entry,
+            )
+          : entries,
+      ),
     };
   }
 }

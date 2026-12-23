@@ -162,6 +162,85 @@ it.each([false, true])(
   },
 );
 
+it("recovers usable content through the alias when a paused PDF cannot fit in replay", async () => {
+  const url = "https://example.org/report.pdf";
+  const extracted = "The verified report heading is July inventory.";
+  const use = { type: "server_tool_use", name: "web_fetch", id: "srvtoolu_large", input: { url } };
+  const fetched = {
+    type: "web_fetch_tool_result",
+    tool_use_id: use.id,
+    content: {
+      type: "web_fetch_result",
+      url,
+      content: {
+        type: "document",
+        source: { type: "base64", media_type: "application/pdf", data: "AAAA".repeat(300000) },
+      },
+    },
+  };
+  const reply = (blocks: Record<string, unknown>[], stop_reason: string) =>
+    createSseResponse([
+      anthropicMessageStart({ id: "msg_fixture" }),
+      ...blocks.flatMap((block, index) => [
+        anthropicContentBlockStart(index, block),
+        { type: "content_block_stop", index },
+      ]),
+      anthropicMessageDelta({ stop_reason }),
+      { type: "message_stop" },
+    ]);
+  fixture.guardedFetchMock
+    .mockResolvedValueOnce(reply([use, fetched], "pause_turn"))
+    .mockImplementationOnce(() => {
+      expect(request().messages.at(-1).content).toEqual([
+        use,
+        {
+          type: "web_fetch_tool_result",
+          tool_use_id: use.id,
+          content: { type: "web_fetch_tool_result_error", error_code: "content_too_large" },
+        },
+      ]);
+      expect(request().tools).toMatchObject([alias, server]);
+      return Promise.resolve(
+        reply(
+          [{ type: "tool_use", name: alias.name, id: "toolu_fallback", input: { url } }],
+          "tool_use",
+        ),
+      );
+    })
+    .mockImplementationOnce(() => {
+      expect(request().messages.at(-1).content).toMatchObject([
+        {
+          type: "tool_result",
+          tool_use_id: "toolu_fallback",
+          content: extracted,
+        },
+      ]);
+      return Promise.resolve(reply([{ type: "text", text: extracted }], "end_turn"));
+    });
+  const execute = vi.fn(async () => ({
+    content: [{ type: "text" as const, text: extracted }],
+    details: {},
+  }));
+  const agent = new Agent({
+    initialState: { model, tools: [{ ...local, label: "Fetch", execute }] },
+    getApiKey: () => "fixture",
+    streamFn: createAnthropicHostedWebFetchWrapper(
+      createAnthropicMessagesTransportStreamFn(),
+      () => true,
+      () => true,
+    ),
+  });
+  await agent.prompt("Read " + url);
+  expect(execute).toHaveBeenCalledOnce();
+  expect(fixture.guardedFetchMock).toHaveBeenCalledTimes(3);
+  expect(agent.state.messages.at(-1)).toMatchObject({
+    role: "assistant",
+    stopReason: "stop",
+    content: [{ type: "text", text: extracted }],
+  });
+  expect(JSON.stringify(agent.state.messages).length).toBeLessThan(8192);
+});
+
 it.each([
   { kind: "hook", name: "web_fetch", hosted: false },
   { kind: "trusted policy", name: "web_fetch", hosted: false },

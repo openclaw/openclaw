@@ -77,6 +77,10 @@ private-network, tailnet, or other internal URLs to hosted fetch. The built-in t
 fetch them only when `tools.web.fetch.ssrfPolicy` permits; report a policy denial without
 retrying. Hooks and tool policy still use the name `web_fetch`.
 
+If Claude pauses before answering and a fetched document is too large to retain, its
+continuation receives `content_too_large` and can use the local fallback. Later turns keep
+an omission marker for over-budget documents from completed responses, not a partial PDF.
+
 Set `tools.web.fetch.provider` to select a plugin provider instead. If an older installation
 automatically found a fallback provider from its credentials, select that provider explicitly
 to retain Gateway-first fetching on upgrade. Configured hostname
