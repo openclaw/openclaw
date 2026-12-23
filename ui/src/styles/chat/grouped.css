@@ -2114,12 +2114,12 @@ button.chat-reply-attribution__target:disabled {
 
 @keyframes chat-bubble-dot-pulse {
   0%,
-  60%,
+  66.6667%,
   100% {
     opacity: 0.45;
     transform: translateY(0);
   }
-  30% {
+  33.3333% {
     opacity: 1;
     transform: translateY(-3px);
   }
@@ -2127,7 +2127,7 @@ button.chat-reply-attribution__target:disabled {
 
 @media (prefers-reduced-motion: no-preference) {
   .chat-bubble-dots--working > span {
-    animation: chat-bubble-dot-pulse 1.2s steps(3, end) infinite;
+    animation: chat-bubble-dot-pulse 1.2s steps(2, end) infinite;
     &:nth-child(2) {
       animation-delay: 0.2s;
     }

@@ -85,6 +85,17 @@ describe.skipIf(!hasBrowserLayout)("run animation sync", () => {
     expect(animationOf(mark)!.currentTime).toBeGreaterThan(Number(held));
   });
 
+  it("rests while the tab is hidden and catches up when it is back", async () => {
+    const mark = start("session-run-spinner");
+    await taken(mark);
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    vi.advanceTimersByTime(4800);
+    expect(vi.getTimerCount()).toBe(0);
+    hidden.mockRestore();
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(animationOf(mark)!.currentTime).toBe(performance.now());
+  });
+
   it("leaves smooth and one-off animations to CSS", async () => {
     document.body.innerHTML = `<style>@keyframes test-fade { to { opacity: 0.5; } }</style>
       <p style="animation: test-fade 1s linear infinite"></p><p style="animation: test-fade 9s steps(3)"></p>`;

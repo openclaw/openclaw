@@ -3,7 +3,12 @@ import { listen } from "./reactive/listener.ts";
 const HIDDEN_RECHECK_MS = 500;
 const PAST_CHANGE_MS = 1;
 
-type SteppedLoop = { target: Element; delay: number; duration: number; changes: number[] };
+type SteppedLoop = {
+  effect: KeyframeEffect;
+  target: Element;
+  duration: number;
+  changes: number[];
+};
 
 const loops = new Map<CSSAnimation, SteppedLoop>();
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -33,25 +38,27 @@ function changeTimes(effect: KeyframeEffect, duration: number): number[] {
 
 function advance(): void {
   const now = performance.now();
-  const visible: [CSSAnimation, SteppedLoop][] = [];
+  const visible: [CSSAnimation, SteppedLoop, number][] = [];
   for (const [animation, loop] of loops) {
     if (animation.playState === "idle" || !loop.target.isConnected) {
       loops.delete(animation);
     } else if (animation.playState === "running" && loop.target.checkVisibility()) {
-      visible.push([animation, loop]);
+      visible.push([animation, loop, loop.effect.getTiming().delay ?? 0]);
     }
   }
   let wait = visible.length < loops.size ? HIDDEN_RECHECK_MS : Infinity;
-  for (const [animation, { delay, duration, changes }] of visible) {
+  for (const [animation, { duration, changes }, delay] of visible) {
     animation.currentTime = now;
     const elapsed = (((now - delay) % duration) + duration) % duration;
     wait = Math.min(wait, (changes.find((change) => change > elapsed) ?? duration) - elapsed);
   }
   clearTimeout(timer);
-  timer = loops.size > 0 ? setTimeout(advance, Math.ceil(wait) + PAST_CHANGE_MS) : undefined;
+  const due = loops.size > 0 && !document.hidden;
+  timer = due ? setTimeout(advance, Math.ceil(wait) + PAST_CHANGE_MS) : undefined;
 }
 
 export function installRunAnimationSync(): void {
+  listen(document, "visibilitychange", advance);
   listen(document, "animationstart", ({ target }) => {
     if (!(target instanceof Element)) {
       return;
@@ -66,7 +73,7 @@ export function installRunAnimationSync(): void {
       ) {
         continue;
       }
-      const { iterations, direction, delay = 0, duration } = animation.effect.getTiming();
+      const { iterations, direction, duration } = animation.effect.getTiming();
       if (iterations !== Infinity || typeof duration !== "number") {
         continue;
       }
@@ -78,8 +85,8 @@ export function installRunAnimationSync(): void {
       const back = changes.map((change) => there - change).toReversed();
       animation.playbackRate = 0;
       loops.set(animation, {
+        effect: animation.effect,
         target: animation.effect.target,
-        delay,
         duration: there,
         changes: direction === "alternate" ? [...changes, ...back] : changes,
       });
