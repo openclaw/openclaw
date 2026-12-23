@@ -362,14 +362,12 @@ describe("pw-tools-core", () => {
   );
 
   it.each(["waited", "clicked"])(
-    "stops a %s download when the attachment's own frame request is denied",
+    "stops a %s download when the attachment's own frame request is denied or fails",
     async (mode) => {
       await withTempDir(async (tempDir) => {
         createDownloadEventHarness();
         setPwToolsCoreCurrentRefLocator({ click: vi.fn(async () => {}) });
         const denied = new Error("browser navigation blocked by policy");
-        // The guard cancels a denied subframe document without failing the
-        // action; the capture must still stop instead of running to its timeout.
         sessionMocks.withPageNavigationRequestGuard.mockImplementationOnce(
           async ({ action, onPolicyDenied, page }) => {
             const pending = action(page.url());
@@ -431,7 +429,6 @@ describe("pw-tools-core", () => {
           url: "http://169.254.169.254/latest/meta-data/",
           ssrfPolicy: strictPolicy,
           browserProxyMode: undefined,
-          // Both paths carry the policy-denial signal the capture stops on.
           signal: expect.any(AbortSignal),
         });
       })();

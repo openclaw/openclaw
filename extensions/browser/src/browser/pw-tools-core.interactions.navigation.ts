@@ -35,11 +35,6 @@ export type InteractionTargetOptions = CurrentDocumentPolicy & {
 export type NavigationTargetOptions = InteractionTargetOptions & BrowserNavigationPolicyOptions;
 export type GuardedInteractionOptions = NavigationTargetOptions & {
   signal?: AbortSignal;
-  /**
-   * A frame the page loaded on its own had a document request denied during the
-   * interaction. The guard cancels that request without failing the action; a
-   * caller waiting on that frame (a download) decides for itself.
-   */
   onSubframeDenied?: (error: unknown) => void;
 };
 export type ElementInteractionOptions = GuardedInteractionOptions & {
@@ -463,8 +458,6 @@ async function awaitNavigationGuardedInteraction<T>(
     },
     onPolicyDenied: (event) => {
       if (event.state === "subframe") {
-        // A denied frame the page loaded on its own is cancelled by the guard
-        // and never becomes this interaction's error.
         opts.onSubframeDenied?.(event.error);
         return;
       }

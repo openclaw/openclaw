@@ -98,7 +98,7 @@ describe("document requests the page issues during the action", () => {
     const page = Object.assign(new EventEmitter(), {
       url: () => "about:blank",
       isClosed: () => false,
-      context: () => ({ newCDPSession: async () => session }),
+      context: () => ({ browser: () => null, newCDPSession: async () => session }),
     }) as unknown as Page;
     const requestDocument = (frameId: string) =>
       session.emit("Fetch.requestPaused", {
@@ -139,18 +139,12 @@ describe("document requests the page issues during the action", () => {
     expect(route.abort).toHaveBeenCalledOnce();
     expect(failReasons).toEqual(["Aborted"]);
     expect(onPolicyCheckStarted).not.toHaveBeenCalled();
-    // A policy denial is still reported for callers that wait on that frame.
-    expect(onPolicyDenied.mock.calls).toEqual(
-      failure === blocked ? [[{ state: "subframe", error: blocked }]] : [],
-    );
+    expect(onPolicyDenied.mock.calls).toEqual([[{ state: "subframe", error: failure }]]);
   });
 
   it("still fails the action when authority is revoked during a subframe check", async () => {
     const revoked = new Error("invocation revoked during redirect");
     let current = true;
-    // The revocation lands while the subframe's own check is in flight, the way
-    // a redirect hop revokes it, so setup and the action's start still pass and
-    // the check surfaces it through the authority assertion it was handed.
     vi.spyOn(navigationGuardModule, "assertBrowserNavigationAllowed").mockImplementation(
       async (options) => {
         current = false;

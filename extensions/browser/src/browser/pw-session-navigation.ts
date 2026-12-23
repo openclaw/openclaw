@@ -252,9 +252,7 @@ export async function withPageNavigationRequestGuard<T>(
         await policyCheck;
       } catch (err) {
         if (!topLevel && !opts.signal?.aborted && revocation === undefined) {
-          if (isPolicyDenyNavigationError(err)) {
-            emitPolicyDenied({ state: "subframe", error: err });
-          }
+          emitPolicyDenied({ state: "subframe", error: err });
           try {
             await route.preserve();
           } catch {

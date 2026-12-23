@@ -673,8 +673,6 @@ describe("pw-session selected-page interaction request guard", () => {
     const { events, onPolicyDenied } = observeDenials();
     const guarded = guard(
       async () => {
-        // Both denials are main-frame documents: a denied subframe is cancelled
-        // on its own and no longer takes part in the source-preservation report.
         await Promise.all([
           dispatch({ url: "http://127.0.0.1:18080/first", route: firstRoute }),
           dispatch({ url: "http://127.0.0.1:18080/second", route: secondRoute }),
