@@ -250,6 +250,7 @@ export function restoreSearchReplay(
   const state = message.providerReplay;
   if (
     state?.type !== replayType ||
+    (model.compat && "supportsTools" in model.compat && model.compat.supportsTools === false) ||
     state.v !== 1 ||
     state.api !== ANTHROPIC_MESSAGES_API ||
     state.model !== model.id ||

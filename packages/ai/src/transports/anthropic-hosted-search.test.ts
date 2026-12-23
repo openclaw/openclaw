@@ -167,14 +167,23 @@ it("retains SDK-streamed search blocks and initial citations for a managed follo
   expect(terminal.content).toEqual([
     { type: "text", text: "A fact.\n\n[&#91;Docs\\]](https://example.test/docs)" },
   ]);
-  const { requests } = await captureAnthropicExchange("transport", {
-    ...input,
-    context: { messages: [question, terminal, question] },
-  });
-  expect(requests[0]?.payload.messages).toContainEqual({
-    role: "assistant",
-    content: [use, result, { type: "text", text: "A fact.", citations: [citation] }],
-  });
+  for (const supportsTools of [true, false]) {
+    const { requests } = await captureAnthropicExchange("transport", {
+      ...input,
+      model: { compat: { supportsTools } },
+      onPayloadPatch: supportsTools ? input.onPayloadPatch : undefined,
+      context: { messages: [question, terminal, question] },
+    });
+    expect(requests[0]?.payload.messages).toContainEqual({
+      role: "assistant",
+      content: supportsTools
+        ? [use, result, { type: "text", text: "A fact.", citations: [citation] }]
+        : terminal.content,
+    });
+    if (!supportsTools) {
+      expect(requests[0]?.payload).not.toHaveProperty("tools");
+    }
+  }
 });
 
 it("rejects malformed hosted input without exposing its contents or replaying a partial call", async () => {
@@ -211,6 +220,13 @@ it("continues a text-only pause only for admitted search on the same session", a
   };
   const { terminal } = await captureAnthropicExchange("provider", { ...input, onPayloadPatch });
   expect(terminal.endTurn).toBe(false);
+  expect(
+    restorePausedSearchReplay(
+      terminal,
+      { ...model, id: terminal.model, compat: { supportsTools: false } },
+      { sessionId: "same" },
+    ),
+  ).toBeUndefined();
   expect(
     restorePausedSearchReplay(
       terminal,
