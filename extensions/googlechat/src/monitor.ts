@@ -390,7 +390,10 @@ async function processGoogleChatEvent(
           route: { agentId: route.agentId, sessionKey: route.sessionKey },
           ctxPayload,
           delivery: {
-            durable: async (payload, info) => {
+            durable: (payload, info) => {
+              if (info.kind !== "final") {
+                return false;
+              }
               const normalizedPayload = normalizeGoogleChatReplyTarget({
                 payload,
                 sourceMessageName: message.name,
@@ -400,21 +403,16 @@ async function processGoogleChatEvent(
                 splitGoogleChatMediaUrls(
                   resolveSendableOutboundReplyParts(normalizedPayload).mediaUrls,
                 ).files.length > 0;
-              if (info.kind !== "final" || (typingMessage && !hasFiles)) {
+              if (typingMessage && !hasFiles) {
                 return false;
               }
-              if (hasFiles) {
-                await cleanupTypingMessage();
-              }
               const threadId = normalizedPayload.replyToId?.trim() || undefined;
-              if (!threadId) {
-                return { to: spaceId, replyToId: null };
-              }
-              return {
-                to: spaceId,
-                replyToId: threadId,
-                threadId,
-              };
+              const deliveryTarget = threadId
+                ? { to: spaceId, replyToId: threadId, threadId }
+                : { to: spaceId, replyToId: null };
+              return typingMessage
+                ? cleanupTypingMessage().then(() => deliveryTarget)
+                : deliveryTarget;
             },
             deliver: async (payload) => {
               const normalizedPayload = normalizeGoogleChatReplyTarget({
