@@ -9,7 +9,7 @@ afterEach(() => {
 
 it.each([
   { stream: true, tools: "auto", enabled: true },
-  { stream: true, tools: "api-key", enabled: false },
+  { stream: true, tools: "api-key", enabled: true },
   { stream: false, tools: "auto", enabled: false },
   { stream: true, tools: "absent", enabled: false },
   { stream: true, tools: "none", enabled: false },

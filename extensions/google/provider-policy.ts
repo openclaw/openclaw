@@ -20,6 +20,7 @@ import {
   normalizeGoogleModelId,
   stripGoogleProviderPrefix,
 } from "./model-id.js";
+import { GOOGLE_STREAMED_TOOL_ARGUMENT_MODEL_IDS } from "./plan-models.js";
 import { GOOGLE_GEMINI_TEXT_MODEL_BY_ID } from "./provider-catalog.js";
 import { isGoogleGeminiTextModelId } from "./provider-models.js";
 import {
@@ -39,6 +40,18 @@ export {
   normalizeGoogleApiBaseUrl,
   normalizeGoogleGenerativeAiBaseUrl,
 } from "./src/google-api-base-url.js";
+
+// Buffered tool calls can outlast the idle watchdog on long writes.
+export function shouldStreamGoogleToolArguments(
+  model: { id: string; provider: string; baseUrl?: string },
+  perUserQuota: boolean,
+): boolean {
+  return (
+    GOOGLE_STREAMED_TOOL_ARGUMENT_MODEL_IDS.has(model.id) &&
+    (perUserQuota ||
+      (model.provider === "google" && isOfficialGoogleAiStudioBaseUrl(model.baseUrl)))
+  );
+}
 
 type GoogleApiCarrier = {
   api?: string | null;

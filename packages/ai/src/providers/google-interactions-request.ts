@@ -297,12 +297,7 @@ export function buildGoogleInteractionsParams<T extends GoogleApiType>(
     description: tool.description || "",
     parameters: googleToolParameters(tool.parameters),
   }));
-  if (
-    options.perUserQuota &&
-    options.streamFunctionCallArguments &&
-    tools?.length &&
-    options.toolChoice !== "none"
-  ) {
+  if (options.streamFunctionCallArguments && tools?.length && options.toolChoice !== "none") {
     generationConfig.stream_function_call_arguments = true;
   }
   return {

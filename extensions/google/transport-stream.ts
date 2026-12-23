@@ -51,12 +51,12 @@ import {
 import { parseGeminiAuth } from "./gemini-auth.js";
 import { openGoogleInteraction } from "./interactions-opening.js";
 import { stripGoogleProviderPrefix } from "./model-id.js";
-import { GOOGLE_PLAN_STREAMED_TOOL_ARGUMENT_MODEL_IDS as streamedToolModels } from "./plan-models.js";
 import { isGoogleGeminiTextModelId } from "./provider-models.js";
 import {
   isOfficialGoogleAiStudioBaseUrl,
   normalizeGoogleApiBaseUrl,
   resolveHeliumThinkingFloor,
+  shouldStreamGoogleToolArguments,
 } from "./provider-policy.js";
 import { resolveGoogleVertexBaseUrlLocation } from "./src/google-api-base-url.js";
 import {
@@ -711,11 +711,13 @@ export function createGoogleInteractionsTransportStreamFn(): StreamFn {
             ? parseGeminiAuth(requestApiKey).headers.Authorization
             : undefined;
           const perUserQuota = model.provider === "google" && bearer !== undefined;
+          const streamFunctionCallArguments = shouldStreamGoogleToolArguments(model, perUserQuota);
           const source = provider.streamSimple(model, context, {
             ...options,
             apiKey: perUserQuota ? bearer.slice("Bearer ".length) : requestApiKey,
+            ...(streamFunctionCallArguments ? { streamFunctionCallArguments } : {}),
             ...(perUserQuota
-              ? { perUserQuota, streamFunctionCallArguments: streamedToolModels.has(model.id) }
+              ? { perUserQuota }
               : bearer
                 ? {
                     headers: { Authorization: bearer, "x-goog-api-key": null, ...options?.headers },

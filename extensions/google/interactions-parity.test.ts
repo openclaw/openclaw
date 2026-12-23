@@ -80,16 +80,22 @@ describe("Google Interactions provider parity", () => {
 
   it.each([
     ["gemini-helium", true, true],
-    ["gemini-helium", false, false],
+    ["gemini-helium", false, true],
     ["gemini-4-hydrogen", true, true],
-    ["gemini-4-hydrogen", false, false],
+    ["gemini-4-hydrogen", false, true],
     ["gemini-3.5-flash-lite", true, true],
-    ["gemini-3.5-flash-lite", false, false],
+    ["gemini-3.5-flash-lite", false, true],
+    ["gemini-4-neon", false, true],
+    ["gemini-4-carbon", false, true],
+    ["gemini-4-neon", true, true],
+    ["gemini-4-carbon", true, true],
+    ["gemini-4-neon", false, false, "https://proxy.example/v1beta"],
+    ["gemini-flash-lite-latest", false, false],
     ["gemini-flash-lite-latest", true, false],
-  ] as const)("gates streamed arguments for %s (plan=%s)", async (id, plan, enabled) => {
+  ] as const)("gates streamed arguments for %s (plan=%s)", async (id, plan, enabled, baseUrl) => {
     const fetch = vi.fn<typeof globalThis.fetch>(async () => success());
     vi.stubGlobal("fetch", fetch);
-    const requestModel = { ...model, id };
+    const requestModel = { ...model, id, baseUrl: baseUrl ?? model.baseUrl };
     const streamFn = select(requestModel);
     assert(streamFn);
     const apiKey = plan ? JSON.stringify({ token: "synthetic-plan-token" }) : "synthetic-api-key";
