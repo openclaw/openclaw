@@ -977,20 +977,22 @@ describe("recoverEmbeddedRunAttempt", () => {
       expect(sleepWithAbort).not.toHaveBeenCalled();
     });
 
-    it.each(["missing", "delivered"] as const)(
-      "does not count refused partial text as the answer when its delivery is %s",
-      async (delivery) => {
-        const text = "The note was sa";
-        const fixture = await recoverAfterTransportDrop({
-          ...refusalOf("bio"),
-          content: [{ type: "text", text }],
-          assistantTexts: [text],
-          resolveReplyDelivery: async () => delivery,
-        });
-        expect(fixture.recovery).toEqual({ action: "proceed", providerRefusalHandoff: true });
-        expect(getAgentRunContext(runId)?.transcriptContinuation).toEqual({ unsettledTail: true });
-      },
-    );
+    it.each([
+      { evidence: "only the refused text", handsOff: true },
+      { evidence: "an earlier final answer", handsOff: false },
+    ])("decides from $evidence when partial text is refused", async ({ handsOff }) => {
+      const text = "The note was sa";
+      const fixture = await recoverAfterTransportDrop({
+        ...refusalOf("bio"),
+        content: [{ type: "text", text }],
+        assistantTexts: [text],
+        resolveReplyDelivery: async (_minimum, refused) =>
+          handsOff && refused === 2 ? "missing" : "delivered",
+      });
+      expect(fixture.recovery).toEqual(
+        handsOff ? { action: "proceed", providerRefusalHandoff: true } : { action: "proceed" },
+      );
+    });
 
     it.each(
       settledEffectsCoveringReply.filter(

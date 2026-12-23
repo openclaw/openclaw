@@ -103,6 +103,7 @@ export async function resolveReplyAfterFailedModelStep(
   attempt: Parameters<typeof resolveAttemptReplyCustody>[0] &
     Pick<EmbeddedRunAttemptResult, "assistantTexts" | "messagesSnapshot"> & {
       answerSegments?: readonly { messageEnd: number; textEnd?: number }[];
+      lastAssistantMessageStartIndex?: number;
       keptAnswer?: CompletedAssistantAnswer;
     },
   observer: ReplyDeliveryObserver | undefined,
@@ -143,9 +144,6 @@ export async function resolveReplyAfterFailedModelStep(
   ) {
     return "composed";
   }
-  if (refusedText.trim()) {
-    return "owed";
-  }
   const delivery = await observeReplyDelivery(
     observer,
     (attempt.answerSegments?.at(-1)?.messageEnd ?? -1) + 1,
@@ -153,6 +151,7 @@ export async function resolveReplyAfterFailedModelStep(
       log.warn(
         `reply delivery observation failed; retaining custody: ${formatErrorMessage(error)}`,
       ),
+    refusedMessage ? attempt.lastAssistantMessageStartIndex : undefined,
   );
   return resolveAttemptReplyCustody(attempt, delivery);
 }

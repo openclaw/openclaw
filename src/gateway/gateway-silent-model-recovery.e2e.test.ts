@@ -214,7 +214,7 @@ async function startSuite() {
       },
     },
     tools: {
-      allow: ["exec"],
+      allow: ["exec", "process"],
       codeMode: false,
       toolSearch: false,
       exec: { host: "gateway", security: "full", ask: "off", notifyOnExit: false },
@@ -421,11 +421,9 @@ it(
       partialText: PARTIAL,
       backup: "answers",
     });
-    console.log(`PARTIAL-VIEW ${outcome.shown}`);
     expect(outcome.effects).toEqual(["ran"]);
     expect(outcome.models).toEqual([REFUSING_PRIMARY, REFUSING_PRIMARY, BACKUP]);
-    expect(outcome.finals).toHaveLength(1);
-    expect(JSON.stringify(outcome.finals)).toContain(ANSWER);
+    expect(JSON.stringify(outcome.finals).split(ANSWER)).toHaveLength(2);
     expect(JSON.stringify(outcome.finals)).not.toContain(PARTIAL);
     expect(JSON.stringify(outcome.history).split(ANSWER)).toHaveLength(2);
     expect(outcome.shown).not.toContain("The provider refused this request");

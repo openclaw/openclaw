@@ -311,6 +311,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
   });
   rawAttempt.currentAttemptReplayMetadata = rawAttempt.replayMetadata;
   rawAttempt.answerSegments = scenario.answerSegments;
+  rawAttempt.lastAssistantMessageStartIndex = 2;
   const attempt = normalizeEmbeddedRunAttemptResult(rawAttempt);
   const terminalState = resolveEmbeddedRunAttemptTerminalState({
     attempt,
