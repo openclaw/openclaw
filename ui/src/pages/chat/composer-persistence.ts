@@ -96,7 +96,6 @@ export class ChatComposerPersistence {
   #committedDraftRevision = 0;
   #latestDraftRevision = 0;
   #durableRestoreProtected = false;
-  #durableOwner: ReturnType<typeof captureChatComposerOwner> | null = null;
   #unverifiedOwner: ReturnType<typeof captureChatComposerOwner> | null = null;
   #durableRetiredScopeKey = "";
   #forceDurableOwnerRestore = false;
@@ -293,17 +292,16 @@ export class ChatComposerPersistence {
     this.#clearTimer();
   }
 
-  #deferPrivateRestore(state: DurableChatComposerPersistenceState) {
+  #deferPrivateRestore(state: DurableChatComposerPersistenceState, sessionKey = state.sessionKey) {
     return (
-      this.#unverifiedOwner &&
       !state.client?.recoveryScopeReady &&
-      isIncognitoComposerScope(state, resolveStoredUiConversationIdentity(state, state.sessionKey))
+      isIncognitoComposerScope(state, resolveStoredUiConversationIdentity(state, sessionKey))
     );
   }
 
   restore(options: RestoreOptions = {}): boolean {
     const state = this.#getState();
-    if (!state || this.#deferPrivateRestore(state)) {
+    if (!state || this.#deferPrivateRestore(state, options.sessionKey)) {
       return false;
     }
     const restored = this.#adoptStoredBaseline(state, false, options);
@@ -341,19 +339,15 @@ export class ChatComposerPersistence {
         replaceChatOutboxQueue(state, stored.queue);
       }
     }
-    const baseline =
-      sessionKey === state.sessionKey ? loaded : loadChatComposerState(state, state.sessionKey);
-    const { revisions } = baseline;
+    this.#durablePersistence.resetRestoreScope();
+    if (sessionKey !== state.sessionKey) {
+      return stored;
+    }
+    const { revisions } = loaded;
     this.#committedDraftRevision = revisions.committed;
     this.#latestDraftRevision = revisions.latestAttempt;
     const revision = useLatestAttempt ? revisions.latestAttempt : revisions.committed;
-    this.#lastPersisted = this.#snapshot(
-      state,
-      revision,
-      revision,
-      baseline.snapshot?.attachmentVersion,
-    );
-    this.#durablePersistence.resetRestoreScope();
+    this.#lastPersisted = this.#snapshot(state, revision, revision, stored?.attachmentVersion);
     return stored;
   }
 
@@ -481,6 +475,9 @@ export class ChatComposerPersistence {
   ): ChatComposerPersistResult {
     let snapshot = pending;
     this.#pending = snapshot;
+    if (snapshot.incognito && !state.client?.recoveryScopeReady) {
+      return { status: "conflict" };
+    }
     if (snapshot.owner === this.#unverifiedOwner) {
       if (!state.client?.recoveryScopeReady || snapshot.owner.client !== state.client) {
         return { status: "conflict" };
@@ -493,8 +490,7 @@ export class ChatComposerPersistence {
         current.scope.sessionKey !== snapshot.scope.sessionKey ||
         current.scope.agentId !== snapshot.scope.agentId ||
         !this.#matchesCurrentContent(snapshot, state) ||
-        !isChatComposerOwnerCurrent(state, current.owner) ||
-        (this.#durableOwner && !isChatComposerOwnerCurrent(state, this.#durableOwner))
+        !isChatComposerOwnerCurrent(state, current.owner)
       ) {
         return { status: "conflict" };
       }
@@ -611,7 +607,6 @@ export class ChatComposerPersistence {
         !hasDraftInput(this.#lastPersisted)
       ) {
         this.#lastPersisted &&= { ...this.#lastPersisted, owner, durable: undefined };
-        this.#durableOwner = null;
       }
       this.#unverifiedOwner = owner;
     }
@@ -646,6 +641,9 @@ export class ChatComposerPersistence {
       restoredAttachmentVersion,
     );
     const last = this.#lastPersisted;
+    if (state.connected && !state.client?.recoveryScopeReady && last?.owner.recoveryScope) {
+      snapshot.owner = last.owner;
+    }
     if (
       snapshot.durable &&
       last?.durable &&
@@ -671,7 +669,6 @@ export class ChatComposerPersistence {
     const scopeKey = durableComposerScopeIdentity(scope);
     if (this.#durableRetiredScopeKey !== scopeKey) {
       this.#durableRetiredScopeKey = scopeKey;
-      this.#durableOwner = null;
       this.#forceDurableOwnerRestore = false;
       this.#durableRestoreProtected = false;
       void this.#durablePersistence.retire(scope, revision);
@@ -684,42 +681,41 @@ export class ChatComposerPersistence {
       return;
     }
     const unverified = this.#observeUnverifiedOwner(state);
-    if (unverified && !state.client?.recoveryScopeReady) {
+    const conversation = resolveStoredUiConversationIdentity(state, state.sessionKey);
+    const incognito = isIncognitoComposerScope(state, conversation);
+    if (!state.client?.recoveryScopeReady && (unverified || incognito)) {
       return;
     }
-    const conversation = resolveStoredUiConversationIdentity(state, state.sessionKey);
     const scope = resolveChatComposerDurableScope(state, conversation);
     if (!scope) {
       return;
     }
-    const previous = this.#durableOwner ?? (unverified && this.#lastPersisted?.owner);
-    const replaced =
+    const previous = this.#lastPersisted?.owner;
+    const replaced = Boolean(
       (unverified &&
         (unverified.client !== state.client || unverified.gatewayOwner !== scope.gatewayOwner)) ||
       (previous?.recoveryScope &&
         (previous.gatewayOwner !== scope.gatewayOwner ||
-          previous.recoveryScope !== scope.recoveryScope));
-    const incognito = isIncognitoComposerScope(state, conversation);
-    const keepPrivate = incognito && !(unverified && replaced);
-    if (!keepPrivate) {
+          previous.recoveryScope !== scope.recoveryScope)),
+    );
+    if (!incognito) {
       this.#durableRetiredScopeKey = "";
-      if (this.#pending?.owner !== unverified) {
-        this.#unverifiedOwner = null;
-      }
-      this.#durableOwner = { ...scope, client: state.client };
-      if (replaced) {
-        releaseChatAttachmentPayloads(state.chatAttachments);
-        resetChatInputHistoryNavigation(state);
-        state.chatMessage = "";
-        state.chatMentions = [];
-        state.chatGoalDraftMode = null;
-        state.chatReplyTarget = null;
-        state.chatAttachments = [];
-        this.#unverifiedOwner = null;
-        this.#pending = null;
-        this.#lastPersisted = null;
-        this.#durableRestoreProtected = false;
-      }
+    }
+    if (this.#pending?.owner !== unverified) {
+      this.#unverifiedOwner = null;
+    }
+    if (replaced) {
+      releaseChatAttachmentPayloads(state.chatAttachments);
+      resetChatInputHistoryNavigation(state);
+      state.chatMessage = "";
+      state.chatMentions = [];
+      state.chatGoalDraftMode = null;
+      state.chatReplyTarget = null;
+      state.chatAttachments = [];
+      this.#unverifiedOwner = null;
+      this.#pending = null;
+      this.#lastPersisted = null;
+      this.#durableRestoreProtected = false;
     }
     if (incognito) {
       if (
@@ -729,15 +725,17 @@ export class ChatComposerPersistence {
         loadCapturedChatComposerState(state, conversation);
       }
       this.#retireDurableScope(scope, this.#latestDraftRevision);
-      if (!keepPrivate) {
+      if (unverified || replaced || !previous?.recoveryScope) {
+        this.#unverifiedOwner = null;
+        this.#pending = null;
         this.#lastPersisted = this.#snapshot(state);
         this.#onRestored();
       }
       return;
     }
-    if (replaced) {
-      this.#adoptStoredBaseline(state, true, {});
-      this.#forceDurableOwnerRestore = !unverified || this.#latestDraftRevision > 0;
+    if (replaced || (unverified && !previous?.recoveryScope && !this.#pending)) {
+      this.#adoptStoredBaseline(state, true, { preserveCurrent: !replaced });
+      this.#forceDurableOwnerRestore = replaced && (!unverified || this.#latestDraftRevision > 0);
       this.#onRestored();
     }
     if (this.#durableRestoreProtected) {

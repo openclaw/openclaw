@@ -8,6 +8,7 @@ import * as draftStore from "../../lib/chat/composer-draft-store.runtime.ts";
 import { nextDraftRevision } from "../../lib/chat/outbox-store-draft-state.ts";
 import {
   storageTargetForComposer,
+  storedChatOutboxScopeKey,
   subscribeStoredChatOutboxChanges,
 } from "../../lib/chat/outbox-store.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
@@ -597,4 +598,68 @@ it("restores updates replays and clears a Matrix draft without changing its stor
   await settleStorage();
   expectWrite(expect.objectContaining({ scopeKey }), { text: "", attachments: [] });
   expect(vi.mocked(write).mock.calls.every(([scope]) => scope.scopeKey === scopeKey)).toBe(true);
+});
+
+it("restores an explicit public destination while the current private selection is unverified", async () => {
+  draftRead().mockResolvedValue(missing);
+  const client = {
+    recoveryScope: "test-owner",
+    offlineRecoveryScope: "test-owner",
+    recoveryScopeReady: true,
+  };
+  const publicKey = "agent:main:explicit-public";
+  const state = createState({ client, sessionKey: publicKey, chatMessage: "public saved draft" });
+  expect(persist(state)).toBe(true);
+  const persistence = persistenceFor(state);
+  await persistence.restoring;
+  client.recoveryScopeReady = false;
+  persistence.persistChangedState();
+  state.connected = false;
+  state.sessionKey = "agent:main:dashboard:incognito-example";
+  state.selectedChatSessionIncognito = true;
+  state.chatMessage = "private memory";
+  const tabKey = storageTargetForComposer(state).key;
+  const store = JSON.parse(sessionStorage.getItem(tabKey)!) as {
+    sessions: Record<string, { draft: string; queue: never[]; draftRevision: number }>;
+  };
+  store.sessions[storedChatOutboxScopeKey({ sessionKey: state.sessionKey, agentId: "main" })] = {
+    draft: "private input awaiting verification",
+    queue: [],
+    draftRevision: 1,
+  };
+  sessionStorage.setItem(tabKey, JSON.stringify(store));
+  const before = sessionStorage.getItem(tabKey);
+  expect(persistence.restore({ sessionKey: publicKey })).toBe(true);
+  expect(state.chatMessage).toBe("public saved draft");
+  expect(sessionStorage.getItem(tabKey)).toBe(before);
+});
+
+it("defers an explicit private destination while the public selection is unverified", async () => {
+  draftRead().mockResolvedValue(missing);
+  const client = {
+    recoveryScope: "test-owner",
+    offlineRecoveryScope: "test-owner",
+    recoveryScopeReady: true,
+  };
+  const privateKey = "agent:main:dashboard:incognito-example";
+  const state = createState({ client, chatMessage: "public draft" });
+  expect(persist(state)).toBe(true);
+  const tabKey = storageTargetForComposer(state).key;
+  const store = JSON.parse(sessionStorage.getItem(tabKey)!) as {
+    sessions: Record<string, { draft: string; queue: never[]; draftRevision: number }>;
+  };
+  store.sessions[storedChatOutboxScopeKey({ sessionKey: privateKey, agentId: "main" })] = {
+    draft: "legacy private input",
+    queue: [],
+    draftRevision: 1,
+  };
+  sessionStorage.setItem(tabKey, JSON.stringify(store));
+  const persistence = persistenceFor(state);
+  await persistence.restoring;
+  client.recoveryScopeReady = false;
+  persistence.persistChangedState();
+  state.connected = false;
+  const stored = sessionStorage.getItem(tabKey);
+  expect(persistence.restore({ sessionKey: privateKey })).toBe(false);
+  expect(sessionStorage.getItem(tabKey)).toBe(stored);
 });

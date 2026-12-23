@@ -10,7 +10,7 @@ import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { createTestChatPane } from "./chat-pane.test-support.ts";
-import { loadChatComposerState } from "./composer-draft-storage.ts";
+import { loadChatComposerState, persistChatComposerState } from "./composer-draft-storage.ts";
 
 useMockCleanup({ unstubGlobals: true });
 
@@ -170,6 +170,44 @@ it("does not invent an empty edit when a cold offline hint resolves to a stored 
       status: "found",
       draft: { text: "saved account-b draft" },
     });
+  } finally {
+    owner.stop();
+    document.documentElement.style.cssText = htmlStyle;
+    await requestResult(database.deleteDatabase((await openControlUiDatabase()).name));
+  }
+});
+
+it("restores the first verified account's tab-only draft without inventing an edit", async () => {
+  vi.stubGlobal("sessionStorage", createStorageMock());
+  const database = new IDBFactory();
+  vi.stubGlobal("indexedDB", database);
+  const client = createTestGatewayClient(async () => ({}));
+  const account = vi.spyOn(client, "recoveryScope", "get").mockReturnValue("account-b");
+  vi.spyOn(client, "offlineRecoveryScope", "get").mockReturnValue("account-a");
+  const ready = vi.spyOn(client, "recoveryScopeReady", "get").mockReturnValue(true);
+  const htmlStyle = document.documentElement.style.cssText;
+  const { pane, state } = createTestChatPane({ client });
+  const owner = pane.chatState.composerPersistence;
+  try {
+    state.connected = true;
+    state.chatMessage = "tab-only account-b draft";
+    expect(persistChatComposerState(state)).toBe(true);
+    state.chatMessage = "";
+    account.mockReturnValue("");
+    ready.mockReturnValue(false);
+    state.connected = false;
+    owner.start();
+    await owner.restoring;
+    state.connected = true;
+    owner.persistChangedState();
+    account.mockReturnValue("account-b");
+    ready.mockReturnValue(true);
+    owner.persistChangedState();
+    await owner.restoring;
+    expect(state.chatMessage).toBe("tab-only account-b draft");
+    expect(loadChatComposerState(state, state.sessionKey).snapshot?.draft).toBe(
+      "tab-only account-b draft",
+    );
   } finally {
     owner.stop();
     document.documentElement.style.cssText = htmlStyle;

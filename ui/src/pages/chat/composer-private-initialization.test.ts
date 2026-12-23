@@ -136,3 +136,69 @@ it.each(["restore", "start", "verified cleanup"])(
     });
   },
 );
+
+it.each([false, true])(
+  "keeps a retained cold private draft with its first verified account (observed reconnect=%s)",
+  async (observed) => {
+    const { state, pane, ready, account, hint, verify, persistence, writes } = fixture();
+    account.mockReturnValue("");
+    hint.mockReturnValue(undefined);
+    ready.mockReturnValue(false);
+    state.connected = true;
+    state.selectedChatSessionIncognito = true;
+    persistence.start();
+    state.handleChatDraftChange("private account-a input");
+    verify("account-a");
+    persistence.persistChangedState();
+    await persistence.restoring;
+    expect(state.chatMessage).toBe("private account-a input");
+    if (observed) {
+      ready.mockReturnValue(false);
+      persistence.persistChangedState();
+    }
+    verify("account-b");
+    persistence.persistChangedState();
+    await persistence.restoring;
+    await settle();
+    expect(state.chatMessage).toBe("");
+    expect(pane.chatState.composerDraft.read().draft).toBe("");
+    expect(writes).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["restore", "start", "persist"] as const)(
+  "defers private storage cleanup without an earlier unverified edit: %s",
+  async (action) => {
+    const { state, ready, verify, persistence } = fixture();
+    try {
+      verify("account-a");
+      persistence.start();
+      await persistence.restoring;
+      state.handleChatDraftChange("account-a stored before private metadata");
+      persistence.persistNow();
+      await settle();
+      const key = storageTargetForComposer(state).key;
+      const stored = sessionStorage.getItem(key);
+      expect(stored).toContain("account-a stored before private metadata");
+      ready.mockReturnValue(false);
+      state.connected = false;
+      state.selectedChatSessionIncognito = true;
+      if (action === "restore") {
+        persistence.restore({ preserveCurrent: true });
+      } else if (action === "start") {
+        persistence.start();
+      } else {
+        persistence.persistChangedState();
+      }
+      await settle();
+      expect(sessionStorage.getItem(key)).toBe(stored);
+      verify("account-b");
+      persistence.persistChangedState();
+      await persistence.restoring;
+      expect(sessionStorage.getItem(key)).toBe(stored);
+      expect(state.chatMessage).toBe("");
+    } finally {
+      persistence.stop();
+    }
+  },
+);
