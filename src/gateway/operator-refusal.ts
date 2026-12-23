@@ -40,9 +40,9 @@ const refusalCauses = {
     nextStep: "Ask the Gateway owner to do it.",
   },
   "session-owner-required": {
-    why: "This request is not from the owner's trusted agent to one of its independent workers.",
+    why: "The trusted agent cannot act for the Gateway owner on this request.",
     nextStep:
-      "Send to a worker this agent started, with mode followup or steer. Omit the user field.",
+      "Use an existing writable chat and omit the user field. For messages, use followup or steer.",
   },
   "channel-unverified": {
     why: "This channel cannot confirm who you are.",
