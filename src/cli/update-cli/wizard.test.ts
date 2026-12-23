@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { defaultRuntime, ExitError } from "../../runtime.js";
 import { runRegisteredCli } from "../../test-utils/command-runner.js";
+import { withEnvAsync } from "../../test-utils/env.js";
 import { withConsoleLogsRoutedToStderrForJson } from "../json-output-mode.js";
 import { createCliTtyMock } from "../test-runtime-capture.js";
 import { registerUpdateCli } from "../update-cli.js";
@@ -17,9 +18,10 @@ vi.mock("../../config/config.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../config/config.js")>()),
   readConfigFileSnapshot: async () => ({ valid: false }),
 }));
+const installFixture: { kind: "package" | "immutable" } = vi.hoisted(() => ({ kind: "package" }));
 vi.mock("../../infra/update-check.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/update-check.js")>()),
-  resolveUpdateInstallIdentity: async () => ({ installKind: "package" }),
+  resolveUpdateInstallIdentity: async () => ({ installKind: installFixture.kind }),
 }));
 vi.mock("./shared.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./shared.js")>()),
@@ -34,6 +36,8 @@ vi.mock("./update-command.js", () => ({ updateCommand: vi.fn() }));
 
 const tty = createCliTtyMock([process.stdin]);
 beforeEach(() => {
+  installFixture.kind = "package";
+  vi.mocked(updateCommand).mockClear();
   tty.set(true);
   vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
   vi.spyOn(defaultRuntime, "exit");
@@ -81,3 +85,19 @@ it("routes unexpected delegated failures to the outer JSON error owner", async (
   expect(defaultRuntime.exit).not.toHaveBeenCalled();
   expect(defaultRuntime.writeJson).not.toHaveBeenCalled();
 });
+
+it.each([undefined, "default", "work"])(
+  "keeps immutable guidance on profile %s",
+  async (profile) => {
+    installFixture.kind = "immutable";
+    const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+    await withEnvAsync({ OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: undefined }, () =>
+      runWizard(),
+    );
+    const command = profile ? `openclaw --profile ${profile} update` : "openclaw update";
+    expect(log).toHaveBeenCalledExactlyOnceWith(
+      `Use ${command} for official main, or ${command} --sha <full-sha> for an exact revision. Immutable activation runs only when explicitly enabled in the adoption record; --no-restart prepares only.`,
+    );
+    expect(updateCommand).not.toHaveBeenCalled();
+  },
+);

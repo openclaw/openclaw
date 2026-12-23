@@ -34,7 +34,7 @@ import {
 } from "../../plugins/plugin-version-drift.js";
 import { defaultRuntime } from "../../runtime.js";
 import { displayPath } from "../../utils.js";
-import { formatCliCommand } from "../command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "../command-format.js";
 import { quoteCliArg } from "../quote-cli-arg.js";
 import {
   createCliStatusTextStyles,
@@ -344,7 +344,7 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
         } else if (status.health?.healthy === true && status.health.staleGatewayPids.length === 0) {
           defaultRuntime.log(
             warnText(
-              "Gateway process is running and owns the gateway port, but readiness is not yet confirmed. Warm-up is still possible. Try openclaw gateway status --deep again shortly; check the connection credentials/config and logs if it stays unresponsive.",
+              `Gateway process is running and owns the gateway port, but readiness is not yet confirmed. Warm-up is still possible. Try ${formatRecoveryCommand("openclaw gateway status --deep")} again shortly; check the connection credentials/config and logs if it stays unresponsive.`,
             ),
           );
         } else {

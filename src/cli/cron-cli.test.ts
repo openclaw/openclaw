@@ -89,6 +89,41 @@ function parse(args: string[]) {
   return program.parseAsync(args, { from: "user" });
 }
 
+it.each(
+  [
+    { profile: undefined, expected: "openclaw doctor --fix" },
+    { profile: "default", expected: "openclaw --profile default doctor --fix" },
+    { profile: "work", expected: "openclaw --profile work doctor --fix" },
+    { profile: "Work", expected: "openclaw --profile Work doctor --fix" },
+  ].flatMap(({ profile, expected }) =>
+    ["cron", "automations"].map((command) => ({ profile, expected, command })),
+  ),
+)(
+  "keeps profile $profile in the $command help recovery command",
+  async ({ profile, expected, command }) => {
+    resetGatewayMock();
+    vi.stubEnv("OPENCLAW_PROFILE", profile);
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+    let output = "";
+    const program = new Command()
+      .enablePositionalOptions()
+      .exitOverride()
+      .configureOutput({ writeOut: (value) => (output += value) });
+    try {
+      registerCronCli(program);
+      await expect(program.parseAsync([command, "--help"], { from: "user" })).rejects.toMatchObject(
+        {
+          code: "commander.helpDisplayed",
+        },
+      );
+      expect(stripAnsi(output).match(/Upgrade tip: run `([^`]+)`/)?.[1]).toBe(expected);
+      expect(callGatewayFromCli).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
+
 const CREATE = ["cron", "add", "--name", "job"];
 const ADD = [...CREATE, "--cron", "* * * * *"];
 const EDIT = ["cron", "edit", "job-1"];

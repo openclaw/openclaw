@@ -5,6 +5,7 @@ import type { GatewayServer, GatewayStartupOperation } from "../../gateway/serve
 import { PluginRuntimeCloseRetainedError } from "../../plugins/runtime-close-error.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveGlobalMap } from "../../shared/global-singleton.js";
+import { withEnvAsync } from "../../test-utils/env.js";
 import { registerExternalHandoffShutdownTests } from "./run-loop-external-handoff.test-support.js";
 import { registerExternalRestartSignalTests } from "./run-loop-external-signal.test-support.js";
 import { registerGatewayLogSettlementTests } from "./run-loop-log-settlement.test-support.js";
@@ -1039,32 +1040,36 @@ describe("runGatewayLoop", () => {
     },
   );
 
-  it("exits visibly when the detached launcher dies instead of reopening the migrated runtime", async () => {
-    mocks.peekGatewayRestartReason.mockReturnValue("update.run");
-    const child = Object.assign(testLoop.createUpdateRespawnChild(8888), { exitCode: 1 });
-    mocks.respawnGatewayProcessForUpdate.mockReturnValueOnce({
-      mode: "spawned",
-      pid: 8888,
-      child,
-    });
-    await mocks.withRunningGateway(
-      async ({ captureSignal, start, exited }) => {
-        captureSignal("SIGUSR2")();
-        await expect(exited).resolves.toBe(1);
-        expect(start).toHaveBeenCalledOnce();
-        testLoop.expectUncalled(
-          child.kill,
-          mocks.markUpdateRestartSentinelFailure,
-          mocks.waitForGatewayHttpReadiness,
+  it.each([undefined, "default", "work"])(
+    "keeps failed-launcher recovery on profile %s",
+    async (profile) =>
+      withEnvAsync({ OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: undefined }, async () => {
+        mocks.peekGatewayRestartReason.mockReturnValue("update.run");
+        const child = Object.assign(testLoop.createUpdateRespawnChild(8888), { exitCode: 1 });
+        mocks.respawnGatewayProcessForUpdate.mockReturnValueOnce({
+          mode: "spawned",
+          pid: 8888,
+          child,
+        });
+        await mocks.withRunningGateway(
+          async ({ captureSignal, start, exited }) => {
+            captureSignal("SIGUSR2")();
+            await expect(exited).resolves.toBe(1);
+            expect(start).toHaveBeenCalledOnce();
+            testLoop.expectUncalled(
+              child.kill,
+              mocks.markUpdateRestartSentinelFailure,
+              mocks.waitForGatewayHttpReadiness,
+            );
+            expect(mocks.gatewayLog.error).toHaveBeenCalledWith(
+              `Gateway launcher exited before readiness. Restart it with: ${profile ? `openclaw --profile ${profile} gateway` : "openclaw gateway"}`,
+            );
+          },
+          false,
+          { lockPort: 18789, healthHost: "10.0.0.25" },
         );
-        expect(mocks.gatewayLog.error).toHaveBeenCalledWith(
-          "Gateway launcher exited before readiness. Restart it with: openclaw gateway",
-        );
-      },
-      false,
-      { lockPort: 18789, healthHost: "10.0.0.25" },
-    );
-  });
+      }),
+  );
 
   it("catches SIGTERM handler errors, logs them, and falls back to stop (#83131)", async () => {
     mocks.consumeGatewayRestartIntentPayload.mockRejectedValueOnce(
