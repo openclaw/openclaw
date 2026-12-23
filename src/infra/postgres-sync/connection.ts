@@ -60,6 +60,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
   private readonly mainThread = threadId === 0;
   private readonly reuseKey?: string;
   private readonly admissionReadOnly: boolean;
+  private readonly family?: string;
   private maintenance = false;
 
   constructor(
@@ -72,10 +73,12 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
       statementTimeoutMs?: number;
       reuse?: boolean;
       readOnly?: boolean;
+      family?: string;
     },
   ) {
     assertEngineStoreExecutionAllowed();
     this.admissionReadOnly = options?.readOnly === true;
+    this.family = options?.family;
     Object.defineProperty(this, Symbol.for("openclaw.postgres-sync-connection"), { value: true });
     this.advisoryLockKey = createHash("sha256").update(storeId).digest().readBigInt64BE();
     this.bridgeParameters = { url, schema, storeId, ...options };
@@ -214,6 +217,7 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     bridge.port.postMessage(
       {
         ...request,
+        ...(this.family && "schema" in request ? { family: this.family } : {}),
         ...(reconnectIfIdle ? { reconnectIfIdle } : {}),
         ...(validateIfIdle ? { validateIfIdle } : {}),
         id,

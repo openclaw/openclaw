@@ -357,6 +357,29 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
     expect(all()).toEqual([{ id: 1, own: null }]);
   });
 
+  it("names backends after their store family unless the connection string names them", () => {
+    const unnamed = new URL(connection!);
+    unnamed.searchParams.delete("application_name");
+    const named = new URL(unnamed);
+    named.searchParams.set("application_name", randomUUID());
+    const name = (db: PostgresSyncConnection) =>
+      get(db, "SELECT current_setting('application_name') AS name")!.name;
+    for (const [index, dsn] of [unnamed, named].entries()) {
+      const expected = (family: string) =>
+        dsn === named
+          ? named.searchParams.get("application_name")
+          : `openclaw:${family}:${process.pid}`;
+      const options = { reuse: true, statementTimeoutMs: 54_321 + index };
+      const state = open(dsn.href, schema, { ...options, family: "state" });
+      const backend = pid(state);
+      expect(name(state)).toBe(expected("state"));
+      close(state);
+      const agent = open(dsn.href, "public", { ...options, family: "agent" });
+      expect(pid(agent)).toBe(backend);
+      expect(name(agent)).toBe(expected("agent"));
+    }
+  });
+
   it("lets maintenance statements outlive the runtime statement limit and client cutoff", () => {
     const db = open(connection!, schema, { statementTimeoutMs: 1000 });
     const sleep = () => db.query("SELECT 7 AS value FROM pg_sleep(12)").rows;
