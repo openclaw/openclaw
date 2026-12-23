@@ -81,11 +81,13 @@ worker, so a paired host remains eligible when all worker slots are occupied.
 The command must still be effectively invocable: declaring it without the
 approved pairing surface and Gateway allowlist is insufficient.
 
-Approval grants access to any process or file available to the node's operating
-system account. The verified placement workspace sets the working directory
-and reconciliation scope; it does not sandbox or confine that access. Pair only
-trusted devices, and run the node under a separate least-privilege OS account
-when isolation is required.
+Launch approval lets the exec-server start. It does not override Codex permissions or managed requirements. The workspace itself is not an OS sandbox. Pair only trusted devices and use a separate low-privilege node account.
+
+### Native execution permissions
+
+On paired devices and enrolled cloud nodes, Codex uses the configured permissions when it starts or resumes a thread. In `read-only` mode, native commands cannot write files. In `workspace-write` mode, they can write in the admitted workspace and any temporary directories Codex permits, not anywhere the node account can write. Both modes restrict command network access. When you configure `appServer.networkProxy`, the selected Codex profile supplies the filesystem and network rules instead. If the node cannot enforce its policy, execution can fail even after you approve the launch.
+
+If a workflow stops working after an upgrade, check its write locations and network dependencies against the session policy. A previous turn or launch approval is not a grant for the next turn.
 
 Choose the paired device in the Control UI **Place** picker, or dispatch an
 existing managed-worktree session explicitly:

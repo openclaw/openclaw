@@ -40,8 +40,7 @@ request does not start a process.
 
 Codex launches its exec-server directly, so paired-device and cloud-node placement do not consume an OpenClaw worker slot and remain eligible when those slots are full. OpenClaw `worker-turn` placement still requires an available worker slot.
 
-Approval permits process execution and filesystem access anywhere the node's
-operating system account allows. The exact placement workspace controls the
+Launch approval does not override [Codex's native execution permissions](/plugins/codex-harness/placement#native-execution-permissions). The exact placement workspace controls the
 starting directory and reconciled changes, not OS-level confinement. Trust the
 paired device, and use a separate least-privilege OS account when isolation is
 required.
