@@ -1,7 +1,9 @@
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
+import { normalizeControlUiBasePath } from "@openclaw/session-url-contract";
 import { shouldHandleTextCommands } from "../auto-reply/commands-text-routing.js";
 import { isRestartEnabled } from "../config/commands.flags.js";
 import { resolveNativeCommandsEnabled } from "../config/commands.js";
+import { resolveControlUiLinkLocation } from "../config/control-ui-link-base.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { classifyAgentToolSource } from "../plugins/tool-metadata.js";
 import { describeSystemAgentConfigConflict } from "../system-agent/setup-config-snapshot.js";
@@ -71,6 +73,12 @@ async function resolveConfiguredRenderParams(
   }
   if (!config) {
     return renderParams;
+  }
+  if (renderParams.webSearchUnconfigured) {
+    const location = resolveControlUiLinkLocation(config);
+    renderParams.controlUiLinkBase = location?.origin.startsWith("https://")
+      ? location.origin + location.basePath
+      : normalizeControlUiBasePath(config.gateway?.controlUi?.basePath);
   }
   const channel = normalizeOptionalLowercaseString(renderParams.runtimeInfo?.channel) ?? "";
   const includeFullSections =

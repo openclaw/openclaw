@@ -52,7 +52,8 @@ chosen agent and model: native search, a managed provider, disabled, or unavaila
 - **Test search** runs a query through the managed provider (normal billing). **Test in chat** opens an unsent chat to check native search.
 
 When no managed provider is configured, `web_search` is left out of the agent's tools, and turns
-without native search get a short setup hint instead.
+without native search direct you to **Plugins** in the Control UI to choose a web search plugin.
+The link filters the Web category to search providers. In a terminal, run `openclaw configure --section web` instead.
 
 ## Choosing a provider
 
