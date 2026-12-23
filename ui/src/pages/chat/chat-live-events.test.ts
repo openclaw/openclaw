@@ -429,6 +429,82 @@ it("keeps suppressed failures out of terminal history recovery", async () => {
 });
 
 describe("terminal queued-turn ownership", () => {
+  it.each([
+    { state: "error", visible: 1 },
+    { state: "error", progress: "Older history is omitted.", visible: 0 },
+    { state: "aborted", visible: 1 },
+    { state: "aborted", text: "Older history is omitted.\n\nPartial answer", visible: 0 },
+    { state: "final", visible: 0 },
+  ])("reconciles pending omitted history: %o", async (terminal) => {
+    const runId = "bounded-run";
+    pendingImport.release();
+    const pane = await harness(runId);
+    const { buildChatItems } = await import("./chat-thread-build.ts");
+    const { loadNoticeContent } = await import("./system-notice-kinds.ts");
+    await loadNoticeContent.preload();
+    const notices = () =>
+      buildChatItems({
+        paneId: "bounded-pane",
+        sessionKey: pane.state.sessionKey,
+        messages: [],
+        toolMessages: [],
+        streamSegments: [],
+        stream: null,
+        streamStartedAt: null,
+        showToolCalls: true,
+        guardianNotices: pane.state.guardianNotices,
+      }).filter((item) => item.key.endsWith(":context_bounded"));
+    const earlier = Array.from({ length: 50 }, (_, index) => ({
+      key: `warning-${index}`,
+      runId,
+      timestamp: 1,
+      kind: "warning" as const,
+      source: "system" as const,
+      message: `Warning ${index}`,
+    }));
+    pane.state.guardianNotices = earlier;
+    pane.chat(runId, "delta", "");
+    await vi.waitFor(() => expect(pane.state.chatRunId).toBe(runId));
+    pane.send("agent", {
+      sessionKey: pane.state.sessionKey,
+      runId,
+      seq: 2,
+      ts: 2,
+      stream: "compaction",
+      data: {
+        phase: "context_bounded",
+        message: "Older history is omitted.",
+        webchatNotice: true,
+      },
+    });
+    await vi.dynamicImportSettled();
+    expect(notices()).toHaveLength(0);
+    expect(pane.state.guardianNotices).toEqual(earlier);
+    if (terminal.progress) {
+      pane.chat(runId, "delta", terminal.progress);
+      await vi.waitFor(() => expect(pane.state.chatStream).toBe(terminal.progress));
+    }
+    pane.send("chat", {
+      sessionKey: pane.state.sessionKey,
+      runId,
+      state: terminal.state,
+      ...(terminal.state === "error" ? { errorMessage: "The provider failed." } : {}),
+      ...(terminal.text
+        ? { message: { role: "assistant", content: [{ type: "text", text: terminal.text }] } }
+        : {}),
+    });
+    await vi.waitFor(() => expect(pane.state.chatRunId).toBeNull());
+    expect(notices()).toHaveLength(terminal.visible);
+    expect(pane.state.guardianNotices).toHaveLength(50);
+    if (terminal.progress) {
+      expect(
+        pane.state.chatMessages.filter((message) =>
+          JSON.stringify(message).includes(terminal.progress),
+        ),
+      ).toHaveLength(1);
+    }
+  });
+
   useChatSendBrowserFixture();
 
   it("retires a terminal event into its own opaque cache while its sibling is selected", async () => {

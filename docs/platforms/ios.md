@@ -185,7 +185,7 @@ Open **Settings** in the sidebar. **Appearance**, **Voice & Talk**, **Permission
 - **Accessories**: Apple Watch and ESP setup. **About** has **Diagnostics**.
 - **Advanced**: Dashboard settings for full-access (`operator.admin`) connections, including channels, skills, providers, and credentials.
 
-To sign in to a model provider, open the model picker and choose **Sign in** or **Provider accounts**.
+Tap the model in chat to adjust effort and speed. For accounts, choose **More** > **Provider sign in**.
 
 The sidebar opens these Gateway pages in the embedded Dashboard. They need a connected `operator.admin` session:
 
@@ -286,6 +286,8 @@ In **Settings → Notifications**, turn on **Allow Notifications**, then **Agent
 Official iOS builds send push through an external relay, so the Gateway never receives the raw APNs token and needs no relay token or APNs key. App Store builds use the hosted relay at `https://ios-push-relay.openclaw.ai`, which is hardcoded.
 
 Install the official app and pair it. It registers for push by itself. Use `push.test` to check it. Connecting to a different Gateway registers again.
+
+After `410 Unregistered`, reopen the iOS app with notifications enabled. Until it restarts, the Gateway offers at most one automatic renewal for that pairing and account. Verify delivery on the phone with `push.test`; registration alone is not proof.
 
 Custom relays need a separate iOS build whose relay URL matches the Gateway's `gateway.push.apns.relay.baseUrl` (env override: `OPENCLAW_APNS_RELAY_BASE_URL`). See [relay-backed push setup](/gateway/configuration/common-tasks). The build-time variable `OPENCLAW_PUSH_RELAY_BASE_URL` affects only local and sandbox iOS builds.
 

@@ -286,7 +286,7 @@ it("cancellation and expiration settle without approval and cannot be released b
   });
 });
 
-it.each(["Allow once", "Deny"] as const)(
+it.each(["Allow once", "Deny", "caller revoked"] as const)(
   "missing configured main gets real recipient consent after empty creation: %s",
   async (decision) => {
     await fixture(async ({ endpoint, cfg, creator, admin }) => {
@@ -403,6 +403,18 @@ it.each(["Allow once", "Deny"] as const)(
           status: "pending",
         });
         expect((await read(target.sessionKey)).entry?.sessionId).toBe("created-empty-main");
+        if (decision === "caller revoked") {
+          releaseAgentRunDelegatedAuthority(authority);
+          const [ok] = await callQuestionRpc(
+            "question.resolve",
+            { id: recipientId, answers: { answers: { communication: ["Allow once"] } } },
+            { cfg, client: admin },
+          );
+          expect(ok).toBe(false);
+          expect((await observed).error).toBeInstanceOf(Error);
+          expect(callGateway).not.toHaveBeenCalled();
+          return;
+        }
         expect(
           (
             await callQuestionRpc(

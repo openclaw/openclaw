@@ -3,6 +3,7 @@ import { isValidBase64 } from "@openclaw/media-core/base64";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
+import { AgentHarnessModelRequestPolicyError } from "../agents/harness/errors.js";
 import { resolveAgentHarnessSelectionDecision } from "../agents/harness/selection-decision.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../agents/session-runtime-compat.js";
 import { createCrustaceanSlug } from "../agents/session-slug.js";
@@ -320,6 +321,7 @@ async function generateDashboardSessionTitle(params: {
     modelPolicy: params.operatorAuthority?.modelPolicy,
   });
   const utilityModelRef = "modelRef" in utility ? utility.modelRef : undefined;
+  let retryAfter = params.retryAfter;
   const generateLabel = async (): Promise<string | null> => {
     try {
       const { generateConversationLabelWithFallback } =
@@ -343,15 +345,18 @@ async function generateDashboardSessionTitle(params: {
         operatorAuthority: params.operatorAuthority,
         ...(params.utilityOnly ? { utilityOnly: true } : {}),
       });
-    } catch {
+    } catch (error) {
       params.assertCurrent?.();
       params.abortSignal?.throwIfAborted();
+      if (error instanceof AgentHarnessModelRequestPolicyError) {
+        retryAfter = undefined;
+      }
     }
     return null;
   };
   let title = await generateLabel();
-  if (!title && params.retryAfter) {
-    await params.retryAfter;
+  if (!title && retryAfter) {
+    await retryAfter;
     params.assertCurrent?.();
     params.abortSignal?.throwIfAborted();
     title = await generateLabel();

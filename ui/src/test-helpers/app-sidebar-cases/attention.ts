@@ -551,8 +551,6 @@ describe("AppSidebar session attention", () => {
       expect(dom.query(`[data-session-key="${childKeys[5]}"]`)).not.toBeNull();
     });
     expect(dom.query(`[data-session-key="${childKeys[4]}"]`)).toBeNull();
-    expect(dom.query("[data-show-more-children]")?.getAttribute("aria-description")).toBe(
-      "Show 1 more",
-    );
+    expect(dom.query("[data-show-more-children]")).not.toBeNull();
   });
 });

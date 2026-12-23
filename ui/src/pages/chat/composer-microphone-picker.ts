@@ -3,7 +3,9 @@ import { roleScopesAllow } from "../../../../src/shared/operator-scope-compat.js
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
+import { readyVoiceByAgent } from "../../lib/model-auth-request-state.ts";
 import { listen } from "../../lib/reactive/listener.ts";
+import { parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
 import {
   discoverRealtimeTalkInputs,
   observeRealtimeTalkDevices,
@@ -121,6 +123,14 @@ export class ComposerMicrophoneOwner extends EventTarget {
       return;
     }
     this.stopFocus = listen(window, "focus", this.refreshOnFocus);
+    const agentId = parseAgentSessionKey(sessionKey)?.agentId;
+    const ready = canRead ? readyVoiceByAgent(client).get(agentId) : undefined;
+    if (ready) {
+      this.catalogRead = ready;
+      this.realtimeStatus = this.dictationStatus = "ready";
+      this.dispatchEvent(new Event("change"));
+      return;
+    }
     void this.loadCatalog(!this.open);
   }
 
@@ -191,6 +201,9 @@ export class ComposerMicrophoneOwner extends EventTarget {
     if (reply && (!(await reply) || request !== this.catalogRequest)) {
       return;
     }
+    const agentId = parseAgentSessionKey(this.catalogSessionKey)?.agentId;
+    const readyVoice = readyVoiceByAgent(client);
+    readyVoice.delete(agentId);
     this.setCatalogChecking(true);
     this.dispatchEvent(new Event("change"));
     try {
@@ -217,6 +230,9 @@ export class ComposerMicrophoneOwner extends EventTarget {
       if (talk?.realtime?.mode !== "stt-tts") {
         this.splitTalkMissing = undefined;
         this.realtimeStatus = catalog.realtime?.ready === true ? "ready" : "unavailable";
+        if (agentId && this.realtimeStatus === "ready" && this.dictationStatus === "ready") {
+          readyVoice.set(agentId, this.catalogRead);
+        }
         return;
       }
       let speechProvider = catalog.speech.activeProvider;

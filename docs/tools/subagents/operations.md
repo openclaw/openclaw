@@ -45,9 +45,9 @@ When a hidden sub-agent ends, OpenClaw stops the processes it started, including
 `background: true` services. To keep a service running, start it from the parent
 session. Visible sessions keep their processes until reset, delete, or archive.
 
-Archiving a session also archives its sub-agents. Sessions opened with
-`sessions_create` are not included. Restoring a session restores only that
-session.
+Archiving a session also archives its hidden sub-agents. Visible child sessions
+stay active, including those in other sidebar groups. Choose **Archive all** to
+include nested sessions. Restoring a session restores only that session.
 
 ### Gateway restart
 

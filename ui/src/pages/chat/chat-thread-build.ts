@@ -33,7 +33,6 @@ import { fallbackSpeedLabel } from "./chat-fallback-speed.ts";
 import {
   buildCompactionActivityItem,
   buildLiveCompactionActivity,
-  buildGuardianNoticeItem,
   buildResetDividerItem,
   clearWorkingProgress,
   isContextCompactionMessage,
@@ -102,6 +101,7 @@ import {
 } from "./chat-thread-stream-projection.ts";
 import { readProjectedContinuation, safeNormalizeMessage } from "./chat-turn-boundary.ts";
 import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
+import { readNoticeContent } from "./system-notice-kinds.ts";
 import { buildToolStreamIdentity } from "./tool-stream-identity.ts";
 
 export type { BuildChatItemsProps } from "./chat-thread-build.types.ts";
@@ -687,7 +687,7 @@ export function buildChatItems(
         continue;
       }
       projections.push({
-        item: buildGuardianNoticeItem(notice),
+        item: readNoticeContent().buildGuardianNoticeItem(notice),
         bounds: resolveProjectionBounds(notice.runId),
       });
     }

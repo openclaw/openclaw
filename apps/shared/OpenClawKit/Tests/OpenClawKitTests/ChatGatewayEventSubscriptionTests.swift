@@ -23,6 +23,7 @@ struct ChatGatewayEventSubscriptionTests {
             ("chat.metadata.changed", #"{"modelSelectionChanged":true}"#, "modelSelection"),
             ("config.changed", "null", "modelSelection"),
             ("users.prefs.changed", #"{"profileId":"me","keys":["ui.railShortcuts"]}"#, "personalPins"),
+            ("users.prefs.changed", #"{"profileId":"me","keys":["ui.modelFavorites:main"]}"#, "modelFavorites"),
             (
                 "sessions.changed",
                 #"""
@@ -237,15 +238,15 @@ struct ChatGatewayEventSubscriptionTests {
 
     private static func effect(_ event: OpenClawChatTransportEvent) -> String {
         switch event {
-        case .tick: "tick"
+        case .tick, .seqGap, .routeChanged, .reconnected: String(describing: event)
         case let .chatMetadataChanged(catalog, agent): "metadata:\(agent ?? ""):\(catalog)"
         case .personalPinsChanged: "personalPins"
+        case .modelFavoritesChanged: "modelFavorites"
         case .modelSelectionChanged: "modelSelection"
         case let .sessionsChanged(change):
             "session:\(change.agentId ?? ""):\(change.sessionKey ?? ""):\(change.reason)"
         case let .sessionReaction(reaction): "reaction:\(reaction.agentID):\(reaction.messageID)"
         case let .sessionObserver(digest): "observer:\(digest.sessionkey):\(digest.runid ?? "")"
-        case .seqGap: "seqGap"
         case let .health(ok): "health:\(ok)"
         case let .chat(chat): "chat:\(chat.runId ?? ""):\(chat.state ?? "")"
         case let .sessionMessage(message):
@@ -259,8 +260,6 @@ struct ChatGatewayEventSubscriptionTests {
         case .sessionTyping: "sessionTyping"
         case let .sessionParticipantApproval(approval): "approval:\(approval.sessionKey):\(approval.approvalId)"
         case let .sessionSuggestion(event): "suggestion:\(event.action):\(event.suggestion.id)"
-        case .routeChanged: "routeChanged"
-        case .reconnected: "reconnected"
         }
     }
 }
