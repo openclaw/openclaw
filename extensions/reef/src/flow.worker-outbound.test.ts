@@ -23,6 +23,7 @@ import {
   resetFlowStoresForTests,
 } from "./flow.test-helpers.js";
 import { getReefReviewOperationState } from "./state.js";
+import { beforeNextStateOperation } from "./state.test-support.js";
 import { ReefTransportClient } from "./transport.js";
 import { openReefTrustStore } from "./trust-store.js";
 
@@ -266,6 +267,29 @@ describe("Reef worker outbound composition", () => {
       "guard_verdict",
       "envelope",
     ]);
+  });
+
+  it("finds a held message behind later events without returning the whole audit", async () => {
+    const { id, digest } = await requestReview();
+    const ts = Math.floor(Date.now() / 1000);
+    await audit.appendEvents(
+      Array.from({ length: 130 }, () => ({ type: "read", payload: {}, ts })),
+    );
+    const readAll = vi.spyOn(audit, "entries");
+    await expect(resend()).rejects.toMatchObject({ approvalDigest: digest });
+    await expect(flow.decideReview(digest, true)).resolves.toMatchObject({ id });
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect(readAll).not.toHaveBeenCalled();
+  });
+
+  it("does not confirm a denial that lost to a committed send", async () => {
+    const { digest } = await requestReview();
+    beforeNextStateOperation(stores.runtime, async () => {
+      await makeFlow().decideReview(digest, true);
+    });
+    await expect(flow.decideReview(digest, false)).resolves.toBeUndefined();
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect((await stores.reviews.observeDecision(digest)).value).toEqual({ approved: true });
   });
 
   it("expires a held proposal even when the audit still contains the message", async () => {

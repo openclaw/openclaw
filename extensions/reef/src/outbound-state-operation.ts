@@ -2,7 +2,14 @@ import type {
   PluginStateOperationCommand,
   PluginStateOperationTransaction,
 } from "openclaw/plugin-sdk/plugin-state-runtime";
-import type { Envelope, MessageBody } from "../protocol/envelope.js";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { decryptAuditText } from "../protocol/audit.js";
+import {
+  bodyHash,
+  validateMessageBody,
+  type Envelope,
+  type MessageBody,
+} from "../protocol/envelope.js";
 import type { Verdict } from "../protocol/guard.js";
 import { formatHandleEpoch } from "../protocol/identity.js";
 import {
@@ -13,7 +20,7 @@ import {
 import {
   appendReefAuditEvents,
   findReefProposal,
-  readReefAuditEntries,
+  type ReefAuditCursor,
   type ReefAuditAppendEvent,
   type ReefAuditOperationConfig,
 } from "./audit-state-operation.js";
@@ -70,12 +77,22 @@ export type ReefOutboundOperations = {
       approveDigest?: string;
       resendDisabled?: true;
       from: string;
-      body: MessageBody;
+      body?: MessageBody;
+      cursor?: ReefAuditCursor;
       senderSigningKeyLength: number;
       policyVersion: string;
       expectedRecipient?: ReefPeerIdentity;
     };
-    output: { kind: "prepared"; prepared: ReefPreparedOutbound } | ReefOutboundFailure;
+    output:
+      | {
+          kind: "prepared";
+          prepared: ReefPreparedOutbound;
+          recovered?: MessageBody;
+          expiresAt?: number;
+          resendDisabled?: true;
+        }
+      | { kind: "continue"; cursor: ReefAuditCursor }
+      | ReefOutboundFailure;
   };
   finish: {
     input: OperationInput & {
@@ -146,10 +163,46 @@ export function runReefOutboundOperation(
       return { kind: "duplicate" };
     }
     const to = formatHandleEpoch(input.peer, friend.keyEpoch);
+    let body = input.body;
+    let resendDisabled = input.resendDisabled;
+    let expiresAt: number | undefined;
+    if (input.approveDigest !== undefined) {
+      const saved = findReefProposal(tx, input.audit, new Set([input.approveDigest]), input.cursor);
+      if (saved?.kind === "continue") {
+        return saved;
+      }
+      if (!saved) {
+        return { kind: "review-expired" };
+      }
+      expiresAt = saved.expiresAt;
+      try {
+        const { payload } = decryptAuditText(saved.entry, input.audit.auditKey).event;
+        if (
+          !isRecord(payload) ||
+          payload.id !== input.id ||
+          payload.from !== input.from ||
+          payload.to !== to
+        ) {
+          return { kind: "review-expired" };
+        }
+        validateMessageBody(payload.body);
+        if (bodyHash(payload.body) !== payload.bodyHash) {
+          return { kind: "review-expired" };
+        }
+        body = payload.body;
+        const disabled = payload.resendDisabled ?? (body.replyTo !== undefined && !body.thread);
+        resendDisabled = disabled === true ? true : undefined;
+      } catch {
+        return { kind: "review-expired" };
+      }
+    }
+    if (!body) {
+      return { kind: "review-expired" };
+    }
     let proposal;
     try {
       proposal = prepareOutboundProposal(
-        { ...input, to, recipientEncryptionPublicKey: friend.x25519PublicKey },
+        { ...input, body, to, recipientEncryptionPublicKey: friend.x25519PublicKey },
         input.senderSigningKeyLength,
       );
     } catch (error) {
@@ -165,14 +218,9 @@ export function runReefOutboundOperation(
       review.to === to &&
       review.bodyHash === proposalHash &&
       review.approvalDigest === digest;
-    let entries: ReturnType<typeof readReefAuditEntries> | undefined;
-    const hasProposal = (digest: string) => {
-      entries ??= readReefAuditEntries(tx, input.audit);
-      return findReefProposal(entries, digest) !== undefined;
-    };
-    const resumed =
+    const candidates =
       input.approveDigest === undefined && checks.allowed
-        ? tx.entries<ReefReviewRecord>(5).find(({ key, value }) => {
+        ? tx.entries<ReefReviewRecord>(5).filter(({ key, value }) => {
             const { review } = value;
             if (!input.resumeReview) {
               return (
@@ -183,7 +231,7 @@ export function runReefOutboundOperation(
             }
             return (
               value.approved !== false &&
-              value.recipient !== undefined &&
+              matchesReviewedRecipient(value, input.peerKey, peerState.revision) &&
               matchesProposal(review, key) &&
               key ===
                 computeApprovalDigest(
@@ -194,22 +242,30 @@ export function runReefOutboundOperation(
                   proposalHash,
                   input.policyVersion,
                 ) &&
-              tx.lookup(1, `${input.peerKey}:${review.id}`) === undefined &&
-              matchesReviewedRecipient(
-                parseReefReviewRecord(value)!,
-                input.peerKey,
-                peerState.revision,
-              ) &&
-              hasProposal(key)
+              tx.lookup(1, `${input.peerKey}:${review.id}`) === undefined
             );
           })
-        : undefined;
-    if (
-      !input.resumeReview &&
-      resumed &&
-      (resumed.key !== proposal.approvalDigest ||
-        (resumed.value.approved === true && !hasProposal(resumed.key)))
-    ) {
+        : [];
+    let resumed = candidates[0];
+    if (!input.resumeReview && resumed && resumed.key !== proposal.approvalDigest) {
+      return { kind: "review-expired" };
+    }
+    if (resumed && (input.resumeReview || resumed.value.approved === true)) {
+      const saved = findReefProposal(
+        tx,
+        input.audit,
+        new Set(candidates.map(({ key }) => key)),
+        input.cursor,
+      );
+      if (saved?.kind === "continue") {
+        return saved;
+      }
+      if (!saved && !input.resumeReview) {
+        return { kind: "review-expired" };
+      }
+      resumed = candidates.find(({ key }) => key === saved?.digest);
+      expiresAt = saved?.expiresAt;
+    } else if (input.cursor && !input.approveDigest) {
       return { kind: "review-expired" };
     }
     const id = resumed?.value.review.id ?? input.id;
@@ -243,7 +299,7 @@ export function runReefOutboundOperation(
         to,
         bodyHash: proposalHash,
         approvalDigest,
-        body: input.body,
+        body,
         resendDisabled: input.resendDisabled === true,
       });
     }
@@ -268,6 +324,9 @@ export function runReefOutboundOperation(
     }
     return finish({
       kind: "prepared" as const,
+      recovered: input.approveDigest ? body : undefined,
+      expiresAt,
+      resendDisabled,
       prepared: {
         binding,
         recipient: reefPeerIdentity(friend),

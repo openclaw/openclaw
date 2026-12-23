@@ -78,7 +78,13 @@ function decideReefReview(
   approved: boolean,
 ): ReviewRequest | undefined {
   const current = parseReefReviewRecord(tx.lookup(store, digest));
-  if (!current) {
+  if (
+    !current ||
+    current.review.approvalDigest !== digest ||
+    (current.review.direction === "outbound" &&
+      current.approved !== undefined &&
+      !current.recipient)
+  ) {
     return undefined;
   }
   tx.set(store, digest, { ...current, approved });

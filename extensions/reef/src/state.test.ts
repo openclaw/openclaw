@@ -465,10 +465,10 @@ describe("Reef SQLite state", () => {
     },
   );
 
-  it("invalidates approval receipts immediately and orders review mutations across handles", async () => {
+  it("invalidates inbound approval receipts and orders review mutations across handles", async () => {
     const reviews = new ReviewApprovalStore(runtime);
     const sibling = new ReviewApprovalStore(runtime);
-    const review = reviewRequest();
+    const review = { ...reviewRequest(), direction: "inbound" as const };
     await reviews.request(review);
     await reviews.decide(review.approvalDigest, true);
     const receipt = await reviews.observeDecision(review.approvalDigest);

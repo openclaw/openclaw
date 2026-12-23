@@ -3,7 +3,7 @@ import type {
   PluginStateOperationTransaction,
 } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { createAuditEntry, type AuditEntry } from "../protocol/audit.js";
+import { createAuditEntry, verifyChainSegment, type AuditEntry } from "../protocol/audit.js";
 import { REEF_ENVELOPE_MAX_AGE_SECONDS } from "../protocol/envelope.js";
 import {
   REEF_AUDIT_HEAD_KEY,
@@ -143,21 +143,51 @@ export function appendReefAuditEvents(
   return appended;
 }
 
-export function findReefProposal(entries: AuditEntry[], digest: string) {
-  const entry = entries.find(
-    ({ event }) =>
-      event.type === "proposal" &&
-      isRecord(event.payload) &&
-      event.payload.approvalDigest === digest,
-  );
-  if (!entry) {
-    return undefined;
+const PROPOSAL_PAGE_SIZE = 64;
+export type ReefAuditCursor = { hash: string; seq: number };
+
+export function findReefProposal(
+  tx: PluginStateOperationTransaction,
+  config: ReefAuditOperationConfig,
+  digests: ReadonlySet<string>,
+  cursor?: ReefAuditCursor,
+) {
+  const head = readAuditHead(tx, config);
+  let { hash, seq } = cursor ?? head;
+  const oldest = Math.max(1, head.seq - config.maxEntries + 1);
+  for (let remaining = PROPOSAL_PAGE_SIZE; seq >= oldest; remaining--) {
+    if (!remaining) {
+      return { kind: "continue" as const, cursor: { hash, seq } };
+    }
+    const entry = parseAuditEntryRecord(tx.lookup(config.entries, reefAuditEntryKey(hash)));
+    if (
+      !verifyChainSegment([entry], {
+        previousHash: entry.prevHash,
+        previousSeq: seq - 1,
+        head: hash,
+      })
+    ) {
+      throw new Error("invalid Reef audit chain state");
+    }
+    const { type, payload, ts } = entry.event;
+    if (
+      type === "proposal" &&
+      isRecord(payload) &&
+      typeof payload.approvalDigest === "string" &&
+      digests.has(payload.approvalDigest)
+    ) {
+      const expiresAt = (ts + REEF_ENVELOPE_MAX_AGE_SECONDS) * 1000;
+      if (Date.now() < expiresAt) {
+        return { kind: "found" as const, entry, expiresAt, digest: payload.approvalDigest };
+      }
+    }
+    hash = entry.prevHash;
+    seq--;
   }
-  const expiresAt = (entry.event.ts + REEF_ENVELOPE_MAX_AGE_SECONDS) * 1000;
-  return Date.now() < expiresAt ? { entry, expiresAt } : undefined;
+  return undefined;
 }
 
-export function readReefAuditEntries(
+function readReefAuditEntries(
   tx: PluginStateOperationTransaction,
   config: ReefAuditOperationConfig,
 ): AuditEntry[] {
