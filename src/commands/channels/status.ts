@@ -88,9 +88,18 @@ export async function channelsStatusCommand(
       writeRuntimeJson(runtime, payload);
       return;
     }
-    const { formatGatewayChannelsStatusLines } = await import("./status.runtime.js");
+    const {
+      formatGatewayChannelsStatusLines,
+      resolveGatewayMissingOfficialExternalPluginRepairHints,
+    } = await import("./status.runtime.js");
     signal?.throwIfAborted();
-    runtime.log(formatGatewayChannelsStatusLines(payload).join("\n"));
+    const missingHints = args.channel
+      ? []
+      : await withLiveStateReads(() =>
+          resolveGatewayMissingOfficialExternalPluginRepairHints(payload, signal),
+        ).catch(() => []);
+    signal?.throwIfAborted();
+    runtime.log(formatGatewayChannelsStatusLines(payload, missingHints).join("\n"));
   } catch (err) {
     signal?.throwIfAborted();
     if (isGatewayProtocolResponseError(err)) {

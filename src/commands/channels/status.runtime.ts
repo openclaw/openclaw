@@ -22,6 +22,8 @@ import { getConfiguredChannelsCommandSecretTargetIds } from "../../cli/command-s
 import { formatUnknownChannelMessage } from "../../cli/error-format.js";
 import { throwExpectedCliError } from "../../cli/expected-cli-error.js";
 import { prepareCliGatewayStateAccess } from "../../cli/gateway-rpc.runtime.js";
+import { readConfigFileSnapshot } from "../../config/config.js";
+import { isImplicitLocalGatewayTarget } from "../../gateway/call.js";
 import { collectChannelStatusIssues } from "../../infra/channels-status-issues.js";
 import { formatDurationCompact } from "../../infra/format-time/format-duration.js";
 import { formatTimeAgo } from "../../infra/format-time/format-relative.ts";
@@ -31,7 +33,10 @@ import {
   listExplicitConfiguredChannelIdsForConfig,
 } from "../../plugins/channel-plugin-ids.js";
 import { resolvePluginControlPlaneWorkspace } from "../../plugins/control-plane-workspace.js";
-import { resolveMissingOfficialExternalChannelPluginRepairHints } from "../../plugins/official-external-plugin-repair-hints.js";
+import {
+  type OfficialExternalPluginRepairHint,
+  resolveMissingOfficialExternalChannelPluginRepairHints,
+} from "../../plugins/official-external-plugin-repair-hints.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../../runtime.js";
 import { resolveTrustedChannelCatalogInput } from "../channel-setup/trusted-catalog.js";
 import { requireValidConfigFileSnapshot } from "../config-validation.js";
@@ -77,7 +82,45 @@ function formatEventLoopBits(value: unknown): string | null {
     .join(" ");
 }
 
-export function formatGatewayChannelsStatusLines(payload: Record<string, unknown>): string[] {
+function formatMissingOfficialExternalPluginLines(
+  missingHints: readonly OfficialExternalPluginRepairHint[],
+): string[] {
+  return [
+    theme.warn("Missing official external plugins:"),
+    ...missingHints.map((hint) => `- ${hint.label}: ${hint.repairHint}`),
+  ];
+}
+
+export async function resolveGatewayMissingOfficialExternalPluginRepairHints(
+  payload: Record<string, unknown>,
+  signal?: AbortSignal,
+): Promise<OfficialExternalPluginRepairHint[]> {
+  const isLocal = await isImplicitLocalGatewayTarget({});
+  signal?.throwIfAborted();
+  if (!isLocal) {
+    return [];
+  }
+  await prepareCliGatewayStateAccess();
+  signal?.throwIfAborted();
+  const snapshot = await readConfigFileSnapshot({ observe: false });
+  signal?.throwIfAborted();
+  if (!snapshot.valid) {
+    return [];
+  }
+  const { config } = snapshot;
+  const reportedChannelIds = new Set(
+    Object.keys(payload.channelAccounts ?? {}).map((channelId) => channelId.toLowerCase()),
+  );
+  const channelIds = listExplicitConfiguredChannelIdsForConfig(config).filter(
+    (channelId) => !reportedChannelIds.has(channelId.toLowerCase()),
+  );
+  return resolveMissingOfficialExternalChannelPluginRepairHints({ config, channelIds });
+}
+
+export function formatGatewayChannelsStatusLines(
+  payload: Record<string, unknown>,
+  missingHints: readonly OfficialExternalPluginRepairHint[] = [],
+): string[] {
   const lines: string[] = [];
   lines.push(theme.success("Gateway reachable."));
   const eventLoopLine = formatEventLoopBits(payload.eventLoop);
@@ -179,7 +222,12 @@ export function formatGatewayChannelsStatusLines(payload: Record<string, unknown
       lines.push(...accountLines(channelId, accounts));
     }
   }
-  if (lines.length === accountLinesStart) {
+  if (missingHints.length > 0) {
+    if (lines.length > accountLinesStart) {
+      lines.push("");
+    }
+    lines.push(...formatMissingOfficialExternalPluginLines(missingHints));
+  } else if (lines.length === accountLinesStart) {
     lines.push(theme.muted(NO_CONFIGURED_CHAT_CHANNELS_LINE));
   }
 
@@ -332,10 +380,7 @@ export async function renderChannelsStatusFallback(params: {
     channelIds: missingChannelIds,
   });
   if (missingHints.length > 0) {
-    lines.push("", theme.warn("Missing official external plugins:"));
-    for (const hint of missingHints) {
-      lines.push(`- ${hint.label}: ${hint.repairHint}`);
-    }
+    lines.push("", ...formatMissingOfficialExternalPluginLines(missingHints));
   }
   if (lines.length === statusLinesStart) {
     lines.push(theme.muted(NO_CONFIGURED_CHAT_CHANNELS_LINE));

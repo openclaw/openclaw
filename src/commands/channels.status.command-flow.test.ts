@@ -8,25 +8,31 @@ vi.mock("../cli/daemon-cli/diagnostic-readiness.js", () => ({
 import { validateChannelsStatusParams } from "../../packages/gateway-protocol/src/index.js";
 import { waitForGatewayDiagnosticReadiness } from "../cli/daemon-cli/diagnostic-readiness.js";
 import { ExpectedCliError } from "../cli/expected-cli-error.js";
+import * as gatewayRpcRuntime from "../cli/gateway-rpc.runtime.js";
+import * as configFile from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { makeMeta } from "../flows/channel-setup.test-helpers.js";
 import { GatewaySecretRefUnavailableError } from "../gateway/credentials.js";
 import { GatewayTransportError } from "../gateway/transport-error.js";
+import type { resolveMissingOfficialExternalChannelPluginRepairHints } from "../plugins/official-external-plugin-repair-hints.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { channelsStatusCommand } from "./channels/status.js";
 import { createCapturingTestRuntime } from "./test-runtime-config-helpers.js";
 
 const mocks = vi.hoisted(() => ({
   callGateway: vi.fn(),
+  isImplicitLocalGatewayTarget: vi.fn<(opts: object) => Promise<boolean>>(),
   resolveCommandConfigWithSecrets: vi.fn(),
   requireValidConfigFileSnapshot: vi.fn(),
   listChannelPlugins: vi.fn(),
   listConfiguredAnnounceChannelIdsForConfig: vi.fn((_params: unknown) => ["discord"]),
-  repairHints: vi.fn(() => []),
+  repairHints: vi.fn<typeof resolveMissingOfficialExternalChannelPluginRepairHints>(() => []),
 }));
 
+// mock-isolation: Status command tests supply Gateway replies and target locality without a real Gateway.
 vi.mock("../gateway/call.js", () => ({
   callGateway: (opts: unknown) => mocks.callGateway(opts),
+  isImplicitLocalGatewayTarget: mocks.isImplicitLocalGatewayTarget,
 }));
 
 vi.mock("../cli/command-config-resolution.js", () => ({
@@ -117,7 +123,7 @@ describe("channelsStatusCommand SecretRef fallback flow", () => {
     mocks.resolveCommandConfigWithSecrets.mockReset();
     mocks.requireValidConfigFileSnapshot.mockReset();
     mocks.listChannelPlugins.mockReset();
-    mocks.repairHints.mockClear();
+    mocks.repairHints.mockReset();
     mocks.listConfiguredAnnounceChannelIdsForConfig.mockReset();
     mocks.listChannelPlugins.mockReturnValue([
       {
@@ -219,6 +225,116 @@ describe("channelsStatusCommand SecretRef fallback flow", () => {
     expect(runtime.error).not.toHaveBeenCalled();
     expect(mocks.callGateway).not.toHaveBeenCalled();
     expect(mocks.requireValidConfigFileSnapshot).not.toHaveBeenCalled();
+  });
+
+  describe("online missing official external plugin hints", () => {
+    const installSpec = "@openclaw/discord";
+    const installCommand = `openclaw plugins install npm:${installSpec}`;
+    const discordRepairHint = {
+      pluginId: "discord",
+      channelId: "discord",
+      label: "Discord",
+      installSpec,
+      installCommand,
+      doctorFixCommand: "openclaw doctor --fix",
+      repairHint: `Install the official external plugin with: ${installCommand}.`,
+    };
+    const config = { channels: { discord: { token: "test-token" } } } satisfies OpenClawConfig;
+
+    beforeEach(() => {
+      mocks.isImplicitLocalGatewayTarget.mockReset().mockResolvedValue(true);
+      vi.spyOn(configFile, "readConfigFileSnapshot");
+      vi.mocked(configFile.readConfigFileSnapshot, { partial: true }).mockResolvedValue({
+        valid: true,
+        config,
+      });
+      vi.spyOn(gatewayRpcRuntime, "prepareCliGatewayStateAccess").mockResolvedValue(undefined);
+    });
+
+    it("reports a missing Discord plugin instead of empty local Gateway status", async () => {
+      mocks.callGateway.mockResolvedValueOnce({ channelAccounts: {} });
+      mocks.repairHints.mockReturnValueOnce([discordRepairHint]);
+      const { runtime, logs } = createCapturingTestRuntime();
+
+      await channelsStatusCommand({}, runtime);
+
+      const output = logs.join("\n");
+      expect(output).toContain("Gateway reachable.");
+      expect(output).toContain("Missing official external plugins:");
+      expect(output).toContain(installCommand);
+      expect(output).not.toContain("no configured chat channels");
+      expect(mocks.isImplicitLocalGatewayTarget).toHaveBeenCalledExactlyOnceWith({});
+      expect(configFile.readConfigFileSnapshot).toHaveBeenCalledExactlyOnceWith({ observe: false });
+      expect(mocks.resolveCommandConfigWithSecrets).not.toHaveBeenCalled();
+    });
+
+    it("reports a missing Discord plugin after existing local Gateway account rows", async () => {
+      const configured = { channels: { ...config.channels, matrix: { enabled: true } } };
+      const payload = {
+        channelLabels: { MATRIX: "Matrix" },
+        channelAccounts: {
+          MATRIX: [{ accountId: "default", configured: true, running: true }],
+        },
+      };
+      mocks.callGateway.mockResolvedValue(payload);
+      vi.mocked(configFile.readConfigFileSnapshot, { partial: true }).mockResolvedValueOnce({
+        valid: true,
+        config: configured,
+      });
+      mocks.repairHints.mockReturnValueOnce([discordRepairHint]);
+      const { runtime, logs } = createCapturingTestRuntime();
+
+      await channelsStatusCommand({ probe: true }, runtime);
+
+      const output = logs.join("\n");
+      expect(output).toContain("- Matrix default:");
+      expect(output).toMatch(/- Matrix default:[^\n]*\n\n[^\n]*Missing official external plugins:/);
+      expect(output).toContain(installCommand);
+      expect(mocks.repairHints).toHaveBeenCalledExactlyOnceWith({
+        config: configured,
+        channelIds: ["discord"],
+      });
+
+      vi.mocked(configFile.readConfigFileSnapshot).mockRejectedValueOnce(
+        new Error("Config snapshot unavailable"),
+      );
+      const next = createCapturingTestRuntime();
+      await channelsStatusCommand({ probe: true }, next.runtime);
+
+      const nextOutput = next.logs.join("\n");
+      expect(configFile.readConfigFileSnapshot).toHaveBeenCalledTimes(2);
+      expect(nextOutput).toContain("Gateway reachable.");
+      expect(nextOutput).toContain("- Matrix default:");
+      expect(nextOutput).not.toContain("Missing official external plugins:");
+      expect(nextOutput).not.toContain("Gateway not reachable");
+      expect(next.errors).toEqual([]);
+    });
+
+    it.each([
+      { name: "a remote target", opts: {}, isLocal: false },
+      { name: "JSON output", opts: { json: true }, isLocal: true },
+      { name: "a single channel selection", opts: { channel: "discord" }, isLocal: true },
+    ])("skips local plugin hints for $name", async ({ opts, isLocal }) => {
+      const payload = { channelAccounts: {} };
+      mocks.callGateway.mockResolvedValueOnce(payload);
+      mocks.isImplicitLocalGatewayTarget.mockResolvedValueOnce(isLocal);
+      const { runtime, logs, errors } = createCapturingTestRuntime();
+
+      await channelsStatusCommand(opts, runtime);
+
+      const output = logs.join("\n");
+      if (opts.json) {
+        expect(JSON.parse(output)).toEqual(payload);
+      } else {
+        expect(output).toContain("Gateway reachable.");
+      }
+      expect(output).not.toContain("Missing official external plugins:");
+      expect(errors).toEqual([]);
+      expect(gatewayRpcRuntime.prepareCliGatewayStateAccess).not.toHaveBeenCalled();
+      expect(configFile.readConfigFileSnapshot).not.toHaveBeenCalled();
+      expect(mocks.requireValidConfigFileSnapshot).not.toHaveBeenCalled();
+      expect(mocks.repairHints).not.toHaveBeenCalled();
+    });
   });
 
   it("keeps read-only fallback output when SecretRefs are unresolved", async () => {
