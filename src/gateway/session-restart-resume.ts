@@ -811,10 +811,14 @@ async function resumeRestartStore(
         const { entry, marker, parked, skip, childResume } = resumed;
         if (resumed.backgroundShell) {
           const runs = pendingShellRuns(entry.pendingShellCalls);
+          let interruptedBackground = false;
           for (const run of runs.toReversed()) {
             if (
               !run.background &&
-              (run.notice || !marker || !restartResumeMarkerMatchesRun(marker, run.runId))
+              (!interruptedBackground ||
+                run.notice ||
+                !marker ||
+                !restartResumeMarkerMatchesRun(marker, run.runId))
             ) {
               continue;
             }
@@ -832,6 +836,7 @@ async function resumeRestartStore(
               summary.record(agentId, sessionKey, "interrupted", count);
               return;
             }
+            interruptedBackground ||= count > 0;
           }
         }
         if (!marker) {

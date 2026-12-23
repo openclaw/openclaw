@@ -16,6 +16,7 @@ import { readSessionEventTargetPermissionCeiling } from "../auto-reply/reply/ses
 import { withAdminIngress } from "../channels/message-access/operator-authority.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
+  appendTranscriptMessage,
   loadExactSessionEntry,
   readLatestSessionTranscriptReport,
   replaceSessionEntry,
@@ -84,7 +85,7 @@ const restartConfig = () => ({
   commands: { ownerAllowFrom: ["discord:111"] },
 });
 
-it.for(["before follow-up", "during follow-up", "after background reply"])(
+it.for(["before follow-up", "during follow-up", "after background exit", "after background reply"])(
   "reports only interrupted chat commands without replay (%s)",
   (scenario, { signal }) =>
     withOpenClawTestState({ scenario: "minimal" }, async () => {
@@ -128,6 +129,18 @@ it.for(["before follow-up", "during follow-up", "after background reply"])(
         });
         return;
       }
+      if (scenario === "after background exit") {
+        await appendTranscriptMessage(target, {
+          message: {
+            role: "toolResult",
+            toolName: "exec",
+            toolCallId: "same-call-id",
+            content: [{ type: "text", text: "Finished" }],
+            idempotencyKey: "background/0",
+            timestamp: Date.now(),
+          },
+        });
+      }
       const { resume } = spyOnResumeSources("restart-commands");
       const boot = () =>
         resumeMarkedSessions({
@@ -140,6 +153,14 @@ it.for(["before follow-up", "during follow-up", "after background reply"])(
       const replies = events
         .map(readTranscriptEventMessage)
         .filter((row) => row?.role === "assistant");
+      if (scenario === "after background exit") {
+        expect(resume).toHaveBeenCalledExactlyOnceWith(
+          expect.stringContaining("A shell command has no saved terminal result"),
+          expect.objectContaining({ sourceRunId: "current" }),
+        );
+        expect(replies).toEqual([]);
+        return;
+      }
       expect(replies).toMatchObject(
         runs.toReversed().map((run) => ({
           content: [{ text: expect.stringContaining(`${run} command`) }],
