@@ -519,7 +519,7 @@ export function cronJobMatchesCallerScope(params: {
   }
   if (
     !policy &&
-    (params.job.ownerProfileId || params.job.owner?.sessionKey) &&
+    params.job.ownerProfileId &&
     !cronPersonalJobMatches(params.job, params.callerScope) &&
     !cronTrustedJobOwnedByCaller(params.job, params.callerScope, { requireAccount: true })
   ) {
