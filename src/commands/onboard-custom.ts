@@ -1,5 +1,12 @@
 import { isHttpUrl } from "@openclaw/net-policy/url-protocol";
+import { resolveAgentEntry } from "../agents/agent-scope-config.js";
+import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { isLocalProviderBaseUrl } from "../agents/model-provider-local.js";
+import {
+  buildAllowedModelSet,
+  LEGACY_MODEL_POLICY_ALLOW_CONFIG_PATH,
+  resolveConfiguredModelPolicyAllow,
+} from "../agents/model-selection-shared.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SecretInput } from "../config/types.secrets.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -399,6 +406,33 @@ export async function promptCustomApiConfig(params: {
       }),
       t("wizard.customProvider.endpointIdTitle"),
     );
+  }
+
+  const agentId = params.target?.agentId;
+  const policy = resolveConfiguredModelPolicyAllow({ cfg: result.config, agentId });
+  if (
+    policy.refs.length > 0 &&
+    policy.configPath &&
+    policy.configPath !== LEGACY_MODEL_POLICY_ALLOW_CONFIG_PATH
+  ) {
+    const allowed = buildAllowedModelSet({
+      cfg: result.config,
+      catalog: [],
+      defaultProvider: DEFAULT_PROVIDER,
+      agentId,
+      manifestPlugins,
+      allowManifestNormalization: true,
+    });
+    if (!allowed.allows({ provider: result.providerId, model: result.modelId })) {
+      const entryId = agentId ? resolveAgentEntry(result.config, agentId)?.id : undefined;
+      await prompter.note(
+        t("wizard.customProvider.modelPolicyBlocked", {
+          model: `${result.providerId}/${result.modelId}`,
+          path: policy.configPath.replace("*", entryId ?? "*"),
+        }),
+        t("wizard.customProvider.modelPolicyTitle"),
+      );
+    }
   }
 
   runtime.log(`Prepared custom provider: ${result.providerId}/${result.modelId}`);

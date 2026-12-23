@@ -48,6 +48,8 @@ export const zh_CN = {
       imageInput: "这个模型支持图片输入吗？",
       modelAlias: "模型别名（可选）",
       modelAliasPlaceholder: "例如 local、ollama",
+      modelPolicyBlocked: '模型白名单未允许此新模型。如需选择它，请将 "{model}" 添加到 {path}。',
+      modelPolicyTitle: "模型白名单",
       modelId: "模型 ID",
       modelIdManual: "手动输入模型 ID",
       modelDiscoveryUnavailable: "无法从此端点发现模型。请检查基础 URL 和凭据，或手动输入模型 ID。",

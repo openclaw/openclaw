@@ -49,6 +49,9 @@ export const en = {
       imageInput: "Does this model support image input?",
       modelAlias: "Model alias (optional)",
       modelAliasPlaceholder: "e.g. local, ollama",
+      modelPolicyBlocked:
+        'The new model is excluded by your model allowlist. Add "{model}" to {path} if you want to select it.',
+      modelPolicyTitle: "Model allowlist",
       modelId: "Model ID",
       modelIdManual: "Enter a model ID manually",
       modelDiscoveryUnavailable:

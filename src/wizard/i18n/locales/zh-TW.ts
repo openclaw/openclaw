@@ -48,6 +48,8 @@ export const zh_TW = {
       imageInput: "這個模型支援圖片輸入嗎？",
       modelAlias: "模型別名（選填）",
       modelAliasPlaceholder: "例如 local、ollama",
+      modelPolicyBlocked: '模型允許清單未允許此新模型。如需選擇它，請將 "{model}" 新增至 {path}。',
+      modelPolicyTitle: "模型允許清單",
       modelId: "模型 ID",
       modelIdManual: "手動輸入模型 ID",
       modelDiscoveryUnavailable: "無法從此端點探索模型。請檢查基礎 URL 和憑證，或手動輸入模型 ID。",
