@@ -1,8 +1,3 @@
-import {
-  codexThreadLifecycleAbortError,
-  throwIfCodexThreadLifecycleAborted,
-} from "./thread-lifecycle-abort.js";
-export { throwIfCodexThreadLifecycleAborted };
 import { addAbortListener } from "node:events";
 import {
   AgentHarnessPreflightError,
@@ -47,6 +42,10 @@ import {
   fingerprintCodexThreadConfig,
   fingerprintRestrictedThreadConfig,
 } from "./thread-fingerprints.js";
+import {
+  codexThreadLifecycleAbortError,
+  throwIfCodexThreadLifecycleAborted,
+} from "./thread-lifecycle-abort.js";
 import { CodexThreadBindingConflictError } from "./thread-lifecycle-errors.js";
 import { confirmRetiredThreadUnloaded } from "./thread-lifecycle-handoff.js";
 import {
@@ -74,6 +73,7 @@ import {
   refreshCodexThreadInstructions,
 } from "./thread-policy.js";
 import { buildCodexThreadGenericInstructions } from "./thread-requests.js";
+export { throwIfCodexThreadLifecycleAborted };
 export { releaseCodexConsumedLiveThread } from "./thread-lifecycle-release.js";
 
 type CodexWarmThreadReuseParams = CodexThreadRequestContext & {
