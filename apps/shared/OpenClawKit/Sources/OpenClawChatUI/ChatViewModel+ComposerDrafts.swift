@@ -350,7 +350,6 @@ extension OpenClawChatViewModel {
         key: String,
         restoring failure: OpenClawChatOutboxRetryExpectation?,
         notice: String?,
-        withdrawnAttempt: Int? = nil,
         isStillAllowed: @escaping @MainActor () -> Bool) async -> OpenClawChatOutboxMoveResult
     {
         guard let store = self.composerDraftStore else { return .unavailable }
@@ -382,8 +381,7 @@ extension OpenClawChatViewModel {
                     id: command.id,
                     moveToDraftKey: key,
                     revision: revision,
-                    restoring: failure,
-                    withdrawnAttempt: withdrawnAttempt)
+                    restoring: failure)
                 if case .moved = result {
                     // Edit retires an older restore notice; set before a switch can return early.
                     self.composerNoticesBySession[key] = notice.map(ComposerNotice.restored)

@@ -87,7 +87,7 @@ struct ChatMessageQueueViewModelTests {
         #expect(!model.sendWaitsForReply(runID: "a-send", queueMode: .followup))
     }
 
-    @Test func `a message delivered behind another one waits for that one's turn`() {
+    @Test func `a message delivered behind another one waits for that one's turn unless it steers`() {
         let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
         defer { model.detachTransport() }
         let first = OpenClawChatMessage(
@@ -110,6 +110,11 @@ struct ChatMessageQueueViewModelTests {
         model.outboxStatesByMessageID = [second.id: .confirming]
         #expect(model.messageQueue.held.map(\.id) == [second.id])
         model.pendingRuns = []
+        #expect(model.messageQueue.held.isEmpty)
+
+        model.outboxStatesByMessageID = [first.id: .confirming, second.id: .sending]
+        model.outboxSendContextByMessageID[second.id] = (mode: .steer, waitsForReply: false)
+        model.pendingRuns = ["a"]
         #expect(model.messageQueue.held.isEmpty)
     }
 
@@ -186,7 +191,7 @@ struct ChatMessageQueueViewModelTests {
 
         model.withdrawQueuedMessage(message.id, toComposer: true)
         await waitForObservedState { model.errorText != nil }
-        #expect(model.errorText == String(localized: "Couldn’t edit the message. Try again."))
+        #expect(model.errorText == String(localized: "Too late to edit: this message already left the queue."))
         #expect(model.messageQueue.holds(message.id))
         #expect(model.input.isEmpty)
 

@@ -71,7 +71,11 @@ extension OpenClawChatViewModel {
             }
         }
         let earlierOnItsWay = inFlight.count > 1 && !waiting.contains(inFlight[0].id)
-        waiting.formUnion(inFlight.dropFirst().map(\.id))
+        let sessionMode = self.currentSessionEntry()?.effectiveQueueMode
+        waiting.formUnion(inFlight.dropFirst().filter {
+            let mode = self.outboxSendContextByMessageID[$0.id]?.mode?.rawValue ?? sessionMode
+            return mode != "steer" && mode != "interrupt"
+        }.map(\.id))
         guard !waiting.isEmpty else { return .empty }
         let rows = self.messages.filter { waiting.contains($0.id) }
         return ChatMessageQueue(
