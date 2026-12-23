@@ -467,6 +467,20 @@ esac
     );
   });
 
+  it("waits for publication checks between publishing and the public readback", () => {
+    const publish = job("publish_bootstrap_plugins");
+    const names = (publish.steps ?? []).map((entry) => entry.name);
+    const waitIndex = names.indexOf("Wait for ClawHub publication checks");
+    expect(names[waitIndex - 1]).toBe("Publish exact ClawHub bootstrap artifacts");
+    expect(names[waitIndex + 1]).toBe("Verify exact ClawHub registry artifact bytes");
+    expect(step(publish, "Publish exact ClawHub bootstrap artifacts").run).toContain(
+      'OPENCLAW_CLAWHUB_PUBLISH_RECEIPT="${receipts_dir}/',
+    );
+    expect(step(publish, "Wait for ClawHub publication checks").run).toContain(
+      '"${RUNNER_TEMP}/clawhub-bootstrap-receipts"',
+    );
+  });
+
   it("uses one lockfile-only ClawHub CLI graph and absolute binary path", () => {
     expect(clawhubCliPackage.dependencies).toEqual({ clawhub: "0.27.0" });
     expect(clawhubCliLock.packages?.["node_modules/clawhub"]).toMatchObject({
