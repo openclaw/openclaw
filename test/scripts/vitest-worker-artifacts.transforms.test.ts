@@ -102,8 +102,8 @@ describe("fresh compiled subprocess invocation", { concurrent: false }, () => {
             );
             await launch("compiled", [4, 3], "configured");
             if (layout === "single") {
-              const configured = [[4, 3], "configured"] as const;
-              const edited = [[5, 3], "edited"] as const;
+              const configured: [number[], string] = [[4, 3], "configured"];
+              const edited: [number[], string] = [[5, 3], "edited"];
               for (const preset of ["runtime", "full"] as const) {
                 await owner.dispose();
                 compilerLaunch.mockRestore();
