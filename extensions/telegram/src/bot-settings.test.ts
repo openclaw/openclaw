@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, expect, it } from "vitest";
+import { telegramBotSettings } from "./bot-settings-adapter.js";
 import { setTelegramReadsAllGroupMessages } from "./bot-settings.js";
 
 let close: (() => void) | undefined;
@@ -41,6 +42,7 @@ async function startBotApi(mode: "applies" | "ignores" | "rejects") {
                       id: 1,
                       is_bot: true,
                       first_name: "Bot",
+                      username: "fixture_bot",
                       can_read_all_group_messages: readsAll,
                     },
               },
@@ -70,4 +72,39 @@ it.each([
   await expect(
     setTelegramReadsAllGroupMessages({ token: "123:test", readAll: true, connection }),
   ).rejects.toThrow(message);
+});
+
+it("describes the bot without changing it, then applies only the approved setting", async () => {
+  const { connection, changes } = await startBotApi("applies");
+  const change = {
+    cfg: { channels: { telegram: { botToken: "123:test", apiRoot: connection.apiRoot } } },
+    setting: "read_all_group_messages",
+    enabled: true,
+  };
+  await expect(telegramBotSettings.describe(change)).resolves.toMatchObject({
+    accountId: "default",
+    description: expect.stringContaining("Let @fixture_bot"),
+  });
+  expect(changes).toEqual([]);
+  await expect(telegramBotSettings.apply(change)).resolves.toMatchObject({
+    summary: expect.stringContaining("privacy mode is now off for @fixture_bot"),
+  });
+  expect(changes).toEqual([{ can_read_all_group_messages: true }]);
+});
+
+it.each([
+  ["an unknown setting", "allows_users_to_create_topics", true, /no bot setting named/],
+  ["a disabled account", "read_all_group_messages", false, /is not enabled/],
+] as const)("refuses %s without calling Telegram", async (_name, setting, enabled, message) => {
+  const { connection, changes } = await startBotApi("applies");
+  await expect(
+    telegramBotSettings.apply({
+      cfg: {
+        channels: { telegram: { enabled, botToken: "123:test", apiRoot: connection.apiRoot } },
+      },
+      setting,
+      enabled: true,
+    }),
+  ).rejects.toThrow(message);
+  expect(changes).toEqual([]);
 });

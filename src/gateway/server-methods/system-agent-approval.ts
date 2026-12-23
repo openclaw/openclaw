@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
-import { getRuntimeConfig } from "../../config/config.js";
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
 import {
   getActiveAgentRunDelegatedAuthority,
@@ -336,7 +335,10 @@ export async function prepareDelegatedSystemAgentApproval(params: {
       let botSettingDescription: string | undefined;
       if (proposal.operation.kind === "channel-bot-setting") {
         try {
-          const setting = resolveChannelBotSetting(proposal.operation, getRuntimeConfig());
+          const setting = resolveChannelBotSetting(
+            proposal.operation,
+            params.context.getRuntimeConfig(),
+          );
           botSettingDescription = (await setting.describe()).description;
         } catch (error) {
           const reply = await applyDecision("deny");
