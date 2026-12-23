@@ -314,11 +314,13 @@ describe("session event privacy retained boundaries", () => {
         for (const { client } of peers) {
           connection.sessionEventSubscribers.subscribe(client.connId);
         }
+        const selections = vi.spyOn(projection, "selectEntries");
         await createLifecycleEventBroadcastHandler(connection)({
           sessionKey: key,
           agentId: "main",
           reason: "update",
         });
+        expect(selections).not.toHaveBeenCalled();
         for (const [index, peer] of peers.entries()) {
           const frame = peer.frame();
           expect(frame.event).toBe("sessions.changed");
