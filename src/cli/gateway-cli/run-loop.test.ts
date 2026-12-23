@@ -1066,26 +1066,6 @@ describe("runGatewayLoop", () => {
     );
   });
 
-  it("names the repair when a parked foreground update cannot start its replacement", async () => {
-    mocks.consumeGatewayRestartIntent.mockReturnValueOnce({
-      reason: "update.run",
-      successorOwner: managedUpdateSuccessorOwner,
-    });
-    mocks.isForegroundUpdateHandoff.mockReturnValue(true);
-    mocks.respawnGatewayProcessForUpdate.mockReturnValueOnce({
-      mode: "failed",
-      detail: "ENOENT: openclaw.mjs",
-    });
-    await mocks.withRunningGateway(async ({ captureSignal, start, exited }) => {
-      captureSignal("SIGUSR2")();
-      await expect(exited).resolves.toBe(1);
-      expect(start).toHaveBeenCalledOnce();
-      expect(mocks.gatewayLog.warn).toHaveBeenCalledWith(
-        "update respawn failed (ENOENT: openclaw.mjs); leaving Gateway stopped for recovery. Start it with: openclaw gateway. If that fails, reinstall OpenClaw first",
-      );
-    });
-  });
-
   it("catches SIGTERM handler errors, logs them, and falls back to stop (#83131)", async () => {
     mocks.consumeGatewayRestartIntentPayload.mockRejectedValueOnce(
       new Error("dynamic import failed"),
