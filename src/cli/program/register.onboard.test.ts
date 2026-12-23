@@ -115,6 +115,17 @@ function expectCall(target: typeof wizard, ...args: unknown[]) {
 
 beforeEach(() => vi.resetAllMocks());
 
+it.each([false, true])(
+  "rejects an invalid display bind before dispatch (json=%s)",
+  async (json) => {
+    await runCli(["--gateway-bind-display", "invalid", ...(json ? ["--json"] : [])]);
+    expectOptionFailure(
+      'Invalid --gateway-bind-display "invalid". Use "loopback", "tailnet", "lan", "auto", "custom".',
+      json,
+    );
+  },
+);
+
 it("passes a plugin's boolean consent flag without string coercion", async () => {
   await runCli(["--non-interactive", "--accept-risk", "--local-embedding-only"]);
   expect(wizard.mock.calls).toContainEqual([
