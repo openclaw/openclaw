@@ -506,7 +506,7 @@ it("does not checkpoint a final history page reached across a gap", () => {
   expect(work.publicationWindow(key, 1000)).toBe(1046);
 });
 
-it("skips a complete empty source and still checkpoints the readable source", () => {
+it.each([false, true])("keeps the batch reserved (empty refill: %s)", (emptyRefill) => {
   const empty = "agent:main:empty";
   const readable = "agent:main:readable";
   const work = ConversationScribeWork.fromPrompt(
@@ -622,9 +622,13 @@ it("skips a complete empty source and still checkpoints the readable source", ()
   observe("sessions_history", {
     sessionKey: replacement,
     offset: 0,
-    messages: [{ timestamp: 1234 }],
+    messages: emptyRefill ? [] : [{ timestamp: 1234 }],
     hasMore: false,
   });
+  if (emptyRefill) {
+    expect(work.check()).toContain(readable);
+    return;
+  }
   observe("knowledge_finish_conversation", { ...receipt, sessionKey: replacement });
   expect(work.check()).toBeUndefined();
   expect(work.formatReport("Scribe status: on")).toContain("1 remaining");

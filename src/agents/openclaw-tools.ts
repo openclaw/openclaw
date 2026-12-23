@@ -691,7 +691,7 @@ function* createOpenClawToolsSteps(
       return refusal ? gateAgentToolExecution(tool, refusal) : tool;
     }),
     createSessionsListTool({
-      unseen: typeof unseen === "function" ? () => unseen() : undefined,
+      unseen: typeof unseen === "function" ? (offset) => unseen(offset) : undefined,
       compact: typeof compactList === "function" ? (page) => compactList(page) === true : undefined,
       ...sessionLookupToolOptions,
       requesterAgentIdOverride: sessionAgentId,

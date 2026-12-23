@@ -381,6 +381,9 @@ export class ConversationScribeWork {
     for (const [key, window] of this.windows) {
       if (slots > 0 && window.released && this.listed.has(key)) {
         delete window.released;
+        if (window.complete === undefined && window.state === "pending") {
+          window.updatedAt = this.listed.get(key);
+        }
         slots--;
       }
     }
@@ -440,9 +443,11 @@ export class ConversationScribeWork {
     };
   }
 
-  unseen() {
+  unseen(initialOffset: number) {
     return this.batch
-      ? [...this.listed.keys(), ...this.unresolved].filter((key) => !this.seen.has(key))
+      ? [...this.listed.keys(), ...this.unresolved].filter(
+          (key) => initialOffset === 0 || !this.seen.has(key),
+        )
       : undefined;
   }
 
@@ -537,6 +542,7 @@ export class ConversationScribeWork {
   }
 
   check(allowIncomplete = false, missingReport = false): string | undefined {
+    const inventory = this.batch && !this.more && this.planned ? this.inventory() : undefined;
     const incomplete = [...this.windows].filter(
       ([key, window]) => this.listed.has(key) && !window.released && window.state === "incomplete",
     );
@@ -582,7 +588,6 @@ export class ConversationScribeWork {
         break;
       }
     }
-    const inventory = !hint && this.batch ? this.inventory() : undefined;
     if (!hint && this.remaining && inventory?.batchLimit) {
       hint = `Skipped histories left slots open with ${this.remaining} remaining. Call knowledge_plan_conversations with sources: [] to refill this batch before ending.`;
     }
@@ -622,7 +627,7 @@ export function createConversationScribeToolBindings(
     knowledge_conversation_history_after: (key: string) => getWork()?.historyAfter(key),
     knowledge_conversation_exhausted: (key: string, offset: number) =>
       getWork()?.recoveryExhausted(key, offset),
-    knowledge_conversation_unseen: () => getWork()?.unseen(),
+    knowledge_conversation_unseen: (offset: number) => getWork()?.unseen(offset),
     knowledge_conversation_inventory: () => getWork()?.inventory(),
     knowledge_conversation_compact: (details: unknown) => {
       const work = getWork();

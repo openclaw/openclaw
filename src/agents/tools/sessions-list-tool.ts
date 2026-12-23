@@ -128,7 +128,7 @@ function projectInventoryActor(actor: NonNullable<SessionListRow["createdActor"]
 
 export function createSessionsListTool(opts?: {
   compact?: (page: unknown) => boolean;
-  unseen?: () => unknown;
+  unseen?: (initialOffset: number) => unknown;
   agentSessionKey?: string;
   sessionReadAgentOnly?: boolean;
   excludeSessionKey?: string;
@@ -663,7 +663,8 @@ export function createSessionsListTool(opts?: {
               ],
         );
         const retainedRows = retained.map(({ row }) => row);
-        const prior = offset > 0 && nextOffset === undefined ? opts?.unseen?.() : undefined;
+        const prior =
+          offset > 0 && nextOffset === undefined ? opts?.unseen?.(initialOffset) : undefined;
         const unconfirmed = Array.isArray(prior)
           ? prior.filter(
               (key) =>
