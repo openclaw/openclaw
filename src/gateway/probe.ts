@@ -19,6 +19,7 @@ import {
 } from "../infra/device-auth-store.js";
 import { deviceAuthTokenForWire } from "../infra/device-pairing-token-utils.js";
 import { publicKeyRawBase64UrlFromEd25519Pem } from "../infra/ed25519-signature.js";
+import { extractErrorCodeOrErrno } from "../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import type { SystemPresence } from "../infra/system-presence.js";
@@ -78,6 +79,7 @@ export type GatewayProbeResult = {
   connectLatencyMs: number | null;
   error: string | null;
   connectErrorDetails?: unknown;
+  connectSocketCode?: string;
   missingScopeErrorDetails?: MissingScopeErrorDetails;
   close: GatewayProbeClose | null;
   auth: GatewayProbeAuthSummary;
@@ -334,6 +336,7 @@ export async function probeGateway(opts: {
 
   return await new Promise<GatewayProbeResult>((resolve) => {
     let settled = false;
+    let connectSocketCode: string | undefined;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let onAbort: (() => void) | undefined;
     const startAbort = new AbortController();
@@ -407,6 +410,7 @@ export async function probeGateway(opts: {
           ? { missingScopeErrorDetails: params.missingScopeErrorDetails }
           : {}),
         connectErrorDetails,
+        ...(connectSocketCode ? { connectSocketCode } : {}),
         close,
         auth: resolveProbeAuthSummary({
           role: auth.role,
@@ -446,6 +450,7 @@ export async function probeGateway(opts: {
       instanceId,
       deviceIdentity,
       onConnectError: (err) => {
+        connectSocketCode ??= extractErrorCodeOrErrno(err);
         connectError = formatErrorMessage(err);
         connectErrorDetails = err instanceof GatewayClientRequestError ? err.details : null;
         gatewayReached ||= isGatewayProtocolResponseError(err);
@@ -580,6 +585,7 @@ export async function probeGateway(opts: {
         if (settled) {
           return;
         }
+        connectSocketCode ??= extractErrorCodeOrErrno(err);
         connectError = formatErrorMessage(err);
         settleProbe({
           ok: false,

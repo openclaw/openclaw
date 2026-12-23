@@ -4,7 +4,7 @@ import {
   readStringValue,
 } from "@openclaw/normalization-core/string-coerce";
 import { colorize, isRich, theme } from "../../packages/terminal-core/src/theme.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatCliCommand, formatLocalGatewayStartHint } from "../cli/command-format.js";
 import { parseGatewayClientPortOption } from "../cli/gateway-port-option.js";
 import { parseTimeoutMsWithFallback } from "../cli/parse-timeout.js";
 import { withProgress } from "../cli/progress.js";
@@ -16,6 +16,7 @@ import {
 } from "../gateway/connection-details.js";
 import { isLoopbackHost } from "../gateway/net.js";
 import { probeGateway } from "../gateway/probe.js";
+import { shouldSuggestLocalGatewayStart } from "../gateway/transport-error.js";
 import { isAbortError } from "../infra/abort-signal.js";
 import { discoverGatewayBeacons } from "../infra/bonjour-discovery.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -569,6 +570,16 @@ export async function gatewayStatusCommand(
       `${colorize(rich, theme.heading, kindLabel)} ${colorize(rich, theme.muted, target.url)}`,
     );
     runtime.log(`  ${renderProbeSummaryLine(result.probe, rich)}`);
+    if (
+      shouldSuggestLocalGatewayStart({
+        socketCode: result.probe.connectSocketCode,
+        localTarget: target.kind === "localLoopback" && cfg.gateway?.mode === "local",
+      })
+    ) {
+      runtime.log(
+        `  ${colorize(rich, theme.info, formatLocalGatewayStartHint(process.env, portOverride))}`,
+      );
+    }
     if (result.target.tunnel?.kind === "ssh") {
       runtime.log(
         `  ${colorize(rich, theme.muted, "ssh")}: ${colorize(rich, theme.command, result.target.tunnel.target)}`,

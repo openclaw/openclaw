@@ -352,6 +352,103 @@ describe("printDaemonStatus", () => {
     expect(transcript).toMatchSnapshot();
   });
 
+  const refusedRpc: NonNullable<DaemonStatus["rpc"]> = {
+    ok: false,
+    kind: "connect",
+    connectSocketCode: "ECONNREFUSED",
+    localTarget: true,
+    error: "connect ECONNREFUSED 127.0.0.1:18789",
+  };
+
+  it("suggests starting the local gateway when the loopback probe is refused", () => {
+    withEnv({ OPENCLAW_GATEWAY_PORT: undefined, OPENCLAW_PROFILE: undefined }, () => {
+      printDaemonStatus({ gateway, rpc: refusedRpc });
+      expectMockLineContains(
+        runtime.error,
+        "Start it with `openclaw gateway run`, or `openclaw gateway start` for an installed background service.",
+      );
+
+      runtime.error.mockClear();
+      const cases: Array<{ fixture: StatusFixture; expected: string; background: boolean }> = [
+        {
+          fixture: { gateway: { ...gateway, port: 19001, portSource: "cli" } },
+          expected: "Start it with `openclaw gateway run --port 19001`.",
+          background: false,
+        },
+        {
+          fixture: { gateway: { ...gateway, port: 19001, portSource: "service args" } },
+          expected:
+            "Start it with `openclaw gateway run --port 19001`, or `openclaw gateway start` for an installed background service.",
+          background: true,
+        },
+        {
+          fixture: {
+            gateway,
+            portCli: { port: 19001, status: "free", listeners: [], hints: [] },
+          },
+          expected:
+            "Start it with `openclaw gateway run --port 18789`, or `openclaw gateway start` for an installed background service.",
+          background: true,
+        },
+        {
+          fixture: { gateway: { ...gateway, port: 19001, portSource: "env/config" } },
+          expected:
+            "Start it with `openclaw gateway run`, or `openclaw gateway start` for an installed background service.",
+          background: true,
+        },
+      ];
+      for (const { fixture, expected, background } of cases) {
+        printDaemonStatus({ ...fixture, rpc: refusedRpc });
+        expectMockLineContains(runtime.error, expected);
+        expect(output(runtime.error).includes("for an installed background service")).toBe(
+          background,
+        );
+        runtime.error.mockClear();
+      }
+    });
+  });
+
+  it.each<{
+    name: string;
+    rpc: NonNullable<DaemonStatus["rpc"]>;
+    config?: DaemonStatus["config"];
+    service?: StatusFixture["service"];
+  }>([
+    { name: "remote target", rpc: { ...refusedRpc, localTarget: false } },
+    { name: "dispatched request", rpc: { ...refusedRpc, requestDispatched: true } },
+    { name: "close without socket code", rpc: { ...refusedRpc, connectSocketCode: undefined } },
+    {
+      name: "error already carrying a start hint",
+      rpc: {
+        ...refusedRpc,
+        error:
+          "Gateway not reachable at ws://127.0.0.1:18789 (ECONNREFUSED).\n" +
+          "Start it with `openclaw gateway run` or check `openclaw gateway status`.",
+      },
+    },
+    {
+      name: "cli/service config mismatch",
+      rpc: refusedRpc,
+      config: {
+        cli: { path: "/tmp/cli/openclaw.json", exists: true, valid: true },
+        daemon: { path: "/tmp/daemon/openclaw.json", exists: true, valid: true },
+        mismatch: true,
+      },
+    },
+    {
+      name: "running target service before its listener opens",
+      rpc: refusedRpc,
+      service: runningService,
+    },
+  ])("does not add a start hint for $name", ({ rpc, config, service: serviceOverride }) => {
+    printDaemonStatus({ gateway, rpc, config, service: serviceOverride });
+    expect(output(runtime.error)).not.toContain("for an installed background service");
+    if (serviceOverride) {
+      expect(output(runtime.error)).not.toContain("Start it with `openclaw gateway run`");
+      expect(output(runtime.log)).toContain("Readiness is not confirmed.");
+    }
+  });
+
   it.each([false, true])(
     "renders real port diagnostics and listening addresses (RPC ok=%s)",
     (rpcOk) => {

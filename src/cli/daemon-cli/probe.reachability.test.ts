@@ -198,6 +198,52 @@ describe("Gateway reachability over real sockets", () => {
     },
   );
 
+  async function closedLoopbackUrl() {
+    const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await once(wss, "listening");
+    const address = wss.address();
+    assert(address && typeof address !== "string");
+    const url = `ws://127.0.0.1:${address.port}`;
+    await closeMinimalGatewayServer(wss);
+    return url;
+  }
+
+  it("reports the refused socket code for a stopped local gateway", async () => {
+    await createState();
+    const url = await closedLoopbackUrl();
+    for (const requireRpc of [false, true]) {
+      const rpc = await probeGatewayStatus({
+        url,
+        token: "synthetic-token",
+        config: {},
+        timeoutMs: 2_000,
+        json: true,
+        requireRpc,
+      });
+      assert(!rpc.ok);
+      expect(rpc).toMatchObject({ connectSocketCode: "ECONNREFUSED", localTarget: true });
+      expect(rpc.error).toContain("ECONNREFUSED");
+    }
+  });
+
+  it("does not mark an explicit url override target as local", async () => {
+    await createState();
+    const url = await closedLoopbackUrl();
+    for (const requireRpc of [false, true]) {
+      const rpc = await probeGatewayStatus({
+        url,
+        urlOverride: url,
+        token: "synthetic-token",
+        config: {},
+        timeoutMs: 2_000,
+        json: true,
+        requireRpc,
+      });
+      assert(!rpc.ok);
+      expect(rpc).toMatchObject({ connectSocketCode: "ECONNREFUSED", localTarget: false });
+    }
+  });
+
   it("preserves the accepted handshake when a subsequent status RPC fails", async () => {
     await createState();
     const url = await createListener((ws) => serveStatus(ws, [], "synthetic status failure"));

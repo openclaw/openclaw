@@ -189,6 +189,49 @@ describe("status-all format", () => {
     expect(getStatusOverviewRowValue("Gateway", params)).not.toContain("unreachable");
   });
 
+  const refusedLocalGateway = {
+    ...offlineGateway,
+    cfg: { gateway: { mode: "local" as const } },
+    gatewayConnection: { url: "ws://127.0.0.1:18789", urlSource: "local loopback" },
+    gatewayProbe: {
+      error: "connect ECONNREFUSED 127.0.0.1:18789",
+      connectSocketCode: "ECONNREFUSED",
+    },
+  };
+
+  it("suggests starting the local gateway when the loopback probe is refused", () => {
+    row("Gateway", refusedLocalGateway).toContain("Start it with `openclaw gateway run`.");
+    row("Gateway", refusedLocalGateway).not.toContain("for an installed background service");
+  });
+
+  it.each([
+    {
+      name: "remote target",
+      overrides: {
+        gatewayConnection: {
+          url: "wss://remote.example:18789",
+          urlSource: "config gateway.remote.url",
+        },
+      },
+    },
+    {
+      name: "close without socket code",
+      overrides: { gatewayProbe: { error: "close 1006 abnormal closure" } },
+    },
+    {
+      name: "gateway still starting",
+      overrides: {
+        gatewayProbe: { startupPhase: "plugins", error: null, connectSocketCode: "ECONNREFUSED" },
+      },
+    },
+    { name: "missing remote url", overrides: { remoteUrlMissing: true } },
+    { name: "unset gateway mode", overrides: { cfg: { gateway: {} } } },
+  ])("does not suggest a local start for $name", ({ overrides }) => {
+    row("Gateway", { ...refusedLocalGateway, ...overrides }).not.toContain(
+      "for an installed background service",
+    );
+  });
+
   it("prefers node-only gateway values", () => {
     row("Gateway", {
       ...offlineGateway,

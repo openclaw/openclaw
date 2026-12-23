@@ -46,3 +46,20 @@ function formatCommand(
   }
   return addition ? command.replace(CLI_PREFIX_RE, (match) => `${match} ${addition}`) : command;
 }
+
+// `openclaw gateway start` has no port override and uses the installed service
+// arguments, so only callers with evidence that the service serves the checked
+// port may opt in to the background-service alternative.
+export function formatLocalGatewayStartHint(
+  env: Record<string, string | undefined> = process.env,
+  port?: number,
+  includeBackgroundService = false,
+): string {
+  const foreground =
+    port === undefined ? "openclaw gateway run" : `openclaw gateway run --port ${port}`;
+  const hint = `Start it with \`${formatCliCommand(foreground, env)}\``;
+  if (!includeBackgroundService) {
+    return `${hint}.`;
+  }
+  return `${hint}, or \`${formatCliCommand("openclaw gateway start", env)}\` for an installed background service.`;
+}

@@ -23,6 +23,7 @@ import {
 } from "../../daemon/systemd-hints.js";
 import { classifySystemdUnavailableDetail } from "../../daemon/systemd-unavailable.js";
 import { resolveControlUiLinks } from "../../gateway/control-ui-links.js";
+import { shouldSuggestLocalGatewayStart } from "../../gateway/transport-error.js";
 import { isGatewayExternallySupervised } from "../../infra/gateway-supervision.js";
 import { formatOpenClawPathLookupCommand } from "../../infra/openclaw-path-lookup.js";
 import { formatGatewayRestartHandoffDiagnostic } from "../../infra/restart-handoff.js";
@@ -34,7 +35,7 @@ import {
 } from "../../plugins/plugin-version-drift.js";
 import { defaultRuntime } from "../../runtime.js";
 import { displayPath } from "../../utils.js";
-import { formatCliCommand } from "../command-format.js";
+import { formatCliCommand, formatLocalGatewayStartHint } from "../command-format.js";
 import { quoteCliArg } from "../quote-cli-arg.js";
 import {
   createCliStatusTextStyles,
@@ -377,6 +378,34 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
       const lines = (rpc.error ?? "unknown").split(/\r?\n/).filter(Boolean);
       for (const line of lines.slice(0, 12)) {
         defaultRuntime.error(`  ${errorText(terminalText`${line}`)}`);
+      }
+      if (
+        // A running service owns its lifecycle; a pre-listener refusal is the
+        // readiness case above, not a stopped Gateway to start again.
+        !targetServiceRunning &&
+        shouldSuggestLocalGatewayStart({
+          socketCode: rpc.connectSocketCode,
+          requestDispatched: rpc.requestDispatched,
+          localTarget: rpc.localTarget === true,
+        }) &&
+        // With a CLI/service config mismatch the foreground command would read the
+        // CLI config, not the checked service config; the mismatch recovery above applies.
+        !status.config?.mismatch &&
+        !rpc.error?.includes("Start it with `openclaw gateway run`")
+      ) {
+        defaultRuntime.error(
+          `  ${infoText(
+            formatLocalGatewayStartHint(
+              process.env,
+              // portCli marks a CLI/service port mismatch: a bare `gateway run`
+              // would then resolve the CLI port, so pin the checked service port.
+              status.gateway && (status.gateway.portSource !== "env/config" || status.portCli)
+                ? status.gateway.port
+                : undefined,
+              status.gateway?.portSource !== "cli",
+            ),
+          )}`,
+        );
       }
     }
     if (rpc.authWarning) {

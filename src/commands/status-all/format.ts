@@ -1,11 +1,13 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { terminalText } from "../../../packages/terminal-core/src/safe-text.js";
+import { formatLocalGatewayStartHint } from "../../cli/command-format.js";
 import { resolveGatewayPort } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.js";
 import type { GatewayServiceRuntime } from "../../daemon/service-runtime.js";
 import type { GatewayServiceLoadState } from "../../daemon/service-types.js";
 import { projectGatewayUrlForDiagnostics } from "../../gateway/connection-details.js";
 import { resolveControlUiLinks } from "../../gateway/control-ui-links.js";
+import { shouldSuggestLocalGatewayStart } from "../../gateway/transport-error.js";
 import { formatDurationPrecise } from "../../infra/format-time/format-duration.ts";
 import {
   normalizeUpdateChannel,
@@ -32,6 +34,7 @@ type StatusGatewayConnection = {
 type StatusGatewayProbe = {
   connectLatencyMs?: number | null;
   error?: string | null;
+  connectSocketCode?: string;
   startupPhase?: string;
 } | null;
 
@@ -183,6 +186,17 @@ export function buildStatusOverviewSurfaceRows(params: {
   const authText = params.gatewayReachable
     ? `auth ${formatGatewayAuthUsed(params.gatewayProbeAuth)}`
     : "";
+  const startHint =
+    !params.gatewayReachable &&
+    !params.remoteUrlMissing &&
+    !params.gatewayProbe?.startupPhase &&
+    params.cfg.gateway?.mode === "local" &&
+    shouldSuggestLocalGatewayStart({
+      socketCode: params.gatewayProbe?.connectSocketCode,
+      localTarget: params.gatewayConnection.urlSource === "local loopback",
+    })
+      ? formatLocalGatewayStartHint()
+      : null;
   const modeLabel = `${params.gatewayMode}${params.remoteUrlMissing ? " (remote.url missing)" : ""}`;
   const gatewaySelfValue = formatGatewaySelfSummary(params.gatewaySelf);
   const gatewayValue =
@@ -195,7 +209,7 @@ export function buildStatusOverviewSurfaceRows(params: {
           : decorateWarn(reachText)
     }${
       params.gatewayReachable && !params.remoteUrlMissing && authText ? ` · ${authText}` : ""
-    }${gatewaySelfValue ? ` · ${gatewaySelfValue}` : ""}`;
+    }${startHint ? ` · ${startHint}` : ""}${gatewaySelfValue ? ` · ${gatewaySelfValue}` : ""}`;
   const dashboardUrl =
     params.advertisedControlUiLinks?.httpUrl ??
     ((params.cfg.gateway?.controlUi?.enabled ?? true)

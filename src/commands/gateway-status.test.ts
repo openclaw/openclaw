@@ -452,6 +452,93 @@ describe("gateway-status command", () => {
     });
   });
 
+  it.each([undefined, 19080])(
+    "suggests starting the local gateway with the selected port (port=%s)",
+    async (port) => {
+      await withEnvAsync(
+        { OPENCLAW_PROFILE: undefined, OPENCLAW_CONTAINER_HINT: undefined },
+        async () => {
+          readBestEffortConfig.mockResolvedValueOnce(localGatewayConfig());
+          probeGateway.mockImplementation(async (opts: { url: string }) => ({
+            ...createUnreachableGatewayProbe(opts.url, "connect ECONNREFUSED 127.0.0.1:18789"),
+            connectSocketCode: "ECONNREFUSED",
+          }));
+          await expect(
+            gatewayStatusCommand(
+              { timeout: "1000", ...(port === undefined ? {} : { port: String(port) }) },
+              capture.runtime,
+            ),
+          ).rejects.toThrow("__exit__:1");
+          expect(capture.runtimeLogs.join("\n")).toContain(
+            port === undefined
+              ? "Start it with `openclaw gateway run`."
+              : `Start it with \`openclaw gateway run --port ${port}\`.`,
+          );
+          expect(capture.runtimeLogs.join("\n")).not.toContain(
+            "for an installed background service",
+          );
+        },
+      );
+    },
+  );
+
+  it.each([
+    {
+      name: "refused explicit url targets",
+      config: () => undefined,
+      opts: { timeout: "1000", url: "ws://gateway-host:28789", token: "explicit-token" },
+      exits: false,
+      tunnelFails: false,
+    },
+    {
+      name: "an incidental local target in remote mode",
+      config: () => makeRemoteGatewayConfig("wss://remote.example:18789"),
+      opts: { timeout: "1000" },
+      exits: true,
+      tunnelFails: true,
+    },
+    {
+      name: "an explicit port in remote mode",
+      config: () => makeRemoteGatewayConfig("wss://remote.example:18789"),
+      opts: { timeout: "1000", port: "19080" },
+      exits: true,
+      tunnelFails: false,
+    },
+    {
+      name: "an explicit port with an unset gateway mode",
+      config: () => ({}),
+      opts: { timeout: "1000", port: "19080" },
+      exits: true,
+      tunnelFails: false,
+    },
+  ])("does not suggest a local start for $name", async ({ config, opts, exits, tunnelFails }) => {
+    const buildConfig = config();
+    if (buildConfig) {
+      readBestEffortConfig.mockResolvedValueOnce(buildConfig);
+    }
+    if (tunnelFails) {
+      startSshPortForward.mockRejectedValueOnce(new Error("ssh: connect refused"));
+    }
+    probeGateway.mockImplementation(async (probeOpts: { url: string }) =>
+      probeOpts.url.includes("127.0.0.1") && !buildConfig
+        ? mocks.successfulProbe(probeOpts.url)
+        : {
+            ...createUnreachableGatewayProbe(
+              probeOpts.url,
+              `connect ECONNREFUSED ${new URL(probeOpts.url).host}`,
+            ),
+            connectSocketCode: "ECONNREFUSED",
+          },
+    );
+    const command = gatewayStatusCommand(opts, capture.runtime);
+    if (exits) {
+      await expect(command).rejects.toThrow("__exit__:1");
+    } else {
+      await command;
+    }
+    expect(capture.runtimeLogs.join("\n")).not.toContain("for an installed background service");
+  });
+
   it("does not replace an unresolved local token SecretRef with OPENCLAW_GATEWAY_TOKEN", async () => {
     await withEnvAsync(
       {

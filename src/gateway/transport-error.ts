@@ -159,6 +159,16 @@ export function isGatewayUnreachableSocketError(error: Error): boolean {
   return code !== undefined && GATEWAY_UNREACHABLE_SOCKET_CODES.has(code);
 }
 
+export function shouldSuggestLocalGatewayStart(params: {
+  socketCode?: string;
+  requestDispatched?: boolean;
+  localTarget: boolean;
+}): boolean {
+  return (
+    params.localTarget && params.requestDispatched !== true && params.socketCode === "ECONNREFUSED"
+  );
+}
+
 export function createGatewayUnreachableTransportError(params: {
   cause: Error;
   connectionDetails: GatewayConnectionDetails;

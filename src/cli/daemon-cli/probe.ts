@@ -112,6 +112,7 @@ export async function probeGatewayStatus(opts: {
   token?: string;
   password?: string;
   config?: OpenClawConfig;
+  localStartupEligible?: boolean;
   tlsFingerprint?: string;
   timeoutMs: number;
   signal?: AbortSignal;
@@ -123,6 +124,10 @@ export async function probeGatewayStatus(opts: {
   onRecentCrashes?: (crashes: readonly GatewayCrashRecord[]) => void;
 }) {
   const kind = opts.requireRpc ? "read" : "connect";
+  const localTarget =
+    !opts.urlOverride &&
+    opts.url !== process.env.OPENCLAW_GATEWAY_URL?.trim() &&
+    (opts.localStartupEligible ?? resolveGatewayProbeTarget(opts.config ?? {}).mode !== "remote");
   let auth: GatewayProbeAuthSummary | undefined;
   let server: GatewayProbeServerSummary | undefined;
   let eventLoop: HelloOk["snapshot"]["health"]["eventLoop"] | undefined;
@@ -237,6 +242,9 @@ export async function probeGatewayStatus(opts: {
       ok: false,
       kind,
       ...(result.gatewayReached ? { gatewayReached: true as const } : {}),
+      ...(result.connectSocketCode
+        ? { connectSocketCode: result.connectSocketCode, localTarget }
+        : {}),
       ...(result.error === "timeout" && !result.close ? { timedOut: true as const } : {}),
       capability: auth?.capability,
       auth,
@@ -262,6 +270,15 @@ export async function probeGatewayStatus(opts: {
         : {}),
       ...(isGatewayTransportError(err) && err.kind === "timeout"
         ? { timedOut: true as const }
+        : {}),
+      ...(isGatewayTransportError(err) && err.socketCode
+        ? {
+            connectSocketCode: err.socketCode,
+            localTarget,
+            ...(err.requestDispatched !== undefined
+              ? { requestDispatched: err.requestDispatched }
+              : {}),
+          }
         : {}),
       ...(auth ? { auth, capability: auth.capability } : {}),
       ...(server ? { server, ...(server.version != null ? { version: server.version } : {}) } : {}),
