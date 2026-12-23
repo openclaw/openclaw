@@ -1,7 +1,10 @@
 import { findNormalizedProviderValue } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
-import { normalizePluginsConfig } from "../../../plugins/config-state.js";
+import {
+  normalizePluginsConfig,
+  resolveEffectivePluginActivationState,
+} from "../../../plugins/config-state.js";
 import {
   resolveOfficialExternalProviderContractPluginIds,
   resolveOfficialExternalProviderPluginIds,
@@ -31,7 +34,12 @@ function filterMoonshotEnvDiscovery(
     return pluginIds;
   }
   const plugins = normalizePluginsConfig(cfg.plugins);
-  if (plugins.entries.kimi?.enabled === false || plugins.deny.includes("kimi")) {
+  const kimi = resolveEffectivePluginActivationState({
+    id: "kimi",
+    origin: "global",
+    config: plugins,
+  });
+  if (!kimi.enabled || plugins.allow.includes("moonshot")) {
     return pluginIds;
   }
   const providerIds = selectedProviderIds ?? collectConfiguredModelProviderSelectionIds(cfg);
@@ -41,7 +49,7 @@ function filterMoonshotEnvDiscovery(
     .filter((value): value is string => Boolean(value));
   const kimiConfigured =
     endpoints.length === 0
-      ? selected.length > 0 || plugins.entries.kimi !== undefined
+      ? selected.length > 0 || kimi.explicitlyEnabled || plugins.entries.kimi !== undefined
       : endpoints.some((baseUrl) => {
           const url = URL.parse(baseUrl);
           return (

@@ -57,6 +57,9 @@ describe("Doctor plugin installation intent", () => {
     { plugins: { entries: { Kimi: { enabled: true } } }, model: undefined, moonshot: false },
     { plugins: { entries: { Kimi: { enabled: false } } }, model: "kimi/k3", moonshot: true },
     { plugins: { deny: ["Kimi"] }, model: "kimi/k3", moonshot: true },
+    { plugins: { allow: ["Kimi"] }, model: undefined, moonshot: false },
+    { plugins: { allow: ["Moonshot"] }, model: "kimi/k3", moonshot: true },
+    { plugins: { allow: ["kimi", "moonshot"] }, model: "kimi/k3", moonshot: true },
   ])("respects case-insensitive Kimi plugin settings: $plugins", ({ plugins, model, moonshot }) => {
     const cfg = { plugins, agents: { defaults: { model } } };
     const env = { KIMI_API_KEY: "test-shared-key" };
@@ -68,9 +71,19 @@ describe("Doctor plugin installation intent", () => {
     );
   });
 
+  it("does not let an excluded Kimi profile claim the shared key", () => {
+    const cfg: OpenClawConfig = {
+      plugins: { allow: ["moonshot", "groq"] },
+      auth: { profiles: { coding: { provider: "kimi-coding", mode: "api_key" } } },
+    };
+    const env = { KIMI_API_KEY: "test-shared-key" };
+    expect(collectConfiguredPluginIds(cfg, env)).toContain("moonshot");
+    expect(collectConfiguredWebSearchPluginIds(cfg, env, "selected")).toContain("moonshot");
+  });
+
   it("prefers a self-hosted endpoint over a leftover Kimi Coding auth alias", () => {
     const cfg: OpenClawConfig = {
-      plugins: { entries: { kimi: { enabled: true } } },
+      plugins: { allow: ["kimi"], entries: { kimi: { enabled: true } } },
       models: { providers: { kimi: { baseUrl: "https://models.example.test/v1", models: [] } } },
       auth: { profiles: { old: { provider: "kimi-coding", mode: "api_key" } } },
     };
