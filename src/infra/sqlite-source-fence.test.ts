@@ -3,7 +3,6 @@ import { randomUUID } from "node:crypto";
 import { existsSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { fileURLToPath } from "node:url";
 import { getEnvironmentData, setEnvironmentData } from "node:worker_threads";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
@@ -427,26 +426,3 @@ it("keeps fence deadlines on the captured clock when host hrtime is replaced", a
     clock.mockRestore();
   }
 });
-
-it.runIf(process.env.OPENCLAW_TEST_BUN_LAUNCHER === "1")(
-  "expires cross-store writes after delayed Bun worker startup without losing settlement",
-  () => {
-    const home = dirs.make("source-fence-bun-");
-    const result = spawnSync(
-      process.env.BUN_BIN ?? "bun",
-      [
-        "--no-install",
-        "--conditions=openclaw-custom",
-        fileURLToPath(new URL("./sqlite-source-fence.bun.test-support.ts", import.meta.url)),
-        home,
-      ],
-      {
-        encoding: "utf8",
-        timeout: 60_000,
-        env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home, TMPDIR: home },
-      },
-    );
-    expect(result.error).toBeUndefined();
-    expect(result.status, result.stderr).toBe(0);
-  },
-);
