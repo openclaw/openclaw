@@ -336,7 +336,10 @@ export async function runCampaignUpdate(params: {
     if (!isCurrent()) {
       return "failed";
     }
-    if (!sentinel || !isPendingControlPlaneUpdateRestartSentinel(sentinel.payload)) {
+    if (
+      outcome.result.reason !== "restart-pending" &&
+      (!sentinel || !isPendingControlPlaneUpdateRestartSentinel(sentinel.payload))
+    ) {
       await writeRestartSentinelIfUnchanged({
         payload: {
           ...buildUpdateRestartSentinelPayload({

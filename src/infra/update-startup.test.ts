@@ -1267,6 +1267,35 @@ describe("update-startup", () => {
     });
   });
 
+  it("preserves the pending restart notice when a scheduled update skips", async () => {
+    mockPackageUpdateStatus("beta", "2.0.0-beta.1");
+    const { readRestartSentinelSnapshot } = await import("./restart-sentinel.js");
+    const { deferGatewayRestartUntilIdle } = await import("./restart.js");
+    await writeRestartSentinel({
+      kind: "config-patch",
+      status: "ok",
+      ts: Date.now(),
+      sessionKey: "agent:main:main",
+      message: "Configuration applied",
+    });
+    const original = await readRestartSentinelSnapshot();
+    const pending = deferGatewayRestartUntilIdle({ getPendingCount: () => 1 });
+    try {
+      await runAutoUpdateCheckWithDefaults({ cfg: autoConfig() });
+      expectNoCalls(prepare, restart, triage);
+      expect(listUpdateRuns()[0]).toMatchObject({
+        trigger: "campaign",
+        status: "skipped",
+        reason: "restart-pending",
+        origin: expect.objectContaining({ nextAction: expect.stringContaining("restart") }),
+      });
+      expect(getUpdateSchedule()?.campaign).toBeUndefined();
+      expect(await readRestartSentinelSnapshot()).toEqual(original);
+    } finally {
+      pending.cancel();
+    }
+  });
+
   it("refuses a scheduled update before preparing when OPENCLAW_NO_RESPAWN blocks its restart", async () => {
     mockPackageUpdateStatus("beta", "2.0.0-beta.1");
     supervisor.mockReturnValue("systemd");
