@@ -12,7 +12,10 @@ import { isGatewayRestartDrainError } from "../../process/gateway-work-admission
 import { errorShapeFromError } from "../error-shape.js";
 import { formatForLog } from "../ws-log.js";
 import { ACTIVE_LEAF_CHANGED_ERROR_REASON } from "./chat-send-active-leaf.js";
-import { SESSION_SETTINGS_CHANGED_ERROR_REASON } from "./chat-send-session-settings.js";
+import {
+  SESSION_SETTINGS_CHANGED_ERROR_REASON,
+  SESSION_SETTINGS_CHANGED_MESSAGE,
+} from "./chat-send-session-settings.js";
 import { respondError } from "./response.js";
 import type { GatewayRequestContext, GatewayRequestHandlerOptions } from "./types.js";
 
@@ -102,7 +105,7 @@ export function respondChatSendAdmissionError(
       ErrorCodes.INVALID_REQUEST,
       reason === ACTIVE_LEAF_CHANGED_ERROR_REASON
         ? "active branch changed; review and retry"
-        : "Session settings changed before send. Retry.",
+        : SESSION_SETTINGS_CHANGED_MESSAGE,
       { details: { reason } },
     );
   }

@@ -2,6 +2,7 @@ import type {
   InternalGetReplyOptions,
   ReplySessionBinding,
 } from "../../auto-reply/reply/get-reply.types.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
 import { createAbortError } from "../../infra/abort-signal.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { adoptExecRequestSession } from "../../infra/exec-request-context.js";
@@ -78,6 +79,7 @@ export function createChatSendSessionInitialization(params: {
   sessionKey: string;
   agentId: string;
   needsCreationBinding: boolean;
+  assertAdoptedSessionSettings: (entry: SessionEntry) => void;
   authorization: GatewayRequestHandlerOptions["sessionMutationAuthorization"];
   getSessionInitializationOptions: () => Pick<
     InternalGetReplyOptions,
@@ -114,8 +116,14 @@ export function createChatSendSessionInitialization(params: {
           },
           ...(authorization.adoptConcurrentSessionCreation
             ? {
-                adoptConcurrentSessionCreation: () =>
-                  authorization.adoptConcurrentSessionCreation!(target),
+                adoptConcurrentSessionCreation: async (entry: SessionEntry) => {
+                  params.assertAdoptedSessionSettings(entry);
+                  await authorization.adoptConcurrentSessionCreation!({
+                    ...target,
+                    sessionId: entry.sessionId,
+                    lifecycleRevision: entry.lifecycleRevision,
+                  });
+                },
               }
             : {}),
         }

@@ -537,8 +537,10 @@ export type SessionMutationAuthorization = {
   adoptConcurrentSessionCreation?: (target: {
     sessionKey: string;
     agentId: string;
+    sessionId: string;
+    lifecycleRevision?: string;
   }) => Promise<void>;
-  adoptCreatedChatTarget?: () => void;
+  adoptCreatedChatTarget?: (expected: { sessionId: string; lifecycleRevision?: string }) => void;
   recordCreatedSession?: (target: {
     entry?: import("../../config/sessions/types.js").SessionEntry;
     agentId: string;

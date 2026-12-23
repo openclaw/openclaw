@@ -720,7 +720,7 @@ async function initSessionStateAttemptLocked(
       : undefined;
   let bindSessionCreation = params.bindSessionCreation;
   if (entry && bindSessionCreation && params.adoptConcurrentSessionCreation) {
-    await params.adoptConcurrentSessionCreation();
+    await params.adoptConcurrentSessionCreation(entry);
     bindSessionCreation = undefined;
   }
   const committed = await measureDiagnosticsTimelineSpan("reply.session.commit", () => {

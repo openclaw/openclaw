@@ -9,6 +9,7 @@ import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { finalizeInboundContext } from "../auto-reply/reply/inbound-context.js";
 import { initSessionState } from "../auto-reply/reply/session.js";
 import { prepareQualifiedSessionEntryTarget } from "../config/sessions/session-accessor.entry.js";
+import { loadExactSessionEntryReadOnly } from "../config/sessions/session-accessor.js";
 import {
   listSessionPendingInputs,
   stageSessionPendingInput,
@@ -690,15 +691,16 @@ it.each(["role", "agent", "sandbox", "unprepared-role"] as const)(
 );
 
 it.each([
-  { creator: "sender", refusal: undefined },
-  { creator: "another profile", refusal: "for this connection" },
-  { creator: "sharing", refusal: "session changed before chat.send" },
+  { creator: "sender", incarnation: "created", refusal: undefined },
+  { creator: "another profile", incarnation: "created", refusal: "session changed" },
+  { creator: "sharing", incarnation: "created", refusal: "session changed" },
+  { creator: "sender", incarnation: "replaced", refusal: "session changed" },
 ] as const)(
-  "chat.send admitted for an absent session adopts a $creator creation only when it may write there",
-  ({ creator, refusal }) =>
+  "chat.send admitted for an absent session with write access to others adopts a $creator creation ($incarnation)",
+  ({ creator, incarnation, refusal }) =>
     withOpenClawTestState({ scenario: "minimal" }, async () => {
       const cfg = rolePolicyConfig();
-      const client = roleClient("view", "concurrent-sender");
+      const client = roleClient("write", "concurrent-sender");
       const senderId = client.authenticatedUserProfile!.profileId;
       const otherId = ensureProfileForEmail("concurrent-other@example.test").id;
       const authorization = await authorize(client, session, () => cfg);
@@ -707,13 +709,19 @@ it.each([
       replaceSessionEntrySync(session, {
         sessionId: "concurrent",
         updatedAt: 1,
+        visibility: "shared",
         createdActor: createdActor(creator === "another profile" ? otherId : senderId),
       });
       if (creator === "sharing") {
         await addSessionMember(session, { identityId: otherId, addedBy: senderId });
       }
+      const created = loadExactSessionEntryReadOnly(session)!.entry;
       expect(() => authorization.assertCurrent()).toThrow("session changed before chat.send");
-      const adoption = authorization.adoptConcurrentSessionCreation!(session);
+      const adoption = authorization.adoptConcurrentSessionCreation!({
+        ...session,
+        sessionId: incarnation === "replaced" ? "earlier-session" : created.sessionId,
+        lifecycleRevision: created.lifecycleRevision,
+      });
       if (refusal) {
         await expect(adoption).rejects.toThrow(refusal);
         expect(() => authorization.assertCurrent()).toThrow("session changed before chat.send");

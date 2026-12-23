@@ -1,9 +1,11 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ErrorShape } from "../../packages/gateway-protocol/src/index.js";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import {
   getSessionActorStorageBinding,
   runWithSessionActorStorage,
 } from "../config/sessions/session-actor-storage-binding.js";
+import { sessionCreatorProfileId } from "../config/sessions/session-entry-provenance.js";
 import type { SessionPendingInputAuthorityFacts } from "../config/sessions/session-pending-input-authority.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createAuthorizationFactReporter } from "../logging/authorization-facts.js";
@@ -15,6 +17,7 @@ import {
   resolveGatewayOperatorRoleActor,
 } from "./operator-role-policy.js";
 import type { SessionMutationAuthorization } from "./server-methods/types.js";
+import { prepareSessionCreatorProfile } from "./session-creator.js";
 import * as methods from "./session-method-policy.js";
 import { SessionMutationAuthorizationChangedError } from "./session-mutation-authorization-error.js";
 import { createSessionParticipationAuthorization } from "./session-participation-authorization.js";
@@ -46,6 +49,7 @@ import {
   authorizeSessionMutationTargetPolicy,
   hiddenSessionNotFound,
   resolveIncognitoSessionSharingTarget,
+  isSessionSharingOwnerEquivalent,
   sharingIdentity,
   type SessionSharingTarget,
 } from "./session-sharing-policy.js";
@@ -418,7 +422,7 @@ export function resolveSessionMutationAuthorization(
     supplied?: typeof committingFacts,
     currentTalkTarget?: PreparedTalkSessionTarget,
     bindSessionIdentity = true,
-    adoptCreatedTarget = false,
+    adoptCreatedTarget?: { sessionId: string; lifecycleRevision?: string },
   ): void => {
     const prepared = committingFacts ?? supplied;
     if (!prepared && !consuming.sharing && params.preparedTargets) {
@@ -494,6 +498,22 @@ export function resolveSessionMutationAuthorization(
       current.canonicalKey === expected.absentTarget.canonicalKey &&
       current.storePath === expected.absentTarget.storePath
     ) {
+      const senderActor = resolveGatewayOperatorRoleActor(params.client);
+      const sender = sharingIdentity(params.client, senderActor);
+      const creatorId = sessionCreatorProfileId(current.entry.createdActor);
+      if (
+        !(sender
+          ? prepareSessionCreatorProfile(
+              sender.id,
+              params.client?.preparedSessionProfile?.aliases ?? new Set(),
+            )(current.entry.createdActor)
+          : isSessionSharingOwnerEquivalent(params.client, senderActor) &&
+            (creatorId === undefined || creatorId === GATEWAY_OWNER_PROFILE_ID)) ||
+        (current.entry.sessionId?.trim() || null) !== adoptCreatedTarget.sessionId ||
+        current.entry.lifecycleRevision !== adoptCreatedTarget.lifecycleRevision
+      ) {
+        throw targetChanged(targetRef.sessionKey);
+      }
       const adopted: AuthorizedSessionMutationTarget = {
         ...expected,
         resolved: {
@@ -809,7 +829,10 @@ export function resolveSessionMutationAuthorization(
     },
     ...(chatTarget
       ? {
-          adoptCreatedChatTarget: () => {
+          adoptCreatedChatTarget: (adoptedIdentity: {
+            sessionId: string;
+            lifecycleRevision?: string;
+          }) => {
             const currentCfg = params.context.getRuntimeConfig();
             withSelectedStorage(() =>
               assertTargetCurrent(
@@ -820,7 +843,7 @@ export function resolveSessionMutationAuthorization(
                 undefined,
                 undefined,
                 true,
-                true,
+                adoptedIdentity,
               ),
             );
           },
