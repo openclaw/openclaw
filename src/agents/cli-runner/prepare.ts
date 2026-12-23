@@ -1500,7 +1500,12 @@ async function prepareCliRunContextWithinReadFence(
             promptContribution,
             preparedTtsPreferences: params.preparedTtsPreferences,
             preparedSessionEntry: params.sessionEntry,
-            requester: { operatorAuthority, senderIsOwner: params.senderIsOwner },
+            requester: {
+              operatorAuthority,
+              senderIsOwner: params.senderIsOwner,
+              operationalRunInstance: (params.admittedRunContext ?? params.preparedRunAdmission)
+                ?.operationalRunInstance,
+            },
             workspaceDir,
             cwd,
             config: params.config,
