@@ -37,7 +37,7 @@ connection.
    reads) when the chat's tool policy allows them. Tools that change files or
    state stay defined so the prompt prefix does not change, but calls to them
    are refused. Codex harness sessions are the exception: their side thread
-   keeps the parent thread's native tools (see below).
+   can keep the parent thread's native tools (see below).
 4. Delivers the answer as a live side result, not a normal assistant message.
 5. Never writes the question, answer, or tool calls to session history or
    `chat.history`.
@@ -68,7 +68,7 @@ For Codex harness sessions, BTW forks the active Codex app-server thread into
 an ephemeral child thread instead of running a separate provider call. This
 keeps Codex OAuth and native tool/thread behavior intact, and the forked
 thread keeps the parent thread's current approval policy, sandbox, and native
-tool surface. The forked thread gets a boundary prompt telling the model that
+tool surface by default. When the agent's tool policy limits tools, the side question is answered without tools. Sender- or conversation-specific restrictions can still cause refusal. The forked thread gets a boundary prompt telling the model that
 everything before it is inherited reference context, not active instructions,
 and that only messages after the boundary are live. `/btw` requires an
 existing Codex thread; send a normal message first. Images attached to the
