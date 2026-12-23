@@ -536,10 +536,12 @@ export async function showDetail(
   aside.append(connections, files);
   if (!history) {
     files.open = true;
-    filePanel.prepend(
+    const retry = el("div", undefined, "knowledge-file-actions");
+    retry.append(
       failure(historyError),
       button(t("knowledge.common.retry"), () => void load()),
     );
+    filePanel.prepend(retry);
   }
   if (r.kind === "page") {
     const sources = sourcesRail(ui, result, r.type, id, n);
