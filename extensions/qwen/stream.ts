@@ -349,6 +349,11 @@ function setThinkingEnabled(
   enabled: boolean,
 ) {
   if (selection.format === "qwen-chat-template") {
+    delete payload.enable_thinking;
+    // Restoring an off alias must not recreate an explicitly cleared template.
+    if (payload.chat_template_kwargs === null) {
+      return;
+    }
     const template = setQwenChatTemplateThinking(payload, enabled);
     if (
       !enabled ||
@@ -359,7 +364,6 @@ function setThinkingEnabled(
     ) {
       delete template.reasoning_effort;
     }
-    delete payload.enable_thinking;
   } else {
     payload.enable_thinking = enabled;
   }

@@ -88,13 +88,21 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
     // A disabled alias follows the same mandatory minimum as an explicit off selection.
     const offTarget = resolveZaiReasoningEffort(ctx.modelId, "off");
     const target = disabled ? offTarget : (mapped ?? reasoningEffort);
-    const turnOff = disableThinking || (disabled && !target);
     // Only the encoder knows whether this route accepted a scalar off value.
     // Restore that decision if a hook edits or replaces the request.
     let offEffort: string | false | undefined;
     const effort =
       target &&
       (allowed.findLast((tier) => tiers.indexOf(tier) <= tiers.indexOf(target)) ?? allowed[0]);
+    // When no native tier is admitted, the generated switch must agree with
+    // an accepted disabled override. Mandatory routes retain their minimum.
+    const turnOff =
+      disableThinking ||
+      (disabled && !target) ||
+      (reasoningEffort !== undefined &&
+        !offTarget &&
+        !effort &&
+        (override === "none" || override === "off"));
     return streamWithPayloadPatch(
       streamFn,
       model,
