@@ -1,5 +1,7 @@
+import { normalizeOptionalStringifiedId } from "@openclaw/normalization-core/string-coerce";
 import { Type, type Static } from "typebox";
 import { GatewayProtocolRequestTimeoutError } from "../../../packages/gateway-client/src/protocol-request.js";
+import { resolveSessionConversationRef } from "../../channels/plugins/session-conversation.js";
 import {
   boundSessionTranscriptSearchSnippet,
   compareSessionTranscriptSearchHits,
@@ -15,7 +17,11 @@ import { isGatewayTransportError } from "../../gateway/transport-error.js";
 import { jsonUtf8Bytes } from "../../infra/json-utf8-bytes.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { renderCreatorReadAudienceRefusal } from "../../plugin-sdk/session-visibility-internal.js";
-import { isIncognitoSessionKey, parseAgentSessionKey } from "../../routing/session-key.js";
+import {
+  isIncognitoSessionKey,
+  parseAgentSessionKey,
+  parseThreadSessionSuffix,
+} from "../../routing/session-key.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import { optionalPositiveIntegerSchema, requesterProfileSchema } from "../schema/typebox.js";
 import { getSessionReadInvocationPolicy } from "../session-read-invocation-policy.js";
@@ -221,7 +227,27 @@ function capSearchHits(
   return { items: selected, truncated: false };
 }
 
+function matchesRecoveryThread(
+  key: string,
+  bound: string | number | undefined,
+  origin: string | number | null | undefined,
+): boolean {
+  if (bound == null && origin == null) {
+    return true;
+  }
+  const thread = normalizeOptionalStringifiedId(bound ?? origin);
+  if (!thread || (origin != null && thread !== normalizeOptionalStringifiedId(origin))) {
+    return false;
+  }
+  const route = resolveSessionConversationRef(key, { bundledFallback: false });
+  const routedThread = route?.threadId ?? parseThreadSessionSuffix(key).threadId;
+  return routedThread
+    ? routedThread === thread
+    : route?.kind === "channel" && route.rawId === thread;
+}
+
 export function createSessionsSearchTool(opts?: {
+  agentThreadId?: string | number;
   agentId?: string;
   agentSessionKey?: string;
   sessionReadScopeKey?: string;
@@ -291,6 +317,11 @@ export function createSessionsSearchTool(opts?: {
             isIncognitoSessionKey(key) ||
             (opts?.agentId && opts.agentId !== parsed.agentId) ||
             (caller && (caller.sessionKey !== key || caller.agentId !== parsed.agentId)) ||
+            !matchesRecoveryThread(
+              key,
+              opts?.agentThreadId,
+              caller?.requesterOrigin?.messageThreadId,
+            ) ||
             (opts?.sessionReadScopeKey !== undefined && opts.sessionReadScopeKey !== key) ||
             inherited?.sessionReadAgentOnly ||
             (inherited?.sessionReadScopeKey !== undefined && inherited.sessionReadScopeKey !== key)

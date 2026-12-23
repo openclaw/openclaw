@@ -9,7 +9,13 @@ import type { callGateway as gatewayCall } from "../../gateway/call.js";
 import { waitForGatewayDispatch } from "../../gateway/server-in-process-dispatch.js";
 import { GatewayTransportError } from "../../gateway/transport-error.js";
 import { createSessionVisibilityChecker } from "../../plugin-sdk/session-visibility.js";
-import { buildAgentPeerSessionKey } from "../../routing/session-key.js";
+import {
+  captureActivePluginRegistrySnapshot,
+  restoreActivePluginRegistrySnapshot,
+  setActivePluginRegistry,
+} from "../../plugins/runtime.js";
+import { buildAgentPeerSessionKey, resolveThreadSessionKeys } from "../../routing/session-key.js";
+import { createSessionConversationTestRegistry } from "../../test-utils/session-conversation-registry.js";
 import { finalizeAgentTools } from "../agent-tools.finalize.js";
 import { wrapToolWithSessionReadInvocationPolicy } from "../session-read-invocation-policy.js";
 import { describeSessionLinkRule } from "../tool-description-presets.js";
@@ -260,6 +266,71 @@ describe("sessions_search tool", () => {
     });
     expectSearch(requests, "main", ["global"]);
   });
+
+  it("refuses a shared channel transcript when the caller is in a thread", async () => {
+    const route = (threadId: string) =>
+      resolveThreadSessionKeys({
+        baseSessionKey: "agent:main:clickclack:channel:channel:alpha",
+        threadId,
+        useSuffix: false,
+      }).sessionKey;
+    const sessionKey = route("one");
+    expect(route("two")).toBe(sessionKey);
+    const requests: CallGatewayRequest[] = [];
+    const tool = createTool({
+      agentSessionKey: sessionKey,
+      requests,
+      results: [hit({ sessionKey })],
+    });
+    await withGatewayToolCallerIdentity(
+      { agentId: "main", sessionKey, requesterOrigin: { sessionKey, messageThreadId: "one" } },
+      async () => {
+        expect((await search(tool, { recoverCurrent: true })).details).toMatchObject({
+          status: "forbidden",
+        });
+        expect(requests).toEqual([]);
+        expect((await search(tool, { sessionKey: "current" })).details).toMatchObject({
+          results: [{ messageId: "message-1" }],
+        });
+      },
+    );
+    expectSearch(requests, "main", [sessionKey]);
+  });
+
+  it.each([
+    [topic, 31],
+    ["agent:main:discord:channel:4321", "4321"],
+    ["agent:main:slack:channel:alpha:thread:3.21", "3.21"],
+  ] as const)(
+    "checks the active thread against its routed key: %s",
+    async (sessionKey, threadId) => {
+      const registry = captureActivePluginRegistrySnapshot();
+      try {
+        setActivePluginRegistry(createSessionConversationTestRegistry());
+        const requests: CallGatewayRequest[] = [];
+        const tool = createTool({
+          agentSessionKey: sessionKey,
+          requests,
+          results: [hit({ sessionKey })],
+        });
+        const recover = (messageThreadId: string | number) =>
+          withGatewayToolCallerIdentity(
+            { agentId: "main", sessionKey, requesterOrigin: { sessionKey, messageThreadId } },
+            () => search(tool, { recoverCurrent: true }),
+          );
+        expect((await recover("other")).details).toMatchObject({ status: "forbidden" });
+        expect(requests).toEqual([]);
+        expect((await recover(threadId)).details).toMatchObject({
+          results: [{ messageId: "message-1" }],
+        });
+        expect(requests.map((r) => r.params)).toEqual([
+          { agentId: "main", sessionKeys: [sessionKey], query: "text", limit: 5 },
+        ]);
+      } finally {
+        restoreActivePluginRegistrySnapshot(registry);
+      }
+    },
+  );
 
   it("rejects mismatched caller and inherited restrictions before retrieval", async () => {
     const requests: CallGatewayRequest[] = [];
