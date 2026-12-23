@@ -49,6 +49,7 @@ import { projectChatDisplayMessages } from "../chat-display-projection.js";
 import { createChatRunState } from "../server-chat-state.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import * as sessionLifecycleState from "../session-lifecycle-state.js";
+import { claimRpcSourceForTest } from "../test-helpers.rpc-source.js";
 import { broadcastChatDelta } from "./chat-broadcast.js";
 import {
   createChatSendDispatchErrorLifecycle,
@@ -700,7 +701,18 @@ describe("createChatSendDispatchErrorLifecycle", () => {
 
   it.each([
     { reason: new Error("restart interrupted dispatch"), stopReason: undefined },
-    { reason: createAgentRunRestartAbortError(), stopReason: "restart" },
+    { reason: createAgentRunRestartAbortError(), stopReason: "restart", replay: true },
+    {
+      reason: Object.assign(createAgentRunRestartAbortError(), { abortCause: "reset" }),
+      backend: true,
+      stopReason: "aborted",
+    },
+    {
+      reason: Object.assign(createAgentRunRestartAbortError(), { abortCause: "reset" }),
+      backend: true,
+      stopReason: undefined,
+      rejection: "preparation",
+    },
     { reason: createAgentRunDirectAbortError("reset"), stopReason: "aborted" },
     {
       reason: createAgentRunDirectAbortError("reset"),
@@ -721,7 +733,7 @@ describe("createChatSendDispatchErrorLifecycle", () => {
     },
   ])(
     "classifies dispatch rejection from typed cancellation: $stopReason, refusal: $refusal, rejection: $rejection",
-    async ({ reason, stopReason, refusal, rejection }) => {
+    async ({ reason, stopReason, refusal, rejection, replay, backend }) => {
       const registration = registerRpcSourceForTest({
         runId: "signal-only-dispatch-rejection",
         sessionId: "sess-main",
@@ -738,6 +750,9 @@ describe("createChatSendDispatchErrorLifecycle", () => {
         }
       });
       recorder.waitForPendingInputSettlement = settle;
+      const relinquish = vi.fn();
+      recorder.relinquishPendingInput = relinquish;
+      recorder.getPendingInputMessage = () => recorder.message;
       const injectionDisposition = createChatSendInjectionDisposition(
         {
           controllerInput: registration.entry.input,
@@ -758,7 +773,20 @@ describe("createChatSendDispatchErrorLifecycle", () => {
           }),
         });
       }
+      const cancel = vi.fn();
+      if (backend) {
+        await claimRpcSourceForTest(registration.entry);
+        const operation = expectDefined(
+          registration.entry.input.claim?.operation,
+          "claimed operation",
+        );
+        operation.attachBackend({ kind: "embedded", cancel, isStreaming: () => false });
+      }
       registration.controller.abort(reason);
+      if (backend) {
+        expect(cancel).toHaveBeenCalledWith("restart");
+        expect(registration.controller.signal.reason).toBe(reason);
+      }
       const chatRunState = createChatRunState();
       const dedupe = new Map();
       const broadcast = vi.fn();
@@ -815,6 +843,7 @@ describe("createChatSendDispatchErrorLifecycle", () => {
       await lifecycle.handleError(failure);
       await lifecycle.finalize();
       expect(settle).toHaveBeenCalledTimes(refusal ? 1 : 0);
+      expect(relinquish).toHaveBeenCalledTimes(replay ? 1 : 0);
       expect(persist).toHaveBeenCalledOnce();
       const data = persist.mock.calls[0]?.[0].event.data;
       if (stopReason) {
