@@ -93,8 +93,6 @@ console.log(JSON.stringify({ scratch, cache }));
       const databasePath = path.join(stateDir, "state", "openclaw.sqlite");
       await fs.mkdir(path.dirname(databasePath), { recursive: true });
       await fs.writeFile(databasePath, "child-owned state");
-      // Reproduce the runner's filesystem boundary without privileged chown:
-      // no parent handles exist, and traversal is denied after SUT auth staging.
       await fs.chmod(stateDir, 0);
       const cleanupTempRoot = vi.fn(async () => {
         await expect(fs.stat(databasePath)).rejects.toMatchObject({ code: "EACCES" });
@@ -103,7 +101,6 @@ console.log(JSON.stringify({ scratch, cache }));
       });
       try {
         await expect(fs.stat(databasePath)).rejects.toMatchObject({ code: "EACCES" });
-        // prepareAttempt invokes this after the packaged auth subprocess exits.
         await closeQaRuntimeStores(tempRoot);
         await cleanupQaGatewayTempRoots({ tempRoot, cleanupTempRoot });
         expect(cleanupTempRoot).toHaveBeenCalledOnce();
@@ -140,7 +137,6 @@ console.log(JSON.stringify({ scratch, cache }));
         USERPROFILE: home,
         OPENCLAW_HOME: home,
         OPENCLAW_STATE_DIR: path.join(home, "state"),
-        // Reserve stderr for errors; slow-open warnings depend on host load.
         OPENCLAW_LOG_LEVEL: "error",
         XDG_CONFIG_HOME: path.join(home, "config"),
         XDG_CACHE_HOME: path.join(home, "cache"),
@@ -156,7 +152,6 @@ console.log(JSON.stringify({ scratch, cache }));
     });
     expect(result, result.failureMessage).toMatchObject({ exitCode: 0, stderr: "" });
     expect(result.failureMessage).toBeUndefined();
-    // Check from outside the process: SQLite exit hooks run after cleanup returns.
     await expect(fs.stat(tempRoot)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(fs.stat(stagedBundledPluginsRoot)).rejects.toMatchObject({ code: "ENOENT" });
     expect(JSON.parse(result.stdout)).toEqual({ targetClosed: true, siblingUsable: true });
@@ -215,7 +210,6 @@ console.log(JSON.stringify({ scratch, cache }));
     },
   );
 
-  // Short messages expose cause leaks that padding could hide behind truncation.
   it.each([
     { failedRoots: ["tempRoot"], padding: "" },
     { failedRoots: ["stagedBundledPluginsRoot"], padding: "" },

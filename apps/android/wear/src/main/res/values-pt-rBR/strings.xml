@@ -6,6 +6,7 @@
     <string name="controls" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"Controles"</string>
     <string name="talk" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"Conversar"</string>
     <string name="real_time_audio_failed" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"Falha no áudio do relógio"</string>
+    <string name="live_interrupted" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Outro app assumiu o controle. Toque em Ao vivo para tentar novamente."</string>
     <string name="microphone_permission_required" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Permissão para acessar o microfone necessária"</string>
     <string name="open_settings" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Abrir configurações"</string>
     <string name="dictate" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"Ditar"</string>

@@ -21,7 +21,6 @@ export type PluginInstanceModuleLoaderParams = {
   rootDir: string;
   devSourceRoot?: string | null;
   standalone?: boolean;
-  /** Opted-in development reload recaptures this bundled plugin instead of sharing host code. */
   reloadBundledCode?: boolean;
   bundledReloadSource?: BundledPluginReloadSource;
   pluginSdkResolution?: PluginSdkResolutionPreference;
@@ -29,21 +28,14 @@ export type PluginInstanceModuleLoaderParams = {
   createHostModuleLoader?: () => PluginModuleLoader;
   recoverySourceMap?: (source: string) => string;
   nativeRecovery?: PluginNativeRecovery;
-  /**
-   * Installer-proven identity of an immutable install, set only when the owner registry
-   * is an uncached inspection. Loads with the same identity may share evaluated code.
-   */
   inspectionSourceIdentity?: string;
   inspectionRetention?: InspectionNativeEsmRetention;
-  /**
-   * False when no caller can run plugin state operations through this instance, so bundled
-   * operation modules are never captured for it.
-   */
   stateOperations?: false;
   preparedBundledIdentity?: BundledPluginRuntimeIdentity;
   preparedArtifact?: {
     artifact: PluginGenerationArtifact;
     attachModuleSource: (resolve: (filename: string) => string) => void;
+    hostRoot?: string;
   };
 };
 
@@ -59,8 +51,6 @@ function createRecoverySourceMap(
   return (source: string) => resolve(previous?.(source) ?? source);
 }
 
-// This custody is transferred to another instance. Keep its lexical scope free
-// of the predecessor instance, registry, artifact, and host-loader factory.
 function createSourceModuleRecovery(
   facts: RecoveryLoadFacts,
   recovery: PluginRecoverySource,
@@ -100,7 +90,6 @@ function createSourceModuleRecovery(
   };
 }
 
-/** Transfers a recovery snapshot to a fresh instance and maps its original entry paths. */
 export function preparePluginModuleLoaderRecovery(
   params: PluginInstanceModuleLoaderParams,
   artifact: Pick<

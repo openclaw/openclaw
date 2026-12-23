@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { ApiKeyCredential } from "../../../agents/auth-profiles/types.js";
 import { formatCliCommand } from "../../../cli/command-format.js";
 import { quoteCliArg } from "../../../cli/quote-cli-arg.js";
@@ -30,7 +31,6 @@ import type { AuthChoice, OnboardOptions } from "../../onboard-types.js";
 import { resolveNonInteractiveApiKey } from "../api-keys.js";
 import { applyNonInteractivePluginProviderChoice } from "./auth-choice.plugin-providers.js";
 
-/** Applies a local non-interactive auth choice to the pending OpenClaw config. */
 export async function applyNonInteractiveAuthChoice(params: {
   nextConfig: OpenClawConfig;
   authChoice: AuthChoice;
@@ -62,8 +62,6 @@ export async function applyNonInteractiveAuthChoice(params: {
       return resolved.key;
     }
     if (resolved.source !== "env" || !resolved.envVarName) {
-      // Existing profiles may be reused, but neither serializer may turn their
-      // resolved secret or a literal flag into plaintext when refs were requested.
       const envHint = paramsLocal.envVarName
         ? `Set ${paramsLocal.envVarName} in env and retry`
         : "Set the provider API key env var and retry";
@@ -117,8 +115,6 @@ export async function applyNonInteractiveAuthChoice(params: {
   };
   const legacyChoice = resolveLegacyOnboardAuthChoice(authChoice, providerLookup);
   if (legacyChoice.deprecated) {
-    // Only provider aliases normalize here; the onboarding entry point owns
-    // the separate oauth spelling before local dispatch.
     runtime.log(legacyChoice.deprecated.message);
     authChoice = legacyChoice.authChoice;
   }
@@ -155,8 +151,6 @@ export async function applyNonInteractiveAuthChoice(params: {
     toApiKeyCredential,
   });
   if (pluginProviderChoice !== undefined) {
-    // null means the plugin path handled an error and requested exit; undefined
-    // means no trusted plugin matched and core choices should continue.
     return pluginProviderChoice;
   }
 
@@ -171,8 +165,6 @@ export async function applyNonInteractiveAuthChoice(params: {
 
   if (authChoice === "custom-api-key") {
     try {
-      // Custom provider setup can be optional-key: some local endpoints do not
-      // require auth, but flags and env refs still need validation if present.
       const customAuth = parseNonInteractiveCustomApiFlags(
         {
           baseUrl: opts.customBaseUrl,
@@ -190,9 +182,6 @@ export async function applyNonInteractiveAuthChoice(params: {
         baseUrl: customAuth.baseUrl,
         providerId: customAuth.providerId,
       });
-      // No-auth selection must not resolve ambient credentials: keeping the
-      // env/flag key alive would serialize it next to auth: "none" and crash
-      // the replacement branch (which expects a staged profile).
       const noAuth = resolveCustomProviderNoAuth({
         ...customAuth,
         config: nextConfig,
@@ -219,8 +208,6 @@ export async function applyNonInteractiveAuthChoice(params: {
         resolvedCustomApiKey &&
         (opts.secretInputMode !== "ref" || resolvedCustomApiKey.source !== "profile")
       ) {
-        // Profile ownership stays in the auth store; serializing its resolved
-        // value would expose plaintext and overwrite an existing SecretRef.
         const stored = toStoredSecretInput({
           resolved: resolvedCustomApiKey,
           provider: resolvedProviderId.providerId,
@@ -253,7 +240,12 @@ export async function applyNonInteractiveAuthChoice(params: {
           `Custom provider ID "${resolvedProviderId.providerIdRenamedFrom}" already exists for a different base URL. Using "${result.providerId}".`,
         );
       }
-      if (customApiKeyInput !== undefined && resolvedCustomApiKey?.source !== "profile") {
+      const existingApiKey = baseConfig.models?.providers?.[result.providerId]?.apiKey;
+      if (
+        customApiKeyInput !== undefined &&
+        resolvedCustomApiKey?.source !== "profile" &&
+        !isDeepStrictEqual(customApiKeyInput, existingApiKey)
+      ) {
         const { isSetupCredentialReplacement, saveSetupCredential } =
           await import("../../../system-agent/setup-inference-credentials.js");
         if (
@@ -274,7 +266,7 @@ export async function applyNonInteractiveAuthChoice(params: {
             modelRef: `${result.providerId}/${result.modelId}`,
           });
           return reject(
-            `Replacement credential saved but inactive. Your connection is unchanged. Test and activate it with:\n${formatCliCommand(`openclaw models auth activate ${quoteCliArg(saved.profile.profileId)} --agent ${quoteCliArg(params.target.agentId)}`)}`,
+            `Replacement credential saved but inactive. Your connection is unchanged. If the Gateway is running, stop it first and start it again afterward, even if activation fails. Test and activate the credential with:\n${formatCliCommand(`openclaw models auth activate ${quoteCliArg(saved.profile.profileId)} --agent ${quoteCliArg(params.target.agentId)}`)}`,
           );
         }
       }

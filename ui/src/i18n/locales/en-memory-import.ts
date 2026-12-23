@@ -1,7 +1,6 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Memory views register their English fallback when loaded, keeping this copy off startup.
 const enMemoryImport = {
   memoryImport: {
     unknownCollection: "Memory collection",
@@ -65,7 +64,7 @@ const enMemoryImport = {
       rollbackRejected: "The Gateway rejected the session memory rollback request.",
       reviewRollbackAgent: "Cancel, choose Refresh, and review the destination agent.",
       rollbackUnconfirmed: "Couldn’t confirm the session memory rollback.",
-      checkShortTermMemory: "Check this agent’s short-term memory before making more changes.",
+      checkImportedMemory: "Check this agent’s imported memory files before making more changes.",
     },
     title: "Import agent memory",
     subtitle:
@@ -77,7 +76,7 @@ const enMemoryImport = {
     backfill: {
       title: "From past sessions",
       subtitle:
-        "Import messages into short-term memory. Dreaming can keep useful details in long-term memory.",
+        "Import trusted excerpts into workspace files without changing your conversations. Search finds them only if your memory provider indexes these files.",
       dateRange: "Session date range",
       dateRangeHint: "Leave both dates blank to scan the full available range.",
       from: "From",
@@ -95,18 +94,18 @@ const enMemoryImport = {
       legacyMatches:
         "OpenClaw left out some messages to avoid duplicates. It couldn’t tell whether they’d already been imported.",
       noCandidates: "No new trusted session candidates were found.",
-      progress: "Processed {days} days · {staged} added to short-term memory",
+      progress: "Processed {days} days · {staged} written to workspace files",
       processedCandidates: "{count} session candidates processed",
       processedDayCountOne: "{count} day processed",
       processedDayCount: "{count} days processed",
-      complete: "Added to short-term memory: {count}",
+      complete: "Imported to workspace files: {count}",
       rollbackConfirmTitle: "Rollback session backfill?",
       rollbackConfirmDescription:
-        "Remove diary entries that session or REM backfill added to DREAMS.md in this workspace. Also remove memories staged only by these backfills.",
+        "Remove only unchanged excerpts imported for this agent. Edited excerpts, other notes and original conversations stay in place.",
       rollbackWarning:
-        "Session backfill cursors are rewound, so the same candidates can be staged again.",
+        "Session backfill cursors are rewound, so those excerpts can be imported again.",
       rollbackComplete: "Session backfill rolled back",
-      rollbackCounts: "{diary} diary entries and {staged} staged entries removed",
+      rollbackCounts: "Imported excerpts removed: {staged}",
       unavailable: "Importing from past sessions isn’t available on this Gateway.",
     },
   },

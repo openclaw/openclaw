@@ -96,7 +96,6 @@ export function estimateSerialCommandSeconds(
           ) ?? 0) * scale;
     seconds += Math.max(fullSeconds * fraction, runtimeSeconds);
   }
-  // A file occupies one fork even when siblings share the two-worker budget.
   return Math.max(
     seconds / Math.max(1, Math.min(2, files.length)),
     commandFileSecondsFloor(files, runnerBackend),
@@ -116,8 +115,6 @@ export function estimateLegacyCommandStripeSeconds(
   );
 }
 
-// Admission uses the hosted/retry allocation. Reprice only the test portion
-// after placement; an indivisible file and a direct parallel sample remain floors.
 export function estimateCommandWorkerSeconds(
   group: CommandGroup & { timing_key?: string },
   fallbackSeconds: number,
@@ -142,8 +139,6 @@ export function estimateCommandWorkerSeconds(
   };
 }
 
-// Keep the split corpus with its measured parent; independent SQLite siblings
-// retain their existing sessions/cron timing owner.
 const doctorSessionSqliteCorpusFiles = new Set([
   "doctor-session-sqlite.test.ts",
   "doctor-session-sqlite.compaction.test.ts",

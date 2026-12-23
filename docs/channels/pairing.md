@@ -7,32 +7,49 @@ read_when:
 title: "Pairing"
 ---
 
-"Pairing" is OpenClaw's explicit access approval step.
-It is used in two places:
+Pairing is OpenClaw's access approval step. Use it to approve:
 
-1. **DM pairing** (who is allowed to talk to the bot)
-2. **Node pairing** (which devices/nodes are allowed to join the gateway network)
+1. **DM pairing**: who may talk to the bot.
+2. **Node pairing**: which devices may join the Gateway.
 
-Security context: [Security](/gateway/security)
+See [Security](/gateway/security) for the wider access model.
 
 ## 1) DM pairing (inbound chat access)
 
-DM pairing applies to channels that implement OpenClaw's pairing API. With DM
-policy `pairing`, unknown senders get a short code and their message is **not
-processed** until you approve.
+With DM policy `pairing`, unknown senders get a short code and their message is
+**not processed** until you approve.
 
-Default DM policies are documented in: [Security](/gateway/security)
+### DM policies
 
-`dmPolicy: "open"` is public only when the effective DM allowlist includes `"*"`.
-Setup and validation require that wildcard for public-open configs. If existing
-state contains `open` with concrete `allowFrom` entries, runtime still admits
-only those senders, and pairing-store approvals do not widen `open` access.
+These rules apply to every channel with DMs. Each channel page lists its sender
+ID format and exceptions. Group access is separate; see [Groups](/channels/groups).
+
+Set `channels.<channel>.dmPolicy` (some channels use `channels.<channel>.dm.policy`).
+`channels.<channel>.allowFrom` is the DM allowlist.
+
+| `dmPolicy`          | Behavior                                                                                                         |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `pairing` (default) | Unknown senders get a pairing code. Their messages are not processed until you approve the code.                 |
+| `allowlist`         | Only senders in `allowFrom` are admitted. Unknown senders are blocked without a pairing code.                    |
+| `open`              | Anyone can DM. The effective `allowFrom` must include `"*"`. Concrete entries without `"*"` still narrow access. |
+| `disabled`          | Inbound DMs are ignored.                                                                                         |
+
+Shared rules:
+
+- `allowFrom` entries use the channel's stable sender IDs, or `accessGroup:<name>`
+  for a [reusable sender group](#reusable-sender-groups). Prefer IDs over names,
+  handles, or display names, which can change.
+- For a one-owner bot, prefer `allowlist` with your own ID over relying on an
+  earlier pairing approval.
+- Pairing approval grants DM access only. It does not authorize group senders.
+  Command ownership is a separate opt-in (see [Approve from the CLI](#approve-from-the-cli)).
+- Policy changes apply to new messages, not to a turn already running.
 
 Pairing codes:
 
 - 8 characters, uppercase, no ambiguous chars (`0O1I`).
 - **Expire after 1 hour**. The bot sends a pairing code only when it creates a new request. Repeat DMs from a sender with a pending request get no reply.
-- Pending DM pairing requests are capped at **3 per channel account**. When the queue is full, the standard pairing reply asks new senders to try again later, without a code. OpenClaw logs a warning with the `queue-full` reason. Requests can resume after one expires, is approved, or is dismissed.
+- Pending DM pairing requests are capped at **3 per channel account**. When the queue is full, new senders are asked to try again later and OpenClaw logs a `queue-full` warning. Approve or dismiss a request to free a slot.
 
 ### Approve from the Control UI
 
@@ -41,16 +58,13 @@ requests from every configured channel account whose DM policy is `pairing`.
 Filter by channel or account, review the sender ID and metadata, then choose
 **Approve**.
 
-Approval grants direct-message access only. It does not grant group access. The
-approval dialog also offers these explicit options when supported:
+The approval dialog also offers these options when supported:
 
 - **Notify the requester after approval**
 - **Also make this sender the first command owner**, shown only when no command
   owner exists and you have admin access
 - **Link to person**, shown when you have admin access: choose **This is me** to
-  link the sender to your own profile, or pick another existing person. The
-  sender proved they control the account by messaging the bot; the link records
-  your attestation of who they are. See
+  link the sender to your own profile, or pick another existing person. See
   [Channel identity links](/concepts/user-model#channel-identity-links).
 
 After approval, **DM access approved** confirms access even if notifying the
@@ -74,17 +88,14 @@ openclaw pairing approve telegram <CODE>
 Add `--notify` to tell the requester on the same channel. Multi-account channels
 take `--account <id>`.
 
-CLI approval grants DM access only, matching the Control UI default. Add
-`--owner` to also make the approved sender the first command owner when
-`commands.ownerAllowFrom` has no owner configured. This grants owner-only
-commands and exec approval prompts, using an entry such as
-`telegram:123456789`. Without `--owner`, an owner-less setup prints a reminder
-that the sender is not a command owner. After an owner exists, pairing approvals
-never replace or add owners, even with `--owner`.
+Add `--owner` to also make the sender the first command owner when
+`commands.ownerAllowFrom` is empty. This grants owner-only commands and exec
+approval prompts. If an owner already exists, `--owner` changes nothing and
+prints the config command that adds the sender as another owner.
 
-Manually allowlisted senders are not automatically command owners. If an
-authorized sender has no owner access, owner-only commands reply with the exact
-`openclaw config set commands.ownerAllowFrom` command for the operator to run.
+Allowlisted senders are not automatically command owners. When one tries an
+owner-only command, the reply shows the `openclaw config set
+commands.ownerAllowFrom` command to run.
 
 ### Set up an owner without DM pairing
 
@@ -94,38 +105,29 @@ access. Enter your personal user ID and confirm the exact account that may
 administer this installation. **Skip for now** leaves ownership unchanged.
 
 When you run channel setup from the Control UI signed in with your own
-administrator profile, the wizard then asks whether to also link that account to
-your profile. Linking happens after the channel config is saved, and the wizard
-reports whether it succeeded. The link uses the personal ID exactly as entered,
-so enter it in the form the channel reports for incoming messages (for example,
-Signal UUID senders appear as `uuid:<UUID>`). Setup from the CLI, or signed in as the shared
-**Owner**, does not offer the link. The DM allowlist step never links anyone: an
-allowlist decides who may message the bot, not who they are.
+administrator profile, the wizard also offers to link that account to your
+profile. Enter the personal ID in the form the channel reports for incoming
+messages (for example, Signal UUID senders appear as `uuid:<UUID>`). Setup from
+the CLI, or signed in as the shared **Owner**, does not offer the link.
 
 This also works for Discord servers and other group channels with DMs disabled.
 An owner can use `/update`, restart the Gateway, change configuration, and approve
-commands. Ownership does not grant chat access: existing channel and group access
-rules still apply. The wizard never promotes chat allowlists automatically or
-replaces an existing owner.
+commands. Ownership does not grant chat access; channel and group access rules
+still apply.
 
 <Note>
 WhatsApp's login QR links a WhatsApp account to OpenClaw. DM access requests
 approve people who message that account. These are separate flows.
 </Note>
 
-Supported channels include: `discord`, `feishu`, `googlechat`, `imessage`, `irc`, `line`, `matrix`, `mattermost`, `msteams`, `nextcloud-talk`, `nostr`, `signal`, `slack`, `sms`, `synology-chat`, `telegram`, `twitch`, `whatsapp`, `zalo`, `zalouser`.
+Supported channels include: `discord`, `feishu`, `googlechat`, `imessage`, `irc`, `line`, `matrix`, `mattermost`, `msteams`, `nextcloud-talk`, `nostr`, `signal`, `slack`, `sms`, `telegram`, `twitch`, `whatsapp`, `zalo`, `zalouser`.
 
-Installed external plugins can also support DM pairing if they implement
-OpenClaw's pairing API. Check the plugin's documentation for version-specific
-limitations.
+External channel plugins can support DM pairing too; check their documentation.
 
 ### Reusable sender groups
 
-Use top-level `accessGroups` when the same trusted sender set should apply to
-multiple message channels or to both DM and group allowlists.
-
-Static groups use `type: "message.senders"` and are referenced with
-`accessGroup:<name>` from channel allowlists:
+Use `accessGroups` to share one trusted sender set across channels, or across DM
+and group allowlists. Reference it as `accessGroup:<name>`:
 
 ```json5
 {
@@ -146,37 +148,17 @@ Static groups use `type: "message.senders"` and are referenced with
 }
 ```
 
-Access groups are documented in detail here: [Access groups](/channels/access-groups)
+See [Access groups](/channels/access-groups).
 
 ### Where the state lives
 
-For channels that use OpenClaw's pairing API, state is stored in the shared SQLite
-database at
-`~/.openclaw/state/openclaw.sqlite`:
-
-- pending requests in `channel_pairing_requests`
-- approved senders in `channel_pairing_allow_entries`
-
-Account scoping behavior:
-
-- each request and approved sender is keyed by channel and account
-- channels using the pairing API read only the current SQLite rows; they do not merge legacy files
+Pairing requests and approved senders are stored per channel and account in
+`~/.openclaw/state/openclaw.sqlite`. Treat this database as sensitive: it
+controls access to your assistant.
 
 Older gateways wrote `<channel>-pairing.json` and
-`<channel>-<accountId>-allowFrom.json` under `~/.openclaw/credentials/`.
-`openclaw doctor --fix` imports those files into SQLite and removes each source
-after a successful import. Normal Gateway startup leaves these legacy files
-unchanged. Treat the SQLite database as sensitive because these rows gate access
-to your assistant.
-
-<Note>
-The pairing allowlist store is for DM access. Group authorization is separate.
-Approving a DM pairing code does not automatically allow that sender to run group
-commands or control the bot in groups. First-owner bootstrap is separate config
-state in `commands.ownerAllowFrom`, and group chat delivery still follows the
-channel's group allowlists (for example `groupAllowFrom`, `groups`, or per-group
-or per-topic overrides depending on the channel).
-</Note>
+`<channel>-<accountId>-allowFrom.json` under `~/.openclaw/credentials/`. Run
+`openclaw doctor --fix` to import them; normal startup does not.
 
 ## 2) Node device pairing (iOS/Android/macOS/headless nodes)
 
@@ -200,52 +182,37 @@ setup-code metadata matches. If **Pending approval** shows a request (for
 example, for a non-official client or mismatched metadata), review its role and
 scopes before approving it.
 
-The button is disabled when the current Control UI session does not have
-administrator access. Use the CLI approval flow below from the Gateway host in
-that case.
+The button is disabled without administrator access. In that case, use the
+[CLI approval flow](#approve-a-node-device) on the Gateway host.
 
 <a id="pair-via-telegram-recommended-for-ios" />
 
 ### Pair via Telegram
 
-If you use the `device-pair` plugin, you can do first-time device pairing entirely from Telegram:
+With the `device-pair` plugin, you can pair a device from Telegram:
 
 1. In Telegram, message your bot: `/pair`
-2. The bot replies with two messages: an instruction message and a separate **setup code** message (easy to copy/paste in Telegram).
+2. The bot replies with two messages: instructions, and a separate **setup code** to copy.
 3. On your phone, open the OpenClaw iOS app → Settings → Gateway.
 4. Scan the QR code (`/pair qr`) or paste the setup code and connect.
 5. The official mobile app connects automatically. If `/pair pending` shows a
    request, review its role and scopes before approving it.
 
-A verified channel command owner can create setup codes. On Gateway-backed
-surfaces, `/pair` and `/pair qr` require `operator.admin`. Callers with
-`operator.pairing` keep their existing access to pending requests, permitted
-manual approvals, and setup-code cleanup.
+A verified channel command owner can create setup codes. From a Gateway client,
+`/pair` and `/pair qr` require `operator.admin`. `operator.pairing` covers
+pending requests, permitted manual approvals, and setup-code cleanup.
 
-The setup code is a base64-encoded JSON payload that contains:
+A setup code works once and expires after 10 minutes. Treat it like a password
+while it is valid. Run `/pair cleanup` to invalidate unused codes.
 
-- `url`: the Gateway WebSocket URL (`ws://...` or `wss://...`)
-- `urls`: when available, the ordered LAN/Tailnet routes the mobile app can try
-- `bootstrapToken`: a single-use bootstrap token for the initial pairing handshake; the Gateway expires it after 10 minutes
+### Full and limited access
 
-Run `/pair cleanup` to invalidate unused setup codes once pairing finishes.
-
-That bootstrap token carries the built-in pairing bootstrap profile:
-
-- a secure `wss://` setup (or same-host loopback) defaults to `node` plus full
-  native-mobile `operator` access
-- the handed-off `node` token stays `scopes: []`
-- the default handed-off `operator` token includes `operator.admin`,
-  `operator.approvals`, `operator.questions`, `operator.read`,
-  `operator.talk.secrets`, and `operator.write`
-- Control UI **Limited access** and `openclaw qr --limited` omit
-  `operator.admin` while keeping the other operator scopes
-- plaintext LAN `ws://` setup automatically uses the same limited profile;
-  configure `wss://` or Tailscale Serve and generate a new code for full access
-- later token rotation/revocation remains bounded by both the device's approved
-  role contract and the caller session's operator scopes
-
-Treat the setup code like a password while it is valid.
+- **Full**: the default over `wss://` or same-host loopback. The phone gets
+  `operator.admin`, `operator.approvals`, `operator.questions`, `operator.read`,
+  `operator.talk.secrets`, and `operator.write`.
+- **Limited**: the same scopes without `operator.admin`. Choose **Limited
+  access** in the Control UI or run `openclaw qr --limited`. Plaintext LAN
+  `ws://` setup is always limited.
 
 The iOS and Android **Settings → Gateway** pages show **Full** or **Limited**
 access. To upgrade a limited phone, first configure a secure `wss://` or
@@ -255,24 +222,22 @@ it in that settings page, and reconnect.
 For Tailscale, public, or other remote mobile pairing, use Tailscale Serve/Funnel
 or another `wss://` Gateway URL. Plaintext `ws://` setup codes are accepted only
 for loopback, private LAN addresses, `.local` Bonjour hosts, and the Android
-emulator host. Non-loopback plaintext routes receive limited access. Tailnet
-CGNAT addresses, `.ts.net` names, and public hosts are still rejected before
-QR/setup-code issuance.
+emulator host. Tailnet addresses, `.ts.net` names, and public hosts need `wss://`.
 
-OpenClaw advertises Tailscale setup URLs only when it owns the route through
-`gateway.tailscale.mode=serve|funnel`. Legacy external Serve routes that proxy a
-`gateway.bind=lan` listener are not advertised because the ordinary listener
-rejects Tailscale-shaped proxy ingress. Run `openclaw doctor` to inspect the
-route; Doctor leaves the configuration unchanged because it cannot prove route
-ownership. If you confirm it is a stale route from an older OpenClaw release,
-remove only its root handler with `tailscale serve --yes --https=443
---set-path=/ off` or `tailscale funnel --yes --https=443 --set-path=/ off`, then
-configure `gateway.bind=loopback` and `gateway.tailscale.mode=serve` manually and
-restart the Gateway. If another service owns the route, leave managed Tailscale
-ingress off and configure the explicit `gateway.trustedProxies` compatibility
-path. Custom Serve ports and Tailscale Services require manual migration.
-For a retired `gateway.tailscale.serviceName` config, Doctor disables managed
-ingress and prints the command needed to clear the retained Service route.
+Setup codes include a Tailscale URL only when `gateway.tailscale.mode` is `serve`
+or `funnel`. A Serve route you created outside OpenClaw is not used. Run
+`openclaw doctor` to inspect the route. If it is left over from an older OpenClaw
+release:
+
+1. Remove its root handler with `tailscale serve --yes --https=443 --set-path=/ off`
+   or `tailscale funnel --yes --https=443 --set-path=/ off`.
+2. Set `gateway.bind=loopback` and `gateway.tailscale.mode=serve`.
+3. Restart the Gateway.
+
+If another service owns the route, leave `gateway.tailscale.mode` off and
+configure `gateway.trustedProxies`. Custom Serve ports and Tailscale Services
+need manual migration. If your config had `gateway.tailscale.serviceName`, Doctor
+prints the command that clears the old Service route.
 
 ### Approve a node device
 
@@ -282,25 +247,17 @@ openclaw devices approve <requestId>
 openclaw devices reject <requestId>
 ```
 
-When an explicit approval is denied because the approving paired-device session
-was opened with pairing-only scope, the CLI retries the same request with
-`operator.admin`. This lets an existing admin-capable paired device recover a new
-Control UI/browser pairing without editing the pairing store by hand. The
-Gateway still validates the retried connection; tokens that cannot authenticate
-with `operator.admin` remain blocked.
-
-If the same device retries with different auth details (for example different
-role/scopes/public key), the previous pending request is superseded and a new
-`requestId` is created.
+Requests expire after 5 minutes. If the device retries with a different role,
+scopes, or key, it gets a new `requestId`; run `openclaw devices list` again.
 
 <Note>
-An already paired device does not get broader access silently. If it reconnects asking for more scopes or a broader role, OpenClaw keeps the existing approval as-is and creates a fresh pending upgrade request. Use `openclaw devices list` to compare the currently approved access with the newly requested access before you approve.
+A paired device that asks for more scopes or a broader role keeps its current access and creates a new pending request. Compare the two in `openclaw devices list` before you approve.
 </Note>
 
 ### Optional trusted-CIDR node auto-approve
 
-Device pairing remains manual by default. For tightly controlled node networks,
-you can opt in to first-time node auto-approval with explicit CIDRs or exact IPs:
+On a tightly controlled network, you can auto-approve first-time nodes from
+explicit CIDRs or exact IPs:
 
 ```json5
 {
@@ -315,29 +272,21 @@ you can opt in to first-time node auto-approval with explicit CIDRs or exact IPs
 ```
 
 This only applies to fresh `role: node` pairing requests with no requested
-scopes. Operator, browser, Control UI, and WebChat clients still require manual
-approval. Role, scope, metadata, and public-key changes still require manual
-approval.
+scopes. Operator, browser, Control UI, and WebChat clients, and any change to an
+already paired device, still need manual approval.
 
 ### Node pairing state storage
 
-Stored in the shared SQLite state database at `~/.openclaw/state/openclaw.sqlite`:
+Pending requests, paired devices, and tokens are stored in
+`~/.openclaw/state/openclaw.sqlite`. Older gateways used
+`~/.openclaw/devices/*.json`: stop the Gateway and run `openclaw doctor --fix` to
+import those files.
 
-- pending device pairing requests (short-lived; they expire after 5 minutes)
-- paired devices + tokens
+<a id="notes" />
 
-Older gateways kept this state in `~/.openclaw/devices/*.json`. Stop the Gateway
-and run `openclaw doctor --fix` to import those files into SQLite and archive
-them with a `.migrated` suffix. Normal startup leaves legacy files unchanged.
-
-### Notes
-
-- The `node.pair.*` API (CLI: `openclaw nodes pending|approve|reject|remove|rename`) manages
-  node capability approvals stored on the same paired device records. WS nodes
-  still require device pairing; see [Node pairing](/gateway/pairing).
-- The pairing record is the durable source of truth for approved roles. Active
-  device tokens stay bounded to that approved role set; a stray token entry
-  outside the approved roles does not create new access.
+`openclaw nodes pending|approve|reject|remove|rename` manages what a paired node
+may do; the device itself must be paired first. See
+[Node pairing](/gateway/pairing).
 
 ## Related docs
 

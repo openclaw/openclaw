@@ -6,6 +6,7 @@ import {
   resolveManifestDeclaredProviderAuthChoices,
   type ProviderAuthChoiceMetadata,
 } from "./provider-auth-choices.js";
+import { groupPluginRecords } from "./record-groups.js";
 
 export type ProviderLoginOption = {
   id: string;
@@ -19,7 +20,6 @@ export type ProviderLoginOption = {
   docsUrl?: string;
   kind: "oauth" | "device-code" | "secret";
   featured: boolean;
-  /** This sign-in activates a provider runtime rather than only saving credentials. */
   requiresSetup?: true;
 };
 export type ProviderChannelLoginChoice = {
@@ -58,7 +58,6 @@ function loginKind(choice: ProviderAuthChoiceMetadata): ProviderLoginOption["kin
   return choice.appGuidedAuth ?? (choice.appGuidedSecret ? "secret" : undefined);
 }
 
-/** CLI `--device-code` (method `device-code`) also selects a declared device-code sign-in with another method id. */
 export function matchesProviderLoginMethod(
   choice: Pick<ProviderAuthChoiceMetadata, "methodId" | "appGuidedAuth">,
   method: string,
@@ -89,7 +88,6 @@ export function hasProviderModelSignIn(
   );
 }
 
-/** CLI API-key logins use the same credential-only runner without changing UI discovery. */
 export function isProviderCliLoginChoiceStartable(choice: ProviderAuthChoiceMetadata): boolean {
   return (
     isProviderLoginChoiceStartable(choice) ||
@@ -125,7 +123,6 @@ export function sortProvidersForLogin<T extends LoginGroup>(
   );
 }
 
-/** Order the provider groups first, then their methods, even for unlabelled declarations. */
 export function sortProviderLoginChoices(
   choices: readonly ProviderAuthChoiceMetadata[],
 ): ProviderAuthChoiceMetadata[] {
@@ -153,12 +150,35 @@ export function sortProviderLoginChoices(
   );
 }
 
+export function groupedApiKeyChoices(choices: readonly ProviderAuthChoiceMetadata[]) {
+  const keys = choices.filter(
+    (choice) =>
+      isEligible(choice) &&
+      choice.groupId &&
+      choice.appGuidedSecret &&
+      !choice.credentialOnly &&
+      !choice.appGuidedDiscovery &&
+      !choice.appGuidedAuth,
+  );
+  const groups = groupPluginRecords(keys, (key) => JSON.stringify([key.pluginId, key.groupId]));
+  return new Set(
+    [...groups.values()].flatMap((group) => {
+      const providers = groupPluginRecords(group, (key) => key.providerId);
+      const quickKeys = [...providers.values()].filter((methods) =>
+        methods.some((method) => method.methodId === "api-key"),
+      );
+      return quickKeys.length > 1 ? quickKeys.filter((methods) => methods.length > 1).flat() : [];
+    }),
+  );
+}
+
 export function listProviderLoginOptions(
   choices: readonly ProviderAuthChoiceMetadata[],
 ): ProviderLoginOption[] {
+  const setupKeys = groupedApiKeyChoices(choices);
   return sortProviderLoginChoices(choices.filter(isEligible)).flatMap(
     (choice): ProviderLoginOption[] => {
-      const kind = loginKind(choice);
+      const kind = setupKeys.has(choice) ? "secret" : loginKind(choice);
       if (!kind) {
         return [];
       }

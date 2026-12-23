@@ -1,14 +1,18 @@
 import { randomUUID } from "node:crypto";
+import fs from "node:fs/promises";
 import { hostname } from "node:os";
+import path from "node:path";
 import { resolveStateDir } from "../../config/paths.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
+import { formatDiskSpaceBytes } from "../../infra/disk-space.js";
+import { hasErrnoCode } from "../../infra/errors.js";
 import { readGatewayLockProcessNamespace } from "../../infra/gateway-lock-payload.js";
 import { runGitWorkerOperation, type GitWorkerOperationOptions } from "../../infra/git-worker.js";
 import { getFileLockProcessStartTime } from "../../shared/pid-alive.js";
 import { releaseOpenClawStateLeaseBestEffort } from "../../state/openclaw-state-lease-storage.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
-import { WORKTREE_CAPACITY_RESERVATION_SCOPE } from "./capacity-contract.js";
+import { WORKTREE_CAPACITY_RESERVATION_SCOPE, worktreeDiskReserve } from "./capacity-contract.js";
 import { reserveWorktreeCapacity, releaseWorktreeCapacity } from "./capacity-store.js";
 import type { GitWorktreeOperations } from "./git-worktree-operations.js";
 import { timeWorktreePreparationPhase } from "./preparation-timing.js";
@@ -21,7 +25,6 @@ export const WORKTREE_SETUP_HEADROOM_BYTES = 4 * 1024 ** 3;
 type CapacityRelease = { context: OpenClawStateWorkerContext; retry: () => Promise<void> };
 const pendingCapacityReleases = new Set<CapacityRelease>();
 
-/** Failed exact-token releases stay owned until a later admission or maintenance pass succeeds. */
 export async function retryWorktreeCapacityReleases(env: NodeJS.ProcessEnv): Promise<unknown[]> {
   if (pendingCapacityReleases.size === 0) {
     return [];
@@ -75,7 +78,6 @@ export async function requireAllocationSpace(
   );
 }
 
-/** Byte debt survives lease expiry until its native work settles, like existing worktree run custody. */
 export function createWorktreeDiskAdmission(params: {
   env: NodeJS.ProcessEnv;
   workerAuthority: WorktreeWorkerAuthority & { leaseSet: WorktreeLeaseSet };
@@ -149,8 +151,16 @@ export function createWorktreeDiskAdmission(params: {
       }
       signal?.throwIfAborted();
       params.assertCurrent();
+      if (!reserved && demands.every((demand) => demand.bytes === 0)) {
+        // Nothing to reserve or settle, so check headroom with statfs instead of a shared-state
+        // write transaction; those queue behind each other during create bursts. Accepted:
+        // other owners' pending bytes are not subtracted, and this owner records no reserve
+        // claim for peers to wait on.
+        await requireDiskHeadroom(demands, purpose, worktreeDiskReserve(snapshot));
+        params.assertCurrent();
+        return;
+      }
       if (pendingCapacityReleases.size > 0) {
-        // Failed retries still count against admission; unrelated writes can use remaining space.
         await racePromiseWithAbortSignal(retryWorktreeCapacityReleases(params.env), signal);
         params.assertCurrent();
       }
@@ -174,6 +184,37 @@ export function createWorktreeDiskAdmission(params: {
     },
     release,
   };
+}
+
+async function requireDiskHeadroom(
+  demands: readonly { path: string }[],
+  purpose: string,
+  reserve: number,
+): Promise<void> {
+  for (const demand of demands) {
+    let checked = path.resolve(demand.path);
+    let stats: Awaited<ReturnType<typeof fs.statfs>>;
+    for (;;) {
+      try {
+        stats = await fs.statfs(checked);
+        break;
+      } catch (error) {
+        if (!hasErrnoCode(error, "ENOENT") || path.dirname(checked) === checked) {
+          throw new Error(
+            `Cannot determine disk space near ${demand.path}; check the volume and retry worktree allocation.`,
+            { cause: error },
+          );
+        }
+        checked = path.dirname(checked);
+      }
+    }
+    const available = stats.bavail * stats.bsize;
+    if (available < reserve) {
+      throw new Error(
+        `Insufficient disk space near ${checked} for ${purpose}: ${formatDiskSpaceBytes(available)} available; approximately ${formatDiskSpaceBytes(reserve)} required as safety reserve. Wait for cleanup or free caches, then retry.`,
+      );
+    }
+  }
 }
 
 export async function estimateWorktreeGitBytes(
@@ -200,7 +241,6 @@ export async function estimateWorktreeGitBytes(
   );
 }
 
-/** Budget a full snapshot checkout or the destination blobs written over a source clone. */
 export async function estimateWorktreeCheckoutTransitionBytes(
   repoRoot: string,
   baseRef: string,
@@ -219,12 +259,4 @@ export async function estimateWorktreeCheckoutTransitionBytes(
     },
     options,
   );
-}
-
-/** Each call measures current files; allocation cannot use a settled directory-size cache. */
-export async function directorySizeBytes(
-  root: string,
-  options: Pick<GitWorkerOperationOptions, "signal" | "assertCurrent"> = {},
-): Promise<number> {
-  return await runGitWorkerOperation({ type: "worktree.directory-size", input: { root } }, options);
 }

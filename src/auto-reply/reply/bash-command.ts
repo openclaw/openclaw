@@ -41,7 +41,6 @@ type ActiveBashJob =
       sessionId: string;
     };
 
-// One job slot per scope: host jobs share the Gateway-wide scope, a required session's jobs its own.
 const activeJobs = new Map<string, ActiveBashJob>();
 
 function formatSessionSnippet(sessionId: string) {
@@ -134,7 +133,6 @@ export async function handleBashChatCommand(params: {
     sessionKey: params.sessionKey,
     classificationSessionKey: params.runtimePolicySessionKey,
   });
-  // A required session runs bash in its own sandbox and never reaches the Gateway-wide host job.
   const scopeKey = runtime.sandboxRequired
     ? `${CHAT_BASH_SCOPE_KEY}:${params.sessionKey}`
     : CHAT_BASH_SCOPE_KEY;
@@ -257,8 +255,6 @@ export async function handleBashChatCommand(params: {
     const notifyOnExit = params.cfg.tools?.exec?.notifyOnExit;
     const notifyOnExitEmptySuccess = params.cfg.tools?.exec?.notifyOnExitEmptySuccess;
     const entrySessionId = params.sessionEntry?.sessionId;
-    // Loaded on demand: sandbox placement and provisioning pull a large runtime graph that host
-    // bash never needs.
     using placement =
       runtime.sandboxRequired && entrySessionId
         ? await (
@@ -269,6 +265,9 @@ export async function handleBashChatCommand(params: {
             sessionId: entrySessionId,
             sessionKey: params.sessionKey,
             workspaceDir: params.workspaceDir,
+            // The command runs through the Gateway's exec tool, which needs the
+            // placement's executable backend, as in an agent turn.
+            nativeTools: true,
           })
         : undefined;
     const sandbox = runtime.sandboxRequired
@@ -283,7 +282,6 @@ export async function handleBashChatCommand(params: {
           preparedRuntimeStatus: runtime,
         })))
       : null;
-    // A started background job keeps its sandbox through the backend's process cleanup.
     using sandboxLifetime = {
       [Symbol.dispose]: () => {
         if (!placement?.sandbox) {
@@ -338,7 +336,6 @@ export async function handleBashChatCommand(params: {
         ? result.details
         : {};
     const exitLabel = renderExecExitLabel(exitDetails);
-    // Warnings carry what OpenClaw has to say about the run, such as a process left running.
     const output =
       result.details?.status === "completed"
         ? [result.details.warningText, result.details.aggregated].filter(Boolean).join("\n\n")

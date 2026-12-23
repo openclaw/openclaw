@@ -84,7 +84,6 @@ describe("chunkDiscordText", () => {
   });
 
   it("keeps chunks within maxChars when a closing fence line carries trailing text", () => {
-    // Reserve closing-fence space even when the closing line has a long tail.
     for (let pad = 1990; pad <= 2000; pad++) {
       const text = "hi\n```lang\n```" + "z".repeat(pad);
       split(text, { maxChars: 2000, maxLines: 100 });
@@ -116,12 +115,10 @@ describe("chunkDiscordText", () => {
   it("keeps a family emoji whole when the inline-code retry cut lands inside its ZWJ sequence", () => {
     const family = "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}\u200D\u{1F466}";
     const cap = 2000;
-    // Reopening backticks must step back over the whole cluster, not just a surrogate pair.
     const text = `\`${"a".repeat(cap - 12)}${family}${"Z".repeat(300)}\``;
     const chunks = split(text, { maxChars: cap, maxLines: 50 });
 
     expect(chunks).toEqual([`\`${"a".repeat(cap - 12)}\``, `\`${family}${"Z".repeat(300)}\``]);
-    expect(chunks[0]).not.toContain("\u200D");
   });
 
   it.each([

@@ -240,7 +240,6 @@ suite.define(() => {
     });
   });
 
-  // Synthetic events verify DOM custody/ordering, not a native IME candidate window.
   it.each(["commit", "dismiss"] as const)(
     "preserves cold composition ownership through %s",
     async (outcome) => {
@@ -313,7 +312,6 @@ suite.define(() => {
         /\/assets\/command-palette-[^/]+\.css(?:\?.*)?$/u,
       );
       try {
-        // Navigation can finish before the shell installs its shortcut handler.
         await page.locator(".shell").waitFor({ state: "visible" });
         await page.keyboard.press("ControlOrMeta+K");
 

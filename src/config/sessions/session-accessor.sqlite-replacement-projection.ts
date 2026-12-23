@@ -249,6 +249,9 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
   const authority = { assertCurrent: () => params.assertCommitAllowed?.(), authorize() {} };
   const captured = captureSessionActorStorageOwner(target, authority);
   if (captured) {
+    if (params.skipChangedExactRows) {
+      return (await params.update([])).result;
+    }
     const env = cloneEnvWithPlatformSemantics(
       params.env ?? { OPENCLAW_STATE_DIR: path.resolve(captured.path, "../../../..") },
     );
@@ -300,8 +303,6 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
     async (preparedScope) => {
       creation?.onWriterAdmitted?.();
       if (creation) {
-        // This owner has not dispatched a writer yet. A failed final guard is
-        // affirmative nonexecution evidence, even after diagnostic admission.
         try {
           params.assertCommitAllowed?.();
         } catch (error) {
@@ -329,7 +330,6 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
         creation.creationSnapshot.existingEntry === undefined &&
         creation.creationSnapshot.targetEntry === undefined &&
         creation.creationSnapshot.legacyKeys.length === 0;
-      // Carry the prepared absence into the commit's existing conflict check.
       const snapshot: SessionEntryReplacementState & {
         databaseIdentity?: OpenClawAgentDatabaseIdentity;
       } = absentCreation
@@ -444,8 +444,6 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
           ...(replacement.previousSessionKeys ?? []),
         ]),
       );
-      // Read-only label owners need the same row CAS as targets: their label can
-      // change between key selection and hydration, then change back during planning.
       const validationKeys = new Set([
         ...mutationKeys,
         ...labelOwnerKeys,
@@ -499,6 +497,7 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
               labelOwnerKeys,
               includeLabelOwners: params.includeLabelOwners,
               validationKeys: [...validationKeys],
+              skipChangedExactRows: params.skipChangedExactRows,
               replacements: applicable,
               checkPendingArchiveRecovery: params.checkPendingArchiveRecovery,
               consumePendingReset: params.consumePendingReset,
@@ -604,7 +603,6 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
   return committed.result;
 }
 
-/** Worker creation admits an absent exact target; public replacement selection stays unchanged. */
 export async function applySessionEntryCreationReplacement(
   params: ReplacementProjectionOptions &
     CreationProjection & {
@@ -662,7 +660,36 @@ export async function applySessionEntryExactReplacements<T>(params: {
   );
 }
 
-/** Internal alias-aware owner; public SDK replacements remain exact-key only. */
+export async function settleSessionEntryExactReplacements(params: {
+  agentId: string;
+  env?: NodeJS.ProcessEnv;
+  storePath: string;
+  sessionKeys: readonly string[];
+  assertCommitAllowed: () => void;
+  update: (entries: SessionEntryReplacementSnapshot[]) => Iterable<SessionEntryReplacement>;
+}): Promise<ReadonlySet<string>> {
+  const committed = new Set<string>();
+  await applySqliteSessionEntryReplacementProjection(
+    {
+      ...params,
+      skipChangedExactRows: true,
+      onCommittedEntries: (entries) => {
+        for (const key of entries.keys()) {
+          committed.add(key);
+        }
+      },
+      update: (entries) => ({ result: undefined, replacements: params.update(entries) }),
+    },
+    (replacements) =>
+      [...(replacements ?? [])].map(({ entry, sessionKey }) => ({
+        archiveUndo: { kind: "invalidate" },
+        entry,
+        sessionKey,
+      })),
+  );
+  return committed;
+}
+
 export async function applySessionEntryCanonicalReplacements<T>(
   params: ReplacementProjectionParams<T, SessionEntryCanonicalReplacement>,
 ): Promise<T> {

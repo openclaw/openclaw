@@ -9,7 +9,7 @@ public struct TalkConfigSnapshot: Sendable {
     public let interruptOnSpeech: Bool?
     public let silenceTimeoutMs: Int
     public let speechLocaleID: String?
-    public let realtime: TalkRealtimeConfigSnapshot
+    public private(set) var realtime: TalkRealtimeConfigSnapshot
 
     public init(
         _ talk: [String: AnyCodable]?,
@@ -28,6 +28,12 @@ public struct TalkConfigSnapshot: Sendable {
         self.silenceTimeoutMs = TalkConfigParsing.resolvedSilenceTimeoutMs(talk, fallback: defaultSilenceTimeoutMs)
         self.speechLocaleID = TalkConfigParsing.resolvedSpeechLocaleID(talk)
         self.realtime = TalkRealtimeConfigSnapshot(talk?["realtime"]?.dictionaryValue)
+    }
+
+    public func withoutRealtime() -> Self {
+        var snapshot = self
+        snapshot.realtime = TalkRealtimeConfigSnapshot(nil)
+        return snapshot
     }
 }
 
@@ -53,7 +59,6 @@ public struct TalkRealtimeConfigSnapshot: Sendable {
             ?? TalkConfigParsing.firstNonEmptyString(providerConfig, keys: ["model"])
         self.voice = TalkConfigParsing.firstNonEmptyString(realtime, keys: ["voice"])
             ?? TalkConfigParsing.firstNonEmptyString(providerConfig, keys: ["voice"])
-        // macOS accepts speakerVoice; iOS consumes only voice. Keep both projections.
         self.speakerVoice = TalkConfigParsing.firstNonEmptyString(realtime, keys: ["speakerVoice", "voice"])
             ?? TalkConfigParsing.firstNonEmptyString(providerConfig, keys: ["speakerVoice", "voice"])
         self.mode = TalkConfigParsing.firstNonEmptyString(realtime, keys: ["mode"])?.lowercased()

@@ -32,6 +32,8 @@ import type { OpenClawConfig } from "../../config/types.js";
 import * as memoryRuntime from "../../plugins/memory-runtime.js";
 import {
   capturePostgresBackup,
+  clonePostgresUpgrade,
+  preflightPostgresUpgrade,
   preparePostgresRestore,
   readBackupEngine,
 } from "../../snapshot/database-backup.js";
@@ -43,6 +45,7 @@ import { getOpenClawAgentMigrationSchema } from "../../state/openclaw-agent-db-s
 import { readExistingAgentSchemaMeta } from "../../state/openclaw-agent-db-schema-read.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../../state/openclaw-state-db-contract.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { publishTrajectoryLog, trajectoryLogPath } from "../../trajectory/runtime-log.js";
 import {
   prepareTrajectoryPayload,
   readTrajectoryPayload,
@@ -65,7 +68,7 @@ import { resolveDatabaseFamilyEngines } from "./registry.js";
 import { statePortProvider } from "./state-port.js";
 
 const configured = getEnvironmentData("openclaw.test.state.conformance.connection");
-const connection = typeof configured === "string" ? configured : undefined;
+const configuredConnection = typeof configured === "string" ? configured : undefined;
 const tempDirs = useAutoCleanupTempDirTracker(afterAll);
 
 function port(
@@ -89,18 +92,41 @@ const trajectoryValues = (row: TrajectoryPayloadRecord) =>
 const jsonLines = (...records: unknown[]) =>
   records.map((row) => JSON.stringify(row)).join("\n") + "\n";
 
-describe.skipIf(!connection)("agent database port", () => {
+describe.skipIf(!configuredConnection)("agent database port", () => {
+  const database = `agent_port_${randomUUID().replaceAll("-", "")}`;
+  const databaseUrl = configuredConnection ? new URL(configuredConnection) : undefined;
+  if (databaseUrl) {
+    databaseUrl.pathname = `/${database}`;
+  }
+  const connection = databaseUrl?.href;
+  const databaseAdmin = new Client({ connectionString: configuredConnection });
   const client = new Client({ connectionString: connection });
-  const namespaces = new Set<string>();
+  const roles = new Set<string>();
   const pg = (namespace: string): PortEndpoint => ({ engine: "postgres", db: client, namespace });
   const rows = async <T extends QueryResultRow = QueryResultRow>(sql: string, values?: unknown[]) =>
     (await client.query<T>(sql, values)).rows;
-  beforeAll(() => client.connect());
+  beforeAll(async () => {
+    await databaseAdmin.connect();
+    await databaseAdmin.query(`CREATE DATABASE "${database}"`);
+    await client.connect();
+    await client.query(
+      "CREATE EXTENSION unaccent; CREATE EXTENSION pg_trgm; CREATE EXTENSION vector",
+    );
+  });
   afterAll(async () => {
-    for (const namespace of namespaces) {
-      await client.query(`DROP SCHEMA IF EXISTS "${namespace}" CASCADE`);
+    try {
+      for (const role of roles) {
+        const identifier = `"${role.replaceAll('"', '""')}"`;
+        await client.query(`DROP OWNED BY ${identifier}; DROP ROLE ${identifier}`);
+      }
+    } finally {
+      await client.end();
+      try {
+        await databaseAdmin.query(`DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`);
+      } finally {
+        await databaseAdmin.end();
+      }
     }
-    await client.end();
   });
 
   it("ports a transcript whose text does not fit a PostgreSQL search vector", async () => {
@@ -126,7 +152,6 @@ describe.skipIf(!connection)("agent database port", () => {
       )
       .run(event);
     const namespace = `agent_oversize_${randomUUID().replaceAll("-", "")}`;
-    namespaces.add(namespace);
     await port(sqlite(source), pg(namespace), descriptor, randomUUID());
     expect(
       await rows(
@@ -164,7 +189,6 @@ describe.skipIf(!connection)("agent database port", () => {
       source.exec(descriptor.sqlite);
       persistAgentSchemaMetadata(source, "main", OPENCLAW_AGENT_SCHEMA_VERSION, recorded);
       const namespace = `agent_floor_${randomUUID().replaceAll("-", "")}`;
-      namespaces.add(namespace);
       const storeId = randomUUID();
       await port(sqlite(source), pg(namespace), descriptor, storeId);
       expect(
@@ -187,8 +211,6 @@ describe.skipIf(!connection)("agent database port", () => {
         });
         fs.mkdirSync(state.workspaceDir, { recursive: true });
         fs.writeFileSync(path.join(state.workspaceDir, "MEMORY.md"), "Synthetic port memory.\n");
-        // Keep custody, the memory write, worker transport and statistics real;
-        // the embedding/plugin service is a fixed external fixture.
         const memory = vi
           .spyOn(memoryRuntime, "getActiveMemorySearchManagerCore")
           .mockImplementationOnce(async () => {
@@ -280,6 +302,29 @@ describe.skipIf(!connection)("agent database port", () => {
             { navigation_type: null, navigation_display: 0 },
           ]);
         }
+        const logPath = trajectoryLogPath(agentPath, "lazy-session");
+        const payload = JSON.stringify({
+          type: "session.ended",
+          sessionId: "lazy-session",
+          runId: "ported",
+        });
+        await publishTrajectoryLog(
+          logPath,
+          {
+            sessionId: "lazy-session",
+            records: [
+              {
+                seq: 0,
+                runId: "ported",
+                at: 1,
+                observed: 1,
+                bytes: Buffer.byteLength(payload) + 1,
+                payload,
+              },
+            ],
+          },
+          () => {},
+        );
         try {
           const result = await doctorDatabasePort({ family: "agent", to: "postgres" });
           expect(result).toMatchObject({
@@ -302,6 +347,10 @@ describe.skipIf(!connection)("agent database port", () => {
           if (intended.engine !== "postgres") {
             throw new Error("Expected a PostgreSQL destination");
           }
+          expect(
+            await rows(`SELECT event_json FROM "${intended.namespace}".trajectory_runtime_events`),
+          ).toEqual([{ event_json: payload }]);
+          expect(fs.existsSync(logPath)).toBe(false);
           expect(
             await rows(
               `SELECT c.reltuples FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -415,7 +464,6 @@ describe.skipIf(!connection)("agent database port", () => {
         .run(event);
       const namespace = `agent_legacy_${randomUUID().replaceAll("-", "")}`;
       const storeId = randomUUID();
-      namespaces.add(namespace);
       await port(sqlite(source), pg(namespace), descriptor, storeId);
       const trajectoryColumns =
         version < 30
@@ -477,8 +525,6 @@ describe.skipIf(!connection)("agent database port", () => {
     const namespace = `agent_native_${randomUUID().replaceAll("-", "")}`;
     const restoredNamespace = `agent_native_${randomUUID().replaceAll("-", "")}`;
     const storeId = randomUUID();
-    namespaces.add(namespace);
-    namespaces.add(restoredNamespace);
     await port(sqlite(seed), pg(namespace), descriptor, storeId);
     const events = [
       `{ "type": "context.compiled", "data": { "text": "${"café 🦞 ".repeat(500)}" } }`,
@@ -518,7 +564,6 @@ describe.skipIf(!connection)("agent database port", () => {
     const anchorPath = path.join(directory, "anchor.sqlite");
     const namespace = `agent_port_${randomUUID().replaceAll("-", "")}`;
     const storeId = randomUUID();
-    namespaces.add(namespace);
     using source = openNodeSqliteDatabase(sourcePath);
     source.exec(descriptor.sqlite);
     source.exec(`PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION};
@@ -830,7 +875,6 @@ describe.skipIf(!connection)("agent database port", () => {
         const stateDescriptor = await statePortProvider.loadDescriptor();
         const stateStoreId = randomUUID();
         const stateNamespace = `agent_registry_${stateStoreId.replaceAll("-", "")}`;
-        namespaces.add(stateNamespace);
         using registry = openNodeSqliteDatabase(":memory:");
         registry.exec(stateDescriptor.sqlite);
         for (const fragment of stateDescriptor.fragments ?? []) {
@@ -855,7 +899,6 @@ describe.skipIf(!connection)("agent database port", () => {
         stopped: true,
       };
       if (registryEngine === "sqlite") {
-        // R14 refuses a PostgreSQL-configured update backed by a physical SQLite registry.
         await expect(createUpdateDatabaseBackup(capture)).rejects.toThrow(
           /Existing SQLite state data cannot switch engines/,
         );
@@ -900,7 +943,6 @@ describe.skipIf(!connection)("agent database port", () => {
         config,
         assertCurrent() {},
       });
-      namespaces.add(restored.namespace);
       expect(readBackupEngine(restoredPath)).toEqual({
         engine: "postgres",
         storeId,
@@ -935,7 +977,6 @@ describe.skipIf(!connection)("agent database port", () => {
       expect(
         await rows(`SELECT count(*) AS count FROM "${restored.namespace}".memory_index_chunks`),
       ).toEqual([{ count: "1" }]);
-      // Search accelerators are rebuilt by the owner; canonical chunk vectors survive the port.
       expect(
         await rows(
           `SELECT to_regclass('"${restored.namespace}".memory_index_chunks_vec') AS projection`,
@@ -1009,7 +1050,6 @@ describe.skipIf(!connection)("agent database port", () => {
       config,
       assertCurrent() {},
     });
-    namespaces.add(resetRestore.namespace);
     expect(
       await rows(
         `SELECT max(enqueue_sequence) AS retained FROM "${resetRestore.namespace}".context_engine_turn_outbox`,
@@ -1069,4 +1109,195 @@ describe.skipIf(!connection)("agent database port", () => {
     expectBytesEqual(fs.readFileSync(artifactPath), artifactBytes, "SQLite snapshot artifact");
     expectBytesEqual(fs.readFileSync(sourcePath), sourceBytes, "source after snapshot restore");
   });
+  it("keeps protected agent clone upgrades working when the source schema declares memory.vector", async (context) => {
+    const admin = (
+      await client.query<{ superuser: string }>(
+        "SELECT current_setting('is_superuser') AS superuser",
+      )
+    ).rows[0]!;
+    if (admin.superuser !== "on") {
+      context.skip("Agent vector fixture requires creating a reader role");
+      return;
+    }
+    const directory = tempDirs.make("postgres-upgrade-agent-");
+    const sourcePath = path.join(directory, "source.sqlite");
+    const shadowPath = path.join(directory, "shadow.sqlite");
+    const storeId = randomUUID();
+    const namespace = `upgrade_agent_${storeId.replaceAll("-", "")}`;
+    const reader = `upgrade_vector_reader_${storeId.replaceAll("-", "")}`;
+    await client.query(`CREATE ROLE "${reader}"`);
+    roles.add(reader);
+    const descriptor = await agentPortProvider.loadDescriptor();
+    {
+      using source = openNodeSqliteDatabase(path.join(directory, "data.sqlite"));
+      source.exec(descriptor.sqlite);
+      for (const fragment of descriptor.fragments ?? []) {
+        source.exec(fragment.sqlite);
+      }
+      source.exec(`PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION};
+          INSERT INTO schema_meta VALUES ('primary', 'agent', ${OPENCLAW_AGENT_SCHEMA_VERSION}, 'main', NULL, 1, 1);`);
+      await materializeDatabasePort({
+        source: { engine: "sqlite", db: source },
+        destination: { engine: "postgres", db: client, namespace },
+        descriptor,
+        storeId,
+        assertCurrent() {},
+      });
+    }
+    const config = {
+      database: { engine: "postgres" as const, postgres: { connection: connection! } },
+    };
+    writePortAnchor(sourcePath, storeId, namespace);
+    await descriptor.admit!(sourcePath, { connection: connection!, schemaPrefix: "test" });
+    withDatabaseEngineSelection(
+      {
+        effectiveEngines: resolveDatabaseFamilyEngines(config),
+        postgres: { connection: connection!, schemaPrefix: "test" },
+      },
+      () =>
+        withEngineStoreAdmission(() => {
+          using anchor = openNodeSqliteDatabase(sourcePath);
+          const db = openAgentEngineStore(anchor, "main", sourcePath, true);
+          try {
+            if (!isPostgresSqlConnection(db)) {
+              throw new Error("Expected PostgreSQL");
+            }
+            admitStoreSearch(db, memoryVectorSearchSchema(3), { extension: "memory.vector" });
+            const vector = Buffer.alloc(24);
+            vector.writeDoubleLE(1, 0);
+            vector.writeDoubleLE(-1, 16);
+            db.runTransaction(() => {
+              db.prepare(`INSERT INTO memory_index_chunks
+              (id, path, source, start_line, end_line, hash, model, text, embedding, updated_at)
+              VALUES ('retained-chunk', 'memory/retained.md', 'memory', 1, 1, 'hash', 'fixture', 'retained vector sentinel', ?, 1)`).run(
+                vector,
+              );
+            });
+          } finally {
+            db.close();
+          }
+        }),
+    );
+    expect(
+      (
+        await client.query(
+          `SELECT to_regclass('"${namespace}".memory_index_chunks_vec') IS NOT NULL AS present`,
+        )
+      ).rows,
+    ).toEqual([{ present: true }]);
+    await client.query(
+      `GRANT USAGE ON SCHEMA "${namespace}" TO "${reader}";
+         GRANT SELECT ON "${namespace}".memory_index_chunks TO "${reader}";
+         GRANT SELECT ON "${namespace}".memory_index_chunks_vec TO "${reader}"`,
+    );
+    await preflightPostgresUpgrade([sourcePath], config);
+    fs.copyFileSync(sourcePath, shadowPath);
+    const clone = await clonePostgresUpgrade(sourcePath, shadowPath, config);
+    expect(
+      (
+        await client.query<{ id: string; path: string }>(
+          `SELECT id, path FROM "${clone.namespace}".memory_index_chunks`,
+        )
+      ).rows,
+    ).toEqual([{ id: "retained-chunk", path: "memory/retained.md" }]);
+    expect(
+      (
+        await client.query(
+          `SELECT to_regclass('"${clone.namespace}".memory_index_chunks_vec') IS NOT NULL AS present`,
+        )
+      ).rows,
+    ).toEqual([{ present: false }]);
+    expect(
+      (
+        await client.query(
+          `SELECT has_table_privilege($1, '"${clone.namespace}".memory_index_chunks', 'SELECT') AS reader_can_read`,
+          [reader],
+        )
+      ).rows,
+    ).toEqual([{ reader_can_read: true }]);
+  }, 120_000);
+  it("refuses a protected agent clone when the source has a standalone sequence the descriptor does not name", async () => {
+    const directory = tempDirs.make("postgres-upgrade-agent-");
+    const sourcePath = path.join(directory, "source.sqlite");
+    const shadowPath = path.join(directory, "shadow.sqlite");
+    const storeId = randomUUID();
+    const namespace = `upgrade_agent_${storeId.replaceAll("-", "")}`;
+    const descriptor = await agentPortProvider.loadDescriptor();
+    {
+      using source = openNodeSqliteDatabase(path.join(directory, "data.sqlite"));
+      source.exec(descriptor.sqlite);
+      for (const fragment of descriptor.fragments ?? []) {
+        source.exec(fragment.sqlite);
+      }
+      source.exec(`PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION};
+          INSERT INTO schema_meta VALUES ('primary', 'agent', ${OPENCLAW_AGENT_SCHEMA_VERSION}, 'main', NULL, 1, 1);`);
+      await materializeDatabasePort({
+        source: { engine: "sqlite", db: source },
+        destination: { engine: "postgres", db: client, namespace },
+        descriptor,
+        storeId,
+        assertCurrent() {},
+      });
+    }
+    const config = {
+      database: { engine: "postgres" as const, postgres: { connection: connection! } },
+    };
+    writePortAnchor(sourcePath, storeId, namespace);
+    await descriptor.admit!(sourcePath, { connection: connection!, schemaPrefix: "test" });
+    withDatabaseEngineSelection(
+      {
+        effectiveEngines: resolveDatabaseFamilyEngines(config),
+        postgres: { connection: connection!, schemaPrefix: "test" },
+      },
+      () =>
+        withEngineStoreAdmission(() => {
+          using anchor = openNodeSqliteDatabase(sourcePath);
+          const db = openAgentEngineStore(anchor, "main", sourcePath, true);
+          try {
+            if (!isPostgresSqlConnection(db)) {
+              throw new Error("Expected PostgreSQL");
+            }
+            admitStoreSearch(db, memoryVectorSearchSchema(3), { extension: "memory.vector" });
+          } finally {
+            db.close();
+          }
+        }),
+    );
+    await client.query(`CREATE SEQUENCE "${namespace}".operator_counter START 61`);
+    await client.query(`SELECT nextval('"${namespace}".operator_counter')`);
+    const restoreBefore = new Set(
+      (
+        await client.query<{ nspname: string }>(
+          `SELECT nspname FROM pg_namespace WHERE nspname LIKE 'restore\\_%' ESCAPE '\\'`,
+        )
+      ).rows.map((row) => row.nspname),
+    );
+    await preflightPostgresUpgrade([sourcePath], config);
+    fs.copyFileSync(sourcePath, shadowPath);
+    await expect(clonePostgresUpgrade(sourcePath, shadowPath, config)).rejects.toThrow(
+      /relation ".*\.operator_counter" does not exist/,
+    );
+    expect(
+      (
+        await client.query<{ present: boolean }>(
+          `SELECT to_regclass('"${namespace}".operator_counter') IS NOT NULL AS present`,
+        )
+      ).rows,
+    ).toEqual([{ present: true }]);
+    expect(
+      (
+        await client.query<{ last_value: string; is_called: boolean }>(
+          `SELECT last_value::text AS last_value, is_called FROM "${namespace}".operator_counter`,
+        )
+      ).rows,
+    ).toEqual([{ last_value: "61", is_called: true }]);
+    const restoreAfter = new Set(
+      (
+        await client.query<{ nspname: string }>(
+          `SELECT nspname FROM pg_namespace WHERE nspname LIKE 'restore\\_%' ESCAPE '\\'`,
+        )
+      ).rows.map((row) => row.nspname),
+    );
+    expect([...restoreAfter]).toEqual([...restoreBefore]);
+  }, 120_000);
 });

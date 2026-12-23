@@ -1,7 +1,6 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Chat and placement recovery need these statuses without the New Session form catalog.
 const enNewSessionRuntime = {
   newSession: {
     requiredWorkerUnavailable:

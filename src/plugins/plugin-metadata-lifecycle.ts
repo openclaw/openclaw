@@ -1,4 +1,3 @@
-/** Coordinates plugin metadata snapshot and process memo cache lifecycle resets. */
 import { throwSettledAggregate } from "../infra/error-graph-internal.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -42,7 +41,6 @@ const gatewayMetadata = resolveGlobalSingleton<{ owner?: GatewayMetadataOwner }>
   () => ({}),
 );
 
-/** The kernel owns bootstrap acquisition, published inventory, and unfinished retirement. */
 export function retainGatewayPluginMetadata(
   scheduler: GatewayScheduler,
   onAllGatewaysClosing?: () => Promise<void>,
@@ -62,7 +60,6 @@ export function retainGatewayPluginMetadata(
     phase: "booting",
     retirements: new Set(),
   };
-  // A process runs one Gateway; overlapping independent Gateways are best effort.
   gatewayMetadata.owner = owner;
   const releaseCache = (
     cache: PluginCache | undefined,
@@ -75,7 +72,6 @@ export function retainGatewayPluginMetadata(
   const waitForRetirement = async (
     required: readonly Promise<void | PluginHostCleanupResult>[] = [],
   ): Promise<PluginHostCleanupResult> => {
-    // Admission closes before reloads drain; their consumers retire only in final close.
     const deferConsumers = owner.closing === undefined;
     const results = await Promise.allSettled([
       ...required,
@@ -84,7 +80,6 @@ export function retainGatewayPluginMetadata(
           const previous = await retirement.beforeRetire?.();
           const { cache } = retirement;
           const cleanup = await retirePluginCache(cache, () => {
-            // Old scopes retain their setup entries until retirement starts.
             for (const [key, instance] of cache.setupModules) {
               if (owner.cache?.setupModules.get(key) === instance) {
                 cache.setupModules.delete(key);
@@ -96,8 +91,6 @@ export function retainGatewayPluginMetadata(
             failures: [...(previous?.failures ?? []), ...(cleanup?.failures ?? [])],
           };
         }));
-        // Publication cannot await its requesting turn or borrowed generation.
-        // Keep raw retirement owned so shutdown still joins cleanup and its failures.
         void pending.catch(() => {});
         const observed = deferConsumers
           ? await retirement.beforeRetire?.({ deferConsumers: true })
@@ -149,10 +142,8 @@ export function retainGatewayPluginMetadata(
         throw new Error("Gateway plugin metadata owner is closing");
       }
       const previous = owner.cache;
-      // An absent snapshot does not release bootstrap facts still used by this Gateway.
       const next = snapshot ? getPluginMetadataSnapshotCache(snapshot) : previous;
       if (previous && next && previous !== next) {
-        // Unchanged setup instances transfer to the replacement inventory.
         for (const [key, instance] of previous.setupModules) {
           if (!changedPluginIds.has(instance.pluginId) && !next.setupModules.has(key)) {
             next.setupModules.set(key, instance);
@@ -189,7 +180,6 @@ export function retainGatewayPluginMetadata(
       owner.closing = Promise.resolve().then(async () => {
         try {
           await prelude;
-          // Keep the final cache bound until model publication has joined through onFinal.
           await onFinal?.(retire);
           const cleanup = await retire();
           clearPluginMetadataCaches();
@@ -209,7 +199,6 @@ export function retainGatewayPluginMetadata(
 
 export type GatewayPluginMetadataOwner = ReturnType<typeof retainGatewayPluginMetadata>;
 
-/** Registers a metadata clear hook with the lifetime of its facts. */
 export function registerPluginMetadataProcessMemoLifecycleClear(
   clearProcessMemo: () => void,
   options: { owner: "process" | "operation" } = { owner: "process" },
@@ -217,15 +206,12 @@ export function registerPluginMetadataProcessMemoLifecycleClear(
   pluginMetadataProcessMemoClears.set(clearProcessMemo, options.owner);
 }
 
-/** Clears plugin metadata snapshots and registered process memo caches. */
 export function clearPluginMetadataLifecycleCaches(): void {
   for (const [clearMemo, owner] of pluginMetadataProcessMemoClears) {
     if (owner === "operation") {
       clearMemo();
     }
   }
-  // Installs cannot retire a running inventory.
-  // Pre-publication planning remains refreshable until boot metadata is pinned.
   if (
     gatewayMetadata.owner &&
     (gatewayMetadata.owner.phase !== "booting" ||

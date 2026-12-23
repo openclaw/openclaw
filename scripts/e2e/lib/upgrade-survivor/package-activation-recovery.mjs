@@ -24,8 +24,6 @@ const packageIdentity = (root) => ({
   manifest: digest(path.join(root, "package.json")),
 });
 
-// Ignore timestamps and inode changes from publication, but inventory every
-// directory, regular-file byte, mode, and symlink target without following links.
 function treeDigest(root, ignoredEntry) {
   const hash = createHash("sha256");
   const visit = (relative) => {
@@ -158,8 +156,6 @@ function main([command, artifacts, ...args]) {
       cut,
       previousRoot: path.join(anchor, "previous"),
     };
-    // A reused artifact directory must not make this invocation look already
-    // interrupted or let an old cut marker fail an unrelated Doctor child.
     fs.rmSync(fault.evidence, { force: true });
     fs.rmSync(`${fault.evidence}.doctor`, { force: true });
     write(faultFile, fault);
@@ -245,7 +241,6 @@ function main([command, artifacts, ...args]) {
     const before = fs.statSync(previous, { bigint: true });
     const previousManifest = digest(previous);
     if (fault.cut === "publication-complete") {
-      // Same inode and bytes, changed ctime: models a benign cleanup metadata change.
       const mode = Number(before.mode & 0o777n);
       fs.chmodSync(previous, mode ^ 0o100);
       fs.chmodSync(previous, mode);
@@ -332,7 +327,6 @@ function main([command, artifacts, ...args]) {
       run: read(path.join(artifacts, "next-update.json")),
       repairRunId: read(path.join(artifacts, "repair-status.json")).lastRun.runId,
       serving: packageIdentity(value.root),
-      // First conversion adds forwarding metadata, not replacement package bytes.
       servingUnchanged:
         treeDigest(value.root, ".openclaw-launcher") === value.interruption.candidateTreeDigest,
       retainedBytesPreserved: preserved(),

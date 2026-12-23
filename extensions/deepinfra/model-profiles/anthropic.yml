@@ -1,0 +1,21 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: deepinfra-anthropic
+  sources:
+    - uri: https://github.com/openclaw/openclaw/blob/58594c6c914f5bf412bf4c74dbf3a36f1d49ee8e/extensions/deepinfra/index.ts#L82-L98
+      revision: 58594c6c914f5bf412bf4c74dbf3a36f1d49ee8e
+extends: openclaw/base
+appliesTo:
+  providers: [deepinfra]
+  runtimes: [embedded]
+  tasks: [chat]
+  classes: ["openclaw:deepinfra-anthropic"]
+spec:
+  common:
+    behavior:
+      chat:
+        defaults:
+          cache:
+            retention: short

@@ -19,7 +19,7 @@ scenario:
     - Managed update handoff ordering preserves a visible outcome and reconciles status after reconnect.
   docsRefs:
     - docs/web/control-ui.md
-    - docs/help/testing-updates-plugins.md
+    - contributing/help/testing-updates-plugins.md
   codeRefs:
     - ui/src/e2e/update-coalesced.e2e.test.ts
     - ui/src/app/overlays.ts

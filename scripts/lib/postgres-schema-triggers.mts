@@ -12,7 +12,6 @@ export type TriggerDefinition = {
   functionName: string;
 };
 
-// This is the canonical non-search UPDATE-trigger subset, not arbitrary SQLite SQL.
 function parseTrigger(item: Item, data: Catalog): TriggerDefinition {
   const source = item.source.replace(/\s+/g, " ").trim();
   const match =
@@ -108,7 +107,6 @@ export async function assertPostgresTriggers(
   JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace
   JOIN pg_proc p ON p.oid=t.tgfoid JOIN pg_namespace pn ON pn.oid=p.pronamespace
   JOIN pg_language l ON l.oid=p.prolang WHERE n.nspname=${literal} AND NOT t.tgisinternal`);
-  // Ignore PostgreSQL's redundant deparser parentheses/identifier case, never string contents.
   const condition = (value: string | null) =>
     value
       ?.replace(/\b(\w+\.\w+) IS NOT DISTINCT FROM (\w+\.\w+)/gi, "NOT ($1 IS DISTINCT FROM $2)")

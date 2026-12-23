@@ -1,0 +1,60 @@
+{
+  "derivative": "openclaw-actionlint-cache-mode.1",
+  "upstream": "011a6d15e749bb3f2d771eed9c7aa0e7e3e10ee7",
+  "upstreamTarGzSha256": "7dd555762af6fde1f30e560cf21da67053ecbe020da23fac4be4e914d3d2c434",
+  "patchSha256": "c42a2abfe4b914d71c35271220fa9fc9d912f6b931226b922fb8d85edc26abac",
+  "goModSha256": "858b82eb613822def66e73aefca4c97189cfea3a25706854be03b6737c818818",
+  "goSumSha256": "6da1057f64fd200c5f018bfee5bff88cbc792f2034c72413cf7e083dc0147bf1",
+  "go": "1.27.3",
+  "shellcheck": "0.11.0",
+  "pyflakes": {
+    "wheel": "pyflakes-3.4.0-py2.py3-none-any.whl",
+    "url": "https://files.pythonhosted.org/packages/c2/2f/81d580a0fb83baeb066698975cb14a618bdbed7720678566f1b046a95fe8/pyflakes-3.4.0-py2.py3-none-any.whl",
+    "sha256": "f742a7dbd0d9cb9ea41e9a24a918996e8170c799fa528688d40dd582c8265f4f"
+  },
+  "platforms": {
+    "darwin-amd64": {
+      "goArchive": "go1.27.3.darwin-amd64.tar.gz",
+      "goSha256": "b6f8e931e4ab497fcde6da8ae4499a58f9d258e55c8a80824a516eae5950a750",
+      "shellcheckArchive": "shellcheck-v0.11.0.darwin.x86_64.tar.xz",
+      "shellcheckSha256": "3c89db4edcab7cf1c27bff178882e0f6f27f7afdf54e859fa041fca10febe4c6",
+      "binarySha256": "5606def1b897935c78b865010f1fc670efadc2755029a7d7a22e8e4ad402aac0"
+    },
+    "darwin-arm64": {
+      "goArchive": "go1.27.3.darwin-arm64.tar.gz",
+      "goSha256": "dd3908cf20959d798c1e06ebe5b72213f0505ce01373b40ce3110975a6cd99c2",
+      "shellcheckArchive": "shellcheck-v0.11.0.darwin.aarch64.tar.xz",
+      "shellcheckSha256": "56affdd8de5527894dca6dc3d7e0a99a873b0f004d7aabc30ae407d3f48b0a79",
+      "binarySha256": "3d5d5e8b3179094179844ad274018fcdfb238ffb961bbe36d52c3354836b237d"
+    },
+    "linux-amd64": {
+      "goArchive": "go1.27.3.linux-amd64.tar.gz",
+      "goSha256": "65efbc80fdc1fa2cd2631cad5b481777a68e8725f34e89f50fc6ac714e379b40",
+      "shellcheckArchive": "shellcheck-v0.11.0.linux.x86_64.tar.xz",
+      "shellcheckSha256": "8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198",
+      "binarySha256": "efcb1779baba23301ee2915c6df241b78b8af5b74fcf14cb253ebc0d87e3f725"
+    },
+    "linux-arm64": {
+      "goArchive": "go1.27.3.linux-arm64.tar.gz",
+      "goSha256": "a06e99309dbcbdca1a8ccd2282c3ee146e55930886e26b4f1193269587165f49",
+      "shellcheckArchive": "shellcheck-v0.11.0.linux.aarch64.tar.xz",
+      "shellcheckSha256": "12b331c1d2db6b9eb13cfca64306b1b157a86eb69db83023e261eaa7e7c14588",
+      "binarySha256": "0eafc14e5565f78b56d8c20ed6d2cde68c684e94faccff85f1581aafc3ffc88d"
+    },
+    "windows-amd64": {
+      "goArchive": "go1.27.3.windows-amd64.zip",
+      "goSha256": "f26081f438319757f8a1b46d7d0b2c5ec7583d4038e485e0aa725cfde7885fff",
+      "shellcheckArchive": "shellcheck-v0.11.0.zip",
+      "shellcheckSha256": "8a4e35ab0b331c85d73567b12f2a444df187f483e5079ceffa6bda1faa2e740e",
+      "binarySha256": "95674a0dd86c4713c2df22ebcf86f7d607d6233f0f58b8155b73b81da64a2ad3"
+    },
+    "windows-arm64": {
+      "goArchive": "go1.27.3.windows-arm64.zip",
+      "goSha256": "c507872ff21f8a7cd3c1c217b059c6f7271a4a9d8e692810ef9dd3e1f601197c",
+      "shellcheckArchive": "shellcheck-v0.11.0.zip",
+      "shellcheckSha256": "8a4e35ab0b331c85d73567b12f2a444df187f483e5079ceffa6bda1faa2e740e",
+      "binarySha256": "7f22ac8ddd8263104a07e0d0e8ade73a3f2facfe1c741776ece5b786cf9f4b08"
+    }
+  },
+  "patchFileSha256": "c685601af4b3c03baf5e53c3f2577df032a752d13800da1f5d53f06513a3ef2c"
+}

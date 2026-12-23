@@ -1,4 +1,4 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { SchemaContract } from "../../packages/gateway-protocol/src/schema-contract.js";
 import type {
@@ -8,12 +8,23 @@ import type {
 import type {
   PluginDiscoveryDetail,
   PluginDiscoveryCategory,
+  PluginsCatalogBrowseResult,
   PluginInstallTrust,
 } from "../../packages/gateway-protocol/src/schema/plugins.js";
+import {
+  declaredPluginCapabilities,
+  isPluginCapabilityDefinition,
+  parsePluginCapabilities,
+} from "../../packages/plugin-package-contract/src/capabilities.js";
+import { usesPluginCatalogOrder } from "../../packages/plugin-package-contract/src/catalog-order.js";
 import { validatePluginCategories } from "../../packages/plugin-package-contract/src/index.js";
+import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import { normalizeCatalogIconUrl } from "../plugins/catalog-icon-registry.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
+import { monotonicDeadlineAfter, remainingMonotonicMs } from "../shared/monotonic-time.js";
 import { isCanonicalClawHubPackageName } from "../templates/schema-portability.js";
 import {
+  ClawHubRequestError,
   fetchClawHubJson,
   isClawHubTelemetryDisabled,
   isDefaultClawHubBaseUrl,
@@ -38,6 +49,8 @@ import {
   readClawHubPluginReleaseFacts,
   type ClawHubPluginSecurity,
 } from "./clawhub-plugin-release.js";
+import { formatErrorMessage } from "./errors.js";
+import { createStaleWhileRevalidateCache } from "./stale-while-revalidate-cache.js";
 
 type ClawHubAppConnection = {
   app: { slug: string; name: string; iconUrl?: string };
@@ -57,6 +70,7 @@ export type ClawHubPluginCatalogEntry = {
   ownerHandle?: string;
   isOfficial: boolean;
   categories: string[];
+  capabilities?: string[] | null;
   latestVersion?: string;
   runtimeId?: string;
   iconUrl?: string;
@@ -169,10 +183,25 @@ function readOptionalBoolean(
   return value[field] == null ? undefined : readRequiredBoolean(value, field, context);
 }
 
+function isCatalogContractMap(value: unknown): value is Record<string, string[]> {
+  return isRecord(value) && Object.values(value).every(isStringArray);
+}
+
+function readCatalogCapabilities(value: Record<string, unknown>): string[] | null | undefined {
+  if (value.capabilities !== undefined) {
+    return isStringArray(value.capabilities) ? value.capabilities : null;
+  }
+  if (value.contracts === undefined) {
+    return undefined;
+  }
+  return isCatalogContractMap(value.contracts) ? declaredPluginCapabilities(value.contracts) : null;
+}
+
 function parseCatalogPackage(
   value: unknown,
   context: string,
   baseUrl?: string,
+  includeCapabilities = false,
 ): ClawHubPluginCatalogEntry {
   if (!isRecord(value)) {
     throw new Error(`Malformed ClawHub ${context}: expected package to be an object.`);
@@ -190,7 +219,6 @@ function parseCatalogPackage(
   const icon =
     readClawHubStringField(value, "icon", context) ??
     readClawHubStringField(value, "ownerImage", context);
-  // Registry-owned icons are relative; published packages may also use external URLs.
   const iconUrl = resolveClawHubImageUrl(icon, baseUrl) ?? icon;
   const verificationTier = readClawHubStringField(value, "verificationTier", context);
   const featured = readOptionalBoolean(value, "featured", context);
@@ -209,6 +237,7 @@ function parseCatalogPackage(
     family,
     isOfficial: readOptionalBoolean(value, "isOfficial", context) === true,
     categories: readClawHubStringArrayField(value, "categories", context) ?? [],
+    ...(includeCapabilities ? { capabilities: readCatalogCapabilities(value) } : {}),
     ...display,
     ...(iconUrl ? { iconUrl } : {}),
     ...(verificationTier ? { verificationTier } : {}),
@@ -396,8 +425,6 @@ function readConnectionDisplayName(value: unknown): string | undefined {
   return truncateUtf16Safe(value.trim().replace(/\s+/gu, " "), 120) || undefined;
 }
 
-// A registry can omit this enrichment entirely; ambiguous or unusable evidence must not
-// change ordinary plugin search results.
 function readAppConnections(response: Record<string, unknown>): ClawHubConnectionEvidence {
   const evidence: ClawHubConnectionEvidence =
     typeof response.connectionsIncomplete === "boolean"
@@ -422,7 +449,6 @@ function readAppConnections(response: Record<string, unknown>): ClawHubConnectio
   const iconUrl =
     typeof entry.app.iconUrl === "string" ? normalizeCatalogIconUrl(entry.app.iconUrl) : undefined;
   const connectors: ClawHubAppConnection["connectors"] = [];
-  // Bound inspected rows, not just accepted packages: each can prompt a detail lookup.
   const candidates = entry.connectors.slice(0, 5);
   if (candidates.length < entry.connectors.length) {
     evidence.connectionsIncomplete = true;
@@ -452,23 +478,198 @@ function readAppConnections(response: Record<string, unknown>): ClawHubConnectio
   return evidence;
 }
 
-export async function fetchClawHubPluginCatalog(
-  params: ClawHubReadOptions & {
-    query?: string;
-    searchSource?: "openclaw-control-ui";
-    intent?: "all" | "trending" | "official" | "featured";
-    officialOnly?: boolean;
-    category?: string;
-    cursor?: string;
-    limit?: number;
-  },
-): Promise<
-  ClawHubConnectionEvidence & {
+type CatalogReadParams = ClawHubReadOptions & {
+  query?: string;
+  searchSource?: "openclaw-control-ui";
+  intent?: "all" | "trending" | "official" | "featured";
+  officialOnly?: boolean;
+  category?: string;
+  capabilities?: string;
+  cursor?: string;
+  limit?: number;
+};
+type CatalogReadResult = ClawHubConnectionEvidence &
+  Pick<
+    PluginsCatalogBrowseResult,
+    "capabilityFilterIncomplete" | "manualContinuation" | "remoteError" | "retryAfterMs"
+  > & {
     items: ClawHubPluginCatalogEntry[];
     categories?: ClawHubPluginCategory[];
     nextCursor?: string;
+  };
+
+const capabilityVocabularies = createStaleWhileRevalidateCache<ReadonlySet<string>>({
+  maxEntries: 16,
+  ttlMs: 300_000,
+  errorTtlMs: (error) =>
+    error instanceof ClawHubRequestError
+      ? error.status === 404
+        ? 30_000
+        : (error.retryAfterMs ?? 0)
+      : 0,
+});
+const MAX_CAPABILITY_PAGES_PER_READ = 8;
+const CAPABILITY_SCAN_BUDGET_MS = 25_000;
+
+async function registryFiltersCapabilities(
+  baseUrl: string,
+  requested: readonly string[],
+  signal?: AbortSignal,
+): Promise<{
+  status: "supported" | NonNullable<CatalogReadResult["capabilityFilterIncomplete"]>;
+  retryAfterMs?: number;
+}> {
+  try {
+    const { value } = await capabilityVocabularies.read(
+      baseUrl,
+      async () => {
+        const response = await fetchClawHubJson<unknown>({
+          baseUrl,
+          path: "/api/v1/plugins/capabilities",
+          skipAuth: true,
+          retryTransientReads: false,
+          timeoutMs: 4000,
+        });
+        if (!isRecord(response) || !Array.isArray(response.capabilities)) {
+          throw new Error("Malformed ClawHub plugin capability vocabulary.");
+        }
+        return new Set(
+          response.capabilities.flatMap((entry) =>
+            isRecord(entry) && isPluginCapabilityDefinition(entry.contractKey, entry.slug)
+              ? [entry.slug]
+              : [],
+          ),
+        );
+      },
+      { allowStale: false, signal },
+    );
+    return { status: requested.every((slug) => value.has(slug)) ? "supported" : "unsupported" };
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (error instanceof ClawHubRequestError && error.status === 429) {
+      return { status: "unavailable", retryAfterMs: error.retryAfterMs ?? 0 };
+    }
+    return {
+      status:
+        error instanceof ClawHubRequestError && error.status === 404
+          ? "unsupported"
+          : "unavailable",
+    };
   }
-> {
+}
+
+export async function fetchClawHubPluginCatalog(
+  params: CatalogReadParams,
+): Promise<CatalogReadResult> {
+  const requested = parsePluginCapabilities(params.capabilities);
+  if (!requested.length) {
+    return fetchClawHubPluginCatalogPage({ ...params, capabilities: undefined });
+  }
+  const baseUrl = resolveClawHubBaseUrl(params.baseUrl);
+  const capabilities = requested.join(",");
+  const caller = params.signal ?? getAsyncWorkSignal();
+  caller?.throwIfAborted();
+  const deadline = monotonicDeadlineAfter(CAPABILITY_SCAN_BUDGET_MS);
+  const budget = new AbortController();
+  const signal = caller ? AbortSignal.any([caller, budget.signal]) : budget.signal;
+  let completed: CatalogReadResult | undefined;
+  let invalidDeclaration = false;
+  let support: Awaited<ReturnType<typeof registryFiltersCapabilities>> | undefined;
+
+  function project(page: CatalogReadResult, manual: boolean): CatalogReadResult {
+    const items = page.items.filter(({ capabilities: declared }) =>
+      declared === undefined
+        ? support?.status === "supported"
+        : declared !== null && requested.every((slug) => declared.includes(slug)),
+    );
+    const verification = invalidDeclaration
+      ? "unavailable"
+      : (support?.status ??
+        (page.items.some((item) => item.capabilities === undefined) ? "unavailable" : undefined));
+    return {
+      ...page,
+      items,
+      ...(verification && verification !== "supported"
+        ? { capabilityFilterIncomplete: verification }
+        : {}),
+      ...(support?.retryAfterMs !== undefined ? { retryAfterMs: support.retryAfterMs } : {}),
+      ...(manual && page.nextCursor ? { manualContinuation: true } : {}),
+    };
+  }
+
+  function checkpoint(): CatalogReadResult | undefined {
+    if (completed) {
+      return project(completed, true);
+    }
+    return params.cursor
+      ? { items: [], nextCursor: params.cursor, manualContinuation: true }
+      : undefined;
+  }
+
+  return await raceWithTimeout(
+    async () => {
+      const visited = new Set<string>();
+      let cursor = params.cursor;
+      for (let page = 1; ; page++) {
+        signal.throwIfAborted();
+        if (cursor) {
+          visited.add(cursor);
+        }
+        const { nextCursor, ...result } = await fetchClawHubPluginCatalogPage({
+          ...params,
+          baseUrl,
+          capabilities,
+          cursor,
+          signal,
+        });
+        signal.throwIfAborted();
+        const next = nextCursor && !visited.has(nextCursor) ? nextCursor : undefined;
+        completed = { ...result, ...(next ? { nextCursor: next } : {}) };
+        invalidDeclaration ||= result.items.some((item) => item.capabilities === null);
+        if (!support && result.items.some((item) => item.capabilities === undefined)) {
+          support = await registryFiltersCapabilities(baseUrl, requested, signal);
+        }
+        const stopScan =
+          support?.retryAfterMs !== undefined ||
+          page >= MAX_CAPABILITY_PAGES_PER_READ ||
+          remainingMonotonicMs(deadline) <= 0;
+        const filtered = project(completed, stopScan);
+        if (filtered.items.length || !next || stopScan) {
+          return filtered;
+        }
+        cursor = next;
+      }
+    },
+    CAPABILITY_SCAN_BUDGET_MS,
+    (): CatalogReadResult => {
+      caller?.throwIfAborted();
+      const error = new Error("ClawHub capability scan exceeded its 25-second reply budget.");
+      budget.abort(error);
+      const saved = checkpoint();
+      if (!saved) {
+        throw error;
+      }
+      return saved;
+    },
+    { ref: false, signal: caller },
+  ).catch((error: unknown) => {
+    caller?.throwIfAborted();
+    const saved = checkpoint();
+    const retryAfterMs = error instanceof ClawHubRequestError ? error.retryAfterMs : undefined;
+    if (!saved && retryAfterMs === undefined) {
+      throw error;
+    }
+    return {
+      ...(saved ?? { items: [] }),
+      remoteError: formatErrorMessage(error),
+      ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+    };
+  });
+}
+
+async function fetchClawHubPluginCatalogPage(
+  params: CatalogReadParams,
+): Promise<CatalogReadResult> {
   const query = params.query?.trim();
   const shared = {
     baseUrl: params.baseUrl,
@@ -482,12 +683,12 @@ export async function fetchClawHubPluginCatalog(
     const value = await fetchClawHubJson<unknown>({
       ...shared,
       path: "/api/v1/plugins/search",
-      // Marked searches record demand; replay could duplicate a committed observation.
       retryTransientReads: searchSource === undefined,
       search: {
         q: query,
         searchSource,
         category: params.category,
+        capabilities: params.capabilities,
         isOfficial: params.officialOnly || params.intent === "official" ? "true" : undefined,
         limit: params.limit ? String(params.limit) : undefined,
       },
@@ -502,20 +703,33 @@ export async function fetchClawHubPluginCatalog(
         if (!isRecord(result)) {
           throw new Error(`Malformed ClawHub plugin search result ${index}: expected an object.`);
         }
-        return parseCatalogPackage(result.package, `plugin search result ${index}`, baseUrl);
+        return parseCatalogPackage(
+          result.package,
+          `plugin search result ${index}`,
+          baseUrl,
+          Boolean(params.capabilities),
+        );
       }),
     };
   }
-  const curatedCategory = (params.intent ?? "all") === "all" && Boolean(params.category);
+  const intent = params.intent ?? "all";
+  const legacyOfficialCursor = intent === "official" && params.cursor?.startsWith("pkgplugins:");
+  const curatedCategory =
+    Boolean(params.category) &&
+    !legacyOfficialCursor &&
+    usesPluginCatalogOrder(intent, params.category);
   const value = await fetchClawHubJson<unknown>({
     ...shared,
-    // Curated discovery shares the public CDN snapshot, just like the overview.
     skipAuth:
       params.skipAuth ??
-      (curatedCategory && !params.token && isDefaultClawHubBaseUrl(params.baseUrl)),
+      (intent === "all" &&
+        Boolean(params.category) &&
+        !params.token &&
+        isDefaultClawHubBaseUrl(params.baseUrl)),
     path: "/api/v1/plugins",
     search: {
       category: params.category,
+      capabilities: params.capabilities,
       cursor: params.cursor,
       featured: params.intent === "featured" ? "true" : undefined,
       isOfficial: params.officialOnly || params.intent === "official" ? "true" : undefined,
@@ -536,7 +750,12 @@ export async function fetchClawHubPluginCatalog(
   const nextCursor = readClawHubStringField(value, "nextCursor", "plugin catalog response");
   return {
     items: value.items.map((item, index) =>
-      parseCatalogPackage(item, `plugin catalog item ${index}`, baseUrl),
+      parseCatalogPackage(
+        item,
+        `plugin catalog item ${index}`,
+        baseUrl,
+        Boolean(params.capabilities),
+      ),
     ),
     ...(nextCursor ? { nextCursor } : {}),
     ...(value.categories !== undefined ? { categories: parsePluginCategories(value) } : {}),
@@ -548,7 +767,6 @@ export async function fetchClawHubPluginOverview(
 ): Promise<{ items: ClawHubPluginCatalogEntry[]; categories: ClawHubPluginCategory[] }> {
   const value = await fetchClawHubJson<unknown>({
     ...options,
-    // This viewer-independent snapshot uses the public CDN; ambient auth bypasses its cache.
     skipAuth: options.skipAuth ?? (!options.token && isDefaultClawHubBaseUrl(options.baseUrl)),
     path: "/api/v1/plugins/overview",
     search: { previewCursors: "true" },
@@ -575,7 +793,6 @@ export async function fetchClawHubPluginCategories(
   return parsePluginCategories(value);
 }
 
-/** Read effective categories for exact installed ClawHub package versions in one request. */
 export async function fetchClawHubPluginVersionCategories(
   params: ClawHubReadOptions & {
     packages: ReadonlyArray<{ name: string; version: string }>;

@@ -52,7 +52,7 @@ const target = (storeScope: string, sessionKey = key, incarnation = "incarnation
 function adopt(
   input: Parameters<typeof adoptSource>[0],
   physical: ReturnType<typeof captureTarget>,
-  overrides: Partial<Parameters<typeof adoptSource>[1]> = {},
+  overrides: Partial<Parameters<typeof adoptSource>[1]>,
 ) {
   adoptSource(input, {
     protocolRunId: "settle-run",
@@ -80,7 +80,6 @@ function heldTurn(physical: ReturnType<typeof captureTarget>) {
 }
 afterEach(async () => {
   const receipts: Promise<void>[] = [];
-  // Capture owners before cleanup can mutate the registry or publish a successor.
   const capturedOwners = Array.from(sessionControllers.values());
   for (const entry of capturedOwners) {
     if (!entry.aliases.has(key)) {

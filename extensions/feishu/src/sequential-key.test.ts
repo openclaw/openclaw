@@ -33,6 +33,15 @@ describe("getFeishuSequentialKey", () => {
     [createTextEvent("/status"), "feishu:default:oc_dm_chat:commands"],
     [createTextEvent("/new"), "feishu:default:oc_dm_chat:commands"],
     [createTextEvent("/stop"), "feishu:default:oc_dm_chat:control"],
+    [
+      createFeishuTestEvent({
+        messageId: "om_forwarded_card",
+        chatId: "oc_dm_chat",
+        messageType: "interactive",
+        content: JSON.stringify({ elements: [[{ tag: "text", text: "/stop" }]] }),
+      }),
+      "feishu:default:oc_dm_chat",
+    ],
   ])("resolves sequential key %#", (event, expected) => {
     expect(key(event)).toBe(expected);
   });

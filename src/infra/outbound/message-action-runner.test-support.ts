@@ -100,7 +100,7 @@ export function createMessageActionContextFixture() {
         resolvedDmTestPlugin,
         withActions(
           threadChannelTestPlugin,
-          ["thread-reply", "thread-create", "edit"],
+          ["upload-file", "sticker", "thread-reply", "thread-create", "edit"],
           successfulAction,
         ),
       );
@@ -158,7 +158,6 @@ function normalizeWorkspaceTarget(raw: string): string {
   return trimmed.match(/^<@([A-Z0-9]+)>$/i)?.[1] ?? trimmed;
 }
 
-// Test plugins model token-gated workspace sends without booting real channel runtimes.
 function hasChannelBotToken(channelConfig: unknown): boolean {
   if (channelConfig == null || typeof channelConfig !== "object" || Array.isArray(channelConfig)) {
     return false;
@@ -229,7 +228,10 @@ const threadChannelTestPlugin: ChannelPlugin = {
     resolveTarget: (to) => ({ to, kind: "group" }),
   }),
   outbound: { ...directOutbound, sendPoll: async () => ({ messageId: "poll-1" }) },
-  threading: { resolveCurrentChannelId: ({ to, threadId }) => String(threadId ?? to) },
+  threading: {
+    resolveCurrentChannelId: ({ to, threadId }) => String(threadId ?? to),
+    isThreadAddressedByTarget: ({ to, threadId }) => to === String(threadId),
+  },
 };
 
 type ChannelActionHandler = NonNullable<NonNullable<ChannelPlugin["actions"]>["handleAction"]>;

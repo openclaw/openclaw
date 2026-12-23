@@ -36,7 +36,6 @@ function OutputName(props: { text: string }) {
     const measure = () => {
       viewport.toggleAttribute("data-overflow", content.scrollWidth > viewport.clientWidth);
     };
-    // Observe both boxes: font/text changes can overflow without resizing the row.
     const stopResize = observeResize([viewport, content], measure);
     measure();
     return stopResize;
@@ -57,9 +56,10 @@ function ArtifactRow(props: {
 }) {
   const name = () => props.outputs.getArtifactName?.(props.artifact) ?? props.artifact.title;
   const parts = createMemo(() => {
-    const { stem, extension } = splitWorkspaceFilename(name());
-    const cut = filenameSegments.segment(stem).containing(Math.max(0, stem.length - 8))?.index ?? 0;
-    return { head: stem.slice(0, cut), tail: stem.slice(cut) + extension };
+    const { extension } = splitWorkspaceFilename(name());
+    const start = Math.max(0, name().length - Math.min(24, extension.length + 8));
+    const cut = filenameSegments.segment(name()).containing(start)?.index ?? 0;
+    return { head: name().slice(0, cut), tail: name().slice(cut) };
   });
   return (
     <button
@@ -229,7 +229,6 @@ function DashboardStatus(props: ChatOutputsProps) {
   );
 }
 
-/** Content of the desktop Details controlled Outputs disclosure, not a second section owner. */
 export function ChatOutputsDesktop(props: ChatOutputsDesktopProps) {
   return (
     <Show when={hasChatDesktopOutputs(props)}>
@@ -265,7 +264,6 @@ export function ChatOutputsDesktop(props: ChatOutputsDesktopProps) {
   );
 }
 
-/** Body of the mobile Details Outputs child route; the host owns Back, size and area changes. */
 export function ChatOutputsMobile(props: ChatOutputsProps) {
   return (
     <div class="chat-outputs chat-outputs--mobile">

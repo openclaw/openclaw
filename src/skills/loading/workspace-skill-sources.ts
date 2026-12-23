@@ -34,7 +34,6 @@ export type {
   WorkspaceSkillSourcePlan,
 } from "./workspace-skill-sources.types.js";
 
-/** Gateway-installed sources stay local; only workspace-owned files cross the boundary. */
 export function splitSkillSourcePlan(
   plan: WorkspaceSkillSourcePlan,
   execution: ExecutionSkillWorkspace = {},
@@ -60,7 +59,6 @@ export function splitSkillSourcePlan(
     workspacePlan: {
       ...plan,
       roots: workspaceRoots,
-      // Generated plugin links and installation metadata belong to Gateway.
       pluginSkillRoots: [],
       pluginSkillsDir: undefined,
       bundledSkillsDir: undefined,
@@ -92,13 +90,10 @@ export type WorkspaceSkillSourcePlanOptions = {
   bundledSkillsDir?: string;
   pluginSkillsDir?: string;
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
-  /** Prepared on the discovery worker when the caller only needs root composition. */
   pluginSkillRoots?: ReturnType<typeof resolvePluginSkillRoots>;
-  /** Plugin-declared per-agent learned skill folder names, captured with the plugin roots. */
-  agentSkillsDirs?: string[];
+  agentSkillsDirs?: ReturnType<typeof resolvePluginAgentSkillsDirs>;
 };
 
-/** Source selection and precedence are shared by local discovery and provisioned remote discovery. */
 export function resolveWorkspaceSkillSourcePlan(
   workspaceDir: string,
   opts?: WorkspaceSkillSourcePlanOptions,
@@ -139,8 +134,6 @@ export function resolveWorkspaceSkillSourcePlan(
         tier: "extra" as const,
       })),
     );
-    // The first declared root has priority. Its Agent Plugin children are scanned
-    // individually for visibility, but confirmed SDK links break ties between siblings.
     let order = roots.length + pluginSkillRoots.length;
     let previousContainer: string | undefined;
     for (const { linkTargets: _linkTargets, ...root } of pluginSkillRoots) {
@@ -162,11 +155,20 @@ export function resolveWorkspaceSkillSourcePlan(
       }
     }
     if (opts?.config && opts.agentId) {
-      for (const dirName of agentSkillsDirs) {
+      const agentParams = { config: opts.config, agentId: opts.agentId };
+      for (const { dirName, pluginId, otherOwnerDirNames } of agentSkillsDirs) {
         roots.push({
-          dir: resolveAgentSkillsRoot({ config: opts.config, agentId: opts.agentId, dirName }),
+          dir: resolveAgentSkillsRoot({ ...agentParams, dirName }),
           source: "openclaw-workshop",
           tier: "workshop",
+          pluginId,
+          ...(otherOwnerDirNames?.length
+            ? {
+                otherOwnerDirs: otherOwnerDirNames.map((name) =>
+                  resolveAgentSkillsRoot({ ...agentParams, dirName: name }),
+                ),
+              }
+            : {}),
         });
       }
     }

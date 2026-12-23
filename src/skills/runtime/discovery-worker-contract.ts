@@ -58,7 +58,7 @@ export type SkillsSourcePlanInput = {
     "pluginMetadataSnapshot" | "pluginSkillRoots" | "agentSkillsDirs"
   >;
   pluginContributions?: PluginSkillContribution[];
-  agentSkillsDirs?: string[];
+  agentSkillsDirs?: WorkspaceSkillSourcePlanOptions["agentSkillsDirs"];
   acpRuntimeAvailable: boolean;
 };
 
@@ -113,6 +113,7 @@ export type SkillsDiscoveryInput =
         environment: SkillsDiscoveryEnvironment;
         selection: SkillsDiscoverySourceSelection;
       }>;
+      released: Int32Array<SharedArrayBuffer>;
       path: string | undefined;
     }
   | {
@@ -131,8 +132,8 @@ export type SkillsDiscoveryResult = {
   key: string;
   sources: WorkspaceSkillSources;
   fingerprint: string;
-  /** Bytes, modes and links of every sandbox-synced skill tree; absent when unreadable. */
   syncedContentDigest?: string;
+  syncedContentStamp?: string;
   watchDirectories: string[];
   plan?: WorkspaceSkillSourcePlan;
 };

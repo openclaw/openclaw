@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
+import { clearCronJobActive, markCronJobActive } from "../active-jobs.js";
 import { makeCronJob } from "../delivery.test-helpers.js";
 import { pluginCommandSchedule } from "../plugin-command-schedule.test-support.js";
 import { PLUGIN_COMMAND_SCHEDULE_MESSAGE } from "../plugin-command-schedule.types.js";
@@ -37,6 +38,7 @@ const receiverJob = (overrides: Partial<CronStoredJob>): CronStoredJob =>
     state: { nextRunAtMs: 60_000 },
     ...overrides,
   });
+const webhook = { mode: "next-heartbeat", hookAction: "wake", text: "Import finished" } as const;
 const noReceiver = {
   ok: false,
   reason: expect.stringContaining("No enabled ordinary scheduled session job"),
@@ -123,17 +125,49 @@ describe("wake (cron timer)", () => {
     expect(deferSessionEvent.mock.calls[0]?.[1].id).toBe("reminder");
   });
 
-  it.each<[CronJob["schedule"], string, string]>([
+  it.each(["running", "active"] as const)(
+    "does not bind a new notice to a once watcher that is already %s",
+    async (phase) => {
+      const watcher = receiverJob({
+        id: "once-watcher",
+        schedule: { kind: "every", everyMs: 45_000, anchorMs: 0 },
+        trigger: { script: "return { fire: true };", once: true },
+        state: { nextRunAtMs: 5_000, ...(phase === "running" && { runningAtMs: 5_000 }) },
+      });
+      const { state, enqueueSessionEvent, deferSessionEvent } = createState([watcher]);
+      const marker = phase === "active" ? markCronJobActive(watcher.id) : undefined;
+      const opts = { mode: "next-heartbeat", text: "Import finished" } as const;
+      try {
+        expect(await wake(state, opts)).toEqual(noReceiver);
+        expect(deferSessionEvent).not.toHaveBeenCalled();
+        const later = receiverJob({ id: "later", state: { nextRunAtMs: 120_000 } });
+        state.store!.jobs.push(later);
+        expect(await wake(state, opts)).toEqual({ ok: true });
+        expect(deferSessionEvent.mock.calls.map((call) => [call[1].id, call[4]])).toEqual([
+          [later.id, 120_000],
+        ]);
+        expect(enqueueSessionEvent).not.toHaveBeenCalled();
+      } finally {
+        if (marker) {
+          clearCronJobActive(watcher.id, marker);
+        }
+      }
+    },
+  );
+
+  it.each<[CronJob["schedule"], string, string, string?]>([
     [oneShot, "09:00", "09:00"],
     [{ kind: "every", everyMs: 120_000 }, "09:00", "09:00"],
     [{ kind: "every", everyMs: 86_400_000, anchorMs: 60_000 }, "09:00", "17:00"],
     [{ kind: "cron", expr: "*/5 * * * *", tz: "Etc/UTC" }, "09:01", "09:04"],
+    [{ kind: "cron", expr: "5 0 * * *", tz: "UTC" }, "09:00", "17:00", "Asia/Kolkata"],
+    [{ kind: "every", everyMs: 86_400_000, anchorMs: 60_000 }, "09:00", "17:00", "Asia/Kolkata"],
   ])(
     "skips a receiver with no in-window occurrence and accepts a later receiver (%j)",
-    async (schedule, start, end) => {
+    async (schedule, start, end, timezone = "UTC") => {
       const job = receiverJob({
         schedule,
-        activeHours: { start, end, timezone: "UTC" },
+        activeHours: { start, end, timezone },
         state: { nextRunAtMs: schedule.kind === "cron" ? 300_000 : 60_000 },
       });
       const { state, enqueueSessionEvent, deferSessionEvent } = createState([job]);
@@ -160,6 +194,61 @@ describe("wake (cron timer)", () => {
       expect(enqueueSessionEvent).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    { kind: "cron", expr: "15 13 11 * *", tz: "Europe/London" },
+    { kind: "every", everyMs: 86_400_000 },
+  ] as const)("keeps a pickup after the DST change (%j)", async (schedule) => {
+    const nextRunAtMs = Date.parse("2028-01-11T13:15:00Z");
+    const job = receiverJob({
+      schedule,
+      createdAtMs: nextRunAtMs - 86_400_000,
+      activeHours: { start: "09:00", end: "10:00", timezone: "America/New_York" },
+      state: { nextRunAtMs },
+    });
+    const { state, deferSessionEvent } = createState([job]);
+    state.deps.nowMs = () => nextRunAtMs - 60_000;
+    expect(await wake(state, { mode: "next-heartbeat", text: "ping" })).toEqual({ ok: true });
+    expect(deferSessionEvent.mock.calls[0]?.[4]).toBe(nextRunAtMs);
+  });
+
+  it("rejects a settled interval phase outside active hours despite its old anchor", async () => {
+    const hour = 3_600_000;
+    const lastRunAtMs = 10 * hour + 60_000;
+    const { state, deferSessionEvent } = createState([
+      receiverJob({
+        schedule: { kind: "every", everyMs: 12 * hour, anchorMs: 9 * hour },
+        activeHours: { ...restrictedHours, end: "10:00" },
+        state: { lastRunAtMs, lastRunStatus: "skipped", nextRunAtMs: lastRunAtMs + 12 * hour },
+      }),
+    ]);
+    state.deps.nowMs = () => lastRunAtMs + 60_000;
+    expect(await wake(state, webhook)).toEqual(noReceiver);
+    expect(deferSessionEvent).not.toHaveBeenCalled();
+  });
+
+  it("ranks later weekly slots across zones by the first eligible pickup", async () => {
+    const monday = Date.parse("2026-07-06T10:00:00Z");
+    const weekly = receiverJob({
+      id: "09:00",
+      schedule: { kind: "cron", expr: "0 8,9,10 * * 1", tz: "UTC", staggerMs: 0 },
+      activeHours: { start: "14:15", end: "14:45", timezone: "Asia/Kolkata" },
+      pacing: { max: "24h" },
+      state: { lastRunAtMs: monday - 3_600_000, nextRunAtMs: monday },
+    });
+    const other = receiverJob({
+      id: "09:30",
+      schedule: { kind: "cron", expr: "30,45 9 * * 1", tz: "UTC", staggerMs: 0 },
+      activeHours: { start: "15:00", end: "15:10", timezone: "Asia/Kolkata" },
+      state: { nextRunAtMs: monday - 15 * 60_000 },
+    });
+    const { state, deferSessionEvent } = createState([other, weekly]);
+    state.deps.nowMs = () => monday - 20 * 60_000;
+    expect(await wake(state, webhook)).toEqual({ ok: true });
+    const [call] = deferSessionEvent.mock.calls;
+    expect(call?.[1].id).toBe(weekly.id);
+    expect(call?.[4]).toBe(Date.parse("2026-07-13T09:00:00Z"));
+  });
 
   it.each([false, true])(
     "only promotes an in-window reminder (one-shot waiting: %s)",
@@ -202,6 +291,12 @@ describe("wake (cron timer)", () => {
       restricted.activeHours = { start: "12:00", end: "13:00", timezone: "UTC" };
       const { state, deferSessionEvent } = createState([
         restricted,
+        receiverJob({
+          id: "interval",
+          schedule: { kind: "every", everyMs: 6 * 3_600_000 },
+          activeHours: restrictedHours,
+          state: { nextRunAtMs: 8.5 * 3_600_000 },
+        }),
         daily("other", String(hour), hour),
       ]);
       await wake(state, { mode: "next-heartbeat", text: "Deploy finished" });

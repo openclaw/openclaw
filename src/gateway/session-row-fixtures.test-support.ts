@@ -18,7 +18,6 @@ type CompletedReply = Record<string, unknown> & {
   usage: UsageLike;
 };
 
-/** Seed the same transcript and accounting commits that finish a reply. */
 export async function seedCompletedSessionTranscript<T extends CompletedReply>(params: {
   storePath: string;
   sessionKey: string;
@@ -64,10 +63,6 @@ export async function seedCompletedSessionTranscript<T extends CompletedReply>(p
   return params.message;
 }
 
-/**
- * Legacy rows retain missing titles and need their first durable preview backfill. The last
- * `durable` rows keep their facts, as when another Gateway projection already backfilled them.
- */
 export async function seedSessionListBackfillFixture(
   storePath: string,
   count: number,

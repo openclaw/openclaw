@@ -13,7 +13,6 @@ import {
   type OpenClawStateDatabaseOptions,
 } from "../../../src/state/openclaw-state-db.js";
 
-/** Synchronous scratch fixtures use the canonical writer and commit receipts. */
 export function writeCronJobScratchForMaintenance(params: {
   storePath: string;
   jobId: string;
@@ -50,7 +49,6 @@ export function writeCronJobScratchForMaintenance(params: {
   );
 }
 
-/** Remove fixture scratch only while its expected revision is still current. */
 export function deleteCronJobScratch(
   storePath: string,
   jobId: string,

@@ -1,6 +1,3 @@
-// Usage: node --expose-gc --import ./scripts/tsx.mjs scripts/perf/gateway-crash-record-measure.mts <source-root> <fixture-state> <A|B-label> <output.json>
-// A selects the pre-crash-record owner signature. Run A/A controls, then five A/B pairs serially.
-// Admitted worker-kernel work only; heap sampling perturbs timing.
 import fs from "node:fs";
 import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";

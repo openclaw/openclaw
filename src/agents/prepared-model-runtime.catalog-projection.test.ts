@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-harness.js";
 
@@ -22,6 +21,7 @@ import {
   providerConfig as configuredProvider,
 } from "./model-catalog-fixtures.test-support.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
+import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
 import {
   getPreparedModelRuntimeSnapshot,
   markPreparedModelRuntimeSnapshotsStale,
@@ -31,6 +31,65 @@ import {
 
 const fixture = usePreparedModelRuntimeHarness({ label: "catalog-projection-generation" });
 const { mocks } = fixture;
+
+it.each(["merge", "replace"] as const)(
+  "uses the captured registry once during static startup in %s mode",
+  async (mode) => {
+    const config = configuredProvider("custom", {
+      api: "openai-completions",
+      baseUrl: "https://fixture.invalid/v1",
+      models: [configuredModel("legacy", "Configured")],
+    });
+    config.models!.mode = mode;
+    mocks.configuredAgentIds = ["default"];
+    const ambient = createEmptyPluginRegistry();
+    const readers: unknown[] = [];
+    mocks.modelRegistry.getAll.mockImplementation(() => {
+      readers.push(getPluginRuntimeGenerationRegistry());
+      return ["canonical", "captured"].map((id) => ({ id, name: id, provider: "custom" }));
+    });
+    let initialReadCount: number | undefined;
+    mocks.runPreparedModelCatalogWorker.mockImplementationOnce(async () => {
+      // The default Gateway starts provider discovery immediately after static publication.
+      initialReadCount = readers.length;
+      return { entries: [], routeVariants: [] };
+    });
+    const policy = vi
+      .spyOn(providerPolicy, "resolveDirectBundledProviderPolicySurface")
+      .mockImplementation((provider) =>
+        provider === "custom" && getPluginRuntimeGenerationRegistry() !== ambient
+          ? {
+              normalizeModelCatalogId: ({ modelId }) =>
+                modelId === "legacy" ? "canonical" : modelId,
+            }
+          : null,
+      );
+    try {
+      await withPluginRuntimeGenerationScope(
+        { metadataSnapshot: createPluginMetadataSnapshotFixture(), pluginRegistry: ambient },
+        () =>
+          refreshPreparedModelRuntimeSnapshots(config, {
+            gatewayLifecycle: true,
+            catalogMode: "static",
+          }),
+      );
+      const owner = getPreparedModelRuntimeSnapshot(fixture.agentInput("default", config))!;
+      await owner.loadFullModelCatalog!({ changedOnly: true });
+      expect(mocks.runPreparedModelCatalogWorker).toHaveBeenCalledOnce();
+      expect(initialReadCount).toBe(mode === "merge" ? 1 : 0);
+      expect(readers).toHaveLength(mode === "merge" ? 2 : 0);
+      expect(owner.pluginRegistry).not.toBe(ambient);
+      expect(readers.every((registry) => registry === owner.pluginRegistry)).toBe(true);
+      for (const rows of [owner.modelCatalog.entries, owner.modelCatalog.routeVariants]) {
+        expect(rows.filter(({ id }) => id === "legacy" || id === "canonical")).toHaveLength(1);
+        expect(rows.some(({ name }) => name === "Configured")).toBe(true);
+        expect(rows.some(({ id }) => id === "captured")).toBe(mode === "merge");
+      }
+    } finally {
+      policy.mockRestore();
+    }
+  },
+);
 
 it("retains the prepared plugin generation during deferred catalog normalization", async () => {
   const config = {};
@@ -226,7 +285,9 @@ describe("native session creation authority", () => {
         }
         await loadNative.mock.results[0]?.value;
       } else {
-        await expect(creation).rejects.toThrow("prepared model runtime publication was superseded");
+        await expect(creation).rejects.toBeInstanceOf(
+          PreparedModelRuntimePublicationSupersededError,
+        );
       }
       const entry = loadSessionEntry({ agentId: "default", sessionKey: key });
       expect(entry).toBeUndefined();

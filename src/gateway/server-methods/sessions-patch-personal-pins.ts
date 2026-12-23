@@ -26,6 +26,7 @@ import {
 import { isSameSessionSharingTarget } from "../session-sharing-target-read.js";
 import { resolveRequestedSessionStoreTarget } from "../session-store-key.js";
 import { PERSONAL_PIN_PROFILE_REQUIRED, sessionPinRequester } from "./session-pin-requester.js";
+import { pruneDeletedSessionShortcuts } from "./session-shortcut-cleanup.js";
 import {
   SESSION_PATCH_ADDRESS_KEYS,
   type SessionPatchTargetIdentity,
@@ -40,12 +41,12 @@ const pinFields = new Set([
   ...SESSION_PATCH_ADDRESS_KEYS,
   "pinned",
   "expectedSidebarRoot",
+  "expectedSidebarParentKey",
   "expectedCategory",
   "expectedArchived",
 ]);
 const reject = (message: string) => errorShape(ErrorCodes.INVALID_REQUEST, message);
 
-/** Profile preferences and session metadata have different transaction owners. Never half-apply a mixed patch. */
 export async function patchPersonalSessionPins(
   options: GatewayRequestHandlerOptions,
   targets: readonly SessionPatchTargetIdentity[],
@@ -90,8 +91,6 @@ export async function patchPersonalSessionPins(
         continue;
       }
       const readTarget = options.sessionMutationAuthorization?.readTargetSharing;
-      // The router already holds the exact physical store, including custom/aliased stores.
-      // Direct handler callers without that witness must prepare their own equivalent read.
       const access = readTarget
         ? undefined
         : await prepareSessionSharingAccess(
@@ -148,8 +147,6 @@ export async function patchPersonalSessionPins(
         }
         initial = target;
         if (facts) {
-          // readTargetSharing reauthorizes fresh input. Retain its selected physical row,
-          // not a new membership decision, across the profile preference transaction.
           if (!target.readSource) {
             errors.set(index, sessionChangedError(sessionKey));
             continue;
@@ -170,7 +167,6 @@ export async function patchPersonalSessionPins(
           current = () => access!.readCurrent().target;
         }
       } catch (error) {
-        // A stale target must not prevent another target in the batch from succeeding.
         if (!many || !(error instanceof SessionMutationAuthorizationChangedError)) {
           throw error;
         }
@@ -231,15 +227,12 @@ export async function patchPersonalSessionPins(
         target: initial,
         assertCurrent: () => {
           if (check(current())) {
-            // The requester may no longer see the row. Do not disclose its new state.
             throw new SessionMutationAuthorizationChangedError(sessionChangedError(sessionKey));
           }
         },
       });
     }
     if (accepted.size) {
-      // Admission fixes the requester. Later checks keep Stop/lifetime, target and CAS
-      // preconditions, not the connection's current profile selection.
       profiles.admit();
       const recheck = () => {
         owner.assertCurrent();
@@ -267,7 +260,7 @@ export async function patchPersonalSessionPins(
           errorShape(ErrorCodes.FORBIDDEN, PERSONAL_PIN_PROFILE_REQUIRED),
         );
       }
-      const raw = prefs.entries[preferenceKey];
+      let raw = prefs.entries[preferenceKey];
       if (raw !== undefined && !Array.isArray(raw)) {
         return respond(
           false,
@@ -275,7 +268,7 @@ export async function patchPersonalSessionPins(
           reject("Invalid rail shortcuts. Repair the profile preference before editing pins."),
         );
       }
-      const entries: unknown[] = raw ?? DEFAULT_RAIL_SHORTCUTS;
+      let entries: unknown[] = raw ?? DEFAULT_RAIL_SHORTCUTS;
       while (accepted.size) {
         const next = setPersonalSessionPins(entries, [...accepted.keys()], pinned);
         if (next.length === entries.length) {
@@ -299,28 +292,40 @@ export async function patchPersonalSessionPins(
             },
           );
         } catch (error) {
-          // Only our own pre-write refusal permits a smaller batch with the original CAS.
-          // Never replay an uncertain write, preference conflict, or requester-wide refusal.
           if (!refused || error !== refused) {
             throw error;
           }
           continue;
         }
         if (!result?.ok) {
-          if (result?.error.code === "value-too-large") {
-            return respond(
-              false,
-              undefined,
-              reject(
-                "Your sidebar is full. Remove an existing pin or rail shortcut and try again.",
-              ),
+          let failure = result?.error.code;
+          if (failure === "value-too-large") {
+            const pruned = await pruneDeletedSessionShortcuts(
+              context,
+              owner.profileId,
+              raw ?? null,
+              () => owner.assertCurrent(),
             );
+            if (Array.isArray(pruned)) {
+              raw = entries = pruned;
+              continue;
+            }
+            if (!pruned) {
+              return respond(
+                false,
+                undefined,
+                reject(
+                  "Your sidebar is full. Remove an existing pin or rail shortcut and try again.",
+                ),
+              );
+            }
+            failure = pruned;
           }
           return respond(
             false,
             undefined,
             reject(
-              result && result.error.code === "conflict"
+              failure === "conflict"
                 ? "Personal pins changed. Refresh the list and retry."
                 : "Could not save personal pins.",
             ),

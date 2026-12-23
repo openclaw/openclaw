@@ -40,27 +40,19 @@ export type ReplyTurnAdmissionParams = {
   runId?: string;
   assertRequestCurrent?: () => void;
   onDatabaseRegistration?: AgentDatabaseRequestExecutionSource["onRegistryChange"];
-  /** Capture caller-owned selection during admission checks, including the writer-ordered recheck. */
   captureRunSelection?: () => void;
   providerReviewAcknowledgment?: import("../../sessions/provider-review.js").ProviderReviewAcknowledgment;
   agentId?: string;
   sessionKey: string;
   sessionId: string;
   expectedSessionId?: string;
-  /** Preserve a refused pre-execution admission’s physical owner during source reselection. */
   expectedDatabaseIncarnation?: string;
-  /** Observed predecessors, from oldest to newest. */
   expectedActiveOperations?: readonly ReplyOperation[];
   storePath?: string;
   kind: ReplyTurnKind;
   resetTriggered: boolean;
   routeThreadId?: string | number;
   originatingLeafEntryId?: string | null;
-  /**
-   * Move this already-held operation into sessionKey's run slot instead of
-   * creating a new one. Used when a native command turn (admitted under its
-   * slash source key) continues into a full agent turn on the target session.
-   */
   adoptOperation?: ReplyOperation;
   upstreamAbortSignal?: AbortSignal;
   resolveGatewayContext?: GatewayContextResolver;
@@ -113,7 +105,7 @@ export type PrepareReplyAgentTurnParams<TConfigured> = {
   claimSource?: () => Promise<SessionControllerMailboxClaim | undefined>;
   onOperationOwned?: (operation: ReplyOperation) => boolean | void;
   configure?: (config: OpenClawConfig) => Promise<TConfigured> | TConfigured;
-  signalRunStart?: () => Promise<void>;
+  signalRunStart?: (turn?: AdmittedFollowupTurn) => Promise<void>;
 };
 
 export type PreparedReplyAgentTurn<TConfigured> =

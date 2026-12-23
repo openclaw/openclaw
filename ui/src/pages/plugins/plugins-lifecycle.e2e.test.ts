@@ -210,7 +210,6 @@ describeControlUiE2e("Control UI plugin lifecycle", () => {
       .getByRole("main")
       .getByRole("searchbox", { name: "Search settings", exact: true })
       .waitFor();
-    // Settings open in Settings; going back returns to the catalog detail.
     expect(new URL(page.url())).toMatchObject({
       pathname: "/settings/plugins/calendar-plus",
       search: "?view=settings&from=plugins",
@@ -239,7 +238,6 @@ describeControlUiE2e("Control UI plugin lifecycle", () => {
     await page.getByRole("button", { name: "Uninstall Calendar Plus", exact: true }).click();
     await page.locator("openclaw-modal-dialog").waitFor();
     if (inspection === "before") {
-      // Let confirmation inspect first; hold the background read that overlaps removal.
       const inspectionReads = (await gateway.getRequests("plugins.inspect")).length;
       await gateway.deferNext("plugins.inspect");
       await gateway.emitGatewayEvent("plugins.changed", { generation: 17 });
@@ -274,7 +272,6 @@ describeControlUiE2e("Control UI plugin lifecycle", () => {
       await gateway.waitForRequest("plugins.list", { after: listReads });
     }
     await captureScreenshot(page, `lifecycle-uninstall-inspection-${inspection}.png`);
-    // Keep reloads unavailable until feedback is checked, including any successor read.
     await gateway.setMethodResponse(
       "config.get",
       withWarnings
@@ -506,8 +503,6 @@ describeControlUiE2e("Control UI plugin lifecycle", () => {
     const { page, gateway } = await setupPluginPage({
       "plugins.list": inventory([...initialInventory.plugins, installedCalendar]),
     });
-    // macOS WebKit does not focus buttons on click; mousedown focuses the nearest
-    // focusable ancestor instead, which the confirm dialog later restores.
     await page.addInitScript(() => {
       document.addEventListener(
         "mousedown",
@@ -538,7 +533,6 @@ describeControlUiE2e("Control UI plugin lifecycle", () => {
       .click();
     await gateway.waitForRequest("plugins.uninstall");
     await expect.poll(() => trigger.getAttribute("aria-busy")).toBe("true");
-    // The shell's programmatic focus anchor never paints a ring; the page panel would.
     await expect
       .poll(() => page.evaluate(() => document.activeElement?.id))
       .toBe("control-ui-main");

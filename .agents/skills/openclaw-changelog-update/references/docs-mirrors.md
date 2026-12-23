@@ -29,7 +29,15 @@ in the same PR whenever its docs sources change.
 
 The approved publication bundle owns source merge, verified docs deployment,
 and the later GitHub Release body update as separate recorded steps. After
-deployment, freshly read the existing release, then update only its body with
+deployment, stage the new body locally. The initial publisher owns the draft and
+verification append: wait for finalization and a public release before editing.
+Save the release ID and original body. Immediately before editing, re-read both
+and the draft flag; stop on any change. If an earlier docs edit reached a draft,
+preserve it locally, coordinate with the publisher to restore the approved
+initial body on that same draft, and verify the exact readback before resuming.
+Never delete or recreate a release to resolve a body conflict.
+
+Update only the public release body with
 version/statistics, Raw changelog and docs links, one alphabetically deduplicated
 verified human thanks roster, and the unchanged release-verification section.
 Include verified PR, direct-commit, coauthor, and issue credit, including

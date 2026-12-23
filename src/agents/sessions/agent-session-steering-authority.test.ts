@@ -415,7 +415,6 @@ it.each([
               )
             : steerTestSessionTurn("original", "steer", options).then(
                 (result) => result.status === "accepted",
-                // Controller authority failures reject; both surfaces must leave input unqueued.
                 () => false,
               );
         await awaitGate(recorderGate.entered, accepted, "Recorder not reached");

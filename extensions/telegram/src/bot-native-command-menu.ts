@@ -44,7 +44,6 @@ type TelegramSelectedPluginMenuCommand<TSpec extends TelegramPluginCommandSpec> 
 
 const TELEGRAM_COMMAND_MENU_SCOPES = [undefined, "all_group_chats"] as const;
 
-// Successful command hashes stay process-local so restarts always republish.
 const syncedCommandHashes = new Map<string, string>();
 const cappedTelegramMenuCache = new Map<
   string,
@@ -115,7 +114,6 @@ export function buildPluginTelegramMenuCommands<TSpec extends TelegramPluginComm
   const issues: string[] = [];
   const pluginCommandNames = new Set<string>();
 
-  // Settle normalized collision ownership before display priority so discovery order cannot win.
   const sortedSpecs = specs
     .map((spec) => {
       const rawName = typeof spec.name === "string" ? spec.name : "";
@@ -134,8 +132,6 @@ export function buildPluginTelegramMenuCommands<TSpec extends TelegramPluginComm
       if (aExact !== bExact) {
         return aExact ? -1 : 1;
       }
-      // Plugin registration rejects duplicate exact invocation keys, so equal raw names
-      // cannot represent distinct production owners; transformed collisions settle above.
       return a.rawName < b.rawName ? -1 : a.rawName > b.rawName ? 1 : 0;
     });
 
@@ -218,7 +214,6 @@ function buildUncachedCappedTelegramMenuCommands(allCommands: TelegramMenuComman
   };
   let effectiveCommands = allCommands;
   let fitted = fitCommands(allCommands);
-  // Direct skill menu entries are all-or-none; fallback keeps canonical /skill visible first.
   const skillCommandCount = allCommands.filter((command) => command.isSkill).length;
   const skillCommandsOmitted =
     skillCommandCount > 0 &&
@@ -256,7 +251,6 @@ function hashCommandList(commands: TelegramMenuCommand[], capped = false): strin
   for (const command of commands) {
     addField(command.command);
     addField(command.description);
-    // Capped-menu caches also distinguish flags that affect which commands survive.
     if (capped) {
       addField(command.isAlias ? "1" : "0");
       addField(command.isSkill ? "1" : "0");
@@ -341,7 +335,6 @@ async function applyTelegramMenuCommandsForScopes(params: {
     if (commands) {
       await task;
     } else {
-      // Cleanup attempts every scope; publication stops on the first failure.
       const cleared = await task.then(() => true).catch(() => false);
       allCleared &&= cleared;
     }
@@ -359,11 +352,7 @@ export async function syncTelegramMenuCommands(params: {
 }): Promise<void> {
   const { bot, runtime, commandsToRegister } = params;
   const owner = resolveTelegramMenuRemoteOwner(params);
-  // A reload that overlaps this sync is best effort; the next sync reconciles it.
   try {
-    // Skip sync if the command list hasn't changed since the last successful
-    // sync. This prevents hitting Telegram's 429 rate limit when the gateway
-    // is restarted several times in quick succession.
     const currentHash = hashCommandList(commandsToRegister);
     const cachedHash = syncedCommandHashes.get(owner.hashKey);
     if (cachedHash === currentHash) {
@@ -382,7 +371,6 @@ export async function syncTelegramMenuCommands(params: {
       ...(ledgerRead?.value?.languageCodes ?? []),
     ]);
 
-    // Keep every exact scope/language clear ahead of publication.
     const neutralCleared = await applyTelegramMenuCommandsForScopes({ bot, runtime });
     const unclearedLocales = new Set<LanguageCode>();
     for (const languageCode of [...trackedLocales].toSorted()) {

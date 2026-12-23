@@ -43,7 +43,6 @@ suite.define(() => {
           expect(page.url()).toBe(deepLink);
         };
 
-        // Exercise secure-origin browser behavior while serving only this test's local bundle.
         await page.route(
           `${origin}/**`,
           trackRoute(async (route) => {
@@ -114,8 +113,6 @@ suite.define(() => {
         expect(helperCalls).toBe(1);
       },
       async ({ page }) => {
-        // Stop page requests, then drain handlers while the context still owns
-        // fetched bodies. Unrouting during the drain can auto-continue active routes.
         handoff.resolve();
         await runQaGatewayFixture(
           () => page.close(),

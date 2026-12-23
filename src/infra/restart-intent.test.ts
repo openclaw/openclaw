@@ -1,4 +1,3 @@
-// Covers gateway restart intent persistence and consumption.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -105,7 +104,6 @@ describe("gateway restart intent", () => {
     const env = createIntentEnv();
     expect(writeGatewayRestartIntentSync({ env, targetPid: process.pid })).toBe(true);
     const { db } = openOpenClawStateDatabase({ env });
-    // An unexpected trigger makes existing-state schema admission refuse cleanup.
     db.exec(`CREATE TRIGGER deny_intent_cleanup BEFORE DELETE ON gateway_restart_intent
       BEGIN SELECT RAISE(ABORT, 'restart intent cleanup denied'); END`);
     const pending = readIntentRow(env);
@@ -150,7 +148,6 @@ describe("gateway restart intent", () => {
     try {
       foreign.exec("BEGIN IMMEDIATE");
       const consuming = consumeGatewayRestartIntentPayload(env);
-      // The worker can wait for the writer while the signal thread releases it.
       foreign.exec("COMMIT");
       expect(await consuming).toEqual({ reason: "gateway.restart" });
       expect(readIntentRow(env)).toBeUndefined();
@@ -197,10 +194,8 @@ describe("gateway restart intent", () => {
     const filename = database.path;
     closeOpenClawStateDatabaseForTest();
     const db = new DatabaseSync(filename);
-    // The restart table is unchanged across this schema boundary.
     db.exec("PRAGMA user_version=15; UPDATE schema_meta SET schema_version=15");
     const before = db.prepare("SELECT * FROM sqlite_schema ORDER BY name").all();
-    // Independent custody models the older serving process without lending schema authority.
     const pathname = resolveGatewayStateOwnerPath(filename);
     const owner = acquireFileLockSync(pathname, {
       lockPath: pathname,

@@ -42,7 +42,6 @@ it.skipIf(process.platform === "win32").each([false, true])(
           const oldIdentity = readAcpxProcessLeaseIdentity(oldRecord.agentArgv);
           expect(oldIdentity?.gatewayInstanceId).toBe("close-overlap");
           if (!keepPid) {
-            // A stopped ACPX record can retain its physical lease without its PID.
             await store.save({ ...oldRecord, pid: undefined });
           }
           const close = vi.spyOn(BaseAcpxRuntime.prototype, "close");

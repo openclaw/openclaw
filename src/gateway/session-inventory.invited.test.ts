@@ -43,8 +43,6 @@ it.each(["profile", "actor"] as const)(
         return client;
       });
       const original = sharingRead.prepareProjectedSessionSharing;
-      // Activation is step 13. Only the prepared cap is supplied here; membership,
-      // selection, linked-row presentation, and final enrichment remain production paths.
       vi.spyOn(sharingRead, "prepareProjectedSessionSharing").mockImplementation((params) => ({
         ...original(params),
         ...sharingRead.prepareSessionSharing(params, {
@@ -132,7 +130,6 @@ it.each(["profile", "actor"] as const)(
             options,
           ),
       );
-      // Revoke after initial selection, before asynchronous row preparation completes.
       expect((await list()).sessions).toEqual([]);
       expect(
         await withCurrentSessionListRows(admitted.sessions, (visible) => visible, true),

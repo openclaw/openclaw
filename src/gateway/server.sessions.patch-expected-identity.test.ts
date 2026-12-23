@@ -1,4 +1,3 @@
-// Compare-and-swap session patches must reject reset replacements atomically.
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, test, vi } from "vitest";
@@ -13,6 +12,7 @@ import { preparePhysicalSessionStorePath } from "../config/sessions/session-stor
 import type { SessionEntry } from "../config/sessions/types.js";
 import { runSessionMutation } from "../sessions/session-controller.lifecycle.js";
 import { createDeferredCore as createDeferred } from "../shared/deferred.js";
+import { expectRpcFailure } from "./rpc-frame.test-support.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { dispatchGatewayRequestInProcessRaw } from "./server-in-process-dispatch.js";
 import { createOperatorClient } from "./server-plugin-in-process-dispatch.test-support.js";
@@ -36,7 +36,6 @@ async function seedSession(
   const { storePath } = await createSessionStoreDir();
   await writeSessionStore({ entries: { [sessionKey]: sessionStoreEntry(sessionId, entry) } });
   return {
-    sessionKey,
     storePath,
     read: () => loadSessionEntry({ sessionKey, storePath }),
     patch: (params: Record<string, unknown>) =>
@@ -164,10 +163,7 @@ test("trusted permission patches refuse a different physical store through real 
     context: changedContext,
     expectedSessionMutationTarget,
   });
-  expect(refused).toMatchObject({
-    ok: false,
-    error: { details: { code: "SESSION_MUTATION_AUTHORIZATION_CHANGED" } },
-  });
+  expectRpcFailure(refused, { details: { code: "SESSION_MUTATION_AUTHORIZATION_CHANGED" } });
   expect(original.read()?.permissionMode).toBe("guarded");
   expect(
     loadSessionEntry({ agentId: "main", sessionKey: key, storePath: otherStore })?.permissionMode,
@@ -324,8 +320,6 @@ test.each([
   });
 
   const authorizePatch = createDeferred();
-  // Register outside the handler so this independent writer cannot borrow its
-  // reentrant admission context when authorization releases the gate.
   const lifecycleWrite = authorizePatch.promise.then(() =>
     patchSessionEntryCore({ sessionKey, storePath }, () => ({
       startedAt: 100,

@@ -297,9 +297,7 @@ describe("application agent creation", () => {
 
     expect(context.router.getState().location.pathname).toBe("/chat/main");
     expect(replace).toHaveBeenCalledExactlyOnceWith("chat", mainLocation);
-    // A disconnected client cannot undo an already dispatched server creation.
     expect(roster.agents).toHaveLength(2);
-    // Reconnecting retains the last confirmed roster while refresh is unavailable.
     expect(context.agents.state.agentsList?.agents).toEqual([mainAgent]);
     expect(context.chatSubmissions.creation).toBeUndefined();
   });

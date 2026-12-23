@@ -26,18 +26,22 @@ type ContextWindow = {
   preceding?: Pick<SessionActorTranscriptRow, "rawSeq" | "serializedBytes">;
 };
 
-/** A projection owned and evicted by ReplicaCell, never a separate transcript authority. */
 export type SessionActorTranscriptReplica = {
   version: SessionTranscriptContextVersion;
   sessionId: string | undefined;
-  tail: { events: SessionActorTranscriptRow[]; coveredAfterSeq: number };
-  /** Selected positive facts only; an omitted entry is unknown, never absent. */
+  tail: {
+    events: SessionActorTranscriptRow[];
+    coveredAfterSeq: number;
+    appendStarts?: SessionTranscriptContextVersion[];
+  };
   anchors?: TranscriptEntryAnchor[];
   context?: {
     limits: Limits;
   } & (
     | {
         rows: SessionActorTranscriptRow[];
+        /** Rows that hold navigation only because the bounded read skipped their payload. */
+        placeholders?: ReadonlySet<unknown>;
         activeLeafEntryId: string | null;
         exact?: never;
         admission?: never;
@@ -62,7 +66,6 @@ function simplePath(rows: SessionActorTranscriptRow[], parent: string | null = n
     if (event.type === "session") {
       continue;
     }
-    // Boundary controls need the canonical reader; ordinary metadata stays in the complete path.
     if (
       !isCanonicalSessionTranscriptEntry(event) ||
       ["reset", "compaction", "branch_summary"].includes(event.type) ||
@@ -98,7 +101,6 @@ function boundedContextWindow(window: ContextWindow, limits: Limits): ContextWin
   let bytes =
     (window.header?.serializedBytes ?? 0) + rows.reduce((sum, row) => sum + row.serializedBytes, 0);
   let preceding = window.preceding;
-  // Keep bounded append slack so an admitted input need not evict its pre-input context.
   while (rows.length > limits.maxEvents + 128 || bytes > limits.maxBytes + 512 * 1024) {
     const removed = rows.shift()!;
     bytes -= removed.serializedBytes;
@@ -190,7 +192,6 @@ function readContextWindow(
     rows.length < limits.maxEvents &&
     snapshot.serializedBytes + window.preceding.serializedBytes <= limits.maxBytes
   ) {
-    // The omitted predecessor could fit after this fence; only the reader owns its payload.
     return undefined;
   }
   const first = rows[0]?.event;
@@ -212,8 +213,11 @@ function readContextWindow(
   return Object.freeze({ ...result, snapshot: freezeTranscriptSnapshot(snapshot) });
 }
 
-function boundedTail(events: SessionActorTranscriptRow[], coveredAfterSeq: number) {
-  // A reply only needs the recent suffix. Large/old tails fall back to the bounded history owner.
+function boundedTail(
+  events: SessionActorTranscriptRow[],
+  coveredAfterSeq: number,
+  appendStarts?: SessionTranscriptContextVersion[],
+): SessionActorTranscriptReplica["tail"] {
   let bytes = events.reduce((sum, row) => sum + row.serializedBytes, 0);
   let afterSeq = coveredAfterSeq;
   while (events.length > 128 || bytes > 512 * 1024) {
@@ -221,7 +225,27 @@ function boundedTail(events: SessionActorTranscriptRow[], coveredAfterSeq: numbe
     bytes -= removed.serializedBytes;
     afterSeq = removed.rawSeq;
   }
-  return { events, coveredAfterSeq: afterSeq };
+  return {
+    events,
+    coveredAfterSeq: afterSeq,
+    ...(appendStarts && {
+      appendStarts: appendStarts.filter((version) => (version.rawSeq ?? -1) >= afterSeq),
+    }),
+  };
+}
+
+export function sessionActorTranscriptExtends(
+  retained: SessionActorTranscriptReplica | undefined,
+  before: SessionTranscriptContextVersion,
+  after: SessionTranscriptContextVersion,
+): boolean {
+  return (
+    retained !== undefined &&
+    sameSessionTranscriptContextVersion(retained.version, after) &&
+    retained.tail.appendStarts?.some((start) =>
+      sameSessionTranscriptContextVersion(start, before),
+    ) === true
+  );
 }
 
 function boundedAnchors(anchors: readonly TranscriptEntryAnchor[]): TranscriptEntryAnchor[] {
@@ -344,7 +368,12 @@ export function seedSessionActorTranscriptContext(
   }));
   let complete: SessionActorTranscriptRow[] | undefined;
   if (rows && !prepared.snapshot.truncated && prepared.snapshot.boundaryCount === 0) {
-    const known = new Map(rows.map((row) => [row.rawSeq, row]));
+    const placeholders = (snapshot.skippedPromptCheckpoints ?? []).map(({ rawSeq, event }) => ({
+      rawSeq,
+      event,
+      serializedBytes: 0,
+    }));
+    const known = new Map([...placeholders, ...rows].map((row) => [row.rawSeq, row]));
     for (const row of current.tail.events) {
       if (row.rawSeq > (rows.at(-1)?.rawSeq ?? -1)) {
         known.set(row.rawSeq, row);
@@ -369,6 +398,9 @@ export function seedSessionActorTranscriptContext(
       ? {
           limits: { ...limits },
           rows: complete,
+          ...(snapshot.skippedPromptCheckpoints && {
+            placeholders: new Set(snapshot.skippedPromptCheckpoints.map((row) => row.event)),
+          }),
           activeLeafEntryId: prepared.snapshot.activeLeafEntryId,
         }
       : window
@@ -421,21 +453,30 @@ export function advanceSessionActorTranscriptReplica(
   const coveredAfterSeq = contiguous
     ? retained.tail.coveredAfterSeq
     : (transcript.before.rawSeq ?? -1);
+  const appendStarts =
+    !rewrite &&
+    transcript.append &&
+    appended?.length &&
+    !transcript.projectionNeedsReconcile &&
+    before.generation !== null &&
+    before.generation === transcript.after.generation
+      ? [...(contiguous ? (retained.tail.appendStarts ?? []) : []), before]
+      : undefined;
   const next: SessionActorTranscriptReplica = {
     version: transcript.after,
     sessionId: postimage.entry?.sessionId,
     anchors: boundedAnchors([...(contiguous ? (retained.anchors ?? []) : []), ...appendedAnchors]),
-    tail: boundedTail(events, appended ? coveredAfterSeq : (transcript.after.rawSeq ?? -1)),
+    tail: boundedTail(
+      events,
+      appended ? coveredAfterSeq : (transcript.after.rawSeq ?? -1),
+      appendStarts,
+    ),
   };
   if (contiguous && retained.context?.rows) {
     const rows = [...retained.context.rows, ...appended];
     const path = simplePath(rows);
     if (path && fits(rows, retained.context.limits)) {
-      next.context = {
-        limits: retained.context.limits,
-        rows,
-        ...path,
-      };
+      next.context = { ...retained.context, rows, ...path };
     }
   }
   if (contiguous && retained.context?.window) {
@@ -493,6 +534,11 @@ export function readSessionActorTranscriptContext(
     ? context.rows.filter((row) => row.rawSeq < admission.rawSeq)
     : context.rows;
   const result = readSessionActorBoundedHistory({ hot, events }, limits);
+  // A fence before the newest checkpoint selects an older one, which may lack its payload here.
+  const { placeholders } = context;
+  if (placeholders && result.snapshot.events.some((event) => placeholders.has(event))) {
+    return undefined;
+  }
   result.snapshot.totalEvents = context.rows.filter(
     (row) => isRecord(row.event) && row.event.type !== "session",
   ).length;
