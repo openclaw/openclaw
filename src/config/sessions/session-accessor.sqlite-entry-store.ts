@@ -94,39 +94,42 @@ export function deleteSessionEntryRows(
   // Any write retires the prepared owners above, so the advance waits until they are read.
   const nextResetEpoch = advanceSessionRecipientAuthorityInTransaction(database, sessionKey);
   if (tableExists(database.db, "session_transition_journal")) {
-    const resetNow = Date.now();
-    const resetIntentId = `reset:${crypto.randomUUID()}`;
-    // SAFETY: SQLite session-entry store executes only on SQLite agent databases.
-    const sqliteDb = database.db as import("node:sqlite").DatabaseSync;
-    beginSessionTransitionJournal(sqliteDb, {
-      intentId: resetIntentId,
-      agentId: database.agentId,
-      sessionKey,
-      kind: "reset",
-      predecessorSessionId: options.validatedEntry?.sessionId ?? "",
-      predecessorLifecycleRevision: options.validatedEntry?.lifecycleRevision ?? "v0",
-      predecessorRecipientEpoch: null,
-      now: resetNow,
-    });
-    if (tableExists(database.db, "agent_staged_delivery_inputs")) {
-      database.db
-        .prepare(`DELETE FROM agent_staged_delivery_inputs WHERE session_key = ?`)
-        .run(sessionKey);
-    }
-    if (tableExists(database.db, "agent_delivery_adoptions")) {
-      database.db
-        .prepare(
-          `UPDATE agent_delivery_adoptions
-           SET dispatch_state = 'fenced_reset_rule_a', updated_at = ?
-           WHERE session_key = ? AND dispatch_state = 'not_sent'`,
-        )
-        .run(resetNow, sessionKey);
-    }
-    commitSessionTransitionJournal(sqliteDb, {
-      intentId: resetIntentId,
-      committedSessionId: options.validatedEntry?.sessionId ?? "",
-      committedLifecycleRevision: options.validatedEntry?.lifecycleRevision ?? "v0",
-      committedRecipientEpoch: nextResetEpoch,
+    // These rows belong to this key alone; an unscoped write would retire every session's receipts.
+    withSqliteDatabaseWriteScope(database.db, [sessionKey], () => {
+      const resetNow = Date.now();
+      const resetIntentId = `reset:${crypto.randomUUID()}`;
+      // SAFETY: SQLite session-entry store executes only on SQLite agent databases.
+      const sqliteDb = database.db as import("node:sqlite").DatabaseSync;
+      beginSessionTransitionJournal(sqliteDb, {
+        intentId: resetIntentId,
+        agentId: database.agentId,
+        sessionKey,
+        kind: "reset",
+        predecessorSessionId: options.validatedEntry?.sessionId ?? "",
+        predecessorLifecycleRevision: options.validatedEntry?.lifecycleRevision ?? "v0",
+        predecessorRecipientEpoch: null,
+        now: resetNow,
+      });
+      if (tableExists(database.db, "agent_staged_delivery_inputs")) {
+        database.db
+          .prepare(`DELETE FROM agent_staged_delivery_inputs WHERE session_key = ?`)
+          .run(sessionKey);
+      }
+      if (tableExists(database.db, "agent_delivery_adoptions")) {
+        database.db
+          .prepare(
+            `UPDATE agent_delivery_adoptions
+             SET dispatch_state = 'fenced_reset_rule_a', updated_at = ?
+             WHERE session_key = ? AND dispatch_state = 'not_sent'`,
+          )
+          .run(resetNow, sessionKey);
+      }
+      commitSessionTransitionJournal(sqliteDb, {
+        intentId: resetIntentId,
+        committedSessionId: options.validatedEntry?.sessionId ?? "",
+        committedLifecycleRevision: options.validatedEntry?.lifecycleRevision ?? "v0",
+        committedRecipientEpoch: nextResetEpoch,
+      });
     });
   }
   const survivingNodes = new Map(

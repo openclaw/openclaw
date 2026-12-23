@@ -127,28 +127,31 @@ export function replaceSessionOwnerInTransaction(
       const prevRev = (typeof scannedRev === "string" && scannedRev) || "v0";
       // SAFETY: SQLite session-owner store executes only on SQLite agent databases.
       const sqliteDb = database.db as import("node:sqlite").DatabaseSync;
-      beginSessionTransitionJournal(sqliteDb, {
-        intentId,
-        agentId: database.agentId,
-        sessionKey,
-        kind: "handover",
-        predecessorSessionId: updated.current_session_id,
-        predecessorLifecycleRevision: prevRev,
-        predecessorRecipientEpoch: null,
-        now,
-      });
-      try {
-        database.db
-          .prepare(`UPDATE session_nodes SET owner_lineage_id = ? WHERE session_key = ?`)
-          .run(`lin:${crypto.randomUUID()}`, sessionKey);
-      } catch {
-        // Legacy pre-v50 agent DB without owner_lineage_id column.
-      }
-      commitSessionTransitionJournal(sqliteDb, {
-        intentId,
-        committedSessionId: updated.current_session_id,
-        committedLifecycleRevision: prevRev,
-        committedRecipientEpoch: newEpoch,
+      const committedSessionId = updated.current_session_id;
+      withSqliteDatabaseWriteScope(database.db, [sessionKey], () => {
+        beginSessionTransitionJournal(sqliteDb, {
+          intentId,
+          agentId: database.agentId,
+          sessionKey,
+          kind: "handover",
+          predecessorSessionId: committedSessionId,
+          predecessorLifecycleRevision: prevRev,
+          predecessorRecipientEpoch: null,
+          now,
+        });
+        try {
+          database.db
+            .prepare(`UPDATE session_nodes SET owner_lineage_id = ? WHERE session_key = ?`)
+            .run(`lin:${crypto.randomUUID()}`, sessionKey);
+        } catch {
+          // Legacy pre-v50 agent DB without owner_lineage_id column.
+        }
+        commitSessionTransitionJournal(sqliteDb, {
+          intentId,
+          committedSessionId,
+          committedLifecycleRevision: prevRev,
+          committedRecipientEpoch: newEpoch,
+        });
       });
     }
   }
