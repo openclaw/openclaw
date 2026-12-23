@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { convertMessages } from "../../../packages/ai/src/openai-completions-messages.js";
 import { resolveOpenAICompletionsCompat } from "../../../packages/ai/src/transports/openai-completions-compat.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
@@ -289,7 +289,15 @@ describe("host-owned current admission annotation", () => {
     );
   });
 
-  it.each(["annotated", "provenance", "writer", "lifecycle", "edited", "late-writer"] as const)(
+  it.each([
+    "annotated",
+    "provenance",
+    "writer",
+    "lifecycle",
+    "edited",
+    "late-writer",
+    "retired-host",
+  ] as const)(
     "confirms only the still-admitted recording after native annotation (%s)",
     async (scenario) => {
       await withAdmission(
@@ -305,7 +313,11 @@ describe("host-owned current admission annotation", () => {
               () => ({ ...f.recorder.getPersistedMessage?.(), content: "edited" }),
             );
           }
-          if (scenario === "annotated" || scenario === "late-writer") {
+          if (
+            scenario === "annotated" ||
+            scenario === "late-writer" ||
+            scenario === "retired-host"
+          ) {
             await f.annotate();
             expect(f.recorder.getPersistedMessage?.()).toMatchObject({
               excludeFromContext: true,
@@ -313,6 +325,16 @@ describe("host-owned current admission annotation", () => {
             });
             if (scenario === "late-writer") {
               f.patchSession({ activeWriterRunId: "successor" });
+            } else if (scenario === "retired-host") {
+              f.closeHost();
+              const replacement = f.createHost();
+              onTestFinished(replacement.close);
+              const annotate = expectDefined(
+                replacement.capabilities.annotateCurrentUserTurn,
+                "replacement annotation",
+              );
+              await annotate(nativeAnnotation());
+              await f.expectRefused(undefined, "no longer active");
             }
           } else {
             await f.expectRefused(
@@ -323,14 +345,18 @@ describe("host-owned current admission annotation", () => {
           f.recorder.markSentToProvider?.();
           await f.recorder.waitForRuntimePersistence();
           const stored = await loadTranscriptEvents(f.target);
-          if (scenario !== "annotated" && scenario !== "provenance") {
+          if (
+            scenario !== "annotated" &&
+            scenario !== "provenance" &&
+            scenario !== "retired-host"
+          ) {
             expect(stored).toEqual(held);
             return;
           }
           const confirmed = f.recorder.getPersistedMessage?.();
           expect(confirmed?.excludeFromContext).toBeUndefined();
           expect(stored.at(-1)).toMatchObject({ message: confirmed });
-          if (scenario === "annotated") {
+          if (scenario === "annotated" || scenario === "retired-host") {
             expect(confirmed).toMatchObject({ __openclaw: nativeAnnotation() });
           }
         },

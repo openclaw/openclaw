@@ -25,8 +25,9 @@ import {
 } from "./models.js";
 import { probeCodexNativeAuth } from "./native-auth.js";
 import type { CodexConfigReadResponse, CodexGetAccountResponse } from "./protocol.js";
-import { withCodexAppServerJsonClient } from "./request.js";
+import { withCodexAppServerJsonClient, type CodexAppServerScopedRequest } from "./request.js";
 import { isCodexResponsesOAuthCredential } from "./responses-oauth.js";
+import { CodexAppServerRpcError } from "./rpc-error.js";
 import {
   captureSharedCodexAppServerCatalogLifetime,
   retireSharedCodexAppServerClientIfCurrent,
@@ -64,10 +65,25 @@ function resolveSharedCatalogProfileId(
   return match;
 }
 
+async function isAccountScopedCatalog(request: CodexAppServerScopedRequest): Promise<boolean> {
+  try {
+    const { config } = await request<CodexConfigReadResponse>({
+      method: "config/read",
+      requestParams: { includeLayers: false, cwd: "." },
+    });
+    return typeof config.model_catalog_json !== "string";
+  } catch (error) {
+    if (error instanceof CodexAppServerRpcError && error.method === "config/read") {
+      return false;
+    }
+    throw error;
+  }
+}
+
 function codexAppServerModelsToCatalogEntries(
   models: readonly CodexAppServerModel[],
   runtime: string,
-  pinnedCatalog: boolean,
+  accountScoped: boolean,
   authProfileId: string | undefined,
 ): ModelCatalogEntry[] {
   return models.map((model, providerOrder) => {
@@ -79,7 +95,7 @@ function codexAppServerModelsToCatalogEntries(
       name: model.displayName ?? model.id,
       providerOrder,
       nativeRuntime: runtime,
-      ...(!pinnedCatalog &&
+      ...(accountScoped &&
         authProfileId && {
           [Symbol.for("openclaw.internal.native-catalog-profile.v1")]: authProfileId,
         }),
@@ -87,7 +103,7 @@ function codexAppServerModelsToCatalogEntries(
       ...(input.length > 0 ? { input } : {}),
       ...(runtimeParams ? { params: runtimeParams } : {}),
       compat: {
-        ...(pinnedCatalog && model.serviceTiers && { supportedServiceTiers: model.serviceTiers }),
+        ...(!accountScoped && model.serviceTiers && { supportedServiceTiers: model.serviceTiers }),
         supportsReasoningEffort: model.supportedReasoningEfforts.length > 0,
         supportedReasoningEfforts: model.supportedReasoningEfforts,
       },
@@ -98,7 +114,7 @@ function codexAppServerModelsToCatalogEntries(
 export function createCodexAppServerModelCatalog(runtime: string) {
   type Discovery = {
     models: CodexAppServerModel[];
-    pinnedCatalog: boolean;
+    accountScoped: boolean;
     chatgptAccountId?: string;
     client: CodexAppServerClient;
     account: string;
@@ -106,6 +122,10 @@ export function createCodexAppServerModelCatalog(runtime: string) {
     listedAt: number;
     accountType?: "apiKey" | "chatgpt";
   };
+  const catalogScopes = new WeakMap<
+    CodexAppServerClient,
+    Pick<Discovery, "account" | "isCurrent" | "accountScoped">
+  >();
   type Observation = {
     pluginConfig: unknown;
     authProfileId?: string;
@@ -230,10 +250,11 @@ export function createCodexAppServerModelCatalog(runtime: string) {
             }
             const isCurrent = captureSharedCodexAppServerCatalogLifetime(client);
             const listedAt = performance.now();
-            const { config } = await request<CodexConfigReadResponse>({
-              method: "config/read",
-              requestParams: { includeLayers: false, cwd: "." },
-            });
+            const retained = catalogScopes.get(client);
+            const accountScoped =
+              retained?.account === account && retained.isCurrent()
+                ? retained.accountScoped
+                : await isAccountScopedCatalog(request);
             const listed = await listAllCodexAppServerModels({
               request,
               limit: 100,
@@ -252,7 +273,7 @@ export function createCodexAppServerModelCatalog(runtime: string) {
             const sameAccount = account === JSON.stringify(settled);
             return {
               models: listed.models,
-              pinnedCatalog: typeof config.model_catalog_json === "string",
+              accountScoped,
               chatgptAccountId:
                 accountType === "chatgpt" ? settled.workspaceRouting?.chatgptAccountId : undefined,
               client,
@@ -272,6 +293,8 @@ export function createCodexAppServerModelCatalog(runtime: string) {
       if (disposed || observations.get(key) !== observation || !result.isCurrent()) {
         return { entries: [] };
       }
+      const { account, isCurrent, accountScoped } = result;
+      catalogScopes.set(result.client, { account, isCurrent, accountScoped });
       observation.discovery = result;
       rememberCodexAccessProgramCatalog(result.client, result);
       const models = result.models.filter(
@@ -296,14 +319,15 @@ export function createCodexAppServerModelCatalog(runtime: string) {
               (native?.mode === "oauth" || native?.mode === "token")
             ? native.mode
             : undefined;
+      const catalogProfile = ownsLocalProcess
+        ? authProfileId
+        : resolveSharedCatalogProfileId(authProfileStore, result.chatgptAccountId);
       return {
         entries: codexAppServerModelsToCatalogEntries(
           models,
           runtime,
-          result.pinnedCatalog,
-          ownsLocalProcess
-            ? authProfileId
-            : resolveSharedCatalogProfileId(authProfileStore, result.chatgptAccountId),
+          result.accountScoped && (ownsLocalProcess || catalogProfile !== undefined),
+          catalogProfile,
         ),
         outcomes: [
           {

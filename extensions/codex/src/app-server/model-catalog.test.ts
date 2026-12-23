@@ -5,7 +5,10 @@ import { createCodexAppServerModelCatalog } from "./model-catalog.js";
 import { listAllCodexAppServerModels } from "./models.js";
 import { probeCodexNativeAuth } from "./native-auth.js";
 import { withCodexAppServerJsonClient } from "./request.js";
-import { CodexAppServerLocalRequestCancellationError } from "./rpc-error.js";
+import {
+  CodexAppServerLocalRequestCancellationError,
+  CodexAppServerRpcError,
+} from "./rpc-error.js";
 import { createCodexTestOAuthProfile } from "./test-support.js";
 
 vi.mock("./models.js", async (importOriginal) => ({
@@ -129,21 +132,22 @@ describe("Codex app-server model catalog", () => {
     },
   );
 
-  it.each([
-    {
-      name: "unanswered account read",
-      error: new CodexAppServerLocalRequestCancellationError("account/read", "aborted", true),
-      retires: true,
+  it.each(["account/read", "config/read"])(
+    "retires the client after unanswered %s",
+    async (method) => {
+      const error = new CodexAppServerLocalRequestCancellationError(method, "aborted", true);
+      if (method === "config/read") {
+        rpc.request.mockResolvedValueOnce({
+          account: { type: "apiKey" },
+          requiresOpenaiAuth: true,
+        });
+      }
+      rpc.request.mockRejectedValueOnce(error);
+      await expect(owner.load(catalogParams, undefined)).rejects.toBe(error);
+      expect(rpc.retire).toHaveBeenCalledExactlyOnceWith(rpc.client);
+      expect(listModelsMock).not.toHaveBeenCalled();
     },
-  ])("preserves discovery ownership after $name", async ({ error, retires }) => {
-    listModelsMock.mockResolvedValue(opaqueCatalog());
-    rpc.request.mockRejectedValueOnce(error);
-    await expect(owner.load(catalogParams, undefined)).rejects.toBe(error);
-    expect(rpc.retire).toHaveBeenCalledTimes(retires ? 1 : 0);
-    if (retires) {
-      expect(rpc.retire).toHaveBeenCalledWith(rpc.client);
-    }
-  });
+  );
 
   it("keeps native picker models independent of a host transport", async () => {
     listModelsMock.mockResolvedValue({
@@ -339,6 +343,82 @@ describe("Codex app-server model catalog", () => {
       [{ method: "config/read", requestParams: { includeLayers: false, cwd: "." } }],
       [{ method: "config/read", requestParams: { includeLayers: false, cwd: "." } }],
     ]);
+  });
+
+  it.each([true, false])(
+    "retains the server catalog scope across uncached discovery until invalidation (pinned: %s)",
+    async (pinned) => {
+      profiles.store.profiles["openai:work"] = createCodexTestOAuthProfile("work");
+      const plugin = { appServer: { transport: "websocket", url: "ws://127.0.0.1:12345" } };
+      const project = { model_catalog_json: "/fixture/models.json" };
+      const account = () => ({
+        account: { type: "chatgpt", email: "work@example.test", planType: "plus" },
+        requiresOpenaiAuth: true,
+        workspaceRouting: { chatgptAccountId: "work" },
+      });
+      mockDiscovery(account, pinned ? project : {});
+      listModelsMock.mockResolvedValue({
+        models: [{ ...opaqueCatalog().models[0]!, serviceTiers: [] }],
+      });
+      const check = async (params: typeof catalogParams, expectedPin: boolean) => {
+        const [row] = await loadCodexAppServerModelCatalog(params, plugin);
+        expect(row?.input).toEqual(["text"]);
+        expect(Reflect.get(row!, catalogProfile)).toBe(expectedPin ? undefined : "openai:work");
+        expect(row?.compat?.supportedServiceTiers).toEqual(expectedPin ? [] : undefined);
+      };
+      await check(catalogParams, pinned);
+      mockDiscovery(account, pinned ? {} : project);
+      await check({ ...catalogParams, config: {} }, pinned);
+      rpc.epoch += 1;
+      await check(catalogParams, !pinned);
+      await check(catalogParams, !pinned);
+      expect(listModelsMock).toHaveBeenCalledTimes(3);
+      expect(rpc.request.mock.calls.filter(([call]) => call.method === "config/read")).toHaveLength(
+        2,
+      );
+    },
+  );
+
+  it("retains the advertised ceiling when attaching to an existing catalog without a known workspace", async () => {
+    mockDiscovery(() => ({ account: null, requiresOpenaiAuth: true }));
+    listModelsMock.mockResolvedValue({
+      models: [{ ...opaqueCatalog().models[0]!, serviceTiers: [] }],
+    });
+    const [row] = await loadCodexAppServerModelCatalog(catalogParams, {
+      appServer: { transport: "websocket", url: "ws://127.0.0.1:12345" },
+    });
+    expect(row?.input).toEqual(["text"]);
+    expect(Reflect.get(row!, catalogProfile)).toBeUndefined();
+    expect(row?.compat?.supportedServiceTiers).toEqual([]);
+  });
+
+  it("keeps model/list available without profile exemptions when config/read fails", async () => {
+    profiles.store.profiles["openai:work"] = {
+      type: "api_key",
+      provider: "openai",
+      key: "synthetic-work-key",
+    };
+    const params = { ...catalogParams, config: { auth: { order: { openai: ["openai:work"] } } } };
+    listModelsMock.mockResolvedValue({
+      models: [{ ...opaqueCatalog().models[0]!, serviceTiers: [] }],
+    });
+    rpc.request
+      .mockResolvedValueOnce({ account: { type: "apiKey" }, requiresOpenaiAuth: true })
+      .mockRejectedValueOnce(
+        new CodexAppServerRpcError(
+          { code: -32603, message: "invalid project TOML" },
+          "config/read",
+        ),
+      );
+    const [row] = await loadCodexAppServerModelCatalog(params, undefined);
+    expect(row?.input).toEqual(["text"]);
+    expect(Reflect.get(row!, catalogProfile)).toBeUndefined();
+    expect(row?.compat?.supportedServiceTiers).toEqual([]);
+    expect(read({ config: params.config })).toEqual({ accountType: "apiKey", authMode: "api_key" });
+    rpc.epoch += 1;
+    const [recovered] = await loadCodexAppServerModelCatalog(params, undefined);
+    expect(Reflect.get(recovered!, catalogProfile)).toBe("openai:work");
+    expect(recovered?.compat?.supportedServiceTiers).toBeUndefined();
   });
 
   it("uses the SIWC provider catalog after switching from a native API-key profile", async () => {

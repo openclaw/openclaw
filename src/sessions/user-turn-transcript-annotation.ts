@@ -188,6 +188,9 @@ export function bindUserTurnTranscriptAnnotation(params: {
       mirrorSourceFingerprint: annotation.mirrorSourceFingerprint,
     };
     if (admittedMessage.excludeFromContext && !owner.sentToProvider()) {
+      if (owner.rewriteRecording && owner.rewriteRecording !== rewrite) {
+        assertLive();
+      }
       owner.rewriteRecording = rewrite;
     }
     const rewritten = await rewrite((current) => {

@@ -17,7 +17,9 @@ import * as runAttemptResources from "./run-attempt-resources.js";
 import { seedRunSessionOwnerForTest } from "./run-attempt-session-owners.test-support.js";
 import {
   assistantMessage,
+  createCodexRuntimePlanFixture,
   createParams,
+  createTestParams,
   createStartedThreadHarness,
   runCodexAppServerAttempt,
   setupRunAttemptTestHooks,
@@ -36,6 +38,7 @@ import {
   writeCodexAppServerBinding,
 } from "./session-binding.test-helpers.js";
 import { getCurrentSharedClientEntry } from "./shared-client-lifecycle.js";
+import { createCodexTestOAuthProfile } from "./test-support.js";
 import * as threadOwnership from "./thread-ownership.js";
 
 setupRunAttemptTestHooks();
@@ -566,3 +569,87 @@ describe("Codex attempt subscription recovery", () => {
     },
   );
 });
+
+it.each(["approved", "switched", "missing", "changed-before-write", "text-only"])(
+  "only submits remote audio to its prepared ChatGPT workspace (%s)",
+  async (scenario) => {
+    const observed =
+      scenario === "switched" ? "other" : scenario === "missing" ? undefined : "approved";
+    const params = createTestParams();
+    const profileId = "openai:recording";
+    const api = "openai-chatgpt-responses";
+    params.provider = "openai";
+    params.model = { ...params.model, provider: params.provider, api };
+    params.authProfileId = profileId;
+    params.authProfileStore.profiles[profileId] = {
+      type: "token",
+      provider: params.provider,
+      token: createCodexTestOAuthProfile("approved").access,
+    };
+    params.runtimePlan = createCodexRuntimePlanFixture();
+    params.runtimePlan.auth = {
+      providerForAuth: params.provider,
+      authProfileProviderForAuth: params.provider,
+      forwardedAuthProfileId: profileId,
+      modelRoute: {
+        provider: params.provider,
+        modelId: params.modelId,
+        api,
+        baseUrl: "https://chatgpt.com/backend-api/codex",
+        authRequirement: "subscription",
+        requestTransportOverrides: "none",
+      },
+    };
+    if (scenario !== "text-only") {
+      params.hostCapabilities = {
+        ...params.hostCapabilities,
+        prepareInputAudio: async () => [{ mimeType: "audio/wav", data: "UklGRg==" }],
+      };
+    }
+    const harness = createStartedThreadHarness(async (method) =>
+      method === "account/read"
+        ? {
+            requiresOpenaiAuth: true,
+            account: { type: "chatgpt", email: "user@example.test", planType: "plus" },
+            workspaceRouting: observed ? { chatgptAccountId: observed } : null,
+          }
+        : undefined,
+    );
+    if (scenario === "changed-before-write") {
+      params.onAgentEvent = (event) => {
+        if (event.stream === "codex_app_server.lifecycle" && event.data.phase === "turn_starting") {
+          void harness.notify({
+            method: "account/updated",
+            params: { authMode: "chatgpt", planType: "plus" },
+          });
+        }
+      };
+    }
+    const run = runCodexAppServerAttempt(params, {
+      pluginConfig: { appServer: { transport: "websocket", url: "ws://127.0.0.1:12345" } },
+    });
+    await Promise.race([run.catch(() => undefined), harness.waitForMethod("turn/start")]);
+    const turns = harness.requests.filter(({ method }) => method === "turn/start");
+    if (turns.length) {
+      await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+    }
+    if (scenario === "text-only") {
+      await expect(run).resolves.toMatchObject({ terminal: { kind: "ok" } });
+      expect(harness.requests.some(({ method }) => method === "account/read")).toBe(false);
+    } else if (scenario === "approved") {
+      await expect(run).resolves.toMatchObject({ terminal: { kind: "ok" } });
+      expect(turns).toMatchObject([
+        {
+          params: {
+            input: expect.arrayContaining([
+              { type: "audio", url: "data:audio/wav;base64,UklGRg==" },
+            ]),
+          },
+        },
+      ]);
+    } else {
+      expect(turns).toHaveLength(0);
+      await expect(run).rejects.toThrow("recording destination");
+    }
+  },
+);

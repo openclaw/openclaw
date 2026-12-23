@@ -29,7 +29,10 @@ import {
   requireCodexSupervisionModelSelection,
 } from "./binding-connection.js";
 import { recordCodexTurnForkSettings } from "./client-fork-settings.js";
-import { prepareCodexWorkspaceReferences } from "./client-runtime.js";
+import {
+  prepareCodexWorkspaceReferences,
+  readCodexAppServerAuthWorkspace,
+} from "./client-runtime.js";
 import { isCodexAppServerIndeterminateRequestCancellationError } from "./client.js";
 import { codexNetworkProxyFileSystemMode } from "./config-security.js";
 import { joinPresentSections } from "./developer-instruction-sections.js";
@@ -166,17 +169,13 @@ export async function prepareCodexAttemptTurnRequest(
     const selectedThread = resourceState.thread;
     const { threadId, liveThreadOwnership, model, modelProvider } = selectedThread;
     const turnClient = resourceState.client;
-    let accessProgramIsCurrent: (() => boolean) | undefined;
+    let assertAccountCurrent: (() => void) | undefined;
     const nativeModel = usesSupervisionConnection
       ? requireCodexSupervisionModelSelection(selectedThread)
       : undefined;
     const assertTurnCurrent = () => {
       connection.assertCurrent();
-      if (accessProgramIsCurrent?.() === false) {
-        throw new Error(
-          "Codex account changed while preparing the access program. Retry the turn.",
-        );
-      }
+      assertAccountCurrent?.();
       liveThreadOwnership?.assertCurrent();
       if (
         resourceState.client !== turnClient ||
@@ -248,26 +247,59 @@ export async function prepareCodexAttemptTurnRequest(
       notify: (notice) => embeddedAgentLog.info(notice),
     });
     const publishedCatalog = readCodexAccessProgramCatalog(turnClient);
-    if (
+    const selected =
       consumesCyberAccessPrograms({ provider: selectedProvider, runtimeId: "codex" }) &&
-      cyberAccessProgram !== undefined &&
       (cyberAccessProgram !== "standard" || publishedCatalog)
-    ) {
-      const selected = cyberAccessProgram;
-      const account = await turnClient
+        ? cyberAccessProgram
+        : undefined;
+    const prepared = connection.startupPreparedAuth;
+    const recordingWorkspace =
+      turnStartParams.input.some((part) => part.type === "audio") &&
+      !connection.ownsLocalExecution(turnAppServer)
+        ? prepared?.kind === "profile"
+          ? prepared.snapshot?.chatgptAccountId
+          : readCodexAppServerAuthWorkspace(turnClient)
+        : undefined;
+    let account: CodexGetAccountResponse | undefined;
+    if (selected || recordingWorkspace) {
+      const recordingRevision = recordingWorkspace
+        ? turnClient.getModelCatalogRevision()
+        : undefined;
+      account = await turnClient
         .request<CodexGetAccountResponse>(
           "account/read",
           { refreshToken: false },
-          { assertCurrent: assertTurnCurrent },
+          {
+            assertCurrent: assertTurnCurrent,
+            signal: runAbortController.signal,
+            timeoutMs: params.timeoutMs,
+          },
         )
         .catch((error: unknown) => {
           assertTurnCurrent();
-          if (selected !== "standard") {
+          if (!recordingWorkspace && selected !== "standard") {
             throw error;
           }
           return undefined;
         });
+      const accountRevision = recordingRevision ?? turnClient.getModelCatalogRevision();
+      const workspaceMatches =
+        !recordingWorkspace ||
+        (account?.requiresOpenaiAuth &&
+          account.account?.type === "chatgpt" &&
+          account.workspaceRouting?.chatgptAccountId === recordingWorkspace);
+      assertAccountCurrent = () => {
+        if (!workspaceMatches || turnClient.getModelCatalogRevision() !== accountRevision) {
+          throw new Error(
+            recordingWorkspace
+              ? "The recording destination changed or could not be verified. Check your Codex workspace and send the recording again."
+              : "Codex account changed while preparing the access program. Retry the turn.",
+          );
+        }
+      };
       assertTurnCurrent();
+    }
+    if (selected) {
       const authenticated =
         account?.account?.type === "chatgpt" || account?.account?.type === "apiKey";
       if (!authenticated && selected !== "standard") {
@@ -276,8 +308,6 @@ export async function prepareCodexAttemptTurnRequest(
         );
       }
       const accountKey = JSON.stringify(account);
-      const accountRevision = turnClient.getModelCatalogRevision();
-      accessProgramIsCurrent = () => turnClient.getModelCatalogRevision() === accountRevision;
       let catalog =
         authenticated && publishedCatalog?.account === accountKey && publishedCatalog.isCurrent()
           ? publishedCatalog
