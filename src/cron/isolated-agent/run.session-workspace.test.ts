@@ -258,8 +258,11 @@ it.each([true, false])("tells the agent when its worktree was recreated: %s", as
     notice: recreated ? "workspace was recreated" : undefined,
   });
   expect(await run()).toMatchObject({ status: "ok" });
-  const { prompt } = harness.runEmbeddedAgentMock.mock.calls[0]![0];
-  expect(prompt.includes("workspace was recreated")).toBe(recreated);
+  const { prompt, runtimeContextFragments } = harness.runEmbeddedAgentMock.mock.calls[0]![0];
+  expect(runtimeContextFragments).toEqual(
+    recreated ? [{ kind: "runtime-instruction", text: "workspace was recreated" }] : undefined,
+  );
+  expect(prompt).not.toContain("workspace was recreated");
   expect(prompt).toContain("read the saved report");
 });
 
