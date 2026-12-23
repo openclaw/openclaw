@@ -23,8 +23,8 @@ The `provider-policy-api` artifact resolves model routes through `resolveModelRo
 | `ProviderResolveModelRoutesContext.routeIntent` | Secret-free intent: optional `runtimeId`, optional `authRequirement` (`"subscription"` or `"api-key"`), and `source` (`"explicit"` or `"inherited"`). Do not reload config or credentials to rebuild it.                                                                                                          |
 | `preferredAuthRequirement`                      | Optional on a `ProviderModelRouteResolution` with `kind: "routes"`. Breaks ties only when both auth classes have eligible profiles and selection is automatic. Required profile bindings, configured provider auth, and explicit auth order win first. It never creates a credential or makes a profile eligible. |
 | `runtimePolicy.compatibleIds`                   | Execution compatibility, separate from credential precedence.                                                                                                                                                                                                                                                     |
-| `capability: "decision"`                        | Requests the route for decision execution. Return exactly one candidate. A missing hook or null result keeps the existing provider preparation.                                                                                                                                                                   |
-| Candidate `inference`                           | Capability facts for that exact route. Replaces the previous decision claim, including when `inference.decision` is omitted. Required when the physical route changes. Do not copy chat costs or credentials into it.                                                                                             |
+| `capability: "decision"`                        | Requests the route for decision execution. Return exactly one candidate, or null to keep the existing provider preparation.                                                                                                                                                                                       |
+| Candidate `inference`                           | Capability facts for that exact route. Required when the physical route changes. Replaces the previous decision claim, even when `inference.decision` is omitted. Do not copy chat costs or credentials into it.                                                                                                  |
 
 Use `normalizeModelCatalog` from `openclaw/plugin-sdk/provider-model-metadata` once, with raw manifest data and an
 `ownedProviders` set, to validate static route metadata.
@@ -32,8 +32,7 @@ Use `normalizeModelCatalog` from `openclaw/plugin-sdk/provider-model-metadata` o
 ## Credential lookup cancellation
 
 Pass your request's `signal` to `resolveApiKeyForProvider` from `openclaw/plugin-sdk/provider-auth-runtime`. It ends
-your wait, not a refresh already in progress. Keep authentication errors distinct from a missing API key. Both it and
-`getRuntimeAuthForModel` load the auth runtime lazily.
+your wait, not a refresh already in progress. Keep authentication errors distinct from a missing API key.
 
 `buildTimeoutAbortSignal` from `openclaw/plugin-sdk/extension-shared` combines a caller signal with a timeout. Start it
 before credential preparation when auth shares the request budget, and call its `cleanup` in `finally`.
@@ -95,8 +94,7 @@ pass it to token requests and release resources when it aborts.
     catalog headers are string-only. For direct HTTP clients, use `omitNullRequestHeaders` from
     `openclaw/plugin-sdk/provider-request-headers` after the final merge.
 
-    The `maxRetries` stream option is deprecated and ignored by built-in text transports. Omit it in new wrappers. It
-    stays in the types until a separately announced stable release.
+    The `maxRetries` stream option is deprecated and ignored by built-in text transports. Omit it in new wrappers.
 
   </Tab>
   <Tab title="Native transport identity">
@@ -187,8 +185,7 @@ emitting every raw delta and validate the complete arguments at the end.
 
 <Accordion title="Common provider hooks">
   OpenClaw calls hooks in roughly this order. Most providers use 2-3. See [Internals: Provider Runtime
-  Hooks](/plugins/architecture-internals#provider-runtime-hooks) for the complete list. `ProviderPlugin.capabilities` and
-  `suppressBuiltInModel` are no longer called.
+  Hooks](/plugins/architecture-internals#provider-runtime-hooks) for the complete list.
 
 | Hook                              | When to use                                                                                 |
 | --------------------------------- | ------------------------------------------------------------------------------------------- |
@@ -261,8 +258,8 @@ Hook contracts:
   `cacheRetention` (`"short"`, `"long"`, or absent). Return how long an idle entry survives when reads restart its clock.
   Return `undefined` for routes you did not measure, when reads do not restart the clock, or when the cache outlives an idle
   hour. It drives [keep-warm](/reference/prompt-caching#idle-keep-warm) (5 minutes to an hour) and the Control UI countdown.
-- `normalizeConfig` and `resolveConfigApiKey` run through the bundled provider's lightweight policy surface, without loading
-  provider runtime. Amazon Bedrock uses the AWS SDK default chain with `auth: "aws-sdk"`.
+- `normalizeConfig` and `resolveConfigApiKey` run without loading provider runtime. Amazon Bedrock uses the AWS SDK default
+  chain with `auth: "aws-sdk"`.
 - `resolveThinkingProfile(ctx)` receives `provider`, `modelId`, and optional `api`, `baseUrl`, `reasoning`, and `compat`.
   Without it, the ladder is the base levels plus `xhigh` or `max` declared in `compat.supportedReasoningEfforts` or
   `thinkingLevelMap`; only a `thinkingLevelMap` entry of `null` removes a base level. `catalogReasoningEfforts: true` means
@@ -270,6 +267,9 @@ Hook contracts:
 - `normalizeResolvedModel(ctx)` receives `ctx.phase === "configured"` after model overrides are merged; use that phase for
   decisions on effective capabilities. Discovery omits `phase` and may cache the result, so leave out request-specific
   choices. It can set `compactionThinkingDefault` for the preferred summary effort (default `low`).
+- For a routed alias, the provider may set `ProviderRuntimeModel.wireModelId` to the exact upstream model ID it will send.
+  Keep `id` as the selected identity. Omit `wireModelId` when they match. The runner uses the upstream ID to scope
+  saved prompt and tool reuse; changing it rebuilds the prefix. It does not grant tools or select a model by itself.
 - `resolveSystemPromptContribution` injects cache-aware system-prompt guidance for a model family. Prefer it over
   `before_prompt_build` for provider-specific behavior.
 
@@ -287,8 +287,8 @@ Completions, `extraBody`. Do not make a provider call.
 | `undefined`                    | Unknown limit or unsupported route.                                                                                                                                                                                  |
 
 Only a known positive limit qualifies for the fixed-cost compaction exception. An external cache handle or an active
-`before_model_request` hook also prevents it. If `wrapStreamFn` replaces the stream, you own the final limit: the returned
-function can supply its own `resolveRequestOutputTokens`, which takes precedence, or return `transportLimit` unchanged if it
+`before_model_request` hook also prevents it. If `wrapStreamFn` replaces the stream, you own the final limit: give the
+returned function its own `resolveRequestOutputTokens`, which takes precedence, or return `transportLimit` unchanged if it
 preserves the limit and window.
 
 ### HTTP helpers

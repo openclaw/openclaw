@@ -371,6 +371,7 @@ export async function handlePluginIconHttpRequest(
     req,
     res,
     cfg: opts.cfg ?? opts.config,
+    allowTailscalePresentationRead: pluginRequest.matched || activityRequest.matched,
   });
   if (!requestAuth) {
     return true;

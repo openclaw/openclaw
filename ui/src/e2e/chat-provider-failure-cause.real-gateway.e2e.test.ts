@@ -347,7 +347,7 @@ suite.define(() => {
         );
         await expect
           .poll(() => notice.locator(".chat-run-failure__action").allTextContents())
-          .toEqual(["Copy message text", "Choose another model"]);
+          .toEqual(["Choose another model"]);
         await choose.click();
         await revealChatModelOption(page, "route-fixture/alternate");
         expect(sends).toBe(1);
@@ -520,7 +520,7 @@ suite.define(() => {
     }
   });
 
-  it("offers copy and model selection without resending after a rate limit with no reset", async () => {
+  it("offers only model selection without resending after a rate limit with no reset", async () => {
     providerFailure = { status: 429, message: "Daily request limit reached" };
     try {
       await suite.withPage(
@@ -559,9 +559,7 @@ suite.define(() => {
           await expect
             .poll(() => description.textContent())
             .toMatch(/is limiting requests to Fixture model\.$/u);
-          await expect
-            .poll(() => actions.allTextContents())
-            .toEqual(["Copy message text", "Choose another model"]);
+          await expect.poll(() => actions.allTextContents()).toEqual(["Choose another model"]);
           expect(upstreamRequests).toBeGreaterThan(requestsBeforeSend);
           const requestsAfterFailure = upstreamRequests;
           expect(sends).toHaveLength(1);
@@ -573,16 +571,7 @@ suite.define(() => {
           await expect
             .poll(() => description.textContent())
             .toMatch(/is limiting requests to Fixture model\.$/u);
-          await expect
-            .poll(() => actions.allTextContents())
-            .toEqual(["Copy message text", "Choose another model"]);
-          await page.context().grantPermissions(["clipboard-read", "clipboard-write"], {
-            origin: new URL(entryUrl).origin,
-          });
-          await notice.getByRole("button", { name: "Copy message text", exact: true }).click();
-          await expect
-            .poll(() => page.evaluate(() => navigator.clipboard.readText()))
-            .toBe("Hello");
+          await expect.poll(() => actions.allTextContents()).toEqual(["Choose another model"]);
           const { messages } = JSON.parse(
             await callGateway(instance, "chat.history", { sessionKey }),
           ) as {

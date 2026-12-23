@@ -62,6 +62,7 @@ export type OnboardOptions = OnboardDynamicProviderOptions & {
   customImageInput?: boolean;
   gatewayPort?: number;
   gatewayBind?: "loopback" | "lan" | "auto" | "custom" | "tailnet";
+  gatewayBindDisplay?: OnboardOptions["gatewayBind"];
   gatewayAuth?: "token" | "password";
   gatewayToken?: string;
   gatewayTokenRefEnv?: string;

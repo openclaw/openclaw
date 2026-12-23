@@ -16,6 +16,8 @@ import {
   CODEX_TOOL_POLICY_SAFE_DENY_NAMES,
 } from "./native-tool-policy.js";
 import { readCodexPluginConfig as readWorkerPluginConfig } from "./src/app-server/config-parsing.js";
+import { resolveArgs } from "./src/app-server/config-utils.js";
+import { ownsCodexAppServerProcess } from "./src/app-server/launch-args.js";
 import { hasManagedCodexAppServerBinary } from "./src/app-server/managed-binary.js";
 import { readCodexRuntimeModelId } from "./src/app-server/model-runtime.js";
 import { sessionBindingIdentity } from "./src/app-server/session-binding-record.js";
@@ -96,9 +98,6 @@ function requireCodexCompactionCapabilities<T extends AgentHarnessCompactParams>
   capabilities.assertActive();
   return { ...params, hostCapabilities: capabilities };
 }
-const SHARED_CODEX_APP_SERVER_CLIENT_DISPOSER = codexBuildSymbol(
-  "openclaw.codexAppServerClientDisposer",
-);
 const CODEX_APP_SERVER_CONTEXT_ENGINE_HOST_CAPABILITIES = [
   "bootstrap",
   "assemble-before-prompt",
@@ -121,13 +120,35 @@ type CodexAppServerAgentHarnessOptions = {
   sessionCatalogControlFactory?: CodexSessionCatalogControlFactory;
 };
 
-async function disposeSharedCodexAppServerClients(): Promise<void> {
-  const dispose = (
-    globalThis as typeof globalThis & {
-      [SHARED_CODEX_APP_SERVER_CLIENT_DISPOSER]?: () => Promise<void>;
-    }
-  )[SHARED_CODEX_APP_SERVER_CLIENT_DISPOSER];
-  await dispose?.();
+async function disposeSharedCodexAppServerClients(version?: string): Promise<void> {
+  const dispose: unknown = Reflect.get(
+    globalThis,
+    codexBuildSymbol("openclaw.codexAppServerClientDisposer", version),
+  );
+  if (typeof dispose === "function") {
+    await dispose();
+  }
+}
+
+export async function retireCodexAppServerBuild({
+  packageVersion,
+}: {
+  packageVersion: string;
+}): Promise<void> {
+  await disposeSharedCodexAppServerClients(packageVersion);
+  const state: unknown = Reflect.get(
+    globalThis,
+    codexBuildSymbol("openclaw.codexAppServerClientState", packageVersion),
+  );
+  if (
+    state &&
+    typeof state === "object" &&
+    "liveClients" in state &&
+    state.liveClients instanceof Set &&
+    state.liveClients.size > 0
+  ) {
+    throw new Error("The previous Codex app-server transport is still live.");
+  }
 }
 
 export function createCodexAppServerAgentHarness(
@@ -158,6 +179,21 @@ export function createCodexAppServerAgentHarness(
           reason:
             "no native Codex app-server binary is available; install Codex or configure appServer.command for a native build",
         };
+  const resolveAttemptPluginConfig = (config: OpenClawConfig | undefined) =>
+    resolvePluginConfigObject(config, "codex") ??
+    options.resolvePluginConfig?.() ??
+    options.pluginConfig;
+  const recordingAccount = Symbol.for("openclaw.internal.recording-account.v1");
+  const recordingAccountFor = (config?: OpenClawConfig): "chatgpt" | undefined => {
+    const { appServer } = readWorkerPluginConfig(resolveAttemptPluginConfig(config));
+    return appServer?.homeScope !== "user" &&
+      !ownsCodexAppServerProcess({
+        transport: appServer?.transport ?? "stdio",
+        args: resolveArgs(appServer?.args, process.env.OPENCLAW_CODEX_APP_SERVER_ARGS),
+      })
+      ? "chatgpt"
+      : undefined;
+  };
   const routeSupport = {
     runtimeId: normalizedHarnessRuntimeId,
     runtimeName: "Codex",
@@ -166,6 +202,10 @@ export function createCodexAppServerAgentHarness(
     unobservedModelProvider: normalizedHarnessRuntimeId === "codex" ? "openai" : undefined,
     acceptsNativeCommand: options.providerIds === undefined,
     availability,
+    get [recordingAccount]() {
+      return recordingAccountFor();
+    },
+    resolveRecordingAccount: recordingAccountFor,
   };
   const sessionCatalogControlFactory = options.sessionCatalogControlFactory;
   const sessionRuntime = options.runtime;
@@ -175,10 +215,6 @@ export function createCodexAppServerAgentHarness(
       >
     | undefined;
   let disposed = false;
-  const resolveAttemptPluginConfig = (config: OpenClawConfig | undefined) =>
-    resolvePluginConfigObject(config, "codex") ??
-    options.resolvePluginConfig?.() ??
-    options.pluginConfig;
   const resolveIsolatedCompletionRuntime: NonNullable<
     AgentHarnessV3["resolveIsolatedCompletionRuntime"]
   > = () => "self";

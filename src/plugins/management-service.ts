@@ -183,6 +183,7 @@ export const listManagedPlugins = withManagedPluginCache(
     officialCatalog?: OfficialCatalogResult;
     metadata?: PluginMetadataSnapshot;
     cachedCatalogOnly?: boolean;
+    runtimeVersion?: boolean;
   }): Promise<PluginsListResult> => {
     const sourceConfig = resolvePluginActivationSourceConfig({ config: params.config });
     const env = params.env ?? process.env;
@@ -309,6 +310,14 @@ export const listManagedPlugins = withManagedPluginCache(
         remoteIcon?.baseUrl === discoveryRegistry ? remoteIcon.packageName : undefined;
       if (discoveryClawHubPackage) {
         plugin.clawhubPackage = discoveryClawHubPackage;
+      }
+      if (
+        params.runtimeVersion &&
+        manifest?.format === "bundle" &&
+        record.origin !== "bundled" &&
+        manifest.version
+      ) {
+        plugin.version = manifest.version;
       }
       if (kind) {
         plugin.kind = kind;

@@ -18,13 +18,7 @@ packs that OpenClaw maps into native features like skills, hooks, and MCP tools.
   selective feature mapping and a narrower trust boundary.
 </Info>
 
-## Why bundles exist
-
-Many useful plugins are published in the Agent Plugins, Codex, Claude, or
-Cursor format. Instead of requiring authors to rewrite them as native OpenClaw
-plugins, OpenClaw detects these formats and maps their supported content into
-the native feature set. You can install an Agent Plugins package, a Claude
-command pack, or a Codex skill bundle and use it immediately.
+<a id="why-bundles-exist" />
 
 ## Install a bundle
 
@@ -69,9 +63,6 @@ command pack, or a Codex skill bundle and use it immediately.
 
 ## What OpenClaw maps from bundles
 
-Not every bundle feature runs in OpenClaw. Here is what works and what is
-detected but not wired.
-
 ### Supported now
 
 | Feature                  | How it maps                                                                                       | Applies to     |
@@ -95,17 +86,10 @@ non-empty strings. Portable Agent Plugins use the same field under
 `extensions["com.openai"].interface.defaultPrompt` in root `plugin.json`.
 
 These normalize to OpenClaw's [recommended prompt metadata](/plugins/manifest#recommended-prompts).
-Whitespace is trimmed and collapsed to single spaces before enforcing the limit
-of 128 Unicode code points per prompt.
-An invalid declaration is ignored as a whole with a warning, not silently shortened.
-Reading these recommendations never executes bundle content.
+Each prompt can have up to 128 Unicode code points. An invalid declaration is ignored as
+a whole with a warning.
 
 #### Skill content
-
-- Bundle skill roots load as normal OpenClaw skill roots.
-- Claude `commands/`, `agents/`, and `output-styles/` roots are treated as
-  additional skill roots.
-- Cursor `commands/` and `.cursor/commands/` are also skill roots.
 
 Markdown files in a bundle's command directory appear as slash commands. For
 example, an enabled Cursor bundle's `commands/triage.md` adds `/triage`
@@ -118,35 +102,23 @@ Bundle hook roots are collection directories. Put each hook's `HOOK.md` and
 and declare `hooks/` as the root. Declaring the hook's leaf directory directly does
 not load it.
 
-Plugin inspection lists these hook packs separately from detected JSON automation.
-Claude `hooks/hooks.json` remains in the declared capabilities, but does not appear
-as a supported hook. A bundle containing both layouts keeps its OpenClaw hook packs.
-Inspection does not execute handlers or prove that the running Gateway loaded them.
+Plugin inspection lists hook packs separately from detected JSON automation. It does
+not run handlers or prove that the running Gateway loaded them.
 
 #### Embedded OpenClaw settings
 
 Claude `settings.json` is imported as default embedded OpenClaw settings when
-the bundle is enabled. OpenClaw sanitizes shell override keys before applying
-them:
-
-- `shellPath`
-- `shellCommandPrefix`
+the bundle is enabled. The shell override keys `shellPath` and `shellCommandPrefix` are
+sanitized first.
 
 #### Embedded OpenClaw LSP
 
-- Enabled Claude bundles can contribute LSP server config.
-- OpenClaw loads `.lsp.json` plus any manifest-declared `lspServers` paths.
-- Bundle LSP config is merged into the effective embedded OpenClaw LSP
-  defaults.
-- Runtime tool allowlists can select bundle LSP tools with `bundle-lsp`,
-  `group:plugins`, or matching `lsp_*` names and globs. Each independent
-  restriction must permit the tool.
-- Only supported stdio-backed LSP servers are runnable; unsupported
-  transports still show up in `openclaw plugins inspect <id>`.
-- LSP servers do not inherit the Gateway environment; see
-  [LSP server environment](/plugins/bundles#lsp-server-environment).
-- Canceling a turn or compaction cancels pending LSP startup, stops additional
-  servers from starting, and cleans up servers already acquired by that operation.
+- OpenClaw loads `.lsp.json` plus any manifest-declared `lspServers` paths from enabled
+  Claude bundles.
+- Tool allowlists can select bundle LSP tools with `bundle-lsp`, `group:plugins`, or
+  matching `lsp_*` names and globs. Each independent restriction must permit the tool.
+- Only stdio LSP servers run. Unsupported transports still show up in
+  `openclaw plugins inspect <id>`.
 
 #### LSP server environment
 
@@ -191,12 +163,9 @@ To pass a variable a language server needs:
   pointing its `command` at a wrapper script that exports the variable and then
   runs the language server.
 
-When a server starts, the Gateway logs one warning per server naming commonly
-needed variables (proxy, CA bundle, Python, Node, Go, Rust, JVM, .NET, and
-Android settings) that are set in the Gateway environment but not passed, and
-whether the server's `env` can supply them. `openclaw doctor` prints the same
-names for configured bundle LSP servers. Both print variable names only, never
-values, and skip names that look like secrets.
+When a server starts, the Gateway logs one warning that names commonly needed variables
+it did not pass, and whether the server's `env` can supply them. `openclaw doctor` prints
+the same names. Neither prints values.
 
 ### Detected but not executed
 
@@ -208,19 +177,12 @@ These are recognized and shown in diagnostics, but OpenClaw does not run them:
 
 ## MCP for embedded OpenClaw
 
-- Enabled bundles can contribute MCP server config.
+- Supported MCP servers from enabled bundles are available during embedded OpenClaw agent
+  turns.
 - Stdio commands default their working directory to the plugin config directory.
-  Remote HTTP servers do not receive an implicit working directory.
-- OpenClaw merges bundle MCP config into the effective embedded OpenClaw
-  settings as `mcpServers`.
-- OpenClaw exposes supported bundle MCP tools during embedded OpenClaw agent
-  turns by launching stdio servers or connecting to HTTP servers.
 - The `coding` and `messaging` tool profiles include bundle MCP tools by
   default; use `tools.deny: ["bundle-mcp"]` to opt out for an agent or gateway.
-- Project-local embedded agent settings still apply after bundle defaults, so
-  workspace settings can override bundle MCP entries when needed.
-- Bundle MCP tool catalogs are sorted in a fixed order before registration, so
-  upstream `listTools()` order changes do not thrash prompt-cache tool blocks.
+- Workspace embedded agent settings override bundle MCP entries.
 
 ### Transports
 
@@ -262,18 +224,16 @@ MCP servers can use stdio or HTTP transport.
 }
 ```
 
-- `transport` accepts `"streamable-http"` or `"sse"`; omitted defaults to `sse`.
-- `type: "http"` is a CLI-native downstream shape; use `transport: "streamable-http"` in OpenClaw config. `openclaw mcp set` and `openclaw doctor --fix` normalize the common alias.
+- `transport` accepts `"streamable-http"` or `"sse"`; omitted defaults to `sse`. The common alias `type: "http"` is fixed by `openclaw mcp set` and `openclaw doctor --fix`.
 - Only `http:` and `https:` URL schemes are allowed.
 - `headers` values support `${ENV_VAR}` interpolation.
 - A server entry with both `command` and `url` is rejected.
-- URL credentials (userinfo and query params) are redacted from tool
-  descriptions and logs.
-- `connectionTimeoutMs` overrides the default 30-second connection timeout for
-  both stdio and HTTP transports. Request timeout defaults to 60 seconds and
-  can be overridden with `requestTimeoutMs`. Tool listing (`tools/list`) at
-  session start uses `requestTimeoutMs` when it is set, and 10 seconds
-  otherwise.
+- URL credentials are redacted from tool descriptions and logs.
+
+| Timeout               | Default    | Applies to                                                                             |
+| --------------------- | ---------- | -------------------------------------------------------------------------------------- |
+| `connectionTimeoutMs` | 30 seconds | Connecting over stdio or HTTP                                                          |
+| `requestTimeoutMs`    | 60 seconds | Requests. Tool listing at session start uses this value when set, otherwise 10 seconds |
 
 ### Python stdio servers in Agent Plugins bundles
 
@@ -298,26 +258,21 @@ OpenClaw `mcp.servers` shape above:
 }
 ```
 
-This example assumes the bundle ships `server.py` with a `--data-dir` argument;
-replace both with your server's entry point and arguments. OpenClaw expands
-`${PLUGIN_ROOT}` and `${PLUGIN_DATA}` in `args`, `env` values, and `cwd` in one
-pass and supplies both variables to the subprocess. This is bundle placeholder
-expansion, not shell expansion. Keep mutable data under `PLUGIN_DATA`, outside
-the replaceable bundle source in `PLUGIN_ROOT`.
+Replace `server.py` and `--data-dir` with your server's entry point and arguments.
+OpenClaw expands `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` in `args`, `env` values, and
+`cwd`, and passes both variables to the subprocess. Keep mutable data under
+`PLUGIN_DATA`; files in `PLUGIN_ROOT` can be replaced.
 
 The `command` must be a bare executable name or a `./`-relative path inside the
-plugin; an absolute virtual-environment executable path is invalid in this
-format. For `command: "python"`, put the intended interpreter's directory on the
-Gateway process's `PATH`. If using a virtual environment, that directory is
-`bin` on Unix or `Scripts` on Windows. Activating a venv in an interactive shell
-does not change an already running Gateway service's environment; configure
-the service's `PATH` and restart it. If using the Windows `py` launcher, put
-launcher options such as `-3` in `args`, not in `command`, and verify that the
-selected interpreter has the required dependencies.
+plugin, not an absolute path. For `command: "python"`:
 
-`openclaw plugins inspect <id>` confirms detection and configuration support,
-not successful Python startup or tool execution. After enabling the bundle,
-start a new agent session and invoke one of its tools to verify the full path.
+- Put the interpreter's directory on the Gateway service's `PATH`, then restart the
+  Gateway. For a virtual environment, that is `bin` on Unix or `Scripts` on Windows.
+  Activating a venv in your shell does not change a running service.
+- For the Windows `py` launcher, put options such as `-3` in `args`, not in `command`.
+
+`openclaw plugins inspect <id>` does not prove that Python starts. Start a new agent
+session and invoke one of the tools to check.
 
 ### Tool naming
 
@@ -326,17 +281,11 @@ OpenClaw registers bundle MCP tools with provider-safe names in the form
 `memory_search` tool registers as `vigil-harbor__memory_search`.
 
 - Characters outside `A-Za-z0-9_-` are replaced with `-`.
-- Fragments that would start with a non-letter get a letter prefix, so numeric
-  server keys such as `12306` become provider-safe tool prefixes.
-- Server prefixes are capped at 30 characters.
-- Full tool names are capped at 64 characters.
+- Fragments that would start with a non-letter get a letter prefix.
+- Server prefixes are capped at 30 characters, and full tool names at 64.
 - Empty server names fall back to `mcp`.
-- Colliding sanitized names are disambiguated with numeric suffixes.
-- Final exposed tool order is sorted by safe name, keeping repeated
-  embedded-agent turns cache-stable.
-- Profile filtering treats every tool from one bundle MCP server as
-  plugin-owned by `bundle-mcp`, so profile allow/deny lists can reference
-  either individual exposed tool names or the `bundle-mcp` plugin key.
+- Colliding names get numeric suffixes.
+- Allow and deny lists can use individual tool names or the `bundle-mcp` plugin key.
 
 ## Bundle formats
 
@@ -349,30 +298,21 @@ OpenClaw registers bundle MCP tools with provider-safe names in the form
 
     Format behavior:
 
-    - The manifest is strict JSON (not JSON5). OpenClaw requires a non-empty
-      `name`; other manifest fields are optional and unknown fields are ignored
+    - The manifest is strict JSON (not JSON5) and needs a non-empty `name`; unknown
+      fields are ignored
     - Immediate child directories of `skills/` that contain a `SKILL.md` load as
-      skills; children without one are skipped with a warning, and deeper
-      directories are not scanned
+      skills; deeper directories are not scanned
     - `mcp.json` must declare the 1.0.0 `$schema` and an `mcpServers` object
       only; `stdio`, `streamable-http`, and legacy `sse` transports are
       supported
-    - stdio servers launch with `PLUGIN_ROOT` (the plugin root) and
-      `PLUGIN_DATA` (a persistent per-plugin data directory OpenClaw creates
-      under its state dir) in their environment; `${PLUGIN_ROOT}` and
-      `${PLUGIN_DATA}` placeholders expand in `args`, `env` values, and `cwd`
-      in a single pass
     - A stdio `command` must be a bare executable name or a `./`-relative path
       inside the plugin; `cwd` must stay inside `PLUGIN_ROOT` or `PLUGIN_DATA`
     - Invalid `mcp.json` disables MCP for the plugin with a diagnostic while
       skills keep loading; invalid individual server entries are skipped
     - `.mcp.json` (dot-prefixed) and inline manifest `mcpServers` are **not**
-      read for this format; the standard's closed schema wins
-    - OpenClaw reads `extensions["ai.openclaw"]`; it supports only
-      `activation` with the same semantics as other bundle manifests
-    - Other manifest extension namespaces are ignored and reserved for their
-      clients
-    - Reverse-domain client directories are ignored and reserved
+      read for this format
+    - `extensions["ai.openclaw"]` supports only `activation`; other extension
+      namespaces are ignored
 
   </Accordion>
 
@@ -392,11 +332,8 @@ OpenClaw registers bundle MCP tools with provider-safe names in the form
     - **Manifest-based:** `.claude-plugin/plugin.json`
     - **Manifestless:** default Claude layout (`skills/`, `commands/`, `agents/`, `hooks/`, `.mcp.json`, `.lsp.json`, `settings.json`)
 
-    `output-styles/` is not a detection marker. A bundle whose only content is
-    `output-styles/` is not recognized as a Claude bundle. Add
-    `.claude-plugin/plugin.json`, or one of the markers above, so detection
-    succeeds. Detection runs before manifest loading, so an undetected
-    directory never reaches the component paths below.
+    A bundle whose only content is `output-styles/` is not detected. Add
+    `.claude-plugin/plugin.json` or one of the markers above.
 
     Claude-specific behavior:
 
@@ -429,37 +366,26 @@ OpenClaw checks for native plugin format first:
 3. A root `plugin.json` - treated as an **Agent Plugins bundle**
 4. Default manifestless Claude layout (`skills/`, `commands/`, `.mcp.json`, ...) - treated as a **Claude bundle**
 
-If a package carries both a client-specific marker and a root `plugin.json`,
-the client-specific format wins so its richer mappings (commands, hooks,
-settings) are preserved. If a directory contains both a native manifest and
-bundle markers, OpenClaw uses the native path. This prevents dual-format
-packages from being partially installed as bundles.
+A client-specific format wins over a root `plugin.json`, and a native manifest wins over
+bundle markers.
 
-A package that ships a client-specific bundle marker and an
-`openclaw.plugin.json` without `openclaw.extensions` has no native runtime
-entry, so it loads as a bundle. The plugin id still comes from the bundle
-manifest. When the `id` in `openclaw.plugin.json` matches that plugin id,
-OpenClaw shows its `name` as the plugin's display name.
+A package that has a client-specific bundle marker and an `openclaw.plugin.json` without
+`openclaw.extensions` loads as a bundle. The plugin id comes from the bundle manifest.
+When the `id` in `openclaw.plugin.json` matches it, OpenClaw shows that file's `name`.
 
 ## Runtime dependencies and cleanup
 
-- Third-party compatible bundles do not get startup `npm install` repair. They
-  should be installed through `openclaw plugins install` and ship everything
-  they need in the installed plugin directory.
-- OpenClaw-owned bundled plugins are either shipped lightweight in core or
-  downloadable through the plugin installer. Gateway startup never runs a
-  package manager for them.
+- Install third-party bundles through `openclaw plugins install`. They must ship
+  everything they need; Gateway startup never runs `npm install` for them.
 - `openclaw doctor --fix` removes stale local bundled-plugin install records
-  and can recover downloadable plugins that are missing from the local plugin
-  index when config still references them.
+  and can recover missing downloadable plugins that config still references.
 
 ## Security
 
 Bundles have a narrower trust boundary than native plugins:
 
 - OpenClaw does **not** load arbitrary bundle runtime modules in-process.
-- Skills and hook-pack paths must stay inside the plugin root (boundary-checked).
-- Settings files are read with the same boundary checks.
+- Skills, hook-pack, and settings paths must stay inside the plugin root.
 - Supported stdio MCP servers may be launched as subprocesses.
 
 This makes bundles safer by default, but you should still treat third-party
