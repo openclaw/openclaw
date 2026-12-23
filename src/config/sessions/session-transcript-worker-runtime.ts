@@ -191,9 +191,11 @@ export function retainSessionHistoryWorkerDatabase(
         ...options,
         ...database,
         lane,
-        readIdentities: options.readIdentity
-          ? new Map([[database.path, options.readIdentity]])
-          : undefined,
+        // Once the schema is known, an identity would only queue other reads behind this one.
+        readIdentities:
+          options.readIdentity && !hasSqliteDatabaseSchemaAdmissionForIdentity(options.readIdentity)
+            ? new Map([[database.path, options.readIdentity]])
+            : undefined,
       };
       const readRequest = {
         knownSource,
