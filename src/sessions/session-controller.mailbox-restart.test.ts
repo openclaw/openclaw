@@ -152,6 +152,22 @@ it("does not count a held turn as running work right after an earlier message", 
   await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(2));
 });
 
+it("does not count a message that is still being held for more as running work", async () => {
+  const execute = vi.fn(async () => {});
+  enqueueFollowupRun(key, createQueueTestRun({ prompt: "waiting" }), {
+    mode: "followup",
+    debounceMs: 300,
+    cap: 50,
+  });
+  scheduleFollowupDrain(key, execute);
+  await vi.waitFor(() => expect(getSessionControllerWorkCount()).toBe(1));
+
+  beginRestart();
+  expect(getSessionControllerWorkCount()).toBe(0);
+  expect(restart?.rollback()).toBe(true);
+  await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
+});
+
 it("waits for the restart only once however often the mailbox wakes", async () => {
   const { execute, mailbox, wake } = queueTurnAndBeginRestart("before the pick");
   for (let index = 0; index < 20; index++) {

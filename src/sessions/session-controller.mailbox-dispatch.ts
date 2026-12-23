@@ -158,9 +158,6 @@ function selectNextInTurnOrder(
 
 /** A restart can still be called off; then the mailbox picks again by itself. One wait per mailbox. */
 function wakeMailboxAfterRestartFence(mailbox: SessionControllerMailbox): void {
-  // A leftover timer would count as a running turn and hold up the restart.
-  clearTimeout(mailbox.timer);
-  mailbox.timer = undefined;
   if (mailbox.restartWait) {
     return;
   }
