@@ -411,6 +411,32 @@ it.each([
   ]);
 });
 
+it("keeps the voice of steered pre-tool speech split across replies, without older speech", async () => {
+  const h = setup({ deferred: true, blockReplyBreak: "text_end" });
+  const toolTurn = (id: string, ...texts: string[]) => {
+    const value = assistantMessage(
+      [...texts.map((text) => ({ type: "text" as const, text })), { ...readCall(), id }],
+      "toolUse",
+    );
+    h.message(value);
+    applyAssistantDeliveryDirectives(value);
+    h.tool("read", undefined, false, id);
+    h.turn(value);
+    return value;
+  };
+  const older = toolTurn("read-1", "[[tts:text]]Spoken A1[[/tts:text]]");
+  const closing = toolTurn("read-2", "[[tts:voice=nova]]A2", "[[tts:text]]Spoken A2[[/tts:text]]");
+  h.rawMessage(user("Next question"));
+  const final = answer("A3");
+  h.message(final);
+  h.turn(final);
+  await h.finish([older, closing, final]);
+  expect(visibleTexts(h.replies())).toEqual([
+    "[[tts:voice=nova]][[tts:text]]Spoken A2[[/tts:text]]",
+    "A3",
+  ]);
+});
+
 it("preserves the undelivered prefix when a deferred answer extends it", async () => {
   const h = setup({ deferred: true, blockReplyBreak: "text_end" });
   const first = answer("Result:", "toolUse");

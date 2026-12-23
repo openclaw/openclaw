@@ -15,7 +15,7 @@ import {
 } from "../infra/agent-events.js";
 import { plainToolCallPreviewTextFilter } from "../shared/text/assistant-visible-text.js";
 import { createTextProjection, trimTextFilter } from "../shared/text/text-projection.js";
-import { extractTtsDirectiveParts, formatTtsSpeechDirectives } from "../tts/directive-facts.js";
+import { formatTtsSpeechDirectives } from "../tts/directive-facts.js";
 import { normalizeTextForComparison } from "./embedded-agent-helpers/messaging-dedupe.js";
 import type { BlockReplyPayload } from "./embedded-agent-payloads.js";
 import { withAssistantReplySource } from "./embedded-agent-reply-source.js";
@@ -507,23 +507,22 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
     emitBlockReplySafely(taggedPayload, { pendingToolMedia, autoDeliveryMediaUrls });
   };
   const releaseDeferredReplies = () => {
-    const isNarration = (index: number | undefined) => {
-      const segment =
-        index === undefined
-          ? undefined
-          : state.answerSegments.find((candidate) => index <= candidate.messageEnd);
-      return segment !== undefined && endsInToolNarration(segment, state.toolMetas);
+    const segmentOf = (index: number) =>
+      state.answerSegments.find((candidate) => index <= candidate.messageEnd);
+    // Only the message that closed the segment can be narration; earlier ones are superseded.
+    const narrationOf = (index: number | undefined) => {
+      const segment = index === undefined ? undefined : segmentOf(index);
+      return segment &&
+        index !== undefined &&
+        index >= segment.finalMessageStart &&
+        endsInToolNarration(segment, state.toolMetas)
+        ? segment
+        : undefined;
     };
-    const isSuperseded = (index: number | undefined) => {
-      if (index === undefined) {
-        return false;
-      }
-      if (isNarration(index)) {
-        return true;
-      }
-      const segment = state.answerSegments.find((candidate) => index <= candidate.messageEnd);
-      return index < (segment?.finalMessageStart ?? state.assistantMessageStartIndex);
-    };
+    const isSuperseded = (index: number | undefined) =>
+      index !== undefined &&
+      (narrationOf(index) !== undefined ||
+        index < (segmentOf(index)?.finalMessageStart ?? state.assistantMessageStartIndex));
     for (const scope of deferredAssistantScopes) {
       const delivery = scope.delivery;
       if (delivery && isSuperseded(delivery.blockIndex)) {
@@ -545,23 +544,22 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
       }
     }
     const replies = state.deferredBlockReplies.splice(0);
-    // Parsed together, because one speech block can span several replies.
-    const speechParts = extractTtsDirectiveParts(
-      replies.map((payload) =>
-        !payload.isReasoning && isNarration(getReplyPayloadMetadata(payload)?.assistantMessageIndex)
-          ? (payload.text ?? "")
-          : "",
-      ),
-    );
-    for (const [replyIndex, payload] of replies.entries()) {
+    const spokenSegments = new Set<object>();
+    for (const payload of replies) {
       const metadata = getReplyPayloadMetadata(payload);
       const index = metadata?.assistantMessageIndex;
       if (!payload.isReasoning && isSuperseded(index)) {
-        payload.text = isNarration(index)
-          ? appendReplyMediaFailures(
-              formatTtsSpeechDirectives(speechParts[replyIndex]?.facts),
-              metadata?.assistantMediaFailures ?? [],
-            )
+        const narration = narrationOf(index);
+        // One message can span several replies, so its merged speech goes out with the first.
+        const speech =
+          narration && !spokenSegments.has(narration)
+            ? formatTtsSpeechDirectives(narration.lastAssistant.openclawDelivery?.tts)
+            : undefined;
+        if (narration) {
+          spokenSegments.add(narration);
+        }
+        payload.text = narration
+          ? appendReplyMediaFailures(speech, metadata?.assistantMediaFailures ?? [])
           : undefined;
         setReplyPayloadMetadata(payload, { blockSourceText: undefined });
       }
