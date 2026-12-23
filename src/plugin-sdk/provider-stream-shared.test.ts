@@ -50,7 +50,9 @@ it("intersects declared aliases with every subset of account efforts", () => {
       thinkingLevelMap: { max: "high", xhigh: null },
       compat: { reasoningEffortMap: { MAX: " xhigh " }, supportedReasoningEfforts },
     };
-    expect(resolveOpenAICompatibleEffortTiers(row, "max", tiers)).toEqual({
+    const aliased = resolveOpenAICompatibleEffortTiers(row, "max", tiers);
+    expect(aliased.acceptsEdit("xhigh")).toBe(supportedReasoningEfforts.includes("xhigh"));
+    expect(aliased).toEqual({
       acceptsEdit: expect.any(Function),
       switchDisabled: expect.any(Function),
       applySwitch: expect.any(Function),
@@ -60,7 +62,9 @@ it("intersects declared aliases with every subset of account efforts", () => {
       allowed: supportedReasoningEfforts,
     });
     const excluded = { ...row, thinkingLevelMap: { max: null, xhigh: null } };
-    expect(resolveOpenAICompatibleEffortTiers(excluded, "max", tiers)).toEqual({
+    const hidden = resolveOpenAICompatibleEffortTiers(excluded, "max", tiers);
+    expect(hidden.acceptsEdit("xhigh")).toBe(false);
+    expect(hidden).toEqual({
       acceptsEdit: expect.any(Function),
       switchDisabled: expect.any(Function),
       applySwitch: expect.any(Function),

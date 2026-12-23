@@ -494,9 +494,12 @@ export function resolveOpenAICompatibleEffortTiers<
     configuredThinking: body?.thinking,
     configuredSwitch,
     declared: efforts !== undefined,
-    // A hook can select an account tier outside the model's native defaults.
-    // Only generated efforts are constrained to the native tier list.
-    acceptsEdit: (value: unknown) => (efforts ?? allowed).some((tier) => tier === value),
+    // A proxy may advertise its own identifiers. A native tier still has
+    // to pass the model's exclusions unless the selected alias encodes it.
+    acceptsEdit: (value: unknown) => {
+      const choices = tiers.some((tier) => tier === value) ? allowed : efforts;
+      return choices?.some((tier) => tier === value) ?? false;
+    },
     // Read only the active switch. A hook can edit it while leaving the
     // provider's generated native field in place.
     switchDisabled: (payload: Record<string, unknown>) => {
@@ -520,6 +523,11 @@ export function resolveOpenAICompatibleEffortTiers<
       }
       delete payload.enable_thinking;
       if (format === "qwen-chat-template") {
+        // A null template explicitly clears inherited settings. Rebuilding
+        // it here would reverse the payload policy's final override.
+        if (payload.chat_template_kwargs === null) {
+          return;
+        }
         const updated: Record<string, unknown> = {
           ...asOptionalObjectRecord(payload.chat_template_kwargs),
           enable_thinking: enabled,

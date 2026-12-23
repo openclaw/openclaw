@@ -455,6 +455,15 @@ describe("Qwen streams", () => {
       }),
     ).toEqual(expected);
     expect(await capture(async () => ({ reasoning_effort: "xhigh" }))).toEqual(expected);
+    const declared = createAsyncPayloadCapture(
+      { ...model, compat: { supportedReasoningEfforts: ["low", next, "xhigh"] } },
+      "low",
+      () => ({}),
+      id,
+    );
+    expect(await declared(overridePayload({ reasoning_effort: "xhigh" }).onPayload)).toEqual(
+      expected,
+    );
     expect(await capture(async () => ({ thinking_budget: 512 }))).toEqual({
       enable_thinking: true,
       thinking_budget: 512,
