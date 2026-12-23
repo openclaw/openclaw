@@ -86,6 +86,23 @@ describe("pickFallbackThinkingLevel", () => {
     expect(pick("service_tier")).toBeUndefined();
   });
 
+  it.each([
+    ["reasoning", "reasoning.effort", "low"],
+    ["thinking", "thinking.level", "low"],
+    ["think", "think value", "low"],
+    ["reasoning", "value", undefined],
+    ["reasoning.summary", "reasoning.effort", undefined],
+    ["service_tier", "reasoning.effort", undefined],
+  ] as const)("checks %s against its own message about %s", (param, field, expected) => {
+    const error = { param, message: `Unsupported ${field}. Supported values are: low.` };
+    expect(
+      pickFallbackThinkingLevel({
+        message: `400 ${JSON.stringify({ error })}`,
+        attempted: new Set(["high"]),
+      }),
+    ).toBe(expected);
+  });
+
   it.each(["", "; Retry-After: 7 seconds"])(
     "takes both fields from the final proxy attempt with suffix %j",
     (suffix) => {

@@ -40,10 +40,14 @@ export function pickFallbackThinkingLevel(params: {
     return undefined;
   }
   const requiresReasoning = isReasoningConstraintErrorMessage(raw);
+  // A provider may name the parent object and put the rejected subfield
+  // in the message. An unrelated parameter still rules out this retry.
+  const param = error?.param;
+  const field = !param || /^(?:reasoning|think(?:ing)?)$/i.test(param) ? raw : param;
   if (
     !requiresReasoning &&
     !/(?<![\w./-])(?:think(?:ing)?(?:[._]|\s+)(?:value|level|budget)|reasoning(?:[._]|\s+)(?:effort|level|budget))(?![\w/-]|\.[\w/-])/i.test(
-      error?.param || raw,
+      field,
     )
   ) {
     return undefined;
