@@ -516,8 +516,12 @@ export function handleTranscriptPointerUp(
   handleChatSelectionPointerUp(event, {
     paneId: props.paneId,
     onAddToChat: props.onAddToChat,
-    onAddToHomeAgent:
-      dockedHome ?? props.applicationContext?.assistantDock?.resolveHomePageSelection?.(sourceNode),
+    get onAddToHomeAgent() {
+      return (
+        dockedHome ??
+        props.applicationContext?.assistantDock?.resolveHomePageSelection?.(sourceNode)
+      );
+    },
     onAskSideChat: dockedHome ? undefined : props.onCompanionSelection,
     onAskNewSession: (selection) => props.onNewSessionSelection?.(selection),
   });
