@@ -10,11 +10,9 @@ title: "Chat"
 sidebarTitle: "Chat"
 ---
 
-Use Chat to talk to your agent, follow its work, and open files, terminals, and other
-panels beside the conversation.
+Chat with your agent, follow its work, and open files, terminals, and other panels beside your messages.
 
-If your role or the session does not let you send messages, the composer is disabled and
-shows the reason. Your draft stays in place.
+If your role or session prevents sending, the disabled composer explains why and keeps your draft.
 
 <Warning>
 Making a session public asks **Make this session public?** first. Check the conversation
@@ -254,22 +252,23 @@ When a reply fails, a card explains why and offers what you can do:
 
 ### Chat transcript layout
 
-Your messages are on the right, and assistant and tool output is on the left. In shared
-sessions, other people's messages show their avatar and name. **Replying to** and **From**
-rows link to the original message or session.
+Your messages appear on the right. Assistant replies and tool output appear on the left.
+Shared sessions show other participants' names and avatars. **Replying to** and
+**From** link to the original message or session.
 
-- The chat follows new content while you are near the end. Scroll up to stop following; select **Latest** to resume.
-- On wide desktop panes, marks in the left margin jump to each message.
-- **Ctrl+F** (**Cmd+F** on Mac) searches the conversation, including closed sections. Escape closes it.
-- **Settings → Labs → Speech bubbles** (off by default) turns on bubble view. **View → Speech bubbles** in the session menu changes one conversation.
+- Chat scrolls automatically near the bottom. Scroll up to pause. Select the down arrow (**Scroll to latest**) to resume.
+- In wide desktop panes, select a mark in the left margin to jump to its message.
+- **Ctrl+F** (**Cmd+F** on Mac) searches the chat, including collapsed sections. Escape closes search.
+- Enable **Settings → Labs → Speech bubbles** (off by default). For one chat, use **View → Speech bubbles** in the session menu.
 
 #### Chat message width
 
-Set the width under **Settings → Appearance → Chat → Message width**, for example `960px`, `82%`, or a CSS expression such as `min(...)` or `clamp(...)`. It applies to this browser. **Reset** restores the default.
+Under **Settings → Appearance → Chat → Message width**, enter a CSS width for this browser,
+such as `960px`, `82%`, `min(...)`, or `clamp(...)`. **Reset** restores the default.
 
 ### Collaborator drafts
 
-In a shared session, another person's in-progress message appears as a temporary preview, labeled **is typing…** and then **Draft**.
+In shared sessions, draft previews switch from **is typing…** to **Draft** when someone pauses.
 
 ### Reactions
 
@@ -428,7 +427,7 @@ The sidebar lists active sessions by agent and group. Drag a session onto **Pinn
 ### Search
 
 - **⌘K** (Mac) or **Ctrl+K** opens the command palette, which searches sessions across configured agents.
-- The **Sessions** page (`/sessions`) quick filter searches titles and other details. **Search transcripts** searches message content.
+- In **Sessions** (`/sessions`), use **Filters → Device** to search one device. Quick search matches titles and metadata; **Search transcripts** matches messages.
 
 ### Rewind, fork, and versions
 
@@ -548,7 +547,7 @@ YouTube cards work regardless of `gateway.controlUi.allowExternalEmbedUrls`. Wit
 ### Follow-ups while the agent is working
 
 - **Queue** waits until the reply ends.
-- **Steer** gives the agent your message after its current step.
+- **Steer** gives the agent your message after its current step. The message shows **Steering…** until it enters the conversation.
 
 Choose the default in **Settings → Appearance → Chat → Follow-ups while the agent is
 working**. You can steer, edit, or reorder queued messages above the composer. With a **Can
