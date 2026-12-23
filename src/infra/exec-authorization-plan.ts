@@ -222,9 +222,7 @@ async function commandSegmentFromStep(
       argv: step.argv,
     };
   }
-  if (multiplePrograms) {
-    segment.shellBinding = "multiple-programs";
-  } else if (step.assignment) {
+  if (step.assignment) {
     segment.shellBinding = "unverified";
   }
   const executable = step.executable;
@@ -278,19 +276,17 @@ async function commandSegmentFromStep(
     segment.argv = [resolved, ...segment.argv.slice(1)];
   }
   if (
-    assignment?.kind === "inert" &&
     !segment.shellBinding &&
     !segment.resolution?.policyBlocked &&
     !chain &&
     wrapperChain.length &&
-    wrapperChain.every((name) => name === "command" || name === "exec" || name === "builtin")
-  ) {
-    if (
+    wrapperChain.every((name) => name === "command" || name === "exec" || name === "builtin") &&
+    (!assignment || assignment.kind === "inert") &&
+    (multiplePrograms ||
       typeof programIndex === "number" ||
-      (programIndex === null && !shellWrapperExecutable && resolved && expansion < 0)
-    ) {
-      segment.shellBinding = "dispatch";
-    }
+      (assignment && programIndex === null && !shellWrapperExecutable && resolved && expansion < 0))
+  ) {
+    segment.shellBinding = "dispatch";
   }
   if (assignment) {
     const verifiedDispatch = chain || segment.shellBinding === "dispatch";
@@ -731,7 +727,9 @@ async function planFromExplanation(params: {
       ...params.explanation.topLevelCommands,
       ...params.explanation.nestedCommands,
     ]) {
-      inspection.push(await commandSegmentFromStep(step, params.context));
+      if (step.functionInvoked !== false) {
+        inspection.push(await commandSegmentFromStep(step, params.context));
+      }
     }
     return unanalyzablePlan({
       dialect: "posix-shell",
@@ -777,11 +775,12 @@ async function planFromExplanation(params: {
     if (wrapper) {
       const { root, parent } = wrapper;
       const inspectSegment =
-        !loginPayload &&
-        !step.functionInvoked &&
-        (root.shellBinding ||
-          (step.assignmentContext && (segment.shellBinding || !isLoginShell(root.argv))) ||
-          step.context !== "wrapper-payload");
+        segment.shellBinding === "changed-path" ||
+        (!loginPayload &&
+          !step.functionInvoked &&
+          (root.shellBinding ||
+            (step.assignmentContext && (segment.shellBinding || !isLoginShell(root.argv))) ||
+            step.context !== "wrapper-payload"));
       if (inspectSegment) {
         (root.inspection ??= []).push(segment);
       }

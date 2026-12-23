@@ -145,41 +145,45 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
   });
 
   it.each(["sed", "gsed", "awk", "gawk", "mawk", "nawk"])(
-    "finds the exact multi-file %s grant alongside a wildcard",
+    "respects explicit multi-file %s grants without using skill trust",
     async (name) => {
       const cwd = makeExecApprovalsTempDir();
       const env = makePathEnv(cwd);
       const flag = name.endsWith("sed") ? "-nf" : "-f";
       const command = `${name} ${flag} ./one -f ./two input`;
-      const exact = {
-        pattern: makeExecutable(cwd, name),
-        argPattern: `^${flag} [.]/one -f [.]/two input$`,
-      };
+      const pattern = makeExecutable(cwd, name);
+      const exact = { pattern, argPattern: `^${flag} [.]/one -f [.]/two input$` };
       const wildcard = { pattern: "*" };
-      for (const allowlist of [[exact], [wildcard, exact], [exact, wildcard]]) {
-        const options = { cwd, env, allowlist };
-        const result = await evaluate(command, options);
+      const options = {
+        cwd,
+        env,
+        autoAllowSkills: true,
+        skillBins: [{ name, resolvedPath: pattern }],
+      };
+      for (const allowlist of [
+        [exact],
+        [wildcard],
+        [{ pattern }],
+        [wildcard, exact],
+        [exact, wildcard],
+      ]) {
+        const result = await evaluate(command, { ...options, allowlist });
         expect(result.allowlistSatisfied).toBe(true);
-        expect(result.allowlistMatches).toEqual([exact]);
-        expect(
-          (await evaluate(command.replace("./two", "./other"), options)).allowlistSatisfied,
-        ).toBe(false);
+        expect(result.allowlistMatches).toEqual([
+          allowlist.includes(wildcard) ? wildcard : allowlist[0],
+        ]);
       }
+      expect((await evaluate(command, options)).allowlistSatisfied).toBe(false);
       expect(
-        (await evaluate(command, { cwd, env, allowlist: [wildcard] })).allowlistSatisfied,
+        (await evaluate(command.replace("./two", "./other"), { ...options, allowlist: [exact] }))
+          .allowlistSatisfied,
       ).toBe(false);
+      expect(
+        (await evaluate(`${name} ${flag} ./one input`, { ...options, allowlist: [{ pattern }] }))
+          .allowlistSatisfied,
+      ).toBe(true);
     },
   );
-
-  it("keeps a clustered sed file option eligible under the original grant", async () => {
-    const cwd = makeExecApprovalsTempDir();
-    const sed = makeExecutable(cwd, "sed");
-    const options = { cwd, env: makePathEnv(cwd), allowlist: [{ pattern: sed }] };
-    expect((await evaluate("sed -nf ./rules input", options)).allowlistSatisfied).toBe(true);
-    expect((await evaluate("sed -nf ./one -f ./two input", options)).allowlistSatisfied).toBe(
-      false,
-    );
-  });
 
   it("matches the original attached program option without widening an argument grant", async () => {
     const cwd = makeExecApprovalsTempDir();

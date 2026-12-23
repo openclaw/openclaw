@@ -648,6 +648,32 @@ describe("mutable file operand binding", () => {
   );
 
   it.runIf(process.platform !== "win32")(
+    "binds the program selected by command and refuses multiple files before approval",
+    async () => {
+      await withTempDir("approval-command-", async (cwd) => {
+        const program = path.join(cwd, "one");
+        await fsp.writeFile(program, "1");
+        await fsp.writeFile(path.join(cwd, "two"), "1");
+        const command = { kind: "shell" as const, text: "command awk -f ./one input" };
+        const binding = await bind(command, cwd, { PATH: "/usr/bin:/bin" });
+        expect(scriptPaths(binding)).toEqual([program]);
+        await expectRevalidation(binding, cwd);
+        await fsp.writeFile(program, "2");
+        await expectRevalidation(binding, cwd, false);
+        const multiple = await prepareSystemRunMutableFileBinding({
+          command: { kind: "shell", text: "command awk -f ./one -f ./two input" },
+          cwd,
+          env: { PATH: "/usr/bin:/bin" },
+        });
+        expect(multiple).toMatchObject({
+          ok: false,
+          message: expect.stringContaining("single verifiable"),
+        });
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
     "does not approve multiple sed program files by inline text alone",
     async () => {
       await withTempDir("approval-sed-", async (cwd) => {

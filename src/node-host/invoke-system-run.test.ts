@@ -1633,6 +1633,12 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     ["PATH=bin; echo ok", "skill", "lookup"],
     ["f() { export PATH=./bin; }; f; report; ls", "skill", "lookup"],
     ["f() { readonly PATH=./bin; }; f; report; ls", "skill", "lookup"],
+    ['bash -c " /bin/echo $PWD"', "skill", "ask"],
+    ['bash -c " /bin/echo $PWD"', "mismatched", "ask"],
+    ['bash -c " /bin/echo $PWD"', "exact", "allow"],
+    ["f() { export PATH=bin; report; }; f", "exact", "lookup"],
+    ["f() { export PATH=bin; /bin/echo ok; }; f", "exact", "allow"],
+    ["f() { export PATH=bin; report; }; /bin/echo ok", "exact", "allow"],
     ["PATH=bin; echo ok", "exact", "lookup"],
     ["PATH=bin; /bin/echo ok", "exact", "allow"],
     ["set -a; BASH_ENV=./startup; /bin/bash -c true", "skill", "ask"],
@@ -1695,6 +1701,24 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         command: ["/bin/sh", "-c", `bash -c "${payload}"`],
         skillBinsCurrent: async () => [
           { name: "bash", resolvedPath: fs.realpathSync("/bin/bash") },
+        ],
+      });
+      expect(invoke.runCommand).not.toHaveBeenCalled();
+      expectApprovalRequired(invoke.sendNodeEvent, invoke.sendInvokeResult);
+    },
+  );
+
+  it.runIf(process.platform !== "win32").each(["awk", "sed"])(
+    "does not use a skill for multiple %s program files in direct argv",
+    async (name) => {
+      approvalsStore.saveExecApprovals(allowlistPolicy({ autoAllowSkills: true }));
+      vi.stubEnv("PATH", "/usr/bin:/bin");
+      const invoke = await runLocal({
+        security: "allowlist",
+        ask: "on-miss",
+        command: [name, "-f", "./one", "-f", "./two", "input"],
+        skillBinsCurrent: async () => [
+          { name, resolvedPath: fs.realpathSync(path.join("/usr/bin", name)) },
         ],
       });
       expect(invoke.runCommand).not.toHaveBeenCalled();

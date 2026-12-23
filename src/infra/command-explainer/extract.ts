@@ -1,4 +1,5 @@
 import type { Node as TreeSitterNode } from "web-tree-sitter";
+import { isInterpreterLikeAllowlistPattern } from "../command-analysis/inline-eval.js";
 import {
   detectCarriedShellBuiltinArgv,
   detectCarrierInlineEvalArgv as detectSharedCarrierInlineEvalArgv,
@@ -1217,6 +1218,13 @@ function visitNode(
           index = next;
         }
         const builtin = step.argv[index];
+        if (
+          state.handlerOwner &&
+          hasDynamicOption(parsed, index) &&
+          isInterpreterLikeAllowlistPattern(builtin)
+        ) {
+          step.unresolvedHandler = true;
+        }
         const shellName = normalizeExecutableToken(state.shellArgv[0] ?? "");
         const declaration =
           builtin === "export" ||
@@ -1263,6 +1271,15 @@ function visitNode(
           builtin === "return" ||
           (index > 0 && parsed.dynamicArguments.some((arg) => arg === parsed.arguments[index - 1]));
         let wrapperPayload = recordCommandRisks(parsed, index, step, output);
+        const outer = state.outerWrapper;
+        if (step.dynamicShellPayload && outer) {
+          calls.push({
+            conditional,
+            update() {
+              outer.dynamicShellPayload = true;
+            },
+          });
+        }
         let trapBody: FunctionAction[] | undefined;
         if (builtin === "trap" && step.argv.length > index + 2) {
           const first = index + (step.argv[index + 1] === "--" ? 2 : 1);

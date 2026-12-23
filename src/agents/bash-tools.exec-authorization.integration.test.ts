@@ -464,6 +464,7 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     "x=local; f() { node -e 0; }; trap f EXIT; exit 0; trap - EXIT",
     "x=local; trap f EXIT; f() { node -e 0; }",
     'x=f; f() { node -e 0; }; trap "$x" EXIT',
+    'flag=-p; trap "node $flag 17" EXIT',
     "RANDOM=2; f() { node -e 0; }; g() { f; }; g",
     'x=local; f() { sh -c "g() { node -e 0; }; g"; }; f',
     "x=local; f() { g; }; g() { node -e 0; }; f",
@@ -536,6 +537,7 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     'set -u; f() { node -e 0; }; trap f EXIT; : "${1:-ok}"; trap - EXIT',
     'handler="node -p 17"; trap "$handler" EXIT; trap - EXIT',
     'x=17; trap "node -p $x" EXIT; trap - EXIT',
+    'flag=-p; trap "node $flag 17" EXIT; trap - EXIT',
     'x=local; set -e; y=1; trap "node -p 17" EXIT; y=2; trap - EXIT',
     "TRAPEXIT() { node -e 0; }; true",
     "set -u; set +u; f() { node -e 0; }; trap f EXIT; declare y=$1; trap - EXIT",
@@ -557,6 +559,21 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     });
     const result = await exec.execute("inactive", {
       command: "bash -c 'x=local; " + payload + "'",
+    });
+    expect(result.details.status).toBe("completed");
+    expect(boundary.spawn).toHaveBeenCalledOnce();
+  });
+
+  it("ignores a cleared EXIT handler in a direct assignment command", async () => {
+    saveExecApprovals({ version: 1, defaults: { security: "full", ask: "off" } });
+    const exec = createExecTool({
+      host: "gateway",
+      mode: "full",
+      strictInlineEval: true,
+      cwd: root,
+    });
+    const result = await exec.execute("cleared", {
+      command: 'x=local; trap "node -p 17" EXIT; trap - EXIT',
     });
     expect(result.details.status).toBe("completed");
     expect(boundary.spawn).toHaveBeenCalledOnce();

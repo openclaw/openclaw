@@ -4,7 +4,10 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
-import { isInterpreterLikeAllowlistPattern } from "./command-analysis/inline-eval.js";
+import {
+  isInterpreterLikeAllowlistPattern,
+  resolveProgramFile,
+} from "./command-analysis/inline-eval.js";
 import { detectInlineEvalArgv } from "./command-analysis/risks.js";
 import {
   isDispatchWrapperExecutable,
@@ -522,6 +525,15 @@ async function resolveSegmentSatisfaction(params: {
   if (params.match) {
     return "allowlist";
   }
+  const argv = params.effectiveArgv;
+  if (
+    resolveProgramFile(argv, normalizeExecutableToken(argv[0] ?? ""), {
+      sourceArgv: params.segment.argv,
+      env: params.context.env,
+    }) === "multiple"
+  ) {
+    return null;
+  }
   const safe = await isSafeBinUsage({
     argv: params.effectiveArgv,
     resolution: resolveExecutionTargetResolution(params.segment.resolution),
@@ -758,8 +770,7 @@ async function evaluateAuthorizationPlan(params: {
       candidate.trustMode !== "prompt-only" &&
       (index < trustedCount || hasIndependentLookup(segment, context))
     ) {
-      const requiresArguments =
-        segment.shellBinding === "multiple-programs" || candidate.sourceStep.dynamicShellPayload;
+      const requiresArguments = candidate.sourceStep.dynamicShellPayload;
       const evaluation = await resolveSegmentAllowlistMatch({
         segment,
         context: requiresArguments
