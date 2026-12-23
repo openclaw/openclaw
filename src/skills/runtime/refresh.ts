@@ -215,6 +215,23 @@ async function settleSource({ key, source }: { key: string; source: Source }): P
   }
 }
 
+async function settlePublishedSource({
+  key,
+  source,
+}: {
+  key: string;
+  source: Source;
+}): Promise<void> {
+  while (state.sources.get(key) === source && (source.dirty || source.scan || !source.sources)) {
+    const scan = source.scan ?? findWorkspaceScan(source) ?? state.scan ?? startScan();
+    const coversSource = source.scan === scan;
+    await scan.progress;
+    if (coversSource && source.sources) {
+      return;
+    }
+  }
+}
+
 function findWorkspaceScan({ workspaceDir }: Source): Scan | undefined {
   return [...state.sources.values()].find(
     (source) => source.workspaceDir === workspaceDir && source.scan,
@@ -482,7 +499,7 @@ async function publishRegisteredSource(
 ): Promise<WorkspaceSkillSources> {
   const { source } = registration;
   if (source.dirty || !source.sources) {
-    await settleSource(registration).catch((error: unknown) => {
+    await settlePublishedSource(registration).catch((error: unknown) => {
       if (source.retiredBy !== "refresh") {
         throw error;
       }
