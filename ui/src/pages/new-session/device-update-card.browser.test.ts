@@ -206,3 +206,52 @@ it("keeps the row under a resting pointer while its device restarts", async () =
   expect(row.matches(":hover")).toBe(true);
   expect(document.querySelectorAll("openclaw-tooltip[open]")).toHaveLength(1);
 });
+
+it("keeps the device order while a reload locks every device", async () => {
+  const device = (id: string, changes: Partial<DraftEnvironment> = {}): DraftEnvironment => ({
+    id: `node:${id}`,
+    label: id,
+    type: "node",
+    status: "available",
+    sessionHost: true,
+    workerSlots: { total: 8, available: 8 },
+    ...changes,
+  });
+  const [locked, setLocked] = createSignal<string>();
+  const { params } = pickerParams(true);
+  mountSolid(() =>
+    createComponent(WhereChip, {
+      params,
+      get state() {
+        return resolveWhereChip({
+          environments: [
+            device("a-offline", { status: "unavailable" }),
+            device("b-current"),
+            device("c-older", { updateSupported: true }),
+          ],
+          cloudProfiles: [],
+          cloudProfileId: "",
+          deviceId: "",
+          deviceDisabledReason: locked(),
+        });
+      },
+    }),
+  );
+  const rows = () =>
+    [...document.querySelectorAll<HTMLButtonElement>('[data-value^="device:"]')].map((row) => [
+      row.dataset.value,
+      row.ariaDisabled === "true",
+    ]);
+  await expect.poll(rows).toEqual([
+    ["device:b-current", false],
+    ["device:c-older", false],
+    ["device:a-offline", true],
+  ]);
+  setLocked("Reloading");
+  flush();
+  await expect.poll(rows).toEqual([
+    ["device:b-current", true],
+    ["device:c-older", true],
+    ["device:a-offline", true],
+  ]);
+});

@@ -16,6 +16,8 @@ export type DevicePlacementOption = Readonly<
     remediation?: "enable-session-hosting" | "update-device";
     facts: readonly string[];
     selectable: boolean;
+    /** Listed first. Ignores the lock during a reload, so rows stay under the pointer. */
+    listedFirst: boolean;
     disabledReason?: string;
   } & Pick<
     DraftEnvironment,
@@ -96,7 +98,8 @@ export function projectDevicePlacements(
       if (!deviceId || deviceId.startsWith("ssh:")) {
         return [];
       }
-      const disabledReason = placementDisabledReason ?? unavailableReason(environment, requirement);
+      const deviceReason = unavailableReason(environment, requirement);
+      const disabledReason = placementDisabledReason ?? deviceReason;
       const facts = environmentMenuFacts(environment, {
         connected: environment.status === "available",
       });
@@ -137,6 +140,8 @@ export function projectDevicePlacements(
           updateSupported: environment.updateSupported,
           updateStatus: environment.updateStatus,
           selectable: disabledReason === undefined,
+          listedFirst:
+            !deviceReason || Boolean(environment.updateSupported || environment.updateStatus),
           ...(disabledReason ? { disabledReason } : {}),
         },
       ];
