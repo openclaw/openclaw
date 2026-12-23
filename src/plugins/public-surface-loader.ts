@@ -95,6 +95,7 @@ export function loadBundledPluginPublicArtifactModuleFromCandidatesSync<T extend
   env?: NodeJS.ProcessEnv;
   owner?: Pick<PluginManifestRecord, "id" | "rootDir" | "source" | "origin">;
   retainedAt?: string;
+  independent?: boolean;
 }): T | null {
   for (const artifactBasename of params.artifactCandidates) {
     let location: FacadeModuleLocation | null;
@@ -120,6 +121,7 @@ export function loadBundledPluginPublicArtifactModuleFromCandidatesSync<T extend
             ...resolved,
             pluginId: params.owner.id,
             origin: params.owner.origin,
+            ...(params.independent ? { useRuntimeRecord: false } : {}),
           }
         : null;
     } else {

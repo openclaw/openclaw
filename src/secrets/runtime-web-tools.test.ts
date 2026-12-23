@@ -327,7 +327,7 @@ describe("runtime web tools resolution", () => {
 
     expect(result.metadata.fetch.selectedProvider).toBe("firecrawl");
     expect(explicitFetch).toHaveBeenCalledWith(
-      expect.objectContaining({ onlyPluginIds: ["firecrawl"] }),
+      expect.objectContaining({ onlyPluginIds: ["firecrawl"], independent: true }),
     );
     expect(fallbackFetch).not.toHaveBeenCalled();
   });

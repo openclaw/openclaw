@@ -342,6 +342,7 @@ async function resolveBundledWebProviders(params: {
       onlyPluginIds,
       env,
       manifestRecords: params.context.manifestRegistry?.plugins,
+      ...(params.inspectionMode ? { independent: true as const } : {}),
     });
     if (bundled && bundled.length > 0) {
       return bundled;

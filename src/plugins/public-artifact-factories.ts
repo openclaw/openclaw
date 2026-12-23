@@ -9,6 +9,7 @@ export type BundledPublicArtifactParams = {
   pluginId: string;
   env?: NodeJS.ProcessEnv;
   owner?: Pick<PluginManifestRecord, "id" | "rootDir" | "source" | "origin">;
+  independent?: boolean;
 };
 
 export function collectPublicArtifactFactories<T>(params: {

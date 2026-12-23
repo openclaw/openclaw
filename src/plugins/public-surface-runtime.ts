@@ -103,9 +103,10 @@ export function resolvePluginRootPublicSurfaceLocation(params: {
   pluginId?: string;
   entrySource?: string;
   origin?: PluginOrigin;
+  useRuntimeRecord?: boolean;
 }): { modulePath: string; boundaryRoot: string } | null {
   const artifactBasename = normalizeBundledPluginArtifactSubpath(params.artifactBasename);
-  const record = resolvePluginRuntimeRecord(params);
+  const record = params.useRuntimeRecord === false ? undefined : resolvePluginRuntimeRecord(params);
   const selected = record && getPluginLoadedEntry(record);
   const pluginRoot = path.resolve(selected?.rootDir ?? params.pluginRoot);
   const instance = record ? getPluginInstance(record) : undefined;
