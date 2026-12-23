@@ -35,9 +35,19 @@ const citation = {
   cited_text: "Answer",
   encrypted_index: "index",
 };
-function response(search: boolean) {
+function response(search: boolean, replayable = true) {
+  const searchResult = replayable
+    ? result
+    : {
+        ...result,
+        content: [{ type: "web_search_result", title: "Docs", url: "https://example.org/docs" }],
+      };
   const blocks = search
-    ? [use, result, { type: "text", text: "Answer", citations: [citation] }]
+    ? [
+        use,
+        searchResult,
+        { type: "text", text: "Answer", ...(replayable ? { citations: [citation] } : {}) },
+      ]
     : [{ type: "text", text: "Answer" }];
   const events = [
     {
@@ -199,6 +209,18 @@ it("sends only basic search on Google's publisher path and scopes opaque replay 
       expect(body.tools).toBeUndefined();
     }
   }
+});
+it("continues with visible text only when Vertex omits the result replay token", async () => {
+  const { call, requests } = await fixture([response(true, false), response(false)]);
+  const answer = await call();
+  expect(answer.stopReason, answer.errorMessage).toBe("stop");
+  expect(answer.content).toEqual([{ type: "text", text: "Answer" }]);
+  expect((await call({ messages: [question, answer, question] })).stopReason).toBe("stop");
+  const next = await requests[1]?.json();
+  expect(next.messages[1]).toEqual({
+    role: "assistant",
+    content: [{ type: "text", text: "Answer" }],
+  });
 });
 it.each([
   { actualProject: "other-project" },

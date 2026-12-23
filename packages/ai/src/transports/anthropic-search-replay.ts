@@ -36,20 +36,22 @@ const errors = new Set<string>([
   "query_too_long",
   "request_too_large",
 ] satisfies WebSearchToolResultErrorCode[]);
-function resultRow(value: unknown): value is WebSearchResultBlockParam {
+type PublicSearchResult = Pick<WebSearchResultBlockParam, "type" | "title" | "url"> & {
+  encrypted_content?: unknown;
+  page_age?: unknown;
+};
+function publicResultRow(value: unknown): value is PublicSearchResult {
   return (
     isRecord(value) &&
     value.type === "web_search_result" &&
     typeof value.title === "string" &&
-    typeof value.url === "string" &&
-    typeof value.encrypted_content === "string" &&
-    (value.page_age == null || typeof value.page_age === "string")
+    typeof value.url === "string"
   );
 }
 function errorCode(value: unknown): value is WebSearchToolResultErrorCode {
   return typeof value === "string" && errors.has(value);
 }
-function readSearchBlock(value: unknown): SearchBlock | undefined {
+function readSearchBlock(value: unknown, onResult?: (id: string) => void): SearchBlock | undefined {
   if (!isRecord(value)) {
     return undefined;
   }
@@ -80,7 +82,17 @@ function readSearchBlock(value: unknown): SearchBlock | undefined {
     return undefined;
   }
   const { content } = value;
-  if (Array.isArray(content) && content.every(resultRow)) {
+  if (Array.isArray(content) && content.every(publicResultRow)) {
+    onResult?.(value.tool_use_id);
+    if (
+      !content.every(
+        (row): row is WebSearchResultBlockParam =>
+          typeof row.encrypted_content === "string" &&
+          (row.page_age == null || typeof row.page_age === "string"),
+      )
+    ) {
+      return undefined;
+    }
     return {
       type: "web_search_tool_result",
       tool_use_id: value.tool_use_id,
@@ -342,6 +354,12 @@ export function createSearchCollector(onNetworkResult: (() => void) | undefined)
   const pending = new Map<number, { index: number; block: SearchBlock; json: string }>();
   const citations = new Map<number, CitationWebSearchResultLocationParam[]>();
   const reportedResults = new Set<string>();
+  const reportResult = (id: string) => {
+    if (!reportedResults.has(id)) {
+      reportedResults.add(id);
+      onNetworkResult?.();
+    }
+  };
   return {
     entries,
     start(wire: number, index: number, value: unknown) {
@@ -349,6 +367,7 @@ export function createSearchCollector(onNetworkResult: (() => void) | undefined)
         isRecord(value) && value.type === "server_tool_use" && value.input === undefined
           ? { ...value, input: {} }
           : value,
+        reportResult,
       );
       if (block) {
         pending.set(wire, { index, block, json: "" });
@@ -376,9 +395,6 @@ export function createSearchCollector(onNetworkResult: (() => void) | undefined)
           }
           block.input = input;
         }
-      } else if (Array.isArray(block.content) && !reportedResults.has(block.tool_use_id)) {
-        reportedResults.add(block.tool_use_id);
-        onNetworkResult?.();
       }
       entries.push({ index, block });
     },

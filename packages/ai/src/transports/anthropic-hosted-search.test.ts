@@ -257,14 +257,26 @@ it("continues a text-only pause only for admitted search on the same session", a
   }
 });
 
-it("reports a successful deferred server result without another server use in this response", async () => {
-  respond([start(0, result), stop(0), start(1, { type: "text", text: "Found it." }), stop(1)]);
-  const observer = vi.fn();
-  await call([question], observer);
-  expect(observer.mock.calls).toEqual([
-    [{ toolName: "web_search", resultContentSource: "network" }],
-  ]);
-});
+it.each([true, false])(
+  "reports a successful deferred result independently of replay tokens (%s)",
+  async (replayable) => {
+    const publicResult = {
+      ...result,
+      content: [{ type: "web_search_result", title: "Docs", url: "https://example.test/docs" }],
+    };
+    const block = replayable ? result : publicResult;
+    const text = { type: "text", text: "Found it." };
+    respond([start(0, block), stop(0), start(1, text), stop(1)]);
+    const observer = vi.fn();
+    const { message } = await call([question], observer);
+    expect(observer.mock.calls).toEqual([
+      [{ toolName: "web_search", resultContentSource: "network" }],
+    ]);
+    expect(message.usage.cost.status).toBe("partial");
+    await call([question, message, question]);
+    expect(sentHistory()).toEqual(replayable ? [result, text] : [text]);
+  },
+);
 
 it.each(["provider", "transport"] as const)(
   "keeps ordinary chat working when the organization disables hosted search (%s)",

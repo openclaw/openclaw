@@ -2,6 +2,7 @@ import { AnthropicVertex as AnthropicVertexSdk } from "@anthropic-ai/vertex-sdk"
 import { GoogleAuth, type GoogleAuthOptions } from "google-auth-library";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import {
+  buildBaseOptions,
   stream as streamDefault,
   type Model,
   type ProviderStreamOptions,
@@ -17,8 +18,6 @@ import { createAnthropicHostedWebSearchWrapper } from "openclaw/plugin-sdk/provi
 import {
   applyAnthropicThinkingOptions,
   clampMaxTokensToModel,
-  copyProviderAcceptanceObserver,
-  copyProviderToolResultObserver,
 } from "openclaw/plugin-sdk/provider-transport-runtime";
 import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { EnvHttpProxyAgent, fetch as undiciFetch } from "undici";
@@ -148,25 +147,26 @@ export function createAnthropicVertexStreamFn(
     options?: NonNullable<Parameters<StreamFn>[2]> & { authProfileId?: string },
   ) => {
     const { transportModel, opts: reply } = resolveAnthropicVertexOptions(model, options);
-    const opts: AnthropicVertexTransportOptions = copyProviderAcceptanceObserver(options, {
+    const opts: AnthropicVertexTransportOptions = {
       createClient,
-      ...(options?.temperature !== undefined ? { temperature: options.temperature } : {}),
+      ...buildBaseOptions(model, options, undefined, {
+        ...(options?.temperature !== undefined ? { temperature: options.temperature } : {}),
+        signal: options?.signal,
+        cacheRetention: options?.cacheRetention,
+        ...(options?.cacheRetentionDefault !== undefined
+          ? { cacheRetentionDefault: options.cacheRetentionDefault }
+          : {}),
+        sessionId: options?.sessionId,
+        headers: options?.headers,
+        onPayload: options?.onPayload,
+        onResponse: options?.onResponse,
+        maxRetryDelayMs: options?.maxRetryDelayMs,
+        metadata: options?.metadata,
+      }),
       ...reply,
-      signal: options?.signal,
-      cacheRetention: options?.cacheRetention,
-      ...(options?.cacheRetentionDefault !== undefined
-        ? { cacheRetentionDefault: options.cacheRetentionDefault }
-        : {}),
-      sessionId: options?.sessionId,
-      headers: options?.headers,
-      onPayload: options?.onPayload,
-      onResponse: options?.onResponse,
-      maxRetryDelayMs: options?.maxRetryDelayMs,
-      metadata: options?.metadata,
       authProfileId: options?.authProfileId,
       isHostedSearchDisabledError: isVertexSearchDisabledError,
-    });
-    copyProviderToolResultObserver(options, opts);
+    };
 
     return deps.streamAnthropic(transportModel, context, opts);
   };
