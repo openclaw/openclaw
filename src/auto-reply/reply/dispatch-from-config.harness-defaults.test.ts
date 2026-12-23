@@ -96,6 +96,26 @@ describe("resolveVisibleRepliesPolicy", () => {
     expect(policy.harnessDefaultVisibleReplies).toBeUndefined();
   });
 
+  it("skips harness visibleReplies defaults when dispatchKind is acp without entry.acp", async () => {
+    const entry: SessionEntry = {
+      sessionId: "session-split-1",
+      updatedAt: 1,
+    };
+
+    const policy = await resolveVisibleRepliesPolicy({
+      cfg,
+      chatType: "direct",
+      ctx,
+      dispatchKind: "acp",
+      entry,
+      sessionAgentId: "main",
+      sessionKey: "agent:main:telegram:direct:bound-split-1",
+    });
+
+    expect(policy.configuredVisibleReplies).toBeUndefined();
+    expect(policy.harnessDefaultVisibleReplies).toBeUndefined();
+  });
+
   it("still respects explicit messages.visibleReplies for ACP sessions", async () => {
     const policy = await resolveVisibleRepliesPolicy({
       cfg: {

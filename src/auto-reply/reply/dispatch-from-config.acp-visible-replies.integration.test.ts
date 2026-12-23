@@ -116,6 +116,7 @@ describe("dispatchReplyFromConfig ACP visible replies", () => {
   it.each([
     {
       name: "ACP-keyed bound session",
+      proofCase: "acp-keyed",
       sessionKey: "agent:codex:acp:telegram-bound-1",
       entry: {
         sessionId: "acp-session-keyed",
@@ -124,6 +125,7 @@ describe("dispatchReplyFromConfig ACP visible replies", () => {
     },
     {
       name: "non-ACP key with stored entry.acp metadata",
+      proofCase: "entry.acp-metadata",
       sessionKey: "agent:main:telegram:direct:bound-meta-1",
       entry: {
         sessionId: "acp-session-meta",
@@ -138,9 +140,18 @@ describe("dispatchReplyFromConfig ACP visible replies", () => {
         },
       } satisfies SessionEntry,
     },
+    {
+      name: "non-ACP key with separate readAcpSessionEntryAsync metadata only",
+      proofCase: "split-acp-metadata",
+      sessionKey: "agent:main:telegram:direct:bound-split-meta-1",
+      entry: {
+        sessionId: "acp-session-split-meta",
+        updatedAt: 1,
+      } satisfies SessionEntry,
+    },
   ])(
     "delivers a normal follow-up ACP reply to telegram direct chat for $name",
-    async ({ sessionKey, entry }) => {
+    async ({ proofCase, sessionKey, entry }) => {
       store.entriesBySessionKey.set(sessionKey, entry);
       acpMocks.readAcpSessionEntry.mockImplementation((params: { sessionKey: string }) =>
         params.sessionKey === sessionKey
@@ -208,7 +219,7 @@ describe("dispatchReplyFromConfig ACP visible replies", () => {
       });
 
       console.info(
-        `[acp-visible-replies-proof] case=${JSON.stringify(sessionKey.includes(":acp:") ? "acp-keyed" : "entry.acp-metadata")} channel=telegram backend=acpx effectiveReplyMode=${observedHooks[0]?.sourceReplyDeliveryMode} suppressUserDelivery=${observedHooks[0]?.suppressUserDelivery} delivered=${JSON.stringify(deliveredReplies.map((r) => r.text))}`,
+        `[acp-visible-replies-proof] case=${JSON.stringify(proofCase)} channel=telegram backend=acpx effectiveReplyMode=${observedHooks[0]?.sourceReplyDeliveryMode} suppressUserDelivery=${observedHooks[0]?.suppressUserDelivery} delivered=${JSON.stringify(deliveredReplies.map((r) => r.text))}`,
       );
 
       expect(observedHooks).toHaveLength(1);

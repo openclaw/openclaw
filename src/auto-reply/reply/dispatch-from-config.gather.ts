@@ -2,6 +2,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import { readAcpSessionEntryAsync } from "../../acp/runtime/session-meta.js";
 import {
   resolveAgentConfig,
   resolveAgentWorkspaceDir,
@@ -413,7 +414,26 @@ export async function gatherDispatchRequest(
   if (params.replyOptions?.abortSignal?.aborted) {
     return finishReplyOperationAborted();
   }
-  const dispatchKind = resolveSessionDispatchKind(acpDispatchSessionKey, sessionStoreEntry.entry);
+  const initialDispatchKind = resolveSessionDispatchKind(
+    acpDispatchSessionKey,
+    sessionStoreEntry.entry,
+  );
+  const acpSessionEntry =
+    initialDispatchKind === "agent" && acpDispatchSessionKey
+      ? await readAcpSessionEntryAsync({
+          cfg,
+          agentId: sessionStoreEntry.agentId,
+          sessionKey: acpDispatchSessionKey,
+          clone: false,
+        })
+      : null;
+  if (params.replyOptions?.abortSignal?.aborted) {
+    return finishReplyOperationAborted();
+  }
+  const dispatchKind =
+    initialDispatchKind === "agent" && acpSessionEntry?.acp
+      ? resolveSessionDispatchKind(acpDispatchSessionKey, { acp: acpSessionEntry.acp })
+      : initialDispatchKind;
   const toSessionBinding = ({
     sessionKey: bindingSessionKey,
     entry,

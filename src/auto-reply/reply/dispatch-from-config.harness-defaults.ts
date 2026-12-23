@@ -100,6 +100,7 @@ export async function resolveVisibleRepliesPolicy(params: {
   cfg: OpenClawConfig;
   chatType?: string;
   ctx: FinalizedMsgContext;
+  dispatchKind?: "agent" | "acp";
   entry?: SessionEntry;
   sessionAgentId: string;
   sessionKey?: string;
@@ -124,6 +125,7 @@ export async function resolveVisibleRepliesPolicy(params: {
 async function resolveHarnessSourceVisibleRepliesDefault(params: {
   cfg: OpenClawConfig;
   ctx: FinalizedMsgContext;
+  dispatchKind?: "agent" | "acp";
   entry?: SessionEntry;
   sessionAgentId: string;
   sessionKey?: string;
@@ -133,7 +135,7 @@ async function resolveHarnessSourceVisibleRepliesDefault(params: {
 }): Promise<HarnessSourceVisibleRepliesDefault | undefined> {
   if (
     isNativeCommandTurn(resolveCommandTurnContext(params.ctx)) ||
-    resolveSessionDispatchKind(params.sessionKey, params.entry) === "acp"
+    (params.dispatchKind ?? resolveSessionDispatchKind(params.sessionKey, params.entry)) === "acp"
   ) {
     return undefined;
   }
