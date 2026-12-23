@@ -351,7 +351,7 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
       [bodyResults.map((entry) => Object.assign(entry, { pathScore: 0 })), pathResults],
       exactPathQuery,
     );
-    const results = this.limitKeywordSearchHits(merged, limit);
+    const results = this.limitKeywordSearchHits(merged, limit, true);
     return result.recallData ? this.applyRecallMetadata(results, result.recallData) : results;
   }
 
@@ -422,9 +422,10 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
     return merged;
   }
 
-  private limitKeywordSearchHits(
+  protected limitKeywordSearchHits(
     results: KeywordSearchHit[],
     nonExactLimit: number,
+    preserveOrderingCandidates = false,
   ): KeywordSearchHit[] {
     const ranked = results.toSorted(compareKeywordSearchHits);
     const exactBody = ranked
@@ -444,10 +445,12 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
     const exact = boundedExact.filter((entry) =>
       selectedPathKeys.has(`${entry.source}:${entry.path}`),
     );
-    const nonExact = ranked
-      .filter((entry) => entry.exactPathSpecificity === 0)
-      .slice(0, nonExactLimit);
-    return exact.concat(nonExact);
+    const nonExact = ranked.filter((entry) => entry.exactPathSpecificity === 0);
+    return exact.concat(
+      preserveOrderingCandidates && nonExact.some((entry) => entry.orderingScore !== undefined)
+        ? nonExact
+        : nonExact.slice(0, nonExactLimit),
+    );
   }
 
   protected toMemorySearchResults(results: KeywordSearchHit[]): MemoryRetrievalResult[] {

@@ -125,7 +125,7 @@ itWithTrigramFts.each([
     const uncapped = (await search(query, { ...options, limit: 3 })).find((hit) => hit.id === "c");
     expect(uncapped?.textScore).toBeGreaterThan(0);
     const limited = await search(query, { ...options, limit: 2 });
-    expect(limited.map((hit) => hit.id).toSorted()).toEqual(["a", "c"]);
+    expect(limited.map((hit) => hit.id).toSorted()).toEqual(["a", "b", "c"]);
     expect(limited.find((hit) => hit.id === "c")).toEqual(uncapped);
     const promoted = limited.find((hit) => hit.id === "a");
     if (substringScored) {
@@ -170,7 +170,8 @@ itWithTrigramFts(
           path: { ...options, pathFtsTable: "memory_index_paths_fts" },
         });
         expect(body.error).toBeUndefined();
-        expect(body.rows.length).toBeLessThanOrEqual(limit);
+        expect(body.rows.length).toBeLessThanOrEqual(3 * limit);
+        expect(new Set(body.rows.map((row) => row.id)).size).toBe(body.rows.length);
         return body.rows.toSorted((left, right) => right.score - left.score);
       };
 
@@ -178,8 +179,14 @@ itWithTrigramFts(
         expect((await search("有虫 退款 supplier", limit))[0]?.id).toBe("zh-worms");
         expect((await search("worms refund supplier", limit))[0]?.id).toBe("en-worms");
       }
-      expect((await search("AI port", 1)).map((hit) => hit.id)).toEqual(["short-note"]);
-      expect((await search("有虫 退款 eggs", 1)).map((hit) => hit.id)).toEqual(["zh-worms"]);
+      expect((await search("AI port", 1)).map((hit) => hit.id).toSorted()).toEqual([
+        "partial-note",
+        "short-note",
+      ]);
+      expect((await search("有虫 退款 eggs", 1)).map((hit) => hit.id)).toEqual([
+        "zh-worms",
+        "en-worms",
+      ]);
       expect((await search("有虫 退款", 4)).map((hit) => hit.id)).toEqual(["zh-worms"]);
       const strict = await search("退款申请 商品问题", 4);
       expect(strict.map((hit) => hit.id).toSorted()).toEqual(["zh-prose", "zh-spaced"]);

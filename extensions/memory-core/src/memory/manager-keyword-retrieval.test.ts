@@ -456,7 +456,7 @@ describe("memory index", () => {
     }
   });
 
-  it("keeps partial body hits ahead of weaker filename hits", async () => {
+  it("keeps eligible body hits through filename and any-word ranking", async () => {
     const manager = await keywordManager({ minScore: 0.35, ftsTokenizer: "trigram" });
     expect(manager.status().fts?.available).toBe(true);
     await writeFiles({
@@ -465,11 +465,20 @@ describe("memory index", () => {
       ...Object.fromEntries(
         Array.from({ length: 18 }, (_, index) => [`note-${index}.md`, "Neutral"]),
       ),
+      ...Object.fromEntries(
+        Array.from({ length: 200 }, (_, index) => [`draft-${index}.md`, "AI draft"]),
+      ),
     });
     await manager.sync({ reason: "test" });
     const results = await manager.search("port", { maxResults: 1 });
     expect(results).toHaveLength(1);
     expect(results[0]).toMatchObject({ path: "memory/body-aa.md", snippet: "Support" });
+    const fallback = await manager.search("AI port");
+    expect(fallback.map((entry) => entry.path)).toEqual(["memory/body-aa.md"]);
+    expect(fallback[0]?.score).toBeGreaterThanOrEqual(0.35);
+    const relaxed = await manager.search("AI port", { minScore: 0, maxResults: 1 });
+    expect(relaxed).toHaveLength(1);
+    expect(relaxed[0]?.snippet).toBe("AI draft");
   });
 
   it("keeps boosted score ordering for non-exact FTS-only body matches", async () => {

@@ -429,8 +429,6 @@ export async function searchKeyword(
   const preferWholeWords =
     params.boostFallbackRanking === true && params.ftsTokenizer === "trigram";
   const matchExactPath = prepareExactPathMatcher(params.query);
-  const exactPathIds = new Set<string>();
-  const recoveredIds = new Set<string>();
   const prioritizeCoverage =
     params.matchAny === true &&
     params.boostFallbackRanking === true &&
@@ -525,12 +523,8 @@ export async function searchKeyword(
       }
       const retainedIds = new Set(rows.map((row) => row.id));
       for (const row of scoringRows) {
-        if (matchExactPath(row.path) > 0) {
-          exactPathIds.add(row.id);
-          if (!retainedIds.has(row.id)) {
-            recoveredIds.add(row.id);
-            rows.push(row);
-          }
+        if (matchExactPath(row.path) > 0 && !retainedIds.has(row.id)) {
+          rows.push(row);
         }
       }
     }
@@ -552,7 +546,7 @@ export async function searchKeyword(
     usedMatch && params.ftsTokenizer !== "trigram"
       ? prepareUnicode61SnippetQuery(plan.tokens)
       : undefined;
-  const results = rows.map((row) => {
+  return rows.map((row) => {
     const textScore = usedMatch && row.rank !== null ? bm25RankToScore(row.rank) : 0;
     const score = params.boostFallbackRanking
       ? scoreFallbackKeywordResult({
@@ -576,19 +570,6 @@ export async function searchKeyword(
       ...(preferWholeWords ? { orderingScore: row.whole_words + score } : {}),
     });
   });
-  if (results.length <= params.limit) {
-    return results;
-  }
-  const selected = results
-    .filter((row) => !recoveredIds.has(row.id))
-    .toSorted(
-      (left, right) => (right.orderingScore ?? right.score) - (left.orderingScore ?? left.score),
-    )
-    .slice(0, params.limit);
-  const selectedIds = new Set(selected.map((row) => row.id));
-  return selected.concat(
-    results.filter((row) => exactPathIds.has(row.id) && !selectedIds.has(row.id)),
-  );
 }
 
 export async function searchPathKeyword(

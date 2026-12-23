@@ -562,6 +562,9 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
           releaseProvider();
         }
       }
+      if (keywordResults.some((entry) => entry.orderingScore !== undefined)) {
+        keywordResults = this.limitKeywordSearchHits(keywordResults, candidates);
+      }
       const hasVector = queryVec.some((v) => v !== 0);
       if (!hasVector) {
         log.warn(
