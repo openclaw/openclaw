@@ -28,6 +28,7 @@ import type { CodexAttemptRuntime } from "./run-attempt-runtime.js";
 import type { CodexAttemptTools } from "./run-attempt-tool-setup.js";
 import type { CodexContextEngineThreadBootstrapProjection } from "./thread-context-engine.js";
 import {
+  buildCodexToolResultGuidance,
   buildDeveloperInstructions,
   resolveCodexOpenClawBaseInstructions,
 } from "./thread-prompt.js";
@@ -197,18 +198,21 @@ export async function prepareCodexAttemptContext(
     dynamicTools: toolBridge.availableSpecs,
     remoteWorkspaceRoot: connection.appServer.remoteWorkspaceRoot,
   });
+  const nativeCodeModeEnabled =
+    runtime.nativeToolSurfaceEnabled && !attemptTools.directToolEndpoint;
   const refreshableInstructions =
     joinPresentSections(
       skillsInstructions,
       workspaceBootstrapContext.sharedPersonaInstructions,
       workspaceBootstrapContext.memoryInstructions,
       workspaceBootstrapContext.sessionProjectGuidance,
+      nativeCodeModeEnabled ? buildCodexToolResultGuidance(toolBridge.availableSpecs) : undefined,
     ) || undefined;
   const baseDeveloperInstructions = joinPresentSections(
     buildDeveloperInstructions(runtimeParams, {
       omitConversationTurnContext: true,
       dynamicTools: toolBridge.specs,
-      nativeCodeModeEnabled: runtime.nativeToolSurfaceEnabled && !attemptTools.directToolEndpoint,
+      nativeCodeModeEnabled,
       nativeCodeModeOnlyEnabled:
         runtime.nativeToolSurfaceEnabled && connection.appServer.codeModeOnly,
     }),

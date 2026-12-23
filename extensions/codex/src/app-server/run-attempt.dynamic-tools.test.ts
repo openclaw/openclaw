@@ -118,6 +118,26 @@ function observeDiagnostics() {
 setupRunAttemptTestHooks();
 
 describe("runCodexAppServerAttempt dynamic tools", () => {
+  it("delivers return guidance only for available Code Mode tools", async () => {
+    const search = createRuntimeDynamicTool("memory_search");
+    const { harness, run } = await startTool(search);
+    try {
+      await run.waitForTurnAccepted();
+      const start = harness.requests.find(({ method }) => method === "thread/start")
+        ?.params as CodexThreadStartParams;
+      expect(start.developerInstructions).toContain("JSON.parse(result).results");
+      expect(start.developerInstructions).toContain("If the text is truncated");
+      expect(start.developerInstructions).not.toContain("a text file read returns");
+      expect(flattenCodexDynamicToolFunctions(start.dynamicTools ?? [])).toContainEqual(
+        expect.objectContaining({ name: search.name, description: search.description }),
+      );
+      await completeRun(harness, run);
+    } finally {
+      harness.close();
+      await run;
+    }
+  });
+
   it("enforces Gateway policy on an owner turn's tool declarations and callbacks", async () => {
     const task = createRuntimeDynamicTool("managed_task");
     task.parameters = {

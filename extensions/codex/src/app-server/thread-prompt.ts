@@ -116,6 +116,18 @@ function listDynamicToolNames(dynamicTools: readonly CodexDynamicToolSpec[] | un
     .filter(Boolean);
 }
 
+export function buildCodexToolResultGuidance(tools: readonly CodexDynamicToolSpec[]): string {
+  const names = listDynamicToolNames(tools);
+  return joinPresentSections(
+    names.includes("read")
+      ? "In Codex Code Mode, a text file read returns a plain string. Use it directly."
+      : undefined,
+    names.includes("memory_search")
+      ? "In Codex Code Mode, a complete, successful memory_search reply is a JSON string. Use JSON.parse(result).results for matches. If the text is truncated, repeat the search with a narrower query or lower maxResults and parse the complete reply."
+      : undefined,
+  );
+}
+
 function buildCodexBaseInstructions(
   params: CodexThreadPromptContext,
   options: {
