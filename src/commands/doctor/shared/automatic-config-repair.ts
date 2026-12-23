@@ -122,7 +122,7 @@ async function planConfigRepair(
         snapshot.sourceConfig,
         env,
         stateAppVersion,
-        onNoLegacyFetchFallback,
+        { onNoCandidate: onNoLegacyFetchFallback },
       );
       if (sourceEdit) {
         onAdvisory(sourceEdit);

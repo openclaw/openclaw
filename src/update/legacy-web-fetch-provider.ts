@@ -93,11 +93,16 @@ export async function inspectLegacyWebFetchSourceEdit(
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv,
   stateAppVersion?: string | null,
-  onNoCandidate?: () => void,
+  options: { onNoCandidate?: () => void; needsSourceEdit?: () => boolean } = {},
 ): Promise<string | undefined> {
-  const repair = await preserveLegacyWebFetchProvider(config, env, stateAppVersion, onNoCandidate);
+  const repair = await preserveLegacyWebFetchProvider(
+    config,
+    env,
+    stateAppVersion,
+    options.onNoCandidate,
+  );
   const provider = repair.config.tools?.web?.fetch?.provider;
-  return provider && repair.changes.length
+  return provider && repair.changes.length && (options.needsSourceEdit?.() ?? true)
     ? describeLegacyWebFetchSourceEdit(provider)
     : repair.warnings?.[0];
 }

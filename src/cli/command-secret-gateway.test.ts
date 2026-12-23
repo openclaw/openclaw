@@ -408,47 +408,53 @@ it("retries old gateways without allowed paths and still filters scoped results"
   expect(result.hadUnresolvedTargets).toBe(false);
 });
 
-it("preserves a redacted Gateway upgrade action when flagless fetch needs its credential", async ({
-  onTestFinished,
-}) => {
-  const { createWebFetchTool } = await import("../agents/tools/web-fetch.js");
-  setWebTargetDeps(firecrawlFetchPath, "firecrawl", "firecrawl");
-  vi.stubEnv("FIRECRAWL_API_KEY", undefined);
-  callGateway.mockRejectedValueOnce(
-    new Error(
-      "secrets.resolve invalid request: invalid secrets.resolve params at /private/fixture/hidden",
-    ),
-  );
-  const cfg = { tools: { web: { fetch: { provider: "firecrawl", cacheTtlMinutes: 0 } } } };
-  const direct = vi.fn(async () => new Response(null, { status: 503 }));
-  vi.stubGlobal("fetch", withFetchPreconnect(direct));
-  onTestFinished(() => {
-    vi.unstubAllGlobals();
-  });
-  const tool = createWebFetchTool({
-    config: cfg,
-    resolveFallbackConfig: async () =>
-      (
-        await resolveWeb("firecrawl", "webFetch", "FIRECRAWL_API_KEY", cfg.tools.web, {
-          commandName: "infer web fetch",
-          allowedPaths: new Set([firecrawlFetchPath]),
-          forcedActivePaths: new Set([firecrawlFetchPath]),
-        })
-      ).resolvedConfig,
-  });
-  if (!tool) {
-    throw new Error("expected fetch tool");
-  }
-  const run = tool.execute("older-gateway", { url: "https://93.184.216.34/older-gateway" });
-  await expect(run).rejects.toThrow(
+it.for([
+  [
+    "unsupported method",
+    "secrets.resolve invalid request: invalid secrets.resolve params at /private/fixture/hidden",
     /firecrawl credential could not be resolved.*update the Gateway.*locally/is,
-  );
-  await expect(run).rejects.not.toThrow(
-    /private.fixture|invalid secrets.resolve params|secrets reload/i,
-  );
-  expect(direct).toHaveBeenCalledOnce();
-  expect(callGateway).toHaveBeenCalledOnce();
-});
+  ],
+  [
+    "access failure",
+    "connection refused at /private/fixture/hidden",
+    /firecrawl credential could not be resolved.*check Gateway access/is,
+  ],
+] as const)(
+  "preserves a redacted Gateway remedy for %s when flagless fetch needs its credential",
+  async ([_kind, detail, remedy], { onTestFinished }) => {
+    const { createWebFetchTool } = await import("../agents/tools/web-fetch.js");
+    setWebTargetDeps(firecrawlFetchPath, "firecrawl", "firecrawl");
+    vi.stubEnv("FIRECRAWL_API_KEY", undefined);
+    callGateway.mockRejectedValueOnce(new Error(detail));
+    const cfg = { tools: { web: { fetch: { provider: "firecrawl", cacheTtlMinutes: 0 } } } };
+    const direct = vi.fn(async () => new Response(null, { status: 503 }));
+    vi.stubGlobal("fetch", withFetchPreconnect(direct));
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    const tool = createWebFetchTool({
+      config: cfg,
+      resolveFallbackConfig: async () =>
+        (
+          await resolveWeb("firecrawl", "webFetch", "FIRECRAWL_API_KEY", cfg.tools.web, {
+            commandName: "infer web fetch",
+            allowedPaths: new Set([firecrawlFetchPath]),
+            forcedActivePaths: new Set([firecrawlFetchPath]),
+          })
+        ).resolvedConfig,
+    });
+    if (!tool) {
+      throw new Error("expected fetch tool");
+    }
+    const run = tool.execute("older-gateway", { url: "https://93.184.216.34/older-gateway" });
+    await expect(run).rejects.toThrow(remedy);
+    await expect(run).rejects.not.toThrow(
+      /private.fixture|invalid secrets.resolve params|secrets reload/i,
+    );
+    expect(direct).toHaveBeenCalledOnce();
+    expect(callGateway).toHaveBeenCalledOnce();
+  },
+);
 
 it("does not retry old gateways without forced active path support", async () => {
   setWebTargetDeps(firecrawlSearchPath);

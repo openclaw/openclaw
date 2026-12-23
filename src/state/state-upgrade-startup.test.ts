@@ -246,9 +246,11 @@ it.each(["fresh", "keyless", "read-only", "include", "failed-write", "retry"] as
         expect(requiresGatewayOnlyWebFetch(cloneConfigWithResolutionFacts(config))).toBe(guarded);
         expect(fs.readFileSync(state.configPath, "utf8")).toBe(raw);
         if (guarded) {
-          const db = openOpenClawStateDatabase({ env: state.env }).db;
-          writeCurrentStateSchemaMetadata(db, Date.now());
           await closeOpenClawStateDatabaseAsync();
+          {
+            using db = new DatabaseSync(state.statePath("state", "openclaw.sqlite"));
+            writeCurrentStateSchemaMetadata(db, Date.now());
+          }
           await resetGlobalSingletonLifecycleState(Symbol.for("openclaw.webFetchUpgradeRouting"));
           await start();
           if (kind === "retry") {

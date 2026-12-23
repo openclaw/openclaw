@@ -148,6 +148,49 @@ it.each(["read-only", "include"])(
   },
 );
 
+it("keeps a writable executable-backed fetch choice on the old release until decided", async () => {
+  const marker = path.join(root, "executed");
+  const ref = { source: "exec", provider: "fixture", id: "key" };
+  const config = {
+    meta: { lastTouchedVersion: "2026.12.18" },
+    plugins: { entries: { firecrawl: { config: { webFetch: { apiKey: ref } } } } },
+    secrets: {
+      providers: {
+        fixture: {
+          source: "exec",
+          command: process.execPath,
+          args: ["-e", "require('node:fs').writeFileSync(process.argv[1], 'ran')", marker],
+        },
+      },
+    },
+  };
+  const providers = vi
+    .spyOn(fetchProviders, "resolvePluginWebFetchProvidersAsync")
+    .mockResolvedValue([
+      createWebFetchTestProvider({
+        id: "firecrawl",
+        pluginId: "firecrawl",
+        autoDetectOrder: 50,
+        credentialPath: "plugins.entries.firecrawl.config.webFetch.apiKey",
+        getConfiguredCredentialValue: () => ref,
+      }),
+    ]);
+  onTestFinished(() => providers.mockRestore());
+  const raw = JSON.stringify(config);
+  await fs.writeFile(configPath, raw);
+  expect(await checkRelease()).toMatchObject({
+    ok: false,
+    reason: expect.stringMatching(/executable credential.*did not run it.*provider firecrawl/s),
+  });
+  expect(await fs.readFile(configPath, "utf8")).toBe(raw);
+  await expect(fs.stat(marker)).rejects.toMatchObject({ code: "ENOENT" });
+  await fs.writeFile(
+    configPath,
+    JSON.stringify({ ...config, tools: { web: { fetch: { provider: "firecrawl" } } } }),
+  );
+  expect(await checkRelease()).toMatchObject({ ok: true });
+});
+
 it("accepts a config whose agents section has no entries, like every other config reader", async () => {
   await fs.writeFile(
     configPath,

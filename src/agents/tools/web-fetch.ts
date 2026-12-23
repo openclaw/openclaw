@@ -33,7 +33,10 @@ import {
   type SsrFPolicy,
 } from "../../infra/net/ssrf.js";
 import { logDebug, logWarn } from "../../logger.js";
-import { UnsupportedGatewaySecretResolutionError } from "../../secrets/resolve-errors.js";
+import {
+  UnsupportedGatewaySecretResolutionError,
+  GatewayAccessSecretResolutionError,
+} from "../../secrets/resolve-errors.js";
 import {
   findActiveDegradedSecretOwner,
   isSecretOwnerAvailable,
@@ -259,15 +262,18 @@ function webFetchFailure(error: unknown): { hint: string; limited?: true } {
     : { hint: `: HTTP ${status}` };
 }
 
-type FetchRecovery = "direct" | "setup" | "credential" | "gateway" | "limit";
+type FetchRecovery = "direct" | "setup" | "credential" | "gateway" | "access" | "limit";
 
 async function prepareFetchFallbackConfig(
   resolveConfig: (providerId: string) => Promise<OpenClawConfig>,
   providerId: string,
-): Promise<{ config: OpenClawConfig } | { recovery: "gateway" | "credential" }> {
+): Promise<{ config: OpenClawConfig } | { recovery: "gateway" | "access" | "credential" }> {
   try {
     return { config: await resolveConfig(providerId) };
   } catch (error) {
+    if (error instanceof GatewayAccessSecretResolutionError) {
+      return { recovery: "access" };
+    }
     return {
       recovery: error instanceof UnsupportedGatewaySecretResolutionError ? "gateway" : "credential",
     };
@@ -287,6 +293,12 @@ function unreadablePageNextStep(
     return (
       action +
       "; ask them to update the Gateway or rerun the command where the selected provider's credential can be resolved locally."
+    );
+  }
+  if (recovery === "access") {
+    return (
+      action +
+      "; ask them to check Gateway access and the configured credential source, then retry."
     );
   }
   if (recovery === "credential") {
@@ -1149,6 +1161,7 @@ export function createWebFetchTool(options?: {
           recovery === "setup" ||
           recovery === "credential" ||
           recovery === "gateway" ||
+          recovery === "access" ||
           recovery === "limit"
         ) {
           result.nextStep = unreadablePageNextStep(config, recovery);

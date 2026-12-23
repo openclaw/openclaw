@@ -23,7 +23,10 @@ import {
   type UnresolvedCommandSecretAssignment,
 } from "../secrets/command-config.js";
 import { getPath, setPathExistingStrict } from "../secrets/path-utils.js";
-import { UnsupportedGatewaySecretResolutionError } from "../secrets/resolve-errors.js";
+import {
+  GatewayAccessSecretResolutionError,
+  UnsupportedGatewaySecretResolutionError,
+} from "../secrets/resolve-errors.js";
 import { resolveSecretRefValue } from "../secrets/resolve.js";
 import { collectConfigAssignments } from "../secrets/runtime-config-collectors.js";
 import { createResolverContext } from "../secrets/runtime-shared.js";
@@ -553,7 +556,7 @@ export async function resolveCommandSecretRefsViaGateway(
         { cause: err },
       );
     }
-    throw new Error(
+    throw new GatewayAccessSecretResolutionError(
       `${params.commandName}: failed to resolve secrets from the active gateway snapshot (${formatErrorMessage(err)}). ${localFailure} Check the configured secret sources and gateway access, then retry.`,
       { cause: err },
     );

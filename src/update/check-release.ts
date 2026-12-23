@@ -27,10 +27,7 @@ import { buildPluginRegistrySnapshotReport } from "../plugins/status-snapshot.js
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import { isUpgradeRestorePath, preflightStateUpgrade } from "../state/state-upgrade-databases.js";
 import { restoreBundledFiles } from "./bundled-files.js";
-import {
-  inspectLegacyWebFetchSourceEdit,
-  shouldCheckLegacyWebFetchProvider,
-} from "./legacy-web-fetch-provider.js";
+import { inspectLegacyWebFetchSourceEdit } from "./legacy-web-fetch-provider.js";
 
 type ReleaseSurface = { plugin: string; surface: string; error?: string };
 export type CheckReleaseResult = {
@@ -134,22 +131,16 @@ export async function checkRelease(): Promise<CheckReleaseResult> {
         metadataRows.find((row) => row.state_key === "plugins.installedIndex"),
       );
       return withArtifactPreservingStateReads(async () => {
-        if (
+        const sourceEdit =
           raw &&
-          shouldCheckLegacyWebFetchProvider(config, stateAppVersion) &&
-          (config.tools?.web?.fetch?.provider?.trim() ||
-            containsConfigIncludeDirective(parsed.parsed) ||
-            resolveIsConfigReadOnly(env) ||
-            configRepairMountRefusal(configPath))
-        ) {
-          const sourceEdit = await inspectLegacyWebFetchSourceEdit(
-            config,
-            env,
-            stateAppVersion ?? null,
-          );
-          if (sourceEdit) {
-            return refuse(sourceEdit);
-          }
+          (await inspectLegacyWebFetchSourceEdit(config, env, stateAppVersion ?? null, {
+            needsSourceEdit: () =>
+              containsConfigIncludeDirective(parsed.parsed) ||
+              resolveIsConfigReadOnly(env) ||
+              Boolean(configRepairMountRefusal(configPath)),
+          }));
+        if (sourceEdit) {
+          return refuse(sourceEdit);
         }
         const report = buildPluginRegistrySnapshotReport({
           config,
