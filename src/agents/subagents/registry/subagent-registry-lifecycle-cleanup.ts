@@ -1,3 +1,4 @@
+import { runWithoutSessionActorStorage } from "../../../config/sessions/session-actor-storage-binding.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context-store.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
 import {
@@ -66,7 +67,10 @@ type SubagentCleanupAttempt = {
 
 export function runWithSubagentCleanupWorkAdmission<T>(run: () => Promise<T>): Promise<T> {
   return withoutGatewayToolCallerIdentity(() =>
-    runWithGatewayDetachedWorkContinuation(run, "subagents:lifecycle-cleanup"),
+    // Cleanup and its retries can outlive the chat that started the child.
+    runWithoutSessionActorStorage(() =>
+      runWithGatewayDetachedWorkContinuation(run, "subagents:lifecycle-cleanup"),
+    ),
   );
 }
 
