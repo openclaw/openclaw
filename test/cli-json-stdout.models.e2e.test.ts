@@ -215,46 +215,57 @@ it.each([
   });
 });
 
-it.each(["models status", "models", "models status --json"])(
-  "names an unresolved provider key on stderr for %s",
-  async (command) => {
-    const args = command.split(" ");
-    await withCliHome(async (home) => {
-      const configPath = path.join(home, "openclaw.json");
-      await writeJson(configPath, {
-        gateway: { mode: "local" },
-        plugins: { enabled: false },
-        models: {
-          providers: {
-            fixture: {
-              baseUrl: "http://127.0.0.1:9914/v1",
-              api: "openai-completions",
-              apiKey: "${OPENCLAW_FIXTURE_ABSENT_API_KEY}",
-              models: [],
-            },
+it.each([
+  ["models status", "[openclaw] Reason: "],
+  ["models", "[openclaw] Reason: "],
+  ["models status --json", "[openclaw] Reason: "],
+  ["infer model run --local --model fixture/test --prompt hi", ""],
+  ["infer model run --local --model fixture/test --prompt hi --json", ""],
+])("names an unresolved provider key on stderr for %s", async (command, prefix) => {
+  const args = command.split(" ");
+  await withCliHome(async (home) => {
+    const configPath = path.join(home, "openclaw.json");
+    await writeJson(configPath, {
+      gateway: { mode: "local" },
+      plugins: { enabled: false },
+      models: {
+        providers: {
+          fixture: {
+            baseUrl: "http://127.0.0.1:9914/v1",
+            api: "openai-completions",
+            apiKey: "${OPENCLAW_FIXTURE_ABSENT_API_KEY}",
+            models: [{ id: "test", name: "Test" }],
           },
         },
-      });
-      const result = runIsolatedCli(home, args, {
-        inheritEnvironment: false,
-        env: { OPENCLAW_CONFIG_PATH: configPath, OPENCLAW_NO_RESPAWN: "1", NO_COLOR: "1" },
-      });
-
-      expect(result.status, result.stderr).toBe(1);
-      expect(result.stderr).toContain(
-        "[openclaw] Reason: Couldn't resolve models.providers.fixture.apiKey. Make the environment variable,",
-      );
-      if (args.includes("--json")) {
-        expectCliError(
-          result.stdout,
-          expect.stringContaining("models.providers.fixture.apiKey is unresolved"),
-        );
-      } else {
-        expect(result.stdout).toBe("");
-      }
+      },
     });
-  },
-);
+    const result = runIsolatedCli(home, args, {
+      inheritEnvironment: false,
+      // A Gateway on the default port must not answer or supply the key.
+      source: [
+        'import net from "node:net";',
+        'net.Socket.prototype.connect = function () { throw new Error("AUTOQA_NETWORK_FORBIDDEN"); };',
+        'globalThis.fetch = async () => { throw new Error("AUTOQA_NETWORK_FORBIDDEN"); };',
+      ],
+      env: { OPENCLAW_CONFIG_PATH: configPath, OPENCLAW_NO_RESPAWN: "1", NO_COLOR: "1" },
+    });
+
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stderr).toContain(
+      `${prefix}Couldn't resolve models.providers.fixture.apiKey. Make the environment variable,`,
+    );
+    if (args.includes("--json")) {
+      expectCliError(
+        result.stdout,
+        expect.stringMatching(
+          /models\.providers\.fixture\.apiKey is unresolved|failed to resolve command secrets locally/,
+        ),
+      );
+    } else {
+      expect(result.stdout).toBe("");
+    }
+  });
+});
 
 it.each([
   cliCase("models refresh --json", {}),

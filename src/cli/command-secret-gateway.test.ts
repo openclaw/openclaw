@@ -18,6 +18,7 @@ import {
   readTalkTestProviderApiKey as readTalkProviderApiKey,
   TALK_TEST_PROVIDER_API_KEY_PATH,
 } from "../test-utils/talk-test-provider.js";
+import { readCommandSecretFailure } from "./command-secret-failure.js";
 import { resolveCommandSecretRefsViaGateway } from "./command-secret-gateway.js";
 
 const callGateway = vi.hoisted(() => vi.fn());
@@ -427,9 +428,11 @@ it("does not retry old gateways without forced active path support", async () =>
     },
   );
   await expect(resolution).rejects.toThrow(/does not support command-scoped secret resolution/i);
-  await expect(resolution).rejects.toMatchObject({
-    operatorReason: expect.stringContaining("the running Gateway doesn't support"),
-  });
+  expect(readCommandSecretFailure(await resolution.catch((error: unknown) => error))).toMatchObject(
+    {
+      reason: expect.stringContaining("the running Gateway doesn't support"),
+    },
+  );
   expect(callGateway).toHaveBeenCalledTimes(1);
 });
 
@@ -449,10 +452,13 @@ it.each([undefined, true] as const)(
       );
       await expect(resolution).rejects.toThrow(/local resolution also failed/i);
     }
-    await expect(resolution).rejects.toMatchObject({
-      name: "CommandSecretResolutionError",
+    const failure = await resolution.catch((error: unknown) => error);
+    // Plugin SDK callers of this resolver keep receiving a plain Error.
+    expect(failure).toMatchObject({ name: "Error", constructor: Error });
+    expect(Object.keys(failure as Error)).toEqual([]);
+    expect(readCommandSecretFailure(failure)).toEqual({
       paths: [TALK_TEST_PROVIDER_API_KEY_PATH],
-      operatorReason: `Couldn't resolve ${TALK_TEST_PROVIDER_API_KEY_PATH}. Make the environment variable, file, or other secret source available where you run this command, then try again.`,
+      reason: `Couldn't resolve ${TALK_TEST_PROVIDER_API_KEY_PATH}. Make the environment variable, file, or other secret source available where you run this command, then try again.`,
     });
     await expect(resolution).rejects.toThrow(/check the configured secret sources.*retry/i);
     await expect(resolution).rejects.not.toThrow(envKey);

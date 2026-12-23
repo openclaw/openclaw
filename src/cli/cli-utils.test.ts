@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ExitError } from "../runtime.js";
 import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { runCommandWithRuntime } from "./cli-utils.js";
+import { createCommandSecretError } from "./command-secret-failure.js";
 import { registerDnsCli } from "./dns-cli.js";
 import {
   formatCliFailureLines,
@@ -59,6 +60,28 @@ describe("runCommandWithRuntime", () => {
       ["fetch failed | invalid hook | UND_ERR_INVALID_ARG"],
     ]);
     expect(runtime.exit.mock.calls).toEqual([[1], [1]]);
+  });
+
+  it("names an unresolved secret and keeps the diagnostic for JSON and debug output", async () => {
+    const runtime = { error: vi.fn(), exit: vi.fn() };
+    const error = createCommandSecretError("infer: failed (transport detail)", {
+      paths: ["models.providers.fixture.apiKey"],
+    });
+    const reason = expect.stringContaining("Couldn't resolve models.providers.fixture.apiKey.");
+
+    vi.stubEnv("OPENCLAW_DEBUG", undefined);
+    await runCommandWithRuntime(runtime, rejectWith(error));
+    await withConsoleLogsRoutedToStderrForJson(["--json"], async () => {
+      applyResolvedCommandOutputMode(true);
+      const caught = await runCommandWithRuntime(runtime, rejectWith(error)).catch(
+        (err: unknown) => err,
+      );
+      expect(formatCliJsonFailure(caught).error.message).toBe(error.message);
+    });
+    vi.stubEnv("OPENCLAW_DEBUG", "1");
+    await runCommandWithRuntime(runtime, rejectWith(error));
+
+    expect(runtime.error.mock.calls).toEqual([[reason], [reason], [error.message]]);
   });
 
   it("reports JSON failures once while retaining the original envelope", async () => {

@@ -29,7 +29,7 @@ import { createResolverContext } from "../secrets/runtime-shared.js";
 import { assertExpectedResolvedSecretValue } from "../secrets/secret-value.js";
 import { discoverConfigSecretTargetsByIds } from "../secrets/target-registry.js";
 import { formatConcreteConfigPath } from "../shared/dot-path.js";
-import { CommandSecretResolutionError } from "./command-secret-resolution-error.js";
+import { createCommandSecretError, readCommandSecretFailure } from "./command-secret-failure.js";
 
 type ResolveCommandSecretsResult = {
   resolvedConfig: OpenClawConfig;
@@ -354,7 +354,7 @@ function handleUnresolvedAssignments(
   unresolved: UnresolvedCommandSecretAssignment[],
 ): string[] {
   if (unresolved.length > 0 && params.enforceResolved) {
-    throw new CommandSecretResolutionError(
+    throw createCommandSecretError(
       `${params.commandName}: ${unresolved[0]?.path ?? "target"} is unresolved in the active runtime snapshot.`,
       { paths: unresolved.map((entry) => entry.path) },
     );
@@ -368,10 +368,6 @@ function handleUnresolvedAssignments(
     (entry) =>
       `${params.commandName}: ${entry.path} is unavailable in this command path; continuing with degraded read-only config.`,
   );
-}
-
-function unresolvedSecretPaths(error: unknown): readonly string[] {
-  return error instanceof CommandSecretResolutionError ? error.paths : [];
 }
 
 function filterInactiveSurfaceDiagnostics(params: {
@@ -490,9 +486,9 @@ export async function resolveCommandSecretRefsViaGateway(
     try {
       return await resolveLocally();
     } catch (error) {
-      throw new CommandSecretResolutionError(
+      throw createCommandSecretError(
         `${params.commandName}: failed to resolve command secrets locally. Check the configured secret sources, then retry.`,
-        { paths: unresolvedSecretPaths(error) },
+        { paths: readCommandSecretFailure(error)?.paths ?? [] },
       );
     }
   }
@@ -540,10 +536,10 @@ export async function resolveCommandSecretRefsViaGateway(
       }
     } catch (error) {
       localFailure = `Local resolution also failed (${formatErrorMessage(error)}).`;
-      paths = unresolvedSecretPaths(error);
+      paths = readCommandSecretFailure(error)?.paths ?? [];
     }
     if (forcedActiveCompatFailure) {
-      throw new CommandSecretResolutionError(
+      throw createCommandSecretError(
         `${params.commandName}: active gateway does not support command-scoped secret resolution (${formatErrorMessage(err)}). Update the gateway or run this command where the configured SecretRefs can be resolved locally.`,
         { paths, gatewayUnsupported: true, cause: err },
       );
@@ -556,12 +552,12 @@ export async function resolveCommandSecretRefsViaGateway(
         unsupportedMessage.includes("method not found") ||
         unsupportedMessage.includes("invalid request"))
     ) {
-      throw new CommandSecretResolutionError(
+      throw createCommandSecretError(
         `${params.commandName}: active gateway does not support secrets.resolve (${formatErrorMessage(err)}). Update the gateway or run without SecretRefs.`,
         { paths, gatewayUnsupported: true, cause: err },
       );
     }
-    throw new CommandSecretResolutionError(
+    throw createCommandSecretError(
       `${params.commandName}: failed to resolve secrets from the active gateway snapshot (${formatErrorMessage(err)}). ${localFailure} Check the configured secret sources and gateway access, then retry.`,
       { paths, cause: err },
     );

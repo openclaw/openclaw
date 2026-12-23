@@ -8,7 +8,7 @@ import {
   StateDatabaseOfflineMaintenanceError,
 } from "../infra/gateway-state-owner-record.js";
 import { UpdateSchemaRefusalError } from "../state/openclaw-update-schema-refusal.js";
-import { CommandSecretResolutionError } from "./command-secret-resolution-error.js";
+import { createCommandSecretError } from "./command-secret-failure.js";
 import { ExpectedCliError } from "./expected-cli-error.js";
 import {
   formatCliFailureLines,
@@ -355,7 +355,7 @@ it.each([
   "names the unresolved secret when Gateway support is missing: $gatewayUnsupported",
   ({ gatewayUnsupported, reason }) => {
     const message = "models status: failed (transport detail)";
-    const error = new CommandSecretResolutionError(message, {
+    const error = createCommandSecretError(message, {
       paths: ["models.providers.openrouter.apiKey"],
       gatewayUnsupported,
       cause: new Error("transport cause"),
