@@ -500,7 +500,7 @@ suite.define(() => {
           expect(await description.isVisible()).toBe(true);
           expect(originalDescription).toMatch(descriptionPattern);
           expect(await row.getByRole("button", { name: "Continue", exact: true }).count()).toBe(0);
-          const offer = row.getByRole("button", { name: /^Try at / });
+          const offer = row.getByRole("button", { name: /^Try again at / });
           await row.getByRole("button", { name: "Cancel", exact: true }).waitFor();
           expect(await offer.count()).toBe(0);
           expect(await row.getByRole("button", { name: "Try again", exact: true }).count()).toBe(0);
