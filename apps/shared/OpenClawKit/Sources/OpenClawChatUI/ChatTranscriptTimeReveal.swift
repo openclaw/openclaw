@@ -43,7 +43,7 @@ struct ChatClockAnchor: ViewModifier {
         }
     }
 
-    fileprivate final class Baseline: UIView {
+    final class Baseline: UIView {
         var clock: ChatMessageClock?
     }
 

@@ -35,28 +35,37 @@ extension OpenClawChatViewModel {
     }
 
     func forwardedSource(for message: OpenClawChatMessage) -> ChatForwardedSource? {
-        guard message.role == "assistant" || message.role == "user" else { return nil }
+        guard message.hasForwardedSource else { return nil }
         let sender = message.senderSession?.dictionaryValue
-        let provenance = message.provenance
-        let automation = message.openclawAutomation
-        let directRun = message.role == "assistant" && automation?.kind == "cron" &&
-            ChatPayloadDecoding.trimmedNonEmptyString(automation?.jobId) != nil &&
-            ChatPayloadDecoding.trimmedNonEmptyString(automation?.runId) != nil
-        let forwardedRun = provenance?.kind == "internal_system" && provenance?.sourceTool == "cron" &&
-            ChatPayloadDecoding.trimmedNonEmptyString(provenance?.jobId) != nil &&
-            ChatPayloadDecoding.trimmedNonEmptyString(provenance?.runId) != nil &&
-            ChatPayloadDecoding.trimmedNonEmptyString(provenance?.sourceSessionKey) != nil
-        let isAutomation = directRun || forwardedRun
-        guard message.isForwardedTurnBoundary || isAutomation || sender?["sessionKey"]?.stringValue != nil else {
-            return nil
-        }
         let key = ChatPayloadDecoding.trimmedNonEmptyString(sender?["sessionKey"]?.stringValue)
         let link = key.flatMap(OpenClawChatSessionLink.key)
         let name = ChatPayloadDecoding.trimmedNonEmptyString(sender?["label"]?.stringValue)
             ?? key.flatMap(addressedChatName(for:))
             ?? key.map(ChatSessionSidebarModel.displayName(forKey:))
             ?? ChatPayloadDecoding.trimmedNonEmptyString(sender?["agentId"]?.stringValue)
-        return ChatForwardedSource(name: name, link: link, isAutomation: isAutomation)
+        return ChatForwardedSource(name: name, link: link, isAutomation: message.isScheduledResult)
+    }
+}
+
+extension OpenClawChatMessage {
+    /// Forwarded turns, scheduled results and messages from another chat name their source above themselves.
+    var hasForwardedSource: Bool {
+        guard self.role == "assistant" || self.role == "user" else { return false }
+        return self.isForwardedTurnBoundary || self.isScheduledResult ||
+            self.senderSession?.dictionaryValue?["sessionKey"]?.stringValue != nil
+    }
+
+    fileprivate var isScheduledResult: Bool {
+        let provenance = self.provenance
+        let automation = self.openclawAutomation
+        let directRun = self.role == "assistant" && automation?.kind == "cron" &&
+            ChatPayloadDecoding.trimmedNonEmptyString(automation?.jobId) != nil &&
+            ChatPayloadDecoding.trimmedNonEmptyString(automation?.runId) != nil
+        let forwardedRun = provenance?.kind == "internal_system" && provenance?.sourceTool == "cron" &&
+            ChatPayloadDecoding.trimmedNonEmptyString(provenance?.jobId) != nil &&
+            ChatPayloadDecoding.trimmedNonEmptyString(provenance?.runId) != nil &&
+            ChatPayloadDecoding.trimmedNonEmptyString(provenance?.sourceSessionKey) != nil
+        return directRun || forwardedRun
     }
 }
 
