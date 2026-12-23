@@ -251,20 +251,14 @@ function resolveElevenLabsApiKey(...candidates: Array<string | undefined>): stri
 async function resolveSavedElevenLabsApiKey(
   cfg: OpenClawConfig | undefined,
 ): Promise<string | undefined> {
-  if (!cfg) {
-    return undefined;
-  }
-  const { isProviderAuthError, resolveApiKeyForProvider } =
-    await import("openclaw/plugin-sdk/provider-auth-runtime");
-  try {
-    const auth = await resolveApiKeyForProvider({ provider: "elevenlabs", cfg });
-    return trimToUndefined(auth?.apiKey);
-  } catch (error) {
-    if (isProviderAuthError(error, "missing-provider-auth")) {
-      return undefined;
-    }
-    throw error;
-  }
+  const { resolveProviderAuthProfileApiKey } = await import("openclaw/plugin-sdk/provider-auth");
+  return trimToUndefined(
+    await resolveProviderAuthProfileApiKey({
+      provider: "elevenlabs",
+      cfg,
+      profileTypes: ["api_key"],
+    }),
+  );
 }
 
 type ElevenLabsSynthesisRequest = Pick<

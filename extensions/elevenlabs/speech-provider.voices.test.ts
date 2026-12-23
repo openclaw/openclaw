@@ -86,7 +86,10 @@ it("uses a saved credential after explicit, configured, environment and shell-pr
 
           await expect(list()).resolves.toEqual([{ id: "saved-voice", name: "Saved voice" }]);
 
-          await expect(list({ apiKey: "explicit-request-key" })).rejects.toThrow();
+          expectedKey = "explicit-request-key";
+          await expect(list({ apiKey: "explicit-request-key" })).resolves.toEqual([
+            { id: "saved-voice", name: "Saved voice" },
+          ]);
 
           expectedKey = "configured-key";
           await expect(list({ providerConfig: { apiKey: "configured-key" } })).resolves.toEqual([
@@ -109,6 +112,56 @@ it("uses a saved credential after explicit, configured, environment and shell-pr
           vi.restoreAllMocks();
         },
       );
+    },
+  );
+});
+
+it("never forwards a model-route credential to the ElevenLabs voice endpoint", async () => {
+  const { withOpenClawTestState } = await import("openclaw/plugin-sdk/test-state");
+  await withOpenClawTestState(
+    {
+      layout: "home",
+      env: {
+        ELEVENLABS_API_KEY: undefined,
+        XI_API_KEY: undefined,
+      },
+    },
+    async (state) => {
+      await state.writeConfig({
+        models: { providers: { elevenlabs: { apiKey: "model-route-key", models: [] } } },
+        tts: { providers: { elevenlabs: {} } },
+      });
+      vi.spyOn(os, "homedir").mockReturnValue(state.home);
+      const seenKeys: string[] = [];
+      await withServer(
+        (request, response) => {
+          const key = request.headers["xi-api-key"];
+          if (typeof key === "string") {
+            seenKeys.push(key);
+          }
+          response.writeHead(key === "model-route-key" ? 200 : 401, {
+            "content-type": "application/json",
+          });
+          response.end(JSON.stringify({ voices: [], has_more: false }));
+        },
+        async (baseUrl) => {
+          const provider = buildElevenLabsSpeechProvider({ formatErrorMessage });
+          await expect(
+            provider.listVoices?.({
+              cfg: {
+                models: {
+                  providers: { elevenlabs: { apiKey: "model-route-key", models: [] } },
+                },
+                tts: { providers: { elevenlabs: {} } },
+              },
+              baseUrl,
+              timeoutMs: 5_000,
+            }),
+          ).rejects.toThrow("ElevenLabs API key missing");
+          expect(seenKeys).toEqual([]);
+        },
+      );
+      vi.restoreAllMocks();
     },
   );
 });
