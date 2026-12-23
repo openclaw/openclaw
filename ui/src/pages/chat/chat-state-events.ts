@@ -53,6 +53,7 @@ const BRANCH_TOPOLOGY_REASONS = new Set(["rewind", "branch-switch", "fork", "res
 const PENDING_INPUT_REASONS = new Set([
   "send",
   "agent.run.started",
+  "agent.input.queued",
   "agent.input.steering",
   "agent.input.queue-status",
   "agent.input.settled",

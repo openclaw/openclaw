@@ -82,6 +82,7 @@ export function resolveSessionToolPolicyDigest(
   advertisedLimits?:
     | { codeModeExecBudget: CodeModeExecBudget }
     | { toolSearchDefaultLimit: number; toolSearchInclude?: ToolSearchConfig["include"] },
+  orchestrator = false,
 ) {
   const binding = toolBindings?.knowledge_scribe;
   const scribe = isKnowledgeScribeScope(binding) ? binding : null;
@@ -106,6 +107,7 @@ export function resolveSessionToolPolicyDigest(
             },
           ]
         : []),
+      ...(orchestrator ? ["session-orchestrator"] : []),
       ...(advertisedLimits ? [advertisedLimits] : []),
     ]),
   );
