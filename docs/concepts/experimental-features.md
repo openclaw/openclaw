@@ -159,12 +159,12 @@ No service URL has a production default yet. The Gateway reports `unconfigured` 
 
 ### Turn on remote access
 
-1. With the lab on, open the account menu (your avatar, bottom left of the sidebar).
+1. Open the account menu (your avatar, bottom left).
    - **v1:** choose **Sign in with OpenClaw ID**, then **Turn on remote access**. If setup asks for a **Link code**, get one from **Add a claw** at `https://claws.<loaderDomain>/link`.
    - **v2:** choose **Set up remote access**, then sign in.
 2. Choose a name. The address is `<name>-<account tag>.<loaderDomain>`.
 3. Save the recovery kit (`OCK1-…` on v1, `OCK2-…` on v2) and confirm that you saved it. The kit never leaves the browser.
-4. Finish setup. V1 approves this browser as an owner device and, without a link code, links the claw locally so you can publish it later. On v2, use the kit to add your first remote browser.
+4. Finish setup. V1 approves this browser as an owner device; without a link code, you publish the claw later. On v2, add your first remote browser with the kit.
 
 You can do this on the computer that runs the claw (direct loopback), or as an **admin** through a personal sign-in such as Tailscale Serve, Cloudflare Access, another trusted proxy, or an enterprise principal. It is refused for shared token or password connections over the network, members, non-administrators, and connections over the OpenClaw ID tunnel.
 
@@ -172,7 +172,7 @@ Through a personal sign-in, setup also tries to [link OpenClaw ID to your profil
 
 The Gateway log records who ran each step (`openclaw-id: remote access …`).
 
-V2 is offered when you [select it](/gateway/config-gateway#openclaw-id-protocol). Its setup needs HTTPS or localhost, and refuses an OpenClaw ID linked to another profile. V2 upgrades and resets need a local connection. Without a personal sign-in, [connect over SSH](/gateway/remote#set-up-openclaw-id-over-ssh).
+V2 is offered when you [select it](/gateway/config-gateway#openclaw-id-protocol). Setup needs HTTPS or localhost and refuses an OpenClaw ID linked to another profile. Upgrades and resets need a local connection. Without a personal sign-in, [connect over SSH](/gateway/remote#set-up-openclaw-id-over-ssh).
 
 ### Sign in with OpenClaw ID
 
