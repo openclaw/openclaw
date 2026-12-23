@@ -122,6 +122,35 @@ export function createControlUiComponents(options: {
   }
 
   return {
+    mountFilePreview(container, file) {
+      if ("image" in file) {
+        return component(
+          "openclaw-image-lightbox",
+          () => import("../components/image-lightbox.tsx"),
+          () => ({ "prop:imageTitle": file.name }),
+          (element) => {
+            const url = URL.createObjectURL(file.image);
+            element.src = url;
+            const stop = listenTo(element, "image-lightbox-close", file.onClose);
+            return () => {
+              stop();
+              URL.revokeObjectURL(url);
+            };
+          },
+        )(container, file).dispose;
+      }
+      return component(
+        "openclaw-file-preview-modal",
+        () => import("../components/file-preview-modal.tsx"),
+        () => ({
+          "prop:layout": "document",
+          "prop:label": file.name,
+          "prop:activePath": file.name,
+          "prop:files": [{ path: file.name, contents: file.contents, size: "" }],
+        }),
+        (element) => listenTo(element, "file-preview-close", file.onClose),
+      )(container, file).dispose;
+    },
     resolveAppearanceColor(value) {
       options.current();
       options.signal.throwIfAborted();
