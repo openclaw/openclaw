@@ -30,7 +30,10 @@ import {
   shellCallResultKey,
 } from "../config/sessions/transcript-shell-receipt.js";
 import { runExec } from "../process/exec.js";
-import { moveSessionOperationToBackground } from "../sessions/session-controller.background.js";
+import {
+  getBackgroundSessionOwner,
+  moveSessionOperationToBackground,
+} from "../sessions/session-controller.background.js";
 import { assertSessionControllerOperation } from "../sessions/session-controller.identity.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -501,8 +504,10 @@ function backgroundShellSession() {
   const session = seedShellSession("original");
   const { sessionId, sessionKey } = session.target;
   const moved = createTestReplyOperation({ sessionId, sessionKey });
+  let saveShellCalls: (() => Promise<void>) | undefined;
   const handle = {
     ...createEmbeddedRunHandle({ runId: "original" }),
+    saveBackgroundShellCalls: () => saveShellCalls?.(),
     moveToBackground: () => true,
   };
   attachActiveEmbeddedRun(sessionId, handle, sessionKey, undefined, "main", moved);
@@ -510,8 +515,11 @@ function backgroundShellSession() {
     detachActiveEmbeddedRun(sessionId, handle);
     moved.complete();
   });
-  const move = () =>
+  const move = async (save?: () => Promise<void>) => {
+    saveShellCalls = save;
     expect(moveSessionOperationToBackground(moved, "original-chat", "Inventory")).toBe(true);
+    await getBackgroundSessionOwner(moved)?.savingShellCalls;
+  };
   return { ...session, moved, move };
 }
 
@@ -519,8 +527,7 @@ it("keeps a running command's receipt across a move and a second command", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     const { target, attempt, moved, move, db, seed, pendingShellCalls } = backgroundShellSession();
     const pending = await createShellCallAdmission({ ...attempt, replyOperation: moved })!("first");
-    await pending.moveToBackground();
-    move();
+    await move(pending.moveToBackground);
     const replyOperation = createTestReplyOperation({ sessionId: target.sessionId });
     onTestFinished(() => replyOperation.complete());
     const runId = "foreground";
@@ -561,7 +568,7 @@ it("keeps a running command's receipt across a move and a second command", () =>
 it("admits a background command while the foreground writer changes", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     const { target, moved, move, db, seed, pendingShellCalls } = backgroundShellSession();
-    move();
+    await move();
     const receipt = await admitSessionShellCall({
       target,
       fallbackFence: target,

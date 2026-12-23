@@ -171,7 +171,6 @@ export function createReplyOperationToolAuthority(lifecycle: {
   readOperation: () => ReplyOperation;
   readOwner: () => SessionControllerEntry;
 }): OperationToolAuthority {
-  const ownsRunSlot = () => lifecycle.readOwner().active === lifecycle.readOperation();
   const captureCurrent = () => {
     const operation = lifecycle.readOperation();
     const capturedOwner = lifecycle.readOwner();
@@ -353,7 +352,7 @@ export function createReplyOperationToolAuthority(lifecycle: {
       }
     },
     setAutomaticFallbackRoute(value) {
-      if (lifecycle.isOpen() && ownsRunSlot()) {
+      if (lifecycle.isOpen() && isCurrentSessionControllerOperation(lifecycle.readOperation())) {
         automaticFallbackRoute = value ? Object.freeze({ ...value }) : undefined;
       }
     },
@@ -408,7 +407,11 @@ export function createReplyOperationToolAuthority(lifecycle: {
         method: "replyOperation.bindToolAuthorityRoute",
         replacement: "await bindToolAuthorityRouteAsync()",
       });
-      if (!lifecycle.isOpen() || !snapshot || !ownsRunSlot()) {
+      if (
+        !lifecycle.isOpen() ||
+        !snapshot ||
+        !isCurrentSessionControllerOperation(lifecycle.readOperation())
+      ) {
         throw new Error("Reply operation has no active tool authority snapshot");
       }
       const preparedRoute = normalizeToolAuthorityRoute(value);
@@ -421,7 +424,7 @@ export function createReplyOperationToolAuthority(lifecycle: {
       const assertCurrent = captureCurrent();
       const selected = snapshot;
       const previousRoute = route;
-      if (!selected || !ownsRunSlot()) {
+      if (!selected) {
         throw new Error("Reply operation has no active tool authority snapshot");
       }
       const preparedRoute = normalizeToolAuthorityRoute(value);

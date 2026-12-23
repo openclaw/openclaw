@@ -15,6 +15,7 @@ type BackgroundOperation = {
   live?: {
     operation: SessionControllerOperation;
     backendRunId?: string;
+    savingShellCalls?: Promise<void>;
     attachment: SessionControllerEntry["attachment"];
     claim?: SessionControllerMailboxClaim;
   };
@@ -116,10 +117,6 @@ export function canMoveSessionOperationToBackground(operation?: ReplyOperation):
   );
 }
 
-export function prepareSessionBackgroundMove(operation: ReplyOperation) {
-  return foregroundAttempt(operation)?.attachment.handle.prepareBackgroundMove?.();
-}
-
 export function moveSessionOperationToBackground(
   operation: ReplyOperation,
   runId: string,
@@ -134,7 +131,13 @@ export function moveSessionOperationToBackground(
   const claim = getSessionOperationClaim(operation);
   background.set(operation, {
     run: { runId, label, replyToId },
-    live: { operation: active, attachment, backendRunId: attachment.handle.runId, claim },
+    live: {
+      operation: active,
+      attachment,
+      backendRunId: attachment.handle.runId,
+      claim,
+      savingShellCalls: attachment.handle.saveBackgroundShellCalls?.(),
+    },
   });
   entry.active = undefined;
   entry.attachment = undefined;

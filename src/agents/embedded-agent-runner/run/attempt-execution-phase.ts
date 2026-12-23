@@ -176,7 +176,7 @@ export async function runEmbeddedAttemptExecutionPhase(
         const manager = sessionRuntime.sessionManager;
         const pending = manager.getPendingIds?.() ?? [];
         return (
-          !!attempt.onBackgroundTranscript &&
+          Boolean(attempt.onBackgroundTranscript) &&
           !attempt.sessionManager &&
           !attempt.nativePlacementSandbox &&
           manager.isPersisted() &&
@@ -186,9 +186,9 @@ export async function runEmbeddedAttemptExecutionPhase(
             : isModelCallActive())
         );
       },
-      prepare: () =>
+      saveShellCalls: () =>
         sessionRuntime.sessionManager.hasPendingToolResults?.()
-          ? toolBase.moveShellCalls
+          ? toolBase.moveShellCalls?.()
           : undefined,
       detach: () => {
         if (!sessionRuntime.detachBackgroundTranscript()) {
