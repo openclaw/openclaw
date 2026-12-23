@@ -243,6 +243,59 @@ describe("zai provider plugin", () => {
     }
   });
 
+  it.each([false, true])(
+    "validates effort inside the configured GLM template (direct %s)",
+    async (direct) => {
+      for (const supportedReasoningEfforts of [["low"], []]) {
+        const template = Object.freeze({ reasoning_effort: "low", preserve_thinking: true });
+        const capture = await createStreamCapture(
+          {
+            model: {
+              ...createGlm47Template(),
+              id: "glm-5.2",
+              compat: { thinkingFormat: "qwen-chat-template", supportedReasoningEfforts },
+            },
+            thinkingLevel: "high",
+            extraParams: { chat_template_kwargs: template },
+          },
+          direct,
+        );
+        const sent = capture(undefined, {
+          reasoning: "high",
+          onPayload: (payload) => {
+            Object.assign(payload as object, { chat_template_kwargs: template });
+          },
+        });
+        expect(sent).not.toHaveProperty("reasoning_effort");
+        expect(sent.chat_template_kwargs).toEqual({
+          enable_thinking: true,
+          preserve_thinking: true,
+          ...(supportedReasoningEfforts.length ? { reasoning_effort: "low" } : {}),
+        });
+      }
+    },
+  );
+
+  it("restores a configured disabled GLM switch after an in-place edit to an admitted turn", async () => {
+    const capture = await createStreamCapture({
+      model: {
+        ...createGlm47Template(),
+        id: "glm-5.2",
+        compat: { thinkingFormat: "qwen-chat-template", supportedReasoningEfforts: ["high"] },
+      },
+      thinkingLevel: "high",
+      extraParams: { chat_template_kwargs: { enable_thinking: false } },
+    });
+    const sent = capture(undefined, {
+      reasoning: "high",
+      onPayload: (payload) => {
+        Object.assign(payload as object, { chat_template_kwargs: { enable_thinking: true } });
+      },
+    });
+    expect(sent).toHaveProperty("chat_template_kwargs.enable_thinking", false);
+    expect(sent).not.toHaveProperty("reasoning_effort");
+  });
+
   it("keeps older GLM models' thinking binary", async () => {
     const provider = await registerSingleProviderPlugin(plugin);
     expect(

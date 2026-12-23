@@ -16,7 +16,6 @@ import {
 } from "openclaw/plugin-sdk/provider-model-shared";
 import {
   streamWithPayloadPatch,
-  setOpenAICompatibleThinkingSwitch,
   isOpenAICompatibleThinkingEnabled,
   normalizeOpenAICompatibleReasoningReplay,
   resolveOpenAICompatibleEffortTiers,
@@ -133,8 +132,21 @@ function wrapMiMoStream({
       return streamFn(model, context, options);
     }
     const level = options?.reasoning ?? thinkingLevel;
-    const { allowed, mapped, disabled, override, configuredThinking, configuredSwitch } =
-      resolveOpenAICompatibleEffortTiers(model, level, ["high", "max"], thinkingLevel, extraParams);
+    const {
+      allowed,
+      mapped,
+      disabled,
+      override,
+      configuredThinking,
+      configuredSwitch,
+      applySwitch,
+    } = resolveOpenAICompatibleEffortTiers(
+      model,
+      level,
+      ["high", "max"],
+      thinkingLevel,
+      extraParams,
+    );
     const overrideOff = override === "none" || override === "off";
     const configuredType = isRecord(configuredThinking) ? configuredThinking.type : undefined;
     const enabled =
@@ -168,11 +180,15 @@ function wrapMiMoStream({
         }
         if (!enabled) {
           delete payload.reasoning;
-          setOpenAICompatibleThinkingSwitch(payload, model, replayEnabled);
+        }
+        if (!enabled || configuredSwitch !== undefined) {
+          applySwitch(payload, replayEnabled);
         }
       },
       ({ reasoning_effort }) =>
-        !enabled || (reasoning_effort !== undefined && !accepts(reasoning_effort)),
+        !enabled ||
+        configuredSwitch !== undefined ||
+        (reasoning_effort !== undefined && !accepts(reasoning_effort)),
     );
   };
 }

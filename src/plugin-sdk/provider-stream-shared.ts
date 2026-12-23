@@ -429,20 +429,25 @@ export function resolveOpenAICompatibleEffortTiers<
   // The payload policy merges standalone template options first. A template
   // in extra_body replaces that whole object, even if it omits the switch.
   const template =
-    body?.chat_template_kwargs !== undefined
-      ? body.chat_template_kwargs
-      : (extraParams?.chat_template_kwargs ?? extraParams?.chatTemplateKwargs);
-  const switchValue =
-    format === "qwen"
-      ? body?.enable_thinking
-      : format === "qwen-chat-template"
-        ? asOptionalObjectRecord(template)?.enable_thinking
-        : undefined;
-  const configured = body?.reasoning_effort;
-  const override =
-    typeof configured === "string" && efforts?.includes(configured) !== false
-      ? configured
+    format === "qwen-chat-template"
+      ? asOptionalObjectRecord(
+          body?.chat_template_kwargs !== undefined
+            ? body.chat_template_kwargs
+            : (extraParams?.chat_template_kwargs ?? extraParams?.chatTemplateKwargs),
+        )
       : undefined;
+  const reasoning =
+    format === "together" || format === "openrouter"
+      ? asOptionalObjectRecord(body?.reasoning)
+      : undefined;
+  const switchValue =
+    format === "qwen" ? body?.enable_thinking : (template?.enable_thinking ?? reasoning?.enabled);
+  const configuredSwitch = typeof switchValue === "boolean" ? switchValue : undefined;
+  const admitted = (value: unknown) =>
+    typeof value === "string" && efforts?.includes(value) !== false ? value : undefined;
+  const configured = body?.reasoning_effort;
+  const override = admitted(configured);
+  const templateEffort = admitted(template?.reasoning_effort);
   const aliases = resolveOpenAIReasoningEffortMap(model);
   const readAlias = (key: typeof level) => {
     if (!key || key === "adaptive" || map?.[key] === null) {
@@ -472,34 +477,39 @@ export function resolveOpenAICompatibleEffortTiers<
     disabled,
     override,
     configuredThinking: body?.thinking,
-    configuredSwitch: typeof switchValue === "boolean" ? switchValue : undefined,
+    configuredSwitch,
     declared: efforts !== undefined,
+    // Reapply the switch in the format the proxy reads. A template can
+    // accept a configured effort even if no native tier is available.
+    applySwitch(payload: Record<string, unknown>, enabled: boolean) {
+      if (format === "qwen") {
+        payload.enable_thinking = enabled;
+        return;
+      }
+      delete payload.enable_thinking;
+      if (format === "qwen-chat-template") {
+        const updated: Record<string, unknown> = {
+          ...asOptionalObjectRecord(payload.chat_template_kwargs),
+          enable_thinking: enabled,
+        };
+        if (enabled && templateEffort) {
+          updated.reasoning_effort = templateEffort;
+        } else {
+          delete updated.reasoning_effort;
+        }
+        payload.chat_template_kwargs = updated;
+      } else if (
+        format === "together" ||
+        (format === "openrouter" && (configuredSwitch !== undefined || efforts?.length === 0))
+      ) {
+        const updated: Record<string, unknown> = { ...reasoning, enabled };
+        if (!enabled || !admitted(updated.effort)) {
+          delete updated.effort;
+        }
+        payload.reasoning = updated;
+      }
+    },
   };
-}
-
-/** @internal Apply the binary decision when the provider cannot send a scalar effort. */
-export function setOpenAICompatibleThinkingSwitch(
-  payload: Record<string, unknown>,
-  model: Pick<Model, "compat">,
-  enabled: boolean,
-) {
-  const format =
-    model.compat && "thinkingFormat" in model.compat ? model.compat.thinkingFormat : undefined;
-  if (format === "qwen") {
-    payload.enable_thinking = enabled;
-  } else {
-    delete payload.enable_thinking;
-  }
-  // The nested switch and scalar can survive a replacement of the entire
-  // payload. Preserve unrelated template controls, including replay settings.
-  if (format === "qwen-chat-template") {
-    const template: Record<string, unknown> = {
-      ...asOptionalObjectRecord(payload.chat_template_kwargs),
-      enable_thinking: enabled,
-    };
-    delete template.reasoning_effort;
-    payload.chat_template_kwargs = template;
-  }
 }
 
 /** @deprecated OpenAI-compatible provider stream helper; do not use from third-party plugins. */

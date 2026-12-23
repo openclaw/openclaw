@@ -485,6 +485,55 @@ it("keeps the proxy's binary off switch after a payload edit", async () => {
   expect(sent).toEqual({ enable_thinking: false, thinking: { type: "disabled" } });
 });
 
+it.each(["together", "openrouter"] as const)(
+  "keeps the configured MiMo switch in %s requests",
+  async (thinkingFormat) => {
+    const plugin = await getXiaomiProvider();
+    const model = {
+      ...mimoReasoningModel("mimo-v2.5"),
+      compat: { thinkingFormat, supportedReasoningEfforts: [] },
+    };
+    for (const enabled of [false, true]) {
+      const reasoning = Object.freeze({ enabled, exclude: true });
+      const stream = expectDefined(
+        plugin.wrapStreamFn?.({
+          provider: model.provider,
+          modelId: model.id,
+          thinkingLevel: "off",
+          extraParams: { extra_body: { reasoning } },
+          streamFn: async (wire, context, options) => {
+            const payload = buildOpenAICompletionsParams(wire, context, options);
+            const sent = (await options?.onPayload?.(payload, wire)) ?? payload;
+            expect(sent).toHaveProperty("reasoning", reasoning);
+            expect(sent).toHaveProperty("thinking.type", enabled ? "enabled" : "disabled");
+            expect(sent).not.toHaveProperty("reasoning_effort");
+            return createAssistantMessageEventStream();
+          },
+        }),
+        "MiMo proxy",
+      );
+      await stream(
+        model,
+        { messages: [] },
+        {
+          reasoning: "off",
+          onPayload: (body) => {
+            Object.assign(body as object, { reasoning });
+          },
+        },
+      );
+      await stream(
+        model,
+        { messages: [] },
+        {
+          reasoning: "off",
+          onPayload: () => ({ reasoning: { enabled: !enabled } }),
+        },
+      );
+    }
+  },
+);
+
 it.each(["enabled", "disabled"])(
   "uses the configured %s switch for MiMo replay on an off turn",
   async (type) => {

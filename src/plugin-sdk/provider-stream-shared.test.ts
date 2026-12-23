@@ -51,6 +51,7 @@ it("intersects declared aliases with every subset of account efforts", () => {
       compat: { reasoningEffortMap: { MAX: " xhigh " }, supportedReasoningEfforts },
     };
     expect(resolveOpenAICompatibleEffortTiers(row, "max", tiers)).toEqual({
+      applySwitch: expect.any(Function),
       declared: true,
       mapped: "xhigh",
       disabled: false,
@@ -58,6 +59,7 @@ it("intersects declared aliases with every subset of account efforts", () => {
     });
     const excluded = { ...row, thinkingLevelMap: { max: null, xhigh: null } };
     expect(resolveOpenAICompatibleEffortTiers(excluded, "max", tiers)).toEqual({
+      applySwitch: expect.any(Function),
       declared: true,
       mapped: undefined,
       disabled: false,
@@ -82,7 +84,39 @@ it("intersects declared aliases with every subset of account efforts", () => {
         tiers,
         "max",
       ),
-    ).toEqual({ mapped: undefined, disabled: true, allowed: ["high"], declared: true });
+    ).toEqual({
+      applySwitch: expect.any(Function),
+      mapped: undefined,
+      disabled: true,
+      allowed: ["high"],
+      declared: true,
+    });
+  }
+});
+
+it("keeps a configured template effort only for an enabled switch and an admitting account", () => {
+  const tiers = ["low", "high", "xhigh"] as const;
+  const template = Object.freeze({ reasoning_effort: "low", preserve_thinking: false });
+  for (let mask = 0; mask < 1 << tiers.length; mask++) {
+    const supportedReasoningEfforts = tiers.filter((_, i) => mask & (1 << i));
+    const plan = resolveOpenAICompatibleEffortTiers(
+      { compat: { thinkingFormat: "qwen-chat-template", supportedReasoningEfforts } },
+      "high",
+      tiers,
+      "high",
+      { chat_template_kwargs: template },
+    );
+    for (const enabled of [true, false]) {
+      const payload = { chat_template_kwargs: template };
+      plan.applySwitch(payload, enabled);
+      expect(payload.chat_template_kwargs).toEqual({
+        enable_thinking: enabled,
+        preserve_thinking: false,
+        ...(enabled && supportedReasoningEfforts.includes("low")
+          ? { reasoning_effort: "low" }
+          : {}),
+      });
+    }
   }
 });
 
