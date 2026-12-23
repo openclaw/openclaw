@@ -557,14 +557,12 @@ function withTranscriptContextSnapshot<T>(
                   .select([
                     "seq",
                     transcriptEventModelNavigationSql(database.db).as("navigation_json"),
-                    (selection.kind === "model"
-                      ? transcriptEventModelBytesSql(database.db)
-                      : sql.lit(0)
-                    ).as("model_bytes"),
-                    (selection.kind === "model"
-                      ? transcriptEventRetainedModelBytesSql(database.db)
-                      : sql.lit(null)
-                    ).as("retained_bytes"),
+                    (limits ? transcriptEventModelBytesSql(database.db) : sql.lit(0)).as(
+                      "model_bytes",
+                    ),
+                    (limits ? transcriptEventRetainedModelBytesSql(database.db) : sql.lit(null)).as(
+                      "retained_bytes",
+                    ),
                   ])
                   .orderBy("seq", "asc");
             for (const row of iterateSqliteQuerySync(database.db, query)) {

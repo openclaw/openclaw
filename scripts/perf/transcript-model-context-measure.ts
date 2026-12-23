@@ -42,12 +42,15 @@ const { values } = parseArgs({
 assert(values.output, "--output is required and must be a new directory");
 assert(values.mode === "timing" || values.mode === "allocation", "Invalid --mode");
 const { reader } = values;
-assert(reader === "model" || reader === "messages" || reader === "seed", "Invalid --reader");
+assert(
+  reader === "model" || reader === "unbounded" || reader === "messages" || reader === "seed",
+  "Invalid --reader",
+);
 const iterations = Number(values.iterations);
 const sessions = Number(values.sessions);
 const turns = Number(values.turns);
 const prefixTurns = Number(values["compacted-prefix-turns"]);
-if (reader !== "model" && prefixTurns > 0) {
+if ((reader === "messages" || reader === "seed") && prefixTurns > 0) {
   assert.equal(
     Boolean(values["owner-file"]),
     Boolean(values["navigation-file"]),
@@ -233,6 +236,9 @@ function read(scope: (typeof scopes)[number]) {
   }
   if (reader === "seed") {
     return readSessionTranscriptContextSeed(scope, seed).messages;
+  }
+  if (reader === "unbounded") {
+    return readSessionTranscriptModelContext(scope).events;
   }
   return readSessionTranscriptModelContext(scope, undefined, limits).events;
 }

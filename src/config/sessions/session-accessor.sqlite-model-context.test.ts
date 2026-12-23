@@ -31,6 +31,7 @@ import {
 } from "./session-accessor.sqlite-scope.js";
 import { touchTranscriptMutationInTransaction } from "./session-accessor.sqlite-transcript-state.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
+import { readModelContextNavigationPages } from "./session-model-context-pages.js";
 
 async function seedScope(state: { statePath(name: string): string }, sessionId: string) {
   const scope = {
@@ -42,6 +43,42 @@ async function seedScope(state: { statePath(name: string): string }, sessionId: 
   await upsertSessionEntryCore(scope, { sessionId, updatedAt: 1 });
   return scope;
 }
+
+it("keeps only exceptional navigation rows on full reads and all sizes on bounded reads", () =>
+  withOpenClawTestState({ label: "context-navigation-rows" }, async (state) => {
+    const scope = await seedScope(state, "navigation-rows");
+    const database = openOpenClawAgentDatabase(
+      toDatabaseOptions(resolveSqliteTranscriptScope(scope)),
+    ).db;
+    const row = (seq: number) => ({
+      entry: {
+        seq,
+        id: `entry-${seq}`,
+        parentId: seq === 0 ? null : `entry-${seq - 1}`,
+        timestamp: "2026-01-01T00:00:00.000Z",
+        type: "message" as const,
+        message: { role: "user" as const, content: "hello", timestamp: seq },
+      },
+      bytes: 10,
+      withoutCheckpointBytes: 8,
+    });
+    const rows = [row(0), { ...row(1), exceptional: true as const }, row(2)];
+    const read = (maxEvents?: number) =>
+      readModelContextNavigationPages({
+        database,
+        navigationWriteRevision: undefined,
+        sessionId: scope.sessionId,
+        version: { generation: null, rawSeq: 2, updatedAt: 1 },
+        through: 2,
+        maxEvents,
+        readRows: () => rows,
+      });
+
+    const full = read();
+    expect(full.entries.map((entry) => entry.seq)).toEqual([0, 1, 2]);
+    expect([...full.rows.values()]).toEqual([rows[1]]);
+    expect([...read(2).rows.values()]).toEqual(rows);
+  }));
 
 it("streams long full-fidelity contexts and closes early readers", () =>
   withOpenClawTestState({ label: "context-payload-cursors" }, async (state) => {
@@ -267,6 +304,33 @@ it("keeps stored and subsequent model contexts detached from caller mutations", 
       ),
     ).toBe(serialized);
     expect(JSON.stringify(loadTranscriptEventsSync(scope))).toBe(stored);
+  }));
+
+it("measures model payloads only when the context has limits", () =>
+  withOpenClawTestState({ label: "context-payload-sizes" }, async (state) => {
+    const scope = await seedScope(state, "payload-sizes");
+    await appendTranscriptMessage(scope, {
+      message: { role: "user", content: "hello", timestamp: 1 },
+    });
+    const sql = observeHostDataSql();
+    const sizeQueries = () =>
+      sql.queries.filter(
+        (query) => query.includes("model_bytes") && query.includes("octet_length"),
+      );
+    try {
+      const full = readSessionTranscriptModelContext(scope);
+      expect(full.events.at(-1)).toMatchObject({ message: { content: "hello" } });
+      expect(sizeQueries()).toHaveLength(0);
+
+      const bounded = readSessionTranscriptModelContext(scope, undefined, {
+        maxBytes: 4096,
+        maxEvents: 1,
+      });
+      expect(bounded.events).toEqual(full.events);
+      expect(sizeQueries().length).toBeGreaterThan(0);
+    } finally {
+      sql.restore();
+    }
   }));
 
 it("reuses only unchanged model context without page receipts", () =>

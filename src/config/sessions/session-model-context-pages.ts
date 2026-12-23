@@ -414,10 +414,16 @@ export function readModelContextNavigationPages(params: {
     appendParentId = leafId;
     anchorFound = true;
   } else {
-    for (const row of readRows(-1, through)) {
-      rows.set(row.entry.seq, row);
+    function* readEntries() {
+      for (const row of readRows(-1, through)) {
+        // Full reads only look up rows that need projection outside SQL.
+        if (maxEvents !== undefined || row.exceptional) {
+          rows.set(row.entry.seq, row);
+        }
+        yield row.entry;
+      }
     }
-    const tree = scanSessionTranscriptTree(Array.from(rows.values(), (row) => row.entry));
+    const tree = scanSessionTranscriptTree(readEntries());
     const branch = selectSessionTranscriptTreePathNodes(tree, anchorId ?? tree.leafId).map(
       ({ entry, parentId }) => {
         entry.parentId = parentId;
