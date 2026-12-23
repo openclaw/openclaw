@@ -1520,7 +1520,12 @@ describe("createTelegramBot", () => {
     try {
       await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
       const messageHandler = getMessageHandler();
-      for (const [index, { text, forwarded, sentAfterSeconds }] of messages.entries()) {
+      for (const [index, message] of messages.entries()) {
+        const {
+          text,
+          forwarded,
+          sentAfterSeconds,
+        }: { text: string; forwarded?: boolean; sentAfterSeconds?: number } = message;
         const replay = await dispatchSpooledPrivateText(messageHandler, {
           updateId: 8711 + index,
           messageId: 8711 + index,
