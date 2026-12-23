@@ -157,7 +157,7 @@ describe("generated SQLite schema catalogs", () => {
   it("keeps the pre-cleanup agent catalog readable after a build swap", () => {
     // Continuation (karmaterminal): the fork's v50 layout before both additions; upstream's own
     // pre-cleanup v48 layout hashes to c4271ef2….
-    const hash = "88156a45f09c1523190a19eac684b50fb3cc2328014b670dd4e5f01adb809291";
+    const hash = "c6f979bbc73b1aa00bf901114c9acbc1a373bd93f599462bfd59e55db4bc445a";
     const preIndex = readGeneratedSqliteFingerprint(AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX);
     expect(preIndex).toBeDefined();
     expect(readSqliteAgentFingerprint(hash)?.fingerprint).toBe(preIndex?.fingerprint);
