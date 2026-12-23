@@ -138,8 +138,10 @@ To see a sign-in card in chat, connect to the Gateway as an administrator. The G
 must offer the Browser panel. Access to a browser dashboard alone isn’t enough.
 
 Ask your agent to use the host browser’s managed `openclaw` profile or a supported
-Chromium profile attached over CDP. Tabs routed through a paired node, sandbox tabs,
-dashboard tabs, Chrome extension tabs and Chrome MCP tabs don’t support sign-in requests.
+Chromium profile attached over CDP. Only a locally managed browser can offer a username
+and password form on the card. With remote CDP or attach-only profiles, sign in on the
+page instead. Paired browser nodes, sandboxes, dashboards, Chrome extension tabs and
+Chrome MCP tabs don’t support sign-in requests.
 
 1. Check the domain on the card.
 2. If the card has a form, enter your details and choose **Sign in**. The Gateway processes
