@@ -140,7 +140,10 @@ export function resolveTransientCronRetryDecision(params: {
       reason: "aborted",
     };
   }
-  if (params.errorClassification?.kind === "permanent") {
+  if (
+    params.errorClassification?.kind === "permanent" ||
+    params.errorClassification?.kind === "runtime-replacement"
+  ) {
     return {
       retryable: false,
       consecutiveErrors: params.consecutiveErrors ?? 0,

@@ -155,7 +155,10 @@ export type CronRunDiagnostic = CronRunDiagnostics["entries"][number];
 
 export type CronRunDiagnostics = NonNullable<CronRunLogWireEntry["diagnostics"]>;
 
+type CronRuntimeReplacementFailure = { kind: "runtime-replacement"; timedOut: boolean };
+
 export type CronRunErrorClassification =
+  | CronRuntimeReplacementFailure
   | { kind: "reason"; reason: FailoverReason }
   | { kind: "permanent"; recovery?: "schedule" | "enable" }
   | { kind: "session-conflict" }
@@ -163,6 +166,7 @@ export type CronRunErrorClassification =
   | { kind: "aborted" };
 
 export type CronFailureNotificationDetail =
+  | CronRuntimeReplacementFailure
   | { kind: "invalid-target" }
   | { kind: "scheduler-execution-deadline" }
   | { kind: "command-exit"; exitCode: number }

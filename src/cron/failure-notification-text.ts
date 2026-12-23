@@ -101,6 +101,14 @@ export function cronFailureDetailLines(
     legacySetupTimeout?: boolean;
   } = {},
 ): readonly string[] {
+  if (failureNotificationDetail?.kind === "runtime-replacement") {
+    return [
+      failureNotificationDetail.timedOut
+        ? "The agent could not start because the Gateway took too long to finish reloading."
+        : "The agent could not start because the Gateway reload failed.",
+      "Check the Gateway logs and automation history before running it again.",
+    ];
+  }
   const schedulerDeadline = failureNotificationDetail?.kind === "scheduler-execution-deadline";
   if (
     errorReason === "timeout" &&

@@ -11,6 +11,7 @@ import {
   markCronJobActive,
   requestActiveCronJobCancellation,
 } from "../active-jobs.js";
+import { cronFailureDetailLines } from "../failure-notification-text.js";
 import { resolveCronRecoveryFailureDetail } from "../isolated-agent/run-finalize.js";
 import { readCronRunRecordsForTests } from "../run-history.test-support.js";
 import { saveCronStore } from "../store.js";
@@ -739,9 +740,14 @@ it.each(["setup", "replacement"] as const)(
         triggerEval: { fired: true },
         errorClassification:
           budget === "replacement"
-            ? { kind: "permanent", recovery: "schedule" }
+            ? { kind: "runtime-replacement", timedOut: true }
             : { kind: "reason", reason: "timeout" },
       });
+      if (budget === "replacement") {
+        expect(
+          cronFailureDetailLines(undefined, (await run).failureNotificationDetail)[0],
+        ).toContain("took too long");
+      }
       expect(prepare).toHaveBeenCalledOnce();
     } finally {
       release.resolve();
