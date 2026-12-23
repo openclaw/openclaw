@@ -90,10 +90,10 @@ describe.skipIf(!hasBrowserLayout)("spinner art", () => {
       expect(
         frames.map(({ computedOffset, easing, opacity }) => [computedOffset, easing, opacity]),
       ).toEqual([
-        [0, "steps(8)", "1"],
-        [0.2, "steps(8)", "1"],
-        [0.45, "steps(8)", "0.55"],
-        [0.75, "steps(8)", "0.55"],
+        [0, "steps(6)", "1"],
+        [0.25, "steps(6)", "1"],
+        [0.5, "steps(6)", "0.4"],
+        [0.75, "steps(6)", "0.4"],
         [1, "ease", "1"],
       ]);
     }

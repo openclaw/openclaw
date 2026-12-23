@@ -29,7 +29,7 @@
 }
 
 .chat-reading-indicator--brand {
-  animation: chatWorkingDotPulse 1.2s steps(5, end) infinite;
+  animation: chatWorkingDotPulse 1.2s steps(3, end) infinite;
 
   & openclaw-theme-brand-icon {
     width: 18px;
@@ -45,15 +45,15 @@
     height: 4px;
     border-radius: 50%;
     background: var(--accent);
-    animation: chatWorkingDotPulse 1.2s steps(5, end) infinite;
+    animation: chatWorkingDotPulse 1.2s steps(3, end) infinite;
   }
 
   & > span:nth-child(2) {
-    animation-delay: 120ms;
+    animation-delay: 200ms;
   }
 
   & > span:nth-child(3) {
-    animation-delay: 240ms;
+    animation-delay: 400ms;
   }
 }
 
@@ -130,14 +130,12 @@ button.chat-working-indicator__subagents {
   height: 18px;
   fill: currentColor;
   stroke: none;
-  animation: chatWorkingClawFlex var(--claw-cycle) steps(4, end) infinite;
-  will-change: transform;
 
   & .claw-icon__jaw {
     transform-box: view-box;
     transform-origin: 8.6px 11px;
     transform: rotate(-10deg);
-    animation: chatWorkingClawSnip var(--claw-cycle) steps(4, end) infinite;
+    animation: chatWorkingClawSnip var(--claw-cycle) steps(1, end) infinite;
     will-change: transform;
   }
 }
@@ -264,11 +262,9 @@ button.chat-working-indicator__subagents {
 .chat-reading-indicator--curious svg,
 .chat-reading-indicator--omnom svg,
 .chat-reading-indicator--fakeout svg {
-  animation:
-    chatWorkingClawFlex var(--claw-cycle) steps(4, end) infinite,
-    var(--claw-surprise-body) var(--claw-surprise-duration, 1.2s)
-      var(--claw-surprise-body-easing, ease-out) var(--claw-surprise-delay)
-      var(--claw-surprise-count, 1);
+  animation: var(--claw-surprise-body) var(--claw-surprise-duration, 1.2s)
+    var(--claw-surprise-body-easing, ease-out) var(--claw-surprise-delay)
+    var(--claw-surprise-count, 1);
 }
 
 .chat-reading-indicator--flurry svg .claw-icon__jaw,
@@ -281,7 +277,7 @@ button.chat-working-indicator__subagents {
 .chat-reading-indicator--omnom svg .claw-icon__jaw,
 .chat-reading-indicator--fakeout svg .claw-icon__jaw {
   animation:
-    chatWorkingClawSnip var(--claw-cycle) steps(4, end) infinite,
+    chatWorkingClawSnip var(--claw-cycle) steps(1, end) infinite,
     var(--claw-surprise-jaw) var(--claw-surprise-duration, 1.2s) ease-out var(--claw-surprise-delay)
       var(--claw-surprise-count, 1);
 }

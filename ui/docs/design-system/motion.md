@@ -62,9 +62,12 @@ Opt-in decorative motion that should vanish entirely belongs inside `@media (pre
 
 Work can run for minutes, so its marks must cost almost nothing while nobody touches the page.
 
-- **Ring:** a full circle, or the outline around a shared session's avatars, that breathes with `run-breathe`. `components.css` owns the keyframe and the list of marks that use it. The fade moves in steps and rests between them, so the browser redraws a few times a second instead of on every display refresh. `ui/src/lib/run-animation-sync.ts` starts every ring at the same point, so ten rings share the redraws of one. Do not set a duration per surface. A queued ring is still and `--muted`.
+- **Ring:** a full circle, or the outline around a shared session's avatars, that breathes with `run-breathe`. `components.css` owns the keyframe and the list of marks that use it. The fade moves in steps of 200ms and rests between them. All rings share one phase, so ten rings share the redraws of one. Do not set a duration per surface. A queued ring is still and `--muted`.
 - **Label:** `.text-shimmer` shows the text in `--text`, without motion. Apply it conditionally from the state that means work is active.
-- **Claw, dots and activity pills:** animated in steps for the same reason. Dots start whole steps apart, so they change together.
+- **Claw:** one snap every 2.4s, in three poses held for whole 200ms steps while the ring fades, so both share their redraws.
+- **Dots and activity pills:** animated in steps too. Dots start whole steps apart, so they change together.
+
+Write an endless animation with `steps()` for every part that moves, with steps of 200ms or longer that start on a multiple of 200ms. `ui/src/lib/run-animation-sync.ts` then moves it from one shared timer, only when its look changes. Left to CSS, even a stepped animation wakes the browser on every display refresh, 120 times a second on many laptops.
 
 Loading spinners (`btn-spinner-spin`) are for short waits only. Animate `opacity` or `transform`, never `background-position` or `stroke-dashoffset`: those restyle and repaint on every frame.
 
@@ -79,7 +82,7 @@ Loading spinners (`btn-spinner-spin`) are for short waits only. Animate `opacity
 | Name                   | File              | Duration                        | Purpose                                                                                          |
 | ---------------------- | ----------------- | ------------------------------- | ------------------------------------------------------------------------------------------------ |
 | `shimmer`              | `base.css`        | `--skeleton-duration`, infinite | `.skeleton::after` transform; compositor-only, locked by `ui/src/styles/shimmer.browser.test.ts` |
-| `run-breathe`          | `components.css`  | 2.8s, infinite                  | Active-work rings; stepped opacity, locked by `ui/src/styles/spinner-art.browser.test.ts`        |
+| `run-breathe`          | `components.css`  | 4.8s, infinite                  | Active-work rings; stepped opacity, locked by `ui/src/styles/spinner-art.browser.test.ts`        |
 | Composer border/shadow | `chat/layout.css` | 100ms (`--duration-fast`)       | Focus ring on input area                                                                         |
 | Workboard card glass   | `workboard.css`   | —                               | Static (no animation)                                                                            |
 | Dreams diary reveal    | `dreams.css`      | 1.4s, cubic-bezier              | Entry reveal keyframe with blur-to-clear effect                                                  |

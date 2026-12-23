@@ -3321,7 +3321,7 @@ openclaw-tooltip:last-child > .refresh-button,
   .chat-details-subagents__spinner,
   .chat-processes__spinner::before,
   .subagents-desktop__spinner::before {
-    animation: run-breathe 2.8s infinite;
+    animation: run-breathe 4.8s infinite;
   }
 }
 
@@ -3369,15 +3369,15 @@ openclaw-tooltip:last-child > .refresh-button,
 
 @keyframes run-breathe {
   0%,
-  20% {
+  25% {
     opacity: 1;
-    animation-timing-function: steps(8, end);
+    animation-timing-function: steps(6, end);
   }
 
-  45%,
+  50%,
   75% {
-    opacity: 0.55;
-    animation-timing-function: steps(8, end);
+    opacity: 0.4;
+    animation-timing-function: steps(6, end);
   }
 
   100% {
@@ -3594,24 +3594,17 @@ openclaw-tooltip:last-child > .refresh-button,
 
 @keyframes chatWorkingClawSnip {
   0%,
-  6%,
-  42%,
+  91.6667%,
   100% {
     transform: rotate(-10deg);
   }
 
-  10% {
+  58.3333% {
     transform: rotate(-26deg);
   }
 
-  16%,
-  32% {
+  75% {
     transform: rotate(4deg);
-  }
-
-  22%,
-  26% {
-    transform: rotate(-24deg);
   }
 }
 
