@@ -45,7 +45,10 @@ it.each(
       }),
       release: vi.fn(),
     })
-    .mockResolvedValueOnce({ response: new Response("asset"), release: vi.fn() });
+    .mockResolvedValueOnce({
+      response: new Response("asset", { headers: { "content-type": "application/octet-stream" } }),
+      release: vi.fn(),
+    });
   await withTempDir("comfy-workflow-input-", async (dir) => {
     const workflowPath = path.join(dir, "workflow.json");
     await fs.writeFile(
