@@ -27,6 +27,7 @@ import { createProcessSessionFixture } from "./bash-process-registry.test-helper
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { createProcessTool } from "./bash-tools.process.js";
 import { followMcpTaskInBackground } from "./mcp-task-background.js";
+import { createFollowedMcpTask } from "./mcp-task.js";
 import { resolveReplyExpectation } from "./reply-completion.js";
 import { createAgentRunRestartAbortError } from "./run-termination.js";
 
@@ -158,4 +159,27 @@ it("requires a reply from a silent turn that collects a finished job", async () 
   };
   expect(await replyAfterReading("command")).toBe("optional");
   expect(await replyAfterReading("mcp-job", true)).toBe("result-required");
+});
+
+it.each([
+  ["cancelled", true],
+  ["working", false],
+] as const)("takes a cancelled job as stopped only when it reports %s", async (status, stopped) => {
+  vi.useFakeTimers();
+  try {
+    const task = createFollowedMcpTask({
+      handle: { taskId: "job", status: "working" },
+      get: async () => ({ taskId: "job", status }),
+      cancel: async () => {},
+      retired: new AbortController().signal,
+    });
+    const outcome = task.cancel().then(
+      () => true,
+      () => false,
+    );
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await outcome).toBe(stopped);
+  } finally {
+    vi.useRealTimers();
+  }
 });

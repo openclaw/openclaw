@@ -885,7 +885,7 @@ function createServerMcpRuntime(
         return await followed.settle({ signal });
       } catch (error) {
         if (signal?.aborted) {
-          await runInDetachedAsyncContext(() => followed.cancel()).catch(() => undefined);
+          await runInDetachedAsyncContext(() => requestTask("tasks/cancel")).catch(() => undefined);
         }
         throw error;
       }

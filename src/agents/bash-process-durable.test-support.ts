@@ -971,12 +971,18 @@ void it("reports each wake-armed ordinary command a restart lost, once, with wha
         );
         assert.match(await notice(stopped), /was stopped when the Gateway shut down/);
         assert.match(await notice(sandboxed), /It may still be running/);
-        while ((await store.list()).length > 0) {
+        const savedNotices = async () =>
+          JSON.stringify(
+            await listSessionPendingInputs({ agentId: "main", sessionKey, sessionId }),
+          );
+        for (let i = 0; i < 1_000 && !(await savedNotices()).includes('"mcpTask":"lost"'); i++) {
           await delay(10);
         }
-        const saved = await listSessionPendingInputs({ agentId: "main", sessionKey, sessionId });
-        assert.match(JSON.stringify(saved), /MCP job .* may have finished it/);
-        assert.match(JSON.stringify(saved), /"mcpTask":"lost"/);
+        assert.match(await savedNotices(), /MCP job .* may have finished it/);
+        assert.match(await savedNotices(), /"mcpTask":"lost"/);
+        for (let i = 0; i < 1_000 && getFinishedSession(mcpJob.id); i++) {
+          await delay(10);
+        }
         assert.equal(getFinishedSession(mcpJob.id), undefined);
         assert.equal(
           peekSystemEventEntries(sessionKey).filter(

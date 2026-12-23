@@ -122,7 +122,7 @@ export async function followMcpTaskInBackground(
       stopController.abort();
       await settlement;
       return session.cleanupUncertain
-        ? { status: "uncertain", reason: "the MCP server did not confirm the cancellation" }
+        ? { status: "uncertain", reason: "the MCP server did not confirm that the job stopped" }
         : { status: "stopped" };
     },
   };
@@ -206,12 +206,17 @@ export async function followMcpTaskInBackground(
         if (stopController.signal.aborted) {
           try {
             await task.cancel();
-            await finish(failure("The MCP server accepted the cancellation.", "manual-cancel"));
+            await finish(
+              failure(
+                "The MCP server confirmed that the job is no longer running.",
+                "manual-cancel",
+              ),
+            );
           } catch (cancelError) {
             session.cleanupUncertain = true;
             await finish(
               failure(
-                `The MCP server did not confirm the cancellation, so the task may still be running: ${redactMcpDiagnosticError(cancelError)}`,
+                `The MCP server did not confirm that the job stopped, so it may still be running: ${redactMcpDiagnosticError(cancelError)}`,
               ),
             );
           }

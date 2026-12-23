@@ -265,7 +265,7 @@ it("follows a call the server turns into a task and cancels it when the caller s
   const handler = createMcpHandler(
     () => {
       const server = new McpServer({ name: "task-fixture", version: "1.0.0" });
-      for (const name of ["finishes", "endless", "asks"]) {
+      for (const name of ["finishes", "endless", "asks", "refuses", "ordinary"]) {
         server.registerTool(name, {}, async () => ({ content: [] }));
       }
       return server;
@@ -283,9 +283,14 @@ it("follows a call the server turns into a task and cancels it when the caller s
       seen.push(`${method} ${target}`);
       const { id } = (await request.json()) as { id: number };
       const task = { taskId: target, status: "working", ttlMs: null, pollIntervalMs: 1 };
+      if (method === "tasks/get" && target === "refuses") {
+        return new Response("no access", { status: 403 });
+      }
       const outcome =
         method === "tools/call"
-          ? { ...task, resultType: "task" }
+          ? target === "ordinary"
+            ? { content: [], _meta: { "openclaw/mcpTask": task } }
+            : { ...task, resultType: "task" }
           : target === "finishes"
             ? {
                 ...task,
@@ -310,6 +315,8 @@ it("follows a call the server turns into a task and cancels it when the caller s
   await expect(runtime.callTool("fixture", "asks", {})).rejects.toMatchObject({
     code: SdkErrorCode.UnsupportedResultType,
   });
+  await expect(runtime.callTool("fixture", "refuses", {})).rejects.toThrow(/lost track/);
+  await expect(runtime.callTool("fixture", "ordinary", {})).resolves.toMatchObject({ content: [] });
   const abort = new AbortController();
   const stopped = expect(
     runWithSessionMcpRequestSignal(abort.signal, () => runtime.callTool("fixture", "endless", {})),
@@ -321,6 +328,8 @@ it("follows a call the server turns into a task and cancels it when the caller s
     "tools/call finishes",
     "tools/call asks",
     "tasks/cancel asks",
+    "tools/call refuses",
+    "tools/call ordinary",
     "tools/call endless",
     "tasks/cancel endless",
   ]);

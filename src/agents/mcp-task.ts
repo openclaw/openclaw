@@ -1,5 +1,8 @@
+import { randomUUID } from "node:crypto";
 import {
   ProtocolError,
+  ProtocolErrorCode,
+  SdkHttpError,
   type CallToolResult,
   type JSONRPCMessage,
   type StandardSchemaV1,
@@ -12,10 +15,11 @@ import type { McpFollowedTask } from "./agent-bundle-mcp-types.js";
 import { McpSessionInputRefusalError, redactMcpDiagnosticError } from "./mcp-error.js";
 import { mcpCallToolResultSchema } from "./mcp-sdk-compatibility.js";
 
-const TASK_META_KEY = "openclaw/mcpTask";
+const TASK_META_KEY = `openclaw/mcpTask:${randomUUID()}`;
 const DEFAULT_POLL_INTERVAL_MS = 2_000;
 const MIN_POLL_INTERVAL_MS = 500;
 const UNREACHABLE_SERVER_GRACE_MS = 5 * 60_000;
+const CANCEL_CONFIRMATION_MS = 5_000;
 
 const mcpTaskSchema = z.looseObject({
   taskId: z.string().min(1),
@@ -72,6 +76,12 @@ async function readCompletedTask(
   return parsed.value;
 }
 
+function isRefusal(error: unknown): boolean {
+  return error instanceof SdkHttpError
+    ? error.status === 401 || error.status === 403
+    : error instanceof ProtocolError && error.code !== ProtocolErrorCode.InternalError;
+}
+
 export function createFollowedMcpTask(params: {
   handle: McpTask;
   get: (signal?: AbortSignal) => Promise<McpTask>;
@@ -80,11 +90,17 @@ export function createFollowedMcpTask(params: {
   assertCurrent?: () => void;
   validateResult?: (result: CallToolResult) => void;
 }): McpFollowedTask<CallToolResult> {
-  const cancel = async () => {
-    await params.cancel();
-  };
   return {
-    cancel,
+    async cancel() {
+      await params.cancel();
+      const deadline = monotonicNow() + CANCEL_CONFIRMATION_MS;
+      while (["working", "input_required"].includes((await params.get()).status)) {
+        if (monotonicNow() >= deadline) {
+          throw new Error("the server accepted the request but still reports the job as running");
+        }
+        await sleepWithAbort(MIN_POLL_INTERVAL_MS);
+      }
+    },
     async settle(options) {
       const { signal, onStatus } = options ?? {};
       const ended = signal ? AbortSignal.any([signal, params.retired]) : params.retired;
@@ -95,7 +111,7 @@ export function createFollowedMcpTask(params: {
         try {
           params.assertCurrent?.();
         } catch (error) {
-          await cancel().catch(() => undefined);
+          await params.cancel().catch(() => undefined);
           throw error;
         }
         if (task.statusMessage && task.statusMessage !== reported) {
@@ -112,7 +128,7 @@ export function createFollowedMcpTask(params: {
           case "cancelled":
             throw new Error("The MCP task was cancelled on the server");
           case "input_required":
-            await cancel().catch(() => undefined);
+            await params.cancel().catch(() => undefined);
             throw new McpSessionInputRefusalError(
               Object.values(task.inputRequests ?? {})[0]?.method ?? "unknown",
             );
@@ -130,7 +146,7 @@ export function createFollowedMcpTask(params: {
           unreachableSince ??= monotonicNow();
           if (
             params.retired.aborted ||
-            (error instanceof ProtocolError && error.code === -32602) ||
+            isRefusal(error) ||
             monotonicNow() - unreachableSince >= UNREACHABLE_SERVER_GRACE_MS
           ) {
             throw new McpTaskLostError(
