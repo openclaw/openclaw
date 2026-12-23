@@ -1462,7 +1462,7 @@ EOF
        wget() { exit 91; }
        install_openclaw_from_git() { exit 92; }
        check_existing_openclaw() { return 1; }
-       parse_args --install-method git --dry-run --no-prompt ${flags}
+       parse_args --runtime node --install-method git --dry-run --no-prompt ${flags}
        main`,
       {
         OPENCLAW_GIT_DIR: undefined,
