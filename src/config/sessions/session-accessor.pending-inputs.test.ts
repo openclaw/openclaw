@@ -867,6 +867,19 @@ it("fences authority loss after an await without overriding the owner's terminal
   });
 });
 
+it("keeps a restart-preserved input queued when its live owner retires", async () => {
+  const receipt = await stage("restart-preserved");
+  const captured = await captureSessionQueuedInputsForRestart(scope(), [scope()]);
+  expect(captured.queuedInputIds).toEqual([receipt.inputId]);
+  captured.preserve();
+  rotateAgentEventLifecycleGeneration();
+  await receipt.settled?.();
+  await closeOpenClawAgentDatabasesAsync();
+  closeOpenClawAgentDatabasesForTest();
+  expect(() => receipt.run(() => {})).toThrow(SessionPendingInputCustodyError);
+  expect(await readPending(receipt.inputId)).toMatchObject({ state: "queued" });
+});
+
 it.each(["receipt-entry", "persistence-only"] as const)(
   "retires current-process custody on lifecycle rotation and fences %s after reopening",
   async (entry) => {
