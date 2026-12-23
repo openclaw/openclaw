@@ -3,8 +3,8 @@ import { asOptionalRecord, readStringField } from "@openclaw/normalization-core/
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { inspectTlsCertificateError } from "../infra/tls-certificate-errors.js";
-import { CLAUDE_FIVE_HOUR_LIMIT_CODE } from "./claude-cli-usage-limit.js";
 import { extractHttpResponseBody } from "./http-error-response.js";
+import { CLAUDE_FIVE_HOUR_LIMIT_CODE } from "./provider-run-failure-shape.js";
 const ERROR_PAYLOAD_PREFIX_RE =
   /^(?:error|(?:[a-z][\w-]*\s+)?api\s*error|apierror|openai\s*error|anthropic\s*error|gateway\s*error|codex\s*error)(?:\s+\d{3})?[:\s-]+/i;
 const HTTP_STATUS_DELIMITER_RE = /(?:\s*:\s*|\s+)/;

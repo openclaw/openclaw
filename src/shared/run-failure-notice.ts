@@ -1,8 +1,7 @@
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { CLAUDE_FIVE_HOUR_LIMIT_CODE } from "./claude-cli-usage-limit.js";
 import { plainTextProviderRejection } from "./provider-rejection-text.js";
-import { OVERRIDE_CODES } from "./provider-run-failure-shape.js";
+import { CLAUDE_FIVE_HOUR_LIMIT_CODE, OVERRIDE_CODES } from "./provider-run-failure-shape.js";
 
 export const RUN_FAILURE_FALLBACK_SUMMARY = "Your request couldn't be completed.";
 

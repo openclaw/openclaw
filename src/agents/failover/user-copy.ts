@@ -18,10 +18,8 @@ import {
   parseApiErrorPayload,
   readGatewayCredentialFailure,
 } from "../../shared/assistant-error-format.js";
-import {
-  CLAUDE_FIVE_HOUR_LIMIT_CODE,
-  readStandaloneClaudeLimitReset,
-} from "../../shared/claude-cli-usage-limit.js";
+import { readStandaloneClaudeLimitReset } from "../../shared/claude-cli-usage-limit.js";
+import { CLAUDE_FIVE_HOUR_LIMIT_CODE } from "../../shared/provider-run-failure-shape.js";
 import { formatExecDeniedUserMessage } from "../exec-approval-result.js";
 import { resolveProviderDisplayName } from "../provider-display-name.js";
 import {

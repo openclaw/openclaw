@@ -1,12 +1,10 @@
 import { createMemo, onSettled, Show } from "solid-js";
-import {
-  CLAUDE_FIVE_HOUR_LIMIT_CODE,
-  readStandaloneClaudeLimitReset,
-} from "../../../../../src/shared/claude-cli-usage-limit.js";
+import { readStandaloneClaudeLimitReset } from "../../../../../src/shared/claude-cli-usage-limit.js";
 import {
   describeRunFailureRecovery,
   ERROR_DETAILS_SEPARATOR,
 } from "../../../../../src/shared/provider-run-failure-presentation.js";
+import { CLAUDE_FIVE_HOUR_LIMIT_CODE } from "../../../../../src/shared/provider-run-failure-shape.js";
 import {
   HARNESS_UPDATE_REQUIRED_CODE,
   requestedFailureRecoveries,

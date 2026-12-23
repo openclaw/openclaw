@@ -1,10 +1,8 @@
 import { isFutureDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { isAbortError } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import {
-  CLAUDE_FIVE_HOUR_LIMIT_CODE,
-  readStandaloneClaudeLimitReset,
-} from "../../shared/claude-cli-usage-limit.js";
+import { readStandaloneClaudeLimitReset } from "../../shared/claude-cli-usage-limit.js";
+import { CLAUDE_FIVE_HOUR_LIMIT_CODE } from "../../shared/provider-run-failure-shape.js";
 import type { ResolvedCliBackend } from "../cli-backends.js";
 import type { CliOutput } from "../cli-output-contracts.js";
 import { extractCliErrorMessage } from "../cli-output.js";
