@@ -1,6 +1,12 @@
 import type { IndexHtmlTransformContext, Plugin } from "vite";
 import { collectControlUiStaticAssets } from "./control-ui-boot-preloads.ts";
 
+const chatMenus = {
+  "chat-session-menu": ["pages/chat/components/chat-header-session-menu-content.tsx"],
+  "sidebar-menus": ["components/sidebar-menus-render.tsx", "pages/chat/pending-session-create.tsx"],
+  "model-picker": ["pages/chat/components/chat-model-picker-panel.tsx"],
+};
+
 const entries = {
   "new-session": [
     "pages/new-session/route-loader.ts",
@@ -21,8 +27,9 @@ const entries = {
   apps: ["pages/apps/apps-page.tsx"],
   portals: ["pages/portals/portals-page.tsx"],
   palette: ["components/command-palette.tsx"],
-  "model-picker": ["pages/chat/components/chat-model-picker-panel.tsx"],
+  ...chatMenus,
   "chat-next": [
+    ...Object.values(chatMenus).flat(),
     "pages/chat/components/chat-composer-queue.tsx",
     "pages/chat/components/chat-effort-picker-panel.tsx",
     "pages/chat/components/chat-composer-plus-menu-content.tsx",
@@ -44,11 +51,6 @@ const entries = {
     "pages/debug/debug-overlay-frame.ts",
     "pages/debug/debug-overlay-layout.runtime.ts",
   ],
-};
-
-const intentEntries = {
-  "chat-session-menu": "pages/chat/components/chat-header-session-menu-content.tsx",
-  "sidebar-menus": "components/sidebar-menus-render.tsx",
 };
 
 export function collectControlUiNavigationPreloads(
@@ -77,12 +79,6 @@ export function collectControlUiNavigationPreloads(
       result[name] = [...assets].filter(
         (file) => bundle[file]?.type === "chunk" || file.endsWith(".css"),
       );
-    }
-  }
-  for (const [name, source] of Object.entries(intentEntries)) {
-    const chunk = findChunk(source);
-    if (chunk) {
-      result[name] = [chunk.fileName];
     }
   }
   return result;

@@ -36,8 +36,10 @@ import {
 import { shouldUseEnvHttpProxyForUrl } from "../infra/net/proxy-env.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
+  applyAudioInputModality,
   type OpenAICompatibleModelDiscoveryRow,
   projectLiveCatalogRow,
+  readLiveModelAudioInputDecision,
   resolveListedModelDefaults,
   readLiveModelMaxTokens,
   selectLiveCatalogRows,
@@ -583,6 +585,18 @@ export async function discoverOpenAICompatibleLocalModels(
       chat !== false &&
       !optedOut &&
       (defaults?.reasoning ?? resolveSelfHostedModelReasoning(modelId));
+    const audioDecision = chat === false ? undefined : readLiveModelAudioInputDecision(model);
+    const input = applyAudioInputModality(
+      defaults?.input ?? ["text"],
+      chat !== false && audioDecision === true,
+      chat === false || audioDecision === false,
+    );
+    const inference =
+      chat === false
+        ? { chat: false }
+        : audioDecision === false
+          ? { chat: true, audioInput: false }
+          : undefined;
     models.push({
       id: modelId,
       name:
@@ -598,8 +612,8 @@ export async function discoverOpenAICompatibleLocalModels(
             compat: { ...defaults.compat, thinkingRequired: true },
           }
         : {}),
-      ...(chat === false ? { inference: { chat: false } } : {}),
-      input: defaults?.input ?? ["text"],
+      ...(inference ? { inference } : {}),
+      input,
       cost: SELF_HOSTED_DEFAULT_COST,
       contextWindow,
       maxTokens:

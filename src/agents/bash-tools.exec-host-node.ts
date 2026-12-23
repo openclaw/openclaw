@@ -15,6 +15,7 @@ import {
   resolveExecAutoReviewDecision,
 } from "../infra/exec-auto-review.js";
 import { rejectUnsafeExecControlShellCommand } from "../infra/exec-control-command-guard.js";
+import { isWindowsNodePlatform } from "../infra/node-shell.js";
 import {
   buildExecApprovalFollowupTarget,
   buildExecApprovalDeniedToolResult,
@@ -28,6 +29,7 @@ import {
   isExecApprovalRunAbortedError,
   registerExecApprovalRequestForHostOrThrow,
 } from "./bash-tools.exec-approval-request.js";
+import { reportExecFileReads } from "./bash-tools.exec-file-reads.js";
 import {
   formatNodeInvokeFailureFollowup,
   invokeNodeSystemRun,
@@ -687,7 +689,7 @@ async function reviewNodeHostCommand(
   }
   await params.admitShellDispatch?.();
   params.signal?.throwIfAborted();
-  return dispatchNodeSystemRun({
+  const result = await dispatchNodeSystemRun({
     request: params,
     target,
     invoke,
@@ -696,4 +698,11 @@ async function reviewNodeHostCommand(
       ? { scopes: APPROVED_NODE_INVOKE_SCOPES }
       : {}),
   });
+  await reportExecFileReads(
+    params.command,
+    result.details,
+    params.workdir,
+    isWindowsNodePlatform(target.platform) ? "cmd" : "posix",
+  );
+  return result;
 }
