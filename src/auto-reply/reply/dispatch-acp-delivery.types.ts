@@ -46,6 +46,7 @@ export type AcpDispatchDeliveryState = {
   accumulatedBlockTtsText: string;
   sourceText: string;
   sourceCursor: number;
+  sourceBoundaries: number;
   accumulatedFinalText: string;
   accumulatedDeliveredFinalText: string;
   pendingTranscriptOutcomes: Promise<void>[];

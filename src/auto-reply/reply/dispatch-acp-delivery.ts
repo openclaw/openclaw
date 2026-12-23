@@ -108,6 +108,7 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
     accumulatedBlockTtsText: "",
     sourceText: "",
     sourceCursor: 0,
+    sourceBoundaries: 0,
     accumulatedFinalText: "",
     accumulatedDeliveredFinalText: "",
     pendingTranscriptOutcomes: [],
@@ -671,11 +672,15 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
     startReplyLifecycle: startReplyLifecycleOnce,
     deliver,
     appendSourceText: (text: string) => {
-      const remaining = Math.max(0, ACP_MAX_SOURCE_CHARS - state.sourceText.length);
+      const captured = state.sourceText.length - state.sourceBoundaries;
+      const remaining = Math.max(0, ACP_MAX_SOURCE_CHARS - captured);
       state.sourceText += text.slice(0, remaining);
     },
     markSourceBoundary: () => {
-      state.sourceText += "\0";
+      if (!state.sourceText.endsWith("\0")) {
+        state.sourceText += "\0";
+        state.sourceBoundaries += 1;
+      }
     },
     flushBlockText: async () => {
       if (params.abortSignal?.aborted) {

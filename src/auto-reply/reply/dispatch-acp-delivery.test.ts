@@ -426,4 +426,16 @@ describe("createAcpDispatchDeliveryCoordinator", () => {
 
     expect(coordinator.getAccumulatedTranscriptText()).toBe("One.\nTwo.");
   });
+
+  it("does not spend the capture limit on tool boundaries", async () => {
+    const coordinator = await createCoordinator();
+    coordinator.markSourceBoundary();
+    coordinator.appendSourceText("x".repeat(23_988));
+    coordinator.appendSourceText("Ready. Done.");
+
+    await coordinator.deliver("block", { text: "Ready. " }, { skipTts: true });
+    await coordinator.deliver("block", { text: "Done." }, { skipTts: true });
+
+    expect(coordinator.getAccumulatedTranscriptText()).toBe("Ready. Done.");
+  });
 });
