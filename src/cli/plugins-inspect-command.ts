@@ -297,7 +297,11 @@ export async function runPluginsInspectCommand(
       if (gatewayVersion && gatewayVersion !== version) {
         lines.push(`${theme.muted("Gateway version:")} ${terminalText`${gatewayVersion}`}`);
         if (version) {
-          lines.push(theme.warn("Update not active"));
+          const nextStep =
+            inspect.plugin.origin === "bundled"
+              ? "Restart the Gateway to load the bundled update."
+              : "Retry the reload after active work finishes.";
+          lines.push(theme.warn(`Update not active. ${nextStep}`));
         }
       }
       lines.push(`${theme.muted("Shape:")} ${terminalText`${inspect.shape}`}`);

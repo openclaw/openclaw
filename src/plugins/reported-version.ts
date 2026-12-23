@@ -1,3 +1,4 @@
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeOpenClawVersionBase } from "../config/version.js";
 import { resolveCompatibilityHostVersion } from "../version.js";
 import type { PluginRecord } from "./registry-types.js";
@@ -17,7 +18,9 @@ export function resolveReportedPluginVersion(
 }
 
 export function resolvePluginRuntimeVersion(plugin: PluginRecord): string | undefined {
-  return plugin.origin === "bundled"
-    ? resolveReportedPluginVersion(plugin)
-    : (plugin.packageVersion ?? plugin.version);
+  const packageVersion = normalizeOptionalString(plugin.packageVersion);
+  if (plugin.format === "bundle" && plugin.origin !== "bundled") {
+    return normalizeOptionalString(plugin.version) ?? packageVersion;
+  }
+  return packageVersion ?? normalizeOptionalString(resolveReportedPluginVersion(plugin));
 }
