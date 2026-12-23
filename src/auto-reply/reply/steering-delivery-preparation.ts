@@ -15,6 +15,12 @@ import {
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { readAutomationDisplayState } from "../../infra/agent-run-registry.automation.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
+import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
+import {
+  getOperationBackendRunIds,
+  getSessionControllerEntryForOperation,
+  isCurrentSessionControllerOperation,
+} from "../../sessions/session-controller.state.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "../../state/openclaw-agent-db-resources.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
 import { isDeliverableMessageChannel } from "../../utils/message-channel-normalize.js";
@@ -23,14 +29,35 @@ import { MessageInjectionTargetUnavailableError } from "./message-injection-auth
 export function shouldWaitForAutomation(
   runId: string | undefined,
   channel: string | undefined,
+  owner?: ReplyOperation,
 ): boolean {
-  if (!runId || !channel) {
+  if (channel === INTERNAL_MESSAGE_CHANNEL) {
+    if (readAutomationDisplayState(runId) !== "ordinary") {
+      return true;
+    }
+    // A scheduled turn can own its mailbox before the backend publishes a run ID.
+    if (owner && !owner.result && isCurrentSessionControllerOperation(owner)) {
+      const claim = getSessionControllerEntryForOperation(owner).mailbox?.claim;
+      if (
+        claim?.operation === owner &&
+        claim.sources.some((source) => source.run.scheduledAutomation)
+      ) {
+        return true;
+      }
+      for (const id of getOperationBackendRunIds(owner) ?? []) {
+        if (readAutomationDisplayState(id) !== "ordinary") {
+          return true;
+        }
+      }
+    }
     return false;
   }
-  return channel === INTERNAL_MESSAGE_CHANNEL
-    ? readAutomationDisplayState(runId) !== "ordinary"
-    : getAgentRunContext(runId)?.sessionEventDelivery === false &&
-        isDeliverableMessageChannel(channel);
+  return Boolean(
+    runId &&
+    channel &&
+    getAgentRunContext(runId)?.sessionEventDelivery === false &&
+    isDeliverableMessageChannel(channel),
+  );
 }
 
 function prepareCurrentSteeringRead(assertCurrent: () => void) {

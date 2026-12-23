@@ -351,7 +351,10 @@ export async function runActiveReplySteer(
     ) {
       return await fallback("reply-owner-ended", injectionTarget.runId);
     }
-    if (isInboundUserMessage && shouldWaitForAutomation(injectionTarget.runId, inputChannel)) {
+    if (
+      isInboundUserMessage &&
+      shouldWaitForAutomation(injectionTarget.runId, inputChannel, activeReplyOperation)
+    ) {
       return await fallback("input_visibility_mismatch", injectionTarget.runId);
     }
     const automaticFallbackRoute = steeringAuthority.automaticFallbackRoute;

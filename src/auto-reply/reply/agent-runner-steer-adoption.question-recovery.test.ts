@@ -21,10 +21,22 @@ import {
   callGatewayTool,
   withQuestionGateway,
 } from "../../agents/harness/gateway-question.test-support.js";
+import { makeCronJob } from "../../cron/delivery.test-helpers.js";
+import { TEST_SCHEDULED_TURN } from "../../cron/scheduled-occurrence.test-support.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import type { ReplyBackendQueueMessageResult } from "../../sessions/session-controller.contracts.js";
-import { getSessionControllerOperation } from "../../sessions/session-controller.js";
-import { captureSessionControllerSourceSettlement } from "../../sessions/session-controller.mailbox.js";
+import {
+  createReplyOperation,
+  getSessionControllerOperation,
+} from "../../sessions/session-controller.js";
+import {
+  attachSessionControllerInputOperation,
+  bindSessionControllerSource,
+  captureSessionControllerSourceSettlement,
+  releaseSessionControllerClaim,
+  reserveSessionControllerSource,
+} from "../../sessions/session-controller.mailbox.js";
+import { recordOperationBackendRunId } from "../../sessions/session-controller.state.js";
 import { expectNoCalls as expectNotCalled } from "../../test-utils/mock-call-assertions.js";
 import { runReplyQuestionInput } from "./agent-runner-question-input.js";
 import { runActiveReplySteer } from "./agent-runner-steer-adoption.js";
@@ -78,14 +90,37 @@ describe("question response custody through reply adoption", () => {
     }
   });
 
-  const owners = ["hidden", "peer", "silent", "checking", "no_change"];
+  it("limits scheduled backend history to the current WebChat owner", () => {
+    const create = (key: string) =>
+      createReplyOperation({ sessionKey: key, sessionId: key, resetTriggered: false });
+    const owner = create("agent:main:scheduled-owner");
+    const other = create("agent:main:other-owner");
+    const id = "detached-scheduled-attempt";
+    registerAgentRunContext(id, {
+      cronRunsByJobId: new Map([["job", { nextCheckEnabled: false }]]),
+    });
+    try {
+      recordOperationBackendRunId(owner, id);
+      expect(shouldWaitForAutomation(undefined, "webchat", owner)).toBe(true);
+      expect(shouldWaitForAutomation(undefined, "telegram", owner)).toBe(false);
+      expect(shouldWaitForAutomation(undefined, "webchat", other)).toBe(false);
+      owner.complete();
+      expect(shouldWaitForAutomation(undefined, "webchat", owner)).toBe(false);
+    } finally {
+      owner.complete();
+      other.complete();
+      clearAgentRunContext(id);
+    }
+  });
+
+  const owners = ["hidden", "peer", "silent", "checking", "no_change", "reserved"];
   it.for(owners)("keeps %s input in FIFO", async (owner, { signal }) => {
     const key = `agent:main:${owner}-followup`;
     const first = createQueueTestRun({
       prompt: "first input",
       messageId: `${owner}-first`,
       ...(owner === "silent" ? { originatingChannel: "telegram" as const } : {}),
-      ...(owner === "checking" || owner === "no_change"
+      ...(owner === "checking" || owner === "no_change" || owner === "reserved"
         ? { originatingChannel: "webchat" as const }
         : {}),
     });
@@ -102,9 +137,19 @@ describe("question response custody through reply adoption", () => {
     });
     try {
       await withQuestionCreator(key, first, async (operation, fingerprint) => {
+        const reserved =
+          owner === "reserved"
+            ? reserveSessionControllerSource(key, { policy: { mode: "followup" } })
+            : undefined;
+        if (reserved) {
+          const source = createQueueTestRun({ prompt: "scheduled work" });
+          source.run.scheduledAutomation = { ...TEST_SCHEDULED_TURN, job: makeCronJob({}) };
+          bindSessionControllerSource(reserved, source);
+          attachSessionControllerInputOperation(source, operation);
+        }
         const queueMessage = vi.fn(async () => {});
         attachSteerBackend(operation, fingerprint, {
-          runId: "accepted-backing-work",
+          ...(reserved ? {} : { runId: "accepted-backing-work" }),
           queueMessage,
           claimPendingUserInputAnswer: (message, options, assertCurrent, kind) =>
             claimEmbeddedPendingUserInputAnswer(message, options, key, undefined, {
@@ -112,42 +157,51 @@ describe("question response custody through reply adoption", () => {
               assertCurrent,
             }),
         });
-        registerAgentRunContext(
-          "accepted-backing-work",
-          owner === "peer"
-            ? { isControlUiVisible: true, replyOwnedByPeerSession: true }
-            : owner === "silent"
-              ? { sessionEventDelivery: false }
-              : owner === "hidden"
-                ? { isControlUiVisible: false, projectSessionMessages: false }
-                : {
-                    cronRunsByJobId: new Map([
-                      [
-                        "job",
-                        {
-                          nextCheckEnabled: false,
-                          ...(owner === "no_change"
-                            ? { result: { outcome: "no_change" as const } }
-                            : {}),
-                        },
-                      ],
-                    ]),
-                  },
-        );
-        for (const run of [
-          first,
-          { ...first, prompt: "second input", messageId: `${owner}-second` },
-        ]) {
-          const state: ReplyOperationRunState = {};
-          await startSteer(key, run, operation, followup, state);
-          expect(state.admission).toEqual({
-            status: "accepted",
-            mode: "followup",
-            reason: "steering-unavailable",
-          });
+        if (!reserved) {
+          registerAgentRunContext(
+            "accepted-backing-work",
+            owner === "peer"
+              ? { isControlUiVisible: true, replyOwnedByPeerSession: true }
+              : owner === "silent"
+                ? { sessionEventDelivery: false }
+                : owner === "hidden"
+                  ? { isControlUiVisible: false, projectSessionMessages: false }
+                  : {
+                      cronRunsByJobId: new Map([
+                        [
+                          "job",
+                          {
+                            nextCheckEnabled: false,
+                            ...(owner === "no_change"
+                              ? { result: { outcome: "no_change" as const } }
+                              : {}),
+                          },
+                        ],
+                      ]),
+                    },
+          );
         }
-        expect(queueMessage).not.toHaveBeenCalled();
-        operation.complete();
+        try {
+          for (const run of [
+            first,
+            { ...first, prompt: "second input", messageId: `${owner}-second` },
+          ]) {
+            const state: ReplyOperationRunState = {};
+            await startSteer(key, run, operation, followup, state);
+            expect(state.admission).toEqual({
+              status: "accepted",
+              mode: "followup",
+              reason: "steering-unavailable",
+            });
+          }
+          expect(queueMessage).not.toHaveBeenCalled();
+          expect(followup).not.toHaveBeenCalled();
+        } finally {
+          operation.complete();
+          if (reserved?.claim) {
+            releaseSessionControllerClaim(reserved.claim);
+          }
+        }
       });
       // The creator callback retains real execution custody until it returns.
       await withinTest(firstEntered.promise, signal);

@@ -323,6 +323,7 @@ export function createChatSendMessageInjectionStarter(params: {
             shouldWaitForAutomation(
               target.runId,
               ctx.OriginatingChannel ?? ctx.Provider ?? INTERNAL_MESSAGE_CHANNEL,
+              params.sourceRef.input.mailbox.owner.active,
             ),
           allowPendingUserInputAnswer: preparedJoin?.allowPendingUserInputAnswer,
           allowCollaborativeSteering:
