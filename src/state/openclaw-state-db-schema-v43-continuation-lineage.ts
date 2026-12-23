@@ -127,18 +127,7 @@ export function withLegacyContinuationLineage(schema: string): string {
   for (const index of STATE_CONTINUATION_LINEAGE_INDEXES) {
     out = out.replace(new RegExp(`CREATE (?:UNIQUE )?INDEX "${index}"[^;]*;\\n\\n?`), "");
   }
-  out = out
-    .replace(
-      '  "failed_at" bigint,\n  "owner_lineage_id" text COLLATE "C",\n  PRIMARY KEY ("queue_name", "id")',
-      '  "failed_at" bigint,\n  PRIMARY KEY ("queue_name", "id")',
-    )
-    .replace(
-      '  "payload_json" text COLLATE "C" NOT NULL DEFAULT \'{}\',\n  "owner_lineage_id" text COLLATE "C"\n);',
-      '  "payload_json" text COLLATE "C" NOT NULL DEFAULT \'{}\'\n);',
-    )
-    .replace(
-      '  "owner_lineage_id" text COLLATE "C",\n  "obligation_state" text COLLATE "C",\n  CHECK (("status" IN (\'succeeded\', \'failed\', \'cancelled\')) = ("ended_at" IS NOT NULL)),',
-      "  CHECK ((\"status\" IN ('succeeded', 'failed', 'cancelled')) = (\"ended_at\" IS NOT NULL)),",
-    );
-  return out;
+  return out
+    .replaceAll('  "owner_lineage_id" text COLLATE "C",\n', "")
+    .replaceAll('  "obligation_state" text COLLATE "C",\n', "");
 }

@@ -76,6 +76,11 @@ const AGENT_CONTINUATION_LINEAGE_INDEXES = [
   "idx_agent_effect_op_entries_root",
 ] as const;
 
+const LINEAGE_FOREIGN_KEYS = new RegExp(
+  `ALTER TABLE "(?:${AGENT_CONTINUATION_LINEAGE_TABLES.join("|")})" ADD FOREIGN KEY[^;]*;\\n`,
+  "g",
+);
+
 export function agentContinuationLineagePostgresSql(postgres: string): string {
   const statements: string[] = [];
   for (const table of AGENT_CONTINUATION_LINEAGE_TABLES) {
@@ -91,6 +96,7 @@ export function agentContinuationLineagePostgresSql(postgres: string): string {
       statements.push(match[0]);
     }
   }
+  statements.push(...(postgres.match(LINEAGE_FOREIGN_KEYS) ?? []));
   return statements.join("\n");
 }
 
@@ -103,12 +109,6 @@ export function withoutAgentContinuationLineagePostgresSchema(postgres: string):
     out = out.replace(new RegExp(`CREATE (?:UNIQUE )?INDEX "${index}"[^;]*;\\n\\n?`), "");
   }
   return out
-    .replace(
-      '  "archive_undo_marker" text COLLATE "C",\n  "owner_lineage_id" text COLLATE "C"\n);',
-      '  "archive_undo_marker" text COLLATE "C"\n);',
-    )
-    .replace(
-      '  "navigation_valid" bigint NOT NULL DEFAULT 1,\n  "owner_lineage_id" text COLLATE "C",\n  PRIMARY KEY ("session_id", "seq"),',
-      '  "navigation_valid" bigint NOT NULL DEFAULT 1,\n  PRIMARY KEY ("session_id", "seq"),',
-    );
+    .replace(new RegExp(`${LINEAGE_FOREIGN_KEYS.source}\\n?`, "g"), "")
+    .replaceAll('  "owner_lineage_id" text COLLATE "C",\n', "");
 }

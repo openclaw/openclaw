@@ -183,6 +183,10 @@ function createStatePostgresMigrations(): StoreSchema["postgresMigrations"] {
   const statePostgresSchemaV42 = {
     ...statePostgresSchema,
     postgres: withLegacyContinuationLineage(statePostgresSchema.postgres),
+    postgresFragments: statePostgresSchema.postgresFragments.map((fragment) => ({
+      ...fragment,
+      sql: withLegacyContinuationLineage(fragment.sql),
+    })),
   };
   const statePostgresSchemaV41 = {
     ...statePostgresSchemaV42,
@@ -195,7 +199,7 @@ function createStatePostgresMigrations(): StoreSchema["postgresMigrations"] {
   const v39Postgres = withLegacyWorkerProvisionSource(statePostgresSchemaV40.postgres);
   const v39WithoutBootstrapDeferred = withLegacyWorkspaceBootstrapDeferred(v39Postgres);
   const statePostgresSchemaV39 = {
-    ...statePostgresSchema,
+    ...statePostgresSchemaV40,
     postgres: v39Postgres,
     postgresWithoutOptionalColumn: {
       table: "workspace_setup_state",
@@ -204,7 +208,7 @@ function createStatePostgresMigrations(): StoreSchema["postgresMigrations"] {
     },
   };
   const statePostgresSchemaV38 = {
-    ...statePostgresSchema,
+    ...statePostgresSchemaV40,
     postgres: withLegacyWorkerRetention(v39WithoutBootstrapDeferred),
   };
   const statePostgresSchemaV37 = {
@@ -449,21 +453,27 @@ function createStatePostgresMigrations(): StoreSchema["postgresMigrations"] {
       schema: statePostgresSchema,
       sql: `ALTER TABLE delivery_queue_entries ADD COLUMN owner_lineage_id text COLLATE "C";
         ALTER TABLE subagent_runs ADD COLUMN owner_lineage_id text COLLATE "C";
-        ALTER TABLE continuation_records ADD COLUMN owner_lineage_id text COLLATE "C";
-        ALTER TABLE continuation_records ADD COLUMN obligation_state text COLLATE "C";
-        UPDATE continuation_records
-        SET
-          obligation_state = CASE
-            WHEN phase = 'Held after session reset: payload released' THEN 'held_reset_released'
-            WHEN phase = 'Held: interrupted notice refused (requester replaced)' THEN 'held_unproved'
-            WHEN terminal_notice_pending IS NOT NULL THEN 'owed'
-            ELSE obligation_state
-          END,
-          terminal_notice_pending = CASE
-            WHEN phase = 'Held after session reset: payload released' THEN NULL
-            ELSE terminal_notice_pending
-          END
-        WHERE obligation_state IS NULL;
+        DO $continuation$
+        BEGIN
+          IF to_regclass('continuation_records') IS NOT NULL THEN
+            ALTER TABLE continuation_records ADD COLUMN owner_lineage_id text COLLATE "C";
+            ALTER TABLE continuation_records ADD COLUMN obligation_state text COLLATE "C";
+            UPDATE continuation_records
+            SET
+              obligation_state = CASE
+                WHEN phase = 'Held after session reset: payload released' THEN 'held_reset_released'
+                WHEN phase = 'Held: interrupted notice refused (requester replaced)' THEN 'held_unproved'
+                WHEN terminal_notice_pending IS NOT NULL THEN 'owed'
+                ELSE obligation_state
+              END,
+              terminal_notice_pending = CASE
+                WHEN phase = 'Held after session reset: payload released' THEN NULL
+                ELSE terminal_notice_pending
+              END
+            WHERE obligation_state IS NULL;
+          END IF;
+        END;
+        $continuation$;
         ${stateContinuationLineagePostgresSql(statePostgresSchema.postgres)}
         ${statePostgresVersionSql(43)}`,
     },
