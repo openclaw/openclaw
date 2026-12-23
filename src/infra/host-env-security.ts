@@ -87,7 +87,15 @@ export function withHostExecInheritedEnvOmitted<T>(keys: Iterable<string>, run: 
 }
 
 function isScopedBlockedHostExecEnvVarName(key: string): boolean {
-  return scopedBlockedInheritedEnvKeys.getStore()?.has(key.toUpperCase()) ?? false;
+  const upper = key.toUpperCase();
+  return (
+    isHostExecOnlyBlockedKey(upper) || scopedBlockedInheritedEnvKeys.getStore()?.has(upper) === true
+  );
+}
+
+// Saved MCP and runtime config also use the general environment predicates.
+export function isHostExecOnlyBlockedKey(upperKey: string): boolean {
+  return HOST_ENV_SECURITY_POLICY.blockedHostExecOnlyKeys.includes(upperKey);
 }
 
 function isNoPagerOverride(key: string, value: string): boolean {

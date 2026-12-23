@@ -13,6 +13,7 @@ import { clearFsSafeEnvFallback, normalizeFsSafeNativeEnv } from "./fs-safe-env.
 import {
   isDangerousHostEnvOverrideVarName,
   isDangerousHostEnvVarName,
+  isHostExecOnlyBlockedKey,
   normalizeEnvVarKey,
 } from "./host-env-security.js";
 import { tryProcessCwd } from "./safe-cwd.js";
@@ -243,6 +244,7 @@ function buildProviderAuthWorkspaceDotEnvBlocklist(
 function shouldBlockWorkspaceStaticDotEnvKey(key: string): boolean {
   const upper = key.toUpperCase();
   return (
+    isHostExecOnlyBlockedKey(upper) ||
     isDangerousHostEnvVarName(upper) ||
     isDangerousHostEnvOverrideVarName(upper) ||
     BLOCKED_WORKSPACE_DOTENV_KEYS.has(upper) ||

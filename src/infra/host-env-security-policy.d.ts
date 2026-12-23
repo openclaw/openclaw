@@ -1,4 +1,5 @@
 type HostEnvSecurityPolicy = Readonly<{
+  blockedHostExecOnlyKeys: readonly string[];
   blockedEverywhereKeys: readonly string[];
   blockedOverrideOnlyKeys: readonly string[];
   allowedInheritedOverrideOnlyKeys: readonly string[];
@@ -12,6 +13,7 @@ type HostEnvSecurityPolicy = Readonly<{
 
 export declare function loadHostEnvSecurityPolicy(
   rawPolicy?: Partial<HostEnvSecurityPolicy>,
+  scope?: "shared" | "host-exec",
 ): HostEnvSecurityPolicy;
 
 export declare const HOST_ENV_SECURITY_POLICY: HostEnvSecurityPolicy;

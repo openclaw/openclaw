@@ -103,6 +103,15 @@ describe("sanitizeHostExecEnv", () => {
   });
 });
 
+it("removes inherited Python layout settings and rejects host overrides", () => {
+  const result = sanitizeHostExecEnvWithDiagnostics({
+    baseEnv: { PYTHONPLATLIBDIR: "lib64", PYTHONUNBUFFERED: "1" },
+    overrides: { pythonplatlibdir: "lib" },
+  });
+  expect(result.env).toEqual({ OPENCLAW_CLI: "1", PYTHONUNBUFFERED: "1" });
+  expect(result.rejectedOverrideBlockedKeys).toEqual(["PYTHONPLATLIBDIR"]);
+});
+
 it("reports blocked and invalid requested overrides", () => {
   const blockedKeys = ["CARGO_REGISTRIES_CRATES_IO_INDEX", "PATH"];
   const result = sanitizeHostExecEnvWithDiagnostics({
@@ -391,7 +400,7 @@ it("keeps generated macOS host env policy in sync with shared JSON policy", () =
   const policyPath = path.join(repoRoot, "src/infra/host-env-security-policy.json");
 
   const rawPolicy = JSON.parse(fs.readFileSync(policyPath, "utf8"));
-  const policy = loadHostEnvSecurityPolicy(rawPolicy);
+  const policy = loadHostEnvSecurityPolicy(rawPolicy, "host-exec");
   const generatedSource = readRepoFile(
     repoRoot,
     "apps/macos/Sources/OpenClaw/HostEnvSecurityPolicy.generated.swift",

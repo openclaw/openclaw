@@ -34,9 +34,20 @@ function derivePolicyArrays(policy) {
   };
 }
 
-export function loadHostEnvSecurityPolicy(rawPolicy = HOST_ENV_SECURITY_POLICY_JSON) {
-  const derived = derivePolicyArrays(rawPolicy);
+export function loadHostEnvSecurityPolicy(
+  rawPolicy = HOST_ENV_SECURITY_POLICY_JSON,
+  scope = "shared",
+) {
+  const blockedHostExecOnlyKeys = sortUniqueUppercase(rawPolicy.blockedHostExecOnlyKeys ?? []);
+  const derived = derivePolicyArrays({
+    ...rawPolicy,
+    blockedEverywhereKeys: [
+      ...(rawPolicy.blockedEverywhereKeys ?? []),
+      ...(scope === "host-exec" ? blockedHostExecOnlyKeys : []),
+    ],
+  });
   return Object.freeze({
+    blockedHostExecOnlyKeys,
     blockedEverywhereKeys: Object.freeze(rawPolicy.blockedEverywhereKeys ?? []),
     blockedOverrideOnlyKeys: Object.freeze(rawPolicy.blockedOverrideOnlyKeys ?? []),
     allowedInheritedOverrideOnlyKeys: Object.freeze(

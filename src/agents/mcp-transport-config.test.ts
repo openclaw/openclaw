@@ -30,6 +30,7 @@ describe("resolveMcpTransportConfig", () => {
       command: "node",
       env: {
         SAFE_VALUE: "ok",
+        PYTHONPLATLIBDIR: "lib64",
         PORT: 3000,
         ENABLED: true,
         GITHUB_TOKEN: "token",
@@ -44,6 +45,7 @@ describe("resolveMcpTransportConfig", () => {
         command: "node",
         env: {
           SAFE_VALUE: "ok",
+          PYTHONPLATLIBDIR: "lib64",
           PORT: "3000",
           ENABLED: "true",
           GITHUB_TOKEN: "token",

@@ -58,6 +58,13 @@ afterEach(() => {
 });
 
 describe("config env vars", () => {
+  it("keeps the configured Python library directory available for substitution", () => {
+    const env = applied(config({ PYTHONPLATLIBDIR: "lib64" }));
+    expect(resolveConfigEnvVars({ layout: "${PYTHONPLATLIBDIR}" }, env)).toEqual({
+      layout: "lib64",
+    });
+  });
+
   it("blocks config-owned host controls and startup env vars", () => {
     expect(
       applied({

@@ -25,7 +25,7 @@ const outputPath = path.join(
 );
 
 const rawPolicy = JSON.parse(fs.readFileSync(policyPath, "utf8"));
-const policy = loadHostEnvSecurityPolicy(rawPolicy);
+const policy = loadHostEnvSecurityPolicy(rawPolicy, "host-exec");
 
 const renderSwiftStringArray = (items: readonly string[]) =>
   items.map((item) => `        "${item}",`).join("\n");

@@ -1,4 +1,5 @@
 {
+  "blockedHostExecOnlyKeys": ["PYTHONPLATLIBDIR"],
   "blockedEverywhereKeys": [
     "NODE_OPTIONS",
     "NODE_PATH",
@@ -8,7 +9,6 @@
     "NODE_V8_COVERAGE",
     "PYTHONHOME",
     "PYTHONPATH",
-    "PYTHONPLATLIBDIR",
     "PERL5LIB",
     "PERL5OPT",
     "PERL5SHELL",
