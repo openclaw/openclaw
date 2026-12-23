@@ -12,6 +12,7 @@ import { git } from "../agents/worktrees/git-fixture.test-support.js";
 import { captureWorktreeRegistryReadGuard } from "../agents/worktrees/registry-read.js";
 import { deleteRegistryWorktree, updateRegistryWorktree } from "../agents/worktrees/registry.js";
 import { captureWorktreeRunEndContext } from "../agents/worktrees/run-end-lifecycle.js";
+import { managedWorktrees } from "../agents/worktrees/service.js";
 import { expireRemovedWorktree } from "../agents/worktrees/service.test-support.js";
 import { dispatchInboundMessage } from "../auto-reply/dispatch.js";
 import { createReplyDispatcher } from "../auto-reply/reply/reply-dispatcher.js";
@@ -148,6 +149,35 @@ it("reports an invalid snapshot instead of replacing it with a fresh checkout", 
   }
 });
 
+async function sendChannelMessage(sessionKey: string, text: string) {
+  const replies: string[] = [];
+  const dispatcher = createReplyDispatcher({
+    deliver: async (payload) => {
+      replies.push(payload.text ?? "");
+    },
+  });
+  await dispatchInboundMessage({
+    ctx: {
+      Body: text,
+      RawBody: text,
+      From: "telegram:4321",
+      To: "telegram:4321",
+      ChatType: "direct",
+      Provider: "telegram",
+      Surface: "telegram",
+      AccountId: "default",
+      SenderId: "4321",
+      SessionKey: sessionKey,
+      InboundAccessAuthorized: true,
+    },
+    cfg: getRuntimeConfig(),
+    dispatcher,
+  });
+  dispatcher.markComplete();
+  await dispatcher.waitForIdle();
+  return replies;
+}
+
 it.each([
   "snapshot",
   "fresh",
@@ -156,6 +186,9 @@ it.each([
   "incognito",
   "scheduled-restore",
   "scheduled-restore-two-messages",
+  "scheduled-restore-fresh",
+  "scheduled-restore-interrupt",
+  "scheduled-restore-stop",
   "archived-web",
   "archived-channel",
 ])(
@@ -170,8 +203,19 @@ it.each([
     }
     const requests: string[] = [];
     const failures: unknown[] = [];
-    const providerServer = productProvider(failures, (body, response) => {
+    const finishScheduledTurn = createDeferredCore();
+    if (mode !== "scheduled-restore-interrupt") {
+      finishScheduledTurn.resolve();
+    }
+    let scheduledFile: string | undefined;
+    const providerServer = productProvider(failures, async (body, response) => {
       requests.push(body);
+      if (scheduledFile && body.includes("Run the scheduled check.")) {
+        const changedFile = scheduledFile;
+        scheduledFile = undefined;
+        await fs.appendFile(changedFile, "changed by the scheduled run\n");
+        await finishScheduledTurn.promise;
+      }
       writeOpenAiResponsesText(response, {
         text: "Continued the saved task.",
         messageId: randomUUID(),
@@ -202,6 +246,9 @@ it.each([
           agents: { defaults: { ...model.defaults, utilityModel: "", sandbox: { mode: "off" } } },
           models: model.models,
           cron: { enabled: scheduled },
+          ...(mode === "scheduled-restore-interrupt"
+            ? { messages: { queue: { mode: "interrupt" as const } } }
+            : {}),
           plugins: { enabled: false, slots: { memory: "none" } },
           tools: { profile: "minimal" },
           gateway: { auth: { mode: "token", token: "synthetic-restore-worktree" } },
@@ -274,7 +321,7 @@ it.each([
         });
         await fs.rm(created.worktree.path, { recursive: true });
       }
-      if (mode === "fresh") {
+      if (mode === "fresh" || mode === "scheduled-restore-fresh") {
         await updateRegistryWorktree(process.env, created.worktree.id, { snapshotRef: undefined });
       }
       if (archived) {
@@ -300,30 +347,7 @@ it.each([
             ),
           ).toMatchObject({ status: "ok" });
         } else {
-          const dispatcher = createReplyDispatcher({
-            deliver: async (payload) => {
-              replies.push(payload.text ?? "");
-            },
-          });
-          await dispatchInboundMessage({
-            ctx: {
-              Body: "Continue the archived task.",
-              RawBody: "Continue the archived task.",
-              From: "telegram:4321",
-              To: "telegram:4321",
-              ChatType: "direct",
-              Provider: "telegram",
-              Surface: "telegram",
-              AccountId: "default",
-              SenderId: "4321",
-              SessionKey: sessionKey,
-              InboundAccessAuthorized: true,
-            },
-            cfg: getRuntimeConfig(),
-            dispatcher,
-          });
-          dispatcher.markComplete();
-          await dispatcher.waitForIdle();
+          replies.push(...(await sendChannelMessage(sessionKey, "Continue the archived task.")));
           expect(replies).toEqual(["Continued the saved task."]);
         }
         expect(failures).toEqual([]);
@@ -335,6 +359,8 @@ it.each([
         return;
       }
       if (scheduled) {
+        scheduledFile = saved;
+        const changedContent = `${mode === "scheduled-restore-fresh" ? "" : "saved work survives cleanup\n"}changed by the scheduled run\n`;
         const restoring = createDeferredCore();
         const finishRestore = createDeferredCore();
         const materializeCheckout = checkout.materializeManagedWorktree;
@@ -357,6 +383,17 @@ it.each([
           });
           await client.request("cron.run", { id: job.id, mode: "force" });
           await restoring.promise;
+          if (mode === "scheduled-restore-interrupt") {
+            using restore = vi.spyOn(managedWorktrees, "restore");
+            const reply = sendChannelMessage(sessionKey, "Do this instead.");
+            await vi.waitFor(() => expect(restore).toHaveBeenCalledOnce(), { timeout: 10_000 });
+            finishRestore.resolve();
+            expect(await reply).toEqual(["Continued the saved task."]);
+            expect(materialize).toHaveBeenCalledOnce();
+            expect(requests.at(-1)).toContain("Do this instead.");
+            expect(await fs.readFile(saved, "utf8")).toContain("saved work survives cleanup\n");
+            return;
+          }
           const run = await client.request<{ runId: string }>("chat.send", {
             sessionKey,
             message: "Continue after the scheduled check.",
@@ -373,8 +410,13 @@ it.each([
             { timeout: 10_000 },
           );
           expect(requests).toHaveLength(requestsBeforeRemoval);
+          if (mode === "scheduled-restore-stop") {
+            expect(
+              await client.request("chat.abort", { sessionKey, runId: run.runId }),
+            ).toMatchObject({ aborted: true });
+          }
           const second =
-            mode === "scheduled-restore-two-messages"
+            mode === "scheduled-restore-two-messages" || mode === "scheduled-restore-stop"
               ? await client.request<{ runId: string }>("chat.send", {
                   sessionKey,
                   message: "Then summarize the result.",
@@ -383,7 +425,9 @@ it.each([
                 })
               : undefined;
           finishRestore.resolve();
-          for (const { runId } of second ? [run, second] : [run]) {
+          const answeredRuns =
+            mode === "scheduled-restore-stop" ? [second!] : second ? [run, second] : [run];
+          for (const { runId } of answeredRuns) {
             expect(
               await client.request(
                 "agent.wait",
@@ -394,12 +438,20 @@ it.each([
           }
         } finally {
           finishRestore.resolve();
+          finishScheduledTurn.resolve();
         }
         expect(materialize).toHaveBeenCalledOnce();
         expect(failures).toEqual([]);
         const turns = requests.slice(requestsBeforeRemoval);
         expect(turns[0]).toContain("Run the scheduled check.");
         expect(turns[0]).not.toContain("Continue after the scheduled check.");
+        expect(await fs.readFile(saved, "utf8")).toBe(changedContent);
+        if (mode === "scheduled-restore-stop") {
+          expect(turns).toHaveLength(2);
+          expect(turns[1]).toContain("Then summarize the result.");
+          expect(turns[1]).not.toContain("Continue after the scheduled check.");
+          return;
+        }
         if (mode === "scheduled-restore-two-messages") {
           expect(turns).toHaveLength(3);
           expect(turns[1]).toContain("Continue after the scheduled check.");
@@ -412,7 +464,12 @@ it.each([
         );
         expect(answered).toEqual([turns.at(-1)]);
         expect(answered[0]).toContain(created.worktree.path);
-        expect(await fs.readFile(saved, "utf8")).toBe("saved work survives cleanup\n");
+        expect(turns[0]!.split("workspace was recreated")).toHaveLength(
+          mode === "scheduled-restore-fresh" ? 2 : 1,
+        );
+        expect(answered[0]!.split("Continued the saved task.").at(-1)).not.toContain(
+          "workspace was recreated",
+        );
         const { messages } = await client.request<{ messages: Array<{ role: string }> }>(
           "chat.history",
           { sessionKey },

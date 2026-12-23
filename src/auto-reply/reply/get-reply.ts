@@ -78,6 +78,7 @@ import { createModelSelectionState, resolveTurnModelSelection } from "./model-se
 import { getPreparedReplyDispatchRuntime } from "./prepared-reply-dispatch-context.js";
 import { attachProgressNarratorToReplyOptions } from "./progress-narrator.js";
 import { prepareReplyConversation } from "./prompt-session-context.js";
+import { resolveQueueSettings } from "./queue/settings-runtime.js";
 import { createReplyProbeModelLevelResolver } from "./reply-model-levels.js";
 import { recordReplyPreparationFailure } from "./reply-operation-run-state.js";
 import { assertReplyPreprocessingActive } from "./reply-preprocessing-abort.js";
@@ -708,6 +709,7 @@ async function resolveReplyFromConfig(
       modelState,
       resolveModelLevels,
       inlineStatusRequested,
+      perMessageQueueMode,
     } = directiveResult.result;
     let { directives } = directiveResult.result;
     provider = resolvedProvider;
@@ -944,7 +946,21 @@ async function resolveReplyFromConfig(
             runId: preparedReplyOpts?.runId,
             onStart: async () => {
               const input = source.input;
-              if (input && !input.claim && input.mailbox.owner.active) {
+              const interrupts =
+                finalized.InboundEventKind !== "room_event" &&
+                (resetTriggered ||
+                  command.softResetTriggered === true ||
+                  resolveQueueSettings({
+                    cfg,
+                    channel: sessionCtx.Provider,
+                    chatType: sessionCtx.ChatType,
+                    sessionEntry: worktreeEntry,
+                    inlineMode:
+                      queueModeOverride ??
+                      preparedReplyOpts?.queueModeOverride ??
+                      perMessageQueueMode,
+                  }).mode === "interrupt");
+              if (input && !input.claim && input.mailbox.owner.active && !interrupts) {
                 restoreClaim = await claimSessionControllerTask(
                   input,
                   () => {},

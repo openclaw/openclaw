@@ -236,6 +236,19 @@ export async function resolveSessionWorktree(params: {
   }
   if (params.restore && availability !== "ready" && !observation.storageUnavailable) {
     const recreated = !worktree?.snapshotRef || observation.missing === true;
+    assertCurrent();
+    await params.restore.onStart?.();
+    assertCurrent();
+    const live = await readRegistryWorktree(context, binding.id);
+    if (
+      live?.ownerKind === "session" &&
+      live.ownerId === sessionKey &&
+      live.removedAt === undefined &&
+      (await worktreePathExists(live.path))
+    ) {
+      assertCurrent();
+      return { worktree: live, assertCurrent, context, recreated: false };
+    }
     worktree = await restoreSessionWorktree({
       ...params,
       restore: params.restore,
@@ -268,8 +281,6 @@ async function restoreSessionWorktree(params: {
   registered: boolean;
 }): Promise<ManagedWorktreeRecord> {
   const { assertCurrent, binding, restore, sessionKey } = params;
-  assertCurrent();
-  await restore.onStart?.();
   assertCurrent();
   if (restore.runId) {
     emitAgentRunStatusEvent({ runId: restore.runId, sessionKey, phase: "preparing_workspace" });
