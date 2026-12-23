@@ -5,6 +5,10 @@ import {
 import { captureExecRequestCancellation } from "../../agents/bash-process-control.js";
 import type { SubagentRequestSessionOrigin } from "../../agents/subagents/registry/subagent-exec-request-ownership.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
+import {
+  getBackgroundSessionOperation,
+  getBackgroundSessionOwner,
+} from "../../sessions/session-controller.background.js";
 import { isCurrentSessionControllerTurnInput } from "../../sessions/session-controller.context.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { getSessionControllerSourceIdentity } from "../../sessions/session-controller.identity.js";
@@ -60,21 +64,35 @@ export function prepareChatSessionAbort(
   const session = params.session?.ok ? params.session.value : undefined;
   const resolveGatewayContext = params.context.resolveGatewayContext;
   const matchesGateway = captureGatewayScopeMatcher(resolveGatewayContext);
+  const sources = listRpcSourceEntriesForSession({
+    sessionKeys,
+    sessionIds: [params.sessionId],
+    agentId: params.agentId,
+    defaultAgentId: params.defaultAgentId,
+  }).filter(({ entry }) => matchesGateway(entry.input));
+  const backgroundIds = new Set<string>();
+  if (params.preserveBackground) {
+    for (const { entry } of sources) {
+      const operation = entry.input.claim?.operation;
+      const run = getBackgroundSessionOperation(operation);
+      if (operation && run) {
+        backgroundIds.add(run.runId);
+        const backend = getBackgroundSessionOwner(operation)?.backendRunId;
+        if (backend) {
+          backgroundIds.add(backend);
+        }
+      }
+    }
+  }
   const sourceStores = new Set(
-    listRpcSourceEntriesForSession({
-      sessionKeys,
-      sessionIds: [params.sessionId],
-      agentId: params.agentId,
-      defaultAgentId: params.defaultAgentId,
-    }).flatMap(({ entry }) =>
-      matchesGateway(entry.input) && entry.input.target ? [entry.input.target.storeScope] : [],
-    ),
+    sources.flatMap(({ entry }) => (entry.input.target ? [entry.input.target.storeScope] : [])),
   );
   const storePath =
     params.controllerTargets?.[0]?.storeScope ??
     session?.storePath ??
     (sourceStores.size === 1 ? sourceStores.values().next().value : undefined);
   const acceptsRequest: SubagentRequestSessionOrigin["acceptsRequest"] = (identity) =>
+    !(identity.runId && backgroundIds.has(identity.runId)) &&
     canRequesterAbortChatRun(
       {
         requester: { connectionId: identity.ownerConnId, deviceId: identity.ownerDeviceId },
@@ -98,7 +116,8 @@ export function prepareChatSessionAbort(
   );
   const sessionOrigin = captureSessionAbortRequestOrigin(params, acceptsRequest);
   const includesSource = (input: SessionControllerInput) =>
-    params.stopSource !== "mutation" || !isCurrentSessionControllerTurnInput(input);
+    (!params.preserveBackground || !getBackgroundSessionOperation(input.claim?.operation)) &&
+    (params.stopSource !== "mutation" || !isCurrentSessionControllerTurnInput(input));
   const inIncarnation = (input: SessionControllerInput) =>
     inputMatchesStopIncarnation(input, params.requiredSessionId);
   const operationInIncarnation = (operation: ReplyOperation) =>
@@ -171,7 +190,11 @@ export function prepareChatSessionAbort(
   );
   const candidateOperations = params.requester.participationOnly
     ? []
-    : candidates.operations.filter(operationInIncarnation);
+    : candidates.operations.filter(
+        (operation) =>
+          operationInIncarnation(operation) &&
+          (!params.preserveBackground || !getBackgroundSessionOperation(operation)),
+      );
   const rpcInputs = new Set(listRpcSourceEntries().map(([, entry]) => entry.input));
   const refusedInputs = new Set(
     candidateInputs.filter((input) => {

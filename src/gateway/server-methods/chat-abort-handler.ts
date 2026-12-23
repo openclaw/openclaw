@@ -1,5 +1,9 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+} from "../../../packages/gateway-protocol/src/client-info.js";
+import {
   ErrorCodes,
   errorShape,
   validateChatAbortParams,
@@ -184,6 +188,13 @@ export async function handleChatAbortRequestWithLifecycle(
         preserveSideRuns,
         cascadeDescendants: lifecycle.cascadeDescendants,
         keepQueued: lifecycle.keepQueued,
+        preserveBackground:
+          lifecycle.keepQueued &&
+          params.userInitiated === true &&
+          hasGatewayClientCap(
+            options.client?.connect.caps,
+            GATEWAY_CLIENT_CAPS.CHAT_BACKGROUND_RUNS,
+          ),
         announceRunStopped: true,
         yieldedRequesterRunId: lifecycle.yieldedRequesterRunId,
         markPhase: lifecycle.markPhase,

@@ -5,8 +5,16 @@ import {
   detachActiveEmbeddedRun,
 } from "../../agents/embedded-agent-runner/runs.js";
 import { createEmbeddedRunHandle } from "../../agents/embedded-agent-runner/runs.test-support.js";
+import { registerSubagentRun } from "../../agents/subagents/registry/subagent-registry.js";
+import {
+  getSubagentRunByChildSessionKey,
+  resetSubagentRegistryForTests,
+} from "../../agents/subagents/registry/subagent-registry.test-helpers.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
-import { appendTranscriptMessage } from "../../config/sessions/session-accessor.js";
+import {
+  appendTranscriptMessage,
+  loadSessionEntry,
+} from "../../config/sessions/session-accessor.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
   createHistoryEventHandler,
@@ -160,6 +168,28 @@ it("keeps Stop on the foreground turn until the moved turn is explicitly targete
       expect(next.input.abortSignal.aborted).toBe(true);
       expect((await stop())[1]).toMatchObject({ status: "no-active-run" });
       expect(first.input.abortSignal.aborted).toBe(false);
+      const child = await seedHistorySession("subagent:remaining", {
+        spawnedBy: scope.sessionKey,
+        parentSessionKey: scope.sessionKey,
+      });
+      await registerSubagentRun({
+        runId: "remaining",
+        childSessionKey: child.sessionKey,
+        childAgentId: child.agentId,
+        sessionEntry: loadSessionEntry(child),
+        requesterSessionKey: scope.sessionKey,
+        requesterDisplayKey: scope.sessionKey,
+        requesterAgentId: scope.agentId,
+        requesterTurnRunId: "next",
+        task: "Check the count",
+        cleanup: "keep",
+      });
+      owner.connect.scopes = ["operator.admin"];
+      await stop();
+      expect(await getSubagentRunByChildSessionKey(child.sessionKey)).toMatchObject({
+        endedReason: "subagent-killed",
+      });
+      expect(first.input.abortSignal.aborted).toBe(false);
       expect(await chatRpc(context, owner, "chat.abort", params)).toMatchObject([
         true,
         { aborted: true, runIds: [runId] },
@@ -167,6 +197,7 @@ it("keeps Stop on the foreground turn until the moved turn is explicitly targete
       expect(first.input.abortSignal.aborted).toBe(true);
       expect(abort).toHaveBeenCalledOnce();
     } finally {
+      await resetSubagentRegistryForTests({ persist: false });
       await events.dispose();
       detachActiveEmbeddedRun(scope.sessionId, handle);
     }
