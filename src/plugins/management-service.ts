@@ -313,12 +313,12 @@ export const listManagedPlugins = withManagedPluginCache(
       if (presentation.description) {
         plugin.description = presentation.description;
       }
-      const version =
+      const catalogVersion =
         params.runtimeVersion && manifest?.format === "bundle" && record.origin !== "bundled"
           ? (manifest.version ?? presentation.version)
           : presentation.version;
-      if (version) {
-        plugin.version = version;
+      if (catalogVersion) {
+        plugin.version = catalogVersion;
       }
       if (kind) {
         plugin.kind = kind;
