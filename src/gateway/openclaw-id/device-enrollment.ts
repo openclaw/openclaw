@@ -13,6 +13,7 @@ import { isEnrollmentApprover } from "./client-recovery.js";
 import type { ClientTrust } from "./client-trust.js";
 import type { V2GatewaySigner } from "./live-authority-key.js";
 import type { MembershipActor } from "./live-membership.js";
+import { MembershipApprovalExpired } from "./membership-approval.js";
 
 function publishedAtRevision(trust: ClientTrust) {
   return Boolean(
@@ -24,10 +25,18 @@ function publishedAtRevision(trust: ClientTrust) {
 
 type DeviceApproval =
   | { ok: true }
-  | { ok: false; refused: "no_matching_request" | "device_not_confirmed" | "not_committed" };
+  | {
+      ok: false;
+      refused:
+        | "no_matching_request"
+        | "device_not_confirmed"
+        | "approval_expired"
+        | "not_committed";
+    };
 
 /** Owner approval may arrive before the new device confirms; poll on the relay's cadence. */
 const PROOF_POLL_MS = 1_000;
+const APPROVAL_WAIT_MS = 2 * 60_000;
 
 type Enrollment = {
   id: string;
@@ -116,6 +125,7 @@ export function createDeviceEnrollment(inputs: {
       assertCurrent: () => void,
       signal?: AbortSignal,
       actor: MembershipActor = { kind: "owner" },
+      approvalExpiresAtMs = Date.now() + APPROVAL_WAIT_MS,
     ): Promise<DeviceApproval> {
       const member = actor.kind === "member" ? actor : undefined;
       const candidate = pending(member?.accountId, operationId);
@@ -133,39 +143,65 @@ export function createDeviceEnrollment(inputs: {
         return { ok: false, refused: "no_matching_request" };
       }
       const relay = inputs.relay;
-      const readProof = () =>
-        relay.readProof(
-          entry.request.clawId,
-          holder,
-          entry.id,
-          signal ?? AbortSignal.timeout(10000),
-          operationId,
-        );
+      const assertApproval = () => {
+        if (Date.now() >= approvalExpiresAtMs) {
+          throw new MembershipApprovalExpired();
+        }
+        assertCurrent();
+      };
+      const readProof = async () => {
+        const deadline = AbortSignal.timeout(Math.max(1, approvalExpiresAtMs - Date.now()));
+        try {
+          return await relay.readProof(
+            entry.request.clawId,
+            holder,
+            entry.id,
+            AbortSignal.any([signal ?? AbortSignal.timeout(10000), deadline]),
+            operationId,
+          );
+        } catch (error) {
+          signal?.throwIfAborted();
+          if (deadline.aborted) {
+            throw new MembershipApprovalExpired();
+          }
+          assertApproval();
+          throw error;
+        }
+      };
       entry.completing = true;
       try {
-        assertCurrent();
+        assertApproval();
         let proof = await readProof();
         while (proof === null && current(entry)) {
           await sleep(PROOF_POLL_MS, undefined, signal ? { signal } : undefined);
-          assertCurrent();
+          assertApproval();
           proof = await readProof();
         }
         if (proof === null || !current(entry)) {
           return { ok: false, refused: "device_not_confirmed" };
         }
+        assertApproval();
         entry.result = await inputs.recovery.complete(entry.connection, operationId, proof, {
           request: entry.request,
           ...(entry.request.role === "member"
             ? { memberAccountId: entry.request.accountId, approvedBy: member?.peerKey ?? "owner" }
             : { approvedBy: actor.peerKey ?? "owner" }),
           assertCurrent() {
-            assertCurrent();
+            assertApproval();
             if (!current(entry)) {
               throw new Error("Device request expired");
             }
           },
         });
         return entry.result ? { ok: true } : { ok: false, refused: "not_committed" };
+      } catch (error) {
+        if (error instanceof MembershipApprovalExpired) {
+          return {
+            ok: false,
+            refused: current(entry) ? "approval_expired" : "device_not_confirmed",
+          };
+        }
+        throw error;
       } finally {
         entry.completing = false;
       }
