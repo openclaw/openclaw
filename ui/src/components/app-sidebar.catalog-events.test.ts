@@ -260,6 +260,24 @@ describe("AppSidebar catalog event refresh", () => {
     await advance(request, 1_000, 2);
   });
 
+  it("keeps the poll deadline when the sidebar toggles after a terminal catalog error", async () => {
+    const request = createGatewayRequestMock().mockRejectedValue(
+      new GatewayRequestError({
+        code: "UNAVAILABLE",
+        message: "Inspection failed.",
+        retryable: false,
+      }),
+    );
+    const { sidebar } = await mountTab(request);
+    for (const collapsed of [true, false, true, false, true, false]) {
+      sidebar.navigationCollapsed = collapsed;
+      await settleLitElement(sidebar);
+      await advance(request, 5_000, 1);
+    }
+    await advance(request, 89_000, 1);
+    await advance(request, 1_000, 2);
+  });
+
   it("catches up once when the tab returns while the sidebar is collapsed", async () => {
     const setVisibility = visibilityFixture();
     const { request, sidebar } = await mountTab();

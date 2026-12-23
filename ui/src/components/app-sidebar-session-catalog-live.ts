@@ -537,7 +537,6 @@ export async function refreshSessionCatalogsLive(params: {
     await params.continueRefresh();
   } catch (error) {
     if (requestIsCurrent()) {
-      live.settledAt = 0;
       retryDelayMs = live.retryRequest(error);
       if (live.startupPending) {
         params.applyError(error);
@@ -549,6 +548,7 @@ export async function refreshSessionCatalogsLive(params: {
   } finally {
     if (requestIsCurrent()) {
       live.requestGeneration = null;
+      live.settledAt = Date.now();
     }
     if (requestIsCurrent() && params.connected() && params.visible()) {
       const pending = live.refreshPending;
