@@ -7,6 +7,8 @@ export const databaseWorkerExtensionTestRoots = [
 ];
 
 export const databaseWorkerExtensionTestFiles = [
+  "extensions/file-transfer/src/workspace-service.test.ts",
+  "extensions/openshell/src/backend.memory-resource.test.ts",
   "extensions/google/research-gateway.test.ts",
   "extensions/deep-research/src/jobs.test.ts",
   "extensions/deep-research/src/jobs.cancel.test.ts",
@@ -256,6 +258,7 @@ export const databaseWorkerExtensionTestFiles = [
   "extensions/codex/src/app-server/compact.native.test.ts",
   "extensions/codex/src/app-server/event-projector.output-fidelity.native.test.ts",
   "extensions/codex/src/app-server/inference-proxy.native.test.ts",
+  "extensions/codex/src/app-server/interrupt-recovery.native.test.ts",
   "extensions/codex/src/app-server/native-command-auth.native.test.ts",
   "extensions/codex/src/app-server/reasoning-effort.native.test.ts",
   "extensions/codex/src/app-server/isolated-completion.native.test.ts",
@@ -297,6 +300,7 @@ export const databaseWorkerExtensionTestFiles = [
   "extensions/codex/src/app-server/run-attempt.skills.test.ts",
   "extensions/codex/src/app-server/run-attempt.skills.native.test.ts",
   "extensions/codex/src/app-server/run-attempt.safe-deny.native.test.ts",
+  "extensions/codex/src/app-server/run-attempt.code-mode-transcript.native.test.ts",
   "extensions/codex/src/app-server/run-attempt.computer-deny.native.test.ts",
   "extensions/codex/src/app-server/run-attempt.bundle-mcp-policy.native.test.ts",
   "extensions/codex/src/app-server/run-attempt.activation.test.ts",
@@ -341,6 +345,7 @@ export const databaseWorkerExtensionTestFiles = [
   "extensions/codex/src/app-server/run-attempt.reasoning-effort.test.ts",
   "extensions/codex/src/app-server/run-attempt.remote-skills.test.ts",
   "extensions/codex/src/app-server/run-attempt.retry-continuation.test.ts",
+  "extensions/codex/src/app-server/run-attempt.scheduler-notice.test.ts",
   "extensions/codex/src/app-server/run-attempt-runtime.authority.test.ts",
   "extensions/codex/src/app-server/run-attempt.settlement.test.ts",
   "extensions/codex/src/app-server/run-attempt.steering.test.ts",

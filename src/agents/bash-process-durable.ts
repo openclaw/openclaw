@@ -6,6 +6,7 @@ import { resolveStateDir } from "../config/paths.js";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { createAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { hasErrnoCode } from "../infra/errors.js";
+import { createExecRequestOwner } from "../infra/exec-request-context.js";
 import type { GatewayRestartResumeWindows } from "../infra/gateway-boot-lifecycle.js";
 import { logWarn } from "../logger.js";
 import { redactToolPayloadText } from "../logging/redact.js";
@@ -93,9 +94,46 @@ async function removeDurableRecord(
     }
   }).catch(warn);
 }
+
+const periodicReads = new WeakMap<
+  ProcessSession,
+  { due: number; reads: number; blocked?: boolean; missingPid?: number }
+>();
+
 async function observe() {
   for (const session of sessions()) {
-    await session.durable!.observe().catch(warn);
+    if (session.exited || session.processActivity?.resultSettled) {
+      continue;
+    }
+    const last = periodicReads.get(session);
+    const pid = session.pid;
+    let missingPid: number | undefined;
+    if (last && performance.now() < last.due) {
+      if (last.blocked || (pid ? pid === last.missingPid : last.reads >= 3)) {
+        continue;
+      }
+      if (pid) {
+        try {
+          process.kill(pid, 0);
+          continue;
+        } catch (error) {
+          if (!hasErrnoCode(error, "ESRCH")) {
+            continue;
+          }
+          missingPid = pid;
+        }
+      }
+    }
+    const poll = { due: Infinity, reads: (last?.reads ?? 0) + 1, blocked: true, missingPid };
+    periodicReads.set(session, poll);
+    try {
+      await session.durable!.observe();
+      poll.blocked = false;
+    } catch {
+      warn();
+    } finally {
+      poll.due = performance.now() + 5_000;
+    }
   }
 }
 
@@ -342,6 +380,16 @@ export async function initializeDurableProcesses(
       return prepareAdoptedDurableProcessNotification(session);
     };
     await prepareNotification();
+    if (session.notifySessionTarget && session.resumesYieldedRun === undefined) {
+      session.wakeOwners = [
+        createExecRequestOwner({
+          agentId: record.agentId,
+          sessionKey: record.sessionKey,
+          sessionId: session.notifySessionTarget.sessionId,
+          storePath: session.notifySessionTarget.storePath,
+        }),
+      ];
+    }
     const run = bind(session, record, current);
     if (task && restoreTask) {
       restoredTasks.set(task, restoreTask);
@@ -411,7 +459,7 @@ export async function disposeDurableProcesses() {
 }
 
 export async function canStartDurableExecProcess(
-  session: ProcessSession,
+  session: Pick<ProcessSession, "agentId" | "sessionKey">,
   env?: NodeJS.ProcessEnv,
 ): Promise<boolean> {
   if (

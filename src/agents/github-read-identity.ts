@@ -13,6 +13,7 @@ import { runCommandBuffered } from "../process/exec.js";
 import { withGitProcessOperation } from "../process/spawn-diagnostics.js";
 import type { GitHubCredentialReader } from "./github-credential-reader.js";
 import { resolveGitHubHost } from "./github-host-runtime.js";
+import { resolveGitHubHeadlessBusEnv } from "./github-session-bus.js";
 
 const GITHUB_IDENTITY_COMMAND_TIMEOUT_MS = 15_000;
 export const GITHUB_IDENTITY_OUTPUT_LIMIT_BYTES = 32 * 1024;
@@ -121,11 +122,15 @@ async function runGitHubIdentityCommand(
   cwd?: string,
   timeoutMs = GITHUB_IDENTITY_COMMAND_TIMEOUT_MS,
 ) {
+  const commandEnv = {
+    ...env,
+    ...(argv[0] === "gh" ? resolveGitHubHeadlessBusEnv(mergeProcessEnv([process.env, env])) : {}),
+  };
   return await withGitProcessOperation(
     "github.identity",
     () =>
       runCommandBuffered(argv, {
-        env: env ? { ...env } : {},
+        env: commandEnv,
         cwd,
         timeoutMs,
         maxOutputBytes: GITHUB_IDENTITY_OUTPUT_LIMIT_BYTES,

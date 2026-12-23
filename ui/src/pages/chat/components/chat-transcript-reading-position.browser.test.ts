@@ -269,6 +269,30 @@ it.each(["resize clamp", "native return"] as const)(
   },
 );
 
+it.each(["immediate", "touch release"] as const)(
+  "preserves the reading line when a shrinking range clamps the scroll offset (%s)",
+  (timing) => {
+    const { viewport, rows, position, virtualizer } = readingPosition(796);
+    const content = rows[0]!.parentElement!.parentElement!;
+    content.style.cssText = "height:1200px;contain:size layout";
+    const reader = rows[8]!;
+    const top = reader.getBoundingClientRect().top;
+    virtualizer.getVirtualItems();
+    rows[6]!.style.height = "40px";
+    if (timing === "touch release") {
+      position["host"].offsetState.touching = true;
+      virtualizer.resizeItem(6, 40);
+    }
+    position.reconcile();
+    if (timing === "touch release") {
+      expect(viewport.scrollTop).toBe(796);
+      position["host"].offsetState.touching = false;
+      position.settle();
+    }
+    expect(reader.getBoundingClientRect().top).toBe(top);
+  },
+);
+
 it("keeps the revealed message when its programmatic scroll is acknowledged before a resize", () => {
   const { viewport, rows, position, elements } = readingPosition(200);
   const bubble = rows[4]!.appendChild(document.createElement("div"));
@@ -418,4 +442,27 @@ it("grows the scroll range before compensating growth above a reader at the end"
   position.reconcile();
   expect(viewport.scrollTop).toBe(840);
   expect(reader.getBoundingClientRect().top).toBe(top);
+});
+
+it("renders around the remapped message when a prepend absorbs the tall top row", () => {
+  const { rows, position, rowIndexes } = readingPosition(0);
+  const first = rows[0]!;
+  first.style.height = "1600px";
+  const bubble = first.appendChild(document.createElement("div"));
+  bubble.dataset.messageId = "reader";
+  bubble.style.height = "100%";
+  position.capture();
+
+  const keys = [
+    ...Array.from({ length: 50 }, (_, i) => "old-" + i),
+    "merged",
+    ...rows.slice(1).map((row) => row.dataset.virtualRowKey!),
+  ];
+  position.remap(new Map([["reader", "merged"]]), keys);
+  rowIndexes.clear();
+  keys.forEach((key, index) => rowIndexes.set(key, index));
+  const range = { startIndex: 0, endIndex: 2, count: keys.length, overscan: 1 };
+  const rendered = position.extractRange(range, rowIndexes);
+  expect(rendered).toContain(50);
+  expect(rendered[0]).toBe(49);
 });

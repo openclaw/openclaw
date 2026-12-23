@@ -4,7 +4,7 @@ import { loadavg } from "node:os";
 import { parseArgs } from "node:util";
 import * as currentSchema from "../../packages/ai/src/providers/tool-schema-json-projection.js";
 import * as current from "../../src/agents/tool-schema-projection.js";
-import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startConnectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.js";
 
 const { values } = parseArgs({
@@ -98,11 +98,7 @@ try {
     const wallMs = performance.now() - wallStart;
     const cpu = process.cpuUsage(cpuStart);
     globalThis.gc();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 1024,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startConnectedHeapSampling(inspector, 1024);
     run();
     const { profile } = await inspector.post("HeapProfiler.stopSampling");
     rows.push({

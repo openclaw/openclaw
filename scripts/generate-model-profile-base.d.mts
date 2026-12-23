@@ -5,18 +5,37 @@ type Reasoning = NonNullable<
 export type ProfileSource = readonly [
   exportStem: string,
   source: string,
-  defaults?:
+  binding?:
+    | { selector: { classId: string } | { canonicalModelId: string | readonly string[] } }
     | { provider: string; model: string | readonly string[]; scope?: "catalog" }
     | {
         provider: string;
         classId?: string;
         runtime?: "muse";
+        canonicalModelId?: string | readonly string[];
         defaultThinkingLevels: readonly NonNullable<Reasoning["level"]>[];
+        pluginOnly?: true;
       }
-    | { provider: string; classId: string; fallback: "cacheRetention" | "defaultThinkingLevel" }
+    | {
+        provider: string | readonly string[];
+        canonicalModelId: string | readonly string[];
+        defaultThinkingLevels: readonly NonNullable<Reasoning["level"]>[];
+        fallback: "defaultThinkingLevel";
+        classId?: never;
+        pluginOnly?: never;
+      }
+    | {
+        provider: string;
+        classId: string;
+        fallback: "cacheRetention" | "defaultThinkingLevel";
+        pluginOnly?: true;
+      }
     | {
         provider: string;
         task: "speech-synthesis";
+        voice?: false;
+        wireModelId?: string;
+        prompt?: true;
         classId?: string;
         speed?: readonly [number, number];
         language?: true;

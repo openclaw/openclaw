@@ -3,11 +3,14 @@ import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { buildKnownAgentRunFailureReplyPayload } from "../../auto-reply/reply/agent-runner-failure-reply.js";
 import { FailoverError } from "../failover-error.js";
 import { appendFailoverErrorDetail } from "../failover/assistant-request-failure-copy.js";
-import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../failover/user-copy.js";
+import { LEGACY_EXTERNAL_RUN_FAILURE_TEXT } from "../failover/user-copy.js";
 import { runWithModelFallback } from "../model-fallback-runner.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import { resolveEmbeddedCyberFailoverConfig } from "./embedded-cyber-failover.js";
-import { classifyEmbeddedAgentRunResultForModelFallback } from "./result-fallback-classifier.js";
+import {
+  classifyEmbeddedAgentRunResultForModelFallback,
+  classifyEmbeddedRunnerResultForModelFallback,
+} from "./result-fallback-classifier.js";
 import { buildPayloads } from "./run/payloads.test-helpers.js";
 
 const supplementalSpeechPayload = {
@@ -328,7 +331,7 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
     },
     {
       name: "a generic external runner failure",
-      createPayloads: () => [{ text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT }],
+      createPayloads: () => [{ text: LEGACY_EXTERNAL_RUN_FAILURE_TEXT }],
       code: "generic_external_run_failure",
       reason: "format",
     },
@@ -409,16 +412,20 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
         code,
       });
       if (code === "generic_external_run_failure") {
-        expect(result.attempts[0]?.error).toBe(GENERIC_EXTERNAL_RUN_FAILURE_TEXT);
+        expect(result.attempts[0]?.error).toBe(LEGACY_EXTERNAL_RUN_FAILURE_TEXT);
       }
     },
   );
 
   it.each([
     {
+      name: "only the ordinary short sentence",
+      payload: { text: "OpenClaw couldn’t finish this reply." },
+    },
+    {
       name: "non-text visible content",
       payload: {
-        text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+        text: LEGACY_EXTERNAL_RUN_FAILURE_TEXT,
         mediaUrl: "https://example.com/failure-screenshot.png",
         channelData: { delivered: true },
       },
@@ -426,7 +433,7 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
     {
       name: "interactive content",
       payload: {
-        text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+        text: LEGACY_EXTERNAL_RUN_FAILURE_TEXT,
         interactive: { type: "button", label: "Retry" },
       },
     },
@@ -443,7 +450,7 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
   it("does not retry generic external runner failure text after committed delivery", () => {
     expect(
       classifyResult("external", "primary", {
-        payloads: [{ text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT }],
+        payloads: [{ text: LEGACY_EXTERNAL_RUN_FAILURE_TEXT }],
         messagingToolSentTexts: ["already delivered"],
         meta: { durationMs: 42 },
       }),
@@ -453,10 +460,10 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
   it("preserves hook blocks with generic external runner failure text", () => {
     expect(
       classifyResult("external", "primary", {
-        payloads: [{ text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT }],
+        payloads: [{ text: LEGACY_EXTERNAL_RUN_FAILURE_TEXT }],
         meta: {
           durationMs: 42,
-          error: { kind: "hook_block", message: GENERIC_EXTERNAL_RUN_FAILURE_TEXT },
+          error: { kind: "hook_block", message: LEGACY_EXTERNAL_RUN_FAILURE_TEXT },
         },
       }),
     ).toBeNull();
@@ -729,5 +736,68 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
       code: "incomplete_result",
       preserveResultOnExhaustion: true,
     });
+  });
+});
+
+describe("classifyEmbeddedRunnerResultForModelFallback", () => {
+  const safetyRefusalResult = (
+    refusal: { provider?: string; category?: string },
+    overrides: { harness?: string; replayInvalid?: boolean } = {},
+  ) => ({
+    payloads: [{ isError: true, text: "The provider refused this request." }],
+    meta: {
+      durationMs: 1,
+      ...(overrides.replayInvalid ? { replayInvalid: true } : {}),
+      agentMeta: {
+        sessionId: "session-refusal",
+        provider: "claude-proxy",
+        model: "claude-opus",
+        agentHarnessId: overrides.harness ?? "openclaw",
+        providerRefusal: refusal,
+      },
+      error: { kind: "incomplete_turn" as const, message: "provider refusal", fallbackSafe: false },
+    },
+  });
+  const classify = (
+    classifier: typeof classifyEmbeddedAgentRunResultForModelFallback,
+    result: ReturnType<typeof safetyRefusalResult>,
+  ) => classifier({ provider: "claude-proxy", model: "claude-opus", result });
+
+  it.each([
+    { label: "a bio", refusal: { provider: "claude-proxy", category: "bio" } },
+    { label: "a cyber", refusal: { provider: "claude-proxy", category: "cyber" } },
+    { label: "an uncategorized", refusal: { provider: "claude-proxy" } },
+  ])("sends $label replay-safe safety refusal to the next model", ({ refusal }) => {
+    expect(
+      classify(classifyEmbeddedRunnerResultForModelFallback, safetyRefusalResult(refusal)),
+    ).toMatchObject({
+      reason: "unknown",
+      code: "PROVIDER_REFUSAL",
+      preserveResultOnExhaustion: true,
+    });
+  });
+
+  it("leaves the exported harness classifier's terminal refusal contract unchanged", () => {
+    expect(
+      classify(
+        classifyEmbeddedAgentRunResultForModelFallback,
+        safetyRefusalResult({ provider: "claude-proxy", category: "bio" }),
+      ),
+    ).toBeNull();
+  });
+
+  it.each([
+    { label: "misalignment", category: "misalignment" },
+    { label: "reasoning_extraction", category: "reasoning_extraction" },
+    { label: "a model-authored refusal", category: "refusal" },
+    { label: "another harness", category: "bio", harness: "codex" },
+    { label: "replay-unsafe work", category: "bio", replayInvalid: true },
+  ])("keeps $label out of safety refusal failover", ({ category, ...overrides }) => {
+    expect(
+      classify(
+        classifyEmbeddedRunnerResultForModelFallback,
+        safetyRefusalResult({ provider: "claude-proxy", category }, overrides),
+      ),
+    ).toBeNull();
   });
 });

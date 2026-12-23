@@ -1783,7 +1783,72 @@ function assertOptionalConfiguredPluginIndex(
   }
 }
 
-function assertStatusJson([file, candidate, trialFile, updateFile]) {
+// The manual fixture installs this tarball before asking update to process it again.
+// Check that operation and the serving build; do not infer activation from terminal success.
+function assertManualTarballUpdate(receipt, build, tarball) {
+  const { run } = receipt;
+  assertSuccessfulUpdateResult(receipt, build.version);
+  assertTerminalUpdateReceipt(run, "succeeded");
+  assertStrict.equal(receipt.mode, "npm");
+  assertStrict.equal(receipt.runId, run.runId);
+  assertStrict.equal(run.trigger, "cli");
+  assertStrict.equal(run.target?.kind, "package");
+  assert(path.isAbsolute(tarball) && tarball.endsWith(".tgz"), "Expected installed tarball");
+  assertStrict.equal(run.target.tag, tarball);
+  assertStrict.equal(run.target.version, build.version);
+  for (const identity of [receipt.before, receipt.after, run.before, run.after]) {
+    assertStrict.equal(identity?.buildId, build.buildId);
+    assertStrict.equal(identity?.version, build.version);
+  }
+  assert(
+    receipt.steps.some(({ name }) => name === "package-install"),
+    "Missing package install",
+  );
+  assert(
+    run.steps.some(({ step, status }) => step === "restart" && status === "skipped"),
+    "Expected skipped restart",
+  );
+  assert(!run.origin?.packageRelease, "Unexpected package activation");
+  const mutation = /swap|activat|restart|rollback|rolled-back/u;
+  const advice = "advisory:node-restart";
+  const commands = receipt.steps.filter(({ name }) => name === advice);
+  assert(
+    !receipt.failedStep &&
+      commands.length <= 1 &&
+      receipt.steps.every(
+        ({ name, command: stepCommand }) =>
+          typeof name === "string" &&
+          (!mutation.test(name) ||
+            (name === advice && stepCommand === "describe node package activation")),
+      ),
+    "Unexpected package mutation or failure",
+  );
+  // updateRunStepsFromResultStep drops the command when projecting the advisory.
+  assertStrict.deepEqual(
+    run.steps.filter(({ step }) => step === advice),
+    commands.map(({ name, exitCode }) => ({ step: name, status: "completed", exitCode })),
+  );
+  for (const { step, status } of run.steps) {
+    assert(
+      typeof step === "string" &&
+        (status === "skipped" ||
+          (status === "completed" && (step === advice || !mutation.test(step)))),
+      "Unexpected activation or unfinished step",
+    );
+  }
+  for (const { restart, verification } of [receipt, run]) {
+    assert(
+      !restart &&
+        !verification?.booted &&
+        !verification?.serviceRunning &&
+        !verification?.runningBuildId &&
+        !verification?.runningVersion,
+      "Unexpected Gateway activation",
+    );
+  }
+}
+
+function assertStatusJson([file, candidate, trialFile, updateFile, manualTarball]) {
   const status = readJson(file);
   if (candidate) {
     assertStrict.equal(status.rpc?.ok, true, "Updated Gateway must answer RPC");
@@ -1807,8 +1872,14 @@ function assertStatusJson([file, candidate, trialFile, updateFile]) {
         const inPlaceSwap =
           receipt.run &&
           receipt.mode === "npm" &&
-          receipt.steps?.some((step) => step.name === "global install swap" && step.exitCode === 0);
-        if (hasTrial || prepared || (run.phase !== undefined && !inPlaceSwap)) {
+          receipt.steps?.some(
+            (step) =>
+              (step.name === "package-swap" || step.name === "global install swap") &&
+              step.exitCode === 0,
+          );
+        if (manualTarball && !hasTrial && !prepared && !inPlaceSwap) {
+          assertManualTarballUpdate(receipt, build, manualTarball);
+        } else if (hasTrial || prepared || (run.phase !== undefined && !inPlaceSwap)) {
           assert(hasTrial, "Update reported activation without a launcher trial");
           trial = readJson(trialFile);
           assert(trial.runId && trial.runId === run.runId, "Launcher settled a different update");
@@ -1941,7 +2012,9 @@ function assertExpectedMissingCodexOutcomes(result, expectedVersion) {
           warning.pluginId === "codex" &&
           warning.reason === outcome.message &&
           warning.guidance?.includes(repairCommand) &&
-          warning.message?.includes(`Run \`${repairCommand}\``),
+          warning.message?.includes(
+            `Stop the Gateway, run \`${repairCommand}\` to retry, then start the Gateway again, even if the update fails.`,
+          ),
       ),
       "missing Codex update omitted matching actionable recovery guidance",
     );

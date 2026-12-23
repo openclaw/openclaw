@@ -59,7 +59,7 @@ public final class OpenClawIDNodeNativeEndpoint: OpenClawIDNodeEndpoint, Sendabl
                 try? connection.close(code: 10, reason: Data())
                 throw CancellationError()
             }
-            return OpenClawIDNodeNativeConnection(native: connection)
+            return OpenClawIDNodeNativeConnection(native: connection, localID: self.native.id())
         } onCancel: {
             token.cancel()
         }
@@ -82,12 +82,14 @@ private actor OpenClawIDNodeNativeRelayState {
     }
 }
 
-final class OpenClawIDNodeNativeConnection: OpenClawIDNodeConnection, Sendable {
+final class OpenClawIDNodeNativeConnection: OpenClawIDNodeChannelConnection, Sendable {
+    private let localID: String?
     private let native: OpenClawIroh.Connection
     private let closure = OpenClawIDNodeNativeClosure()
     private let monitor: Task<Void, Never>
 
-    init(native: OpenClawIroh.Connection) {
+    init(native: OpenClawIroh.Connection, localID: String? = nil) {
+        self.localID = localID
         self.native = native
         let closure = self.closure
         self.monitor = Task {
@@ -105,6 +107,15 @@ final class OpenClawIDNodeNativeConnection: OpenClawIDNodeConnection, Sendable {
 
     deinit {
         try? self.native.close(code: 0, reason: Data())
+    }
+
+    func channelBinding() throws -> (clientKey: String, serverKey: String, exporter: Data) {
+        guard let localID else { throw OpenClawIDNodeTransportError.wrongRoute }
+        return try ("iroh:" + localID, "iroh:" + self.native.remoteId(), self.native.tlsExporterBinding())
+    }
+
+    func receivedDatagrams() -> UInt64 {
+        self.native.receivedDatagrams()
     }
 
     func openBi() async throws -> any OpenClawIDNodeStream {
@@ -225,11 +236,10 @@ public final class OpenClawIDNodeNativeEndpoint: OpenClawIDNodeEndpoint, Sendabl
     public func shutdown() async {}
 }
 
-// periphery:ignore - Used only by the opt-in native iroh build (OPENCLAW_IROH_NATIVE), which the Periphery scans do not compile.
-public enum OpenClawIDNodeNativePackagingError: Error, LocalizedError {
+enum OpenClawIDNodeNativePackagingError: Error, LocalizedError {
     case notPackaged
 
-    public var errorDescription: String? {
+    var errorDescription: String? {
         "Native transport not packaged. Build the Apple XCFramework and rebuild with OPENCLAW_IROH_NATIVE=1."
     }
 }

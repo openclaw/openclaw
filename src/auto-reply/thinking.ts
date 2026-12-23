@@ -14,9 +14,13 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { resolveModelSizeClass } from "../agents/model-profile-size.js";
 import type { PreparedCandidateModelProfile } from "../agents/model-profile.types.js";
+import { THINKING_COMPAT_FIELDS } from "../agents/model-thinking-compat.js";
 import type { Model } from "../llm/types.js";
 import { resolveClaudeThinkingProfile } from "../plugins/provider-claude-thinking.js";
-import { hasProfileDefaultOrigin } from "../plugins/provider-manifest-defaults.js";
+import {
+  hasProfileDefaultOrigin,
+  isCatalogOnlyProfileDefault,
+} from "../plugins/provider-manifest-defaults.js";
 import { resolveEffectiveThinkingProfile } from "../plugins/provider-thinking.js";
 import type {
   ProviderThinkingPolicySource,
@@ -285,13 +289,13 @@ function resolveModelThinkingProfile(
             allowPublicArtifactFallback: false,
           })
         : resolveEffectiveThinkingProfile(providerProfileParams);
-  const anthropicMessagesProfile =
-    !rowOwned && context.api === "anthropic-messages"
+  const pluginProfile =
+    providerProfile ??
+    (!rowOwned && context.api === "anthropic-messages"
       ? resolveClaudeThinkingProfile(context.modelId, context.params, {
           includeNativeMax: true,
         })
-      : undefined;
-  const pluginProfile = providerProfile ?? anthropicMessagesProfile;
+      : undefined);
   const mappedLevels =
     !runtime || runtime === "auto" || runtime === "openclaw"
       ? listMappedModelThinkingLevels(context).filter(
@@ -362,6 +366,12 @@ function resolveModelThinkingProfile(
     rowDefaultLevel !== "adaptive" &&
     context.thinkingLevelMap?.[rowDefaultLevel] === null &&
     (rowDefaultLevel === "off" ||
+      // A catalog-only preference follows the row's optional effort list.
+      // Keep the supported request for status and admission even when clamping
+      // would produce the same execution level.
+      (rowLevels?.length &&
+        compat?.thinkingRequired !== true &&
+        isCatalogOnlyProfileDefault(compat)) ||
       resolveSupportedThinkingLevelFromProfile(normalized, rowDefaultLevel) !==
         resolveCatalogThinkingDefault(normalized, candidate));
   const requestedDefaultLevel =
@@ -408,23 +418,17 @@ export function resolveThinkingProfile(params: ThinkingProfileParams): ResolvedT
   return profile;
 }
 
+function hasThinkingCompat(
+  compat: ThinkingCatalogEntry["compat"] | Model["compat"],
+): compat is NonNullable<ThinkingCatalogEntry["compat"]> {
+  return compat != null && THINKING_COMPAT_FIELDS.some((field) => field in compat);
+}
+
 export function toThinkingCatalogEntry({
   compat,
   ...entry
 }: ThinkingCatalogEntry | Model): ThinkingCatalogEntry {
-  return {
-    ...entry,
-    compat:
-      compat &&
-      ("thinkingFormat" in compat ||
-        "supportsReasoningEffort" in compat ||
-        "supportedReasoningEfforts" in compat ||
-        "reasoningEffortMap" in compat ||
-        "thinkingLevels" in compat ||
-        "defaultThinkingLevel" in compat)
-        ? compat
-        : undefined,
-  };
+  return { ...entry, compat: hasThinkingCompat(compat) ? compat : undefined };
 }
 
 export function resolveProviderThinkingLevel(

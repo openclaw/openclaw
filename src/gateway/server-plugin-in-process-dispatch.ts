@@ -1,6 +1,7 @@
 import type { AgentWaitParams } from "../../packages/gateway-protocol/src/index.js";
 import { readQuestionDispatchCapability } from "../agents/harness/host-private-capabilities.js";
 import { withoutGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
+import { runWithoutSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
 import {
   captureExternalSessionCommitGuard,
   composeSessionSourceAssertion,
@@ -172,10 +173,13 @@ export async function withInProcessGatewayDispatch<T>(
       });
     }
     preparationComplete = true;
+    // An accepted agent turn owns its storage after the caller closes.
     return method === "agent"
       ? await runWithoutOwnedSessionTranscriptWrites(() =>
           runOutsideOperatorToolGatewayAuthority(() =>
-            withoutGatewayToolCallerIdentity(() => run(resolved)),
+            withoutGatewayToolCallerIdentity(() =>
+              runWithoutSessionActorStorage(() => run(resolved)),
+            ),
           ),
         )
       : await run(resolved);

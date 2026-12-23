@@ -1,10 +1,20 @@
 import { readFile, mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
+import { monitorEventLoopDelay } from "node:perf_hooks";
 import { json as readJson } from "node:stream/consumers";
 import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFailed,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { persistAuthProfileBatch } from "../src/agents/auth-profiles/upsert-with-lock.js";
 import { refreshPreparedModelRuntimeSnapshots } from "../src/agents/prepared-model-runtime.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../src/agents/prepared-model-runtime.test-support.js";
@@ -233,7 +243,23 @@ type McpResponse = {
 describe("scheduled message actions", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-  async function runScenario(...[runtime, action, creator, disableBeforeResponse]: Scenario) {
+  function createScenario([runtime, action, creator, disableBeforeResponse]: Scenario) {
+    const started = performance.now();
+    const phases: Record<string, number> = {};
+    const mark = (phase: string) => {
+      phases[phase] = Math.round(performance.now() - started);
+    };
+    const loopDelay = monitorEventLoopDelay({ resolution: 20 });
+    loopDelay.enable();
+    onTestFinished(() => {
+      loopDelay.disable();
+    });
+    onTestFailed(() => {
+      mark("failure");
+      process.stderr.write(
+        `Scheduled message phase starts (ms): ${JSON.stringify(phases)}; max event loop delay (ms): ${Math.round(loopDelay.max / 1e6)}\n`,
+      );
+    });
     const nativeCreator = creator === "native";
     const creatorAccountId = nativeCreator ? "work" : "default";
     const creatorSessionKey = nativeCreator
@@ -309,6 +335,12 @@ describe("scheduled message actions", () => {
     const stateDir = path.join(root, "state");
     const configPath = path.join(root, "openclaw.json");
     const childPath = path.join(root, "claude.mjs");
+    const teardown =
+      <T>(phase: string, run: () => T) =>
+      () => {
+        mark(phase);
+        return run();
+      };
     const cleanup: Array<() => void | Promise<void>> = [];
     const requests: Array<{ method: string; path: string; authorizationMatches: boolean }> = [];
     const edits: unknown[] = [];
@@ -335,8 +367,8 @@ describe("scheduled message actions", () => {
       }
       return (await waitFor(returned.value)) as McpResponse;
     };
-    await runQaGatewayFixture(
-      async () => {
+    const setup = {
+      async prepare() {
         await mkdir(workspaceDir, { recursive: true });
         await writeFile(childPath, `#!${process.execPath}\n${PROTOCOL_CHILD}`, { mode: 0o700 });
         for (const [key, value] of Object.entries({
@@ -355,6 +387,7 @@ describe("scheduled message actions", () => {
         })) {
           vi.stubEnv(key, value);
         }
+        mark("port claim");
         const gatewayPortClaim = await acquireGatewayE2ePortBlock();
         const gatewayPort = gatewayPortClaim.port;
         let unstartedGatewayPortClaim: typeof gatewayPortClaim | undefined = gatewayPortClaim;
@@ -385,7 +418,7 @@ describe("scheduled message actions", () => {
         }
         cleanup.push(() => clearRuntimeConfigSnapshot());
         cleanup.push(() => closeOpenClawStateDatabaseForTest());
-        cleanup.push(() => closeOpenClawStateDatabaseAsync());
+        cleanup.push(teardown("database close", () => closeOpenClawStateDatabaseAsync()));
 
         const provider = createServer((req, res) => {
           const work = (async () => {
@@ -463,11 +496,14 @@ describe("scheduled message actions", () => {
           void work.finally(() => providerWork.delete(work));
         });
         cleanup.push(async () => {
+          mark("provider close");
           if (provider.listening) {
             await closeHttpServer(provider);
           }
+          mark("provider drain");
           await Promise.all(providerWork);
         });
+        mark("provider listen");
         const providerOrigin = await listenLoopback(provider);
         vi.stubEnv("OPENCLAW_SCHEDULED_READ_CLOCK_URL", `${providerOrigin}/scheduled-clock-gap`);
         const embedded = buildMockOpenAiResponsesProvider(`${providerOrigin}/v1`, embeddedModelId);
@@ -570,6 +606,7 @@ describe("scheduled message actions", () => {
         };
         await writeFile(configPath, JSON.stringify(cfg));
         setRuntimeConfigSnapshot(cfg, cfg);
+        mark("fixture profiles");
         await persistAuthProfileBatch({
           profiles: [
             {
@@ -590,8 +627,9 @@ describe("scheduled message actions", () => {
         }
 
         vi.stubEnv("DISCORD_API_URL", `${providerOrigin}/api/v10`);
+        mark("MCP startup");
         await ensureMcpLoopbackServer();
-        cleanup.push(() => closeMcpLoopbackServer());
+        cleanup.push(teardown("MCP close", () => closeMcpLoopbackServer()));
         const mcpRuntime = expectDefined(getActiveMcpLoopbackRuntime(), "task-owned MCP runtime");
         const mcpOrigin = `http://127.0.0.1:${mcpRuntime.port}`;
         const realFetch = globalThis.fetch.bind(globalThis);
@@ -610,6 +648,7 @@ describe("scheduled message actions", () => {
           }),
         );
 
+        mark("runtime install");
         const stopBindingManager = await installScheduledMessageReadRuntime({
           cfg,
           childPath,
@@ -620,12 +659,24 @@ describe("scheduled message actions", () => {
         const finished = createDeferred<Record<string, unknown>>();
         const scheduledJob: { id?: string } = {};
         unstartedGatewayPortClaim = undefined;
+        mark("Gateway startup");
         const gateway = await startGatewayWithClient({
           portClaim: gatewayPortClaim,
           cfg,
           configPath,
           token: gatewayToken,
           scopes: ["operator.admin"],
+          beforeConnect: async (server) => {
+            // Cold snapshot preparation can block the event loop past the client's tick deadline.
+            mark("startup settled wait");
+            await server.startupSettled;
+            mark("model snapshots");
+            await refreshPreparedModelRuntimeSnapshots(getRuntimeConfig(), {
+              gatewayLifecycle: true,
+              catalogMode: "static",
+            });
+            mark("Gateway connect");
+          },
           onEvent: (event) => {
             if (
               event.event === "cron" &&
@@ -639,16 +690,21 @@ describe("scheduled message actions", () => {
         });
         cleanup.push(async () => {
           await runQaGatewayFixture(
-            () => disconnectGatewayClient(gateway.client),
-            () => stopBindingManager(),
-            () => gateway.server.close({ reason: "scheduled read fixture complete" }),
+            teardown("client disconnect", () => disconnectGatewayClient(gateway.client)),
+            teardown("binding stop", () => stopBindingManager()),
+            teardown("Gateway close", () =>
+              gateway.server.close({ reason: "scheduled read fixture complete" }),
+            ),
           );
         });
-        await gateway.server.startupSettled;
-        await refreshPreparedModelRuntimeSnapshots(getRuntimeConfig(), {
-          gatewayLifecycle: true,
-          catalogMode: "static",
-        });
+        return { gateway, gatewayPort, embedded, scheduledJob, finished };
+      },
+    };
+    const ready = setup.prepare();
+    return {
+      ready,
+      async exercise() {
+        const { gateway, gatewayPort, embedded, scheduledJob, finished } = await ready;
         const runtimeConfig = getRuntimeConfig();
         const params = {
           name: nativeCreator
@@ -671,6 +727,7 @@ describe("scheduled message actions", () => {
               ? { mode: "none", channel: "discord", accountId: "other" }
               : { mode: "none" },
         } satisfies CronJobCreate;
+        mark("job creation");
         let created: { id: string };
         if (nativeCreator) {
           const host = createHostIngressFixture("discord", runtimeConfig);
@@ -751,6 +808,7 @@ describe("scheduled message actions", () => {
           });
         }
         scheduledJob.id = created.id;
+        mark("job load");
         const storePath = resolveCronJobsStorePathFromConfig(getRuntimeConfig());
         const job = expectDefined(
           (await loadCronStore(storePath)).jobs.find((entry) => entry.id === created.id),
@@ -790,6 +848,7 @@ describe("scheduled message actions", () => {
           });
         }
         expect(job.payload.toolsAllow).toEqual(["message"]);
+        mark("cron.run");
         expect(
           await gateway.client.request("cron.run", { id: job.id, mode: "force" }),
         ).toMatchObject({ ok: true, enqueued: true });
@@ -840,7 +899,9 @@ describe("scheduled message actions", () => {
             heldPatch.release.resolve();
           }
         }
+        mark("cron finished wait");
         const completion = await waitFor(finished.promise);
+        mark("result checks");
         if (!disableBeforeResponse) {
           expect(completion, JSON.stringify(completion)).toMatchObject({ status: "ok" });
         }
@@ -911,12 +972,34 @@ describe("scheduled message actions", () => {
         }
         expect(providerErrors).toEqual([]);
       },
-      () => heldPatch?.release.resolve(),
-      () => runQaGatewayFixture(async () => {}, ...cleanup.toReversed()),
-      () => vi.restoreAllMocks(),
-      () => vi.unstubAllGlobals(),
-      () => vi.unstubAllEnvs(),
-    );
+      close: () =>
+        runQaGatewayFixture(
+          async () => {},
+          () => heldPatch?.release.resolve(),
+          () => runQaGatewayFixture(async () => {}, ...cleanup.toReversed()),
+          teardown("restore mocks", () => vi.restoreAllMocks()),
+          () => vi.unstubAllGlobals(),
+          () => vi.unstubAllEnvs(),
+        ),
+    };
   }
-  it.each(scenarios)("%s/%s/%s, disabled before %s", { timeout: 120_000 }, runScenario);
+
+  describe.each(scenarios)("%s/%s/%s, disabled before %s", (...scenario) => {
+    let fixture: ReturnType<typeof createScenario>;
+    let pending: Promise<unknown>;
+    beforeEach(async () => {
+      fixture = createScenario(scenario);
+      pending = fixture.ready;
+      await pending;
+    });
+    afterEach(async () => {
+      // A Vitest timeout does not stop the underlying turn. Join it before releasing shared state.
+      await Promise.allSettled([pending]);
+      await fixture.close();
+    });
+    it("runs the scheduled action", { timeout: 120_000 }, async () => {
+      pending = fixture.exercise();
+      await pending;
+    });
+  });
 });

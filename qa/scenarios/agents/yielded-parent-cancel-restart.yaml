@@ -21,7 +21,7 @@ scenario:
     - docs/tools/subagents.md
     - docs/concepts/session-tool.md
     - docs/gateway/restart-recovery.md
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
   codeRefs:
     - src/gateway/server-methods/sessions-abort.ts
     - src/agents/tools/sessions-yield-tool.ts

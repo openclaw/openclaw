@@ -20,13 +20,17 @@
 
 .chat-run-failure--card {
   width: 480px;
-}
 
-.chat-run-failure--card .chat-run-failure__body {
-  padding: 15px var(--space-4);
-  border: 1px solid var(--border);
-  border-radius: 13px;
-  background: transparent;
+  & .lazy-view-error__detail {
+    font: inherit;
+  }
+
+  & .chat-run-failure__body {
+    padding: 15px var(--space-4);
+    border: 1px solid var(--border);
+    border-radius: 13px;
+    background: transparent;
+  }
 }
 
 .chat-run-failure__heading {
@@ -86,10 +90,12 @@
   .chat-run-failure__action {
     white-space: normal;
     text-align: center;
-  }
 
-  .chat-run-failure__action:not(:only-child) {
-    flex: 1 1 auto;
+    @media not (pointer: coarse) {
+      &:not(:only-child) {
+        flex: 1 1 auto;
+      }
+    }
   }
 }
 
@@ -100,8 +106,12 @@
   }
 
   @container chat-transcript (max-width: 560px) {
+    .chat-run-failure__actions {
+      justify-content: flex-start;
+    }
+
     .chat-run-failure__action {
-      flex: 1 1 auto;
+      overflow-wrap: anywhere;
     }
   }
 }

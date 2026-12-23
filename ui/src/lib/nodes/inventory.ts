@@ -102,6 +102,9 @@ function buildEntry(
 }
 
 function groupKey(entry: DeviceInventoryEntry): string {
+  if (entry.id.startsWith("ssh:")) {
+    return entry.id;
+  }
   const name = entry.displayName?.toLowerCase();
   if (name) {
     return `name:${name}`;
@@ -155,10 +158,22 @@ export function buildDeviceInventory(params: {
 
   const groupsByKey = Map.groupBy(entries.values(), groupKey);
 
-  const groups = [...groupsByKey].flatMap(([key, bucket]) => {
-    const [primary, ...duplicates] = bucket.toSorted(compareEntries);
-    return primary ? [{ key, name: primary.name, primary, duplicates }] : [];
-  });
+  const groups: DeviceInventoryGroup[] = [];
+  for (const [key, bucket] of groupsByKey) {
+    const [primary, ...others] = bucket.toSorted(compareEntries);
+    if (!primary) {
+      continue;
+    }
+    const duplicates: DeviceInventoryEntry[] = [];
+    groups.push({ key, name: primary.name, primary, duplicates });
+    for (const entry of others) {
+      if (entry.connected) {
+        groups.push({ key: `id:${entry.id}`, name: entry.name, primary: entry, duplicates: [] });
+      } else {
+        duplicates.push(entry);
+      }
+    }
+  }
   return groups.toSorted((left, right) => {
     const order = compareEntries(left.primary, right.primary);
     return order !== 0 ? order : left.name.localeCompare(right.name);

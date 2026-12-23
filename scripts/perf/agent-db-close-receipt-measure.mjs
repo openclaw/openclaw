@@ -8,7 +8,7 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { parseArgs } from "node:util";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -58,8 +58,6 @@ const {
 const { claimOpenClawAgentDatabaseLease, releaseOpenClawAgentDatabaseLease } =
   await import("../../src/state/openclaw-agent-db-lease.ts");
 const { closeOpenClawStateDatabaseAsync } = await import("../../src/state/openclaw-state-db.ts");
-const { readSqliteDatabaseCleanClose } =
-  await import("../../src/infra/sqlite-database-admission.ts");
 const { writeSessionEntry } =
   await import("../../src/config/sessions/session-accessor.sqlite-entry-store.ts");
 assert(ownerLoaded, "Source replacement must load the requested lease owner");
@@ -109,9 +107,7 @@ try {
   let allocatedBytes;
   if (values.mode === "allocation") {
     const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    const sum = (node) =>
-      node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-    allocatedBytes = sum(profile.head);
+    allocatedBytes = sumSampledHeapBytes(profile.head);
     inspector.disconnect();
   }
   await nextTurn();
@@ -120,12 +116,14 @@ try {
   const logs = fs.readFileSync(logFile).subarray(initialLogBytes).toString();
   const reopened = openOpenClawAgentDatabase(options);
   assert.equal(reopened.db.prepare("SELECT count(*) AS n FROM session_nodes").get().n, 10_000);
-  assert.equal(readSqliteDatabaseCleanClose(reopened.path), false);
   for (const lease of peerLeases.splice(0)) {
     releaseOpenClawAgentDatabaseLease(lease, { env }, "read-only");
   }
   closeOpenClawAgentDatabaseByPath(reopened.path);
-  assert.equal(readSqliteDatabaseCleanClose(reopened.path), true);
+  assert.equal(
+    fs.existsSync(`${reopened.path}-wal`) ? fs.statSync(`${reopened.path}-wal`).size : 0,
+    0,
+  );
   console.log(
     JSON.stringify({
       source: values.source,

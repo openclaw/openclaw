@@ -90,11 +90,7 @@ type EnglishCatalog = TranslationMap & {
       sessionSharing: TranslationMap & Record<"draft", string>;
       workspaceFiles: TranslationMap & Record<"copyPath", string>;
       toolCards: TranslationMap & Record<"activity" | "review" | "verbs", TranslationMap>;
-      systemNotice: TranslationMap &
-        Record<
-          "guardian" | "automationRecovery" | "gatewayRestarted" | "claudeCliTaskNotification",
-          TranslationMap
-        >;
+      systemNotice: TranslationMap & { guardian: TranslationMap };
       mermaid: TranslationMap;
       questions: TranslationMap;
       imageLightbox: TranslationMap;
@@ -302,7 +298,6 @@ type EnglishCatalog = TranslationMap & {
       | "showChildSessions"
       | "hideChildSessions"
       | "childSessions"
-      | "showMoreChildren"
       | "archived"
       | "unread"
       | "incognito"
@@ -590,7 +585,7 @@ const startupEnglish = {
     error: "Couldn’t update OpenClaw. {error}",
     checkError: "Couldn’t check for updates. {error}",
     runStatusReadError: "Couldn’t check the update status. {error}",
-    status: "Update {status}: {reason}. {guidance}",
+    skippedGuidance: "Update skipped. {guidance}",
     outcomeUnknown:
       "Couldn’t confirm the update outcome. Check the update status when connected, or ask whoever runs the Gateway to check it.",
     triage: {
@@ -598,46 +593,7 @@ const startupEnglish = {
         "If Ask OpenClaw is unavailable, run `openclaw triage` on the computer running OpenClaw to open a local coding agent for diagnosis and repair. Diagnose the cause before retrying.",
     },
     report: {},
-    failureReasons: {
-      dirty: "Git couldn’t confirm a clean checkout.",
-      noUpstream:
-        "Check this branch’s update source. OpenClaw skipped the update because it couldn’t use a Git source.",
-      notGitInstall: "Use the original install method to update OpenClaw.",
-      notOpenclawRoot: "Ask the maintainer to locate OpenClaw on the Gateway host.",
-      depsInstallFailed: "Couldn’t install dependencies. Fix the install error and retry.",
-      buildFailed: "Couldn’t build the update. Fix the build error and retry.",
-      buildDirty: "Git reported changes after the build.",
-      uiBuildFailed:
-        "OpenClaw couldn’t rebuild the Control UI. Fix the build error before trying the update again.",
-      globalInstallFailed:
-        "Check the update details. OpenClaw couldn’t complete the package update. If no failed step is shown, ask whoever maintains this installation to investigate.",
-      restartDisabled:
-        "The update was not applied because Gateway restarts are disabled. Enable restarts in config, then retry.",
-      restartUnavailable:
-        "Ask whoever runs this Gateway for help. OpenClaw skipped this update because automatic restart wasn’t available.",
-      externalSupervisorUpdateRequired:
-        "Ask whoever manages this deployment to update OpenClaw. The Gateway skipped this attempt because it was externally managed.",
-      restartUnhealthy:
-        "OpenClaw couldn’t verify that the expected Gateway was running and healthy. To check its current status, run `openclaw gateway status --deep` on the computer running OpenClaw.",
-      restartRevisionMismatch:
-        "The Gateway is running a different Git commit. Check the service install root and retry.",
-      restartRevisionUnavailable:
-        "OpenClaw couldn’t identify the Gateway’s Git commit. Check the service install root and logs before retrying.",
-      alreadyCurrent: "This checkout is already at its tracked upstream revision.",
-      managedServiceHandoffAlreadyRunning:
-        "Another managed update is already running. Wait for it to complete, then refresh update status.",
-      managedServiceHandoffUnavailable:
-        "No safe Gateway restart path was confirmed. Ask whoever manages this installation how to update it.",
-      doctorFailed: "The Doctor step failed. Run `openclaw doctor --non-interactive`, then retry.",
-      managedServiceHandoffFailed:
-        "Update outcome unconfirmed. Ask whoever manages this Gateway to check its update status before retrying.",
-      managedServiceHandoffSpawnFailed:
-        "The update command didn’t start. Ask whoever manages this Gateway to check this installation’s update logs.",
-      managedServiceHandoffParentTimeout:
-        "Check this installation and profile. The updater timed out waiting for the old Gateway to exit.",
-      default: "See the Gateway logs for the exact failure and retry once the cause is fixed.",
-    },
-    failedAtStep: "Couldn’t complete {step}: {cause}.",
+    failureReasons: {},
   },
   devices: {
     readOnly: {},
@@ -726,7 +682,6 @@ const startupEnglish = {
     showChildSessions: "Show {count} child sessions for {session}",
     hideChildSessions: "Hide {count} child sessions for {session}",
     childSessions: "Child sessions",
-    showMoreChildren: "Show {count} more",
     archived: "Archived",
     unread: "Unread",
     incognito: "Incognito session",
@@ -1121,7 +1076,6 @@ const startupEnglish = {
     needsAttention: "Needs attention",
   },
   labsPage: {
-    sectionDescription: "Changes save without restarting the Gateway.",
     restartRequired: "Gateway restart required.",
     saveErrorTitle: "Couldn’t save this setting. Try again.",
     saveFailed: "The feature setting could not be saved.",
@@ -1274,7 +1228,7 @@ const startupEnglish = {
       stillRequired: {},
       unavailable: {},
     },
-    connecting: "Connecting…",
+    connecting: "Connecting",
     starting: "Starting…",
     restoring: "Restoring…",
     "reload-required": "Refresh required",
@@ -1368,7 +1322,6 @@ const startupEnglish = {
     attachmentPrompt: "What would you like to do with these files?",
     categories: { navigation: "Navigation" },
   },
-  dreaming: {},
   modelProviders: {},
   searchPage: {},
   usage: {
@@ -1494,7 +1447,13 @@ const startupEnglish = {
     copyError: "Copy error",
     providerAccessRemoved:
       "This reply stopped because the provider was signed out. Sign in again or choose another model.",
-    providerReview: {},
+    // Queue admission needs this copy before the review controller loads.
+    providerReview: {
+      pausedBody:
+        "The provider couldn’t confirm the agent understood your instructions. Review its findings before continuing.",
+      queuedInputHeld:
+        "Held when the provider paused this session. Review the findings before retrying this message.",
+    },
     providerPolicy: {},
     diskSpace: {},
     workerRuntimeInstall: {},
@@ -1543,7 +1502,7 @@ const startupEnglish = {
       startingModel: "Waiting for a response",
       waitingForLocalModel: "Waiting for the local model to respond",
       waitingForModelSlot: "Waiting for a free model slot",
-      waitingForState: "Temporarily busy—retrying",
+      waitingForState: "Temporarily busy—waiting",
     },
     archivedSessionDisabled: "This session is archived. Unarchive it to continue the conversation.",
     subagentViewOnly: "View-only subagent",
@@ -1635,6 +1594,8 @@ const startupEnglish = {
     outboxRecoveryConfirm: {},
     outboxRecoveryRestore: {},
     outboxRecoveryConflict: {},
+    outboxRecoveryDestinationMismatch: {},
+    outboxRecoveryDestinationUnavailable: {},
     outboxRecoveryStorageFailed: {},
     outboxRecoveryFull: {},
     outboxRecoveryDraft: {},
@@ -1663,9 +1624,6 @@ const startupEnglish = {
     newIncognitoSession: "New Incognito session",
     systemNotice: {
       guardian: {},
-      automationRecovery: {},
-      gatewayRestarted: {},
-      claudeCliTaskNotification: {},
     },
     skillLearned: {},
     progressLabels: {},
@@ -1740,7 +1698,11 @@ const startupEnglish = {
       send: "Send",
       sendMessage: "Send message",
     },
-    queue: {},
+    // First-turn admission can fail before the chat composer catalog loads.
+    queue: {
+      admissionUnverified:
+        "Couldn’t confirm whether this message was saved. Reload and review saved messages before trying again.",
+    },
     goals: {},
     asyncQuestions: {},
     questions: {

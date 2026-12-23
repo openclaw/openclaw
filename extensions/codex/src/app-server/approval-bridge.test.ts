@@ -238,6 +238,52 @@ describe("Codex app-server approval bridge", () => {
     });
   });
 
+  it.runIf(process.platform !== "win32")(
+    "binds a script run through a login shell and denies it when changed during review",
+    async () => {
+      const { tempDir, scriptPath } = await createScript();
+      await fs.chmod(scriptPath, 0o755);
+      requestApproval.mockResolvedValueOnce({ id: "plugin:login-script-drift" });
+      waitForApproval.mockImplementationOnce(async () => {
+        await fs.writeFile(scriptPath, "#!/bin/sh\necho mutated\n");
+        return { decision: "allow-once", terminalReason: undefined };
+      });
+      const result = await approve({
+        command: "/bin/bash -lc ./script.sh",
+        cwd: tempDir,
+        availableDecisions: ["accept", "acceptForSession", "cancel"],
+      });
+      expect(result).toEqual({ decision: "decline" });
+      expect(gatewayRequestPayload().allowedDecisions).toEqual(["allow-once", "deny"]);
+      approvalEvent(params, {
+        status: "denied",
+        approvalId: "plugin:login-script-drift",
+        message: "SYSTEM_RUN_DENIED: approval script operand changed before execution",
+      });
+    },
+  );
+
+  it
+    .runIf(process.platform !== "win32" && process.getuid?.() !== 0)
+    .each(["rg x | head", "cd a && pnpm test"])(
+    "keeps the full card for login-shell command %s",
+    async (payload) => {
+      const { tempDir } = await createScript();
+      mockApprovalDecision("plugin:login-command", "allow-once");
+      const result = await approve({
+        command: `/bin/bash -lc '${payload}'`,
+        cwd: tempDir,
+        availableDecisions: ["accept", "acceptForSession", "cancel"],
+      });
+      expect(result).toEqual({ decision: "accept" });
+      expect(gatewayRequestPayload().allowedDecisions).toEqual([
+        "allow-once",
+        "allow-always",
+        "deny",
+      ]);
+    },
+  );
+
   it("requires the final human decision for execve approvals even with auto-review configured", async () => {
     configureExecReviewer(params);
     reviewExec.mockResolvedValueOnce({
@@ -736,7 +782,7 @@ describe("Codex app-server approval bridge", () => {
     const warn = vi.spyOn(embeddedAgentLog, "warn").mockImplementation(() => {});
     const onNativeToolFailureDisposition = vi.fn();
     const reason =
-      "SYSTEM_RUN_DENIED: approval cannot safely bind this interpreter/runtime command";
+      "SYSTEM_RUN_DENIED: approval cannot safely bind this interpreter/runtime command. Retry the executable directly by absolute path with an explicit working directory.";
     try {
       const result = await approve(
         { command: "/bin/bash -c 'touch /tmp/openclaw-probe && echo created'" },

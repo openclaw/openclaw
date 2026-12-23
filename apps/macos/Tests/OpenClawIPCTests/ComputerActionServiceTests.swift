@@ -961,6 +961,20 @@ extension ComputerActionServiceTests {
         #expect(postedTypes.last == .leftMouseUp)
     }
 
+    @Test func `screen recording refuses pending approvals and discards interrupted captures`() throws {
+        let approvals = ApprovalPromptState()
+        let source = UUID()
+        let generation = try approvals.beginScreenRecording()
+        try approvals.validateScreenRecording(generation)
+        approvals.setPending(true, source: source)
+        #expect(throws: (any Error).self) { try approvals.beginScreenRecording() }
+        #expect(throws: (any Error).self) { try approvals.validateScreenRecording(generation) }
+        approvals.setPending(false, source: source)
+        #expect(throws: (any Error).self) { try approvals.validateScreenRecording(generation) }
+        let next = try approvals.beginScreenRecording()
+        try approvals.validateScreenRecording(next)
+    }
+
     @Test func `raw drag stops and releases when an approval becomes pending`() async {
         let approvals = ApprovalPromptState()
         let prompt = UUID()

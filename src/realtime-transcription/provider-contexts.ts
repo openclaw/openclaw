@@ -7,6 +7,8 @@ import type {
 export type RealtimeTranscriptionProviderResolveConfigContext = {
   cfg: OpenClawConfig;
   rawConfig: RealtimeTranscriptionProviderConfig;
+  /** Explicit session selection. Takes precedence over saved provider aliases and defaults. */
+  requestedModel?: string;
 };
 
 export type RealtimeTranscriptionProviderConfiguredContext = {

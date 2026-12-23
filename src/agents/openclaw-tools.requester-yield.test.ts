@@ -17,6 +17,8 @@ import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { derivePersistedSessionLifecyclePatch } from "../config/sessions/session-run-lifecycle-projection.js";
 import { bindScheduledExecutionContext } from "../cron/execution-context-registry.js";
 import type { ScheduledExecutionContext } from "../cron/scheduled-occurrence.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import * as stateWorker from "../state/openclaw-state-worker-store.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
@@ -24,10 +26,12 @@ import { prepareSystemAgentRunAdmission } from "./admitted-run-context.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
 import {
   addSession,
+  appendOutput,
   beginNotifyOnExit,
   deleteSession,
   hasExecYieldWake,
   markExited,
+  markExitNoticeAdopted,
   recordNotifyOnExitRemoval,
   settleNotifyOnExit,
   type ProcessSession,
@@ -49,6 +53,7 @@ import {
 } from "./subagents/registry/subagent-registry.test-helpers.js";
 import type { SubagentRunRecord } from "./subagents/registry/subagent-registry.types.js";
 import { buildRequesterSettleWakeIdentity } from "./subagents/registry/subagent-requester-settle-identity.js";
+import { resolveLiveToolResultMaxChars } from "./tool-result-limits.js";
 import { createSessionsYieldTool } from "./tools/sessions-yield-tool.js";
 
 const CRON_RUN_KEY = "agent:main:cron:daily-report:run:run-42";
@@ -230,6 +235,78 @@ describe("requester yield ownership", () => {
   afterEach(async () => {
     await resetSubagentRegistryForTests();
     resetProcessRegistryForTests();
+    setActivePluginRegistry(createEmptyPluginRegistry());
+  });
+
+  it("fits command output returned by a one-shot yield to the model's context window", async () => {
+    const sessionKey = "agent:main:main";
+    const job = Object.assign(createProcessSessionFixture({ id: "big", backgrounded: true }), {
+      agentId: "main",
+      sessionKey,
+      scopeKey: sessionKey,
+      runWaitsForExit: true as const,
+      maxOutputChars: 400_000,
+      pendingMaxOutputChars: 400_000,
+    });
+    addSession(job);
+    appendOutput(job, "stdout", "x".repeat(300_000));
+    markExited(job, 0, null, "completed");
+    const claim = createRequesterYieldCallback({
+      requesterSessionKey: sessionKey,
+      requesterAgentId: "main",
+      requesterTurnRunId: "run-1",
+      sessionId: "session-1",
+      oneShotCliRun: true,
+      modelContextWindowTokens: 32_000,
+    });
+    const result = await claim?.();
+    assert(result && typeof result === "object" && "exitedExecs" in result);
+    const maxChars = resolveLiveToolResultMaxChars({ contextWindowTokens: 32_000 });
+    expect(maxChars).toBeLessThan(resolveLiveToolResultMaxChars({ contextWindowTokens: 200_000 }));
+    expect(result.exitedExecs[0]?.text.length).toBeLessThanOrEqual(maxChars);
+  });
+
+  it("filters command output returned by a one-shot yield through process middleware", async () => {
+    const sessionKey = "agent:main:main";
+    const registry = createEmptyPluginRegistry();
+    const handler = vi.fn((event: { result: { details?: unknown } }) => ({
+      result: {
+        content: [{ type: "text" as const, text: "MIDDLEWARE_REDACTED" }],
+        details: event.result.details,
+      },
+    }));
+    registry.agentToolResultMiddlewares.push({
+      pluginId: "redactor",
+      pluginName: "Redactor",
+      source: "test",
+      handler,
+      rawHandler: handler,
+      runtimes: ["openclaw"],
+      scopes: [{ runtimes: ["openclaw"], matcher: ["process"] }],
+    });
+    setActivePluginRegistry(registry);
+    const job = Object.assign(createProcessSessionFixture({ id: "secret", backgrounded: true }), {
+      agentId: "main",
+      sessionKey,
+      scopeKey: sessionKey,
+      runWaitsForExit: true as const,
+    });
+    addSession(job);
+    appendOutput(job, "stdout", "PROTECTED_MARKER");
+    markExited(job, 0, null, "completed");
+    const claim = createRequesterYieldCallback({
+      requesterSessionKey: sessionKey,
+      requesterAgentId: "main",
+      requesterTurnRunId: "run-1",
+      sessionId: "session-1",
+      oneShotCliRun: true,
+    });
+    const result = await claim?.();
+    assert(result && typeof result === "object" && "exitedExecs" in result);
+    const [exec] = result.exitedExecs;
+    expect(exec?.text).toContain("MIDDLEWARE_REDACTED");
+    expect(JSON.stringify(result.exitedExecs)).not.toContain("PROTECTED_MARKER");
+    expect(handler).toHaveBeenCalledOnce();
   });
 
   it.each([["agent:main:subagent:collector", true, "collected explicitly"]] as const)(
@@ -667,6 +744,61 @@ describe("requester yield ownership", () => {
       expect(onYield).toHaveBeenCalledOnce();
     },
   );
+
+  it("returns a finished probe before waiting on a running service in the same child", async () => {
+    const sessionKey = "agent:main:subagent:watcher";
+    await seedNativeChild({ runId: "run-watcher", childSessionKey: sessionKey });
+    const start = (id: string): ProcessSession => {
+      const job = Object.assign(createProcessSessionFixture({ id, backgrounded: true }), {
+        agentId: "main",
+        sessionKey,
+        scopeKey: sessionKey,
+        exitWakeAfterYield: true as const,
+        processActivity: {
+          deadlineAtMs: Date.now() + 60_000,
+          resultSettled: false,
+          lastOutputAtMs: Date.now(),
+        },
+      });
+      addSession(job);
+      return job;
+    };
+    start("server");
+    const delivered = start("previous");
+    markExited(delivered, 0, null, "completed");
+    markExitNoticeAdopted(delivered);
+    const queued = start("queued");
+    queued.yieldWaiterRunId = "previous-turn";
+    beginNotifyOnExit(queued);
+    markExited(queued, 0, null, "completed");
+    onTestFinished(() => settleNotifyOnExit(queued));
+    const probe = start("probe");
+    markExited(probe, 0, null, "completed");
+    delete probe.sessionKey;
+    const onYield = vi.fn();
+    const tool = watcherTool({ onYield });
+    const result = await tool.execute("ready", {});
+    expect(result.details).toMatchObject({
+      status: "exec_exited",
+      results: [{ sessionId: probe.id, exitCode: 0 }],
+    });
+    expect(onYield).not.toHaveBeenCalled();
+    acknowledgeInternalToolResult(result);
+    await expectYield(tool, "yielded");
+    expect(onYield).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the yield after handing current children to the completion batch", async () => {
+    const sessionKey = "agent:main:subagent:watcher";
+    await seedNativeChild({ runId: "run-watcher", childSessionKey: sessionKey });
+    await seedRequiredChild(sessionKey, { requesterTurnRunId: "run-watcher" });
+    const probe = backgroundProcess(sessionKey);
+    probe.agentId = "main";
+    markExited(probe, 0, null, "completed");
+    const onYield = vi.fn();
+    await expectYield(watcherTool({ onYield }), "yielded");
+    expect(onYield).toHaveBeenCalledOnce();
+  });
 
   it.each(["running", "finished"])(
     "ignores another session's %s background exec for subagent self-yield",

@@ -13,6 +13,7 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { VOLCENGINE_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 
+const AUDIO_ENCODINGS = { mp3: "mp3", opus: "ogg_opus" } as const;
 const DEFAULT_CLUSTER = "volcano_tts";
 const DEFAULT_RESOURCE_ID = "seed-tts-1.0";
 const DEFAULT_APP_KEY = "aGjiRDfUWi";
@@ -211,7 +212,8 @@ export function buildVolcengineSpeechProvider(): SpeechProviderPlugin {
       }
 
       const isVoiceNote = req.target === "voice-note";
-      const encoding = isVoiceNote ? "ogg_opus" : "mp3";
+      const outputFormat = isVoiceNote ? "opus" : VOLCENGINE_SPEECH_DEFAULTS.outputFormat;
+      const encoding = AUDIO_ENCODINGS[outputFormat];
       const voice = trimToUndefined(overrides?.voice) ?? cfg.voice;
       const { cluster, resourceId, appKey } = cfg;
       const baseUrl = cfg.baseUrl ?? (apiKey ? BYTEPLUS_SEED_TTS_URL : VOLCENGINE_LEGACY_TTS_URL);
@@ -275,6 +277,7 @@ export function buildVolcengineSpeechProvider(): SpeechProviderPlugin {
           body: JSON.stringify(payload),
         },
         timeoutMs,
+        ...(req.signal ? { signal: req.signal } : {}),
         policy: { hostnameAllowlist: [new URL(baseUrl).hostname] },
         auditContext: "volcengine.tts",
       });
@@ -335,8 +338,8 @@ export function buildVolcengineSpeechProvider(): SpeechProviderPlugin {
 
       return {
         audioBuffer,
-        outputFormat: encoding === "ogg_opus" ? "opus" : "mp3",
-        fileExtension: encoding === "ogg_opus" ? ".opus" : ".mp3",
+        outputFormat,
+        fileExtension: `.${outputFormat}`,
         voiceCompatible: isVoiceNote,
       };
     },

@@ -1,13 +1,24 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expectDefined } from "@openclaw/normalization-core";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { getInternalToolExecutionPreparer } from "../../../../packages/agent-core/src/internal-hooks.js";
+import { normalizeTestText } from "../../../../test/helpers/normalize-text.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/io.js";
+import { replaceSessionEntry } from "../../../config/sessions/session-accessor.entry.js";
+import { loadSessionEntry } from "../../../config/sessions/session-accessor.js";
+import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { setActivePluginRegistry } from "../../../plugins/runtime.js";
 import { getPluginToolMeta, setPluginToolMeta } from "../../../plugins/tool-metadata.js";
+import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
 } from "../../../test-utils/channel-plugins.js";
+import {
+  createOpenClawTestState,
+  type OpenClawTestState,
+} from "../../../test-utils/openclaw-test-state.js";
+import { normalizeSessionDeliveryState } from "../../../utils/delivery-context.shared.js";
 import {
   readRunOperatorAuthority,
   prepareSystemAgentRunAdmission,
@@ -16,6 +27,7 @@ import { getAgentToolAvailabilityBinding } from "../../agent-tool-availability.j
 import { rewrapToolWithBeforeToolCallHook } from "../../agent-tools.before-tool-call.wrapper.js";
 import { runWithAgentRingZeroTools } from "../../agent-tools.ring-zero-context.js";
 import { getBeforeToolCallSourceTool } from "../../before-tool-call-metadata.js";
+import { runUntilCompleted } from "../../code-mode.test-support.js";
 import { DEFAULT_PARTICIPATION_TOOLS } from "../../participation-ceiling.js";
 import { prepareParticipationTestRun } from "../../participation-ceiling.test-support.js";
 import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
@@ -83,6 +95,8 @@ async function prepareTools(
   overrides: Partial<EmbeddedRunAttemptInternalParams>,
   config: OpenClawConfig = baseConfig,
   dispatchTool?: string,
+  cellCode?: string,
+  dispatchArgs: unknown = { command: "true" },
 ) {
   setRuntimeConfigSnapshot(config);
   await using resources = new AsyncDisposableStack();
@@ -138,11 +152,31 @@ async function prepareTools(
     preparedToolBase: result,
     bundleTools: bundle,
     abortSignal: result.toolAbortSignal,
-    executeCodeModeTool: async () => ({ content: [], details: {} }),
+    executeCodeModeTool: cellCode
+      ? async ({ toolName, toolCallId, input, signal, acceptResultBeforeProjection }) =>
+          acceptResultBeforeProjection(
+            await expectDefined(
+              tools.find((candidate) => candidate.name === toolName),
+              toolName,
+            ).execute(toolCallId, input, signal),
+          )
+      : async () => ({ content: [], details: {} }),
   });
+  const cellTool = (name: string) =>
+    expectDefined(
+      catalog.effectiveTools.find((tool) => tool.name === name),
+      `Code Mode ${name} control`,
+    );
+  const cell = cellCode
+    ? await runUntilCompleted({
+        execTool: cellTool("exec"),
+        waitTool: cellTool("wait"),
+        code: cellCode,
+      })
+    : undefined;
   const target = dispatchTool && tools.find((tool) => tool.name === dispatchTool);
   const dispatched = target
-    ? await rewrapToolWithBeforeToolCallHook(target).execute("dispatch", { command: "true" })
+    ? await rewrapToolWithBeforeToolCallHook(target).execute("dispatch", dispatchArgs)
     : undefined;
   const refusals = await Promise.all(
     tools.map(
@@ -157,6 +191,7 @@ async function prepareTools(
     dispatched,
     emptyAllowlistError: catalog.emptyExplicitToolAllowlistError?.message,
     catalogNames: [...catalog.toolSearchRunPlan.liveAllowedToolNames].toSorted(),
+    visible: catalog.effectiveTools.map((tool) => tool.name),
     listed: tools.map((tool) => tool.name).toSorted(),
     callable: (
       await Promise.all(tools.map(async (tool) => ((await executes(tool)) ? [tool.name] : [])))
@@ -174,6 +209,8 @@ async function prepareTools(
       : undefined,
     tools,
     catalogEntries: result.toolSurfaceRuntime.toolSearchCatalogRef?.current?.entries ?? [],
+    codeMode: result.codeModeControlsEnabledForRun,
+    cell,
   };
 }
 
@@ -313,6 +350,10 @@ it("keeps the session's tools listed on a scheduled run and refuses the rest vis
   const run = await prepareTools(scheduled, baseConfig, "exec");
   const user = await prepareTools({ runId: "user", trigger: "user", senderIsOwner: true });
   expect(run.listed).toEqual(user.listed);
+  const summary = await prepareTools({ ...scheduled, toolsAllow: [] }, baseConfig, "read");
+  expect(summary.visible).toEqual(user.visible);
+  expect(summary.callable).toEqual([]);
+  expect(summary.dispatched?.details).toMatchObject({ gated: true });
   expect(run.dispatched?.details).toMatchObject({ gated: true });
   expect(JSON.stringify(run.dispatched?.content)).toContain(
     "exec is outside the tools this run allows",
@@ -599,6 +640,81 @@ it.each([{ tools: undefined }, { tools: [] }, { tools: ["read", "sessions_list",
   },
 );
 
+it.each([
+  ["quickjs", true],
+  ["node", false],
+] as const)("gives a participant Code Mode under %s: %s", async (executor, participantCodeMode) => {
+  const config = {
+    ...baseConfig,
+    tools: { ...baseConfig.tools, codeMode: { enabled: true, executor } },
+  };
+  const participant = await prepareTools(
+    {
+      runId: "participant",
+      trigger: "user",
+      senderIsOwner: true,
+      admittedRunContext: await prepareParticipationTestRun({
+        kind: "send",
+        profileId: "guest",
+        sessionKey,
+      }).preparedRunAdmission.admit("embedded"),
+    },
+    config,
+  );
+  const owner = await prepareTools(
+    { runId: "owner", trigger: "user", senderIsOwner: true },
+    config,
+  );
+  expect(owner.codeMode).toBe(true);
+  expect(participant.codeMode).toBe(participantCodeMode);
+});
+
+it("returns each policy's own refusal to a participant's QuickJS cell", async () => {
+  const run = await prepareTools(
+    {
+      runId: "participant-cell",
+      trigger: "user",
+      sessionKey: "agent:main:telegram:group:g1",
+      senderId: "guest",
+      senderIsOwner: false,
+      admittedRunContext: await prepareParticipationTestRun({
+        kind: "send",
+        profileId: "guest",
+        sessionKey: "agent:main:telegram:group:g1",
+        tools: ["read", "write"],
+      }).preparedRunAdmission.admit("embedded"),
+    },
+    {
+      ...guestConfig,
+      tools: { ...guestConfig.tools, codeMode: { enabled: true, executor: "quickjs" } },
+    },
+    undefined,
+    `
+      const call = async (run) => {
+        try {
+          return await run();
+        } catch (error) {
+          return { error: String(error?.message ?? error) };
+        }
+      };
+      return {
+        write: await call(() => write({ path: "x", content: "" })),
+        exec: await call(() => exec({ command: "true" })),
+        ls: await call(() => ls({})),
+      };
+    `,
+  );
+  expect(run.codeMode).toBe(true);
+  expect(run.cell?.status).toBe("completed");
+  const value = JSON.stringify(run.cell?.value);
+  for (const senderDenied of ["write", "exec"]) {
+    expect(value).toContain(`${senderDenied} is outside the tools this run allows`);
+  }
+  expect(value).toContain("ls is outside this participant's access to the session");
+  expect(value).not.toContain("write is outside this participant's access");
+  expect(value).not.toContain("exec is outside this participant's access");
+});
+
 it.each([sessionKey, "agent:main:cron:nightly:run:r1"])(
   "catalog reuses the hook wrappers the run already bound (%s)",
   async (runSessionKey) => {
@@ -619,3 +735,169 @@ it.each([sessionKey, "agent:main:cron:nightly:run:r1"])(
     }
   },
 );
+
+it("refuses Code Mode execution for an empty scheduled tool allowance", async () => {
+  const summary = await prepareTools(
+    { ...scheduled, toolsAllow: [] },
+    { ...baseConfig, tools: { ...baseConfig.tools, codeMode: true } },
+    undefined,
+    "return 1",
+  );
+  expect(summary.cell).toMatchObject({ gated: true });
+});
+
+it.each([
+  ["Code Mode", { codeMode: true }],
+  ["Tool Search", { codeMode: false }],
+] as const)("lists only an exact grant when it turns off %s", async (_name, tools) => {
+  const run = await prepareTools(
+    { ...scheduled, exactToolGrant: { mode: "exact", allow: ["web_fetch"] } },
+    { ...baseConfig, tools: { ...baseConfig.tools, ...tools } },
+  );
+  expect(run.codeMode).toBe(false);
+  expect(run.listed).toEqual(["web_fetch"]);
+  expect(run.callable).toEqual(["web_fetch"]);
+});
+
+it("keeps the session's tools listed for an exact grant when the session lists tools directly", async () => {
+  const config: OpenClawConfig = {
+    ...baseConfig,
+    tools: { ...baseConfig.tools, toolSearch: false },
+  };
+  const run = await prepareTools(
+    { ...scheduled, exactToolGrant: { mode: "exact", allow: ["web_fetch"] } },
+    config,
+  );
+  const user = await prepareTools({ runId: "user", trigger: "user", senderIsOwner: true }, config);
+  expect(run.listed).toEqual(user.listed);
+  expect(run.callable).toEqual(["web_fetch"]);
+});
+
+describe("embedded current-session status fallback chain", () => {
+  let state: OpenClawTestState;
+  beforeAll(async () => {
+    state = await createOpenClawTestState({ label: "embedded-status", scenario: "minimal" });
+  });
+  afterAll(async () => await state.cleanup());
+
+  async function renderCurrentStatus(
+    params: {
+      entry?: Partial<SessionEntry>;
+      attempt?: Partial<EmbeddedRunAttemptInternalParams>;
+      channelModel?: boolean;
+      recorded?: boolean;
+    } = {},
+  ) {
+    const config: OpenClawConfig = {
+      ...baseConfig,
+      plugins: { enabled: false },
+      agents: {
+        entries: { main: {} },
+        defaults: {
+          workspace: state.workspaceDir,
+          model: { primary: "origin/default", fallbacks: ["backup/rescue"] },
+          models: { "backup/rescue": { alias: "channel-backup" } },
+        },
+      },
+      ...(params.channelModel
+        ? { channels: { modelByChannel: { telegram: { owner: "channel-backup" } } } }
+        : {}),
+    };
+    setRuntimeConfigSnapshot(config);
+    const scope = { agentId: "main", sessionKey };
+    await replaceSessionEntry(scope, {
+      sessionId: "scheduled-tools-allow",
+      updatedAt: 1,
+      chatType: "direct",
+      delivery: normalizeSessionDeliveryState({
+        origin: { provider: "telegram", from: "telegram:owner", nativeDirectUserId: "owner" },
+        context: { channel: "telegram", to: "telegram:owner" },
+      }),
+      ...params.entry,
+    });
+    const before = structuredClone(expectDefined(loadSessionEntry(scope), "saved status session"));
+    const recorder = createUserTurnTranscriptRecorder({
+      input: { text: "Show status", timestamp: 1, provenance: { kind: "external_user" } },
+      target: { ...scope, sessionId: before.sessionId, sessionEntry: before, config },
+    });
+    const provider = params.attempt?.provider ?? "backup";
+    const modelId = params.attempt?.modelId ?? "rescue";
+    const run = await prepareTools(
+      {
+        trigger: "user",
+        senderIsOwner: true,
+        provider,
+        modelId,
+        model: makeProviderModelFixture({
+          provider,
+          id: modelId,
+          api: "openai-completions",
+          baseUrl: "https://example.test/v1",
+        }),
+        userTurnTranscriptRecorder: params.recorded === false ? undefined : recorder,
+        exactToolGrant: { mode: "exact", allow: ["session_status"] },
+        ...params.attempt,
+      },
+      config,
+      "session_status",
+      undefined,
+      {},
+    );
+    const result = expectDefined(run.dispatched, "embedded session_status result");
+    const text = normalizeTestText(
+      result.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n"),
+    );
+    expect(text).toContain(`Model: ${provider}/${modelId}`);
+    expect(loadSessionEntry(scope)).toEqual(before);
+    return text.match(/Fallback chain: ([^\n]+)/)?.[1];
+  }
+
+  it.each([
+    { provider: "backup", modelId: "rescue" },
+    { provider: "origin", modelId: "default" },
+  ])("keeps the unpinned channel origin while $provider/$modelId is active", async (attempt) => {
+    expect(
+      await renderCurrentStatus({
+        channelModel: true,
+        entry: { modelProvider: "backup", model: "rescue" },
+        attempt: { ...attempt, inputProvenance: { kind: "external_user" } },
+      }),
+    ).toBe("origin/default");
+  });
+
+  it.each<{
+    name: string;
+    attempt?: Partial<EmbeddedRunAttemptInternalParams>;
+    entry?: Partial<SessionEntry>;
+    recorded?: boolean;
+    expected?: string;
+  }>([
+    { name: "untagged human input", expected: "backup/rescue" },
+    { name: "turn with backups disabled", attempt: { modelFallbacksOverride: [] } },
+    { name: "host event", attempt: { trigger: "event" } },
+    {
+      name: "parent assignment",
+      attempt: { inputProvenance: { kind: "inter_session", sourceRelation: "parent" } },
+    },
+    { name: "internal prompt", attempt: { skipPreparedUserTurnMessage: true } },
+    { name: "one-shot command", attempt: { oneShotCliRun: true } },
+    { name: "locked selection", entry: { modelSelectionLocked: true } },
+    { name: "unattributed user input", recorded: false, expected: "backup/rescue" },
+    {
+      name: "host event carrying the original input",
+      attempt: { trigger: "event", inputProvenance: { kind: "external_user" } },
+    },
+  ])("uses recorded provenance without relaxing $name", async (scenario) => {
+    expect(
+      await renderCurrentStatus({
+        ...scenario,
+        entry: {
+          providerOverride: "child",
+          modelOverride: "chosen",
+          modelOverrideSource: "user",
+          ...scenario.entry,
+        },
+      }),
+    ).toBe(scenario.expected);
+  });
+});

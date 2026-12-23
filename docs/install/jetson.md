@@ -6,22 +6,19 @@ read_when:
 title: "NVIDIA Jetson"
 ---
 
-Run OpenClaw on a Jetson using the standard Linux installation. Start with a
-cloud model provider; running a local model server is a separate setup with its
-own memory and GPU requirements.
+Run OpenClaw on a Jetson with the standard Linux installation. Start with a cloud model
+provider. A [local model](/gateway/local-models) is a separate setup with its own memory
+and GPU requirements.
 
 ## Prepare the Jetson
 
 1. Install a JetPack release supported by your module and carrier board. Follow
    [NVIDIA's JetPack instructions](https://developer.nvidia.com/embedded/jetpack)
-   or [SDK Manager](https://developer.nvidia.com/sdk-manager) for flashing and
-   storage options. JetPack versions support different boards; this guide does
-   not certify every Jetson module or image.
+   or [SDK Manager](https://developer.nvidia.com/sdk-manager).
 2. Use a 64-bit Linux image. Check `uname -m`; it should report `aarch64`.
-3. Check the [Node.js requirements](/install/node). Use a supported Node release
-   and linked SQLite library, rather than assuming the image's distro Node is
-   compatible. The [OpenClaw installer](/install#recommended-installer-script)
-   checks the runtime and installs Node when needed.
+3. The image's own Node may not meet the [Node.js requirements](/install/node). The
+   [OpenClaw installer](/install#recommended-installer-script) checks it and installs Node
+   when needed.
 4. Use storage, cooling, and a power supply appropriate for your board. Consider
    an SSD for an always-on host when the board supports it.
 
@@ -33,10 +30,8 @@ and verification. For a headless Jetson, the
 cover service installation and an SSH tunnel to the Control UI. Keep the
 Gateway on loopback when using that tunnel.
 
-Linux onboarding attempts to enable systemd lingering so the user service can
-survive logout. If that step fails or the Gateway stops after logout, follow the
-[Gateway service guidance](/gateway#supervision-and-service-lifecycle) to check
-lingering and the user session bus. This is standard Linux service behavior.
+If the Gateway stops when you log out, check systemd lingering. See the
+[Gateway service guidance](/gateway#supervision-and-service-lifecycle).
 
 ## Jetson diagnostics
 
@@ -54,10 +49,7 @@ JetPack release before changing modes or clocks; see NVIDIA's
 [Jetson Linux Developer Guide](https://docs.nvidia.com/jetson/).
 
 If the host runs out of memory, inspect available RAM and swap with `free -h`
-and `swapon --show`. Compressed RAM swap (zram) shares physical memory with the
-rest of the system. Size a local-model workload for the memory actually
-available to it; an OpenClaw installation does not validate GPU inference
-compatibility or model capacity.
+and `swapon --show`. Compressed swap (zram) uses the same physical memory.
 
 ## Next steps
 

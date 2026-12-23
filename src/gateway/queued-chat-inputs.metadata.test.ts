@@ -6,6 +6,7 @@ import { getRuntimeConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
+  appendSessionTranscriptReport,
   appendTranscriptMessage,
   listSessionPendingInputs,
   patchSessionEntryCore,
@@ -16,6 +17,7 @@ import {
   readSessionQueuedInputPage,
 } from "../config/sessions/session-pending-input-history.js";
 import { addSessionMember } from "../config/sessions/session-sharing-store.js";
+import { loadSessionTranscriptEvents } from "../config/sessions/session-transcript-events.js";
 import {
   getAgentEventLifecycleGeneration,
   rotateAgentEventLifecycleGeneration,
@@ -126,6 +128,99 @@ async function retireOriginalInputs(fixture: Fixture) {
     assertCurrent() {},
   };
 }
+
+it("retains a recording queued before destinations were saved for an explicit resend", async () => {
+  const created = await createFixture();
+  await using fixture = created.fixture;
+  expectStarted(await fixture.send());
+  const retained = await retireOriginalInputs(fixture);
+  const inputId = retained.queuedInputIds[0]!;
+  const database = openOpenClawAgentDatabase({
+    agentId: fixture.scope.agentId,
+    path: retained.target.storePath,
+  });
+  const media = [{ url: "media://inbound/mic.wav", contentType: "audio/wav", nativeAudio: true }];
+  database.db
+    .prepare(
+      "UPDATE session_pending_inputs SET message_json = json_set(message_json, '$.__openclaw.media', json(?)) WHERE input_id = ?",
+    )
+    .run(JSON.stringify(media), inputId);
+
+  await continueSessionQueuedInputs(fixture.context, retained.target, retained);
+  await fixture.finishDispatch();
+  expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+  expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([
+    {
+      id: inputId,
+      state: "cancelled",
+      endCause: "restart-unrecoverable",
+      message: { __openclaw: { media } },
+    },
+  ]);
+});
+
+// Only a message the restart dropped before it ran may claim "not delivered".
+it.each([
+  ["restart-unrecoverable", "inter_session", false, 1],
+  ["failed", "inter_session", false, 0],
+  ["restart-unrecoverable", "external_user", false, 0],
+  // The sender was reset after it sent: the new conversation is not told.
+  ["restart-unrecoverable", "inter_session", true, 0],
+] as const)(
+  "tells the sessions_send sender only about a dropped message: %s, %s, reset %s",
+  async (endCause, kind, senderReset, notices) => {
+    const created = await createFixture();
+    await using fixture = created.fixture;
+    expectStarted(await fixture.send());
+    const retained = await retireOriginalInputs(fixture);
+    openOpenClawAgentDatabase({ agentId: fixture.scope.agentId, path: retained.target.storePath })
+      .db.prepare(
+        "UPDATE session_pending_inputs SET message_json = json_set(message_json, '$.provenance', json(?)) WHERE input_id = ?",
+      )
+      .run(
+        JSON.stringify({
+          kind,
+          sourceTool: "sessions_send",
+          sourceSessionKey: fixture.scope.sessionKey,
+        }),
+        retained.queuedInputIds[0]!,
+      );
+    if (senderReset) {
+      // A reset or /new restarts sessionStartedAt after the message was accepted.
+      await patchSessionEntryCore(retained.target, () => ({ sessionStartedAt: Date.now() + 1 }));
+    }
+
+    await continueSessionQueuedInputs(fixture.context, retained.target, { ...retained, endCause });
+    if (notices === 1) {
+      // A crash after the notice, then an unrelated note, then recovery again: still one notice.
+      await appendSessionTranscriptReport(retained.target, {
+        kind: "custom",
+        customTypes: ["openclaw.system-note"],
+        selectReport: () => ({
+          customType: "openclaw.system-note",
+          content: "Other",
+          display: true,
+        }),
+      });
+      openOpenClawAgentDatabase({ agentId: fixture.scope.agentId, path: retained.target.storePath })
+        .db.prepare(
+          "UPDATE session_pending_inputs SET state = 'queued', end_cause = NULL WHERE input_id = ?",
+        )
+        .run(retained.queuedInputIds[0]!);
+      await continueSessionQueuedInputs(fixture.context, retained.target, {
+        ...retained,
+        endCause,
+      });
+    }
+    const events = await loadSessionTranscriptEvents(retained.target);
+    expect(
+      events.filter((event) => JSON.stringify(event).includes('"restart-undelivered-send"')),
+    ).toHaveLength(notices);
+    expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([
+      { state: "cancelled", endCause },
+    ]);
+  },
+);
 
 it("restores participation and literal commands from durable restart custody", async () => {
   const created = await createFixture("agent:main:dashboard:participation-queue");
@@ -350,6 +445,7 @@ it("retries relinquished startup input after a post-staging authority outage exa
     "deferred startup replay",
   );
   expect(deferred.error).toMatchObject({ message: outage.message });
+  expect(deferred.retryScriptWake).toBe(false);
   expect(authority).toHaveBeenCalledOnce();
   expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
   expect((await readSessionQueuedInputPage(retained.target)).rows).toMatchObject([
@@ -370,12 +466,35 @@ it("retries relinquished startup input after a post-staging authority outage exa
   expect(dispatchInboundMessageMock).toHaveBeenCalledOnce();
 });
 
-it.each(["allowed", "missing source", "different sender", "revoked device"] as const)(
+it.each(["allowed", "worker opening", "different sender", "revoked device"] as const)(
   "readmits queued input through its original requester source: %s",
   async (change) => {
     const created = await createFixture();
     await using fixture = created.fixture;
-    expectStarted(await fixture.send());
+    if (change === "worker opening") {
+      const { handleTrustedInternalChatSend } =
+        await import("./server-methods/chat-send-handler.js");
+      fixture.client.internal!.agentToolCaller = {
+        agentId: "research",
+        sessionKey: "agent:research:dashboard:parent",
+        workerMessageOwner: created.profile.id,
+      };
+      expectStarted(
+        await fixture.send(
+          undefined,
+          undefined,
+          {
+            ...fixture.params,
+            systemInputProvenance: { kind: "external_user" },
+            suppressCommandInterpretation: true,
+          },
+          (request) =>
+            handleTrustedInternalChatSend(request, undefined, { stageCreatedInput: true }),
+        ),
+      );
+    } else {
+      expectStarted(await fixture.send());
+    }
     const retained = await retireOriginalInputs(fixture);
     const inputId = retained.queuedInputIds[0]!;
     if (change === "revoked device") {
@@ -385,10 +504,13 @@ it.each(["allowed", "missing source", "different sender", "revoked device"] as c
       agentId: fixture.scope.agentId,
       path: retained.target.storePath,
     });
-    if (change === "missing source") {
-      database.db
-        .prepare("UPDATE session_pending_inputs SET origin_source_json = NULL WHERE input_id = ?")
-        .run(inputId);
+    if (change === "worker opening") {
+      const [row] = (await readSessionQueuedInputPage(retained.target)).rows;
+      expect(JSON.parse(row!.message_json)).toMatchObject({
+        __openclaw: { senderIdentity: { type: "profile", id: created.profile.id } },
+        provenance: { kind: "external_user" },
+      });
+      expect(row!.origin_source_json).toBeNull();
     } else if (change === "different sender") {
       const [row] = (await readSessionQueuedInputPage(retained.target)).rows;
       const source = decodeQueuedOperatorRecoverySource(JSON.parse(row!.origin_source_json!));
@@ -420,7 +542,7 @@ it.each(["allowed", "missing source", "different sender", "revoked device"] as c
       {
         id: inputId,
         state: "cancelled",
-        ...(change === "missing source" ? { endCause: "restart-unrecoverable" } : {}),
+        ...(change === "worker opening" ? { endCause: "restart-unrecoverable" } : {}),
         ...(change === "revoked device" ? { endCause: "revoked" } : {}),
       },
     ]);

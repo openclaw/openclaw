@@ -8,9 +8,12 @@ import { createModelCatalogIdentityKeyResolver } from "./openai-model-routes.js"
 export function assignProviderModelOrder(
   entries: readonly ModelCatalogEntry[],
   existingEntries: readonly ModelCatalogEntry[] = [],
-  options: { appendUnknown?: boolean } = {},
+  options: {
+    appendUnknown?: boolean;
+    identityKeyOf?: ReturnType<typeof createModelCatalogIdentityKeyResolver>;
+  } = {},
 ): ModelCatalogEntry[] {
-  const keyOf = createModelCatalogIdentityKeyResolver();
+  const keyOf = options.identityKeyOf ?? createModelCatalogIdentityKeyResolver();
   const orderByModel = new Map<string, number>();
   const nextOrderByProvider = new Map<string, number>();
   for (const entry of existingEntries) {

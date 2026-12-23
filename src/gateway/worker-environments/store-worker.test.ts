@@ -4,10 +4,11 @@ import { symlink } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { createFixtureLifetime } from "../../../test/helpers/fixture-lifetime.js";
-import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
+import { withinTest } from "../../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.js";
 import { stopChildProcess } from "../../../test/helpers/stop-child-process.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { waitForGate } from "../../agents/entered-gate.test-support.js";
 import * as sqlite from "../../infra/kysely-sync.js";
 import * as nodeSqlite from "../../infra/node-sqlite.js";
 import { OpenClawStateExternalOwnershipError } from "../../infra/sqlite-lifecycle-errors.js";
@@ -28,6 +29,7 @@ import {
 } from "../../state/openclaw-state-db.js";
 import { claimOpenClawStateOwnership } from "../../state/openclaw-state-ownership-operations.js";
 import { withEnvAsync } from "../../test-utils/env.js";
+import { expectNoCalls } from "../../test-utils/mock-call-assertions.js";
 import { completeWorkerNodeSetupForTest } from "./node-enrollment.test-support.js";
 import { createWorkerEnvironmentStore, type WorkerEnvironmentStore } from "./store.js";
 import { workerCredential, workerReadyPatch } from "./store.test-support.js";
@@ -335,8 +337,6 @@ it("serves committed inventory and performs guarded mutations without host SQLit
     settings.region = "caller mutation";
   }).toThrow(TypeError);
   expect(store.get("worker-a")!.profileSnapshot.settings).toEqual({ region: "fixture" });
-  expect(queries).not.toHaveBeenCalled();
-  expect(firstRows).not.toHaveBeenCalled();
   const changed = await move(store, "worker-a", "requested", "provisioning", {
     assertCurrent() {
       expect(store.get("worker-a")!.state).toBe("requested");
@@ -376,10 +376,7 @@ it("serves committed inventory and performs guarded mutations without host SQLit
   expect(await store.hasSessionAttachment("conversation-a")).toBe(true);
   await store.closeSessionAttachment("conversation-session-a");
   expect(await store.hasSessionAttachment("conversation-a")).toBe(true);
-  expect(workerReads).not.toHaveBeenCalled();
-  expect(prepare).not.toHaveBeenCalled();
-  expect(queries).not.toHaveBeenCalled();
-  expect(firstRows).not.toHaveBeenCalled();
+  expectNoCalls(workerReads, prepare, queries, firstRows);
 });
 
 it.each(["create", "close"] as const)(
@@ -626,12 +623,10 @@ it(
         exited = new Promise<[number | null, NodeJS.Signals | null]>((resolve) => {
           maintenance.once("close", (code, exitSignal) => resolve([code, exitSignal]));
         });
-        const [ready] = await withinTest(
-          awaitGateBeforeSettlement(
-            once(child, "message", { signal }),
-            exited,
-            "foreign maintenance owner exited before acquiring its lock",
-          ),
+        const [ready] = await waitForGate(
+          once(child, "message", { signal }),
+          exited,
+          "foreign maintenance owner exited before acquiring its lock",
           signal,
         );
         expect(ready).toEqual({ locked: true });

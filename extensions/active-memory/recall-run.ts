@@ -5,10 +5,9 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "openclaw/plugin-sdk/agent-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
-import { isIncognitoSessionKey, parseAgentSessionKey } from "openclaw/plugin-sdk/routing";
+import { isIncognitoSessionKey } from "openclaw/plugin-sdk/routing";
 import {
   cleanupSessionLifecycleArtifacts,
-  formatSqliteSessionFileMarker,
   parseSqliteSessionFileMarker,
   prepareSessionEntryPatch,
   rethrowIncognitoSessionError,
@@ -69,26 +68,16 @@ async function persistActiveMemoryTranscriptArtifact(params: {
 
 async function cleanupActiveMemoryRecallSession(params: {
   agentId: string;
-  sessionId: string;
   sessionKey: string;
   storePath: string;
 }): Promise<void> {
-  const sessionKeySegmentPrefix =
-    parseAgentSessionKey(params.sessionKey)?.rest ?? params.sessionKey;
   let lastError: unknown;
   for (const delayMs of ACTIVE_MEMORY_CLEANUP_RETRY_DELAYS_MS) {
     if (delayMs > 0) {
       await sleep(delayMs);
     }
     try {
-      const result = await cleanupSessionLifecycleArtifacts({
-        agentId: params.agentId,
-        archiveRemovedEntryTranscripts: false,
-        orphanTranscriptMinAgeMs: 0,
-        sessionKeySegmentPrefix,
-        storePath: params.storePath,
-        transcriptContentMarker: `"runId":"${params.sessionId}"`,
-      });
+      const result = await cleanupSessionLifecycleArtifacts(params);
       if (result.removedEntries !== 1) {
         throw new Error(
           `active-memory recall cleanup removed ${String(result.removedEntries)} sessions`,
@@ -160,18 +149,13 @@ export async function runRecallSubagent(params: {
   const artifactSessionFile =
     persistedDir !== undefined ? path.join(persistedDir, `${subagentSessionId}.jsonl`) : undefined;
   const storePath = params.storePath;
-  const runtimeSessionFile = formatSqliteSessionFileMarker({
-    agentId: params.agentId,
-    sessionId: subagentSessionId,
-    storePath,
-  });
-  const runtimeSource: ActiveMemoryTranscriptSource = {
+  const runtimeSource = {
     agentId: params.agentId,
     sessionId: subagentSessionId,
     sessionKey: subagentSessionKey,
     storePath,
   };
-  const transcriptSources = [runtimeSource];
+  const transcriptSources: ActiveMemoryTranscriptSource[] = [runtimeSource];
 
   let harnessHasUsableMemoryResult = false;
   let harnessHasUnavailableMemorySearchResult = false;
@@ -205,12 +189,7 @@ export async function runRecallSubagent(params: {
             );
           });
         }
-        await cleanupActiveMemoryRecallSession({
-          agentId: params.agentId,
-          sessionId: subagentSessionId,
-          sessionKey: subagentSessionKey,
-          storePath,
-        }).catch((error: unknown) => {
+        await cleanupActiveMemoryRecallSession(runtimeSource).catch((error: unknown) => {
           const message = toSingleLineErrorMessage(error);
           params.api.logger.warn?.(
             `active-memory: failed to clean up recall session ${subagentSessionKey}: ${message}`,
@@ -228,7 +207,6 @@ export async function runRecallSubagent(params: {
     const runtimeEntry: SessionEntry = {
       pluginOwnerId: params.api.id,
       sessionId: subagentSessionId,
-      sessionFile: runtimeSessionFile,
       updatedAt: Date.now(),
       ...(incognito ? { incognito: true } : {}),
     };
@@ -268,16 +246,10 @@ export async function runRecallSubagent(params: {
         sessionId: subagentSessionId,
         sessionKey: subagentSessionKey,
         agentId: params.agentId,
-        sessionTarget: {
-          agentId: params.agentId,
-          sessionId: subagentSessionId,
-          sessionKey: subagentSessionKey,
-          storePath,
-        },
+        sessionTarget: runtimeSource,
         messageChannel,
         messageProvider,
         senderId: params.senderId,
-        sessionFile: runtimeSessionFile,
         workspaceDir,
         agentDir,
         config: params.runtimeConfig,

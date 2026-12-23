@@ -478,6 +478,23 @@ export function isPluginRegistryRetired(registryView: PluginRegistry): boolean {
   return retiredRegistries.has(registry);
 }
 
+export function capturePluginToolInvocation(
+  registry: PluginRegistry,
+  pluginId: string,
+  refuse: () => never,
+) {
+  const record = registry.plugins.find((candidate) => candidate.id === pluginId);
+  const instance = record && getPluginInstance(record);
+  const scoped = capturePluginLifecycleAuthority(registry, record, { scopedRuntime: true });
+  const admitted =
+    instance && capturePluginLifecycleAuthority(registry, record, { admittedRuntime: true });
+  return <T>(run: () => T): T => {
+    const invoke = (retained: boolean) =>
+      scoped?.() || (retained && admitted?.()) ? run() : refuse();
+    return instance ? instance.runToolCallback(registry, invoke) : invoke(false);
+  };
+}
+
 export function capturePluginLifecycleAuthority(
   registryView: PluginRegistry,
   record?: PluginRecord,

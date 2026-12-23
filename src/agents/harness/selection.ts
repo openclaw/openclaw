@@ -11,26 +11,34 @@ import {
   runWithDiagnosticTraceContext,
 } from "../../infra/diagnostic-trace-context.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import {
   bindTurnObjectScope,
   registerTurnObject,
   runWithTurnObjectCensus,
 } from "../../infra/turn-object-census.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { promptAudioInput } from "../../media/prompt-image-input.js";
 import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
+import { readUnsentTurnRecordings } from "../../sessions/reply-operation-steered-input.js";
+import { readRecordingDestination } from "../../sessions/user-turn-transcript-admission.js";
+import { projectToolGrant, readToolGrant } from "../../shared/tool-grant.js";
 import {
   assertOperatorAccessProgramAllowed,
   assertOperatorModelAllowed,
   bindOperatorModelExecution,
+  readRunExecutionGrant,
   readRunOperatorAuthority,
   resolveAdmittedRunActiveAssertion,
 } from "../admitted-run-context.js";
+import { narrowToolsAllowToSenderCeiling } from "../agent-command-execution-identity.js";
 import { projectAgentRunAttemptTerminal } from "../agent-run-terminal-outcome.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import {
   isHostScopedAgentToolActive,
   runWithAgentRingZeroTools,
 } from "../agent-tools.ring-zero-context.js";
+import { withAudioUploadPrompt } from "../audio-upload-fallback.js";
 import type { EmbeddedRunAttemptInternalParams } from "../embedded-agent-runner/run/internal-params.js";
 import type {
   NativeAwareEmbeddedRunAttemptParams,
@@ -274,6 +282,66 @@ export async function runAgentHarnessAttempt(
           preparedModelProvider: params.runtimePlan?.auth !== undefined,
         });
   const harness = selection.harness;
+  const requestedAudio = selection.builtIn
+    ? undefined
+    : promptAudioInput(
+        params.skipPreparedUserTurnMessage ? { replyOperation: params.replyOperation } : params,
+      );
+  let inputAudio = false;
+  if (requestedAudio && selection.ownerPluginId === harness.id) {
+    const { supportsRecordingRuntime, resolveAttemptProviderInput, recordingMatchesAttempt } =
+      await import("../model-input.js");
+    if (supportsRecordingRuntime(harness.id)) {
+      const runtime = params.preparedModelRuntime;
+      const profileId = params.authProfileId;
+      const credential = profileId && params.authProfileStore?.profiles[profileId];
+      const privateOutcomes =
+        profileId && credential
+          ? runtime?.accountCatalog?.readPublishedOutcomes(profileId, credential)
+          : undefined;
+      const admitted = runtime?.capturedModelCatalog?.admitted ?? runtime?.modelCatalog;
+      const route = params.runtimePlan?.auth.modelRoute;
+      const model = route
+        ? { ...params.model, api: route.api, baseUrl: route.baseUrl }
+        : params.model;
+      inputAudio =
+        (!route || (route.provider === params.provider && route.modelId === params.modelId)) &&
+        resolveAttemptProviderInput(
+          model,
+          params.config,
+          admitted,
+          runtime?.metadataSnapshot?.manifestRegistry,
+          profileId,
+          privateOutcomes,
+          harness.id,
+        )?.includes("audio") === true;
+      if (inputAudio && requestedAudio === "recording") {
+        const agentId = resolveSessionAgentId({
+          config: params.config,
+          agentId: params.agentId,
+          sessionKey: params.sessionKey,
+        });
+        const recorder = params.userTurnTranscriptRecorder;
+        const recording = !params.skipPreparedUserTurnMessage && readRecordingDestination(recorder);
+        if (
+          !recording ||
+          readUnsentTurnRecordings(params.replyOperation).some(
+            (pending) => pending.recorder !== recorder,
+          ) ||
+          !(await recordingMatchesAttempt(recording, { ...params, model }, agentId, harness.id))
+        ) {
+          const message =
+            "The recording destination changed. Select the intended model and send the recording again.";
+          throw new AgentHarnessPreflightError(message, { userMessage: message });
+        }
+      }
+    }
+  }
+  const audio = inputAudio ? undefined : requestedAudio;
+  if (audio === "recording") {
+    const message = "Choose a model and runtime that accept recording input, then try again.";
+    throw new AgentHarnessPreflightError(message, { userMessage: message });
+  }
   const censusHarness = selection.builtIn
     ? "embedded"
     : harness.id === "codex"
@@ -301,7 +369,7 @@ export async function runAgentHarnessAttempt(
   assertHarnessModelPolicySupport(harness, params);
   let nativePermissionsConsented = false;
   const runPreparedAttempt = async (
-    prepared: Parameters<typeof runAgentHarnessLifecycleAttempt>[1],
+    admitted: Parameters<typeof runAgentHarnessLifecycleAttempt>[1],
   ) => {
     if (nativeSessionRuntime) {
       await nativeSessionRuntime.assertCurrent();
@@ -311,6 +379,17 @@ export async function runAgentHarnessAttempt(
         model: params.modelId,
       });
     }
+    const work = internalParams.completionCheck?.memoryScribe;
+    const prepared = work
+      ? {
+          ...admitted,
+          toolBindings: {
+            ...admitted.toolBindings,
+            knowledge_memory_import_progress: work.observe,
+            knowledge_memory_import_report: work.formatReport,
+          },
+        }
+      : admitted;
     const operatorAuthority = assertHarnessModelPolicySupport(harness, params);
     const modelExecution =
       selection.builtIn || (nativeOwnsModel && nativeModelPolicySupported)
@@ -354,6 +433,17 @@ export async function runAgentHarnessAttempt(
               readRunOperatorAuthority(params),
               params.cyberAccessProgram,
             );
+          }
+          if (!selection.builtIn) {
+            await scheduledNoticePrompt(internalParams.runId)?.();
+            if (work?.sources) {
+              return createOpenClawAgentHarness().runAttempt({
+                ...internalParams,
+                ...attempt,
+                thinkLevel: attempt.thinkLevel ?? "off",
+                agentHarnessRuntimeOverride: attempt.agentHarnessRuntimeOverride ?? harness.id,
+              });
+            }
           }
           if (isAgentHarnessV3(harness)) {
             return harness.runAttempt(attempt);
@@ -409,6 +499,7 @@ export async function runAgentHarnessAttempt(
   const awaitBaseline = internalParams.awaitSessionDiffBaseline;
   if (
     recorder ||
+    audio ||
     (awaitBaseline &&
       (!selection.builtIn ||
         WORKSPACE_EFFECT_HOOKS.some((hook) => hasGlobalHooks(hook)) ||
@@ -425,6 +516,15 @@ export async function runAgentHarnessAttempt(
     await awaitBaseline?.();
     internalParams.abortSignal?.throwIfAborted();
     assertCurrent();
+    if (audio) {
+      internalParams = await withAudioUploadPrompt(internalParams, audio, {
+        ...params,
+        api: params.model.api,
+        signal: params.abortSignal,
+        assertCurrent,
+      });
+      assertCurrent();
+    }
     if (recorder) {
       await recorder.persistApproved({ cwd: internalParams.cwd ?? internalParams.workspaceDir });
       assertCurrent();
@@ -438,11 +538,18 @@ export async function runAgentHarnessAttempt(
     systemAgentTool: _systemAgentTool,
     ...attemptParams
   } = internalParams;
+  // A plugin harness runs native tools under the session's own mode, so every sender ceiling
+  // holds to the read-only allowlist there.
+  if (!selection.builtIn && readRunExecutionGrant(attemptParams)?.permissionCeiling) {
+    const grant = narrowToolsAllowToSenderCeiling(readToolGrant(attemptParams));
+    Object.assign(attemptParams, projectToolGrant(grant));
+  }
   const pluginAttempt = await withoutInternalHarnessAuthority(
     attemptParams,
     harness,
     selection.builtIn,
     selection.ownerPluginId,
+    inputAudio,
   );
   let result: EmbeddedRunAttemptResult;
   let assembly: ContextEngineAssemblySnapshot | undefined;
@@ -731,6 +838,7 @@ async function withoutInternalHarnessAuthority(
   harness: AgentHarnessImplementation,
   builtIn: boolean,
   ownerPluginId: string | undefined,
+  inputAudio: boolean,
 ): Promise<{
   params: import("./types.js").AgentHarnessAttemptParamsV3;
   closeHostCapabilities: () => void;
@@ -757,6 +865,7 @@ async function withoutInternalHarnessAuthority(
   const pluginParams = withoutPluginHarnessPrivateState(params);
   const host = createAgentHarnessHostCapabilities({
     attempt: params,
+    inputAudio,
     requiredNodeCommands: harness.cloudPlacement?.devicePlacement?.requiredNodeCommands,
     nativeModelPolicySupport: harness.nativeModelPolicySupport,
     nativeTools:

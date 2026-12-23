@@ -31,6 +31,7 @@ import { readPersonalCatalogProfiles } from "../../agents/auth-profiles/sqlite-r
 import type { RuntimeAuthProfileStore } from "../../agents/auth-profiles/types.js";
 import {
   hasPermanentSignInFailure,
+  hasRejectedSetupSignIn,
   isActiveUnusableWindow,
   readAuthProfileUsageStats,
 } from "../../agents/auth-profiles/usage-state.js";
@@ -85,15 +86,22 @@ import { assertValidParams } from "./validation.js";
 
 const log = createSubsystemLogger("models-auth-status");
 const PROFILE_PLAN_LABELS = new Map([
-  ["free", "Free"],
-  ["plus", "Plus"],
-  ["pro", "Pro"],
+  ["prolite", "Pro Lite"],
+  ["promax", "Pro Max"],
   ["team", "Business"],
-  ["business", "Business"],
-  ["enterprise", "Enterprise"],
-  ["edu", "Edu"],
   ["google-ai-ultra", "Google AI Ultra plan"],
 ]);
+
+function formatProfilePlanLabel(plan: string | undefined): string | undefined {
+  const normalized = plan?.trim().toLowerCase();
+  if (!normalized) {
+    return undefined;
+  }
+  return (
+    PROFILE_PLAN_LABELS.get(normalized) ??
+    normalized.replace(/[-_]+/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase())
+  );
+}
 
 const PROVIDER_REVOKE_TIMEOUT_MS = 30_000;
 
@@ -618,6 +626,10 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
           !explicitConfigApiKeyProviders.has(providerKey)
             ? { ...rawApiKey, shadowedByProfiles: true as const }
             : rawApiKey;
+        const rejected =
+          (!apiKey || apiKey.shadowedByProfiles) &&
+          effectiveProfileOrder.length > 0 &&
+          effectiveProfileOrder.every((id) => hasRejectedSetupSignIn(store, id));
         const hasRefreshableProfile = prov.profiles.some(
           (profile) => profile.type === "oauth" || profile.type === "token",
         );
@@ -625,8 +637,9 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
           provider: prov.provider,
           authProvider: authProviderKey,
           displayName: resolveProviderDisplayName(prov.provider, nameSources),
-          status:
-            apiKey && !hasRefreshableProfile && rollup.status === "missing"
+          status: rejected
+            ? "missing"
+            : apiKey && !hasRefreshableProfile && rollup.status === "missing"
               ? "static"
               : rollup.status,
           expiry: buildExpiry(rollup.remainingMs, rollup.expiresAt),
@@ -665,7 +678,10 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
             const profile: ModelAuthStatusProvider["profiles"][number] = {
               profileId: prof.profileId,
               type: prof.type,
-              status: prof.status,
+              status:
+                rejected && effectiveProfileOrder.includes(prof.profileId)
+                  ? "missing"
+                  : prof.status,
               reasonCode: prof.reasonCode,
               source: configBoundProfileIds.has(prof.profileId)
                 ? "config"
@@ -733,8 +749,8 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
                 credential?.type === "oauth" ? credential.refreshExpiresAt : undefined;
               const planLabel =
                 credential?.type === "oauth"
-                  ? (PROFILE_PLAN_LABELS.get(credential.chatgptPlanType?.toLowerCase() ?? "") ??
-                    PROFILE_PLAN_LABELS.get(credential.subscriptionType?.toLowerCase() ?? ""))
+                  ? (formatProfilePlanLabel(credential.chatgptPlanType) ??
+                    formatProfilePlanLabel(credential.subscriptionType))
                   : undefined;
               const renameTarget = resolveAuthProfileDisplayNameTarget({
                 cfg,
@@ -830,6 +846,11 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         providerCapabilities,
         usageRefreshAt,
       };
+      if (includeProfileIdentity) {
+        result.sharedApiKeyProviders = sharedStore
+          ? "all"
+          : Object.keys(cfg.models?.providers ?? {}).map(normalizeProviderId);
+      }
       try {
         const personal = await readPersonalAccountStatus(options, now);
         Object.assign(result, personal);

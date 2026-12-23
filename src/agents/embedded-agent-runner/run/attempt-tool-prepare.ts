@@ -17,8 +17,10 @@ import { extractModelCompat } from "../../../plugins/provider-model-compat.js";
 import { getPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import { isSubagentSessionKey } from "../../../routing/session-key.js";
 import { getReplyOperationSessionReader } from "../../../sessions/session-controller.session-reader.js";
+import { readToolGrant, toolGrantPolicy } from "../../../shared/tool-grant.js";
 import {
   readAdmittedRunOperatorAuthority,
+  readPolicyPermissionCeiling,
   resolveAdmittedRunActiveAssertion,
 } from "../../admitted-run-context.js";
 import { createOpenClawCodingToolsInternalAsync } from "../../agent-tools.async.js";
@@ -32,6 +34,7 @@ import { projectConversationToolNames } from "../../conversation-tool-policy-pip
 import { TOOL_CALL_RAW_TOOL_NAME } from "../../core-tool-facts.js";
 import { gateBoundTool } from "../../harness/host-bound-tool.js";
 import { isWorkspaceTool } from "../../harness/host-capability-workspace.js";
+import { captureHarnessToolConstructionFacts } from "../../harness/host-requester.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
 import { createConversationScribeToolBindings } from "../../knowledge-conversation-scribe.js";
 import {
@@ -52,7 +55,7 @@ import {
   isSessionEventSteerEligible,
   promptToolsAllowRestrictsTools,
 } from "../../tool-policy-scope.js";
-import { isToolExecutionAllowed } from "../../tool-policy-shared.js";
+import { isToolExecutionAllowed, readToolAllowlistIntersection } from "../../tool-policy-shared.js";
 import { toolPolicyRestrictsTools } from "../../tool-policy.js";
 import { listsFixedToolSet } from "../../tool-search-config.js";
 import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "../../tool-search-protocol.js";
@@ -69,14 +72,12 @@ import { createAttemptNestedToolActivityState } from "./attempt-nested-tool-acti
 import type { EmbeddedAttemptSetup } from "./attempt-setup.js";
 import { createShellCallAdmission } from "./attempt-shell-call.js";
 import { resolveAttemptSpawnWorkspaceDir } from "./attempt-thread-helpers.js";
-import {
-  applyEmbeddedAttemptToolsAllow,
-  mergeForcedEmbeddedAttemptToolsAllow,
-  resolveEmbeddedAttemptToolConstructionPlan,
-} from "./attempt-tool-construction-plan.js";
+import { mergeForcedEmbeddedAttemptToolsAllow } from "./attempt-tool-construction-plan.js";
+import { applyEmbeddedToolGrant, resolveHostToolConstructionPlan } from "./attempt-tool-grant.js";
 import { buildEmbeddedAttemptToolRunContext } from "./attempt-tool-run-context.js";
 import { gateEmbeddedAttemptToolsAllow } from "./attempt-tools-allow-gate.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
+import { participationDisablesCodeMode } from "./participation-tool-series.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 type OpenClawCodingToolsOptions = NonNullable<
@@ -112,6 +113,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   toolSearchCatalogExecutor: ToolSearchCatalogToolExecutor;
 }) {
   const { attempt } = params;
+  const toolFacts = captureHarnessToolConstructionFacts(attempt);
   let getRunAbortDeadlineAtMs: (() => number | undefined) | undefined;
   const pluginExecutionAuthority = readAdmittedRunOperatorAuthority(attempt.admittedRunContext);
   const participationCeiling = pluginExecutionAuthority?.participationCeiling;
@@ -143,13 +145,26 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   const requireExplicitMessageTarget =
     attempt.requireExplicitMessageTarget ?? isSubagentSessionKey(attempt.sessionKey);
   const forceDirectMessageTool = messageToolOwnsVisibleReply(attempt);
+  const grant = readToolGrant(attempt);
+  const exact = attempt.exactToolGrant;
   const toolRunContext = buildEmbeddedAttemptToolRunContext(attempt, {
     forceMessageTool: forceDirectMessageTool,
     trace: params.runTrace,
   });
-  const toolsAllowWithForcedRuntimeTools = toolRunContext.runtimeToolAllowlist;
+  const toolsAllowWithForcedRuntimeTools = exact?.allow ?? toolRunContext.runtimeToolAllowlist;
   const toolsEnabled = supportsModelTools(attempt.model);
   const isRawModelRun = attempt.modelRun === true || attempt.promptMode === "none";
+  const usesSessionListing =
+    attempt.trigger !== "memory" &&
+    !attempt.disableToolSearch &&
+    listsFixedToolSet(attempt.sessionKey);
+  const emptyFixedGrant =
+    usesSessionListing &&
+    !exact &&
+    toolsAllowWithForcedRuntimeTools?.length === 0 &&
+    !readToolAllowlistIntersection(toolsAllowWithForcedRuntimeTools)?.every(
+      (allow) => allow.length > 0,
+    );
   const toolSurfaceRuntime = createAgentHarnessToolSurfaceRuntimeCore(
     {
       runtimePlan: attempt.runtimePlan,
@@ -162,7 +177,12 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       model: attempt.model,
       modelProvider: attempt.provider,
       modelId: attempt.modelId,
-      codeModeOverride: participationCeiling ? false : attempt.codeModeOverride,
+      codeModeOverride: participationDisablesCodeMode(
+        { ...attempt, participationCeiling },
+        params.setup.sessionAgentId,
+      )
+        ? false
+        : attempt.codeModeOverride,
       disableToolSearch:
         attempt.disableToolSearch || (participationCeiling && attempt.swarmCollector)
           ? true
@@ -170,7 +190,8 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       modelToolsEnabled: toolsEnabled,
       disableTools: attempt.disableTools,
       isRawModelRun,
-      toolsAllow: attempt.toolsAllow,
+      toolsAllow: emptyFixedGrant ? undefined : (exact?.allow ?? attempt.toolsAllow),
+      exactToolGrant: exact,
       runtimeToolAllowlist: toolsAllowWithForcedRuntimeTools,
       sessionId: attempt.sessionId,
       runId: attempt.runId,
@@ -182,20 +203,18 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   const {
     codeModeControlsEnabled: codeModeControlsEnabledForRun,
     toolSearchConfig,
+    toolSearchEnabledOverride,
     toolSearchProfileDefaults,
     toolSearchControlsEnabled: toolSearchControlsEnabledForRun,
     toolSearchRuntimeConfig,
   } = toolSurfaceRuntime.plan;
-  const fixedListing =
-    attempt.trigger !== "memory" &&
-    !attempt.disableToolSearch &&
-    listsFixedToolSet(attempt.sessionKey);
-  const toolsAllowGated = attempt.toolsAllow !== undefined && fixedListing;
-  const toolConstructionPlan = resolveEmbeddedAttemptToolConstructionPlan({
+  const fixedListing = usesSessionListing && !toolSurfaceRuntime.plan.exactGrantDisabledControls;
+  const toolsAllowGated = grant !== undefined && fixedListing;
+  const toolConstructionPlan = resolveHostToolConstructionPlan({
     disableTools: attempt.disableTools,
     isRawModelRun,
     toolsEnabled,
-    toolsAllow: toolsAllowGated ? undefined : toolsAllowWithForcedRuntimeTools,
+    toolsAllow: toolsAllowGated ? undefined : (exact ?? toolsAllowWithForcedRuntimeTools),
   });
   if (isCodeModeDiagnosticEnabled()) {
     logCodeModeDiagnostic(log, "activation", {
@@ -216,12 +235,14 @@ export async function prepareEmbeddedAttemptToolBase(params: {
             : "nonempty",
     });
   }
-  const effectiveToolsAllow = mergeForcedEmbeddedAttemptToolsAllow(
-    toolsAllowWithForcedRuntimeTools,
-    {
-      forceToolNames: toolSearchControlsEnabledForRun ? [...TOOL_SEARCH_CONTROL_TOOL_NAMES] : [],
-    },
-  );
+  const effectiveToolsAllow =
+    exact?.allow ??
+    mergeForcedEmbeddedAttemptToolsAllow(toolsAllowWithForcedRuntimeTools, {
+      forceToolNames:
+        toolSearchControlsEnabledForRun && !emptyFixedGrant
+          ? [...TOOL_SEARCH_CONTROL_TOOL_NAMES]
+          : [],
+    });
   const shouldConstructTools =
     toolConstructionPlan.constructTools ||
     toolSearchControlsEnabledForRun ||
@@ -231,7 +252,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   const skillInstructionDeliveryCache = new Map<string, Promise<boolean>>();
   const toolSearchCatalogRef = toolSurfaceRuntime.toolSearchCatalogRef;
   const nestedToolActivityState = createAttemptNestedToolActivityState();
-  const codeModeSkills = toolPolicyRestrictsTools({ allow: attempt.toolsAllow })
+  const codeModeSkills = toolPolicyRestrictsTools(toolGrantPolicy(grant))
     ? []
     : params.codeModeSkills;
   const cronCreatorToolAllowlist: CronCreatorToolAllowlistEntry[] = [];
@@ -404,6 +425,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         abortSignal,
       );
       const codingToolOptions: OpenClawCodingToolsOptions = {
+        exactToolGrant: exact,
         getCurrentUserMessages: params.getCurrentUserMessages,
         awaitSessionDiffBaseline,
         getRunAbortDeadlineAtMs: toolHookContext.getRunAbortDeadlineAtMs,
@@ -412,7 +434,6 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         assertInvocationCurrent: assertActive,
         prepareHostFileMutation: assertActive?.prepareSessionSourceStorageEffect,
         agentId: params.setup.sessionAgentId,
-        spillOwner,
         ...(sessionEventSteerEligibility.eligible
           ? { sessionEventSteerEligible: () => sessionEventSteerEligibility.eligible }
           : {}),
@@ -464,8 +485,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
             allowsConversationTool("web_search") &&
             resolveWebSearchRoute().kind === "managed";
         },
-        githubPublicationAvailable: attempt.githubPublicationAvailable,
-        sessionProjectMoveEligible: attempt.sessionProjectMoveEligible,
+        ...toolFacts,
         githubPublicationConfigurationAware:
           !isRawModelRun && attempt.operation !== "settled-tool-finalization" ? true : undefined,
         abortSignal,
@@ -484,6 +504,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         inboundEventKind: attempt.currentInboundEventKind,
         inputProvenance: attempt.inputProvenance,
         disableMessageTool: attempt.disableMessageTool,
+        progressCardVisibleInChat: attempt.progressCardVisibleInChat,
         retainUnavailableMessageTool: true,
         onMessageToolAvailability: (available) => {
           messageToolAvailable = available;
@@ -533,10 +554,10 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       }
       params.markCoreToolStage("attempt:create-openclaw-coding-tools");
       constructedToolsRaw = toolsAllowGated
-        ? gateEmbeddedAttemptToolsAllow(boundTools, effectiveToolsAllow, {
+        ? gateEmbeddedAttemptToolsAllow(boundTools, exact ?? effectiveToolsAllow, {
             toolMeta: getPluginToolMeta,
           })
-        : applyEmbeddedAttemptToolsAllow(boundTools, effectiveToolsAllow, {
+        : applyEmbeddedToolGrant(boundTools, exact ?? effectiveToolsAllow, {
             toolMeta: getPluginToolMeta,
           });
       params.markCoreToolStage("attempt:tools-allow");
@@ -598,6 +619,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         const permission = await prepareRunSessionPermissionPolicy({
           root: params.setup.sessionPermissionRoot,
           mode: attempt.permissionMode,
+          permissionCeiling: readPolicyPermissionCeiling(attempt.admittedRunContext),
           fullAccessConsentSessionId: attempt.permissionChange?.fullAccessConsentSessionId,
           pluginExecutionAuthority,
           config: attempt.config,
@@ -645,6 +667,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       toolSurfaceRuntime,
       fixedListing,
       toolSearchConfig,
+      ...(toolSearchEnabledOverride !== undefined ? { toolSearchEnabledOverride } : {}),
       toolSearchProfileDefaults,
       toolSearchControlsEnabledForRun,
       toolSearchRuntimeConfig,

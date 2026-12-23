@@ -6,6 +6,7 @@ import {
   NODE_AGENT_CLI_CLAUDE_RUN_COMMAND,
   NODE_DUPLEX_INVOKE_IDLE_TIMEOUT_MS,
   NODE_WORKER_BUNDLE_INSTALL_COMMAND,
+  NODE_WORKER_SANDBOX_EXEC_COMMAND,
   NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
   NODE_WORKER_WORKSPACE_PREPARE_COMMAND,
 } from "../infra/node-commands.js";
@@ -24,6 +25,7 @@ import {
   NODE_WORKER_EXECUTION_ENV,
   parseNodeExecutionContext,
 } from "../worker/node-execution-context.js";
+import { NODE_WORKER_SANDBOX_EXEC_MESSAGE_BYTES } from "../worker/node-sandbox-exec-protocol.js";
 import type { NodeWorkerProcessesChanged } from "../worker/worker-process-observation.js";
 import { createNodeInvokeResponder, type NodeHostClient } from "./client.js";
 import { resolveNodeDesktopHostConfig } from "./desktop-stream-command.js";
@@ -175,10 +177,9 @@ export async function prepareNodeHostRuntime(params?: {
   let workerRunsEnabled =
     !commandAllowlist &&
     (params?.forceWorkerRuns === true || config.nodeHost?.workerRuns?.enabled === true);
+  const containerIsolation = config.nodeHost?.workerRuns?.isolation === "container";
   const dedicatedNodeExecution =
-    workerRunsEnabled &&
-    params?.ephemeral === true &&
-    config.nodeHost?.workerRuns?.isolation !== "container";
+    workerRunsEnabled && params?.ephemeral === true && !containerIsolation;
   const managedIdentityTransport = dedicatedNodeExecution
     ? captureNodeWorkerManagedIdentityTransport(env)
     : undefined;
@@ -188,11 +189,13 @@ export async function prepareNodeHostRuntime(params?: {
     : undefined;
   const workspaceOptions = {
     env,
+    containerIsolation,
     gatewayProxyEnv: dedicatedNodeExecution ? env : undefined,
     filesystemIsolation: config.nodeHost?.workerRuns?.isolation === "filesystem",
     ephemeral: params?.ephemeral,
     managedIdentityTransport,
     platformTrust,
+    executionContext,
     folders: config.nodeHost?.workerRuns?.folders,
   };
   let preparedWorkerWorkspace: NodeWorkerWorkspaceRuntime | undefined;
@@ -228,7 +231,7 @@ export async function prepareNodeHostRuntime(params?: {
       await disablePreparedWorkerHosting(error);
     }
   }
-  if (workerRunsEnabled && config.nodeHost?.workerRuns?.isolation === "container") {
+  if (workerRunsEnabled && containerIsolation) {
     try {
       if (platform === "win32") {
         throw new Error(
@@ -262,16 +265,14 @@ export async function prepareNodeHostRuntime(params?: {
       await disablePreparedWorkerHosting(error);
     }
   }
-  const subprocessWorkers =
-    workerRunsEnabled && config.nodeHost?.workerRuns?.isolation !== "container";
+  const subprocessWorkers = workerRunsEnabled && !containerIsolation;
   const localMcpEnabled =
     params?.receivesLocalMcpPolicy === true &&
     subprocessWorkers &&
     listEnabledNodeHostMcpServers(config.nodeHost?.mcp?.servers).length > 0;
-  const nativeInferenceSnapshot =
-    subprocessWorkers && platform !== "win32"
-      ? snapshotNodeWorkerNativeInference(config, env, platform)
-      : undefined;
+  const nativeInferenceSnapshot = subprocessWorkers
+    ? await snapshotNodeWorkerNativeInference(config, env, platform)
+    : undefined;
   const skills =
     commandAllowlist || config.nodeHost?.skills?.enabled === false ? null : scanNodeHostedSkills();
   const systemRunPty =
@@ -304,6 +305,11 @@ export async function prepareNodeHostRuntime(params?: {
     preparedWorkspacesEnabled: workerRunsEnabled && params?.ephemeral === true,
     ...(localMcpEnabled ? { localMcpEnabled: true as const } : {}),
     nativeInferenceEnabled: workerRunsEnabled && nativeInferenceSnapshot !== undefined,
+    ...(workerRunsEnabled &&
+    config.nodeHost?.workerRuns?.isolation !== undefined &&
+    config.nodeHost.workerRuns.isolation !== "none"
+      ? { workerIsolation: config.nodeHost.workerRuns.isolation }
+      : {}),
     ...(commandAllowlist ? { restrictedSurface: true as const } : {}),
     ...(workerHostingDisabledReason ? { workerHostingDisabledReason } : {}),
     initialInventory: createNodeHostInventory(skills, pluginNodeHost.nodePluginTools),
@@ -324,7 +330,6 @@ export async function prepareNodeHostRuntime(params?: {
     }) {
       const mcpAbort = new AbortController();
       let closing = false;
-      let connectionGeneration = 0;
       let closePromise: Promise<void> | undefined;
       let supervisorClose: Promise<void> | undefined;
       let mcpClose: Promise<void> | undefined;
@@ -509,12 +514,15 @@ export async function prepareNodeHostRuntime(params?: {
             provisioningInvokes++;
           }
           const localMcp = localMcpPolicy?.sessionForCommand(frame.command, manager);
+          const controller = new AbortController();
+          const active: ActiveNodeInvoke = { controller };
+          activeInvokes.get(frame.id)?.controller.abort();
+          activeInvokes.set(frame.id, active);
           try {
-            const generation = connectionGeneration;
             try {
               await disconnectCleanup;
             } catch {
-              if (!closing && generation === connectionGeneration) {
+              if (!closing && !controller.signal.aborted) {
                 await createNodeInvokeResponder(client, frame).error(
                   "UNAVAILABLE",
                   "Node disconnect cleanup failed. Reconnect the node to retry cleanup.",
@@ -522,7 +530,7 @@ export async function prepareNodeHostRuntime(params?: {
               }
               return;
             }
-            if (closing || generation !== connectionGeneration) {
+            if (closing || controller.signal.aborted) {
               return;
             }
             if (commandAllowlist && !currentManifest.commands.includes(frame.command)) {
@@ -535,9 +543,10 @@ export async function prepareNodeHostRuntime(params?: {
             const claudeSkills =
               frame.command === NODE_AGENT_CLI_CLAUDE_RUN_COMMAND &&
               requestsClaudeNodeSkillRuntime(frame.paramsJSON);
-            const duplexCommand = claudeSkills || isRegisteredNodeHostCommandDuplex(frame.command);
+            const sandboxExec = frame.command === NODE_WORKER_SANDBOX_EXEC_COMMAND;
+            const duplexCommand =
+              claudeSkills || sandboxExec || isRegisteredNodeHostCommandDuplex(frame.command);
             const progressEnabled = duplexCommand || frame.command === NODE_DESKTOP_STREAM_COMMAND;
-            const controller = new AbortController();
             const input: NodeInvokeInputTarget | undefined = duplexCommand
               ? {
                   nextInputSeq: 0,
@@ -555,9 +564,7 @@ export async function prepareNodeHostRuntime(params?: {
                   inputFailed: false,
                 }
               : undefined;
-            const active: ActiveNodeInvoke = { controller, ...(input ? { input } : {}) };
-            activeInvokes.get(frame.id)?.controller.abort();
-            activeInvokes.set(frame.id, active);
+            active.input = input;
             const progress = progressEnabled
               ? createNodeInvokeProgressWriter({
                   client,
@@ -574,6 +581,9 @@ export async function prepareNodeHostRuntime(params?: {
               input && progress
                 ? createNodeDuplexEndpoint({
                     ...(claudeSkills ? { maxMessageBytes: NODE_CLAUDE_SKILLS_MESSAGE_BYTES } : {}),
+                    ...(sandboxExec
+                      ? { maxMessageBytes: NODE_WORKER_SANDBOX_EXEC_MESSAGE_BYTES }
+                      : {}),
                     sendFrame: async (payload) => await progress.write(JSON.stringify(payload)),
                     onError: (error) => {
                       active.framedFailure = error;
@@ -649,11 +659,11 @@ export async function prepareNodeHostRuntime(params?: {
               framedIo?.close();
               progress?.stop();
               await progress?.flush();
-              if (activeInvokes.get(frame.id) === active) {
-                activeInvokes.delete(frame.id);
-              }
             }
           } finally {
+            if (activeInvokes.get(frame.id) === active) {
+              activeInvokes.delete(frame.id);
+            }
             pendingInvokes.delete(settled.promise);
             settled.resolve();
             if (provisioning && --provisioningInvokes === 0 && manifestChangePending) {
@@ -673,7 +683,6 @@ export async function prepareNodeHostRuntime(params?: {
         },
         setLocalMcpAllowed: (allowed: boolean) => localMcpPolicy?.setAllowed(allowed),
         cancelAll() {
-          connectionGeneration += 1;
           localMcpPolicy?.setAllowed(false);
           skillBins = new SkillBinsCache(client, pathEnv);
           pendingDisconnectCleanups += 1;
@@ -705,6 +714,8 @@ export async function prepareNodeHostRuntime(params?: {
           return cleanup;
         },
         tryPauseForUpdate: updatePause.tryPauseForUpdate,
+        localAgentSessionConfig: () =>
+          resolvePluginNodeHost().readsLocalAgentSessions ? config : undefined,
         resumeAfterUpdate: updatePause.resumeAfterUpdate,
         updateGatewayConnection(connection?: typeof gatewayConnection) {
           gatewayConnection = connection;

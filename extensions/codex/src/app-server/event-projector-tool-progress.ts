@@ -11,7 +11,10 @@ import {
   TOOL_PROGRESS_OUTPUT_MAX_CHARS,
   type ToolProgressDetailMode,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import type { getInternalToolResultContentSource } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
+import {
+  readAsyncStartedTaskIds,
+  type getInternalToolResultContentSource,
+} from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import {
   asNonArrayRecord,
   readStringField as readString,
@@ -180,6 +183,7 @@ export class CodexToolProgressProjection {
     callId: string;
     tool: string;
     asyncStarted?: boolean;
+    terminate?: boolean;
     terminalResolution?: ReturnType<NonNullable<CodexRunAttemptParams["observeToolTerminal"]>>;
     success: boolean;
     terminalType?: "blocked" | "completed" | "error";
@@ -193,7 +197,10 @@ export class CodexToolProgressProjection {
     this.metas.set(params.callId, {
       toolName: existing?.toolName ?? params.tool,
       ...(existing?.meta ? { meta: existing.meta } : {}),
-      ...(params.asyncStarted === true ? { asyncStarted: true } : {}),
+      ...(params.asyncStarted === true
+        ? { asyncStarted: true, ...readAsyncStartedTaskIds({ details: params.details }) }
+        : {}),
+      ...(params.terminate === true && params.success ? { terminate: true } : {}),
       isError: !params.success,
     });
     if (params.terminalResolution) {
@@ -412,7 +419,14 @@ export class CodexToolProgressProjection {
     this.metas.set(item.id, {
       toolName,
       ...(meta ? { meta } : {}),
-      ...(existing?.asyncStarted ? { asyncStarted: true } : {}),
+      ...(existing?.asyncStarted
+        ? {
+            asyncStarted: true,
+            ...(existing.asyncTaskRunId ? { asyncTaskRunId: existing.asyncTaskRunId } : {}),
+            ...(existing.asyncTaskId ? { asyncTaskId: existing.asyncTaskId } : {}),
+          }
+        : {}),
+      ...(existing?.terminate ? { terminate: true } : {}),
       ...(isError === undefined ? {} : { isError }),
     });
   }

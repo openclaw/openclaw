@@ -231,6 +231,8 @@ export const PluginsSessionActionResultSchema = Type.Union([
 
 export const PluginRuntimeStatusSchema = closedObject({
   state: stringLiteralUnion(["unloaded", "disabled", "active", "service-failed"]),
+  /** Version the running Gateway loaded; can differ from the saved install after a rejected replacement. */
+  version: Type.Optional(NonEmptyString),
   error: Type.Optional(Type.String()),
 });
 
@@ -281,6 +283,8 @@ export const PluginCatalogEntrySchema = closedObject({
 
 export const PluginsListParamsSchema = closedObject({
   projection: Type.Optional(Type.Literal("names")),
+  /** Adds `runtime.version`; send only when the Gateway advertises `plugin-runtime-version`. */
+  runtimeVersion: Type.Optional(Type.Boolean()),
 });
 
 export const PluginsListNamesResultSchema = closedObject({
@@ -292,6 +296,23 @@ export const PluginsListResultSchema = closedObject({
   plugins: Type.Array(PluginCatalogEntrySchema),
   diagnostics: Type.Array(Type.Unknown()),
   mutationAllowed: Type.Boolean(),
+});
+
+export const PluginsRecipesParamsSchema = closedObject({
+  kind: Type.String({ maxLength: 64, pattern: "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$" }),
+});
+
+export const PluginsRecipesResultSchema = closedObject({
+  recipes: Type.Array(
+    closedObject({
+      pluginId: NonEmptyString,
+      pluginName: NonEmptyString,
+      kind: NonEmptyString,
+      version: Type.Integer({ minimum: 1 }),
+      id: NonEmptyString,
+      spec: Type.Record(Type.String(), Type.Unknown()),
+    }),
+  ),
 });
 
 export const PluginsInspectParamsSchema = Type.Union([
@@ -723,6 +744,8 @@ export type ControlUiPluginWidgetKind = Static<typeof ControlUiPluginWidgetKindS
 export type PluginRuntimeStatus = Static<typeof PluginRuntimeStatusSchema>;
 export type PluginsListParams = Static<typeof PluginsListParamsSchema>;
 export type PluginsListResult = Static<typeof PluginsListResultSchema>;
+export type PluginsRecipesParams = Static<typeof PluginsRecipesParamsSchema>;
+export type PluginsRecipesResult = Static<typeof PluginsRecipesResultSchema>;
 export type PluginsInspectParams = Static<typeof PluginsInspectParamsSchema>;
 export type PluginsInspectResult = Static<typeof PluginsInspectResultSchema>;
 export type PluginOverviewCapabilities = Static<typeof PluginOverviewCapabilitiesSchema>;

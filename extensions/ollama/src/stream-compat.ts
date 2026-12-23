@@ -7,6 +7,7 @@ import { findNormalizedProviderValue } from "openclaw/plugin-sdk/model-ref-parse
 import type {
   OpenClawConfig,
   ProviderRuntimeModel,
+  ProviderPlugin,
   ProviderWrapStreamFnContext,
 } from "openclaw/plugin-sdk/plugin-entry";
 import {
@@ -15,6 +16,7 @@ import {
   resolveMoonshotThinkingType,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import { isLoopbackHost } from "openclaw/plugin-sdk/ssrf-runtime";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   isOllamaCloudOrigin,
   OLLAMA_CLOUD_BASE_URL,
@@ -223,7 +225,7 @@ export function resolveOllamaConfiguredNumCtx(
   model: Pick<ProviderRuntimeModel, "params">,
 ): number | undefined {
   const raw = model.params?.num_ctx;
-  if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) {
+  if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 1) {
     return undefined;
   }
   return Math.floor(raw);
@@ -240,6 +242,7 @@ export function createConfiguredOllamaCompatStreamWrapper(
   ctx: ProviderWrapStreamFnContext,
 ): StreamFn | undefined {
   let streamFn = ctx.streamFn;
+  let numCtx: number | undefined;
   const model = ctx.model;
 
   if (model) {
@@ -251,7 +254,8 @@ export function createConfiguredOllamaCompatStreamWrapper(
         providerId,
       })
     ) {
-      streamFn = wrapOllamaCompatNumCtx(streamFn, resolveOllamaNumCtx(model));
+      numCtx = resolveOllamaNumCtx(model);
+      streamFn = wrapOllamaCompatNumCtx(streamFn, numCtx);
     }
   }
 
@@ -272,8 +276,12 @@ export function createConfiguredOllamaCompatStreamWrapper(
       providerBaseUrl ? ctx.provider : undefined,
     );
     if (think !== undefined) {
-      streamFn = createLazyPayloadPatchStreamWrapper(streamFn, ({ payload }) => {
-        payload.think = think;
+      streamFn = createLazyPayloadPatchStreamWrapper(streamFn, ({ payload, options }) => {
+        // The native serializer already maps a per-call level, including
+        // intentional omission for a model that cannot enable thinking.
+        if (options?.reasoning === undefined) {
+          payload.think = think;
+        }
       });
     }
   }
@@ -291,12 +299,38 @@ export function createConfiguredOllamaCompatStreamWrapper(
     const loadStream = createLazyRuntimeSurface(loadToolNameAliases, (runtime) =>
       runtime.wrapOllamaToolNames(underlying),
     );
-    return async (selectedModel, context, options) => {
+    const wrapped: StreamFn & Pick<ProviderPlugin, "resolveRequestOutputTokens"> = async (
+      selectedModel,
+      context,
+      options,
+    ) => {
       options?.signal?.throwIfAborted();
       const stream = await loadStream();
       options?.signal?.throwIfAborted();
       return stream(selectedModel, context, options);
     };
+    wrapped.resolveRequestOutputTokens = (_model, { extraBody }, transportLimit) => {
+      const payloadOptions = extraBody?.options;
+      if (payloadOptions === undefined && numCtx === undefined) {
+        return transportLimit;
+      }
+      const params = isRecord(payloadOptions) ? payloadOptions : undefined;
+      const contextWindow =
+        payloadOptions === undefined ? numCtx : resolveOllamaConfiguredNumCtx({ params });
+      if (!contextWindow) {
+        return null;
+      }
+      const budget =
+        transportLimit && typeof transportLimit === "object"
+          ? transportLimit
+          : { maxTokens: transportLimit };
+      return {
+        ...budget,
+        maxTokens: params?.num_predict === undefined ? budget.maxTokens : null,
+        contextWindow,
+      };
+    };
+    return wrapped;
   }
   return streamFn;
 }
