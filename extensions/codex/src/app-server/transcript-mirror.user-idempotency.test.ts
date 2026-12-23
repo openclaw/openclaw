@@ -172,7 +172,7 @@ it("publishes each committed assistant before a later mirror append can stall", 
   expect(transcriptRace.publishByIdentity).not.toHaveBeenCalled();
   expect(transcriptRace.publish).toHaveBeenCalledTimes(2);
   expect(transcriptRace.publish.mock.calls[1]).toMatchObject([
-    { update: { assistantItemIds: ["second"], anchor: { displaySeq: 2 } } },
+    { update: { assistantItemIds: ["second"], messageSeq: 2 } },
   ]);
 });
 
