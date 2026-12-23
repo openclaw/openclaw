@@ -14,7 +14,7 @@ import {
   AssistantAttachmentStatusCard,
   type AssistantAttachmentStatusCardProps,
 } from "./chat-message-attachment-status-solid.tsx";
-import { openMessageImage, readImageOriginalBlob } from "./chat-message-image-open.ts";
+import { readImageOriginalBlob } from "./chat-message-image-open.ts";
 import { isLocalAssistantAttachmentSource } from "./chat-message-local-media.ts";
 import type { ImageBlock, ImageRenderOptions } from "./chat-message-media.ts";
 
@@ -61,6 +61,7 @@ export function ImageFrame(props: {
   presentation: {
     observeFrame: (element: Element | undefined) => void;
     admit: () => void;
+    openPreview: (url: string) => void;
     renderPreviewElement: (image: ImageBlock, url: string, title: string) => HTMLImageElement;
   };
   options: ImageRenderOptions;
@@ -135,7 +136,7 @@ export function ImageFrame(props: {
                 return;
               }
               if (props.model.previewUrl) {
-                openMessageImage(image(), props.model.previewUrl, props.options);
+                props.presentation.openPreview(props.model.previewUrl);
               } else {
                 props.presentation.admit();
               }

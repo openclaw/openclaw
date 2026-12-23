@@ -582,6 +582,34 @@ it.each([
   expect(fetch).toHaveBeenCalledTimes(2);
 });
 
+it("keeps an uploaded preview usable in the viewer across ticket renewal", async () => {
+  const revoke = stubObjectUrls();
+  const replacement = createDeferred<Response>();
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(ticketResponse("first", 31_000))
+    .mockResolvedValueOnce(imageResponse())
+    .mockResolvedValueOnce(ticketResponse("renewed"))
+    .mockReturnValueOnce(replacement.promise);
+  vi.stubGlobal("fetch", fetch);
+  const onOpenImage = vi.fn<(item: ImageLightboxItem) => void>();
+  draw([{ url: `media://inbound/${crypto.randomUUID()}.png` }], { onOpenImage });
+  const image = await loadAdmittedImage();
+  const original = image.src;
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(fetch.mock.calls[3]?.[0]).toContain("mediaTicket=renewed");
+  expect(revoke).not.toHaveBeenCalledWith(original);
+  imageButton().click();
+  const viewer = onOpenImage.mock.calls[0]![0];
+  replacement.resolve(imageResponse());
+  await vi.advanceTimersByTimeAsync(0);
+  expect(image.src).not.toBe(original);
+  expect(revoke).toHaveBeenCalledWith(original);
+  expect(revoke).not.toHaveBeenCalledWith(viewer.src);
+  viewer.release?.();
+  expect(revoke).toHaveBeenCalledWith(viewer.src);
+});
+
 it("admits on focus without replacing the pending control or opening an empty preview", async () => {
   const metadata = createDeferred<Response>();
   const fetch = vi.fn(() => metadata.promise);

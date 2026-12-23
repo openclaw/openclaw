@@ -1,6 +1,5 @@
 import type { JSX } from "@solidjs/web";
 import { Show, createMemo } from "solid-js";
-import { openMessageImage } from "./chat-message-image-open.ts";
 import {
   createMessageImagePresentation,
   type MessageImageProps,
@@ -27,8 +26,7 @@ export function MessageImageAction(
         let pendingOpen: ((previewUrl: string) => void) | undefined;
         const open = (previewUrl?: string) => {
           const version = props.options.onRequestOpenImage?.();
-          const show = (url: string) =>
-            openMessageImage(props.image, url, props.options, version, presentation.previewWidth);
+          const show = (url: string) => presentation.openPreview(url, version);
           if (previewUrl) {
             show(previewUrl);
           } else {

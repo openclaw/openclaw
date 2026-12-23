@@ -28,7 +28,7 @@ import {
   readCachedManagedImageUrl,
   resolveManagedImageResource,
 } from "./chat-message-image-loading.ts";
-import { withMessageImageGallery } from "./chat-message-image-open.ts";
+import { openMessageImage, withMessageImageGallery } from "./chat-message-image-open.ts";
 import {
   buildAssistantAttachmentUrl,
   isCanonicalInboundMediaSource,
@@ -65,7 +65,8 @@ export function createMessageImagePresentation(props: MessageImageProps) {
   const display = useContext(ChatRowDisplayContext);
   let active = true;
   let loadedBlob: Blob | undefined;
-  let inbound: { source: string; controller?: AbortController; url?: string } | undefined;
+  let inbound: { source: string; url: string } | undefined;
+  let pendingInbound: { source: string; controller: AbortController } | undefined;
   let thumbnail: { blob: Blob; url: string; scope: string } | undefined;
   const displayKey = (image: ImageBlock) => chatImageDisplayKey(image, previewWidth);
   let currentImage: ImageBlock | undefined;
@@ -296,10 +297,11 @@ export function createMessageImagePresentation(props: MessageImageProps) {
         : availability.status === "checking" || failure?.unconfirmed
           ? loadedElement?.getAttribute("src")
           : undefined;
-    if (inbound && (!displayUrl || (!inbound.url && availability.status !== "available"))) {
-      releaseInbound();
+    if (pendingInbound && pendingInbound.source !== displayUrl) {
+      cancelInbound();
     }
     if (!displayUrl || decodeFailed) {
+      releaseInbound();
       loadedElement = undefined;
       previewElement = undefined;
       if (!decodeFailed) {
@@ -347,22 +349,26 @@ export function createMessageImagePresentation(props: MessageImageProps) {
         retained.timeout = setTimeout(() => failImage(), CANONICAL_IMAGE_HANDOFF_TIMEOUT_MS);
       }
       if (availability.status === "available" && isCanonicalInboundMediaSource(source)) {
-        if (inbound?.source !== displayUrl) {
-          releaseInbound();
+        if (!pendingInbound && inbound?.source !== displayUrl) {
           const controller = new AbortController();
-          inbound = { source: displayUrl, controller };
+          pendingInbound = { source: displayUrl, controller };
           void loadThumbnail(displayUrl, controller.signal);
         }
-        return { previewUrl: inbound.url ?? loadedElement?.getAttribute("src") ?? undefined };
+        return { previewUrl: inbound?.url ?? loadedElement?.getAttribute("src") ?? undefined };
       }
       return { previewUrl: displayUrl };
     }
     return renderManagedImage(image, subscriptionOptions, displayUrl);
   }
 
+  function cancelInbound() {
+    pendingInbound?.controller.abort();
+    pendingInbound = undefined;
+  }
+
   function releaseInbound() {
-    inbound?.controller?.abort();
-    if (inbound?.url) {
+    cancelInbound();
+    if (inbound) {
       URL.revokeObjectURL(inbound.url);
     }
     inbound = undefined;
@@ -390,9 +396,11 @@ export function createMessageImagePresentation(props: MessageImageProps) {
       }
       return;
     }
-    if (!signal.aborted && inbound) {
+    if (!signal.aborted) {
+      pendingInbound = undefined;
+      releaseInbound();
       loadedBlob = blob;
-      inbound.url = URL.createObjectURL(blob);
+      inbound = { source: url, url: URL.createObjectURL(blob) };
       refreshImage();
     }
   }
@@ -567,7 +575,7 @@ export function createMessageImagePresentation(props: MessageImageProps) {
         currentOptions,
         currentImage.fileName,
         previewWidth,
-        inbound?.url && loadedBlob && loadedElement.getAttribute("src") === inbound.url
+        inbound && loadedBlob && loadedElement.getAttribute("src") === inbound.url
           ? { source: inbound.source, blob: loadedBlob }
           : undefined,
       );
@@ -583,7 +591,12 @@ export function createMessageImagePresentation(props: MessageImageProps) {
     imageKey = Symbol("image-presentation");
     releaseChatMediaResourceOwner(refreshImage);
   });
-  return { model, observeFrame, admit, previewWidth, renderPreviewElement };
+  function openPreview(url: string, version?: number) {
+    const blob =
+      inbound?.url === url ? loadedBlob : thumbnail?.url === url ? thumbnail.blob : undefined;
+    openMessageImage(props.image, url, props.options, version, previewWidth, blob);
+  }
+  return { model, observeFrame, admit, openPreview, renderPreviewElement };
 }
 
 export type MessageImagesProps = {
