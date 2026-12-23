@@ -338,7 +338,11 @@ function copyStaticExtensionAssetFiles(
     // Compilation owns executable entries, even when also declared as static assets.
     // Never replace them with source imports.
     const compiledPath = compiledSources.get(path.resolve(srcPath));
-    if (runtimeRoot !== undefined && compiledPath !== undefined && fsImpl.existsSync(compiledPath)) {
+    if (
+      runtimeRoot !== undefined &&
+      compiledPath !== undefined &&
+      fsImpl.existsSync(compiledPath)
+    ) {
       // Emitted bytes import sibling chunks relative to dist/extensions/<id>/, which the
       // overlay does not mirror. Link to the compiled output so Node loads it by its real path.
       const overlayPath = normalizedDest.slice("dist/".length);
