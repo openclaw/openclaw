@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { withOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
 import { settleCurrentReadPreparations } from "../../../shared/current-read-authority.js";
@@ -16,8 +17,8 @@ import { MODEL_WITHOUT_TOOLS_SURFACE } from "../../model-tool-support.js";
 import type { AgentSession, SessionManager } from "../../sessions/index.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
 import {
+  sessionManagerReadPromptHistory,
   sessionManagerReadToolResultProjectionEntries,
-  sessionManagerReadTranscriptBranch,
 } from "../../sessions/session-manager-view-types.js";
 import {
   readToolUsageRankingSnapshot,
@@ -170,8 +171,18 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
       ? "code-mode"
       : toolBase.toolSearchControlsEnabledForRun
         ? toolSearchConfig.mode
-        : "direct";
+        : toolBase.toolSurfaceRuntime.plan.exactGrantDisabledControls
+          ? // Older versions saved every tool under "direct" for these runs.
+            "exact-grant"
+          : "direct";
   const offersProjectMove = effectiveTools.some((tool) => tool.name === "session_project");
+  const ownerWorkerTools = uncompactedEffectiveTools.some(
+    (tool) =>
+      (tool.name === "sessions_send" || tool.name === "sessions_create") &&
+      "properties" in tool.parameters &&
+      isRecord(tool.parameters.properties) &&
+      !Object.hasOwn(tool.parameters.properties, "user"),
+  );
   const promptRouteKey = buildSystemPromptRouteKey({
     provider: attempt.provider,
     model: attempt.modelId,
@@ -180,7 +191,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     baseUrl: attempt.model.baseUrl,
     personalProfile: attempt.sessionUserProfileId,
     harness: attempt.agentHarnessRuntimeOverride ?? attempt.agentHarnessId ?? "openclaw",
-    surface: offersProjectMove ? `${toolSurface}:project-move` : toolSurface,
+    surface: `${toolSurface}${offersProjectMove ? ":project-move" : ""}${ownerWorkerTools ? ":worker-owner" : ""}`,
   });
   const rankingEnabled =
     usesSystemPromptSeries &&
@@ -205,8 +216,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     usageRanking = await prepareSessionToolUsageRanking({
       state: sessionPromptState,
       routeKey: promptRouteKey,
-      entries: sessionManager[sessionManagerReadTranscriptBranch](),
-      historyBoundaryCount: sessionManager.getBoundaryCount(),
+      ...sessionManager[sessionManagerReadPromptHistory](),
       enabled: rankingEnabled,
       catalogIds: toolSearchCatalogRef?.current?.entries.map((entry) => entry.id) ?? [],
       inherited: inheritedRanking,
@@ -302,8 +312,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   const promptSeriesInput = () => ({
     state: sessionPromptState,
     routeKey: promptRouteKey,
-    entries: sessionManager[sessionManagerReadTranscriptBranch](),
-    historyBoundaryCount: sessionManager.getBoundaryCount(),
+    ...sessionManager[sessionManagerReadPromptHistory](),
     requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
   });
   const toolPolicyDigest = selectSessionToolPolicyDigest(
@@ -423,10 +432,14 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
         if (forkPin) {
           return listSessionForkTools(forkPin, tools, attempt.sessionForkRequest);
         }
+        if (attempt.disableTools) {
+          return tools;
+        }
         const pending = sessionPromptState.pendingToolSurface;
         const pinned = prepareSessionToolSurface({
           ...toolScope(),
           tools,
+          sessionToolDenylist: toolBase.runtimeCapabilityProfile.policy.sessionToolDenylist,
           legacyRefusalAliases: input.toolCatalog.legacyRefusalAliases,
           clientTools,
           sessionId: attempt.sessionId,
@@ -473,6 +486,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
               sessionAgentId,
               toolSearchCatalogRef,
               toolSearchConfig,
+              toolSearchEnabledOverride: toolBase.toolSearchEnabledOverride,
               toolSearchProfileDefaults,
               toolSearchRuntimeConfig,
               uncompactedEffectiveTools,

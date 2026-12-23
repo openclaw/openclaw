@@ -69,17 +69,11 @@ const LIVE_PROTECTIONS = ["owner is active", "run lease is active", "live-refuse
 const LIVE_ISSUE = /owner is active|run lease is active|has an active run/;
 const BACKLOG_GROWTH_MS = 60 * 60_000;
 
-export function createWorktreeGcStallMonitor() {
+export function createWorktreeGcStallMonitor(onBacklogGrowth?: (message: string) => void) {
   let stalledPasses = 0;
   let backlog: { directories: number; at: number; growingSince?: number } | undefined;
-  let warned = false;
+  let growing = false;
   return (result: ManagedWorktreeGcResult, now: number): string | undefined => {
-    const actionable = result.issues.filter(
-      (issue) =>
-        issue.outcome !== "retired" &&
-        issue.stage !== "git-maintenance" &&
-        (retainedCreationIssues.has(issue) || !LIVE_ISSUE.test(issue.reason)),
-    );
     const live = LIVE_PROTECTIONS.reduce(
       (total, reason) => total + (result.protectionReasons[reason] ?? 0),
       0,
@@ -100,14 +94,22 @@ export function createWorktreeGcStallMonitor() {
           ? { directories, at: now, growingSince: backlog.growingSince ?? backlog.at }
           : { directories, at: now };
     const growingMs = backlog?.growingSince === undefined ? 0 : now - backlog.growingSince;
-    if (stalledPasses < STALL_PASSES && growingMs < BACKLOG_GROWTH_MS) {
-      warned = false;
+    const wasGrowing = growing;
+    growing = growingMs >= BACKLOG_GROWTH_MS;
+    if (growing && !wasGrowing) {
+      onBacklogGrowth?.(
+        `Managed worktree retired backlog grew for ${Math.round(growingMs / 60_000)} min to ${directories} directories at sweep start. Check Gateway logs for "Retired checkout deletion batch" to see deletion counts and any skip reasons.`,
+      );
+    }
+    if (stalledPasses !== STALL_PASSES) {
       return undefined;
     }
-    if (warned) {
-      return undefined;
-    }
-    warned = true;
+    const actionable = result.issues.filter(
+      (issue) =>
+        issue.outcome !== "retired" &&
+        issue.stage !== "git-maintenance" &&
+        (retainedCreationIssues.has(issue) || !LIVE_ISSUE.test(issue.reason)),
+    );
     const counts = new Map<string, { count: number; sample?: string }>();
     for (const issue of actionable) {
       const reason = retainedCreationIssues.has(issue)
@@ -119,9 +121,7 @@ export function createWorktreeGcStallMonitor() {
     }
     const [reason, top] = [...counts].toSorted((a, b) => b[1].count - a[1].count)[0] ?? [];
     return [
-      stalledPasses >= STALL_PASSES
-        ? `Managed worktree reclamation stalled for ${stalledPasses} passes: removed 0, eligible ${result.eligibleCount}, failed ${result.failedCount}, deferred ${result.deferredCount}`
-        : `Managed worktree retired backlog grew for ${Math.round(growingMs / 60_000)} min to ${directories} directories`,
+      `Managed worktree reclamation stalled for ${stalledPasses} passes: removed 0, eligible ${result.eligibleCount}, failed ${result.failedCount}, deferred ${result.deferredCount}`,
       reason && `top reason (${top?.count}): ${reason}`,
       top &&
         result.issueCount > result.issues.length &&

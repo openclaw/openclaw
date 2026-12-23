@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.js";
 
@@ -21,24 +22,32 @@ export async function cleanupGatewayRetiredPluginArtifacts(params: {
       { hasRetainedManagedNpmInstallCandidates, cleanupRetainedManagedNpmInstallGenerations },
       captures,
       { hasPluginNativeCaptureCleanupCandidates },
+      { listAbandonedPluginInstalls },
       paths,
       gitInstalls,
     ] = await Promise.all([
       import("../plugins/managed-npm-retention.js"),
       import("../plugins/plugin-source-capture-report.js"),
       import("../plugins/plugin-source-capture-directory.js"),
+      import("../plugins/abandoned-installs.js"),
       import("../config/paths.js"),
       import("../plugins/retired-git-installs.js"),
     ]);
     assertCurrent();
     const stateDir = paths.resolveStateDir();
-    const candidates = await Promise.all([
+    const findAbandonedInstalls = () =>
+      listAbandonedPluginInstalls().catch((error: unknown) => {
+        params.log.warn(`failed to look for unfinished plugin installs: ${String(error)}`);
+        return [];
+      });
+    const [abandonedInstalls, ...candidates] = await Promise.all([
+      findAbandonedInstalls(),
       hasRetainedManagedNpmInstallCandidates(),
       hasPluginNativeCaptureCleanupCandidates(stateDir),
       gitInstalls.hasRetiredGitPluginInstallCandidates(),
     ]);
     assertCurrent();
-    if (!candidates.some(Boolean)) {
+    if (abandonedInstalls.length === 0 && !candidates.some(Boolean)) {
       return;
     }
     const [
@@ -56,6 +65,21 @@ export async function cleanupGatewayRetiredPluginArtifacts(params: {
     await withPluginArtifactCleanupLease(
       { signal: params.signal, assertCurrent },
       async (assertOwned) => {
+        let removedInstalls = 0;
+        for (const directory of await findAbandonedInstalls()) {
+          await assertOwned();
+          try {
+            await fs.rm(directory, { recursive: true, force: true });
+            removedInstalls += 1;
+          } catch (error) {
+            params.log.warn(
+              `failed to clean unfinished plugin install ${directory}: ${String(error)}`,
+            );
+          }
+        }
+        if (removedInstalls > 0) {
+          params.log.info(`cleaned ${removedInstalls} unfinished plugin install(s)`);
+        }
         await using cache = createPluginCache();
         await withPluginCache(cache, async () => {
           const installedIndex = await preparePersistedInstalledPluginIndexCacheEntry({ stateDir });

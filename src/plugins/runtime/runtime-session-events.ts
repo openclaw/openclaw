@@ -121,6 +121,8 @@ function enqueueSessionEvent(
     expectedTarget?: SessionEventTarget;
     createIfMissing?: true;
     presentation?: "internal";
+    /** @deprecated Ignored. The trusted coordinator can always message its workers as the owner. */
+    workerRevisionAsUser?: string;
   },
   enqueueForHost: typeof enqueueSessionEventForHost,
 ) {

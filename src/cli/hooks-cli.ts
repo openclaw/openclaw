@@ -29,7 +29,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { withoutFileLogging } from "../logging/state.js";
 import { loadGatewayStartupPluginPlanWithMetadata } from "../plugins/channel-plugin-ids.js";
 import { withPluginDiagnosticsReport } from "../plugins/status.js";
-import { normalizeAgentId } from "../routing/session-key.js";
+import { normalizeAgentIdSelectorStrict } from "../routing/session-key.js";
 import { defaultRuntime } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { summarizeStringEntries } from "../shared/string-sample.js";
@@ -277,7 +277,8 @@ function resolveHooksReportTarget(config: OpenClawConfig, rawAgentId?: string) {
   if (rawAgentId !== undefined && !requested) {
     throw new Error("--agent must not be blank");
   }
-  const requestedAgentId = requested ? normalizeAgentId(requested) : undefined;
+  const normalized = requested ? normalizeAgentIdSelectorStrict(requested) : undefined;
+  const requestedAgentId = normalized?.ok ? normalized.value : requested;
   if (requestedAgentId) {
     resolveConfiguredAgentId(config, requestedAgentId);
   }

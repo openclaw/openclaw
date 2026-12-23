@@ -1,4 +1,5 @@
 import type { ExecApprovalDecision } from "../infra/exec-approvals-core.js";
+import type { OnDispatchContention } from "./node-invoke.types.js";
 import type { NodeSession } from "./node-registry.js";
 import type {
   PlacementStandingGrantMintSpec,
@@ -128,6 +129,7 @@ export async function retainResolvedNodeInvokePlacementGrant(params: {
 }
 
 export function consumeNodeInvokePlacementGrant(params: {
+  onContention?: OnDispatchContention;
   runtime?: PlacementStandingGrantRuntime;
   authorization: NodeInvokePlacementGrantAuthorization;
 }): "not-required" | "consumed" | "rejected" {
@@ -135,9 +137,13 @@ export function consumeNodeInvokePlacementGrant(params: {
     return "not-required";
   }
   try {
-    return params.runtime?.consume(params.authorization.binding).outcome === "consumed"
-      ? "consumed"
-      : "rejected";
+    const runtime = params.runtime;
+    const binding = params.authorization.binding;
+    const result =
+      runtime?.consumeOrDefer && params.onContention
+        ? runtime.consumeOrDefer(binding, params.onContention)
+        : runtime?.consume(binding);
+    return result?.outcome === "consumed" ? "consumed" : "rejected";
   } catch {
     return "rejected";
   }

@@ -3,6 +3,8 @@ import { observeWindowResize } from "../lib/reactive/window-resize.ts";
 import { reserveRightDock, rightDockResizeKeepsPeers } from "../lib/right-dock-width.ts";
 import type { DockPanelLayoutStore, DockPanelPlacement } from "./dock-panel-layout.ts";
 
+export const ASSISTANT_SHEET_MAX_WIDTH = 640;
+
 export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
   layout: DockPanelLayoutStore<TDock>;
   reservationPrefix: string;
@@ -228,7 +230,7 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
           deps.isAvailable() &&
           (Boolean(sidebar) || dock.dock === "right") &&
           deps.reservationPrefix !== "desktop" &&
-          !(sidebar && window.innerWidth <= 640),
+          !(sidebar && window.innerWidth <= ASSISTANT_SHEET_MAX_WIDTH),
       );
       publishReservation();
     },

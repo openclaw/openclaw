@@ -33,6 +33,7 @@ import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import {
   disposeSessionReadContexts,
   identifiedClient,
@@ -199,18 +200,11 @@ it.each(modes)("forks a managed worktree (sandbox=$required native=$native)", as
                 [PLUGIN_ID]: { hooks: { allowConversationAccess: true } },
               },
             },
-            gateway: {
-              roles: {
-                default: "limited",
-                definitions: {
-                  limited: {
-                    agents: ["research"],
-                    scopes: ["operator.read", "operator.write"],
-                    sessions: { others: "none" },
-                  },
-                },
-              },
-            },
+            gateway: gatewayWithRole("limited", {
+              agents: ["research"],
+              scopes: ["operator.read", "operator.write"],
+              sessions: { others: "none" },
+            }),
           };
           await state.writeConfig(config);
           setRuntimeConfigSnapshot(config);

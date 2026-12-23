@@ -16,7 +16,10 @@ import {
   serializeConversation,
   shouldCompact,
 } from "openclaw/plugin-sdk/agent-core";
-import { buildCurrentInboundPrompt } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
+import {
+  buildCurrentInboundPrompt,
+  createAgentHarnessAttemptLifecycle,
+} from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
   AgentHarnessPreflightError,
   awaitAgentEndSideEffects,
@@ -1484,7 +1487,29 @@ export async function runAcpHarnessAttempt(params: {
       }
     }
     assertActive();
+    const emit = (
+      update: AgentEvent,
+      assistantProjection?: { itemId: string; text: string; replace: boolean },
+    ) => {
+      const event = { runId: input.runId, sessionKey, sessionId: input.sessionId, ...update };
+      if (assistantProjection) {
+        emitAgentEventWithAssistantSourceIfCurrent(event, undefined, assistantProjection);
+      } else {
+        emitAgentEvent(event);
+      }
+      return input.onAgentEvent?.(update);
+    };
+    const { emitExecutionPhaseOnce } = createAgentHarnessAttemptLifecycle({
+      attempt: input,
+      backend: "acpx",
+      startedAtMs,
+      state: { lifecycleStarted: false, lifecycleTerminalEmitted: false },
+      emitEvent: async (event) => {
+        await emit(event);
+      },
+    });
     const promptText = promptParts.join(PART_SEPARATOR);
+    emitExecutionPhaseOnce("context_assembled", { phase: "context_assembled" });
     if (
       prepared.status.availableCommands?.some((command) => command.name === "compact") &&
       sameNativeContext &&
@@ -1586,19 +1611,8 @@ export async function runAcpHarnessAttempt(params: {
       delivery: input,
       isActive: () => !signal.aborted,
     });
-    const emit = (
-      update: AgentEvent,
-      assistantProjection?: { itemId: string; text: string; replace: boolean },
-    ) => {
-      const event = { runId: input.runId, sessionKey, sessionId: input.sessionId, ...update };
-      if (assistantProjection) {
-        emitAgentEventWithAssistantSourceIfCurrent(event, undefined, assistantProjection);
-      } else {
-        emitAgentEvent(event);
-      }
-      return input.onAgentEvent?.(update);
-    };
     let textBeforeTool = false;
+    let anonymousToolIndex = 0;
     const publishText = async (next: string) => {
       let replace = false;
       if (pendingNewAssistantStream) {
@@ -1639,6 +1653,9 @@ export async function runAcpHarnessAttempt(params: {
       publishedLength = next.length;
       hasPublishedAssistantText = true;
       textBeforeTool ||= Boolean((replace ? next : delta).trim());
+      if (next.trim()) {
+        emitExecutionPhaseOnce("assistant_output_started", { phase: "assistant_output_started" });
+      }
       await emit({
         stream: "assistant",
         data: {
@@ -1661,6 +1678,18 @@ export async function runAcpHarnessAttempt(params: {
         return follows;
       },
       emit: async (update) => {
+        if (update.stream === "tool" && update.data.phase === "start") {
+          const toolCallId =
+            typeof update.data.toolCallId === "string" ? update.data.toolCallId : undefined;
+          const itemId = typeof update.data.itemId === "string" ? update.data.itemId : toolCallId;
+          const tool = typeof update.data.name === "string" ? update.data.name : undefined;
+          emitExecutionPhaseOnce(`tool:id:${toolCallId ?? itemId ?? toolUpdates.size}`, {
+            phase: "tool_execution_started",
+            ...(tool ? { tool } : {}),
+            ...(toolCallId ? { toolCallId } : {}),
+            ...(itemId ? { itemId } : {}),
+          });
+        }
         await emit(update);
         assertActive();
       },
@@ -1753,6 +1782,9 @@ export async function runAcpHarnessAttempt(params: {
             model: input.modelId,
             record: handoffRecord,
           });
+        }
+        if (!signal.aborted) {
+          emitExecutionPhaseOnce("turn_accepted", { phase: "turn_accepted" });
         }
         input.onExecutionStarted?.();
       },
@@ -1850,6 +1882,13 @@ export async function runAcpHarnessAttempt(params: {
             meta: event.text,
             isError: event.status === "failed",
           });
+          if (!event.toolCallId) {
+            anonymousToolIndex += 1;
+            emitExecutionPhaseOnce(`tool:anonymous:${anonymousToolIndex}`, {
+              phase: "tool_execution_started",
+              tool: event.title ?? event.kind ?? "tool",
+            });
+          }
           await toolCalls.observe(event);
           await input.onToolResult?.({ text: event.text });
         }

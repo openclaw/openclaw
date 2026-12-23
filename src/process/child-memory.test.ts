@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import {
+  type HostExecMemoryUsage,
   getHostExecMemoryBudget,
   readCgroupMemoryUsage,
   watchHostExecMemory,
@@ -441,7 +442,8 @@ it("shares a single timer across a burst of new watches and their quiet samples"
       stops.push(watchHostExecMemory({ readUsage, onDiagnostic: vi.fn(), onLimit: vi.fn() }));
     }
     expect(timer).toHaveBeenCalledOnce();
-    await vi.advanceTimersByTimeAsync(1000);
+    vi.advanceTimersByTime(1000);
+    await Promise.all(readUsage.mock.results.map(({ value }) => value));
     expect(readUsage).toHaveBeenCalledTimes(32);
     expect(timer).toHaveBeenCalledTimes(2);
     stops.splice(0).forEach((stop) => stop());
@@ -509,3 +511,59 @@ it("keeps a stalled tree from blocking a peer's aggregate enforcement", async ()
   blocked.resolve("VmRSS:\t16 kB\n");
   await vi.advanceTimersByTimeAsync(0);
 });
+
+it.each(["larger", "smaller", "failed", "stalled", "stopped", "outweighed"] as const)(
+  "ranks a late confirmed peer against a pending tree (%s)",
+  async (outcome) => {
+    const rollup = createDeferred<string>();
+    const peer = createDeferred<HostExecMemoryUsage>();
+    const nextPeer = createDeferred<HostExecMemoryUsage>();
+    procfs.readdir.mockResolvedValue(["1"]);
+    procfs.readFile.mockImplementation(async (file) => {
+      if (file.endsWith("/children")) {
+        return file.startsWith("/proc/100/") ? "101 102" : "";
+      }
+      if (file.endsWith("/status")) {
+        return "VmRSS: 60 kB\n";
+      }
+      return rollup.promise;
+    });
+    const tree = watch();
+    const onLimit = vi.fn();
+    stops.push(
+      watchHostExecMemory({
+        readUsage: vi.fn(() => nextPeer.promise).mockReturnValueOnce(peer.promise),
+        onLimit,
+        onDiagnostic: vi.fn(),
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(procfs.readFile).toHaveBeenCalledWith("/proc/100/smaps_rollup");
+    peer.resolve({ memoryBytes: (outcome === "outweighed" ? 200 : 140) * 1024, swapBytes: 0 });
+    await vi.advanceTimersByTimeAsync(1);
+    if (outcome === "outweighed") {
+      expect(onLimit).toHaveBeenCalledOnce();
+      expect(tree.onLimit).not.toHaveBeenCalled();
+      return;
+    }
+    expect(onLimit).not.toHaveBeenCalled();
+    expect(tree.onLimit).not.toHaveBeenCalled();
+
+    if (outcome === "failed") {
+      procfs.readFile.mockRejectedValue(new Error("unavailable"));
+      rollup.reject(new Error("unavailable"));
+    } else if (outcome === "stopped") {
+      tree.stop();
+    } else if (outcome === "stalled") {
+      await vi.advanceTimersByTimeAsync(1000);
+    } else {
+      rollup.resolve(`Rss: 60 kB\nPss: ${outcome === "larger" ? 60 : 30} kB\n`);
+    }
+    await vi.advanceTimersByTimeAsync(1);
+    expect(
+      procfs.readFile.mock.calls.filter(([path]) => path === "/proc/100/smaps_rollup"),
+    ).toHaveLength(1);
+    expect(tree.onLimit).toHaveBeenCalledTimes(outcome === "larger" ? 1 : 0);
+    expect(onLimit).toHaveBeenCalledTimes(outcome === "larger" ? 0 : 1);
+  },
+);

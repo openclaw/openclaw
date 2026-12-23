@@ -179,6 +179,7 @@ export function completeEmbeddedAttemptResult(
   };
   const terminal = projectAgentRunAttemptTerminal(state.terminal);
   const { assistantTexts, setTerminalLifecycleMeta } = subscription;
+  const assistant = resolveCurrentAttemptAssistant(state);
   const evidence = readSubscriptionCompletionEvidence(subscription);
 
   const deferCompletionHooksForSupersededRuntime = shouldDeferHooksForSupersededPreparedRuntime({
@@ -226,7 +227,7 @@ export function completeEmbeddedAttemptResult(
             ? { harnessId: attempt.runtimePlan.observability.harnessId }
             : {}),
           assistantTexts,
-          lastAssistant: state.lastAssistant,
+          lastAssistant: assistant,
           usage: state.attemptUsage,
         },
         {
@@ -272,7 +273,6 @@ export function completeEmbeddedAttemptResult(
   const finalPresentation = input.preparedStreamRuntime.stream.getFinalPresentation(
     keptAnswer?.assistant ?? terminalAssistant,
   );
-  const assistant = resolveCurrentAttemptAssistant(state);
   let textToolCall: ReturnType<typeof classifyPlainTextToolCall>;
   if (
     state.terminal.kind === "ok" &&
