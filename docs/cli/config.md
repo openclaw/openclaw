@@ -295,7 +295,7 @@ including other values in the same patch. A provider-specific option and its
 supported model choice can therefore change atomically.
 
 <Note>
-Object assignment replaces the target path by default. Protected paths that commonly hold user-added entries refuse replacements that would remove existing entries unless you pass `--replace`: `agents.defaults.models`, `agents.entries`, `models.providers`, `models.providers.<id>`, `models.providers.<id>.models`, `plugins.entries`, and `auth.profiles`.
+Object assignment replaces the target path by default. To drop entries here, use `--replace` or `config set` exits `1` without writing: `agents.defaults.models`, `agents.entries`, `agents.entries.<id>.models`, `agents.list[<index>].models`, `channels.<id>.accounts`, `mcp.servers`, `models.providers`, `models.providers.<id>`, `models.providers.<id>.models`, `plugins.entries`, `secrets.providers`, and `auth.profiles`.
 </Note>
 
 Use `--merge` when adding entries to those maps:
