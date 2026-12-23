@@ -809,6 +809,30 @@ describe("dispatchCronDelivery", () => {
     expect(enqueueSystemEvent).not.toHaveBeenCalled();
   });
 
+  it("delivers a late one-shot answer after quiet hours", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-03-18T12:00:00Z"));
+    const params = makeBaseParams({ synthesizedText: "Morning reminder." });
+    params.job.schedule = { kind: "at", at: "2026-03-18T02:00:00Z" };
+    params.job.state = { nextRunAtMs: Date.parse(params.job.schedule.at) };
+    params.job.activeHours = { start: "08:00", end: "22:00", timezone: "user" };
+    params.cfgWithAgentDefaults.agents = { defaults: { userTimezone: "UTC" } };
+    const state = await dispatchCronDelivery(params);
+    expectDelivered(state);
+    expect(deliverOutboundPayloads).toHaveBeenCalledOnce();
+    expectDeliveryCall(0, { payloads: [{ text: "Morning reminder." }] });
+  });
+
+  it.each(["every", "cron"] as const)("suppresses a late recurring %s answer", async (kind) => {
+    const params = makeBaseParams({ synthesizedText: "Old briefing." });
+    params.job.schedule =
+      kind === "every" ? { kind, everyMs: 60_000 } : { kind, expr: "0 8 * * *" };
+    params.job.state = { nextRunAtMs: params.runStartedAt - (3 * 60 * 60_000 + 1) };
+    const state = await dispatchCronDelivery(params);
+    expect(state.deliveryError).toContain("skipping stale delivery");
+    expect(deliverOutboundPayloads).not.toHaveBeenCalled();
+  });
+
   it("suppresses a late cron start without deleting its session", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-03-18T17:00:00.000Z"));

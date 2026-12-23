@@ -208,6 +208,9 @@ export function resolveStaleCronDeliveryError(params: {
   job: CronJob;
   runStartedAt: number;
 }): string | undefined {
+  if (params.job.schedule?.kind === "at") {
+    return undefined;
+  }
   const scheduledAt = params.job.state?.nextRunAtMs;
   const scheduledAtMs = hasScheduledNextRunAtMs(scheduledAt) ? scheduledAt : params.runStartedAt;
   const startDelayMs = params.runStartedAt - scheduledAtMs;
