@@ -15,6 +15,7 @@ type LegacyMainSessionMigrationOutcomeKind =
   | "canonical-exists-identical"
   | "divergent-canonical"
   | "divergent-aliases"
+  | "former-directory-store"
   | "legacy-json-store"
   | "store-unreadable";
 
@@ -42,6 +43,7 @@ export type LegacyMainSessionMigrationResult = {
 
 export type PhysicalStore = {
   databaseAgentId: string;
+  formerDirectory?: true;
   ownerStorePath: string;
   path: string;
 };

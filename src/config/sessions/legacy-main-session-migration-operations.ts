@@ -157,12 +157,10 @@ function migrateClaimsInPlace(params: {
 
 async function deleteExpectedClaim(
   claim: SessionClaim,
-  env: NodeJS.ProcessEnv,
   commitGuard?: () => void,
 ): Promise<boolean> {
   const result = await deleteSessionEntryLifecycle({
     commitGuard,
-    env,
     agentId: claim.store.databaseAgentId,
     archiveTranscript: false,
     deleteTranscriptWithoutArchive: true,
@@ -253,7 +251,7 @@ async function deleteCopiedClaims(params: {
     };
     assertCopied();
     for (const claim of sources) {
-      if (!(await deleteExpectedClaim(claim, params.env, assertCopied))) {
+      if (!(await deleteExpectedClaim(claim, assertCopied))) {
         return claim;
       }
     }
@@ -271,9 +269,8 @@ function quarantineClaim(params: {
   beforePersistentApply?: () => void;
   claim: SessionClaim;
   env: NodeJS.ProcessEnv;
-  quarantineKey: string;
+  ownerAgentId: string;
 }): Promise<string | undefined> {
-  const { quarantineKey } = params;
   return mutateLegacySessionClaims(
     {
       beforePersistentApply: params.beforePersistentApply,
@@ -292,8 +289,13 @@ function quarantineClaim(params: {
       if (!fresh || !claimUnchanged(fresh, params.claim)) {
         return undefined;
       }
-      if (readExactSessionEntryRow(database, quarantineKey)) {
-        return undefined;
+      let quarantineKey: string;
+      for (let index = 1; ; index += 1) {
+        const candidate = `agent:${params.ownerAgentId}:legacy-main-conflict-${index}`;
+        if (!readExactSessionEntryRow(database, candidate)) {
+          quarantineKey = candidate;
+          break;
+        }
       }
       writeSessionClaimForRepair(database, quarantineKey, params.claim.entry);
       deleteLegacySessionEntryRows(database, [params.claim.key], quarantineKey, {
@@ -422,7 +424,7 @@ export async function repairDivergentClaims(params: {
   destination: PhysicalStore;
   destinationCanonical?: SessionClaim;
   env: NodeJS.ProcessEnv;
-  allocateRecoveryKey: () => string;
+  ownerAgentId: string;
 }): Promise<{ quarantinedKeys: string[]; resolved: boolean }> {
   const winner = params.destinationCanonical ?? freshestClaim(params.claims);
   if (!params.destinationCanonical) {
@@ -478,7 +480,7 @@ export async function repairDivergentClaims(params: {
       beforePersistentApply: params.beforePersistentApply,
       claim,
       env: params.env,
-      quarantineKey: params.allocateRecoveryKey(),
+      ownerAgentId: params.ownerAgentId,
     });
     if (!quarantineKey) {
       return { quarantinedKeys, resolved: false };

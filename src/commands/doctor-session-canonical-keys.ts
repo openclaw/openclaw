@@ -88,7 +88,6 @@ export type CanonicalSessionKeyRepairReport = {
   archivedTranscriptDirectories: string[];
   localPlacementKeys: number;
   foundGroups: number;
-  heldFormerDatabases: string[];
   repairBatches: number;
   removedRows: number;
   repairedGroups: number;
@@ -125,7 +124,6 @@ function hydrateCanonicalSessionCandidate(
     agentId: fact.agentId,
     canonicalKey: fact.canonicalKey,
     entry,
-    env: fact.env,
     expectedEntry: loaded.entry,
     ownerEvidenceOnly: fact.ownerEvidenceOnly,
     sessionKey: fact.sessionKey,
@@ -152,7 +150,7 @@ function hydrateCanonicalSessionCandidates(
   for (const group of byStore.values()) {
     const first = group[0]!;
     const entries = loadCanonicalSessionRepairEntries(
-      { agentId: first.agentId, env: first.env, storePath: first.storePath },
+      { agentId: first.agentId, storePath: first.storePath },
       group.map((fact) => fact.inventoryFact),
     );
     group.forEach((fact, index) => loaded.set(fact, entries[index]!));
@@ -350,7 +348,6 @@ async function repairCanonicalSessionGroupsInSingleDatabase(
   const destination = first.selected.destination;
   const result = await applySessionEntryLifecycleMutation({
     agentId: destination.agentId,
-    env: first.candidates[0]!.env,
     allowCanonicalRepair: true,
     afterUpsertsInTransaction: (database) => {
       rehomeSessionDeliveryReferencesForCanonicalRepairBatch(
@@ -407,7 +404,6 @@ async function repairCanonicalSessionGroup(
         agentId: winner.agentId,
         canonicalKey: winner.canonicalKey,
         sourceKeys: [winner.sessionKey],
-        env: params.env,
         storePath: winner.storePath,
       }),
       ...collectSessionStateIdsForEntry(winner.entry),
@@ -423,7 +419,6 @@ async function repairCanonicalSessionGroup(
         withSessionTranscriptHydrationCaller("doctor", () =>
           loadTranscriptEvents({
             agentId: destinationCollision?.agentId ?? destination.agentId,
-            env: params.env,
             sessionId,
             sessionKey: destinationCollision?.sessionKey ?? winner.canonicalKey,
             storePath: destinationCollision?.storePath ?? destination.storePath,
@@ -432,7 +427,6 @@ async function repairCanonicalSessionGroup(
         withSessionTranscriptHydrationCaller("doctor", () =>
           loadTranscriptEvents({
             agentId: winner.agentId,
-            env: params.env,
             sessionId,
             sessionKey: winner.sessionKey,
             storePath: winner.storePath,
@@ -465,7 +459,6 @@ async function repairCanonicalSessionGroup(
   );
   const winnerResult = await applySessionEntryLifecycleMutation({
     agentId: destination.agentId,
-    env: params.env,
     allowCanonicalRepair: true,
     afterUpsertsInTransaction: (destinationDatabase) => {
       applyCanonicalDestinationArtifacts({
@@ -503,7 +496,6 @@ async function repairCanonicalSessionGroup(
     const storeCandidate = storeCandidates[0]!;
     const result = await applySessionEntryLifecycleMutation({
       agentId: storeCandidate.agentId,
-      env: params.env,
       allowCanonicalRepair: true,
       removals: storeCandidates.map((candidate) =>
         createCanonicalRepairRemoval(candidate, {
@@ -584,14 +576,11 @@ export async function repairCanonicalSessionKeys(params: {
   env?: NodeJS.ProcessEnv;
 }): Promise<CanonicalSessionKeyRepairReport> {
   const env = params.env ?? process.env;
-  const heldFormerDatabases: string[] = [];
   const stores = projectExistingAgentDatabaseTargets(
     resolveAllAgentSessionStoreTargetsSync(params.cfg, { env }),
     env,
     params.cfg,
-    undefined,
-    (sqlitePath) => heldFormerDatabases.push(sqlitePath),
-  );
+  ).filter((store) => !store.formerDirectory);
   const archivedTranscriptDirectories = new Set<string>();
   let repairBatches = 0;
   let repairedGroups = 0;
@@ -693,7 +682,6 @@ export async function repairCanonicalSessionKeys(params: {
     archivedTranscriptDirectories: [...archivedTranscriptDirectories].toSorted(),
     localPlacementKeys,
     foundGroups,
-    heldFormerDatabases,
     repairBatches,
     removedRows,
     repairedGroups,

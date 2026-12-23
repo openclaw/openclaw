@@ -9,7 +9,6 @@ import {
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
-  openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
 import { withEnvAsync } from "../../test-utils/env.js";
@@ -19,11 +18,9 @@ import { migrateLegacyMainSessionKeys } from "./legacy-main-session-migration.js
 import {
   assignHumanOwner,
   databasePath,
-  holdRecoveryKey,
   humanOwner,
   outcomeKinds,
   readClaim,
-  readRecoveryState,
   recordHarnessDeletions,
   seedClaim,
   setupLegacyMainSessionMigrationTests,
@@ -90,121 +87,37 @@ describe("legacy main session migration", () => {
     expect(inspectionCounts[1]).toBeLessThanOrEqual(inspectionCounts[0]! * 2);
   });
 
-  it("scans a registered database under a former agent directory as its owner", async () => {
-    const fixture = createFixture({ agents: { entries: { scribe: {} } } });
-    const pathname = databasePath(fixture.stateDir, "former");
-    openOpenClawAgentDatabase({ agentId: "scribe", env: fixture.env, path: pathname });
-    await expect(migrate(fixture, "doctor-fix")).resolves.toMatchObject({ warnings: [] });
-  });
-
-  it.each(["absent", "identical", "divergent"] as const)(
-    "moves a legacy row out of a former agent directory with the canonical key %s",
-    async (canonical) => {
-      const fixture = createFixture({ agents: { entries: { scribe: {} } } });
-      const source = claim("scribe", databasePath(fixture.stateDir, "former"), "agent:main:chat");
-      const destination = claim("scribe", databasePath(fixture.stateDir, "scribe"));
-      const entry = seedClaim(source);
-      const original = readClaim(source);
-      if (canonical !== "absent") {
-        seedClaim({
-          ...destination,
-          entry: canonical === "identical" ? entry : { sessionId: "session-kept", updatedAt: 200 },
-        });
-      }
-      const kept = canonical === "divergent" ? readClaim(destination) : original;
-
-      await expect(migrate(fixture, "doctor-fix")).resolves.toMatchObject({ complete: true });
-
-      expect(readClaim(source)).toBeUndefined();
-      expect(readClaim(destination)).toEqual(kept);
-      const recovery = { ...source, key: "agent:scribe:legacy-main-conflict-1" };
-      expect(readClaim(recovery)).toEqual(canonical === "divergent" ? original : undefined);
-      await expect(migrate(fixture, "doctor-fix")).resolves.toMatchObject({
-        changes: [],
-        complete: true,
-        warnings: [],
-      });
-    },
-  );
-
   it.each([
-    ["a retained transcript window in the current store", "scribe", "a retained transcript window"],
-    ["a retained transcript window in its own store", "former", "a retained transcript window"],
-    ["a transcript archive in the current store", "scribe", "a transcript archive"],
-  ] as const)("skips a recovery key held by %s", async (_name, directory, holder) => {
-    const fixture = createFixture({ agents: { entries: { scribe: {} } } });
-    const source = claim("scribe", databasePath(fixture.stateDir, "former"), "agent:main:chat");
-    const destination = claim("scribe", databasePath(fixture.stateDir, "scribe"));
-    const occupied = claim(
-      "scribe",
-      databasePath(fixture.stateDir, directory),
-      "agent:scribe:legacy-main-conflict-1",
-    );
-    seedClaim({ ...destination, entry: { sessionId: "current", updatedAt: 300 } });
-    seedClaim({ ...occupied, entry: { sessionId: "retained", updatedAt: 200 } });
-    const retained = holdRecoveryKey(occupied, holder);
-    seedClaim({ ...source, entry: { sessionId: "historical", updatedAt: 100 } });
-    const original = readClaim(source);
-
-    await expect(migrate(fixture, "doctor-fix")).resolves.toMatchObject({ complete: true });
-
-    expect(readRecoveryState(occupied)).toEqual(retained);
-    expect(readClaim({ ...source, key: "agent:scribe:legacy-main-conflict-2" })).toEqual(original);
-  });
-
-  it.each(["agent:main:legacy-main-conflict-1", "legacy-main-conflict-1"])(
-    "does not allocate the key that stored row %s resolves to",
-    async (storedKey) => {
+    ["no legacy row", "agent:scribe:retained", true],
+    ["a legacy row", "agent:main:chat", false],
+  ] as const)(
+    "leaves a former agent directory with %s in place and accounts for it",
+    async (_name, key, complete) => {
       const fixture = createFixture({ agents: { entries: { scribe: {} } } });
-      const source = claim("scribe", databasePath(fixture.stateDir, "former"), "agent:main:chat");
-      const destination = claim("scribe", databasePath(fixture.stateDir, "scribe"));
-      seedClaim({ ...destination, entry: { sessionId: "current", updatedAt: 300 } });
-      seedClaim({
-        ...claim("scribe", destination.databasePath, storedKey),
-        entry: { sessionId: "earlier", updatedAt: 200 },
+      const former = claim("scribe", databasePath(fixture.stateDir, "former"), key);
+      const recoveryKey = "agent:scribe:legacy-main-conflict-1";
+      const historical = { ...former, key: recoveryKey };
+      const current = claim("scribe", databasePath(fixture.stateDir, "scribe"), recoveryKey);
+      seedClaim({ ...former, entry: { sessionId: "former", updatedAt: 300 } });
+      seedClaim({ ...historical, entry: { sessionId: "historical", updatedAt: 300 } });
+      seedClaim({ ...current, entry: { sessionId: "current", updatedAt: 100 } });
+      const claims = [former, historical, current];
+      const before = claims.map(readClaim);
+
+      for (let run = 0; run < 2; run += 1) {
+        const result = await migrate(fixture, "doctor-fix");
+        expect(result).toMatchObject({ changes: [], complete, ledgerComplete: complete });
+        expect(result.warnings.some((warning) => warning.includes(former.databasePath))).toBe(
+          !complete,
+        );
+      }
+
+      expect(claims.map(readClaim)).toEqual(before);
+      await expect(migrate(fixture, "detect")).resolves.toMatchObject({
+        ledgerComplete: complete,
       });
-      seedClaim({ ...source, entry: { sessionId: "historical", updatedAt: 100 } });
-      const original = readClaim(source);
-
-      await expect(migrate(fixture, "doctor-fix")).resolves.toMatchObject({ complete: true });
-
-      expect(readClaim({ ...source, key: "agent:scribe:legacy-main-conflict-2" })).toEqual(
-        original,
-      );
     },
   );
-
-  it("reserves recovery keys without loading unrelated history inside a write", async () => {
-    const fixture = createFixture({ agents: { entries: { scribe: {} } } });
-    const source = claim("scribe", databasePath(fixture.stateDir, "former"), "agent:main:chat");
-    const destination = claim("scribe", databasePath(fixture.stateDir, "scribe"));
-    seedClaim({ ...destination, entry: { sessionId: "current", updatedAt: 300 } });
-    seedClaim({
-      ...claim("scribe", destination.databasePath, "agent:scribe:unrelated"),
-      entry: { sessionId: "unrelated", updatedAt: 200 },
-    });
-    seedClaim({ ...source, entry: { sessionId: "historical", updatedAt: 100 } });
-    const reads: Array<{ inTransaction: boolean; keys: unknown[] }> = [];
-    const execute = sqlite.executeSqliteQuerySync;
-    vi.spyOn(sqlite, "executeSqliteQuerySync").mockImplementation((db, query) => {
-      const result = execute(db, query);
-      const { sql } = query.compile();
-      if (
-        sql.includes("session_transcript_archives") ||
-        sql.includes('"current_session_id" as "session_id"')
-      ) {
-        const rows = result.rows as Array<{ session_key?: unknown }>;
-        reads.push({ inTransaction: db.isTransaction, keys: rows.map((row) => row.session_key) });
-      }
-      return result;
-    });
-
-    await expect(migrate(fixture, "doctor-fix")).resolves.toMatchObject({ complete: true });
-
-    expect(reads.length).toBeGreaterThan(0);
-    expect(reads.filter((read) => read.inTransaction)).toEqual([]);
-    expect(reads.flatMap((read) => read.keys)).not.toContain("agent:scribe:unrelated");
-  });
 
   it("migrates an in-place alias atomically to the owner key", async () => {
     const storePath = path.join(tempDirs.make("in-place-migration-"), "sessions.sqlite");

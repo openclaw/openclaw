@@ -44,13 +44,12 @@ export function copySqliteSessionOwnedStateForCanonicalRepair(params: {
   destinationDatabase: OpenClawAgentDatabase;
   preferredEntry?: SessionEntry;
   preferredSessionKey?: string;
-  source: { agentId: string; env?: NodeJS.ProcessEnv; storePath: string };
+  source: { agentId: string; storePath: string };
   sourceEntries: readonly SessionEntry[];
   sourceKeys: readonly string[];
 }): void {
   const source = resolveSqliteStoreScope(params.source.storePath, {
     agentId: params.source.agentId,
-    env: params.source.env,
   });
   const sourceDatabase = openOpenClawAgentDatabase(toDatabaseOptions(source));
   runSqliteDeferredTransactionSync(
@@ -72,14 +71,10 @@ export function copySqliteSessionOwnedStateForCanonicalRepair(params: {
 export function listSqliteSessionGenerationIdsForCanonicalRepair(params: {
   agentId: string;
   canonicalKey: string;
-  env?: NodeJS.ProcessEnv;
   sourceKeys: readonly string[];
   storePath: string;
 }): string[] {
-  const source = resolveSqliteStoreScope(params.storePath, {
-    agentId: params.agentId,
-    env: params.env,
-  });
+  const source = resolveSqliteStoreScope(params.storePath, { agentId: params.agentId });
   const database = openOpenClawAgentDatabase(toDatabaseOptions(source));
   return readSessionGenerationIdsForKeys(database, uniqueStrings(params.sourceKeys), {
     exactStoredKeys: true,
@@ -90,7 +85,6 @@ export async function ensureSqliteTranscriptGenerationsForCanonicalRepair(
   sources: readonly {
     agentId: string;
     entry: SessionEntry;
-    env?: NodeJS.ProcessEnv;
     sessionKey: string;
     storePath: string;
   }[],
@@ -103,10 +97,7 @@ export async function ensureSqliteTranscriptGenerationsForCanonicalRepair(
     }
   >();
   for (const source of sources) {
-    const resolved = resolveSqliteStoreScope(source.storePath, {
-      agentId: source.agentId,
-      env: source.env,
-    });
+    const resolved = resolveSqliteStoreScope(source.storePath, { agentId: source.agentId });
     const key = `${resolved.path ?? source.storePath}\0${resolved.databaseAgentId ?? resolved.agentId}`;
     const grouped = byDatabase.get(key);
     if (grouped) {

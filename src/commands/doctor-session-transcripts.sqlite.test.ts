@@ -149,7 +149,6 @@ describe("doctor session transcript repair", () => {
     repairCanonicalSessionKeys.mockReset().mockResolvedValue({
       archivedTranscriptDirectories: [],
       foundGroups: 0,
-      heldFormerDatabases: [],
       localPlacementKeys: 0,
       repairBatches: 0,
       removedRows: 0,
@@ -266,17 +265,6 @@ describe("doctor session transcript repair", () => {
     await repair({ cfg: { agents: { entries: { ops: {} } } } });
     expectParams(repairCanonicalSessionKeys, { apply: true });
     expectParams(repairLegacySessionWorktreeWorkspaces, { apply: false });
-  });
-
-  it("names a former agent database left unchanged", async () => {
-    const report = await repairCanonicalSessionKeys();
-    repairCanonicalSessionKeys.mockResolvedValueOnce({
-      ...report,
-      heldFormerDatabases: ["/agents/former/agent/openclaw-agent.sqlite"],
-    });
-
-    await repair();
-    expectNote("Left /agents/former/agent/openclaw-agent.sqlite unchanged");
   });
 
   it("explains how to shrink SQLite files after removing persisted runtime skills", async () => {

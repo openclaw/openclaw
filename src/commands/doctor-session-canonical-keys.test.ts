@@ -1,11 +1,7 @@
-import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { migrateLegacyMainSessionKeys } from "../config/sessions/legacy-main-session-migration.js";
 import {
   databasePath,
-  holdRecoveryKey,
   readClaim,
-  readRecoveryState,
   seedClaim,
 } from "../config/sessions/legacy-main-session-migration.test-support.js";
 import {
@@ -24,7 +20,6 @@ import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-re
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
-import { withEnvAsync } from "../test-utils/env.js";
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
 import { repairCanonicalSessionKeys } from "./doctor-session-canonical-keys.test-support.js";
 import { createCanonicalRepairFixture } from "./doctor-session-repair-fixture.test-support.js";
@@ -45,161 +40,35 @@ function withFixture(
 }
 
 describe("doctor canonical session-key repair", () => {
-  it.each(["the process profile", "a caller-selected profile"])(
-    "keeps recovery sessions from a former agent directory distinct in %s",
-    async (profile) => {
-      await withStateDirEnv("openclaw-doctor-former-recovery-", async ({ stateDir }) => {
-        const cfg = { agents: { entries: { scribe: {} } } };
-        const env = { ...process.env, OPENCLAW_AGENT_DIR: undefined };
-        const claim = (directory: string, key: string) => ({
-          databaseAgentId: "scribe",
-          databasePath: databasePath(stateDir, directory),
-          key,
-        });
-        const current = claim("scribe", "agent:scribe:chat");
-        const occupied = claim("scribe", "agent:scribe:legacy-main-conflict-1");
-        const divergent = claim("former", "agent:main:chat");
-        seedClaim({ ...current, entry: { sessionId: "current", updatedAt: 300 } });
-        seedClaim({ ...occupied, entry: { sessionId: "earlier-recovery", updatedAt: 200 } });
-        seedClaim({ ...divergent, entry: { sessionId: "historical", updatedAt: 100 } });
-        const expected = [readClaim(current), readClaim(occupied), readClaim(divergent)];
-        closeOpenClawAgentDatabasesForTest();
-
-        await withEnvAsync(
-          profile === "a caller-selected profile"
-            ? { OPENCLAW_STATE_DIR: `${stateDir}-process` }
-            : {},
-          async () => {
-            await expect(
-              migrateLegacyMainSessionKeys({ cfg, env, mode: "doctor-fix" }),
-            ).resolves.toMatchObject({ complete: true });
-            await repairCanonicalSessionKeys({ apply: true, cfg, env });
-          },
-        );
-
-        expect(
-          [current, occupied, claim("scribe", "agent:scribe:legacy-main-conflict-2")].map(
-            readClaim,
-          ),
-        ).toEqual(expected);
-      });
-    },
-  );
-
-  const recoveryKey = (index: number) => `agent:scribe:legacy-main-conflict-${index}`;
-  const scribeClaim = (stateDir: string, directory: string, key: string) => ({
-    databaseAgentId: "scribe",
-    databasePath: databasePath(stateDir, directory),
-    key,
-  });
-
-  async function withFormerStores(
-    run: (fixture: {
-      claim: (directory: string, index: number) => ReturnType<typeof scribeClaim>;
-      repair: () => ReturnType<typeof repairCanonicalSessionKeys>;
-    }) => Promise<void>,
-  ) {
-    await withStateDirEnv("openclaw-doctor-shared-recovery-", async ({ stateDir }) => {
-      const cfg = { agents: { entries: { scribe: {} } } };
-      const env = { ...process.env, OPENCLAW_AGENT_DIR: undefined };
-      await run({
-        claim: (directory, index) => scribeClaim(stateDir, directory, recoveryKey(index)),
-        repair: () => {
-          closeOpenClawAgentDatabasesForTest();
-          return repairCanonicalSessionKeys({ apply: true, cfg, env });
-        },
-      });
-    });
-  }
-
   it.each([
-    ["the same key", "agent:scribe:legacy-main-conflict-1"],
-    ["the key without its agent prefix", "legacy-main-conflict-1"],
-    ["the key with trailing whitespace", "legacy-main-conflict-1 "],
-  ])("leaves a former database in place when it stores %s", async (_name, key) => {
-    await withFormerStores(async ({ claim, repair }) => {
-      seedClaim({ ...claim("scribe", 1), entry: { sessionId: "current", updatedAt: 100 } });
-      const parent = { ...claim("former", 1), key };
-      const child = { ...parent, key: "agent:scribe:zz-child" };
-      seedClaim({ ...parent, entry: { sessionId: "historical", updatedAt: 300 } });
-      seedClaim({
-        ...child,
-        entry: { sessionId: "child", updatedAt: 300, parentSessionKey: key, spawnedBy: key },
+    "agent:scribe:retained",
+    "agent:scribe:legacy-main-conflict-1",
+    "legacy-main-conflict-1 ",
+  ])("does not consolidate %j from a former agent directory", async (key) => {
+    await withStateDirEnv("openclaw-doctor-former-directory-", async ({ stateDir }) => {
+      const claim = (directory: string, sessionKey: string) => ({
+        databaseAgentId: "scribe",
+        databasePath: databasePath(stateDir, directory),
+        key: sessionKey,
       });
-      const claims = [claim("scribe", 1), parent, child];
-      const before = claims.map(readClaim);
+      const current = claim("scribe", "agent:scribe:legacy-main-conflict-1");
+      const former = claim("former", key);
+      seedClaim({ ...current, entry: { sessionId: "current", updatedAt: 100 } });
+      seedClaim({ ...former, entry: { sessionId: "historical", updatedAt: 300 } });
+      const before = [readClaim(current), readClaim(former)];
+      closeOpenClawAgentDatabasesForTest();
 
-      const report = await repair();
+      await expect(
+        repairCanonicalSessionKeys({
+          apply: true,
+          cfg: { agents: { entries: { scribe: {} } } },
+          env: { ...process.env, OPENCLAW_AGENT_DIR: undefined },
+        }),
+      ).resolves.toMatchObject({ foundGroups: 0, scannedStores: 1 });
 
-      expect(claims.map(readClaim)).toEqual(before);
-      expect(
-        readClaim({ ...child, databasePath: claim("scribe", 1).databasePath }),
-      ).toBeUndefined();
-      expect(report).toMatchObject({
-        foundGroups: 0,
-        heldFormerDatabases: [expect.stringContaining(path.join("agents", "former"))],
-      });
+      expect([readClaim(current), readClaim(former)]).toEqual(before);
     });
   });
-
-  it("leaves two former databases in place when they share a recovery key", async () => {
-    await withFormerStores(async ({ claim, repair }) => {
-      seedClaim({ ...claim("earlier", 1), entry: { sessionId: "earlier", updatedAt: 100 } });
-      seedClaim({ ...claim("former", 1), entry: { sessionId: "former", updatedAt: 300 } });
-      const claims = [claim("earlier", 1), claim("former", 1)];
-      const before = claims.map(readClaim);
-
-      const report = await repair();
-
-      expect(claims.map(readClaim)).toEqual(before);
-      expect(report.heldFormerDatabases).toHaveLength(2);
-    });
-  });
-
-  it("moves a former database whose recovery key is free", async () => {
-    await withFormerStores(async ({ claim, repair }) => {
-      seedClaim({ ...claim("scribe", 1), entry: { sessionId: "current", updatedAt: 100 } });
-      seedClaim({ ...claim("former", 2), entry: { sessionId: "historical", updatedAt: 300 } });
-      const historical = readClaim(claim("former", 2));
-
-      await expect(repair()).resolves.toMatchObject({ heldFormerDatabases: [] });
-
-      expect(readClaim(claim("scribe", 2))).toEqual(historical);
-      expect(readClaim(claim("former", 2))).toBeUndefined();
-    });
-  });
-
-  it("merges one recovery session copied into both stores", async () => {
-    await withFormerStores(async ({ claim, repair }) => {
-      const entry = { sessionId: "copied", updatedAt: 100 };
-      seedClaim({ ...claim("scribe", 1), entry });
-      seedClaim({ ...claim("former", 1), entry });
-      const expected = readClaim(claim("scribe", 1));
-
-      await repair();
-
-      expect(readClaim(claim("scribe", 1))).toEqual(expected);
-      expect(readClaim(claim("scribe", 2))).toBeUndefined();
-      expect(readClaim(claim("former", 1))).toBeUndefined();
-    });
-  });
-
-  it.each(["a retained transcript window", "a transcript archive"] as const)(
-    "leaves a former database in place when %s holds its recovery key",
-    async (holder) => {
-      await withFormerStores(async ({ claim, repair }) => {
-        seedClaim({ ...claim("scribe", 1), entry: { sessionId: "retained", updatedAt: 100 } });
-        const retained = holdRecoveryKey(claim("scribe", 1), holder);
-        seedClaim({ ...claim("former", 1), entry: { sessionId: "historical", updatedAt: 300 } });
-        const historical = readClaim(claim("former", 1));
-
-        await repair();
-
-        expect(readClaim(claim("former", 1))).toEqual(historical);
-        expect(readRecoveryState(claim("scribe", 1))).toEqual(retained);
-      });
-    },
-  );
 
   it("keeps an unchanged main-key contract read-only and persists a changed key", async () => {
     await withFixture(async ({ cfg, env, scope, database, expectRepair }) => {

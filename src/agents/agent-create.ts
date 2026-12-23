@@ -172,6 +172,8 @@ function describeLegacySessionOutcome(outcome: LegacyMainSessionMigrationOutcome
     case "divergent-aliases":
     case "divergent-canonical":
       return `${outcome.kind} for ${outcome.canonicalKey ?? "the current session"}; preserved claims ${claims.join(", ") || "could not be reconciled"} must be quarantined`;
+    case "former-directory-store":
+      return `legacy main sessions in a former agent directory: ${outcome.paths?.join(", ") ?? "unknown"}`;
     case "legacy-json-store":
       return `legacy JSON session store ${outcome.paths?.join(", ") ?? "requires import"}`;
     case "store-unreadable":

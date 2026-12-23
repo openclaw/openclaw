@@ -45,7 +45,10 @@ import { openSqliteReadOnlyDatabase } from "./sqlite-snapshot-source.js";
 
 type SessionStoreTarget = ResolvedSessionStoreTarget & { sqlitePath?: string };
 
-export type ExistingAgentDatabaseTarget = SessionStoreTarget & { sqlitePath: string };
+export type ExistingAgentDatabaseTarget = SessionStoreTarget & {
+  formerDirectory?: true;
+  sqlitePath: string;
+};
 
 export type ReadOnlySqliteValidationSnapshot = {
   sessionIdsBySessionKey: ReadonlyMap<string, string>;
@@ -595,7 +598,6 @@ export function projectExistingAgentDatabaseTargets(
   env: NodeJS.ProcessEnv,
   cfg: OpenClawConfig,
   registeredDatabases?: SessionStoreRegistryRead,
-  onHeldFormerDatabase?: (sqlitePath: string) => void,
 ): ExistingAgentDatabaseTarget[] {
   const resolveFormerDirectoryOwner = createFormerDirectoryOwnerResolver(
     env,
@@ -621,8 +623,7 @@ export function projectExistingAgentDatabaseTargets(
     ) {
       return [];
     }
-    const former = resolveFormerDirectoryOwner(target, sqlitePath);
-    const owner = former?.agentId;
+    const owner = resolveFormerDirectoryOwner(target, sqlitePath);
     if (
       owner &&
       (isRetained(sqlitePath, owner) || readAgentDatabaseAdmissionRefusal(owner, { env }))
@@ -630,13 +631,9 @@ export function projectExistingAgentDatabaseTargets(
       return [];
     }
     seenPaths.add(sqlitePath);
-    if (former?.sharesRecoveryKey) {
-      onHeldFormerDatabase?.(sqlitePath);
-      return [];
-    }
     return [
       owner
-        ? { agentId: owner, sqlitePath, storePath: sqlitePath }
+        ? { agentId: owner, formerDirectory: true as const, sqlitePath, storePath: sqlitePath }
         : { agentId: target.agentId, sqlitePath, storePath: target.storePath },
     ];
   });

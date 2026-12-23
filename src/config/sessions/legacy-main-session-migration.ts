@@ -16,7 +16,6 @@ import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.
 import { resolveStateDir } from "../paths.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 import { createFormerDirectoryOwnerResolver } from "./former-directory-owner.js";
-import { createRecoveryKeyAllocator } from "./legacy-main-recovery-keys.js";
 import {
   inspectSessionStorePath,
   resolveMissingPhysicalPath,
@@ -180,15 +179,12 @@ function resolvePhysicalStores(params: {
       ) {
         jsonPaths.add(path.resolve(target.storePath));
       }
-      const former = resolveFormerDirectoryOwner(target, resolved.path);
-      if (former?.sharesRecoveryKey) {
-        continue;
-      }
-      const owner = former?.agentId;
+      const owner = resolveFormerDirectoryOwner(target, resolved.path);
       const physical: PhysicalStore = {
         databaseAgentId: normalizeAgentId(owner ?? resolved.agentId ?? target.agentId),
         ownerStorePath: owner ? resolved.path : target.storePath,
         path: resolved.path,
+        ...(owner ? { formerDirectory: true as const } : {}),
       };
       resolvePhysicalPathIdentity(physical.path);
       const key = physicalStoreKey(physical.path);
@@ -369,6 +365,7 @@ function describeDivergentClaims(
 
 function isBlockingOutcome(outcome: LegacyMainSessionMigrationOutcome): boolean {
   return (
+    outcome.kind === "former-directory-store" ||
     outcome.kind === "legacy-json-store" ||
     outcome.kind === "store-unreadable" ||
     ((outcome.kind === "divergent-aliases" || outcome.kind === "divergent-canonical") &&
@@ -464,11 +461,13 @@ async function migrateLegacyMainSessionKeysInternal(
       `session: deferred legacy-main session migration for JSON store ${pathname}; run openclaw doctor --fix`,
     );
   }
+  const currentStores = resolved.stores.filter((store) => !store.formerDirectory);
+  const formerStores = resolved.stores.filter((store) => store.formerDirectory);
   const scanParams = {
     env,
     legacyAgentId,
     ownerAgentId,
-    stores: resolved.stores,
+    stores: currentStores,
     onUnreadable: (store: PhysicalStore, error: unknown) => {
       if (params.mode === "doctor-fix") {
         throw new Error(`cannot read legacy session store ${store.path}: ${String(error)}`, {
@@ -519,6 +518,26 @@ async function migrateLegacyMainSessionKeysInternal(
     }
   }
 
+  for (const store of formerStores) {
+    let hasLegacyRows: boolean;
+    try {
+      hasLegacyRows = await storesHaveLegacyAgentSessionKey({
+        env,
+        legacyAgentId,
+        stores: [store],
+      });
+    } catch (error) {
+      scanParams.onUnreadable(store, error);
+      continue;
+    }
+    if (hasLegacyRows) {
+      outcomes.push({ kind: "former-directory-store", paths: [store.path] });
+      warnings.push(
+        `session: legacy ${legacyAgentId} sessions remain in ${store.path}, a database under a former agent directory; Doctor does not move them`,
+      );
+    }
+  }
+
   const destinationLogical = resolveSessionStorePathCore(params.cfg.session?.store, {
     agentId: ownerAgentId,
     env,
@@ -528,7 +547,7 @@ async function migrateLegacyMainSessionKeysInternal(
     defaultAgentId: ownerAgentId,
     env,
   });
-  const destination: PhysicalStore = resolved.stores.find((store) =>
+  const destination: PhysicalStore = currentStores.find((store) =>
     isSameOpenClawAgentDatabasePath(store.path, destinationResolved.path),
   ) ?? {
     databaseAgentId: normalizeAgentId(destinationResolved.agentId ?? ownerAgentId),
@@ -589,12 +608,6 @@ async function migrateLegacyMainSessionKeysInternal(
           path.join(resolveSessionArtifactDirectory(destinationResolved.path), "cold"),
         );
 
-  const allocateRecoveryKey = createRecoveryKeyAllocator({
-    env,
-    ownerAgentId,
-    stores: [destination, ...resolved.stores],
-  });
-
   for (const [canonicalKey, aliases] of groupRecords(allLegacy, (claim) => claim.canonicalKey)) {
     const canonicalClaims = allCanonical.filter((claim) => claim.key === canonicalKey);
     if (
@@ -627,7 +640,7 @@ async function migrateLegacyMainSessionKeysInternal(
             ? { destinationCanonical }
             : {}),
           env,
-          allocateRecoveryKey,
+          ownerAgentId,
         });
         outcome.quarantinedKeys = repaired.quarantinedKeys;
         if (repaired.resolved) {
