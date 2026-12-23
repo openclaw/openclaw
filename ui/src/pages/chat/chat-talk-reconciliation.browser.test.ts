@@ -172,6 +172,56 @@ it("keeps an interrupting voice caption below the reply it interrupted", async (
   ]);
 });
 
+it("keeps an unsaved voice caption below consult output saved after it", async () => {
+  await page.viewport(1440, 900);
+  fixture = createComposerContainer();
+  fixture.style.cssText = "display:block;height:900px;width:100%";
+  document.body.append(fixture);
+  const saved = [
+    { role: "assistant", content: "Typed answer.", __openclaw: { id: "m-1" } },
+    { role: "user", content: "Spoken question.", __openclaw: { id: "voice:call:1" } },
+  ];
+  const props = createChatProps({
+    transcript: createChatTranscript(() => "talk-consult", { canFollowEnd: () => true }),
+    paneId: "talk-consult",
+    assistantName: "Assistant",
+    realtimeTalkActive: true,
+    messages: saved,
+    readRealtimeTalkConversation: () => [
+      {
+        id: "rt-2",
+        role: "assistant",
+        text: "Sure, I will look.",
+        isStreaming: false,
+        transcriptId: "voice:call:2",
+        afterMessageId: "voice:call:1",
+      },
+    ],
+  });
+  renderChatPropsInto(fixture, props);
+  const order = () =>
+    [...fixture!.querySelectorAll(".chat-text, .agent-chat__voice-turn-text")].map((element) =>
+      element.textContent?.trim(),
+    );
+  await expect.poll(() => order().length).toBe(3);
+  props.messages = [
+    ...saved,
+    {
+      role: "assistant",
+      content: "Consult result.",
+      __openclaw: { id: "c-1", runId: "talk-realtime-consult-1" },
+    },
+  ];
+  renderChatPropsInto(fixture, props);
+  await expect.poll(() => fixture!.querySelectorAll(".chat-text").length).toBe(3);
+  expect(order()).toEqual([
+    "Typed answer.",
+    "Spoken question.",
+    "Consult result.",
+    "Sure, I will look.",
+  ]);
+});
+
 it("keeps an unsaved voice caption above messages typed after it", async () => {
   await page.viewport(1440, 900);
   fixture = createComposerContainer();
