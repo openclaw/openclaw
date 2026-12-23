@@ -1003,6 +1003,71 @@ it("cancels the attempt when closed while signing in again after expiry", async 
   expect(approve).toHaveBeenCalledOnce();
 });
 
+async function cancelWhileSigningInAgain(cancelResult: Promise<unknown>) {
+  const approve = mockPrepared(Date.now() + 120_000);
+  approve.mockResolvedValueOnce({
+    bindingDigest,
+    expiresAtMs: Date.now() + 1000,
+    prove: async () => "stale",
+  });
+  const request = await readyToSwitch(upgrade("available"), approve);
+  await click("Switch remote access");
+  await shows("Your sign-in expired before you confirmed");
+  const signIn = Promise.withResolvers<Awaited<ReturnType<typeof account.signInWithOpenClawId>>>();
+  vi.mocked(account.signInWithOpenClawId).mockReturnValueOnce(signIn.promise);
+  await click("Sign in again");
+  request
+    .mockImplementationOnce(() => cancelResult as never)
+    .mockResolvedValueOnce(upgrade("confirmed"));
+  await click("Cancel");
+  const finishSignIn = async () => {
+    signIn.resolve({
+      sub: "owner",
+      idToken: "late",
+      email: null,
+      name: null,
+      exp: Date.now() / 1000 + 360,
+    });
+    await signIn.promise;
+  };
+  return { approve, finishSignIn };
+}
+
+it("does not approve again when sign-in returns while cancel is pending", async () => {
+  const cancel = Promise.withResolvers<unknown>();
+  const { approve, finishSignIn } = await cancelWhileSigningInAgain(cancel.promise);
+  await finishSignIn();
+  await new Promise((resolve) => {
+    setTimeout(resolve, 0);
+  });
+  expect(approve).toHaveBeenCalledOnce();
+});
+
+it("stays open when cancel is refused while signing in again", async () => {
+  const cancel = Promise.withResolvers<unknown>();
+  const { approve, finishSignIn } = await cancelWhileSigningInAgain(cancel.promise);
+  cancel.reject(refusal("setup_refused"));
+  await shows("Sign in to cancel");
+  await finishSignIn();
+  await waitForSolid(() => expect(document.querySelector(".remote-setup")).toBeNull());
+  expect(approve).toHaveBeenCalledOnce();
+});
+
+it("offers to sign in again when the link code request reports a signed-out account", async () => {
+  vi.spyOn(downloads, "downloadTextFile").mockImplementation(() => {});
+  mockPrepared(Date.now() + 120_000);
+  vi.mocked(account.requestOpenClawIdLinkCode)
+    .mockResolvedValueOnce("sign-in-code")
+    .mockRejectedValueOnce(refusal("signed_out"));
+  open(upgrade("available"));
+  await click("Sign in to continue");
+  await click("Download as text file");
+  document.querySelector<HTMLInputElement>("input[type=checkbox]")?.click();
+  flush();
+  await click("Continue");
+  await shows("Your sign-in expired before you confirmed");
+});
+
 it("starts with an unchecked new kit after canceling a rejected confirmation", async () => {
   const request = await readyToSwitch(upgrade("available"));
   request

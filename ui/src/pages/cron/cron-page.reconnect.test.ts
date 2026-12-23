@@ -1,7 +1,8 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
 import type { CronJob } from "../../api/types.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import {
   createContext,
   createGateway,
@@ -15,11 +16,7 @@ import { cronRpc, mountCronPage } from "./cron-rpc.test-support.ts";
 import { createCronViewJob, cronRunsResponse } from "./view.test-support.ts";
 import "./cron-page.tsx";
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ clearBody: true, realTimers: true });
 
 it("retains the editor draft, filters and loaded jobs through reconnect while fencing old reads", async () => {
   const job = createCronViewJob("saved", { name: "Saved automation" });

@@ -84,8 +84,7 @@
         {
           "group": "运行时",
           "pages": [
-            "zh-CN/install/node-compatibility",
-            "zh-CN/install/bun-compatibility"
+            "zh-CN/install/node-compatibility"
           ]
         }
       ]

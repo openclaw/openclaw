@@ -6,6 +6,7 @@ import {
   stylePromptTitle,
 } from "../../packages/terminal-core/src/prompt-style.js";
 import { formatCliCommand } from "../cli/command-format.js";
+import { resolveGatewaySupervisorLogPaths } from "../daemon/restart-logs.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { withoutFileLogging } from "../logging/state.js";
 import type { RuntimeEnv } from "../runtime.js";
@@ -60,6 +61,13 @@ export async function uninstallCommand(runtime: RuntimeEnv, opts: UninstallOptio
       runtime.exit(1);
       return;
     }
+    if (!process.stdin.isTTY) {
+      runtime.error(
+        `Uninstall needs an interactive terminal to choose components. Preview all components with ${formatCliCommand("openclaw uninstall --dry-run --all")}, or specify the scopes to preview.`,
+      );
+      runtime.exit(1);
+      return;
+    }
     const selection = await multiselect<UninstallScope>(
       styleSelectParams({
         message: "Uninstall which components?",
@@ -96,6 +104,13 @@ export async function uninstallCommand(runtime: RuntimeEnv, opts: UninstallOptio
   }
 
   if (interactive && !opts.yes && !opts.dryRun) {
+    if (!process.stdin.isTTY) {
+      runtime.error(
+        `Uninstall needs an interactive terminal to confirm removal. Add --dry-run to preview the selected components, or add --non-interactive --yes to remove them.`,
+      );
+      runtime.exit(1);
+      return;
+    }
     const ok = await confirm({
       message: stylePromptMessage("Proceed with uninstall?"),
     });
@@ -143,6 +158,10 @@ async function uninstallSelected(
     const operation = removesLocalData ? "uninstall-with-data" : "uninstall";
     if (dryRun) {
       runtime.log("[dry-run] remove gateway service");
+      if (process.platform === "darwin") {
+        const { stdoutPath } = resolveGatewaySupervisorLogPaths(process.env);
+        runtime.log(`[dry-run] service log is not removed: ${stdoutPath}`);
+      }
     } else if (!(await stopGatewayForCleanup(runtime, operation))) {
       serviceSafe = false;
       failed = true;

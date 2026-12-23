@@ -29,6 +29,7 @@ const EXPECTED: Record<string, { levels: string[]; defaultLevel: string }> = {
   "kimi/k3.1-pro": kimiK3(false),
   "kimi/k3.1-pro-highspeed": kimiK3(false),
   "kimi/k3.2-flash": kimiK3(false),
+  "kimi/kimi-for-coding": kimiK3(false),
   "mistral/mistral-5-0-flash": { levels: ["low", "high", "max"], defaultLevel: "high" },
   "mistral/mistral-5-0-nano": { levels: ["low", "high", "max"], defaultLevel: "high" },
   "mistral/mistral-5-flash": { levels: ["low", "high", "max"], defaultLevel: "high" },
@@ -53,6 +54,10 @@ const EXPECTED: Record<string, { levels: string[]; defaultLevel: string }> = {
     levels: ["minimal", "low", "medium", "high", "xhigh", "max"],
     defaultLevel: "medium",
   },
+  "openai/gpt-6.2-cyber": {
+    levels: ["minimal", "low", "medium", "high", "xhigh", "max"],
+    defaultLevel: "medium",
+  },
   "openai/gpt-6.1-terra": {
     levels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
     defaultLevel: "medium",
@@ -63,6 +68,22 @@ const EXPECTED: Record<string, { levels: string[]; defaultLevel: string }> = {
   "moonshot/kimi-k3": { levels: ["max"], defaultLevel: "max" },
   "moonshot/kimi-k3.1-pro": { levels: ["max"], defaultLevel: "max" },
   "moonshot/kimi-k3.1-pro-highspeed": { levels: ["max"], defaultLevel: "max" },
+  "stencil/openai/gpt-6.3-astra": {
+    levels: ["low", "medium", "high", "xhigh", "max"],
+    defaultLevel: "medium",
+  },
+  "stencil/openai/gpt-6.2-astra": {
+    levels: ["minimal", "low", "medium", "high", "xhigh", "max"],
+    defaultLevel: "medium",
+  },
+  "stencil/openai/gpt-6.2-sol": {
+    levels: ["minimal", "low", "medium", "high", "xhigh", "max"],
+    defaultLevel: "medium",
+  },
+  "stencil/openai/gpt-6.1-terra": {
+    levels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+    defaultLevel: "medium",
+  },
   "tencent-tokenhub/hy4": {
     levels: ["off", "minimal", "low", "medium", "high"],
     defaultLevel: "high",

@@ -12,14 +12,24 @@ export type ToolSkillUse = {
 };
 
 type ToolSkillUseRecorder = (use: ToolSkillUse) => boolean;
+type ToolFileReadRecorder = (filePath: string) => boolean;
 
 const toolSkillUseScope = resolveGlobalSingleton(
   Symbol.for("openclaw.agentToolSkillUseScope"),
   () => new AsyncLocalStorage<ToolSkillUseRecorder>(),
 );
 
-export function createToolSkillUseRecorder(record: (match: SkillUsageMatch) => void) {
+const toolFileReadScope = resolveGlobalSingleton(
+  Symbol.for("openclaw.agentToolFileReadScope"),
+  () => new AsyncLocalStorage<ToolFileReadRecorder>(),
+);
+
+export function createToolSkillUseRecorder(
+  record: (match: SkillUsageMatch) => void,
+  matchFileRead?: (filePath: string) => SkillUsageMatch | undefined,
+) {
   let recordMatch: typeof record | undefined = record;
+  let matchRead = matchFileRead;
   const recorder: ToolSkillUseRecorder = (use) => {
     if (!recordMatch) {
       return false;
@@ -38,14 +48,28 @@ export function createToolSkillUseRecorder(record: (match: SkillUsageMatch) => v
     });
     return true;
   };
+  const fileReadRecorder: ToolFileReadRecorder = (filePath) => {
+    const match = recordMatch && matchRead?.(filePath);
+    if (!match) {
+      return false;
+    }
+    recordMatch?.(match);
+    return true;
+  };
   return {
-    run: <T>(run: () => T): T => toolSkillUseScope.run(recorder, run),
+    run: <T>(run: () => T): T =>
+      toolSkillUseScope.run(recorder, () => toolFileReadScope.run(fileReadRecorder, run)),
     close: () => {
       recordMatch = undefined;
+      matchRead = undefined;
     },
   };
 }
 
 export function recordToolSkillUse(use: ToolSkillUse): boolean {
   return toolSkillUseScope.getStore()?.(use) ?? false;
+}
+
+export function recordToolFileRead(filePath: string): boolean {
+  return toolFileReadScope.getStore()?.(filePath) ?? false;
 }

@@ -54,6 +54,25 @@ beforeEach(async () => {
 
 afterEach(() => vi.useRealTimers());
 
+it("shows the current continuation reason without pausing the saved goal", () => {
+  const view = mountGoal(goal, { canAct: true, resumeBusy: false, onGoalAction: vi.fn() });
+  for (const [goalRunState, label] of [
+    ["waiting", "Waiting"],
+    ["continuing", "Continuing"],
+    ["idle", "Paused until next reply"],
+  ] as const) {
+    view.update({ goalRunState });
+    expect(view.query('[role="status"]')?.textContent).toBe(label);
+    expect(view.query('[role="group"]')?.getAttribute("aria-label")).toBe(
+      label + " (100 used): Verify the deployment",
+    );
+  }
+  expect(view.query('[aria-label="Resume goal"]')).not.toBeNull();
+  expect(view.query('[aria-label="Pause goal"]')).not.toBeNull();
+  view.draw({ ...goal, status: "paused" });
+  expect(view.query('[role="status"]')?.textContent).toBe("Goal paused");
+});
+
 it("shows Resume progress in the goal pill while the request is pending", () => {
   const view = mountGoal(
     { ...goal, status: "paused", lastStatusNote: "Previous pause" },

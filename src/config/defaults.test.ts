@@ -288,6 +288,24 @@ describe("config defaults", () => {
       expect(structuredClone(next)).not.toHaveProperty("agents.list");
     },
   );
+
+  it.each([
+    ["google/gemini-4-helium", "google/gemini-helium"],
+    ["stencil/google/gemini-4-helium", "stencil/google/gemini-4-helium"],
+  ])("keeps settings on the Helium id the provider serves: %s", (configured, expected) => {
+    const params = { maxTokens: 1234 };
+    const next = applyModelDefaults(
+      {
+        agents: {
+          defaults: { model: { primary: configured }, models: { [configured]: { params } } },
+        },
+      },
+      { manifestRegistry: { plugins: [] } },
+    );
+
+    expect(next.agents?.defaults?.model).toEqual({ primary: expected });
+    expect(next.agents?.defaults?.models?.[expected]?.params).toEqual(params);
+  });
 });
 
 describe("applyModelDefaults catalog seeding", () => {
@@ -307,7 +325,7 @@ describe("applyModelDefaults catalog seeding", () => {
           id: "gpt-5.6-sol",
           name: "GPT-5.6 Sol",
           reasoning: true,
-          input: ["text", "image"],
+          input: ["text", "image", "document"],
           contextWindow: 400_000,
           contextTokens: 272_000,
           maxTokens: 128_000,
