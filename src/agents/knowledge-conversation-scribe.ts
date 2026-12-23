@@ -27,6 +27,7 @@ export class ConversationScribeWork {
   };
   private more = true;
   private listOffset = 0;
+  private listScope?: string;
   explicitPages = false;
   private lastHint?: string;
   private stalls = 0;
@@ -98,6 +99,19 @@ export class ConversationScribeWork {
         if (data.listOffset !== this.listOffset) {
           throw new Error(`Continue the conversation inventory from offset ${this.listOffset}.`);
         }
+        const scope = asOptionalRecord(data.listScope);
+        const query = JSON.stringify(
+          Object.entries(scope ?? {})
+            .filter(([, v]) => v !== undefined)
+            .toSorted(([a], [b]) => a.localeCompare(b)),
+        );
+        if (this.listScope !== undefined && this.listScope !== query) {
+          throw new Error(
+            `Keep the same sessions_list filters and retry offset ${this.listOffset}.`,
+          );
+        }
+        this.listScope = query;
+        this.lastHint = undefined;
         this.listOffset = typeof data.nextOffset === "number" ? data.nextOffset : 0;
       }
       this.explicitPages = false;

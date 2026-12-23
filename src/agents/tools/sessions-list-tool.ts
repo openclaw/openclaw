@@ -678,7 +678,13 @@ export function createSessionsListTool(opts?: {
         const fits = (count: number) => fitsText(JSON.stringify(resultFor(count)));
         let count = retainedRows.length;
         let result = resultFor(count);
-        if (opts?.compact?.({ ...result, listOffset: initialOffset })) {
+        if (
+          opts?.compact?.({
+            ...result,
+            listOffset: initialOffset,
+            listScope: { ...params, agentId, archived, limit: undefined, offset: undefined },
+          })
+        ) {
           const page = { ...result, sessions: [], batchInventory: true as const };
           return textResult(JSON.stringify(page), page);
         }
