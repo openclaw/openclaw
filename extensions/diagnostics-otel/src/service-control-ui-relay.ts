@@ -11,6 +11,8 @@ export const CONTROL_UI_TELEMETRY_EXPORT_METHOD = "diagnostics.otel.controlUi.ex
 
 const MAX_SPANS = 512;
 const MAX_LOG_ITEMS = 200;
+/** Batches a starting Gateway holds for the exporter; the oldest go first past this. */
+const MAX_HELD_BATCHES = 16;
 const MAX_ATTRIBUTES = 64;
 const MAX_SPAN_EVENTS = 16;
 const MAX_STRING_CHARS = 1024;
@@ -21,7 +23,7 @@ const ATTRIBUTE_KEY_RE = /^[A-Za-z0-9_.:-]{1,96}$/u;
 const NANOS_RE = /^\d{1,20}$/u;
 // A path segment that reads like a route word; anything else (ids, session keys) becomes ":id".
 const ROUTE_WORD_RE = /^[A-Za-z_.-]{1,48}$/u;
-const SEVERITY = { INFO: 9 as SeverityNumber, ERROR: 17 as SeverityNumber };
+const SEVERITY = { INFO: 9, ERROR: 17 } satisfies Record<string, SeverityNumber>;
 // Attributes that can quote user text (OTel recordException copies Error.message here).
 const CONTENT_KEYS = new Set(["exception.message"]);
 
@@ -140,9 +142,9 @@ function readSpan(
   if (!startTime || !endTime) {
     return undefined;
   }
-  const kind =
+  const kind: SpanKind =
     typeof raw.kind === "number" && raw.kind >= 1 && raw.kind <= 5
-      ? ((raw.kind - 1) as SpanKind)
+      ? raw.kind - 1
       : SpanKind.INTERNAL;
   const statusCode = isRecord(raw.status) ? raw.status.code : undefined;
   const events = (Array.isArray(raw.events) ? raw.events : [])
@@ -328,66 +330,117 @@ function logContextFor(item: Record<string, unknown>) {
   });
 }
 
-/** The diagnostics service binds a sink while Control UI tracing is effective. */
+/**
+ * The diagnostics service binds a sink while Control UI tracing is effective. A restarting Gateway
+ * advertises the relay before its service starts, so until a start settles the relay holds a few
+ * batches and exports them once the sink binds; a start that leaves tracing off drops them.
+ */
 export function createControlUiTelemetryRelay() {
   let sink: ControlUiTelemetrySink | undefined;
+  let starting = true;
+  let held: Record<string, unknown>[] = [];
+  let dropped = 0;
+  const relay = (body: unknown): { spans: number; logs: number } => {
+    if (!isRecord(body)) {
+      throw new ControlUiTelemetryInputError("Expected a Faro payload object.");
+    }
+    const current = sink;
+    if (!current) {
+      if (starting) {
+        held.push(body);
+        if (held.length > MAX_HELD_BATCHES) {
+          held.shift();
+          dropped += 1;
+        }
+      }
+      return { spans: 0, logs: 0 };
+    }
+    return exportBatch(body, current);
+  };
   return {
     bind(next: ControlUiTelemetrySink | undefined) {
       sink = next;
-    },
-    get active() {
-      return sink !== undefined;
-    },
-    /** Exports one Faro payload; returns how many spans and log records were accepted. */
-    relay(body: unknown): { spans: number; logs: number } {
-      const current = sink;
-      if (!current) {
-        return { spans: 0, logs: 0 };
+      if (!next) {
+        return;
       }
-      if (!isRecord(body)) {
-        throw new ControlUiTelemetryInputError("Expected a Faro payload object.");
-      }
-      const spans = [...readSpans(body.traces, current)];
-      const logItems = (["exception", "measurement", "event"] as const).flatMap((kind) => {
-        const list = body[`${kind}s`];
-        return Array.isArray(list) ? list.filter(isRecord).map((raw) => ({ kind, raw })) : [];
-      });
-      if (spans.length > MAX_SPANS || logItems.length > MAX_LOG_ITEMS) {
-        throw new ControlUiTelemetryInputError(
-          `Send at most ${MAX_SPANS} spans and ${MAX_LOG_ITEMS} log items per batch.`,
-        );
-      }
-      for (const span of spans) {
-        current.exportSpan(span);
-      }
-      let logs = 0;
-      if (current.emitLog) {
-        const metaAttributes = readMetaAttributes(body.meta);
-        for (const { kind, raw } of logItems) {
-          const parsed = readLogItem(kind, raw, current.captureContent);
-          if (!parsed) {
-            continue;
+      const queued = held;
+      held = [];
+      for (const body of queued) {
+        try {
+          exportBatch(body, next);
+        } catch (error) {
+          if (!(error instanceof ControlUiTelemetryInputError)) {
+            throw error;
           }
-          const attributes = sanitizeAttributes(
-            { ...metaAttributes, ...parsed.attributes },
-            current.captureContent,
-          );
-          const context = logContextFor(raw);
-          const timestamp = readTimestamp(raw.timestamp);
-          current.emitLog({
-            body: clip(redactSensitiveText(parsed.body)),
-            severityText: parsed.severity,
-            severityNumber: SEVERITY[parsed.severity],
-            attributes,
-            ...(timestamp ? { timestamp } : {}),
-            ...(context ? { context } : {}),
-          });
-          logs += 1;
+          dropped += 1;
         }
       }
-      return { spans: spans.length, logs };
     },
+    /** Runs one service start; returns how many held batches overflowed or failed to export. */
+    async starting(start: () => Promise<void>): Promise<number> {
+      starting = true;
+      try {
+        await start();
+      } finally {
+        starting = false;
+        held = [];
+      }
+      const lost = dropped;
+      dropped = 0;
+      return lost;
+    },
+    /** Whether the relay accepts batches: tracing is on, or a start has not settled yet. */
+    get accepting() {
+      return sink !== undefined || starting;
+    },
+    /** Exports one Faro payload; returns how many spans and log records were accepted. */
+    relay,
   };
+}
+
+function exportBatch(
+  body: Record<string, unknown>,
+  current: ControlUiTelemetrySink,
+): { spans: number; logs: number } {
+  const spans = [...readSpans(body.traces, current)];
+  const logItems = (["exception", "measurement", "event"] as const).flatMap((kind) => {
+    const list = body[`${kind}s`];
+    return Array.isArray(list) ? list.filter(isRecord).map((raw) => ({ kind, raw })) : [];
+  });
+  if (spans.length > MAX_SPANS || logItems.length > MAX_LOG_ITEMS) {
+    throw new ControlUiTelemetryInputError(
+      `Send at most ${MAX_SPANS} spans and ${MAX_LOG_ITEMS} log items per batch.`,
+    );
+  }
+  for (const span of spans) {
+    current.exportSpan(span);
+  }
+  let logs = 0;
+  if (current.emitLog) {
+    const metaAttributes = readMetaAttributes(body.meta);
+    for (const { kind, raw } of logItems) {
+      const parsed = readLogItem(kind, raw, current.captureContent);
+      if (!parsed) {
+        continue;
+      }
+      const attributes = sanitizeAttributes(
+        { ...metaAttributes, ...parsed.attributes },
+        current.captureContent,
+      );
+      const context = logContextFor(raw);
+      const timestamp = readTimestamp(raw.timestamp);
+      current.emitLog({
+        body: clip(redactSensitiveText(parsed.body)),
+        severityText: parsed.severity,
+        severityNumber: SEVERITY[parsed.severity],
+        attributes,
+        ...(timestamp ? { timestamp } : {}),
+        ...(context ? { context } : {}),
+      });
+      logs += 1;
+    }
+  }
+  return { spans: spans.length, logs };
 }
 
 export type ControlUiTelemetryRelay = ReturnType<typeof createControlUiTelemetryRelay>;

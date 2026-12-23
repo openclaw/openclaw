@@ -113,7 +113,7 @@ describe.skipIf(!connection)("shared-state database port", () => {
     expect(await rows(`SELECT sequence FROM "${namespace}".audit_events`)).toEqual([
       { sequence: "9007199254740993" },
     ]);
-    expect(Object.keys(staged.tables)).toHaveLength(139);
+    expect(Object.keys(staged.tables)).toHaveLength(140);
     const inboxQuery = (schema?: string) =>
       `SELECT CAST(id AS TEXT) AS id, idempotency_key, payload_json, state
          FROM ${schema ? `"${schema}".` : ""}session_inbox`;

@@ -27,6 +27,7 @@ import {
   canonicalizeTelegramPresentationPayload,
   resolveTelegramInteractiveTextFallback,
 } from "../interactive-fallback.js";
+import { isTelegramFileRejection } from "../network-errors.js";
 import { planTelegramMediaBatches } from "../outbound-media-batches.js";
 import {
   prepareTelegramOutboundMedia,
@@ -251,16 +252,18 @@ function createReplyDeliverer(
       });
       mediaUrls.push(options.mediaUrl);
     };
-    const prepareMedia = async (mediaUrl: string, index: number) => {
+    const prepareMedia = async (
+      mediaUrl: string,
+      index: number,
+      loaded?: Awaited<ReturnType<typeof mediaLoader>>,
+    ) => {
       const isFirstMedia = index === 0;
-      const media = await mediaLoader(
-        mediaUrl,
-        buildOutboundMediaLoadOptions({
-          mediaLocalRoots: config.mediaLocalRoots,
-          mediaAccess: resolveOutboundMediaAccessForConfig(config.cfg),
-          maxBytes: config.mediaMaxBytes,
-        }),
-      );
+      const options = buildOutboundMediaLoadOptions({
+        mediaLocalRoots: config.mediaLocalRoots,
+        mediaAccess: resolveOutboundMediaAccessForConfig(config.cfg),
+        maxBytes: config.mediaMaxBytes,
+      });
+      const media = loaded ?? (await mediaLoader(mediaUrl, options));
       const mediaPlan = prepareTelegramOutboundMedia({
         media,
         text: isFirstMedia ? (params.reply.text ?? undefined) : undefined,
@@ -450,16 +453,61 @@ function createReplyDeliverer(
         }
       }
     };
+    const attemptMedia = async (batch: [PreparedMedia, ...PreparedMedia[]]) => {
+      const acceptedCount = mediaUrls.length;
+      const index = firstDeliveredMessageId === undefined ? 0 : 1;
+      if ((index === 0) !== (batch[0].index === 0)) {
+        batch[0] = await prepareMedia(batch[0].mediaUrl, index, batch[0].media);
+      }
+      try {
+        await deliverMediaBatch(batch);
+        return [];
+      } catch (error) {
+        if (
+          mediaUrls.length > acceptedCount ||
+          isChannelPartialDeliveryError(error) ||
+          !isTelegramFileRejection(error)
+        ) {
+          throw error;
+        }
+        config.runtime.error?.(danger(`telegram media rejected: ${formatErrorMessage(error)}`));
+        return batch;
+      }
+    };
+    const rejected: PreparedMedia[] = [];
     for await (const batch of planTelegramMediaBatches({
       mediaUrls: params.mediaList,
       prepare: prepareMedia,
       canGroup: (item) => item.mediaSender.label === "photo" && !params.replyMarkup,
     })) {
-      await deliverMediaBatch(batch);
+      rejected.push(...(await attemptMedia(batch)));
+    }
+    const failed: PreparedMedia[] = [];
+    for (const item of rejected) {
+      failed.push(...(await attemptMedia([item])));
+    }
+    if (failed.length > 0) {
+      const textPending = firstDeliveredMessageId === undefined;
+      const text = describeFailedMedia(
+        textPending ? params.reply.text : undefined,
+        failed.map((item) => item.mediaPlan.fileName || "Attachment"),
+      );
+      const replyMarkup = textPending ? params.replyMarkup : undefined;
+      const messageId = await deliverTextReply({ ...params, text, replyMarkup });
+      firstDeliveredMessageId ??= messageId;
+      visibleFallbackText = textPending ? text : visibleFallbackText;
+      config.onMediaFailed?.(failed.map((item) => item.mediaUrl));
     }
     return { firstDeliveredMessageId, visibleFallbackText, mediaUrls };
   }
   return { deliverTextReply, deliverMediaReply };
+}
+
+function describeFailedMedia(text: string | undefined, labels: string[]): string {
+  const failures = labels.map(
+    (label) => ({ code: "delivery-failed", kind: "document", label }) as const,
+  );
+  return appendReplyMediaFailures(text, failures) ?? "";
 }
 
 type DeliverRepliesParams = {
@@ -500,6 +548,7 @@ type DeliverRepliesParams = {
   /** @internal Synchronously fence custody after revalidation and before Telegram I/O. */
   assertPlatformSendAuthorized?: () => void;
   onMediaAccepted?: (mediaUrls: readonly string[]) => void;
+  onMediaFailed?: (mediaUrls: readonly string[]) => void;
 };
 
 export async function deliverReplies(params: DeliverRepliesParams) {
@@ -717,18 +766,15 @@ async function deliverReplyPlan(
               throw error;
             }
             params.runtime.error?.(danger(`telegram media not attached: ${String(error)}`));
-            const text =
-              appendReplyMediaFailures(
-                reply.text,
-                mediaList.map((url, index) => ({
-                  code: "delivery-failed",
-                  kind: "document",
-                  label:
-                    (URL.canParse(url) ? new URL(url).pathname : url)
-                      .split(/[\\/]/)
-                      .findLast(Boolean) ?? `Attachment ${index + 1}`,
-                })),
-              ) ?? "";
+            const text = describeFailedMedia(
+              reply.text,
+              mediaList.map(
+                (url, index) =>
+                  (URL.canParse(url) ? new URL(url).pathname : url)
+                    .split(/[\\/]/)
+                    .findLast(Boolean) ?? `Attachment ${index + 1}`,
+              ),
+            );
             const sentId = await deliverTextReply({ ...textReply, text });
             return { firstDeliveredMessageId: sentId, visibleFallbackText: text, mediaUrls: [] };
           },

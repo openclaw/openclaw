@@ -146,6 +146,67 @@ async function checkPhoneTitle({ page }: { page: Page }) {
 }
 
 suite.define(() => {
+  it("applies a saved plugin page only on a fresh bare root", () =>
+    suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        featureMethods: [
+          ...defaultControlUiFeatureMethods,
+          "plugins.controlUi.list",
+          "plugins.controlUi.report",
+          "fixture.preferences.get",
+          "fixture.mountFailed",
+        ],
+        methodResponses: {
+          "plugins.controlUi.list": catalog("saved"),
+          "plugins.controlUi.report": { ok: true },
+          "fixture.preferences.get": { page: "proof" },
+          "fixture.mountFailed": { ok: true },
+          "plugins.list": { plugins: [], diagnostics: [], mutationAllowed: true },
+        },
+      });
+      await page.route("**/__openclaw__/plugins/control-ui/ui-fixture/*/index.js", (route) =>
+        route.fulfill({
+          status: 200,
+          contentType: "text/javascript",
+          body: `export default {
+          id: "ui-fixture",
+          async activate(host) {
+            host.ui.registerPage({ id: "proof", label: "Saved", mount(container) {
+              if (sessionStorage.getItem("fail-saved-page")) {
+                void host.request("fixture.mountFailed");
+                throw new Error("Saved page failed");
+              }
+              const title = document.createElement("h1");
+              title.textContent = "Saved page";
+              container.append(title);
+            }});
+            const { page } = await host.request("fixture.preferences.get");
+            host.navigation.openPage({ id: page }, { replace: true });
+          }
+        };`,
+        }),
+      );
+      const saved = page.getByRole("heading", { name: "Saved page" });
+      await page.goto(`${suite.server.baseUrl}settings/plugins?tab=advanced`);
+      await gateway.waitForRequest("plugins.controlUi.report");
+      const plugins = page.getByRole("heading", { name: "Plugins", exact: true });
+      await plugins.or(saved).first().waitFor();
+      expect(await plugins.isVisible()).toBe(true);
+      expect(page.url()).toBe(`${suite.server.baseUrl}settings/plugins?tab=advanced`);
+      await page.goto(suite.server.baseUrl);
+      await saved.waitFor();
+      expect(page.url()).toBe(`${suite.server.baseUrl}plugin?plugin=ui-fixture&id=proof`);
+      const composer = page.locator(".agent-chat__input");
+      await gateway.closeLatest();
+      await composer.waitFor();
+      expect(new URL(page.url()).pathname).toContain("/chat");
+      await page.evaluate(() => sessionStorage.setItem("fail-saved-page", "1"));
+      await page.goto(suite.server.baseUrl);
+      await gateway.waitForRequest("fixture.mountFailed");
+      await composer.waitFor();
+      expect(new URL(page.url()).pathname).toContain("/chat");
+    }));
+
   it("keeps first-run setup visible when a plugin selects a workspace", () =>
     suite.withPage(
       { viewport: { width: 1280, height: 900 }, serviceWorkers: "block" },
@@ -178,6 +239,8 @@ suite.define(() => {
                   container.append(title);
                 }
               });
+              host.ui.registerPage({ id: "proof", label: "Saved", mount() {} });
+              host.navigation.openPage({ id: "proof" }, { replace: true });
               host.ui.selectReplacement("workspace", "workspace");
             }};`,
           }),

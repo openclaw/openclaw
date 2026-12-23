@@ -284,24 +284,31 @@ five to six hosted runner-minutes per eligible PR, replacing one Blacksmith
 16-class assignment; this is an estimate, not billing evidence. No dispatch or
 rerun is needed for that observation.
 
-<a id="ratchet-admission-and-node-tests" />
+## Ratchet admission and Node tests
 
-## Repository checks and Node tests
-
-The `checks-fast-repository-checks` job and Node rows start independently
-after preflight. The final gate requires all selected checks to pass.
+Selected baseline ratchets and Node rows start independently after preflight.
+The final gate still requires every selected ratchet to pass. This preserves the
+landed parallel admission path and avoids moving ratchet setup into preflight.
 
 The five newest broad green PR runs at the September 26 sampling cutoff
 (`36208949888`, `36208857347`, `36208617238`, `36208552952`, and `36208291831`)
-spent 148–173 seconds in the previous hosted checks job. Checkout took
-31–33 seconds, dependency setup 27–52 seconds, and the checks 73–111 seconds.
+spent 148–173 seconds in hosted `checks-fast-baseline-ratchets`. Checkout took
+31–33 seconds, dependency setup 27–52 seconds, and the ratchets 73–111 seconds.
 Those historical Node rows waited for this job. Current Node rows start alongside it.
 Preflight took 89–120 seconds, including 48–83 seconds of manifest planning;
 these hybrid runs already skipped preflight's exact dependency restore.
 
 Same-repository hybrid PR first attempts, automatic main runs, and admitted qualification dispatches
-request `blacksmith-2vcpu-ubuntu-2404` for repository checks. Historical
-Blacksmith 4-class runs `36208877388` and `36209067188` took 85 and 91 seconds
+request `blacksmith-4vcpu-ubuntu-2404` for baseline ratchets. The December 21
+[native compiler failure](https://github.com/openclaw/openclaw/actions/runs/50784859926/job/156721365676)
+ran on the 2-vCPU tier with 8,214,056,960 bytes of physical RAM. Blacksmith
+reported an OOM event at 11:00:03 UTC, immediately before the compiler channel
+closed. A 4-vCPU job in the same run reported 16,551,878,656 bytes of RAM.
+The larger tier changes only this job's Blacksmith allocation; full ratchet
+coverage, deadlines, Boat allocation, and hosted fallbacks remain unchanged.
+These observations do not establish a billing reduction.
+
+Historical Blacksmith 4-class runs `36208877388` and `36209067188` took 85 and 91 seconds
 for the previous job. Their setup
 took 12–15 seconds and checks 39–40 seconds. Those different-head observations
 projected 57–88 seconds less wall time for the previous job. They do not measure
@@ -327,7 +334,7 @@ admission, restoring exact dependencies only for eligible same-repository jobs
 on an actual self-hosted runner. The route adds one Blacksmith registration
 within the existing non-Node reserve. Keeping the full observed 209-second
 hosted wall as its conservative cost estimate adds 13.93 vCPU-minutes, or 20
-vCPU-minutes with the historical checks estimate. No planner speedup is assumed in this
+vCPU-minutes with the ratchet estimate. No planner speedup is assumed in this
 cost bound. Native proof must establish the materialization and whole-workflow
 wall; compiler coverage, selected graphs, and all hosted fallbacks remain intact.
 
@@ -337,7 +344,7 @@ type/lint critical-path improvement. That claim needs a separate native run
 whose changed-file plan selects this prerequisite.
 
 These two control-job changes apply only to the hybrid backend. RunsOn retains
-hosted repository checks and check planning, including qualification dispatches.
+hosted ratchets and check planning, including qualification dispatches.
 
 ## RunsOn remains unqualified
 

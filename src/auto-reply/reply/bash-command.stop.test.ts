@@ -17,8 +17,10 @@ const {
   createExecToolMock,
   getFinishedSessionMock,
   getSessionMock,
+  prepareSessionPlacementSandboxMock,
   resolveSandboxContextMock,
 } = vi.hoisted(() => ({
+  prepareSessionPlacementSandboxMock: vi.fn(),
   cancelBackgroundExecSessionMock: vi.fn(),
   createExecToolMock: vi.fn(),
   getSessionMock: vi.fn(),
@@ -44,6 +46,13 @@ vi.mock("../../agents/sandbox/context.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../agents/sandbox/context.js")>()),
   resolveSandboxContext: resolveSandboxContextMock,
 }));
+
+vi.mock("../../agents/session-placement-admission.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../agents/session-placement-admission.js")>();
+  prepareSessionPlacementSandboxMock.mockImplementation(actual.prepareSessionPlacementSandbox);
+  return { ...actual, prepareSessionPlacementSandbox: prepareSessionPlacementSandboxMock };
+});
 
 const { handleBashChatCommand } = await import("./bash-command.js");
 
@@ -324,6 +333,59 @@ describe("handleBashChatCommand", () => {
       });
     },
   );
+
+  it("runs bash in a placed session through the placement's executable sandbox", async () => {
+    await withStateDirEnv("bash-placed-", async () => {
+      const sessionKey = "agent:main:main";
+      const cfg: OpenClawConfig = {
+        commands: { bash: true },
+        agents: { defaults: { sandbox: { mode: "all" } } },
+      };
+      setRuntimeConfigSnapshot(cfg);
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey },
+        { sessionId: "main-session", updatedAt: 1, sandbox: "required" },
+      );
+      const placed = {
+        containerName: "placed",
+        workspaceDir: "/tmp/placed",
+        containerWorkdir: "/workspace",
+        placement: true,
+        placementNodeId: "node-1",
+        docker: { env: {} },
+        backend: { buildExecSpec: vi.fn() },
+      };
+      prepareSessionPlacementSandboxMock.mockResolvedValueOnce({
+        sandbox: placed,
+        assertCurrent: () => {},
+        [Symbol.dispose]: () => {},
+      });
+      const execute = vi.fn().mockResolvedValue({
+        content: [],
+        details: { status: "completed", exitCode: 0, aggregated: "/workspace" },
+      });
+      createExecToolMock.mockReturnValue({ execute });
+      const result = await handleBashChatCommand({
+        ...buildParams("/bash pwd"),
+        agentId: "main",
+        sessionKey,
+        sessionEntry: { sessionId: "main-session", updatedAt: 1, sandbox: "required" },
+        cfg,
+      });
+
+      expect(result.text).toContain("/workspace");
+      expect(prepareSessionPlacementSandboxMock).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionId: "main-session", nativeTools: true }),
+      );
+      expect(resolveSandboxContextMock).not.toHaveBeenCalled();
+      expect(createExecToolMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sandboxRequired: true,
+          sandbox: expect.objectContaining({ placement: true, placementNodeId: "node-1" }),
+        }),
+      );
+    });
+  });
 
   it.each([
     { sandbox: "required" as const, inSandbox: true },

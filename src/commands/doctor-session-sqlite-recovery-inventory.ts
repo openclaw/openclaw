@@ -33,7 +33,9 @@ import {
   getActiveOpenClawStateDatabaseReadSnapshotAsync,
   withCurrentOpenClawStateReadScope,
 } from "../state/openclaw-state-db-readonly.js";
+import { readTrial, resolvePrefix } from "../update/store.js";
 import { classifyDoctorMigrationBackupPath } from "./doctor-migration-backup-names.js";
+import { protectChatsMissingFromDatabase } from "./doctor-session-sqlite-archive-coverage.js";
 import type { RecoveryInventoryScan } from "./recovery-inventory-scan.js";
 import {
   collectUpdateCaptureInventory,
@@ -70,6 +72,22 @@ export function resolveRecoveryArtifact(
   );
 }
 
+function isIntactFullOriginal(move: SessionSqliteMigrationMove): boolean {
+  const recorded = move.artifact?.identity;
+  const stat = statMigrationPath(move.archivePath, { bigint: true });
+  return Boolean(
+    recorded &&
+    stat?.isFile() &&
+    stat.nlink === 1n &&
+    move.kind === "database-backup" &&
+    move.artifact?.disposal.state === "retained" &&
+    !move.archivePath.endsWith(".scoped.bak") &&
+    String(stat.ino) === recorded.ino &&
+    String(stat.mtimeNs) === recorded.mtimeNs &&
+    Number(stat.size) === recorded.size,
+  );
+}
+
 export function isSettledInterruptedDisposal(move: SessionSqliteMigrationMove): boolean {
   const disposal = move.artifact?.disposal;
   return (
@@ -94,6 +112,8 @@ export function collectRecoveryInventory(params: {
   scan?: RecoveryInventoryScan;
   readHistory?: boolean;
   updateReceipts?: boolean;
+  committedTrialAt?: number;
+  unsettledTrial?: boolean;
 }) {
   const entries = (directory: string) =>
     params.scan?.directory(directory) ?? fs.readdirSync(directory, { withFileTypes: true });
@@ -134,6 +154,8 @@ export function collectRecoveryInventory(params: {
     artifacts.push({ path: filePath, runs: [], bytes, outcome: "protected", reason });
   };
   let supersededBefore = 0;
+  const latestOriginalAt = new Map<string, number>();
+  let settledHistory = false;
   const manifestsDir = resolveSessionSqliteMigrationRunsDir(params.env);
   if (hasSymbolicLinkInDirectoryPath(manifestsDir)) {
     artifacts.push({
@@ -185,6 +207,22 @@ export function collectRecoveryInventory(params: {
               (expected.agentId
                 ? target.sqlitePath === expected.path && target.agentId === expected.agentId
                 : path.dirname(target.sqlitePath) === path.dirname(expected.path))));
+        if (
+          trusted &&
+          target.databaseIdentity &&
+          manifest.completedAt &&
+          Date.parse(manifest.startedAt) <= Date.parse(manifest.completedAt) &&
+          target.validationBeforeArchive === "passed" &&
+          target.issues.every(isSessionSqliteMigrationWarning) &&
+          target.completedMoves.length > 0 &&
+          target.completedMoves.every(isIntactFullOriginal)
+        ) {
+          const at = Math.max(
+            Date.parse(manifest.startedAt),
+            latestOriginalAt.get(target.sqlitePath) ?? 0,
+          );
+          latestOriginalAt.set(target.sqlitePath, at);
+        }
         for (const move of uniqueRestoreMoves(target)) {
           const refs = references.get(move.archivePath) ?? [];
           refs.push({
@@ -208,9 +246,13 @@ export function collectRecoveryInventory(params: {
       params.updateReceipts)
   ) {
     const history = readCompletedUpdateHistory(params.env);
+    settledHistory = Boolean(
+      history && !history.hasPendingRecovery && !history.hasUnfinishedRun && !params.unsettledTrial,
+    );
     supersededBefore = Math.max(
       history?.latestCompletedStartedAt ?? 0,
       history?.latestVerifiedFinishedAt ?? 0,
+      params.committedTrialAt ?? 0,
     );
     ownership = createUpdateRunArtifactOwnership(
       history,
@@ -333,7 +375,13 @@ export function collectRecoveryInventory(params: {
       !runOutcome &&
       refs.some(
         ({ target, run }) =>
-          target.databaseIdentity && !(supersededBefore > Date.parse(run.manifest.completedAt!)),
+          target.databaseIdentity &&
+          !(
+            Math.max(
+              supersededBefore,
+              settledHistory ? (latestOriginalAt.get(target.sqlitePath) ?? 0) : 0,
+            ) > Date.parse(run.manifest.completedAt!)
+          ),
       )
     ) {
       classify("protected", "awaiting-later-completed-update");
@@ -593,6 +641,8 @@ function readUpdateCleanupInventory(params: {
   env: NodeJS.ProcessEnv;
   scan?: RecoveryInventoryScan;
   readHistory?: boolean;
+  committedTrialAt?: number;
+  unsettledTrial?: boolean;
 }) {
   const stateDir = path.dirname(
     canonicalMigrationFilePath(path.join(resolveStateDir(params.env), "anchor")),
@@ -605,6 +655,10 @@ function readUpdateCleanupInventory(params: {
     ...params,
     updateReceipts: families.some((family) => family.receipt !== undefined),
   });
+  if (!params.scan) {
+    protectChatsMissingFromDatabase(inventory.report.artifacts, inventory.references, params.env);
+    protectRecoveryDependencies(inventory.report.artifacts, inventory.references);
+  }
   const captures = collectUpdateCaptureInventory({
     stateDir: inventory.report.stateDir,
     env: params.env,
@@ -646,12 +700,20 @@ export async function collectUpdateCleanupInventoryAsync(
   if (params.readHistory === false) {
     return readUpdateCleanupInventory(params);
   }
+  const prefix = resolvePrefix(params.env);
+  const admitted = params.scan?.metadata(path.join(prefix, "releases", ".trial")) ?? true;
+  const trial = admitted ? await readTrial(prefix).catch(() => undefined) : undefined;
+  const committed = trial?.phase === "committed" && trial.outcome?.status === "succeeded";
+  const committedTrialAt = committed && Number.isFinite(trial.createdAt) ? trial.createdAt : 0;
+  const unsettledTrial =
+    trial === undefined ||
+    (trial !== null && trial.phase !== "committed" && trial.phase !== "rolled-back");
   const read = () =>
     withArtifactPreservingStateReads(() =>
       withOpenClawStateDatabaseReadSnapshot(
         async () => {
           await getActiveOpenClawStateDatabaseReadSnapshotAsync({ env: params.env });
-          return readUpdateCleanupInventory(params);
+          return readUpdateCleanupInventory({ ...params, committedTrialAt, unsettledTrial });
         },
         { env: params.env },
       ),

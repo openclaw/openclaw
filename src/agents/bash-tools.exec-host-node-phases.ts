@@ -55,12 +55,14 @@ import {
 import type { ExecuteNodeHostCommandParams } from "./bash-tools.exec-host-node.types.js";
 import { appendExecTimeoutRetryGuidance, renderExecUpdateText } from "./bash-tools.exec-output.js";
 import type { ExecToolDetails } from "./bash-tools.exec-result.types.js";
+import type { ExecMachine } from "./bash-tools.exec-ssh.js";
 import { resolveNodeExecTimeouts } from "./exec-tool-timeout.js";
 import type { AgentToolResult } from "./runtime/index.js";
 import { callGatewayTool } from "./tools/gateway.js";
 import { listNodes, resolveNodeIdFromList } from "./tools/nodes-utils.js";
 
 type NodeExecutionTarget = {
+  machine?: ExecMachine;
   nodeId: string;
   platform?: string | null;
   argv: string[];
@@ -123,7 +125,7 @@ function extractPreparedNodeShellPayload(argv: readonly string[]): string | null
 export async function resolveNodeExecutionTarget(
   params: ExecuteNodeHostCommandParams,
 ): Promise<NodeExecutionTarget> {
-  const nodes = await listNodes({}, params.signal).catch((err: unknown) => {
+  const nodes = await listNodes({}, params.signal, params.sshNodes).catch((err: unknown) => {
     if (
       params.signal?.aborted ||
       !(isGatewayCredentialsRequiredError(err) || isGatewayRpcUnavailableError(err))
@@ -136,7 +138,7 @@ export async function resolveNodeExecutionTarget(
   });
   if (nodes.length === 0) {
     throw new Error(
-      "exec host=node requires a paired node (none available). This lasts until the operator pairs a companion app or node host, so retrying will not help. Run the command on another exec host if the task allows it, or tell the user a node must be paired.",
+      "exec host=node requires a paired node (none available). This lasts until the operator pairs a device or sets up SSH access for this agent. Do not retry until a device is available.",
     );
   }
   const resolvedBoundNodeId = params.boundNode
@@ -162,23 +164,67 @@ export async function resolveNodeExecutionTarget(
       `exec node not allowed (bound to ${resolvedBoundNodeId}, requested resolved to ${resolvedRequestedNodeId})`,
     );
   }
+  // A placed command runs through the placement sandbox, so its device only
+  // needs to review it; ordinary host=node commands run through system.run.
+  const placed = params.placementDispatch !== undefined;
+  const required = placed ? "system.run.prepare" : "system.run";
   const nodeInfo = resolveEligibleNodeFromList(
     nodes,
     resolvedBoundNodeId ?? resolvedRequestedNodeId,
-    (node) => node.connected === true && node.commands?.includes("system.run") === true,
+    (node) =>
+      (node.nodeId.startsWith("ssh:")
+        ? !placed && Boolean(resolvedBoundNodeId || resolvedRequestedNodeId)
+        : node.connected === true) && node.commands?.includes(required) === true,
     {
       ineligibleExact: (query, eligibleIds) =>
-        `exec host=node requires a connected node that supports system.run (${query} is not eligible; eligible node ids: ${eligibleIds}).`,
+        placed
+          ? nodes.some(
+              (node) =>
+                node.connected === true &&
+                node.nodeId === (resolvedBoundNodeId ?? resolvedRequestedNodeId),
+            )
+            ? `exec on this device needs its command review (system.run.prepare), which ${query} doesn't allow. Ask the device's admin to allow command review (system.run.prepare) for it.`
+            : `exec on this device needs it connected, and ${query} isn't connected. Reconnect the device, then retry.`
+          : `exec host=node requires a connected node that supports system.run (${query} is not eligible; eligible node ids: ${eligibleIds}).`,
       nameResolveFailed: (reason, eligibleIds) =>
         `${reason} (eligible connected system.run node ids: ${eligibleIds})`,
-      noneEligible: () =>
-        "exec host=node requires a connected node that supports system.run (none available). This lasts until a node reconnects, so retrying will not help. Run the command on another exec host if the task allows it, or tell the user to start or reconnect the companion app or node host.",
+      noneEligible: () => {
+        const ssh = nodes.filter(
+          (node) => node.nodeId.startsWith("ssh:") && node.commands?.includes("system.run"),
+        );
+        return ssh.length
+          ? `SSH requires an explicit node. Set node to one of: ${ssh.map((node) => node.nodeId).join(", ")}.`
+          : "exec host=node requires a connected node that supports system.run (none available). This lasts until a node reconnects, so retrying will not help. Run the command on another exec host if the task allows it, or tell the user to start or reconnect the companion app or node host.";
+      },
       multipleEligible: (eligible) =>
         `exec host=node requires a node when multiple executable nodes are connected: ${eligible
           .map((node) => (node.displayName ? `${node.nodeId} (${node.displayName})` : node.nodeId))
           .join(", ")}. Set exec.node, tools.exec.node, or /exec node=...`,
     },
   );
+  if (nodeInfo.nodeId.startsWith("ssh:")) {
+    const name = nodeInfo.displayName;
+    const settings =
+      name && params.sshNodes && Object.hasOwn(params.sshNodes, name)
+        ? params.sshNodes[name]
+        : undefined;
+    if (!name || !settings) {
+      throw new Error("SSH node unavailable.");
+    }
+    if (params.pty || Object.keys(params.requestedEnv ?? {}).length) {
+      throw new Error("SSH nodes support foreground commands without env or pty.");
+    }
+    return {
+      nodeId: nodeInfo.nodeId,
+      machine: { name, settings },
+      argv: params.workdir
+        ? ["/bin/sh", "-c", 'cd "$1" && exec /bin/sh -c "$2"', "sh", params.workdir, params.command]
+        : ["/bin/sh", "-c", params.command],
+      env: undefined,
+      platform: "linux",
+      supportsSystemRunPrepare: false,
+    };
+  }
   const executionContext = nodeInfo.caps?.includes(SYSTEM_RUN_EXECUTION_CONTEXT_CAPABILITY)
     ? params.executionContext
     : undefined;
@@ -207,8 +253,20 @@ export function buildNodeSystemRunInvoke(params: {
   approvalSource?: "ask-fallback";
   runId?: string;
   suppressNotifyOnExit?: boolean;
-}): Record<string, unknown> {
+}): Parameters<typeof invokeNodeSystemRun>[0]["invoke"] {
   const { prepared, request } = params;
+  const machine = params.target.machine;
+  if (machine) {
+    return async () => {
+      const { runSshMachineCommand } = await import("./bash-tools.exec-ssh.js");
+      return runSshMachineCommand({
+        machine,
+        argv: prepared.argv,
+        timeoutMs: prepared.runTimeoutMs,
+        signal: request.signal,
+      });
+    };
+  }
   const runId = params.runId ?? crypto.randomUUID();
   return {
     nodeId: params.target.nodeId,
@@ -249,7 +307,7 @@ export function buildNodeSystemRunInvoke(params: {
 export async function dispatchNodeSystemRun(params: {
   request: ExecuteNodeHostCommandParams;
   target: NodeExecutionTarget;
-  invoke: Record<string, unknown>;
+  invoke: Parameters<typeof invokeNodeSystemRun>[0]["invoke"];
   invokeWaitMs: number;
   scopes?: Parameters<typeof invokeNodeSystemRun>[0]["scopes"];
 }): Promise<AgentToolResult<ExecToolDetails>> {
@@ -288,14 +346,14 @@ export async function dispatchNodeSystemRun(params: {
       ? `(Command exited with code ${exitCode})`
       : "";
   const output = [stdout, stderr, errorText, outcomeNote].filter(Boolean).join("\n");
+  const label = params.target.machine
+    ? `Execution host: SSH machine ${params.target.machine.name}\nCommand output:`
+    : `Node: ${params.target.nodeId}`;
   return {
     content: [
       {
         type: "text",
-        text: `Node: ${params.target.nodeId}\n${renderExecUpdateText({
-          tailText: output,
-          warnings,
-        })}`,
+        text: `${label}\n${renderExecUpdateText({ tailText: output, warnings })}`,
       },
     ],
     details: {
@@ -315,6 +373,25 @@ export async function prepareNodeSystemRun(params: {
   request: ExecuteNodeHostCommandParams;
   target: NodeExecutionTarget;
 }): Promise<PreparedNodeRun> {
+  if (params.target.machine) {
+    const { agentId, sessionKey, workdir: cwd, command: rawCommand } = params.request;
+    const { argv } = params.target;
+    return {
+      ...resolveNodeExecTimeouts(params.request.timeoutSec, params.request.defaultTimeoutSec),
+      plan: {
+        argv,
+        commandText: rawCommand,
+        cwd: cwd ?? null,
+        agentId: agentId ?? null,
+        sessionKey: sessionKey ?? null,
+      },
+      argv,
+      rawCommand,
+      cwd,
+      agentId,
+      sessionKey,
+    };
+  }
   if (!params.target.supportsSystemRunPrepare) {
     throw new Error("exec denied: node approval requires system.run.prepare support");
   }
@@ -458,6 +535,19 @@ export async function analyzeNodeApprovalRequirement(params: {
         inlineEvalHit,
       )}.`,
     );
+  }
+  if (params.target.machine) {
+    return {
+      analysisOk,
+      allowlistSatisfied: false,
+      remoteAllowlistSatisfied: false,
+      durableApprovalSatisfied: false,
+      nodeApprovalPolicyKnown: false,
+      inlineEvalHit,
+      autoReviewBlockedByShellStartup: false,
+      autoReviewEligibility: { eligible: false, reason: "SSH commands need one-time approval." },
+      allowAlwaysPersistence: { kind: "one-shot", reasons: ["no-reusable-pattern"] },
+    };
   }
   if (
     (params.hostAsk === "always" ||

@@ -460,6 +460,8 @@ export async function fetchGitUpdateTarget(params: {
     const options = () =>
       step(
         "git-resolve-target",
+        "-c",
+        "maintenance.auto=false",
         ...noLazyFetchArgs,
         "cat-file",
         "--batch-check=%(objectname) %(objecttype)",

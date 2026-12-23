@@ -6,7 +6,7 @@ import type { AddressInfo } from "node:net";
 import { setTimeout as nextTimerTurn } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
-import { forceFullGc } from "../../../../src/test-utils/retention.js";
+import { collectForRetentionCheck, forceFullGc } from "../../../../src/test-utils/retention.js";
 import { createApiRegistry } from "../api-registry.js";
 import { createAiTransportHost, runWithAiTransportHost } from "../host.js";
 import { PROVIDER_STATE_SCOPE } from "../provider-types.js";
@@ -117,6 +117,72 @@ describe("ChatGPT Responses cached transport", () => {
     } finally {
       cleanupSessionResources(undefined, host);
       callers.disable();
+      await closeServer(server, server.clients);
+    }
+  });
+
+  it("releases settled request history when the provider closes each idle socket", async () => {
+    const host = createAiTransportHost();
+    const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    const requests: Array<{ connectionId: number; previousResponseId?: string }> = [];
+    let connections = 0;
+    server.on("connection", (socket) => {
+      const connectionId = ++connections;
+      socket.on("message", (raw) => {
+        assert.ok(Buffer.isBuffer(raw));
+        const request = JSON.parse(raw.toString("utf8")) as { previous_response_id?: string };
+        requests.push({ connectionId, previousResponseId: request.previous_response_id });
+        socket.send(JSON.stringify(completion(`resp_${requests.length}`)));
+      });
+    });
+    let closed: PromiseWithResolvers<void>;
+    class LoopbackWebSocket extends WebSocket {
+      constructor(url: string, options?: WebSocket.ClientOptions) {
+        super(url, options);
+        this.once("close", closed.resolve);
+      }
+    }
+    await once(server, "listening");
+    vi.stubGlobal("WebSocket", LoopbackWebSocket);
+    const loopbackModel = createLoopbackModel(server);
+    const inputs: WeakRef<object>[] = [];
+    const runSession = async (index: number) => {
+      closed = Promise.withResolvers<void>();
+      const sessionId = `closed-socket-${index}`;
+      const options = {
+        sessionId,
+        [PROVIDER_STATE_SCOPE]: claimConversationProviderState(sessionId),
+        transport: "websocket-cached" as const,
+        onPayload(payload: unknown) {
+          const input = (payload as { input?: unknown }).input;
+          assert.ok(Array.isArray(input));
+          inputs.push(new WeakRef(input));
+        },
+      };
+      await expectStopped(runChatgpt(options, simpleContext, loopbackModel));
+      await expectStopped(runChatgpt(options, simpleContext, loopbackModel));
+      expect(requests.slice(-2)).toEqual([
+        { connectionId: index + 1, previousResponseId: undefined },
+        { connectionId: index + 1, previousResponseId: `resp_${index * 2 + 1}` },
+      ]);
+
+      const peer = [...server.clients][0];
+      assert.ok(peer);
+      const peerClosed = once(peer, "close");
+      peer.close(1000);
+      await Promise.all([closed.promise, peerClosed]);
+    };
+    try {
+      await runWithAiTransportHost(host, async () => {
+        for (let index = 0; index < 8; index++) {
+          await runSession(index);
+        }
+      });
+      expect(inputs).toHaveLength(16);
+      await collectForRetentionCheck("settled-idle-chatgpt-websocket-history");
+      expect(inputs.filter((input) => input.deref() !== undefined)).toHaveLength(0);
+    } finally {
+      cleanupSessionResources(undefined, host);
       await closeServer(server, server.clients);
     }
   });
@@ -243,12 +309,8 @@ describe("ChatGPT Responses cached transport", () => {
       true,
       { deferReply: false },
     );
-    const activeListeners = (socket: EventTarget | undefined) =>
-      socket &&
-      ["message", "error", "close"].reduce(
-        (count, type) => count + getEventListeners(socket, type).length,
-        0,
-      );
+    const listenerCounts = (socket: EventTarget | undefined) =>
+      socket && ["message", "error", "close"].map((type) => getEventListeners(socket, type).length);
     const options = {
       apiKey: createJwt(),
       sessionId: "binary-frame",
@@ -260,7 +322,7 @@ describe("ChatGPT Responses cached transport", () => {
     } satisfies Context;
 
     await expectStopped(runChatgpt(options));
-    expect(activeListeners(sockets[0])).toBe(0);
+    expect(listenerCounts(sockets[0])).toEqual([0, 0, 1]);
 
     const rejected = await runChatgpt(options, followUpContext);
     expect(rejected).toMatchObject({
@@ -268,13 +330,13 @@ describe("ChatGPT Responses cached transport", () => {
       errorMessage: MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE,
     });
     expect(sockets[0]).toMatchObject({ readyState: 3, sendCount: 2 });
-    expect(activeListeners(sockets[0])).toBe(0);
+    expect(listenerCounts(sockets[0])).toEqual([0, 0, 0]);
     expect(sentPayloads[1]?.previous_response_id).toBe("resp_1_1");
     expect(sentPayloads[1]?.input).toHaveLength(1);
 
     await expectStopped(runChatgpt(options, followUpContext));
     expect(sockets).toHaveLength(2);
-    expect(activeListeners(sockets[1])).toBe(0);
+    expect(listenerCounts(sockets[1])).toEqual([0, 0, 1]);
     expect(sentPayloads[2]?.previous_response_id).toBeUndefined();
   });
 

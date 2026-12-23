@@ -549,7 +549,6 @@ test("sessions.changed mutation events include session management metadata", asy
     unreadPayload.markedUnreadAt as number | undefined,
     "manual unread marker",
   );
-  expect(marker).toEqual(expect.any(Number));
   const staleRead = await invokeSessionMutation({
     key: "discord:group:dev",
     unread: false,

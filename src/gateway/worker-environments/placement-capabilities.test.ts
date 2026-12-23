@@ -8,7 +8,10 @@ import {
 } from "../../plugins/registry-ownership.test-support.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createPluginRuntime } from "../../plugins/runtime/index.js";
-import { resolveWorkerPlacementCapabilities } from "./placement-capabilities.js";
+import {
+  resolveWorkerPlacementCapabilities,
+  resolveWorkerPlacementRuntimeChangeError,
+} from "./placement-capabilities.js";
 
 type CloudPlacement = NonNullable<Parameters<typeof createOwnershipHarness>[1]>["cloudPlacement"];
 
@@ -75,4 +78,33 @@ describe("resolveWorkerPlacementCapabilities", () => {
     );
     expect(getter).not.toHaveBeenCalled();
   });
+});
+
+const placement = { executionMode: "remote-exec", state: "active" } as const;
+const device = (inference?: "worker") => (inference ? { inference } : {});
+
+it("refuses switching a worker-inference device placement to the OpenClaw runtime", () => {
+  const openclaw = resolveWorkerPlacementCapabilities("openclaw");
+
+  expect(
+    resolveWorkerPlacementRuntimeChangeError(
+      placement,
+      openclaw,
+      "Session s",
+      false,
+      device("worker"),
+    ),
+  ).toContain("worker-local inference, which OpenClaw runtimes don't support");
+  expect(
+    resolveWorkerPlacementRuntimeChangeError(placement, openclaw, "Session s", false, device()),
+  ).toBeUndefined();
+  expect(
+    resolveWorkerPlacementRuntimeChangeError(
+      placement,
+      { executionMode: "remote-exec" },
+      "Session s",
+      false,
+      device("worker"),
+    ),
+  ).toBeUndefined();
 });

@@ -4,10 +4,9 @@ import { flush } from "../test-helpers/solid-settle.ts";
 import { analyzeConfigSchema } from "./config-form.analyze.ts";
 import type { JsonSchema } from "./config-form.shared.ts";
 
-const string = (title: string, description?: string): JsonSchema => ({
+const string = (title: string): JsonSchema => ({
   type: "string",
   title,
-  ...(description ? { description } : {}),
 });
 
 let container: HTMLElement;

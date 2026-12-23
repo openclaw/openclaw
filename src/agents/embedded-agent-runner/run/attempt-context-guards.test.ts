@@ -96,7 +96,6 @@ const cacheModel = makeProviderModelFixture({
 function assistant(
   text: string,
   stopReason: AssistantMessage["stopReason"] = "stop",
-  timestamp = 1,
 ): AssistantMessage {
   return makeAgentAssistantMessage({
     content: [{ type: "text", text }],
@@ -104,7 +103,7 @@ function assistant(
     provider: cacheModel.provider,
     model: cacheModel.id,
     stopReason,
-    timestamp,
+    timestamp: 1,
   });
 }
 
@@ -505,6 +504,57 @@ describe("installEmbeddedAttemptContextGuards", () => {
 
       guards.remove();
       expect(input.activeSession.agent.transformContext).toBe(originalTransform);
+    },
+  );
+
+  it.each([
+    { state: "warm", ageMs: 10_000, keepsOriginal: true },
+    { state: "expired", ageMs: 31 * 60_000, keepsOriginal: false },
+  ])(
+    "prunes a large old result on a priced model only after the cache TTL ($state)",
+    async ({ ageMs, keepsOriginal }) => {
+      hoisted.isCacheTtlEligibleProvider.mockReturnValue(true);
+      hoisted.readLastCacheTtlTimestamp.mockReturnValue(Date.now() - ageMs);
+      const model = makeProviderModelFixture({
+        id: "gpt-5.4-mini",
+        api: "openai-responses",
+        provider: "openai",
+        baseUrl: "http://127.0.0.1:1",
+        contextWindow: 200_000,
+        maxTokens: 16_384,
+        cost: { input: 2.5, output: 15, cacheRead: 0.25, cacheWrite: 0 },
+      });
+      const input = createInput({ getPromptCacheRetention: () => "short" });
+      input.attempt = {
+        ...input.attempt,
+        config: {
+          agents: { defaults: { contextPruning: { mode: "cache-ttl", ttl: "30m" } } },
+        } as never,
+        model: model as never,
+        modelId: model.id,
+        provider: model.provider,
+      };
+      const original = "x".repeat(52_000);
+      const messages: AgentMessage[] = [
+        { role: "user", content: "first", timestamp: 1 },
+        assistant("a1"),
+        makeTextToolResult("old-big", "read", original, false, 1),
+        assistant("a2"),
+        assistant("a3"),
+        assistant("a4"),
+      ];
+
+      const guards = installEmbeddedAttemptContextGuards(input as never);
+      const projected = await input.activeSession.agent.transformContext?.(
+        messages,
+        new AbortController().signal,
+      );
+      const result = projected?.find((message) => message.role === "toolResult");
+      const block = result?.content[0];
+      const text = block?.type === "text" ? block.text : undefined;
+      expect(text).toBeDefined();
+      expect(text === original).toBe(keepsOriginal);
+      guards.remove();
     },
   );
 });
