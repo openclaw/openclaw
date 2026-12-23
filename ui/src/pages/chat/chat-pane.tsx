@@ -35,6 +35,7 @@ export type ChatPaneElement = SolidBridgeElement<ChatPaneProps, PaneMethods> &
     | "composerReady"
   > & {
     readonly composerElement: HTMLTextAreaElement | null;
+    readonly composerRestored: Promise<void>;
     readonly headerElement: HTMLElement | null;
   };
 const runtimes = new WeakMap<HTMLElement, ChatPaneRuntime>();
@@ -90,6 +91,10 @@ export const ChatPaneView = defineSolidBridge<ChatPaneProps, PaneMethods>(
       Object.defineProperty(element, key, { configurable: true, get: () => runtime[key] });
     }
     Object.defineProperties(element, {
+      composerRestored: {
+        configurable: true,
+        get: () => runtime.chatState.composerPersistence.restoring,
+      },
       composerElement: {
         configurable: true,
         get: () => getChatComposerState(runtime.presentationId).composerTextarea,

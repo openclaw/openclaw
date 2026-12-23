@@ -486,6 +486,53 @@ describe("ensureConfigReady", () => {
     expect(publishConfigMock).toHaveBeenCalledWith(undefined, {});
   });
 
+  it("names the good copy instead of doctor when the config cannot be parsed", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-last-good-"));
+    const configPath = path.join(dir, "openclaw.json");
+    fs.writeFileSync(`${configPath}.last-good`, "{}");
+    recoveryMocks.isInteractive.mockReturnValue(true);
+    setInvalidSnapshot({
+      path: configPath,
+      raw: '{"gateway":{"mode":"lo',
+      issues: [
+        {
+          path: "",
+          message: "JSON5 parse failed",
+          errorCode: "CONFIG_SOURCE_INVALID",
+          source: configPath,
+        },
+      ],
+    });
+    try {
+      const commandRuntime = await runGuard("gateway run");
+      expect(errorOutput(commandRuntime)).toContain(`${configPath}.last-good`);
+      expect(errorOutput(commandRuntime)).not.toContain("doctor --fix");
+      expect(recoveryMocks.confirm).not.toHaveBeenCalled();
+      expect(commandRuntime.exit).toHaveBeenCalledWith(78);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("points at a broken include even when a comment precedes the root", async () => {
+    recoveryMocks.isInteractive.mockReturnValue(true);
+    const snapshot = setInvalidSnapshot({
+      raw: '// main config\n{"$include":"broken.json"}\n',
+      issues: [
+        {
+          path: "",
+          message: "JSON5 parse failed",
+          errorCode: "CONFIG_SOURCE_INVALID",
+          source: "/tmp/broken.json",
+        },
+      ],
+    });
+    expect(snapshot.path).not.toBe("/tmp/broken.json");
+    const commandRuntime = await runGuard("gateway run");
+    expect(errorOutput(commandRuntime)).toContain("Fix the include error shown above.");
+    expect(recoveryMocks.confirm).not.toHaveBeenCalled();
+  });
+
   it("runs doctor and retries the config guard once after consent", async () => {
     const invalidSnapshot = setInvalidSnapshot();
     const validSnapshot = makeSnapshot({ gateway: { mode: "local" } });

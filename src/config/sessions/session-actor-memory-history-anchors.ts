@@ -9,6 +9,7 @@ import type { SessionActorMemoryWindow } from "./session-actor-memory-state.js";
 import type { SessionTranscriptAnchorSelection } from "./session-transcript-anchor-read.kernel.js";
 import type { SessionTranscriptAnchorFacts } from "./session-transcript-anchor-read.types.js";
 import { SessionTranscriptReadFenceError } from "./session-transcript-read-fence-error.js";
+import { transcriptWriteScopeIsCurrent } from "./session-transcript-write-scope-match.js";
 import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-writer-claim-error.js";
 import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 import { readInheritedTranscriptEntrySource } from "./transcript-header.js";
@@ -62,12 +63,8 @@ export function readSessionActorMemoryAnchors(
     if (!current && replay.allowInitial && window.events.length === 0) {
       replayValidated = "initial";
     } else if (
-      !current ||
-      current.sessionId !== window.hot.entry?.sessionId ||
-      (replay.expectedLifecycleRevision !== undefined &&
-        current.lifecycleRevision !== replay.expectedLifecycleRevision) ||
-      (replay.expectedWriterRunId !== undefined &&
-        current.activeWriterRunId !== replay.expectedWriterRunId)
+      !window.hot.entry ||
+      !transcriptWriteScopeIsCurrent(current, window.hot.entry.sessionId, replay)
     ) {
       throw new SessionTranscriptWriterClaimReboundError();
     } else {

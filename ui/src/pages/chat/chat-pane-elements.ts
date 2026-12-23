@@ -1,9 +1,11 @@
 import type { BoardFace } from "../../lib/board/settings.ts";
+import type { ChatSelectionAnnotation } from "../../lib/chat/chat-types.ts";
 import type { ChatWorkContext } from "./chat-work-context.ts";
 
 export type ChatPaneElement = HTMLElement & {
   active?: boolean;
   readonly composerElement?: HTMLTextAreaElement | null;
+  readonly composerRestored?: Promise<void>;
   readonly headerElement?: HTMLElement | null;
   discardStagedAttachments?: () => void;
   paneId?: string;
@@ -18,6 +20,7 @@ export type ChatPaneElement = HTMLElement & {
   updateComplete?: Promise<unknown>;
   visuallyPresented?: boolean;
   workContextAttachment?: ChatWorkContext;
+  stageSelectionComment?: (annotation: ChatSelectionAnnotation) => boolean;
 };
 
 const panes = new Set<ChatPaneElement>();

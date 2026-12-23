@@ -647,6 +647,15 @@ ${requestUpdate}
     expect(result.stdout).toContain("schema");
   });
 
+  it("updates a node that never connected, past a lock its crashed owner left behind", async () => {
+    const f = await fixture("await restartAndExit();");
+    const candidate = await f.release("await ready(); process.exit(0);");
+    await fs.writeFile(f.lock, "999999999:crashed-owner");
+    await completed(f.update(candidate));
+    await expectSelection(f.current, candidate.prefix);
+    await expectMissing(f.lock);
+  });
+
   it("serializes competing parents until the candidate reconnects", async () => {
     const f = await fixture(requestUpdate);
     const releaseFile = path.join(f.root, "release-candidate");

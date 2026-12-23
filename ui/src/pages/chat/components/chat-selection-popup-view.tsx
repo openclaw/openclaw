@@ -1,8 +1,8 @@
+import { escapeChatMarkdownText } from "@openclaw/normalization-core/markdown-escape";
 import { Portal, render } from "@solidjs/web";
 import { selectedRenderedMathParts } from "../../../components/markdown-math-element.ts";
 import { t } from "../../../i18n/index.ts";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
-import { escapeChatSelectionText } from "../../../lib/chat/chat-selection-quote.ts";
 import type { ChatSelectionSource } from "../../../lib/chat/chat-types.ts";
 import {
   KEYBOARD_SHORTCUT_COMBOS,
@@ -54,7 +54,7 @@ export function showChatSelectionToolbar(
       text: parts?.join("") ?? text,
       ...(parts && {
         quoteText: parts
-          .map((part, index) => (index % 2 ? part : escapeChatSelectionText(part)))
+          .map((part, index) => (index % 2 ? part : escapeChatMarkdownText(part)))
           .join(""),
       }),
       start,
@@ -91,11 +91,12 @@ export function showChatSelectionToolbar(
             <button type="button" onClick={() => activate(actions.onAddToHomeAgent)}>
               {t("chat.messages.addToHomeAgent")}
             </button>
-          ) : (
+          ) : undefined}
+          {actions.onAskSideChat ? (
             <button type="button" onClick={() => activate(actions.onAskSideChat)}>
               {t("chat.messages.askInSideChat")}
             </button>
-          )}
+          ) : undefined}
           <button
             type="button"
             aria-label={t("chat.messages.askInNewSession")}

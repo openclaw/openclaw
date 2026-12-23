@@ -21,7 +21,7 @@ import type { SessionsSpawnToolOptions } from "./sessions-spawn-options.js";
 
 export const asUserRefusal = operatorRefusalText(
   "session-owner-required",
-  "start a session as you",
+  "act as you for this worker request",
 );
 
 type WorkerSend = {
