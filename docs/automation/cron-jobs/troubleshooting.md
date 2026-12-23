@@ -24,9 +24,11 @@ there.
 
 With automation access, you can manage automations you own or created from any chat.
 In a channel or group, use the account linked to your OpenClaw profile.
-Changing what a saved job runs requires fresh execution authority compatible with
-its recorded requester. If the edit is refused, follow the
-[executable-edit rules](/automation/cron-jobs/managing-jobs#conversational-management)
+For a job with saved operator authority, changing what it runs requires fresh
+execution authority compatible with its recorded requester. A channel-backed job
+without saved operator authority can instead use an authorized editor's authority;
+that change can replace its requester and require connected-app reauthorization.
+Follow the [executable-edit rules](/automation/cron-jobs/managing-jobs#conversational-management)
 or use the [ownership transfer and administrator account-recovery routes](/automation/cron-jobs/managing-jobs#control-ui-automations-page).
 
 If a tool policy disables automations in that chat, use **Edit** on the
