@@ -121,6 +121,10 @@ OpenClaw restores a backup and the log says where it saved yours.
 
 The same applies to `/home/node/.openclaw/workspace/AGENTS.md`.
 
+If your saved `openclaw.json` defines an agent with the ID `default`, replacing it switches you to
+the built-in `main` agent. The workspace stays the same, but sessions and other agent state under
+`/home/node/.openclaw/agents/default` are not used by `main`.
+
 ### Temporary storage
 
 `/tmp` must keep the sticky bit (mode `1777`), so keep the `gateway-tmp` setup if you change
