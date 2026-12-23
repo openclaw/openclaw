@@ -104,6 +104,7 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
     startedReplyLifecycle: false,
     blockTexts: [],
     accumulatedBlockTtsText: "",
+    sourceText: "",
     accumulatedFinalText: "",
     accumulatedDeliveredFinalText: "",
     pendingTranscriptOutcomes: [],
@@ -652,6 +653,13 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
   return {
     startReplyLifecycle: startReplyLifecycleOnce,
     deliver,
+    appendSourceText: (text: string) => {
+      state.sourceText += text;
+    },
+    // A non-whitespace sentinel: text on both sides of a tool call keeps the newline join.
+    markSourceBoundary: () => {
+      state.sourceText += "\0";
+    },
     flushBlockText: async () => {
       if (params.abortSignal?.aborted) {
         return;
@@ -682,7 +690,8 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
     },
     getAccumulatedBlockTtsText: () => state.accumulatedBlockTtsText,
     getAccumulatedTranscriptText: () =>
-      state.accumulatedFinalText || getAcpBlockTranscriptText(state.blockTexts, pendingBlockSource),
+      state.accumulatedFinalText ||
+      getAcpBlockTranscriptText(state.blockTexts, pendingBlockSource, false, state.sourceText),
     resolveAccumulatedDeliveredTranscriptText: async () => {
       await Promise.all(state.pendingTranscriptOutcomes);
       await Promise.all(
@@ -690,7 +699,7 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
       );
       return (
         state.accumulatedDeliveredFinalText ||
-        getAcpBlockTranscriptText(state.blockTexts, pendingBlockSource, true)
+        getAcpBlockTranscriptText(state.blockTexts, pendingBlockSource, true, state.sourceText)
       );
     },
     settleVisibleText: settleDirectVisibleText,

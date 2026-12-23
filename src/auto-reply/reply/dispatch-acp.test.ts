@@ -1538,9 +1538,74 @@ describe("tryDispatchAcpReplyCore", () => {
             : [{ kind: "final", text: "Second chunk." }]),
         ]);
       }
-      expectTranscript({ finalText: "First chunk.\nSecond chunk." });
+      expectTranscript({ finalText: "First chunk. Second chunk." });
     },
   );
+
+  const words = "word ".repeat(500).trim();
+  const beforeSplitWord = `${"a ".repeat(239)}un`;
+  const fenced = `\`\`\`ts\n${"const value = 1;\n".repeat(150)}\`\`\``;
+
+  it.each([
+    {
+      name: "an authored space",
+      deltas: ["First sentence. ", "Second sentence."],
+      expected: "First sentence. Second sentence.",
+    },
+    {
+      name: "an authored paragraph break",
+      deltas: ["First paragraph.\n\n", "Second paragraph."],
+      expected: "First paragraph.\n\nSecond paragraph.",
+    },
+    {
+      name: "a word split across blocks",
+      deltas: [beforeSplitWord, "believable."],
+      expected: `${beforeSplitWord}believable.`,
+    },
+    { name: "a space consumed by the block chunker", deltas: [words], expected: words },
+  ])("keeps $name in the live ACP transcript", async ({ deltas, expected }) => {
+    managerMocks.runTurn.mockImplementation(
+      async ({ onEvent }: { onEvent: (event: unknown) => Promise<void> }) => {
+        for (const text of deltas) {
+          await onEvent({ type: "text_delta", text, tag: "agent_message_chunk" });
+        }
+        await onEvent({ type: "done" });
+      },
+    );
+    const { dispatcher } = createDispatcher();
+
+    await runDispatch({ bodyForAgent: "reply", dispatcher, cfg: liveConfig(undefined) });
+
+    expect(vi.mocked(dispatcher.sendBlockReply).mock.calls.length).toBeGreaterThan(1);
+    expectTranscript({ finalText: expected });
+  });
+
+  it("keeps text on both sides of a tool call on separate transcript lines", async () => {
+    const before = `${"a ".repeat(240)}done.`;
+    managerMocks.runTurn.mockImplementation(
+      async ({ onEvent }: { onEvent: (event: unknown) => Promise<void> }) => {
+        await onEvent({ type: "text_delta", text: before, tag: "agent_message_chunk" });
+        await onEvent({ type: "tool_call", tag: "tool_call", toolCallId: "call-1", text: "run" });
+        await onEvent({ type: "text_delta", text: "Next.", tag: "agent_message_chunk" });
+        await onEvent({ type: "done" });
+      },
+    );
+    const { dispatcher } = createDispatcher();
+
+    await runDispatch({ bodyForAgent: "reply", dispatcher, cfg: liveConfig(undefined) });
+
+    expectTranscript({ finalText: `${before}\nNext.` });
+  });
+
+  it("keeps split code fences on separate transcript lines", async () => {
+    mockVisibleTextTurn(fenced);
+    const { dispatcher } = createDispatcher();
+
+    await runDispatch({ bodyForAgent: "reply", dispatcher, cfg: liveConfig(undefined) });
+
+    expect(vi.mocked(dispatcher.sendBlockReply).mock.calls.length).toBeGreaterThan(1);
+    expectTranscript({ finalText: expect.not.stringContaining("``````") });
+  });
 
   it.each([
     { captioned: false, stage: "text" },

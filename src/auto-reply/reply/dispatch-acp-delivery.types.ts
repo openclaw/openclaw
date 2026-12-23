@@ -43,6 +43,7 @@ export type AcpDispatchDeliveryState = {
   startedReplyLifecycle: boolean;
   blockTexts: AcpBlockText[];
   accumulatedBlockTtsText: string;
+  sourceText: string;
   accumulatedFinalText: string;
   accumulatedDeliveredFinalText: string;
   pendingTranscriptOutcomes: Promise<void>[];

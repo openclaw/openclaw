@@ -371,4 +371,32 @@ describe("createAcpDispatchDeliveryCoordinator", () => {
     expect(coordinator.applyRoutedCounts({ tool: 0, block: 0, final: 0 }).block).toBe(0);
     await expect(coordinator.resolveAccumulatedDeliveredTranscriptText()).resolves.toBe("");
   });
+
+  it("keeps the newline join across a marked source boundary", async () => {
+    const coordinator = await createCoordinator();
+    coordinator.appendSourceText("Let me check.");
+    coordinator.markSourceBoundary();
+    coordinator.appendSourceText("Done.");
+
+    await coordinator.deliver("block", { text: "Let me check." }, { skipTts: true });
+    await coordinator.deliver("block", { text: "Done." }, { skipTts: true });
+
+    expect(coordinator.getAccumulatedTranscriptText()).toBe("Let me check.\nDone.");
+  });
+
+  it("does not restore an undelivered block from the runtime stream", async () => {
+    deliveryMocks.routeReply
+      .mockResolvedValueOnce({ ok: true, delivered: true, messageId: "first" })
+      .mockResolvedValueOnce({ ok: true, delivered: false, suppressed: true });
+    const coordinator = await createRoutedCoordinator();
+    coordinator.appendSourceText("One. Two. Three.");
+
+    for (const text of ["One. ", "Two. ", "Three."]) {
+      await coordinator.deliver("block", { text }, { skipTts: true });
+    }
+
+    await expect(coordinator.resolveAccumulatedDeliveredTranscriptText()).resolves.toBe(
+      "One.\nThree.",
+    );
+  });
 });

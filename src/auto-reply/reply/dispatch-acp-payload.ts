@@ -90,6 +90,7 @@ export function getAcpBlockTranscriptText(
   blocks: AcpBlockText[],
   pendingBlockSource: BlockReplySource | undefined,
   confirmedOnly = false,
+  sourceText = "",
 ) {
   const deliveredSources = new Set(
     blocks.filter((block) => block.delivered).map((block) => block.source),
@@ -103,21 +104,41 @@ export function getAcpBlockTranscriptText(
       recoveredSources.delete(block.source);
     }
   }
-  return blocks
-    .flatMap((block) => {
-      const sourceConfirmed = block.source
-        ? (block.source.complete && deliveredSources.has(block.source)) ||
-          recoveredSources.has(block.source)
-        : block.delivered;
-      const text =
-        !confirmedOnly || sourceConfirmed
-          ? block.transcriptText
-          : block.delivered
-            ? block.payload.text
-            : undefined;
-      return text ? [text] : [];
-    })
-    .join("\n");
+  const fragments = blocks.flatMap((block) => {
+    const sourceConfirmed = block.source
+      ? (block.source.complete && deliveredSources.has(block.source)) ||
+        recoveredSources.has(block.source)
+      : block.delivered;
+    const text =
+      !confirmedOnly || sourceConfirmed
+        ? block.transcriptText
+        : block.delivered
+          ? block.payload.text
+          : undefined;
+    return text ? [text] : [];
+  });
+  return joinAcpTranscriptFragments(fragments, sourceText);
+}
+
+// Block boundaries are delivery cuts; only the runtime stream knows what separated them.
+function joinAcpTranscriptFragments(fragments: string[], sourceText: string) {
+  let joined = "";
+  let previousEnd: number | undefined;
+  let cursor = 0;
+  for (const [index, text] of fragments.entries()) {
+    const content = text.trim();
+    const start = content ? sourceText.indexOf(content, cursor) : -1;
+    const gap =
+      previousEnd !== undefined && start >= 0 ? sourceText.slice(previousEnd, start) : undefined;
+    if (gap !== undefined && !gap.trim()) {
+      joined = joined.trimEnd() + gap + content;
+    } else {
+      joined += index ? `\n${text}` : text;
+    }
+    previousEnd = start >= 0 ? start + content.length : undefined;
+    cursor = previousEnd ?? cursor;
+  }
+  return joined;
 }
 
 export function joinAcpBlockText(blocks: AcpBlockText[]) {
