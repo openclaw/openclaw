@@ -13,7 +13,7 @@ import { captureFullEnv } from "../../test-utils/env.js";
 import { withWorktreeMutationLease } from "./allocation.js";
 import { git } from "./git-fixture.test-support.js";
 import { retiredCheckoutRecordId } from "./orphan-paths.js";
-import { insertRegistryWorktree } from "./registry.js";
+import { insertRegistryWorktree, updateRegistryWorktree } from "./registry.js";
 import { isRetiredCheckoutDeletionPending } from "./removal-git.js";
 import {
   admitWorktreeRunLeaseInDatabase,
@@ -258,4 +258,18 @@ export async function materializeManagedWorktreeFixture(
 ): Promise<ManagedWorktreeRecord> {
   const { name, ...shared } = params;
   return (await materializeManagedWorktreeFixtures({ ...shared, names: [name] }))[0]!;
+}
+
+export async function expireRemovedWorktree(worktree: { id: string; path: string }) {
+  const parent = path.dirname(worktree.path);
+  for (const name of (await fs.readdir(parent).catch(ignoreMissingPath)) ?? []) {
+    if (retiredCheckoutRecordId(name) === worktree.id) {
+      await fs.rm(path.join(parent, name), { recursive: true, force: true });
+    }
+  }
+  await updateRegistryWorktree(process.env, worktree.id, {
+    removedAt: Date.now() - 31 * 24 * 60 * 60 * 1000 - 1,
+  });
+  const { ManagedWorktreeService: Service } = await import("./service.js");
+  await new Service().gc();
 }
