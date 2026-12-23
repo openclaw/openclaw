@@ -75,23 +75,25 @@ export async function planInstalledProviderSlots(params: {
       continue;
     }
     const providers = listPluginProviders(key, config, ids);
-    const candidates = await Promise.all(
-      agentDirs.map(async (agentDir) => {
-        const [candidate] = await resolveCapabilityModelCandidatesAsync({
+    const [first = [], ...rest] = await Promise.all(
+      agentDirs.map((agentDir) =>
+        resolveCapabilityModelCandidatesAsync({
           cfg: config,
           modelConfig: undefined,
           parseModelRef: parseGenerationModelRef,
           agentDir,
           listProviders: () => providers,
-        });
-        return candidate;
-      }),
+        }),
+      ),
     );
-    const ready = candidates.find((candidate) => candidate !== undefined);
-    if (
-      ready &&
-      candidates.some((other) => other?.provider !== ready.provider || other.model !== ready.model)
-    ) {
+    const ready = first.find((candidate) =>
+      rest.every((list) =>
+        list.some(
+          (other) => other.provider === candidate.provider && other.model === candidate.model,
+        ),
+      ),
+    );
+    if (!ready && [first, ...rest].some((list) => list.length)) {
       plans.push({
         slot: kind,
         guidance: `${tool} provider ${displayList(ids)} is not ready for every agent. ${path} is unchanged.`,
