@@ -489,7 +489,7 @@ suite.define(() => {
             .fill("Summarize the rate-limit fixture.");
           await page.getByRole("button", { name: "Send message", exact: true }).click();
           const descriptionPattern =
-            /is limiting requests to Fixture model until \d{1,2}:\d{2} [AP]M UTC\./u;
+            /is limiting requests to Fixture model until (?:\w{3} \d{1,2}, )?\d{1,2}:\d{2} [AP]M UTC\./u;
           const row = page.locator("[data-run-failure]").filter({ hasText: descriptionPattern });
           await row.waitFor({ timeout: 60_000 });
           expect(upstreamRequests).toBeGreaterThan(0);
