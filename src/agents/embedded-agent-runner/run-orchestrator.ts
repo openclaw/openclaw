@@ -40,10 +40,8 @@ import {
   promoteAdoptedTurnStagedInputsToUncertain,
   settleAdoptedContinuationTurnOnFinish,
 } from "../../state/continuation-settlement-boot.js";
-import {
-  getActiveContinuationTurnContext,
-  runWithAdoptedContinuationTurnContext,
-} from "../../state/continuation-turn-context.js";
+import { getActiveContinuationTurnContext } from "../../state/continuation-turn-context-store.js";
+import { runWithAdoptedContinuationTurnContext } from "../../state/continuation-turn-context.js";
 import { resolveUserPath } from "../../utils.js";
 import { readRunExecutionGrant } from "../admitted-run-context.js";
 import { narrowToolsAllowToSenderCeiling } from "../agent-command-execution-identity.js";

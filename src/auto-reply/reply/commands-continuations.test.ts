@@ -223,7 +223,7 @@ it("C13_item6_part5_adoptedWithoutReceipt_routes_through_canonical_claim_owner_a
   const { vi } = await import("vitest");
   const { openOpenClawAgentDatabase } = await import("../../state/openclaw-agent-db.js");
   const { runWithContinuationTurnContext } =
-    await import("../../state/continuation-turn-context.js");
+    await import("../../state/continuation-turn-context-store.js");
   const { settleManagedSystemEventsAfterTurnAdoption } =
     await import("./session-system-event-adoption.js");
   const db = openOpenClawAgentDatabase({ agentId: "main", env: process.env })

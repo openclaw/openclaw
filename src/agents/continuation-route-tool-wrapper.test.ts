@@ -8,10 +8,10 @@ import {
   claimContinuationEffectOperation,
   computeEffectPayloadDigest,
 } from "../state/continuation-effect-ledger.js";
+import { runWithContinuationTurnContext } from "../state/continuation-turn-context-store.js";
 import {
   ContinuationEffectBlockedError,
   runWithAdoptedContinuationTurnContext,
-  runWithContinuationTurnContext,
 } from "../state/continuation-turn-context.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db-lifecycle.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
