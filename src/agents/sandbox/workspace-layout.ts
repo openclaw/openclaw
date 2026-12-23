@@ -168,8 +168,9 @@ async function settleSandboxWorkspaceReplacement(
 }
 
 async function prepareManagedSandboxWorkspace(params: WorkspacePreparation) {
-  await createManagedSandboxWorkspaceDirectory(params);
-  const fileMigration = params.sharedFiles ? await migrateSharedWorkspaceFiles(params) : undefined;
+  const fileMigration = params.sharedFiles
+    ? await migrateSharedWorkspaceFiles(params)
+    : await createManagedSandboxWorkspaceDirectory(params);
   return async () => {
     await settleSandboxWorkspaceReplacement(params);
     if (fileMigration) {

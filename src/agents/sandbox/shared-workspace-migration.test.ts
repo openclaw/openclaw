@@ -2006,7 +2006,9 @@ it("keeps the registered workspace relevant after a recovery starts at another r
   expect(legacyExists).toBe(true);
 });
 
-it("automatically moves shared-root work through workspace admission", async () => {
+it.skipIf(
+  process.platform !== "linux" && !(process.platform === "darwin" && process.getuid?.() === 0),
+)("automatically moves shared-root work through workspace admission", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
   owner.assertCurrent();
   legacyExists = false;

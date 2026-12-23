@@ -82,8 +82,11 @@ OpenClaw prepares ordinary files from the old shared root in the new directory
 without overwriting existing files. Their paths inside
 the sandbox remain unchanged; host-side scripts using the old paths need to use
 the new directory. Private workspace directories, setup metadata, conflicting
-destination paths, and links whose original file target cannot be preserved remain in
-the old root. The migration receipt lists skipped paths for selective recovery.
+destination paths, directories whose access permissions cannot be preserved, and
+links whose original file target cannot be preserved remain in the old root.
+Doctor lists retained paths and where to recover any files you need. If the old
+root's permissions cannot be preserved, OpenClaw keeps its files in place and
+starts with the new shared directory.
 The migration does not inspect file contents for historical compromise, and a
 completed migration is not replayed.
 

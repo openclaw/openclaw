@@ -18,8 +18,79 @@ import {
 } from "./shared-workspace-files.js";
 
 const state = useSandboxRegistryState("shared-workspace-files-");
+const nativeDirectoryAccess =
+  process.platform === "linux" || (process.platform === "darwin" && process.getuid?.() === 0);
 
 afterEach(() => __setFsSafeTestHooksForTest(undefined));
+
+it("retains old files when directory access cannot be preserved and admits a fresh workspace", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  vi.stubEnv("FS_SAFE_NATIVE_MODE", "off");
+  const rootDir = path.join(state.root, "sandboxes");
+  const workspaceDir = path.join(rootDir, "shared-a4d26868");
+  await fs.mkdir(rootDir);
+  await fs.writeFile(path.join(rootDir, "notes.txt"), "shared work");
+  const original = await fs.stat(path.join(rootDir, "notes.txt"));
+  const params = { rootDir, workspaceDir, config: {}, assertCurrent: owner.assertCurrent };
+  await expect(migrateSharedWorkspaceFiles(params)).resolves.toEqual({
+    recovery: expect.stringContaining("existing workspace files remain"),
+  });
+  expect(await sharedWorkspaceFilesReady(params)).toBe(true);
+  expect(await fs.readdir(workspaceDir)).toEqual([]);
+  expect(await fs.stat(path.join(rootDir, "notes.txt"))).toMatchObject({
+    dev: original.dev,
+    ino: original.ino,
+  });
+  await fs.writeFile(path.join(workspaceDir, "new.txt"), "new work");
+  await expect(migrateSharedWorkspaceFiles(params)).resolves.toBeUndefined();
+  expect(await fs.readFile(path.join(workspaceDir, "new.txt"), "utf8")).toBe("new work");
+});
+
+it("prepares an empty shared workspace without requiring access-preservation support", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  vi.stubEnv("FS_SAFE_NATIVE_MODE", "off");
+  const rootDir = path.join(state.root, "sandboxes");
+  const workspaceDir = path.join(rootDir, "shared-a4d26868");
+  const params = { rootDir, workspaceDir, config: {}, assertCurrent: owner.assertCurrent };
+  await expect(migrateSharedWorkspaceFiles(params)).resolves.toEqual({ recovery: undefined });
+  expect(await sharedWorkspaceFilesReady(params)).toBe(true);
+  expect(await fs.readdir(workspaceDir)).toEqual([]);
+  expect(await sharedWorkspaceFilesRecoveryWarning(params)).toBeUndefined();
+});
+
+it.skipIf(!nativeDirectoryAccess).each(["root", "nested"] as const)(
+  "retains an existing %s with different access and leaves its contents unchanged",
+  async (directory) => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    const rootDir = path.join(state.root, "sandboxes");
+    const workspaceDir = path.join(rootDir, "shared-a4d26868");
+    const sourceDir = directory === "root" ? rootDir : path.join(rootDir, "team");
+    const targetDir = directory === "root" ? workspaceDir : path.join(workspaceDir, "team");
+    await fs.mkdir(sourceDir, { recursive: true });
+    await fs.mkdir(workspaceDir, { recursive: true });
+    await fs.mkdir(targetDir, { recursive: true });
+    await fs.chmod(sourceDir, 0o2770);
+    await fs.chmod(targetDir, 0o755);
+    await fs.writeFile(path.join(sourceDir, "notes.txt"), "shared work");
+    await fs.writeFile(path.join(targetDir, "existing.txt"), "keep");
+    const original = await fs.stat(targetDir);
+    const params = { rootDir, workspaceDir, config: {}, assertCurrent: owner.assertCurrent };
+    await migrateSharedWorkspaceFiles(params);
+    expect(await sharedWorkspaceFilesReady(params)).toBe(true);
+    expect(await fs.readFile(path.join(sourceDir, "notes.txt"), "utf8")).toBe("shared work");
+    expect(await fs.readdir(targetDir)).toEqual(["existing.txt"]);
+    expect(await fs.stat(targetDir)).toMatchObject({
+      dev: original.dev,
+      ino: original.ino,
+      uid: original.uid,
+      gid: original.gid,
+      mode: original.mode,
+    });
+    expect(await sharedWorkspaceFilesRecoveryWarning(params)).toContain(
+      directory === "root" ? "existing workspace files remain" : "team",
+    );
+  },
+);
 
 it("records the whole configured checkout as retained without moving or copying its contents", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
@@ -45,7 +116,7 @@ it("records the whole configured checkout as retained without moving or copying 
   const receipt = readLegacyMigrationReceiptFromDatabase(openOpenClawStateDatabase().db, key);
   expect(JSON.parse(receipt!.reportJson)).toMatchObject({ skipped: ["."] });
   expect(await sharedWorkspaceFilesRecoveryWarning(params)).toBe(
-    `Your configured workspace remains at ${await fs.realpath(rootDir)}. Recover any files needed by shared sandboxes into ${await fs.realpath(workspaceDir)}.`,
+    `Your existing workspace files remain at ${await fs.realpath(rootDir)}. Recover any files needed by shared sandboxes into ${await fs.realpath(workspaceDir)}.`,
   );
   await migrateSharedWorkspaceFiles({ ...params, config: {} });
   expect(await fs.readFile(path.join(rootDir, "README.md"), "utf8")).toBe("checkout");
@@ -69,11 +140,11 @@ it("loads omitted runtime config before deciding whether a shared root is an age
   expect(await fs.readFile(path.join(rootDir, "notes.txt"), "utf8")).toBe("keep in checkout");
   expect(await fs.readdir(workspaceDir)).toEqual([]);
   expect(await sharedWorkspaceFilesRecoveryWarning(params)).toContain(
-    `configured workspace remains at ${await fs.realpath(rootDir)}`,
+    `existing workspace files remain at ${await fs.realpath(rootDir)}`,
   );
 });
 
-it("moves ordinary shared files once without copying or exposing private workspaces", async () => {
+it.skipIf(!nativeDirectoryAccess)("moves files without exposing private workspaces", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
   const rootDir = path.join(state.root, "sandboxes");
   const workspaceDir = path.join(rootDir, "shared-a4d26868");
@@ -143,8 +214,12 @@ it("moves ordinary shared files once without copying or exposing private workspa
   await expect(fs.lstat(path.join(rootDir, "notes", "work.txt"))).rejects.toMatchObject({
     code: "ENOENT",
   });
-  await expect(fs.lstat(path.join(rootDir, "large.dat"))).rejects.toMatchObject({ code: "ENOENT" });
-  await expect(fs.lstat(path.join(rootDir, "shortcut"))).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(fs.lstat(path.join(rootDir, "large.dat"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+  await expect(fs.lstat(path.join(rootDir, "shortcut"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
   expect(await fs.readFile(path.join(rootDir, "conflict"), "utf8")).toBe("old");
   expect(await fs.readFile(path.join(rootDir, "conflicting-shortcut"), "utf8")).toBe("old");
   await expect(fs.lstat(path.join(workspaceDir, "conflicting-shortcut"))).rejects.toMatchObject({
@@ -174,7 +249,7 @@ it("moves ordinary shared files once without copying or exposing private workspa
   });
 });
 
-it("resumes interrupted moves without replaying or replacing published files", async () => {
+it.skipIf(!nativeDirectoryAccess)("resumes interrupted moves without replacement", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
   const rootDir = path.join(state.root, "sandboxes");
   const workspaceDir = path.join(rootDir, "shared-a4d26868");
@@ -208,7 +283,7 @@ it("resumes interrupted moves without replaying or replacing published files", a
   await expect(fs.lstat(path.join(rootDir, "b.txt"))).rejects.toMatchObject({ code: "ENOENT" });
 });
 
-it.each(["EXDEV", "EBUSY"] as const)(
+it.skipIf(!nativeDirectoryAccess).each(["EXDEV", "EBUSY"] as const)(
   "retains and records %s files without a copy fallback",
   async (code) => {
     using owner = acquireSandboxGatewayOwner(state.root);

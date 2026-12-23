@@ -68,7 +68,7 @@ it.each([false, true])(
   "reports an intentionally retained checkout without retrying it (fix: %s)",
   async (shouldRepair) => {
     const recovery =
-      "Your configured workspace remains at /test/checkout. Recover any files needed by shared sandboxes into /test/checkout/shared-a4d26868.";
+      "Your existing workspace files remain at /test/checkout. Recover any files needed by shared sandboxes into /test/checkout/shared-a4d26868.";
     mocks.inspect.mockResolvedValue([]);
     mocks.recovery.mockResolvedValue([recovery]);
     expect(await checkSharedSandboxWorkspaceRepairPending({}, { shouldRepair })).toBe("none");

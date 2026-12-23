@@ -45,6 +45,10 @@ vi.mock("../exec-defaults.js", () => ({
 }));
 
 const state = useSandboxRegistryState("sandbox-workspace-repair-");
+const nativeDirectoryAccess =
+  process.platform === "linux" || (process.platform === "darwin" && process.getuid?.() === 0);
+const sharedFile = (rootDir: string, filename: string) =>
+  path.join(rootDir, ...(nativeDirectoryAccess ? ["shared-a4d26868"] : []), filename);
 const shared = (workspaceRoot: string) => ({
   mode: "all" as const,
   scope: "shared" as const,
@@ -84,6 +88,34 @@ beforeEach(() => {
   });
   mocks.markReady.mockReset().mockResolvedValue(undefined);
 });
+
+it.skipIf(!nativeDirectoryAccess).each(["root", "nested"] as const)(
+  "preserves group-write and setgid access through shared %s workspace repair",
+  async (directory) => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    const rootDir = path.join(state.root, "sandboxes");
+    const workspaceDir = path.join(rootDir, "shared-a4d26868");
+    const sourceDir = directory === "root" ? rootDir : path.join(rootDir, "team");
+    const targetDir = directory === "root" ? workspaceDir : path.join(workspaceDir, "team");
+    await fs.mkdir(sourceDir, { recursive: true });
+    await fs.chmod(sourceDir, 0o2770);
+    await fs.writeFile(path.join(sourceDir, "notes.txt"), "shared work");
+    const original = await fs.stat(sourceDir);
+    await expect(
+      runSharedSandboxWorkspaceRepair({
+        config: { agents: { defaults: { sandbox: shared(rootDir) } } },
+        assertCurrent: owner.assertCurrent,
+      }),
+    ).resolves.toMatchObject({ pending: false, repaired: 1, warnings: [] });
+    expect(await fs.readFile(path.join(targetDir, "notes.txt"), "utf8")).toBe("shared work");
+    const prepared = await fs.stat(targetDir);
+    expect({ uid: prepared.uid, gid: prepared.gid, mode: prepared.mode & 0o7777 }).toEqual({
+      uid: original.uid,
+      gid: original.gid,
+      mode: original.mode & 0o7777,
+    });
+  },
+);
 
 it("prepares shared roots in bounded passes and skips completed work", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
@@ -136,8 +168,10 @@ it("prepares shared roots in bounded passes and skips completed work", async () 
   });
   expect(mocks.retire).toHaveBeenCalledTimes(2);
   for (const root of roots) {
-    await expect(fs.lstat(path.join(root, "report"))).rejects.toMatchObject({ code: "ENOENT" });
-    expect(await fs.readFile(path.join(root, "shared-a4d26868", "report"), "utf8")).toBe(root);
+    if (nativeDirectoryAccess) {
+      await expect(fs.lstat(path.join(root, "report"))).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    expect(await fs.readFile(sharedFile(root, "report"), "utf8")).toBe(root);
   }
   expect(mocks.markReady.mock.calls.map(([root]) => root)).toEqual(roots);
   expect(await fs.readFile(path.join(privateDir, "secret"), "utf8")).toBe("private");
@@ -195,9 +229,7 @@ it("protects every private exclusion in bounded passes before retiring runtimes"
     expect(await fs.readFile(path.join(rootDir, "custom-private", "secret"), "utf8")).toBe(
       "private",
     );
-    expect(await fs.readFile(path.join(rootDir, "shared-a4d26868", "report"), "utf8")).toBe(
-      rootDir,
-    );
+    expect(await fs.readFile(sharedFile(rootDir, "report"), "utf8")).toBe(rootDir);
   }
 });
 
@@ -326,9 +358,7 @@ it("repairs healthy roots after a discovery failure while retaining every privat
   ).toMatchObject({ repaired: 1, warnings: [] });
   expect(await fs.readFile(path.join(privateDir, "secret"), "utf8")).toBe("private");
   for (const rootDir of roots) {
-    expect(await fs.readFile(path.join(rootDir, "shared-a4d26868", "report"), "utf8")).toBe(
-      rootDir,
-    );
+    expect(await fs.readFile(sharedFile(rootDir, "report"), "utf8")).toBe(rootDir);
   }
 });
 
@@ -440,7 +470,7 @@ it.each([
     });
     expect(await inspectSharedSandboxWorkspaceRepair(config)).toEqual([]);
     expect(await inspectSharedSandboxWorkspaceFileRecovery(config)).toEqual([
-      expect.stringContaining(`configured workspace remains at ${await fs.realpath(rootDir)}`),
+      expect.stringContaining(`existing workspace files remain at ${await fs.realpath(rootDir)}`),
     ]);
   },
 );
@@ -543,9 +573,7 @@ it("discovers a recorded managed shared root after changing to private scope", a
   expect(
     await runSharedSandboxWorkspaceRepair({ config, assertCurrent: owner.assertCurrent }),
   ).toMatchObject({ repaired: 1, warnings: [] });
-  expect(await fs.readFile(path.join(workspaceRoot, "shared-a4d26868", "report"), "utf8")).toBe(
-    "shared",
-  );
+  expect(await fs.readFile(sharedFile(workspaceRoot, "report"), "utf8")).toBe("shared");
 });
 
 it("starts retention only for the root prepared in the current bounded pass", async () => {
@@ -720,9 +748,7 @@ it.each([
       state: "completed",
       remaining: 0,
     });
-    expect(await fs.readFile(path.join(rootDir, "shared-a4d26868", "shared-report"), "utf8")).toBe(
-      "shared",
-    );
+    expect(await fs.readFile(sharedFile(rootDir, "shared-report"), "utf8")).toBe("shared");
     expect(await fs.readFile(path.join(prepared.workspaceDir, "private-secret"), "utf8")).toBe(
       "private",
     );
