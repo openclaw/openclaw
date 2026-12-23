@@ -415,7 +415,7 @@ openclaw update repair --channel beta
 | `--timeout <seconds>`                            | Override each phase deadline. By default Doctor has none, plugin updates get 20 minutes, and other phases scale with database size.                    |
 | `--yes`                                          | Skip prompts. Does not accept capability changes.                                                                                                      |
 | `--accept-capabilities`                          | Accept reviewed plugin capability changes for this run.                                                                                                |
-| `--no-restart`                                   | Accepted for parity. Repair still restores a Gateway that it or the update stopped.                                                                    |
+| `--no-restart`                                   | No effect. Repair always restarts a Gateway that it stopped itself.                                                                    |
 
 An invalid `--channel` exits 1 and changes nothing. With `--json`, it returns `ok: false` and `error.type: "cli_error"`.
 
@@ -423,7 +423,7 @@ An invalid `--channel` exits 1 and changes nothing. With `--json`, it returns `o
 
 Repair finishes an interrupted update. It runs `openclaw doctor --fix`, syncs tracked plugins, and reinstalls missing plugin files, which needs registry access. It does not install a new core package. Use the same profile, state overrides, and account as the failed update.
 
-It stops the managed Gateway, then restarts and verifies it, even when Doctor fails. It also starts a Gateway that the update stopped (`restart: true`), but not one you stopped.
+It stops the managed Gateway, then restarts and verifies it, even when Doctor fails. It also starts a Gateway that the update stopped (`restart: true`), but not one you stopped. After a failed update from an older version, the Gateway can stay stopped. If repair succeeded, run `openclaw gateway start`.
 
 If only a stale history row remains, repair marks it `failed` / `abandoned` and leaves the service alone (`reconciledRuns`, `status: "ok"`, `mode: "repair"`, `restart: false`).
 
