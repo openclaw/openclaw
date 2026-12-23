@@ -197,8 +197,7 @@ function escapeXml(value) {
 }
 
 // oxlint-disable-next-line eslint/no-control-regex -- XML 1.0 excludes these control characters.
-const INVALID_XML_CHARACTERS =
-  /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ud800-\udfff\ufffe\uffff]/gu;
+const INVALID_XML_CHARACTERS = /[\u0000-\u0008\u000e-\u001f\ud800-\udfff\ufffe\uffff]/gu;
 
 function wrapText(text, maxChars) {
   const caption = stripVTControlCharacters(text).replace(INVALID_XML_CHARACTERS, "");
