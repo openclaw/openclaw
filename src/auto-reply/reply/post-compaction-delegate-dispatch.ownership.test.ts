@@ -33,13 +33,11 @@ vi.mock("../../config/sessions/session-accessor.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../config/sessions/session-accessor.js")>();
   return {
     ...actual,
-    loadSessionEntryWithOwnerAbsence: (
-      ...args: Parameters<typeof actual.loadSessionEntryWithOwnerAbsence>
-    ) => {
+    loadSessionEntry: (...args: Parameters<typeof actual.loadSessionEntry>) => {
       if (mainThreadOwnerRead.refuse) {
         throw new Error("PostgreSQL connections must run in a worker");
       }
-      return actual.loadSessionEntryWithOwnerAbsence(...args);
+      return actual.loadSessionEntry(...args);
     },
   };
 });

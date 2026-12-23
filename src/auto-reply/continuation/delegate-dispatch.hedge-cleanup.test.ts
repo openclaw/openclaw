@@ -101,11 +101,6 @@ vi.mock("../../config/sessions/session-accessor.js", async (importOriginal) => (
   ...(await importOriginal<typeof import("../../config/sessions/session-accessor.js")>()),
   loadSessionEntry: ({ sessionKey }: { sessionKey: string }) =>
     chargedEntries.get(sessionKey) ?? loadOwnerSession(sessionKey),
-  loadSessionEntryWithOwnerAbsence: ({ sessionKey }: { sessionKey: string }) => {
-    const entry: Record<string, unknown> | undefined =
-      chargedEntries.get(sessionKey) ?? loadOwnerSession(sessionKey);
-    return { entry, ownerAbsent: entry !== undefined && !entry.owner };
-  },
   updateSessionEntry: async (
     { sessionKey }: { sessionKey: string },
     update: (entry: Record<string, unknown>) => Promise<object | null> | object | null,
@@ -115,6 +110,15 @@ vi.mock("../../config/sessions/session-accessor.js", async (importOriginal) => (
     const next = patch ? { ...entry, ...patch } : entry;
     chargedEntries.set(sessionKey, next);
     return next;
+  },
+}));
+
+vi.mock("../../config/sessions/session-entry-read-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../config/sessions/session-entry-read-runtime.js")>()),
+  readSessionEntryWithOwnerAbsenceInWorker: async ({ sessionKey }: { sessionKey: string }) => {
+    const entry: Record<string, unknown> | undefined =
+      chargedEntries.get(sessionKey) ?? loadOwnerSession(sessionKey);
+    return { entry, ownerAbsent: entry !== undefined && !entry.owner };
   },
 }));
 

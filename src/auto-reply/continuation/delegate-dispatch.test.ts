@@ -44,17 +44,6 @@ vi.mock("../../config/sessions/session-accessor.js", async (importOriginal) => (
     const store = loadSessionStoreForRecoveryMock(storePath);
     return store[sessionKey];
   },
-  loadSessionEntryWithOwnerAbsence: ({
-    sessionKey,
-    storePath,
-  }: {
-    sessionKey: string;
-    storePath: string;
-  }) => {
-    const store = loadSessionStoreForRecoveryMock(storePath);
-    const entry = store[sessionKey] as Record<string, unknown> | undefined;
-    return { entry, ownerAbsent: entry !== undefined && !entry.owner };
-  },
   updateSessionEntry: async (
     { sessionKey, storePath }: { sessionKey: string; storePath: string },
     update: (
@@ -88,6 +77,21 @@ vi.mock("../../config/sessions/session-accessor.js", async (importOriginal) => (
     recoveryStoreByPath.set(storePath, store);
     store[sessionKey] = persisted;
     return persisted;
+  },
+}));
+
+vi.mock("../../config/sessions/session-entry-read-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../config/sessions/session-entry-read-runtime.js")>()),
+  readSessionEntryWithOwnerAbsenceInWorker: async ({
+    sessionKey,
+    storePath,
+  }: {
+    sessionKey: string;
+    storePath: string;
+  }) => {
+    const store = loadSessionStoreForRecoveryMock(storePath);
+    const entry = store[sessionKey] as Record<string, unknown> | undefined;
+    return { entry, ownerAbsent: entry !== undefined && !entry.owner };
   },
 }));
 

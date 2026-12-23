@@ -133,20 +133,24 @@ vi.mock("../../config/sessions/session-accessor.js", async (importOriginal) => {
     ...actual,
     loadSessionEntry: ({ sessionKey, storePath }: { sessionKey: string; storePath: string }) =>
       loadRecoverySessionEntry(storePath, sessionKey),
-    loadSessionEntryWithOwnerAbsence: ({
-      sessionKey,
-      storePath,
-    }: {
-      sessionKey: string;
-      storePath: string;
-    }) => {
-      const entry = loadRecoverySessionEntry(storePath, sessionKey);
-      return { entry, ownerAbsent: entry !== undefined && !entry.owner };
-    },
     updateSessionEntry: writeEntry,
     patchSessionEntryCore: writeEntry,
   };
 });
+
+vi.mock("../../config/sessions/session-entry-read-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../config/sessions/session-entry-read-runtime.js")>()),
+  readSessionEntryWithOwnerAbsenceInWorker: async ({
+    sessionKey,
+    storePath,
+  }: {
+    sessionKey: string;
+    storePath: string;
+  }) => {
+    const entry = loadRecoverySessionEntry(storePath, sessionKey);
+    return { entry, ownerAbsent: entry !== undefined && !entry.owner };
+  },
+}));
 
 vi.mock("../../logging/subsystem.js", async (importOriginal) => {
   const record =

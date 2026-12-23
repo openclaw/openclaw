@@ -16,11 +16,15 @@ vi.mock("../../config/sessions/session-accessor.js", async (importOriginal) => (
     sessionId: `session-${sessionKey}`,
     lifecycleRevision: "revision-1",
   }),
-  loadSessionEntryWithOwnerAbsence: ({ sessionKey }: { sessionKey: string }) => ({
+  updateSessionEntry: vi.fn(async () => null),
+}));
+
+vi.mock("../../config/sessions/session-entry-read-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../config/sessions/session-entry-read-runtime.js")>()),
+  readSessionEntryWithOwnerAbsenceInWorker: async ({ sessionKey }: { sessionKey: string }) => ({
     entry: { sessionId: `session-${sessionKey}`, lifecycleRevision: "revision-1" },
     ownerAbsent: true,
   }),
-  updateSessionEntry: vi.fn(async () => null),
 }));
 
 vi.mock("../../infra/session-delivery-queue-storage.js", async (importOriginal) => ({
