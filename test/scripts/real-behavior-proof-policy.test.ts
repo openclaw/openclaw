@@ -127,13 +127,20 @@ describe("real-behavior-proof-policy", () => {
     expect(evaluation.missingSections).toEqual(["What Problem This Solves"]);
   });
 
+  it("accepts the current template once the author describes the problem and test result", () => {
+    const body = blankTemplateBody
+      .replace("## What Problem This Solves", "## What Problem This Solves\n\nChat lost my place.")
+      .replace("## How It Was Tested", "## How It Was Tested\n\nScrolled up and kept my place.");
+    expect(evaluatePullRequestContext({ pullRequest: externalPr(body) }).status).toBe("passed");
+  });
+
   it("does not accept the untouched current template", () => {
     const evaluation = evaluatePullRequestContext({
       pullRequest: externalPr(blankTemplateBody),
     });
 
     expect(evaluation.status).toBe("missing");
-    expect(evaluation.missingSections).toEqual(["What Problem This Solves", "Evidence"]);
+    expect(evaluation.missingSections).toEqual(["What Problem This Solves", "How It Was Tested"]);
   });
 
   it("does not accept sections hidden by an unclosed HTML comment", () => {
@@ -142,7 +149,7 @@ describe("real-behavior-proof-policy", () => {
     });
 
     expect(evaluation.status).toBe("missing");
-    expect(evaluation.missingSections).toEqual(["What Problem This Solves", "Evidence"]);
+    expect(evaluation.missingSections).toEqual(["What Problem This Solves", "How It Was Tested"]);
   });
 
   it("accepts literal HTML comments inside fenced evidence", () => {
@@ -171,7 +178,7 @@ describe("real-behavior-proof-policy", () => {
     });
 
     expect(evaluation.status).toBe("missing");
-    expect(evaluation.missingSections).toEqual(["What Problem This Solves", "Evidence"]);
+    expect(evaluation.missingSections).toEqual(["What Problem This Solves", "How It Was Tested"]);
   });
 
   it("does not accept legacy fields hidden by HTML comments", () => {
@@ -189,7 +196,7 @@ describe("real-behavior-proof-policy", () => {
     });
 
     expect(evaluation.status).toBe("missing");
-    expect(evaluation.missingSections).toEqual(["What Problem This Solves", "Evidence"]);
+    expect(evaluation.missingSections).toEqual(["What Problem This Solves", "How It Was Tested"]);
   });
 
   it("accepts legacy behavior fields while open PRs still use the old template", () => {
@@ -239,7 +246,7 @@ describe("real-behavior-proof-policy", () => {
     expect(labelsForPullRequestContext(evaluation)).toEqual([]);
   });
 
-  it("uses the latest Evidence section when duplicates exist", () => {
+  it("uses the latest testing section across current and previous headings", () => {
     const validProof = proofBody(
       [
         "Terminal transcript:",
@@ -259,16 +266,18 @@ describe("real-behavior-proof-policy", () => {
     });
     const laterInvalid = evaluatePullRequestContext({
       pullRequest: externalPr(
-        [validProof, "## Evidence", "<!-- Add the most useful validation evidence. -->"].join(
-          "\n\n",
-        ),
+        [
+          validProof,
+          "## How It Was Tested",
+          "<!-- Add the most useful validation evidence. -->",
+        ].join("\n\n"),
       ),
     });
 
     expect(laterValid.status).toBe("passed");
     expect(labelsForPullRequestContext(laterValid)).toEqual([]);
     expect(laterInvalid.status).toBe("missing");
-    expect(laterInvalid.missingSections).toEqual(["Evidence"]);
+    expect(laterInvalid.missingSections).toEqual(["How It Was Tested"]);
   });
 
   it("accepts source PR proof when explicit gaps live in out-of-scope follow-ups", () => {

@@ -387,7 +387,7 @@ function hasMostlyBlankTemplate(body) {
     (hasLegacyTemplateIntro && legacyEmptyFields >= 3 && emptyClosingRef) ||
     (hasNewTemplateIntro &&
       !hasAuthoredPullRequestSection("What Problem This Solves", body) &&
-      !hasAuthoredPullRequestSection("Evidence", body))
+      !hasAuthoredPullRequestSection("How It Was Tested", body))
   );
 }
 

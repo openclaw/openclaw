@@ -291,7 +291,10 @@ function extractMarkdownSections(headingRegex, body = "") {
  * @param {string} [body]
  */
 export function hasAuthoredPullRequestSection(heading, body = "") {
-  const headingPattern = new RegExp(`^#{2,6}\\s+${escapeRegExp(heading)}\\b[^\\n]*$`, "im");
+  const headingPattern =
+    heading === "How It Was Tested"
+      ? /^#{2,6}\s+(?:How It Was Tested|Evidence)\b[^\n]*$/im
+      : new RegExp(`^#{2,6}\\s+${escapeRegExp(heading)}\\b[^\\n]*$`, "im");
   return !isMissingValue(extractMarkdownSections(headingPattern, body).at(-1) ?? "");
 }
 
@@ -386,7 +389,7 @@ export function evaluatePullRequestContext({ pullRequest } = {}) {
   const hasLegacyProblem = !isMissingValue(
     extractFieldValue(latestLegacyProof, legacyProofFields.problem),
   );
-  const hasAuthoredEvidence = hasAuthoredPullRequestSection("Evidence", body);
+  const hasAuthoredEvidence = hasAuthoredPullRequestSection("How It Was Tested", body);
   const hasLegacyEvidence = !isMissingValue(
     extractFieldValue(latestLegacyProof, legacyProofFields.evidence),
   );
@@ -395,14 +398,12 @@ export function evaluatePullRequestContext({ pullRequest } = {}) {
     missingSections.push("What Problem This Solves");
   }
   if (!hasAuthoredEvidence && !hasLegacyEvidence) {
-    missingSections.push("Evidence");
+    missingSections.push("How It Was Tested");
   }
   if (missingSections.length > 0) {
-    return result(
-      "missing",
-      `External PRs must include authored ${missingSections.join(" and ")} sections.`,
-      { missingSections },
-    );
+    return result("missing", `Add your own description under ${missingSections.join(" and ")}.`, {
+      missingSections,
+    });
   }
   return result("passed", "External PR includes problem context and evidence.");
 }

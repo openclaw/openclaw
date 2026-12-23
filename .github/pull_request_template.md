@@ -3,8 +3,11 @@ Optional linked context:
 Add a visible `Closes #<issue-number>` or `Related: #<issue-number>` line
 below this comment.
 
-Write for someone who uses OpenClaw but has not read the code. The title and
-opening problem statement should make sense without the diff or linked issue.
+Write for users, maintainers and contributors scanning open PRs. Make the
+whole description understandable without reading the diff or following a link.
+Use plain language. Omit review-bot instructions, scores, commit lists and
+internal workflow notes. Describe private examples without naming private
+repositories, linking to them or exposing identifying details.
 
 Required PR title:
 type: <what changes for the person affected>
@@ -39,28 +42,31 @@ For features, preventive changes, or internal work, name the task or risk
 that prompted the change without inventing an incident.
 -->
 
+## What Changed
+
+<!--
+Describe what OpenClaw does differently now. Use a concrete before-and-after
+example if it helps. Mention a design choice only when it explains a tradeoff
+readers would otherwise miss.
+-->
+
 ## User Impact
 
 <!--
-What can the affected person do or expect after this change? Name any required
-action and material risk, including breaking changes or migrations. For internal
-work, describe the workflow outcome and say when there is no user-visible change.
+What can people do now? Call out any steps they need to take, compatibility
+changes, risks or limits. For internal work, describe whose workflow changes
+and how. If nothing changes for users, say so.
 -->
 
-## Why This Change Was Made
+## How It Was Tested
 
 <!--
-Why address the problem this way? Explain the decision the diff can't show.
-For example, why remove the instructions from an error but keep the check that
-refused the call? Mention an alternative only if it helps explain that choice.
--->
+What did you try, what happened, and what remains unverified? For a fix,
+describe how the original failure behaved before and after the change.
+Keep the results that help readers judge the change. Link longer public
+logs or recordings after removing sensitive details. If you only inspected
+the code or ran automated tests, say so.
 
-## Evidence
-
-<!--
-Say what you checked, what you observed, and what remains unknown. If you did
-not exercise the affected behavior, say so. Report inspection, focused tests,
-and CI only for what they showed; a planned check is not a result. Keep gaps
-visible and link long output. For visual changes, follow the PR visual-proof standard:
+For visual changes, follow the PR visual-proof standard:
 https://github.com/openclaw/openclaw/blob/main/.agents/skills/openclaw-pr-maintainer/references/media.md#pr-visual-proof
 -->

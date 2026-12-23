@@ -74,7 +74,7 @@ Run relevant tests.
 Commit with conventional message.
 Push to PUSH_REMOTE.
 Open PR against SOURCE_REPO BASE_BRANCH.
-PR body: What Problem This Solves + Why This Change Was Made + User Impact + Evidence + visible Fixes SOURCE_REPO#<n>.
+Follow the target repository’s PR template. For OpenClaw, use What Problem This Solves, What Changed, User Impact and How It Was Tested. Include a visible Fixes SOURCE_REPO#<n>.
 Report PR URL or failure reason.
 Deliver that terminal result as specified in the worker prompt.
 ```

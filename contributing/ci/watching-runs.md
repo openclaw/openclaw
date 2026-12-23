@@ -285,7 +285,8 @@ only; it does not execute code from the contributor branch.
 
 The gate applies to PR authors who are not repository owners, members,
 collaborators, or bots. It passes when the PR body contains authored
-`What Problem This Solves` and `Evidence` sections. Evidence can be a focused
+`What Problem This Solves` and `How It Was Tested` sections. The previous
+`Evidence` heading still works. Evidence can be a focused
 test, CI result, screenshot, recording, terminal output, live observation,
 redacted log, or artifact link. The body provides intent and useful validation;
 reviewers inspect the code, tests, and CI to assess correctness.

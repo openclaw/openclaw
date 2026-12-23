@@ -90,8 +90,11 @@ checkouts without adding fork workflows, labels, or repository configuration.
 
 ### Report the actual review
 
-In the PR's **Evidence** section, name the tool, reviewed base and head or local
-change snapshot, effective priority or coverage, outcome, and remaining findings.
+Keep the PR description focused on the change and its validation. Record the
+review tool, reviewed range or snapshot, coverage, outcome and unresolved
+findings in the review record. If readers need those details, link a public
+review or summarize them in the discussion. Describe any remaining risk in
+the PR itself.
 A smoke run, filtered result, failed run, or incomplete review is not a clean
 review of the complete change. Describe unavailable tools and remaining gaps
 instead of claiming success. Never switch tools to hide findings or bypass a refusal.
@@ -196,7 +199,7 @@ next-step checklist for the PR.
    link, current status, and the specific question or remaining evidence.
 
 Keep the PR body current. Comments help with discussion, but the PR
-description is the durable summary maintainers and automation revisit.
+description should stand on its own for maintainers and contributors.
 
 `status: ⏳ waiting on author` means the next action is with the PR author:
 update the branch, PR description, proof, or reply with the missing context
