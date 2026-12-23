@@ -9,6 +9,10 @@ import { deleteOrphanedTranscriptIndexRowsInTransaction } from "../config/sessio
 import { deriveDeliveryQueueRetentionColumns } from "../infra/delivery-queue-retention-columns.js";
 import { countFailedDeliveryQueueEntriesInDatabase } from "../infra/delivery-queue-sqlite.kernel.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
+import {
+  deleteExpiredPluginStateEntries,
+  PLUGIN_STATE_EXPIRY_BATCH_ROWS,
+} from "../plugin-state/plugin-state-store.kernel.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import { observeQueries, explainQueryPlan } from "../test-utils/sqlite-query-plan.test-support.js";
 import {
@@ -278,6 +282,41 @@ describe("sqlite hot query plans", () => {
       ["ingress", "pending"],
       ["idx_channel_ingress_pending"],
     );
+  });
+
+  it("scopes plugin-state expiry cleanup to the target namespace without an outer scan", () => {
+    const { db } = stateDatabase();
+    db.exec(`WITH RECURSIVE gen(i) AS (
+        VALUES(1) UNION ALL SELECT i + 1 FROM gen WHERE i < 50000
+      )
+      INSERT INTO plugin_state_entries
+        SELECT 'plugin' || (i % 50), 'ns' || (i % 9), CAST(i AS TEXT), '{}', i, NULL FROM gen;
+      INSERT INTO plugin_state_entries VALUES ('unrelated', 'any', 'dead', '{}', 1, 5);
+      ANALYZE;`);
+    const captured: Array<{ params: SQLInputValue[]; plan: string; sql: string }> = [];
+    {
+      using _ = observeQueries(/^delete .*plugin_state_entries/i, (sql, params) => {
+        captured.push({ sql, params, plan: explainQueryPlan(db, sql, params) });
+      });
+      expect(
+        deleteExpiredPluginStateEntries(db, 100, { pluginId: "plugin1", namespace: "ns1" }),
+      ).toBe(0);
+    }
+    expect(captured).toHaveLength(1);
+    const cleanup = expectDefined(captured[0], "captured plugin-state expiry cleanup delete");
+    expect(cleanup.params).toEqual([
+      "plugin1",
+      "ns1",
+      100,
+      "plugin1",
+      "ns1",
+      PLUGIN_STATE_EXPIRY_BATCH_ROWS,
+    ]);
+    expect(cleanup.sql).toMatch(
+      /^delete from "plugin_state_entries" where "plugin_id" = \? and "namespace" = \? and "entry_key" in \(select "entry_key" from "plugin_state_entries" /i,
+    );
+    expect(cleanup.plan).toMatch(/SEARCH plugin_state_entries .*\(plugin_id=\? AND namespace=\?/);
+    expect(cleanup.plan).not.toContain("SCAN plugin_state_entries");
   });
 
   it("keeps the reply-target delivery lookup on the partial reply index", () => {
