@@ -175,6 +175,9 @@ describe("ReefMessageFlow delivery receipts", () => {
       await flow.processEntries([receiptEntry(receipt)]);
       await expect(send(id)).resolves.toBe(id);
     }
+    const { config } = flow.options;
+    flow.options.config = { ...config, guard: { ...config.guard!, policyVersion: "v2" } };
+    await expect(send(ids[0]!)).resolves.toBe(ids[0]);
     expect(relay.sendEnvelope).toHaveBeenCalledTimes(2);
   });
 

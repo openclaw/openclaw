@@ -248,9 +248,6 @@ export function runReefOutboundOperation(
           })
         : [];
     let resumed = candidates[0];
-    if (!input.resumeReview && resumed && resumed.key !== proposal.approvalDigest) {
-      return { kind: "review-expired" };
-    }
     if (resumed && (input.resumeReview || resumed.value.approved === true)) {
       const saved = findReefProposal(
         tx,
@@ -270,6 +267,9 @@ export function runReefOutboundOperation(
       resumed = candidates.find(({ key }) => key === saved?.digest);
       expiresAt = saved?.expiresAt;
     } else if (input.cursor && !input.approveDigest) {
+      return { kind: "review-expired" };
+    }
+    if (!input.resumeReview && resumed && resumed.key !== proposal.approvalDigest) {
       return { kind: "review-expired" };
     }
     const id = resumed?.value.review.id ?? input.id;
