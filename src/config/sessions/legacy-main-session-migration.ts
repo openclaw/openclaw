@@ -617,6 +617,7 @@ async function migrateLegacyMainSessionKeysInternal(
             : {}),
           env,
           ownerAgentId,
+          stores: [destination, ...resolved.stores],
         });
         outcome.quarantinedKeys = repaired.quarantinedKeys;
         if (repaired.resolved) {

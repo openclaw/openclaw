@@ -1,4 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { migrateLegacyMainSessionKeys } from "../config/sessions/legacy-main-session-migration.js";
+import {
+  databasePath,
+  readClaim,
+  seedClaim,
+} from "../config/sessions/legacy-main-session-migration.test-support.js";
 import {
   replaceSessionEntrySync,
   listCanonicalSessionRepairFacts,
@@ -15,6 +21,7 @@ import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-re
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
 import { repairCanonicalSessionKeys } from "./doctor-session-canonical-keys.test-support.js";
 import { createCanonicalRepairFixture } from "./doctor-session-repair-fixture.test-support.js";
@@ -35,6 +42,47 @@ function withFixture(
 }
 
 describe("doctor canonical session-key repair", () => {
+  it.each(["the process profile", "a caller-selected profile"])(
+    "keeps recovery sessions from a former agent directory distinct in %s",
+    async (profile) => {
+      await withStateDirEnv("openclaw-doctor-former-recovery-", async ({ stateDir }) => {
+        const cfg = { agents: { entries: { scribe: {} } } };
+        const env = { ...process.env, OPENCLAW_AGENT_DIR: undefined };
+        const claim = (directory: string, key: string) => ({
+          databaseAgentId: "scribe",
+          databasePath: databasePath(stateDir, directory),
+          key,
+        });
+        const current = claim("scribe", "agent:scribe:chat");
+        const occupied = claim("scribe", "agent:scribe:legacy-main-conflict-1");
+        const divergent = claim("former", "agent:main:chat");
+        seedClaim({ ...current, entry: { sessionId: "current", updatedAt: 300 } });
+        seedClaim({ ...occupied, entry: { sessionId: "earlier-recovery", updatedAt: 200 } });
+        seedClaim({ ...divergent, entry: { sessionId: "historical", updatedAt: 100 } });
+        const expected = [readClaim(current), readClaim(occupied), readClaim(divergent)];
+        closeOpenClawAgentDatabasesForTest();
+
+        await withEnvAsync(
+          profile === "a caller-selected profile"
+            ? { OPENCLAW_STATE_DIR: `${stateDir}-process` }
+            : {},
+          async () => {
+            await expect(
+              migrateLegacyMainSessionKeys({ cfg, env, mode: "doctor-fix" }),
+            ).resolves.toMatchObject({ complete: true });
+            await repairCanonicalSessionKeys({ apply: true, cfg, env });
+          },
+        );
+
+        expect(
+          [current, occupied, claim("scribe", "agent:scribe:legacy-main-conflict-2")].map(
+            readClaim,
+          ),
+        ).toEqual(expected);
+      });
+    },
+  );
+
   it("keeps an unchanged main-key contract read-only and persists a changed key", async () => {
     await withFixture(async ({ cfg, env, scope, database, expectRepair }) => {
       const { storePath } = scope();

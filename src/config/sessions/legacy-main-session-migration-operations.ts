@@ -157,10 +157,12 @@ function migrateClaimsInPlace(params: {
 
 async function deleteExpectedClaim(
   claim: SessionClaim,
+  env: NodeJS.ProcessEnv,
   commitGuard?: () => void,
 ): Promise<boolean> {
   const result = await deleteSessionEntryLifecycle({
     commitGuard,
+    env,
     agentId: claim.store.databaseAgentId,
     archiveTranscript: false,
     deleteTranscriptWithoutArchive: true,
@@ -251,7 +253,7 @@ async function deleteCopiedClaims(params: {
     };
     assertCopied();
     for (const claim of sources) {
-      if (!(await deleteExpectedClaim(claim, assertCopied))) {
+      if (!(await deleteExpectedClaim(claim, params.env, assertCopied))) {
         return claim;
       }
     }
@@ -270,6 +272,7 @@ function quarantineClaim(params: {
   claim: SessionClaim;
   env: NodeJS.ProcessEnv;
   ownerAgentId: string;
+  stores: readonly PhysicalStore[];
 }): Promise<string | undefined> {
   return mutateLegacySessionClaims(
     {
@@ -292,7 +295,17 @@ function quarantineClaim(params: {
       let quarantineKey: string;
       for (let index = 1; ; index += 1) {
         const candidate = `agent:${params.ownerAgentId}:legacy-main-conflict-${index}`;
-        if (!readExactSessionEntryRow(database, candidate)) {
+        const occupiedElsewhere = params.stores.some((store) => {
+          if (samePhysicalStore(store, params.claim.store)) {
+            return false;
+          }
+          const result = withOpenClawAgentDatabaseReadOnly(
+            (other) => readExactSessionEntryRow(other, candidate) !== undefined,
+            { agentId: store.databaseAgentId, env: params.env, path: store.path },
+          );
+          return result.found && result.value;
+        });
+        if (!occupiedElsewhere && !readExactSessionEntryRow(database, candidate)) {
           quarantineKey = candidate;
           break;
         }
@@ -425,6 +438,7 @@ export async function repairDivergentClaims(params: {
   destinationCanonical?: SessionClaim;
   env: NodeJS.ProcessEnv;
   ownerAgentId: string;
+  stores: readonly PhysicalStore[];
 }): Promise<{ quarantinedKeys: string[]; resolved: boolean }> {
   const winner = params.destinationCanonical ?? freshestClaim(params.claims);
   if (!params.destinationCanonical) {
@@ -481,6 +495,7 @@ export async function repairDivergentClaims(params: {
       claim,
       env: params.env,
       ownerAgentId: params.ownerAgentId,
+      stores: params.stores,
     });
     if (!quarantineKey) {
       return { quarantinedKeys, resolved: false };

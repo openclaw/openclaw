@@ -31,6 +31,7 @@ export type CanonicalSessionCandidate = {
   agentId: string;
   canonicalKey: string;
   entry: SessionEntry;
+  env: NodeJS.ProcessEnv;
   expectedEntry: SessionEntry;
   ownerEvidenceOnly: boolean;
   sessionKey: string;
@@ -82,6 +83,7 @@ function collectCanonicalSessionCandidateFacts(
   const inventory = stores.flatMap((target) =>
     listCanonicalSessionRepairFacts({
       agentId: target.agentId,
+      env: params.env,
       storePath: target.storePath,
     }).map((inventoryFact) => {
       const { canonicalOwnerSessionKey, sessionKey } = inventoryFact;
@@ -173,6 +175,7 @@ function collectCanonicalSessionCandidateFacts(
         {
           agentId: target.agentId,
           canonicalKey,
+          env: params.env,
           inventoryFact,
           lineageRepairRequired:
             parentSessionKey !== inventoryFact.parentSessionKey ||
@@ -210,7 +213,7 @@ export function resolveCanonicalSessionDestination(params: {
   return {
     agentId,
     storePath,
-    sqlitePath: resolveTargetSqlitePath({ agentId, storePath }),
+    sqlitePath: resolveTargetSqlitePath({ agentId, storePath }, params.env),
   };
 }
 
