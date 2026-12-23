@@ -116,7 +116,7 @@ const enCron = {
       autoDisabledTitle: "Automatically stopped",
       reauthorizationRequired: "Reauthorization required",
       reauthorizationNotice:
-        "Reauthorization required. Recreate the automation from a fresh authenticated Codex turn using the account that should run it. If its recorded session and account are still authorized for the current requester, ask Codex there to save the tool permissions again.",
+        "Reauthorization required. Recreate the automation from a fresh authenticated turn using the account that should run it. If its recorded session and account are still authorized for the current requester, ask the agent there to save the tool permissions again.",
       causeUnknown:
         "There’s no error message here. Check Activity history to see if the run is listed.",
       nextRun: "Next run is scheduled for {time}.",
