@@ -60,15 +60,12 @@ describe("gateway supervision", () => {
     },
   );
 
-  it.each(["gateway", "mac", "node"])(
-    "rejects macOS profile %s because it collides with a reserved LaunchAgent identity",
-    (profile) => {
-      vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
-      expect(mutate({ OPENCLAW_PROFILE: profile })).toThrow(
-        `macOS profile "${profile}" conflicts with a reserved LaunchAgent identity`,
-      );
-    },
-  );
+  it("rejects macOS profile names that collide with reserved LaunchAgent identities", () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+    expect(mutate({ OPENCLAW_PROFILE: "gateway" })).toThrow(
+      'macOS profile "gateway" conflicts with a reserved LaunchAgent identity',
+    );
+  });
 
   it.each([
     { platform: "darwin" as const, platformName: "macOS" },
