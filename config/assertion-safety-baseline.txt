@@ -1086,7 +1086,7 @@ src/agents/embedded-agent-runner/run/attempt.model-diagnostic-observation.ts	1
 src/agents/embedded-agent-runner/run/context-recovery-state.ts	2
 src/agents/embedded-agent-runner/run/helpers.ts	2
 src/agents/embedded-agent-runner/run/images.ts	6
-src/agents/embedded-agent-runner/run/incomplete-turn-recovery.ts	2
+src/agents/embedded-agent-runner/run/incomplete-turn-recovery.ts	1
 src/agents/embedded-agent-runner/run/message-transform-stream-wrapper.ts	2
 src/agents/embedded-agent-runner/run/recovery-message-action-capability.ts	1
 src/agents/embedded-agent-runner/run/session-prompt-state.ts	1
@@ -2224,7 +2224,6 @@ src/worker/node-workspace-protocol.ts	1
 src/worker/worker-connection-frames.ts	2
 src/worker/worker-process.ts	1
 src/worker/workspace-rsync-receiver.ts	1
-ui/src/app-navigation.ts	1
 ui/src/app-routes.ts	1
 ui/src/app/app-shell-chrome.ts	2
 ui/src/app/app-shell-gateway.ts	1
