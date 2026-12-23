@@ -275,8 +275,8 @@ export function wrapAnthropicProviderStream(ctx: ProviderWrapStreamFnContext): S
   );
   return createAnthropicHostedWebSearchWrapper(
     createAnthropicThinkingPrefillWrapper(wrapped),
+    ctx.nativeWebSearchAllowedByToolPolicy,
     ({ model }) =>
-      ctx.nativeWebSearchAllowedByToolPolicy !== false &&
       resolveNativeWebSearch({
         config: ctx.config,
         provider: model.provider,

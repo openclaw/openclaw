@@ -279,9 +279,13 @@ type HostedSearchPredicate = NonNullable<
 
 export function createAnthropicHostedWebSearchWrapper(
   baseStreamFn: StreamFn | undefined,
+  admitted: boolean | undefined,
   shouldPatch: HostedSearchPredicate,
 ): StreamFn {
   const underlying = baseStreamFn ?? streamSimple;
+  if (admitted !== true) {
+    return underlying;
+  }
   const hostedType = "web_search_20250305";
   return (
     model,

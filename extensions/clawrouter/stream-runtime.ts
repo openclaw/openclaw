@@ -247,7 +247,6 @@ export function wrapClawRouterStream(
     return restoreClawRouterResponseModel(response, model);
   };
   const canSearch = ({ model }: { model: Parameters<StreamFn>[0] }) =>
-    ctx.nativeWebSearchAllowedByToolPolicy !== false &&
     resolveNativeWebSearch({
       config: ctx.config,
       provider: model.provider,
@@ -256,8 +255,15 @@ export function wrapClawRouterStream(
       baseUrl: model.baseUrl,
       modelParams: model.params,
     });
-  const messagesSearch = createAnthropicHostedWebSearchWrapper(routedStream, canSearch);
-  const responsesSearch = createOpenAIHostedWebSearchWrapper(routedStream, canSearch);
+  const messagesSearch = createAnthropicHostedWebSearchWrapper(
+    routedStream,
+    ctx.nativeWebSearchAllowedByToolPolicy,
+    canSearch,
+  );
+  const responsesSearch = createOpenAIHostedWebSearchWrapper(
+    routedStream,
+    (input) => ctx.nativeWebSearchAllowedByToolPolicy !== false && canSearch(input),
+  );
   return (model, context, options) =>
     (model.api === "anthropic-messages" ? messagesSearch : responsesSearch)(
       model,

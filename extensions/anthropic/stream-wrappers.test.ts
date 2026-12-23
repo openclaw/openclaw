@@ -103,17 +103,30 @@ describe("anthropic stream wrappers", () => {
   const hosted = { name: "web_search", type: "web_search_20250305" };
 
   it("puts one versioned server tool on the Messages request and preserves local fetch", () => {
-    expect(captureStream({ payload: { tools: [fetch, managed] } }).payload?.tools).toEqual([
-      fetch,
-      hosted,
-    ]);
+    expect(
+      captureStream({
+        policy: { nativeWebSearchAllowedByToolPolicy: true },
+        payload: { tools: [fetch, managed] },
+      }).payload?.tools,
+    ).toEqual([fetch, hosted]);
   });
 
   it("does not add or admit search on a tool-free Messages model", () => {
     const allowed = new Set<string>();
     const options = { apiKey: "fixture", openclawCodeModeAllowedHostedToolTypes: allowed };
-    const { payload } = captureStream({ model: { compat: { supportsTools: false } }, options });
+    const { payload } = captureStream({
+      model: { compat: { supportsTools: false } },
+      policy: { nativeWebSearchAllowedByToolPolicy: true },
+      options,
+    });
     expect(payload).not.toHaveProperty("tools");
+    expect(allowed.size).toBe(0);
+  });
+
+  it("does not admit hosted search for a utility request without a chat search grant", () => {
+    const allowed = new Set<string>();
+    const options = { apiKey: "fixture", openclawCodeModeAllowedHostedToolTypes: allowed };
+    expect(captureStream({ options }).payload).not.toHaveProperty("tools");
     expect(allowed.size).toBe(0);
   });
 
@@ -122,7 +135,12 @@ describe("anthropic stream wrappers", () => {
     { config: { tools: { web: { search: { provider: "brave" } } } } },
     { config: { tools: { web: { search: { enabled: false } } } } },
   ])("does not add the hosted tool when policy opts out (%j)", (policy) => {
-    expect(captureStream({ policy, payload: { tools: [fetch] } }).payload?.tools).toEqual([fetch]);
+    expect(
+      captureStream({
+        policy: { nativeWebSearchAllowedByToolPolicy: true, ...policy },
+        payload: { tools: [fetch] },
+      }).payload?.tools,
+    ).toEqual([fetch]);
   });
 
   it("composes the anthropic provider stream chain from extra params", () => {
@@ -253,7 +271,7 @@ describe("anthropic stream wrappers", () => {
     });
 
     expect(captured.headers?.["anthropic-beta"] ?? "").not.toContain("fast-mode");
-    expect(captured.payload).toEqual({ tools: [hosted] });
+    expect(captured.payload).toEqual({});
   });
 });
 

@@ -443,6 +443,7 @@ it.each([
 it.each([
   ["wrapStreamFn", true, undefined, true, true],
   ["wrapStreamFn", false, undefined, false, true],
+  ["wrapStreamFn", undefined, undefined, false, true],
   ["wrapStreamFn", true, { enabled: false }, false, true],
   ["wrapStreamFn", true, { provider: "brave" }, false, true],
   ["wrapStreamFn", true, undefined, false, false],
@@ -693,6 +694,7 @@ it("replays hosted Messages blocks with the routed transcript identity and the u
       const wrapped = provider.wrapStreamFn?.({
         provider: "clawrouter",
         modelId,
+        nativeWebSearchAllowedByToolPolicy: true,
         streamFn: streamSimple,
       });
       if (!wrapped) {

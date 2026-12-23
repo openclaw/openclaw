@@ -89,7 +89,7 @@ it.each([true, false])(
       return stream;
     };
     const guarded = createCodexNativeWebSearchWrapper(
-      createAnthropicHostedWebSearchWrapper(base, () => admitted),
+      createAnthropicHostedWebSearchWrapper(base, admitted, () => true),
       { codeModeToolSurfaceEnabled: true, nativeWebSearchAllowedByToolPolicy: admitted },
     );
     await guarded(
