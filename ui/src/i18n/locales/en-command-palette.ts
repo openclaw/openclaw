@@ -47,6 +47,7 @@ const enCommandPalette = {
       navigation: en.palette.categories.navigation,
       skills: "Skills",
       messages: "In messages",
+      related: "Related chats",
       more: "More results",
     },
     items: {

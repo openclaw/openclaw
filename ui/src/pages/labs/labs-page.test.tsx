@@ -170,6 +170,13 @@ describe("LabsPage", () => {
       hostDesktop({ enabled: true, managed: false, port: 5908, passwordFile: "/tmp/vnc-password" }),
       hostEnabled(false),
     ],
+    [
+      "Local embeddings",
+      "localEmbeddings",
+      true,
+      {},
+      { agents: { defaults: { experimental: { localEmbeddings: true } } } },
+    ],
     ["Speech bubbles", "chatBubbles", true, {}, experimental({ chatBubbles: true })],
     ["Audio recordings", "audioRecordings", true, {}, experimental({ audioRecordings: true })],
     [

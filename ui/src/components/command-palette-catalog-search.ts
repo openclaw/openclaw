@@ -48,6 +48,7 @@ export type CommandPaletteItem = {
     | "navigation"
     | "chats"
     | "archived"
+    | "related"
     | "more"
     | "messages";
   action: string;
@@ -77,6 +78,7 @@ const CATEGORY_LABEL_KEYS = new Map([
   ["settings", "palette.items.settings"],
   ["chats", "sessionsView.title"],
   ["archived", "palette.archived"],
+  ["related", "palette.categories.related"],
   ["more", "palette.categories.more"],
   ["messages", "palette.categories.messages"],
 ]);
@@ -214,6 +216,7 @@ export function mergeCommandPaletteItems(
     ...sessions("archived"),
     ...commands.more,
     ...sessions("messages"),
+    ...sessions("related"),
   ];
 }
 

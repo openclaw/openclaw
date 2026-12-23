@@ -16,6 +16,11 @@ const enLabs = {
       unavailable: "Couldn’t load this setting. Reconnect or refresh to try again.",
       refresh: "Refresh configuration",
     },
+    localEmbeddings: {
+      title: "Local embeddings",
+      description:
+        "Find related chats across languages when word search finds nothing. Plugins can also compare text locally. First use downloads a 76 MB model to the computer running OpenClaw.",
+    },
     usageRankedToolIndex: {
       title: "Usage-ranked tool index",
       description:

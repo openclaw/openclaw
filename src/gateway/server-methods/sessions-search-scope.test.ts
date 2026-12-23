@@ -28,6 +28,7 @@ import * as transcriptSearch from "../../config/sessions/session-transcript-sear
 import * as sessionTargets from "../../config/sessions/targets-runtime.js";
 import { timedMessageEvent } from "../../config/sessions/transcript-message.test-support.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { localEmbeddings } from "../../embeddings/local.js";
 import { getSessionRowSelectionMetrics } from "../../infra/gateway-work-metrics.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
@@ -670,6 +671,58 @@ test("scope search reaches beyond 200 sessions and four agents with bounded matc
     expect(result.payload?.sessions).toHaveLength(1);
     expect(result.payload).not.toHaveProperty("indexing");
     expect(result.payload).not.toHaveProperty("truncated");
+  });
+});
+
+test("only ranks accessible chats while the local embeddings lab is enabled", async () => {
+  await withSearchState(async () => {
+    const owner = ensureProfileForEmail("title-reader@example.test").id;
+    const context = requestContext({
+      agents: { entries: { main: {} } },
+    });
+    setRuntimeConfigSnapshot(context.getRuntimeConfig());
+    const key = await seed("main", "faucet", owner, "How do I fix a slow leak?", {
+      label: "Leaking faucet",
+    });
+    await seed("main", "private", "other", "Faucet repair", { visibility: "draft" });
+    const rank = vi
+      .spyOn(localEmbeddings, "search")
+      .mockResolvedValue({ hits: [{ index: 0, score: 0.8 }] });
+    const lookup = vi.spyOn(transcriptSearch, "searchSessionTranscripts");
+    const request = {
+      query: "dripping tap",
+      scope: { ...paletteScope, relatedChats: true as const },
+    };
+    const disabled = await search(context, identifiedClient(owner), request);
+    expect(disabled.payload).toEqual({ results: [], sessions: [] });
+    expect(rank).not.toHaveBeenCalled();
+    const enabled = requestContext({
+      agents: { entries: { main: {} }, defaults: { experimental: { localEmbeddings: true } } },
+    });
+    setRuntimeConfigSnapshot(enabled.getRuntimeConfig());
+    const result = await search(enabled, identifiedClient(owner), request);
+    expect(result.ok, result.error?.message).toBe(true);
+    expect(rank.mock.calls[0]?.[0]).toMatchObject({
+      documents: [{ title: "Leaking faucet", text: "How do I fix a slow leak?" }],
+      limit: 5,
+      minScore: 0.3244,
+    });
+    expect(result.payload?.sessions?.map((row) => row.key)).toEqual([key]);
+    rank.mockImplementationOnce(async () => {
+      const scope = resolveSqliteTranscriptScope({
+        agentId: "main",
+        sessionKey: key,
+        sessionId: "main-faucet",
+      });
+      runOpenClawAgentWriteTransaction(
+        (database) => replaceSqliteTranscriptEventsInTransaction(database, scope, []),
+        { agentId: "main" },
+      );
+      return { hits: [{ index: 0, score: 0.8 }] };
+    });
+    const cleared = await search(enabled, identifiedClient(owner), request);
+    expect(cleared.payload?.sessions).toEqual([]);
+    expect(lookup).not.toHaveBeenCalled();
   });
 });
 

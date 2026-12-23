@@ -273,13 +273,25 @@ export function buildCommandPaletteSessionItems(params: {
     .filter(({ found }) => found)
     .toSorted(exactThenRecent)
     .slice(0, ARCHIVED_SESSION_RESULT_LIMIT)
-    .map<CommandPaletteItem>(({ row, label }) => ({
-      id: `session-${row.key}`,
-      label,
-      icon: "messageSquare",
-      category: "archived",
-      action: `${SESSION_ACTION_PREFIX}${row.key}`,
-      session: row,
-    }));
+    .map(({ row, label }) => chatItem(row, label, "archived"));
   return [...live, ...archived];
+}
+
+export function relatedChatItems(rows: readonly GatewaySessionRow[]) {
+  return rows.map((row) => chatItem(row, resolveSessionDisplayName(row.key, row), "related"));
+}
+
+function chatItem(
+  row: GatewaySessionRow,
+  label: string,
+  category: "related" | "archived",
+): CommandPaletteItem {
+  return {
+    id: `session-${row.key}`,
+    label,
+    icon: "messageSquare",
+    category,
+    action: `${SESSION_ACTION_PREFIX}${row.key}`,
+    session: row,
+  };
 }

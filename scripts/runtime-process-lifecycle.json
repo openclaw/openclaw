@@ -123,6 +123,14 @@
       "memory": { "scope": "worker-heap", "expectedMiB": 96 }
     }
   },
+  "localEmbeddings": {
+    "sharedEncoder": {
+      "owner": "src/embeddings/local.ts",
+      "start": "lazy",
+      "retire": "Exit after two idle seconds once indexing completes. Stop when the experiment is disabled or the Gateway shuts down.",
+      "memory": { "scope": "process-rss", "expectedMiB": 128 }
+    }
+  },
   "mcpLoopbackStdioBridge": {
     "acpTurnTools": {
       "owner": "src/mcp/loopback-stdio-bridge-config.ts",

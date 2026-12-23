@@ -85,6 +85,7 @@ export type RuntimeLogger = {
 export type PluginRuntimeCore = {
   version: string;
   readonly capabilities?: readonly string[];
+  embeddings?: import("../../embeddings/local.js").LocalEmbeddings;
   decisions: import("../../decisions/runtime-types.js").DecisionRuntimeV2;
   config: {
     current: {

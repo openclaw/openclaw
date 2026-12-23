@@ -91,6 +91,7 @@ export function projectPublicConfig(config: OpenClawConfig): Record<string, unkn
             verboseDefault: defaults.verboseDefault,
             experimental: {
               decisionAssistance: defaults.experimental?.decisionAssistance,
+              localEmbeddings: defaults.experimental?.localEmbeddings,
               usageRankedToolIndex: defaults.experimental?.usageRankedToolIndex,
             },
             subagents: { model: defaults.subagents?.model },

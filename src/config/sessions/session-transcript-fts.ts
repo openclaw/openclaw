@@ -339,3 +339,57 @@ export function selectSessionTranscriptFtsRows(db: EngineConnection, sessionId: 
     )
     .orderBy("rowid");
 }
+
+export function readSearchOpenings(
+  db: EngineConnection,
+  sessions: readonly { sessionKey: string; sessionId: string }[],
+) {
+  const kysely = getNodeSqliteKysely<
+    TranscriptFtsDatabase &
+      Pick<
+        DB,
+        "session_windows" | "session_transcript_index_state" | "session_transcript_cold_archives"
+      >
+  >(db);
+  const read = prepareSqliteQuerySync<
+    { sessionId: string; sessionKey: string },
+    { text: string | null; role: string | null }
+  >(db, (parameter) =>
+    kysely
+      .selectFrom("session_transcript_fts")
+      .select(["role", "text"])
+      .where(
+        "rowid",
+        "in",
+        kysely
+          .selectFrom("session_transcript_fts_rows as f")
+          .innerJoin("session_windows as w", "w.session_id", "f.session_id")
+          .leftJoin("session_transcript_index_state as s", "s.session_id", "w.session_id")
+          .leftJoin("session_transcript_cold_archives as c", "c.session_id", "w.session_id")
+          .where(
+            "w.session_key",
+            "=",
+            parameter((row) => row.sessionKey),
+          )
+          .where(
+            "w.session_id",
+            "=",
+            parameter((row) => row.sessionId),
+          )
+          .where("c.session_id", "is", null)
+          .where("s.needs_rebuild", "=", 0)
+          .select("f.id")
+          .orderBy("f.id")
+          .limit(2),
+      )
+      .orderBy("rowid"),
+  );
+  return sessions.map((session) => {
+    const { rows } = read(session);
+    return rows
+      .filter((row) => row.role === "user" || row.role === "assistant")
+      .map((row) => row.text?.slice(0, 1024))
+      .filter(Boolean)
+      .join("\n");
+  });
+}

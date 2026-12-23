@@ -15,6 +15,11 @@ export const LAB_FEATURES = (
     },
     {
       ...BOOLEAN_GATE,
+      id: "localEmbeddings",
+      configPath: ["agents", "defaults", "experimental", "localEmbeddings"],
+    },
+    {
+      ...BOOLEAN_GATE,
       id: "usageRankedToolIndex",
       configPath: ["agents", "defaults", "experimental", "usageRankedToolIndex"],
     },

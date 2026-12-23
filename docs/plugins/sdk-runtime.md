@@ -434,6 +434,30 @@ The harness host's `preparedEnvironment()` returns non-secret execution facts. W
 
 ## Other helpers
 
+<a id="local-embeddings" />
+
+**Local embeddings.** With **Settings → Labs → Local embeddings** on, the host can rank text across languages locally.
+Pass only documents the caller can read. Check access again before showing a result.
+
+```ts
+const result = await api.runtime.embeddings?.search({
+  query,
+  documents: pages.map(({ title, body }) => ({ title, text: body })),
+  limit: 5,
+  signal,
+});
+```
+
+Each hit has an `index` into the supplied array and a cosine `score`. Choose
+`minScore` for your own data. The call waits for the supplied documents to be indexed.
+Keep keyword results if the capability is absent or returns `null`.
+
+For a single vector use `api.runtime.embeddings?.embed(text, { signal })`.
+Compare only vectors with the same returned model identity. Split long pages into
+short passages. This implementation keeps the first 511 tokens and the last one
+when an input exceeds 512 tokens. The service shares a local worker across
+callers and never reads a plugin's data on its own.
+
 <a id="decision-model-runtime" />
 
 **Decision model runtime.** `api.runtime.decisions` is an optional capability for small typed Choice, ordered Score, and Boolean-probability batches. See [decision models](/plugins/sdk-overview/capabilities#decision-models-contract-version-1).

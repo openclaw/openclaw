@@ -47,6 +47,7 @@ import { CommandPaletteModes, paletteDraftShape } from "./command-palette-mode.t
 import {
   buildCommandPaletteSessionItems,
   listCommandPaletteSessions,
+  relatedChatItems,
   searchPaletteWords,
   SESSION_SEARCH_SCOPE,
   type PaletteSessionListSource,
@@ -699,6 +700,7 @@ export class CommandPaletteState {
         }
       }
       let transcriptResult = await transcriptSearch;
+      const canFindRelatedChats = transcriptResult?.relatedChatsAvailable;
       let archivedRows: typeof visibleRows | undefined;
       const buildItems = () =>
         buildCommandPaletteSessionItems({
@@ -744,6 +746,38 @@ export class CommandPaletteState {
         listed && !transcriptResult?.results.length && !transcriptResult?.sessions?.length
           ? listed
           : buildItems();
+      if (
+        canFindRelatedChats &&
+        !this.sessionItems.length &&
+        !this.sessionSearchPartial &&
+        !this.sessionSearchIndexing
+      ) {
+        const archived = await reads.archived;
+        if (isCurrent() && archived && !archived.sessions.length && !this.sessionItems.length) {
+          let retryMs = 1500;
+          while (isCurrent()) {
+            const related = await searchVisibleSessionTranscripts({
+              client,
+              query: search,
+              listOptions: SESSION_SEARCH_SCOPE,
+              relatedChats: true,
+              isCurrent,
+            }).catch(() => null);
+            if (!isCurrent() || !related) {
+              break;
+            }
+            this.sessionItems = relatedChatItems(related.sessions ?? []);
+            if (!related.indexing) {
+              break;
+            }
+            this.changed();
+            await new Promise<void>((resolve) => {
+              globalThis.setTimeout(resolve, retryMs);
+            });
+            retryMs = Math.min(retryMs * 2, 12000);
+          }
+        }
+      }
     } catch (error) {
       if (isCurrent()) {
         this.sessionSearchFailed = true;

@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { ApplicationContext } from "../app/context.ts";
@@ -543,6 +544,40 @@ describe("CommandPalette search", () => {
     pressKey(paletteInput(palette), "ArrowDown");
     await palette.updateComplete;
     expect(query('[role="option"][aria-selected="true"]')?.textContent).toContain("Needle Bravo");
+  });
+
+  it("labels related chats only on misses and ignores a late reply after an exact match", async () => {
+    const exact = createSessionResult("agent:main:tap", "Dripping tap");
+    const stale = createDeferred<typeof exact>();
+    const extra = vi.fn().mockResolvedValueOnce(exact).mockReturnValue(stale.promise);
+    const { palette, context, query } = await mountSearch({
+      methods: ["sessions.search"],
+      request: (method, params) => {
+        if (method !== "sessions.search") {
+          return { models: [] };
+        }
+        if (isRecord(params) && isRecord(params.scope) && params.scope.relatedChats) {
+          return extra();
+        }
+        return { results: [], sessions: [], truncated: true, relatedChatsAvailable: true };
+      },
+    });
+    context.sessions.list = async (options) =>
+      options?.search === "dripping tap" && !options.archivedFilter
+        ? exact
+        : { ...exact, count: 0, sessions: [] };
+    await searchPalette(palette, "leaky fixture");
+    expect(query(".cmd-palette__group-label")?.textContent).toContain("Related chats");
+    expect(findPaletteOption(palette, "Dripping tap")).toBeDefined();
+    await searchPalette(palette, "leaking faucet");
+    expect(extra).toHaveBeenCalledTimes(2);
+    await searchPalette(palette, "dripping tap");
+    stale.resolve(createSessionResult("agent:main:old", "Old result"));
+    await settlePalette(palette, 0);
+    expect(extra).toHaveBeenCalledTimes(2);
+    expect(findPaletteOption(palette, "Dripping tap")).toBeDefined();
+    expect(query(".cmd-palette__group-label")?.textContent).not.toContain("Related chats");
+    expect(findPaletteOption(palette, "Old result")).toBeUndefined();
   });
 
   it.each(["titles", "messages"])(

@@ -237,6 +237,7 @@ type SessionTitleFieldsWorkerInput = {
 
 type SessionSearchTitlesWorkerInput = {
   kind: "session-search-titles";
+  opening?: true;
   database: { agentId: string; path: string };
   env: NodeJS.ProcessEnv;
   sessions: readonly { sessionKey: string; sessionId: string }[];

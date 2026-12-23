@@ -13,6 +13,7 @@ export async function searchVisibleSessionTranscripts(params: {
   query: string;
   listOptions: SessionListOptions;
   isCurrent?: () => boolean;
+  relatedChats?: true;
 }): Promise<VisibleSessionTranscriptSearchResult> {
   if (params.isCurrent && !params.isCurrent()) {
     return { results: [], sessions: [] };
@@ -30,6 +31,6 @@ export async function searchVisibleSessionTranscripts(params: {
   return params.client.request<VisibleSessionTranscriptSearchResult>("sessions.search", {
     query: params.query,
     limit: 25,
-    scope,
+    scope: params.relatedChats ? { ...scope, relatedChats: true } : scope,
   });
 }

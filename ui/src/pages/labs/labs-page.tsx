@@ -250,7 +250,9 @@ export function LabsPage() {
                           ? "desktop.host.enabled"
                           : props.feature.id === "openclawId"
                             ? "gateway.openclawId.enabled"
-                            : "cloudWorkers.desktop"
+                            : props.feature.id === "localEmbeddings"
+                              ? "agents.defaults.experimental.localEmbeddings"
+                              : "cloudWorkers.desktop"
             }
             title={props.feature.title()}
             checked={checked()}

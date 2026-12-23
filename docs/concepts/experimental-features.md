@@ -21,13 +21,14 @@ All [plugin APIs](/plugins/sdk-overview#api-stability) are also experimental, bu
 | This computer’s desktop | `desktop.host.enabled`                                                  | You want to watch or control the Gateway host through its VNC or Screen Sharing server                                            | [Desktop](/gateway/configuration-reference#desktop)                                                        |
 | OpenClaw ID             | `gateway.openclawId.enabled`                                            | You want to open this claw from your other devices through OpenClaw ID, without opening a port                                    | [OpenClaw ID remote access](#openclaw-id-remote-access)                                                    |
 | Speech bubbles          | `gateway.controlUi.experimental.chatBubbles`                            | You want to try conversation bubbles and compact activity; Home defaults on while the lab is enabled                              | [Chat](/web/control-ui/chat)                                                                               |
+| Local embeddings        | `agents.defaults.experimental.localEmbeddings`                          | Find chats by meaning when word search finds nothing                                                                              | [Local embeddings](#local-embeddings)                                                                      |
 | Usage-ranked tool index | `agents.defaults.experimental.usageRankedToolIndex`                     | You want frequently and recently used tools to take priority in bounded prompt indexes                                            | [Usage-ranked tool index](#usage-ranked-tool-index)                                                        |
 
 ## Control UI Labs
 
 Open **Settings → Labs** to switch experiments on or off. A change saves to the Gateway config and applies without a restart.
 
-Labs includes Audio recordings, Speech bubbles, Decision assistance, Composer predictions, Usage-ranked tool index, This computer’s desktop, OpenClaw ID remote access, and Cloud device desktop.
+Labs includes Local embeddings, Audio recordings, Speech bubbles, Decision assistance, Composer predictions, Usage-ranked tool index, This computer’s desktop, OpenClaw ID remote access, and Cloud device desktop.
 
 - **Audio recordings** is off by default. Turn it on to [send mic clips](/web/control-ui/chat#send-a-recording) to compatible models. When off, the mic dictates text; you can still upload files and play recordings.
 - **Cloud device desktop** controls access to existing desktop-capable workers. Changing a profile’s `settings.desktop` affects only newly provisioned workers.
@@ -41,6 +42,20 @@ These features have left Labs:
 | <a id="templates" />Templates     | On, at **Customize → Templates**                                              | `gateway.controlUi.experimental.templates: false` hides discovery and Add. Existing agents are unaffected. See [Templates](/cli/templates). |
 | <a id="code-mode" />Code Mode     | `"auto"` when `tools.codeMode` is unset: only models whose catalog prefers it | **Settings → Agents → Agent defaults → Tools** (Auto or Off). See [Code Mode](/tools/code-mode).                                            |
 | <a id="tool-search" />Tool Search | On when `tools.toolSearch` is unset                                           | **Settings → Agents → Agent defaults → Tools**. See [Tool Search](/tools/tool-search).                                                      |
+
+## Local embeddings
+
+Turn on **Settings → Labs → Local embeddings** to try chat search by meaning.
+Use the usual search box. If word search finds nothing, **Related chats** can show
+up to five suggestions based on chat titles and the first exchange. OpenClaw
+skips incognito chats. You can search in a different language from the chat.
+
+On first use, OpenClaw downloads [MinishLab’s multilingual Blink model and tokenizer](https://huggingface.co/minishlab/blink-multilingual-64M-int8/tree/6221f95907a4522e78e9e7663ec65bf86edcffa7) (about 76 MB, checked 2026-12-23) to the computer running OpenClaw and verifies both files. You can keep searching while OpenClaw indexes older chats.
+The model runs locally. No chat text goes to the download service.
+
+[Plugins](/plugins/sdk-runtime#local-embeddings) can also compare text they already
+have access to. Turning the switch off stops the worker and leaves the model
+and cached vectors on disk for reuse. This setting does not change memory search.
 
 ## Usage-ranked tool index
 

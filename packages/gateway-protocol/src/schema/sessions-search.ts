@@ -26,8 +26,8 @@ export const SessionsSearchParamsSchema = Object.assign(
       }),
     ),
     scope: Type.Optional(
-      closedObject(
-        Type.Pick(SessionsListParamsSchema, [
+      closedObject({
+        ...Type.Pick(SessionsListParamsSchema, [
           "activeMinutes",
           "activeOnly",
           "requireLastInteraction",
@@ -57,7 +57,8 @@ export const SessionsSearchParamsSchema = Object.assign(
           "search",
           "archived",
         ]).properties,
-      ),
+        relatedChats: Type.Optional(Type.Literal(true)),
+      }),
     ),
     query: Type.String({ minLength: 1, maxLength: 4096 }),
     limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 25 })),
@@ -98,6 +99,7 @@ export const SessionsSearchHitSchema = closedObject({
 export const SessionsSearchResultSchema = closedObject({
   results: Type.Array(SessionsSearchHitSchema),
   sessions: Type.Optional(Type.Array(SessionRowSchema, { maxItems: 25 })),
+  relatedChatsAvailable: Type.Optional(Type.Literal(true)),
   indexing: Type.Optional(Type.Boolean()),
   archivedTranscriptsExcluded: Type.Optional(Type.Integer({ minimum: 0 })),
   truncated: Type.Optional(Type.Boolean()),

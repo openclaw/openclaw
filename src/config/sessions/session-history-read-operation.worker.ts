@@ -294,6 +294,16 @@ async function prepareHistoryRead(
         }));
     }
     case "session-search-titles": {
+      if (request.opening) {
+        const { readSearchOpenings } = await import("./session-transcript-fts.js");
+        const read = await prepareDatabaseRead(
+          { ...request.database, env: request.env },
+          ({ db }) => readSearchOpenings(db, request.sessions),
+          () => [],
+          { snapshot: true },
+        );
+        return () => ({ kind: request.kind, titles: read() });
+      }
       const [{ readSessionTitleFieldsFromTranscript }, { deriveGoalSessionTitle }] =
         await Promise.all([
           import("../../gateway/session-transcript-title-reader.worker.js"),

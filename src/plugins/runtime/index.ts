@@ -315,6 +315,12 @@ export const createPluginRuntime: PluginRuntimeFactory = (
   const runtime: PluginRuntime = {
     version: VERSION,
     capabilities: base.capabilities,
+    embeddings: {
+      search: async (input) =>
+        (await import("../../embeddings/local.js")).localEmbeddings.search(input),
+      embed: async (text, options) =>
+        (await import("../../embeddings/local.js")).localEmbeddings.embed(text, options),
+    },
     decisions: {
       evaluate: async (...args) =>
         (await import("../../decisions/runtime.js")).evaluateDecision(...args),

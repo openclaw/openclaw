@@ -10,7 +10,8 @@ export type CommandPaletteMode = "search" | "compose";
 export type PaletteFilter = "all" | "sessions" | "messages";
 
 export function matchesFilter(item: { category: string }, filter: PaletteFilter): boolean {
-  const category = item.category === "archived" ? "chats" : item.category;
+  const category =
+    item.category === "archived" || item.category === "related" ? "chats" : item.category;
   return filter === "all" || category === (filter === "sessions" ? "chats" : "messages");
 }
 

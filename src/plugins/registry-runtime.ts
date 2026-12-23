@@ -380,6 +380,17 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
             ),
           );
         }
+        if (prop === "embeddings") {
+          const embeddings: PluginRuntime["embeddings"] = getRuntimeProperty();
+          if (!embeddings) {
+            return undefined;
+          }
+          return {
+            search: (input) => runWithCurrentPluginScope(() => embeddings.search(input)),
+            embed: (text, options) =>
+              runWithCurrentPluginScope(() => embeddings.embed(text, options)),
+          } satisfies NonNullable<PluginRuntime["embeddings"]>;
+        }
         if (prop === "decisions") {
           return {
             evaluate: (batch, options) =>

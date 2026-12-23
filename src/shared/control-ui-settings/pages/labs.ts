@@ -5,6 +5,7 @@ export const LABS_SETTINGS = defineSettingsPage({
   title: "Labs",
   settings: {
     "agents.defaults.experimental.decisionAssistance": { label: "Decision assistance" },
+    "agents.defaults.experimental.localEmbeddings": { label: "Local embeddings" },
     "agents.defaults.experimental.usageRankedToolIndex": { label: "Usage-ranked tool index" },
     "gateway.controlUi.experimental.composerPredictions.enabled": {
       label: "Composer predictions",
