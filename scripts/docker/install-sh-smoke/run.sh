@@ -368,9 +368,9 @@ verify_historical_self_update_warning() {
   # These published updaters re-read candidate-stamped config after the package
   # swap: 2026.9.4 (#150757), and 2026.11.10 through 2026.11.12 after a recoverable
   # post-install Doctor advisory (2026.11.12 observed in Release Checks 46354043922).
-  # Their shipped bytes cannot be changed.
+  # Published 11.34 also re-reads 11.35 config (installer job 158346199375).
   case "$UPDATE_BASELINE_VERSION:$UPDATE_EXPECT_VERSION" in
-    2026.9.4:2026.9.5 | 2026.11.10:2026.11.11 | 2026.11.11:2026.11.12 | 2026.11.12:2026.11.13) ;;
+    2026.9.4:2026.9.5 | 2026.11.10:2026.11.11 | 2026.11.11:2026.11.12 | 2026.11.12:2026.11.13 | 2026.11.34:2026.11.35) ;;
     *) return 1 ;;
   esac
   [[ "$PACKAGE_NAME" == "openclaw" &&
@@ -388,7 +388,7 @@ verify_historical_self_update_warning() {
   npm_root="$(quiet_npm root -g)" || return 1
   # Bind the fresh PATH entry to the global package actually updated, not a
   # different installation that happens to print the expected version.
-  node - "$cmd_path" "$npm_root/$PACKAGE_NAME" "$UPDATE_EXPECT_VERSION" <<'NODE' || return 1
+  UPDATE_JSON="$UPDATE_JSON" node - "$cmd_path" "$npm_root/$PACKAGE_NAME" "$UPDATE_EXPECT_VERSION" <<'NODE' || return 1
 const fs = require("node:fs");
 const path = require("node:path");
 const assert = require("node:assert/strict");
@@ -396,6 +396,14 @@ const [command, root, expected] = process.argv.slice(2);
 const manifest = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
 const bin = typeof manifest.bin === "string" ? manifest.bin : manifest.bin?.[manifest.name];
 assert.equal(manifest.version, expected);
+if (expected === "2026.11.35") {
+  const result = JSON.parse(process.env.UPDATE_JSON);
+  assert.equal(manifest.name, "openclaw");
+  assert.equal(result.status, "ok");
+  assert.ok(typeof result.after.buildId === "string" && result.after.buildId.length > 0);
+  const installed = JSON.parse(fs.readFileSync(path.join(root, "dist/build-info.json"), "utf8"));
+  assert.equal(installed.buildId, result.after.buildId);
+}
 assert.equal(typeof bin, "string");
 assert.equal(fs.realpathSync(command), fs.realpathSync(path.join(root, bin)));
 NODE

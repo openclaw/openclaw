@@ -15,7 +15,14 @@ const warning = (written: string, running: string) =>
   `Your OpenClaw config was written by version ${written}, but this command is running ${running}.`;
 const historicalWarning = warning("2026.9.5", "2026.9.4");
 const posixIt = process.platform === "win32" ? it.skip : it;
-type VersionField = "freshVersion" | "manifestVersion" | "afterVersion" | "beforeVersion";
+type VersionField =
+  | "manifestName"
+  | "installedBuild"
+  | "reportedBuild"
+  | "freshVersion"
+  | "manifestVersion"
+  | "afterVersion"
+  | "beforeVersion";
 type Fixture = Partial<
   Record<VersionField | "baseline" | "expectVersion" | "freshWarning" | "updateWarning", string> &
     Record<"freshExit" | "updateExit" | "globalExit", number> & { foreignPath: boolean }
@@ -44,16 +51,23 @@ esac
   }
   const json = (file: string, value: unknown) => writeFileSync(file, JSON.stringify(value));
   json(path.join(packageRoot, "package.json"), {
-    name: "openclaw",
+    name: options.manifestName ?? "openclaw",
     version: options.manifestVersion ?? "2026.9.5",
     bin: { openclaw: "openclaw.mjs" },
+  });
+  mkdirSync(path.join(packageRoot, "dist"));
+  json(path.join(packageRoot, "dist/build-info.json"), {
+    buildId: options.installedBuild ?? "candidate",
   });
   const payload = path.join(root, "payload.json");
   const url = "https://candidate.invalid/candidate.tgz";
   json(payload, {
     status: "ok",
     before: { version: options.beforeVersion ?? "2026.9.4" },
-    after: { version: options.afterVersion ?? "2026.9.5" },
+    after: {
+      version: options.afterVersion ?? "2026.9.5",
+      buildId: options.reportedBuild ?? "candidate",
+    },
     steps: [
       { name: "global update", exitCode: options.globalExit ?? 0, command: `npm install ${url}` },
       { name: "openclaw doctor", exitCode: 0 },
@@ -208,6 +222,39 @@ const negatives: Record<string, Fixture> = {
 };
 posixIt.each(Object.entries(negatives))("rejects %s", (_name, fixture) => {
   const result = runFixture(fixture);
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).not.toContain("fresh PATH and global install verified");
+});
+
+const extendedPair = {
+  baseline: "2026.11.34",
+  beforeVersion: "2026.11.34",
+  expectVersion: "2026.11.35",
+  afterVersion: "2026.11.35",
+  manifestVersion: "2026.11.35",
+  freshVersion: "2026.11.35",
+  updateWarning: warning("2026.11.35", "2026.11.34"),
+};
+posixIt("retains the published 11.34 warning after verifying the exact 11.35 build", () => {
+  const result = runFixture(extendedPair);
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stderr).toContain(extendedPair.updateWarning);
+  expect(result.stderr).toContain("fresh PATH and global install verified as 2026.11.35");
+});
+posixIt.each([
+  { installedBuild: "other" },
+  { reportedBuild: "" },
+  { manifestName: "other" },
+  { foreignPath: true },
+  { freshWarning: extendedPair.updateWarning },
+  { updateWarning: `${extendedPair.updateWarning}\n${extendedPair.updateWarning}` },
+  {
+    baseline: "2026.11.33",
+    beforeVersion: "2026.11.33",
+    updateWarning: warning("2026.11.35", "2026.11.33"),
+  },
+])("rejects unverified 11.34 update %j", (override) => {
+  const result = runFixture({ ...extendedPair, ...override });
   expect(result.status).not.toBe(0);
   expect(result.stderr).not.toContain("fresh PATH and global install verified");
 });
