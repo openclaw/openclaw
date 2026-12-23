@@ -5,12 +5,15 @@ import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import {
   resolveExistingPreferredOpenClawTmpDir,
   resolvePreferredOpenClawTmpDir,
+  UnsafeTempDirectoryError,
 } from "../infra/tmp-openclaw-dir.js";
 import { LOG_SUFFIX, ROLLING_LOG_FILE_RE } from "./log-file-shared.js";
 
 const MAX_ROTATED_LOG_FILES = 5;
 const MAX_LOG_AGE_MS = 24 * 60 * 60 * 1000;
 const ROTATED_LOG_SLOT_RE = /\.([1-9]\d*)\.log$/u;
+const RELOCATE_STATE_HINT =
+  "If this is a new setup and you cannot change it, set OPENCLAW_STATE_DIR to a private directory whose parent directories all pass this check. Existing state is not moved.";
 
 function rotatedLogPath(file: string, index: number): string {
   const ext = path.extname(file);
@@ -98,17 +101,33 @@ function defaultFileLogRootOptions({ stateDir }: DefaultFileLogRoot) {
   };
 }
 
+function withStateRelocationHint<T>(resolve: () => T): T {
+  try {
+    return resolve();
+  } catch (error) {
+    if (!(error instanceof UnsafeTempDirectoryError)) {
+      throw error;
+    }
+    throw new UnsafeTempDirectoryError(`${error.message} ${RELOCATE_STATE_HINT}`, { cause: error });
+  }
+}
+
 export function resolveExistingDefaultFileLogTarget(
   file: string,
   root: DefaultFileLogRoot,
 ): string | undefined {
-  const directory = resolveExistingPreferredOpenClawTmpDir(defaultFileLogRootOptions(root));
+  const directory = withStateRelocationHint(() =>
+    resolveExistingPreferredOpenClawTmpDir(defaultFileLogRootOptions(root)),
+  );
   return directory ? path.join(directory, file) : undefined;
 }
 
 export function resolveDefaultFileLogTarget(file: string, root: DefaultFileLogRoot): string {
   ensureLogDirectorySync(root.stateDir, true, 0o700);
-  return path.join(resolvePreferredOpenClawTmpDir(defaultFileLogRootOptions(root)), file);
+  const directory = withStateRelocationHint(() =>
+    resolvePreferredOpenClawTmpDir(defaultFileLogRootOptions(root)),
+  );
+  return path.join(directory, file);
 }
 
 type FileLogBlock = {

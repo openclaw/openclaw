@@ -162,11 +162,13 @@ Deeper docs: [Blocked plugin path ownership](/tools/plugin#blocked-plugin-path-o
 
 ## Directory is writable by group or others
 
-`openclaw gateway status` or another command stops with `Directory "<path>" is writable by group or others and has no sticky bit`. OpenClaw does not write temporary files or logs below such a directory, because other users could replace them.
+`openclaw gateway status` stops with `Directory "<path>" is writable by group or others and has no sticky bit` while choosing its default log directory. OpenClaw does not write logs below such a directory, because other users could replace them.
 
 If you own the directory, run `chmod go-w <path>`. If you do not, either ask its owner to run `chmod go-w <path>`, or `chmod +t <path>` for a shared temp directory, or set `OPENCLAW_STATE_DIR` to a private directory whose parent directories all pass this check. A directory in `/tmp` does not survive cleanup, so do not keep state there. Changing `OPENCLAW_STATE_DIR` does not move existing state. The Gateway service must use the same value.
 
 The error names one directory at a time, so it can name another parent after you fix the first.
+
+If `openclaw doctor` reports that it found no safe temp directory for an existing state database, keep `OPENCLAW_STATE_DIR` unchanged. Fix the permissions of the named directory and run Doctor again, so that it inspects the same database.
 
 ## Decision tree
 

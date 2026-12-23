@@ -28,9 +28,6 @@ export type ResolvePreferredOpenClawTmpDirOptions = {
 
 export class UnsafeTempDirectoryError extends Error {}
 
-const RELOCATE_STATE_HINT =
-  "If you cannot change it, set OPENCLAW_STATE_DIR to a private directory whose parent directories all pass this check. Existing state is not moved.";
-
 type ResolveSecureTempRoot =
   typeof import("@openclaw/fs-safe/secure-temp-root").resolveSecureTempRoot;
 
@@ -159,16 +156,12 @@ export function resolvePreferredOpenClawTmpDirWithPolicy(
     );
     return fallbackRoot;
   } catch (error) {
-    const hint = error instanceof UnsafeTempDirectoryError ? ` ${RELOCATE_STATE_HINT}` : "";
     if (error instanceof Error && rejected instanceof Error && error.message === rejected.message) {
-      if (!hint) {
-        throw error;
-      }
-      throw new UnsafeTempDirectoryError(`${error.message}${hint}`, { cause: error });
+      throw error;
     }
     const Failure = rejected instanceof UnsafeTempDirectoryError ? UnsafeTempDirectoryError : Error;
     throw new Failure(
-      `No safe directory is available. Preferred directory: ${String(rejected)} State fallback ${JSON.stringify(stateDir)}: ${String(error)}${hint}`,
+      `No safe directory is available. Preferred directory: ${String(rejected)} State fallback ${JSON.stringify(stateDir)}: ${String(error)}`,
       { cause: error },
     );
   }
