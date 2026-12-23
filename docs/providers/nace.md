@@ -69,13 +69,15 @@ supported. There is no chat-completions fallback.
 
 ## Limits and routing
 
-Drex Max v1.1 documents 512 questions, but this adapter uses the shared OpenAI
-Decisions transport's conservative limit of 400. Choice questions accept 2–255
-options, and Score questions accept 2–10 levels. Its 262,144-token limit covers
-the **whole packed request**: state, all questions, formatting, and decision
-markers. It is not a per-question budget. The upstream serialized-body limit is
-4 MiB. The provider rejects oversized requests; OpenClaw does not truncate or
-split the evidence.
+| Limit                 | Value                                              |
+| --------------------- | -------------------------------------------------- |
+| Questions per request | 400                                                |
+| Choice options        | 2–255                                              |
+| Score levels          | 2–10                                               |
+| Tokens per request    | 262,144, covering state and all questions together |
+| Request body          | 4 MiB                                              |
+
+Nace rejects oversized requests. OpenClaw does not truncate or split evidence.
 
 The selected model is pinned to `drex-max-v1.1`; this adapter does not substitute
 `drex-latest` or retired aliases. Nace documents that model availability can vary
