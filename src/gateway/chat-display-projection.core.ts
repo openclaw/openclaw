@@ -650,7 +650,12 @@ export function projectChatDisplayMessagesWithState(
   const recovery = createChatHistoryRecoveryProjection(options);
   const catalogDisplay = messages.flatMap(projectPreservedCatalogMessageForDisplay);
   recovery.append(
-    markSilentTurnActivity(catalogDisplay, options?.keepActivityFor, options?.sessionSendRuns),
+    markSilentTurnActivity(
+      catalogDisplay,
+      options?.keepActivityFor,
+      options?.sessionSendRuns,
+      options?.subagentCoordination?.isSubagentSession,
+    ),
   );
   const recoveredErrors = recovery.result();
   const activity =

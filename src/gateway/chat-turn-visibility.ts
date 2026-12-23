@@ -218,11 +218,15 @@ function addSilentTurnResponse(response: SilentTurnResponse, value: unknown): vo
   // Chats show commentary with a provider ID if set to. They show other commentary only in a tool
   // row whose text blocks carry no label of their own.
   const hidden = new Set<unknown>();
+  const withId = new Set<unknown>();
   for (const block of readAssistantTextBlocksForPhase(message, "commentary")) {
     const signature = parseAssistantTextSignature(block);
     const hasId = Boolean(signature?.id?.trim());
-    if (hasId && block.text.trim()) {
-      response.commentary = true;
+    if (hasId) {
+      withId.add(block);
+      if (block.text.trim()) {
+        response.commentary = true;
+      }
     }
     if (hasId || signature?.phase || !hasTools) {
       hidden.add(block);
@@ -236,10 +240,13 @@ function addSilentTurnResponse(response: SilentTurnResponse, value: unknown): vo
   if (!isCommentaryText && extractAssistantTranscriptSourceText(answer)?.trim()) {
     response.text = true;
   }
-  // Chats hide the reasoning in a tool row together with its tools, and never show empty reasoning.
+  // Chats hide the reasoning in a tool row together with its tools, never show empty reasoning, and
+  // drop a row that is still commentary once the commentary with an ID has its own row.
+  const rest = { ...message, content: content.filter((block) => !withId.has(block)) };
   if (hasTools) {
     response.tools = true;
   } else if (
+    resolveAssistantMessagePhase(rest) !== "commentary" &&
     blocks.some(
       (block) =>
         block?.type === "thinking" && typeof block.thinking === "string" && block.thinking.trim(),
@@ -253,11 +260,14 @@ function addSilentTurnResponse(response: SilentTurnResponse, value: unknown): vo
  * Finds session messages whose run then ended silently without text or a delivery, with the
  * hideable work that followed. What the run delivered before the message does not answer it.
  */
-function findUnansweredSessionSends(messages: unknown[]): ReadonlyMap<unknown, SilentTurnResponse> {
+function findUnansweredSessionSends(
+  messages: unknown[],
+  isSubagentSession?: (sessionKey: string) => boolean,
+): ReadonlyMap<unknown, SilentTurnResponse> {
   const responses = new Map<string, SilentTurnResponse>();
   const unanswered = new Map<unknown, SilentTurnResponse>();
   for (const message of messages.toReversed()) {
-    const sentRunId = readSessionSendInputRunId(message);
+    const sentRunId = readSessionSendInputRunId(message, isSubagentSession);
     if (sentRunId) {
       const response = responses.get(sentRunId);
       if (response && !response.text) {
@@ -295,6 +305,7 @@ export function markSilentTurnActivity(
   messages: unknown[],
   keepActivityFor?: ReadonlySet<string>,
   sessionSendRuns?: ReadonlyMap<string, ReadonlySet<string>>,
+  isSubagentSession?: (sessionKey: string) => boolean,
 ): unknown[] {
   if (messages.length < 2 || !messages.some(isSilentChatTurnEnd)) {
     return messages;
@@ -313,11 +324,11 @@ export function markSilentTurnActivity(
   }
   const isSilent = (runId: string) =>
     turns.outcome(runId) === "silent" && !keepActivityFor?.has(runId);
-  const unanswered = findUnansweredSessionSends(messages);
+  const unanswered = findUnansweredSessionSends(messages, isSubagentSession);
   const callsAfterSend = new Map<string, Set<string>>();
   sessionSendRuns?.forEach((calls, runId) => callsAfterSend.set(runId, new Set(calls)));
   return mapChatDisplayMessages(messages, (message) => {
-    const sentRunId = readSessionSendInputRunId(message);
+    const sentRunId = readSessionSendInputRunId(message, isSubagentSession);
     if (sentRunId) {
       if (!callsAfterSend.has(sentRunId)) {
         callsAfterSend.set(sentRunId, new Set());

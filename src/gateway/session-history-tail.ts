@@ -310,7 +310,10 @@ export async function readChatHistoryRecoveryContext(params: {
       lastRuns.clear();
     }
     // The run that answers this input may end on a newer page or, if joined, start on an older one.
-    const sentRunId = readSessionSendInputRunId(message);
+    const sentRunId = readSessionSendInputRunId(
+      message,
+      params.readers.subagentCoordination?.isSubagentSession,
+    );
     if (sentRunId) {
       if (firstTurn) {
         firstRuns.add(sentRunId);
@@ -383,7 +386,10 @@ export async function readChatHistoryRecoveryContext(params: {
           }
           context.newer.push(message);
         } else {
-          const sentRunId = readSessionSendInputRunId(message);
+          const sentRunId = readSessionSendInputRunId(
+            message,
+            params.readers.subagentCoordination?.isSubagentSession,
+          );
           if (sentRunId && firstRuns.has(sentRunId)) {
             (context.sessionSendRuns ??= new Map()).set(
               sentRunId,

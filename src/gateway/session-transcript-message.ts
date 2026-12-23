@@ -118,11 +118,12 @@ export function projectSessionMessagePayload(params: {
     assistantErrorPending: projected.assistantErrorPending,
     turnBoundaryPending: projected.turnBoundaryPending,
   };
+  // A silent end changes how earlier rows of its turn show, even if its own row stays.
+  if (isSilentChatTurnEnd(rawMessage)) {
+    return { projectionState, requiresHistoryReset: true };
+  }
   const message = projected.messages[0];
   if (!message) {
-    if (isSilentChatTurnEnd(rawMessage)) {
-      return { projectionState, requiresHistoryReset: true };
-    }
     return {
       projectionState,
       ...(isPendingAssistantError(rawMessage) ? { deferredAssistantError: true as const } : {}),

@@ -16,12 +16,22 @@ export function resolveAnsweringRunId(
   );
 }
 
-/** Returns the run that answers a message another session sent with `sessions_send`. */
-export function readSessionSendInputRunId(value: unknown): string | undefined {
+/**
+ * Returns the run that answers a visible message another session sent with `sessions_send`.
+ * Chats hide messages from a chat's own subagents.
+ */
+export function readSessionSendInputRunId(
+  value: unknown,
+  isSubagentSession?: (sessionKey: string) => boolean,
+): string | undefined {
   const message = asOptionalRecord(value);
   const provenance = asOptionalRecord(message?.provenance);
   // Chat display projects these inputs as assistant rows, so the role does not identify them.
   if (provenance?.kind !== "inter_session" || provenance.sourceTool !== "sessions_send") {
+    return undefined;
+  }
+  const source = normalizeOptionalString(provenance.sourceSessionKey);
+  if (message?.display === false || (source && isSubagentSession?.(source))) {
     return undefined;
   }
   const metadata = asOptionalRecord(message?.["__openclaw"]);
