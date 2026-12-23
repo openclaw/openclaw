@@ -145,6 +145,16 @@ export async function handleNextcloudTalkInbound(params: {
     : account.config.groupAllowFrom?.length
       ? normalizeStringEntries(account.config.groupAllowFrom)
       : allowFrom;
+  const expandForSender = (entries: string[], candidateId: string) =>
+    expandAllowFromWithAccessGroups({
+      cfg: config,
+      allowFrom: entries,
+      channel: CHANNEL_ID,
+      accountId: account.accountId,
+      senderId: candidateId,
+      isSenderAllowed: (id, allow) =>
+        resolveNextcloudTalkAllowlistMatch({ senderId: id, allowFrom: allow }).allowed,
+    });
   const resolveAccess = async (
     wasMentioned?: boolean,
     contextBinding?: ChannelIngressContextBinding,
@@ -190,7 +200,7 @@ export async function handleNextcloudTalkInbound(params: {
                     }
                   : {
                       allowed: resolveNextcloudTalkAllowlistMatch({
-                        allowFrom: roomAllowFrom,
+                        allowFrom: await expandForSender(roomAllowFrom, senderId),
                         senderId,
                       }).allowed,
                       matchId: "nextcloud-talk-room-sender",
@@ -500,18 +510,8 @@ export async function handleNextcloudTalkInbound(params: {
     let quoteRoomAllowFrom = roomAllowFrom;
     const hasQuotePolicyWork = quote !== undefined && isGroup && senderGroupPolicy === "allowlist";
     if (hasQuotePolicyWork) {
-      const expandQuoteAllowFrom = (entries: string[]) =>
-        expandAllowFromWithAccessGroups({
-          cfg: config,
-          allowFrom: entries,
-          channel: CHANNEL_ID,
-          accountId: account.accountId,
-          senderId: quote.senderId,
-          isSenderAllowed: (id, allow) =>
-            resolveNextcloudTalkAllowlistMatch({ senderId: id, allowFrom: allow }).allowed,
-        });
-      quoteAllowFrom = await expandQuoteAllowFrom(quoteAllowFrom);
-      quoteRoomAllowFrom = await expandQuoteAllowFrom(roomAllowFrom);
+      quoteAllowFrom = await expandForSender(quoteAllowFrom, quote.senderId);
+      quoteRoomAllowFrom = await expandForSender(roomAllowFrom, quote.senderId);
     }
 
     if (performedAsyncMediaWork || hasQuotePolicyWork) {
