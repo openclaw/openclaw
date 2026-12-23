@@ -8,6 +8,7 @@ import {
   withDeferredPluginConfigCompletion,
 } from "../../../infra/deferred-plugin-migrations.js";
 import { withPluginMetadataSnapshotScope } from "../../../plugins/current-plugin-metadata-snapshot.js";
+import { isConfiguredPluginPathDiagnosticCode } from "../../../plugins/discovery-availability.js";
 import { resolvePluginDoctorContractArtifact } from "../../../plugins/doctor-contract-artifact.js";
 import { preparePluginDoctorContractModules } from "../../../plugins/doctor-contract-preparation.js";
 import {
@@ -18,6 +19,7 @@ import {
   withDeferredPluginDoctorMigrations,
 } from "../../../plugins/doctor-contract-registry.js";
 import { resolvePluginManifestInstallOwner } from "../../../plugins/manifest-install-owner.js";
+import type { PluginDiagnostic } from "../../../plugins/manifest-types.js";
 import { createPluginCache, withPluginCache } from "../../../plugins/plugin-cache.js";
 import {
   prepareDoctorConfigReferenceSource,
@@ -83,13 +85,31 @@ export async function preparePluginUpdateConfigMigration(params: {
           )
           .map((plugin) => [plugin.id, false]),
       );
+      let skippedForDiscovery: PluginDiagnostic | undefined;
       const migrated = applyPluginDoctorCompatibilityMigrations(params.config, {
         historicalWebhookListeners: HISTORICAL_WEBHOOK_CHANNELS.some((id) => selectedIds.has(id)),
         config: params.config,
         pluginIds: [...selectedIds],
         manifestRegistry: metadata.manifestRegistry,
+        onSkippedForDiscovery: (diagnostic) => {
+          skippedForDiscovery = diagnostic;
+        },
         onInspectedPlugin: (pluginId, hasConfigRepair) => inspected.set(pluginId, hasConfigRepair),
       });
+      if (
+        params.keepMigratedOnWarning &&
+        skippedForDiscovery &&
+        isConfiguredPluginPathDiagnosticCode(skippedForDiscovery.code)
+      ) {
+        return {
+          config: params.config,
+          selectedIds,
+          selectedPending,
+          inspected,
+          warnings: [],
+          skippedForDiscovery,
+        };
+      }
       if (migrated.warnings?.length && !params.keepMigratedOnWarning) {
         throw new Error(migrated.warnings.join("\n"));
       }
@@ -139,6 +159,7 @@ export async function preparePluginUpdateConfigMigration(params: {
     return {
       config,
       warnings,
+      skippedForDiscovery: prepared.skippedForDiscovery,
       deferredPluginMigrations: pending,
       changed: selectedPending.length > 0 || !isDeepStrictEqual(config, params.config),
       get activationWarning() {

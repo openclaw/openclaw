@@ -40,6 +40,12 @@ const it = baseIt.extend<{ state: OpenClawTestState }>({
 });
 type Layout = "managed" | "registered";
 
+function useTestControlDirectory(state: OpenClawTestState) {
+  const control = state.path("control");
+  fs.mkdirSync(control, { mode: 0o700 });
+  vi.spyOn(temporaryState, "resolvePreferredOpenClawTmpDir").mockReturnValue(control);
+}
+
 function createPeerPlugin(
   state: OpenClawTestState,
   layout: Layout = "managed",
@@ -81,9 +87,7 @@ it.for(["managed", "registered"] as const)(
     const peer = createPeerPlugin(state, layout);
     const { linkPath } = peer;
     await state.writeConfig(peer.params.cfg);
-    const control = state.path("control");
-    fs.mkdirSync(control);
-    vi.spyOn(temporaryState, "resolvePreferredOpenClawTmpDir").mockReturnValue(control);
+    useTestControlDirectory(state);
     const configBefore = fs.readFileSync(state.configPath, "utf8");
     const run = createUpdateRun({ trigger: "cli" }, { env: state.env });
     await withUpdateCommandExecutor(run.runId, async (executor) => {
@@ -383,6 +387,68 @@ it.for(["missing-modules", "stale-link", "package-copy"] as const)(
   },
 );
 
+it("preserves settings without reporting plugin load failures when a configured path disappears", async ({
+  state,
+}) => {
+  useTestControlDirectory(state);
+  const installPath = writeManagedNpmPlugin({
+    stateDir: state.stateDir,
+    packageName: "@acme/updated",
+    pluginId: "updated",
+    version: "2.0.0",
+  });
+  fs.writeFileSync(
+    path.join(installPath, "openclaw.plugin.json"),
+    JSON.stringify({
+      id: "updated",
+      doctorContract: { configRepair: true },
+      configSchema: { type: "object" },
+    }),
+  );
+  fs.writeFileSync(
+    path.join(installPath, "doctor-contract-api.mjs"),
+    `export function normalizeCompatibilityConfig() { throw new Error("must not run with incomplete discovery"); }`,
+  );
+  const missing = state.path("unavailable");
+  const cfg = {
+    plugins: {
+      load: { paths: [missing] },
+      allow: ["updated", "unavailable"],
+      entries: {
+        updated: { enabled: true, config: { oldSetting: 1 } },
+        unavailable: { enabled: true, config: { retained: 7 } },
+      },
+    },
+  };
+  const record: PluginInstallRecord = {
+    source: "npm",
+    spec: "@acme/updated",
+    installPath,
+    version: "2.0.0",
+  };
+  await state.writeConfig(cfg);
+  await seedInstalledPluginIndex(
+    { updated: { ...record, version: "1.0.0" } },
+    { config: cfg, env: state.env },
+  );
+  const result = await runPostCorePluginConvergence({
+    cfg,
+    env: state.env,
+    baselineInstallRecords: { updated: record },
+    configPersistence: "caller",
+  });
+  expect(result.config).toEqual(cfg);
+  expect(result.configChanges).toEqual([]);
+  expect(result.warnings).toEqual([]);
+  expect(result.notices).toContainEqual(
+    expect.objectContaining({
+      reason: "configured-plugin-path-unavailable",
+      message: expect.stringContaining(missing),
+    }),
+  );
+  expect(result.errored).toBe(false);
+});
+
 it.for([
   ["all succeed", undefined],
   ["one throws", "throws"],
@@ -398,6 +464,7 @@ it.for([
       },
     },
     async (state) => {
+      useTestControlDirectory(state);
       const installPlugin = (
         pluginId: string,
         normalizer: string,

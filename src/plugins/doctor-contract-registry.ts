@@ -40,7 +40,7 @@ import type { DoctorSessionRouteStateOwner } from "./doctor-session-route-state-
 import { isActivatedManifestOwner } from "./manifest-owner-policy.js";
 import { loadBundledPluginManifestRegistry } from "./manifest-registry-build.js";
 import type { PluginManifestRegistry } from "./manifest-registry.types.js";
-import type { PluginManifestDoctorContract } from "./manifest-types.js";
+import type { PluginDiagnostic, PluginManifestDoctorContract } from "./manifest-types.js";
 import { normalizePluginPolicyId } from "./plugin-policy-id.js";
 import { loadPluginManifestRegistryForPluginRegistry } from "./plugin-registry.js";
 import {
@@ -105,6 +105,7 @@ export function isTrustedForDurableStores(record: PluginManifestRegistryRecord):
 type PluginManifestRegistryRecord = PluginManifestRegistry["plugins"][number];
 
 export type PluginDoctorRegistryParams = {
+  onSkippedForDiscovery?: (diagnostic: PluginDiagnostic) => void;
   config?: OpenClawConfig;
   workspaceDir?: string;
   env?: NodeJS.ProcessEnv;
@@ -277,6 +278,7 @@ function resolvePluginDoctorContracts(
     );
     if (warning) {
       log.warn(warning.message);
+      params.onSkippedForDiscovery?.(warning);
       return [];
     }
   }
@@ -296,17 +298,15 @@ function resolvePluginDoctorContracts(
     const owner = records.find(
       (record) => record.id === pluginId || record.channels.includes(channelId),
     );
-    const supplement =
+    const officialListenerOwner =
       params.historicalWebhookListeners &&
       owner?.id === pluginId &&
-      owner.trustedOfficialInstall === true
-        ? entries.find((entry) => entry.pluginId === pluginId && !entry.historicalWebhookListener)
-        : undefined;
+      owner.trustedOfficialInstall === true;
+    const supplement = officialListenerOwner
+      ? entries.find((entry) => entry.pluginId === pluginId && !entry.historicalWebhookListener)
+      : undefined;
     const deferredOfficialOwner =
-      params.historicalWebhookListeners &&
-      owner?.id === pluginId &&
-      owner.trustedOfficialInstall === true &&
-      isPluginDoctorMigrationDeferred(pluginId);
+      officialListenerOwner && isPluginDoctorMigrationDeferred(pluginId);
     if (
       (isPluginDoctorMigrationDeferred(pluginId) && !params.historicalWebhookListeners) ||
       (!params.historicalWebhookListeners &&
