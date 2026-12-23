@@ -57,6 +57,7 @@ export async function channelsLogsCommand(opts: {
     maxBytes: MAX_BYTES,
     filter: (line) =>
       channel === "all" ||
+      line.module === `${channel}-auto-reply` ||
       [line.subsystem, line.module].some((value) => matchesChannelContext(value, channel)) ||
       (line.plugin !== undefined && pluginIds.has(line.plugin)),
   });
