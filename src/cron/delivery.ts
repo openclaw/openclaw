@@ -1,4 +1,3 @@
-import { isConfiguredCommandOwner } from "../auto-reply/command-owner-facts.js";
 import { copyReplyPayloadMetadata, type ReplyPayload } from "../auto-reply/reply-payload.js";
 import type { NormalizeReplySkipReason } from "../auto-reply/reply/normalize-reply-skip-reason.js";
 import { createMessageReceiptFromOutboundResults } from "../channels/message/receipt.js";
@@ -13,6 +12,7 @@ import type { CliDeps } from "../cli/deps.types.js";
 import { createOutboundSendDeps } from "../cli/outbound-send-deps.js";
 import type { OpenClawConfig } from "../config/types.js";
 import type { TtsAutoMode } from "../config/types.tts.js";
+import { decideChannelOwnerPrincipal } from "../gateway/operator-admission.js";
 import { captureDeliveryQueueStateContext } from "../infra/delivery-queue-sqlite.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { outboundDeliveryQueueName } from "../infra/outbound/delivery-queue-namespaces.js";
@@ -198,7 +198,11 @@ export async function sendCronAnnouncePayloadStrict(params: {
         }));
       if (
         route?.chatType === "direct" &&
-        isConfiguredCommandOwner(params.cfg, { ...delivery, senderId: route.peer.id })
+        decideChannelOwnerPrincipal(params.cfg, {
+          channelId,
+          accountId: delivery.accountId ?? "",
+          senderId: route.peer.id,
+        })
       ) {
         inspectionUrl = params.inspectionUrl;
       }
