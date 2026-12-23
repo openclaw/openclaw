@@ -41,7 +41,7 @@ struct OpenClawIDConnectionIssueTests {
             error: OpenClawIDDeviceRouteError.renewalUnavailable, joinedClaw: true,
             issue: .renewalUnavailable(claw: Self.claw))
         #expect(!outage.offersSignIn)
-        #expect(outage.detail?.contains("Reload") == true)
+        #expect(outage.issue?.action == .tryAgain)
 
         let other = DashboardManager.failureCopy(error: URLError(.timedOut), joinedClaw: true)
         #expect(!other.offersSignIn)

@@ -37,10 +37,17 @@ import {
 } from "../utils/json-parse.js";
 import { notifyLlmRequestActivity } from "../utils/llm-request-activity.js";
 import { createDeepSeekTextFilter } from "./deepseek-text-filter.js";
-import { detectOpenAICompletionsCompat } from "./openai-completions-compat.js";
+import {
+  detectOpenAICompletionsCompat,
+  resolveCompletionsReasoningField,
+} from "./openai-completions-compat.js";
 import { createDsmlRecoverer } from "./openai-completions-dsml.js";
 import { createGemmaToolCallRecoverer } from "./openai-completions-gemma.js";
-import { requiresReasoningContentReplay } from "./openai-completions-reasoning-replay.js";
+import {
+  isEchoedReasoningField,
+  observesStreamedReasoning,
+  requiresReasoningContentReplay,
+} from "./openai-completions-reasoning-replay.js";
 import { getCompat } from "./openai-transport-params.js";
 import {
   isOpenAICompletionsThinkingEnabled,
@@ -221,8 +228,15 @@ export async function processCompletionsStream(
     pushStreamEvent({ type, contentIndex, partial: output });
     return contentIndex;
   };
+  const observeOnly = !directMode && observesStreamedReasoning(model);
   const appendContentDelta = (delta: CompletionsReasoningDelta) => {
     if (delta.kind === "thinking" && !emitReasoning) {
+      return;
+    }
+    if (delta.kind === "thinking" && observeOnly && !isEchoedReasoningField(delta.signature)) {
+      if (delta.text) {
+        noteSuppressedReasoning(true);
+      }
       return;
     }
     if (!directMode && currentBlock?.type === "toolCall") {
@@ -248,19 +262,26 @@ export async function processCompletionsStream(
     if (directMode && directContent.block?.type === delta.kind) {
       currentBlock = directContent.block;
     }
+    const signature =
+      delta.kind !== "thinking"
+        ? undefined
+        : directMode
+          ? resolveCompletionsReasoningField(model.provider, delta.signature)
+          : delta.signature;
     if (
       currentBlock?.type !== delta.kind ||
-      (delta.kind === "text" && currentTextSource !== delta.source)
+      (delta.kind === "text" && currentTextSource !== delta.source) ||
+      (observeOnly &&
+        currentBlock.type === "thinking" &&
+        signature &&
+        currentBlock.thinkingSignature &&
+        currentBlock.thinkingSignature !== signature)
     ) {
       options?.beforeContentBlock?.(delta.kind);
       if (delta.kind === "text") {
         currentBlock = { type: "text", text: "" };
         currentTextSource = delta.source;
       } else {
-        const signature =
-          directMode && model.provider === "opencode-go" && delta.signature === "reasoning"
-            ? "reasoning_content"
-            : delta.signature;
         currentBlock = {
           type: "thinking",
           thinking: "",
@@ -274,6 +295,9 @@ export async function processCompletionsStream(
     }
     const event = { contentIndex: blockIndices.get(currentBlock) ?? -1, delta: delta.text };
     if (currentBlock.type === "thinking") {
+      if (signature && !currentBlock.thinkingSignature) {
+        currentBlock.thinkingSignature = signature;
+      }
       appendAssistantThinking(currentBlock, delta.text);
       pushStreamEvent({ type: "thinking_delta", ...event, partial: output });
     } else {
@@ -385,8 +409,8 @@ export async function processCompletionsStream(
     }
     currentTextSource = undefined;
   };
-  const noteSuppressedReasoning = () => {
-    if (!emitReasoning && !suppressedReasoning) {
+  const noteSuppressedReasoning = (observed = false) => {
+    if ((observed || !emitReasoning) && !suppressedReasoning) {
       suppressedReasoning = true;
       recordSuppressedReasoning(output);
     }
@@ -503,8 +527,19 @@ export async function processCompletionsStream(
         reasoningOpaque = deltaFields.reasoning_opaque;
       }
       const reasoningBatch = readOpenAICompletionsReasoningBatch(
-        deltaFields,
+        observeOnly &&
+          Array.isArray(deltaFields.reasoning_details) &&
+          Object.entries(deltaFields).some(([key, value]) => isEchoedReasoningField(key) && value)
+          ? {
+              ...deltaFields,
+              reasoning_details: deltaFields.reasoning_details.filter(
+                (detail: { type?: unknown }) =>
+                  detail?.type !== "reasoning.text" && detail?.type !== "reasoning.summary",
+              ),
+            }
+          : deltaFields,
         visibleReasoningDetailTypes,
+        observeOnly,
       );
       const contentDeltas = readOpenAICompletionsContentDeltas(
         choiceDelta.content,
@@ -711,7 +746,8 @@ export function shouldEmitOpenAICompletionsReasoning(
 ) {
   if (
     model.compat?.requiresReasoningContentOnAssistantMessages ||
-    requiresReasoningContentReplay(model.id)
+    requiresReasoningContentReplay(model.id) ||
+    observesStreamedReasoning(model)
   ) {
     return true;
   }

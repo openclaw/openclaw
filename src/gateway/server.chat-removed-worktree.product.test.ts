@@ -161,7 +161,7 @@ it.each(["snapshot", "fresh", "protected-projection", "incognito"])(
     const incognito = mode === "incognito";
     const sessionKey = `agent:main:dashboard:${incognito ? "incognito-" : ""}restore`;
     const workspaceStates: unknown[] = [];
-    const failed = createDeferredCore<string>();
+    let failed = createDeferredCore<string>();
     let gateway: Awaited<ReturnType<typeof startGatewayWithClient>> | undefined;
     try {
       const provider = buildMockOpenAiResponsesProvider(
@@ -206,6 +206,23 @@ it.each(["snapshot", "fresh", "protected-projection", "incognito"])(
         },
       );
       await client.request("sessions.subscribe", {});
+      const initial = await client.request<{ runId: string }>("chat.send", {
+        sessionKey,
+        message: "Prepare the empty workspace.",
+        deliver: false,
+        idempotencyKey: randomUUID(),
+      });
+      expect(
+        await client.request(
+          "agent.wait",
+          { runId: initial.runId, timeoutMs: 30_000 },
+          { timeoutMs: 35_000 },
+        ),
+      ).toMatchObject({ status: "ok" });
+      await failed.promise;
+      failed = createDeferredCore<string>();
+      expect(requests).toHaveLength(1);
+      const requestsBeforeRemoval = requests.length;
       const saved = path.join(created.worktree.path, "saved-task.txt");
       await fs.writeFile(saved, "saved work survives cleanup\n");
       expect(await client.request("worktrees.remove", { id: created.worktree.id })).toMatchObject({
@@ -236,7 +253,7 @@ it.each(["snapshot", "fresh", "protected-projection", "incognito"])(
         idempotencyKey: randomUUID(),
       });
       expect(await failed.promise).toContain("worktree was removed");
-      expect(requests).toHaveLength(0);
+      expect(requests).toHaveLength(requestsBeforeRemoval);
       await expect(fs.access(saved)).rejects.toMatchObject({ code: "ENOENT" });
       expect(await client.request("sessions.describe", { key: sessionKey })).toMatchObject({
         session: { worktreeState: mode === "fresh" ? "removed-fresh" : "removed-snapshot" },
@@ -296,7 +313,7 @@ it.each(["snapshot", "fresh", "protected-projection", "incognito"])(
           { timeoutMs: 35_000 },
         ),
       ).toMatchObject({ status: "ok" });
-      expect(requests).toHaveLength(1);
+      expect(requests).toHaveLength(requestsBeforeRemoval + 1);
       expect(failures).toEqual([]);
       if (mode !== "fresh") {
         expect(await fs.readFile(saved, "utf8")).toBe("saved work survives cleanup\n");
@@ -313,7 +330,7 @@ it.each(["snapshot", "fresh", "protected-projection", "incognito"])(
       await expect(
         client.request("worktrees.restore", { id: created.worktree.id }),
       ).rejects.toThrow("snapshot-invalid");
-      expect(requests).toHaveLength(1);
+      expect(requests).toHaveLength(requestsBeforeRemoval + 1);
     } finally {
       if (gateway) {
         await disconnectGatewayClient(gateway.client);

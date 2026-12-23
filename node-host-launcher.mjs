@@ -226,17 +226,26 @@ function resolveCurrentRuntime(runtimeDirectory) {
 }
 
 function assertCompatibleSchemas(previous, candidate) {
-  const before = previous.openclaw?.schemaVersions;
-  const after = candidate.openclaw?.schemaVersions;
-  if (
-    !before ||
-    !after ||
-    !Number.isInteger(before.state) ||
-    !Number.isInteger(before.agent) ||
-    before.state !== after.state ||
-    before.agent !== after.agent
-  ) {
-    throw new Error("Automatic node activation cannot change database schema versions.");
+  const before = previous.openclaw?.schemaVersions?.state;
+  const after = candidate.openclaw?.schemaVersions?.state;
+  if (!Number.isInteger(before) || before !== after) {
+    throw new Error("Automatic node activation cannot change the state database schema version.");
+  }
+}
+
+function isAbandonedLock(lock) {
+  const pid = Number.parseInt(readFileSync(lock, "utf8"), 10);
+  if (!(pid > 0)) {
+    return false;
+  }
+  if (pid === process.pid) {
+    return true;
+  }
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    return error.code === "ESRCH";
   }
 }
 
@@ -246,6 +255,9 @@ function claimActivation(runtimeDirectory) {
   const owner = `${process.pid}:${randomUUID()}`;
   let descriptor;
   try {
+    if (existsSync(lock) && isAbandonedLock(lock)) {
+      unlinkSync(lock);
+    }
     descriptor = openSync(lock, "wx", 0o600);
   } catch (error) {
     if (error.code !== "EEXIST") {
@@ -675,7 +687,8 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
           }
           let claimed;
           try {
-            if (!ready || pending || stoppingSignal) {
+            // An installed runtime may update before it connects: the Gateway can refuse its protocol.
+            if ((candidate && !ready) || pending || stoppingSignal) {
               throw new Error("The node launcher is not ready for an update restart.");
             }
             if (typeof message.runtimeRoot !== "string" || typeof message.version !== "string") {

@@ -230,6 +230,7 @@ export function createRelayAgentRunRegistration(
               await publishTranscriptUpdate(target, {
                 message: appended.message,
                 messageId: appended.messageId,
+                ...(appended.anchor ? { anchor: appended.anchor } : {}),
               });
             }
           });

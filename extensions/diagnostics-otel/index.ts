@@ -12,11 +12,22 @@ export default definePluginEntry({
   description: "Export diagnostics events to OpenTelemetry",
   register(api) {
     const controlUiRelay = createControlUiTelemetryRelay();
-    api.registerService(createDiagnosticsOtelService(controlUiRelay));
+    const service = createDiagnosticsOtelService(controlUiRelay);
+    api.registerService({
+      ...service,
+      async start(ctx) {
+        const dropped = await controlUiRelay.starting(async () => service.start(ctx));
+        if (dropped > 0) {
+          ctx.logger.warn(
+            `diagnostics-otel: dropped ${dropped} Control UI telemetry batches received while starting`,
+          );
+        }
+      },
+    });
     api.registerGatewayMethod(
       CONTROL_UI_TELEMETRY_EXPORT_METHOD,
       ({ params, respond }) => {
-        if (!controlUiRelay.active) {
+        if (!controlUiRelay.accepting) {
           respond(false, undefined, {
             code: "UNAVAILABLE",
             message:

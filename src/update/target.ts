@@ -51,8 +51,8 @@ export type UpdateTarget = {
   | { kind: "package"; spec: string; archivePath?: string }
 );
 
-export function localGitCommit(opts: { channel?: UpdateChannel | null; sha?: string }) {
-  return !opts.channel && opts.sha && isFullGitObjectId(opts.sha) ? opts.sha : undefined;
+export function localGitCommit(opts: { sha?: string }) {
+  return opts.sha && isFullGitObjectId(opts.sha) ? opts.sha : undefined;
 }
 
 export function resolveGitReleaseTag({
@@ -148,7 +148,7 @@ export async function gitTargetSupportsReleaseUpdates(
   const marker = "src/update/check-release.ts";
   const deadline = Date.now() + timeoutMs;
   const git = (args: string[]) =>
-    runCommandWithTimeout(["git", "-C", checkout, ...args], {
+    runCommandWithTimeout(gitCommandArgv(checkout, args, ["maintenance.auto=false"]), {
       timeoutMs: Math.max(1, deadline - Date.now()),
     });
   const probe = await git(["cat-file", "-e", `${sha}:${marker}`]);
@@ -278,7 +278,7 @@ export async function resolveTarget(params: {
       killProcessTree: true,
     });
   const git = async (args: string[], allowMissing = false) => {
-    const result = await runCommand(gitCommandArgv(checkout, args), {});
+    const result = await runCommand(gitCommandArgv(checkout, args, ["maintenance.auto=false"]), {});
     if (result.termination === "exit" && !result.killed && !result.signal) {
       if (result.code === 0) {
         return result.stdout.trim();

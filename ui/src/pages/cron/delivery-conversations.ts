@@ -82,7 +82,8 @@ export function createDeliveryConversations(deps: DeliveryConversationsDependenc
   }
 
   function resolveEditorForm(current: CronFormState, patch: Partial<CronFormState>) {
-    const resolved = invalidateStaleDeliveryRoute(current, patch);
+    const editing = deps.currentCronState().cronEditingJob;
+    const resolved = invalidateStaleDeliveryRoute(current, patch, editing);
     const next = normalizeCronFormState({ ...current, ...resolved }, resolved);
     const leavingRecentChat =
       current.sessionTarget === "current" && next.sessionTarget !== "current";

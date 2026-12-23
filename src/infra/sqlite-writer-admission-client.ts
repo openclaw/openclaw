@@ -2,9 +2,9 @@ import { MessagePort, type Transferable } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readAgentDatabaseExecutionAuthority } from "../state/openclaw-agent-execution-authority.js";
 import { StateDatabaseAdmissionPendingError } from "./gateway-state-owner-errors.js";
+import { readProcessClockNs } from "./process-clock.js";
 import { currentSqliteOperationTiming } from "./sqlite-reader-lifecycle.js";
 import {
-  readSqliteWorkerMonotonicNs,
   SqliteWorkerAdmissionTimeoutError,
   SqliteWorkerError,
   type SqliteWorkerAdmissionRequest,
@@ -75,7 +75,7 @@ export function requestSqliteWorkerOperationAdmission(
   const deadlineNs =
     request.deadlineMs === undefined
       ? undefined
-      : readSqliteWorkerMonotonicNs() + BigInt(request.deadlineMs) * 1_000_000n;
+      : readProcessClockNs() + BigInt(request.deadlineMs) * 1_000_000n;
   scope.port.postMessage(
     {
       ...request,
@@ -86,9 +86,7 @@ export function requestSqliteWorkerOperationAdmission(
   );
   while (Atomics.load(decision, 0) === REQUESTED) {
     const remainingMs =
-      deadlineNs === undefined
-        ? undefined
-        : Number(deadlineNs - readSqliteWorkerMonotonicNs()) / 1e6;
+      deadlineNs === undefined ? undefined : Number(deadlineNs - readProcessClockNs()) / 1e6;
     if (remainingMs !== undefined && remainingMs <= 0) {
       Atomics.compareExchange(decision, 0, REQUESTED, TIMED_OUT);
     } else {

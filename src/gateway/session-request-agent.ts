@@ -16,7 +16,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   classifySessionKeyShape,
   normalizeAgentId,
-  normalizeAgentIdStrict,
+  normalizeAgentIdSelectorStrict,
   normalizeMainKey,
   parseAgentSessionKey,
 } from "../routing/session-key.js";
@@ -80,7 +80,8 @@ export function resolveSessionEventAgentScope(
 ): SessionEventAgentScope | null {
   const parsed = parseAgentSessionKey(key.trim());
   const keyAgentId = parsed?.agentId ? normalizeAgentId(parsed.agentId) : undefined;
-  const explicit = explicitAgentId === undefined ? null : normalizeAgentIdStrict(explicitAgentId);
+  const explicit =
+    explicitAgentId === undefined ? null : normalizeAgentIdSelectorStrict(explicitAgentId);
   if (explicit !== null && !explicit.ok) {
     return null;
   }
@@ -145,7 +146,8 @@ export function resolveRequestedSessionAgentInput(
   if (classifySessionKeyShape(key) === "malformed_agent") {
     return invalidSessionRequest(`malformed session key "${key}"`);
   }
-  const agent = explicitAgentId === undefined ? null : normalizeAgentIdStrict(explicitAgentId);
+  const agent =
+    explicitAgentId === undefined ? null : normalizeAgentIdSelectorStrict(explicitAgentId);
   return agent && !agent.ok
     ? invalidSessionRequest(`Unknown agent id "${explicitAgentId}"`)
     : ok(agent?.value);

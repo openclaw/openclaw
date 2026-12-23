@@ -291,8 +291,8 @@ class ChatMediaPlayerTest {
       }
       composeRule.onNodeWithContentDescription("Play audio").performClick()
       composeRule.waitUntil(10_000) {
-        playedBytes.get() > 0 &&
-          composeRule.onAllNodesWithContentDescription("Pause audio").fetchSemanticsNodes().isNotEmpty()
+        composeRule.onAllNodesWithContentDescription("Pause audio").fetchSemanticsNodes().isNotEmpty() &&
+          playedBytes.get() > 0
       }
       composeRule.onNodeWithContentDescription("Pause audio").assertIsDisplayed()
       composeRule.onNodeWithText("Media unavailable").assertDoesNotExist()

@@ -86,6 +86,24 @@ describe("msteams directory live", () => {
   });
 
   it.each([
+    { firstId: "user-2", limit: 1, expected: ["user:user-2"] },
+    { firstId: "user-2", limit: 2, expected: ["user:user-2", "user:user-1"] },
+    { firstId: undefined, limit: 1, expected: ["user:user-1"] },
+  ])(
+    "limits valid mail or UPN matches in Graph order (limit: $limit, first id: $firstId)",
+    async ({ firstId, limit, expected }) => {
+      const query = "ada@example.test";
+      searchGraphUsersMock.mockResolvedValue([
+        { id: firstId, mail: query, userPrincipalName: "ada.mail@example.test" },
+        { id: "user-1", mail: "ada.login@example.test", userPrincipalName: query },
+      ]);
+
+      const peers = await listMSTeamsDirectoryPeersLive({ cfg, query, limit });
+      expect(peers.map((peer) => peer.id)).toEqual(expected);
+    },
+  );
+
+  it.each([
     ["peers", listMSTeamsDirectoryPeersLive, "alice"],
     ["groups", listMSTeamsDirectoryGroupsLive, "platform"],
   ] as const)("resolves %s with the named account", async (_kind, list, query) => {

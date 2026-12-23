@@ -6,6 +6,10 @@ import { afterEach, expect, it, vi } from "vitest";
 import * as runtimePaths from "../daemon/runtime-paths.js";
 import * as serviceAccounts from "../daemon/systemd-service-account-command.js";
 import * as processExec from "../process/exec.js";
+import {
+  OPENCLAW_AGENT_SCHEMA_VERSION,
+  OPENCLAW_STATE_SCHEMA_VERSION,
+} from "../state/openclaw-schema-versions.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { preflight } from "./preflight.js";
 
@@ -225,7 +229,29 @@ it.each<{
 });
 
 it.each([
-  ["invalid-config", "configuration is invalid", '{"tools":{"web":{"x_search":{}}}}'],
+  '{"agents":{"defaults":{"heartbeat":{"every":"30m"}}}}',
+  '{"tools":{"web":{"x_search":{}}}}',
+])("admits supported legacy config %s for Doctor to migrate", async (raw) => {
+  await withOpenClawTestState({ label: "legacy-config" }, async ({ root, env, configPath }) => {
+    await fs.writeFile(configPath, raw);
+    const schemaVersions = {
+      state: OPENCLAW_STATE_SCHEMA_VERSION,
+      agent: OPENCLAW_AGENT_SCHEMA_VERSION,
+    };
+    const target = { kind: "package" as const, spec: "openclaw@1", version: "1", schemaVersions };
+    const statfs = async () => ({ bavail: 2_000_000_000, bsize: 1 });
+    const result = await preflight({ runningRoot: root, target, prefix: root, env, statfs });
+    expect(result).toEqual({ ok: true });
+    expect(await fs.readFile(configPath, "utf8")).toBe(raw);
+  });
+});
+
+it.each([
+  [
+    "invalid-config",
+    "configuration is invalid",
+    '{"tools":{"web":{"x_search":{"unknownSetting":true}}}}',
+  ],
   ["config-read-failed", "configuration could not be read", null],
 ])("preserves %s during schema preflight", async (reason, detail, raw) => {
   await withOpenClawTestState({ label: reason }, async ({ root, env, configPath }) => {

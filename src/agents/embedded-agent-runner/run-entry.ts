@@ -11,6 +11,7 @@ import {
 } from "../../infra/agent-events.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { requireActivePluginRegistry } from "../../plugins/runtime.js";
+import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
 import { modelKey } from "../../shared/model-key.js";
 import { mergeAcceptedSessionSpawnsForRun } from "../accepted-session-spawn.js";
 import { readPreparedRunOperatorAuthority } from "../admitted-run-context.js";
@@ -41,7 +42,6 @@ import { settleFailedRequesterRun, settleRequesterRun } from "../requester-run-s
 import { resolveAgentRunAbortLifecycleFields } from "../run-termination.js";
 import {
   resolveSessionPlacementRuntimeOverride,
-  sessionPlacementUsesWorkerInference,
   withRequiredSessionPlacement,
 } from "../session-placement-admission.js";
 import { buildCompletedAgentUsageMeta, mergeCompletedAgentUsage } from "./completed-usage.js";
@@ -201,6 +201,17 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
     if (params.selection.cfg.cloudWorkers?.requiredProfile) {
       return policy.runtime;
     }
+    if (
+      runContext?.transcriptContinuation &&
+      !requestedRuntime &&
+      !placementRuntime &&
+      !params.selection.pinnedHarnessId &&
+      policy.runtime === "codex" &&
+      policy.runtimeSource === "implicit" &&
+      !policy.forcedByEnvironment
+    ) {
+      return "openclaw";
+    }
     return requestedRuntime || !placementRuntime
       ? requestedRuntime
       : policy.runtimeSource === "implicit"
@@ -310,6 +321,9 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
           ) {
             return false;
           }
+          if (runContext?.transcriptContinuation) {
+            return true;
+          }
           const evidence = readChannelDeliveryEvidence();
           return (
             !evidence.hasDirectlySentBlockReply &&
@@ -356,7 +370,6 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
         operatorAuthority,
         stickyRefusalFallback: cyberFailover.mode === "auto",
         stickySessionFallback,
-        skipAuthProfileRuntime: await sessionPlacementUsesWorkerInference(params.identity),
         abortSignal: params.abortSignal,
         resolveAgentHarnessRuntimeOverride: resolveCandidateRuntime,
         prepareCandidateChain: async (candidates) => {
@@ -449,7 +462,16 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                 };
               },
             }),
-        ...(canFallback ? { canFallbackAfterError: canFallback } : {}),
+        canFallbackAfterError: ({ error }) => {
+          if (
+            error instanceof LiveSessionModelSwitchError &&
+            ((selection.sessionEntry?.spawnDepth ?? 0) > 0 ||
+              isSubagentSessionKey(params.identity.sessionKey))
+          ) {
+            return false;
+          }
+          return canFallback?.({ error }) ?? true;
+        },
         run: async (provider, model, options) => {
           assistantErrorTranscript.clear();
           if (!options) {
@@ -557,6 +579,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
             const result = await params
               .runCandidate(provider, model, {
                 modelWorkState,
+                previousAttempts: options.previousAttempts,
                 observeMeteredPhase: (phase) => {
                   if (phase === "assistant_output_started" || phase === "tool_execution_started") {
                     modelWorkState.hasModelWork = true;

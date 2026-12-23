@@ -318,6 +318,7 @@ function scenarioRequiresIsolatedQaSuiteWorker(scenario: QaSeedScenario) {
   }
   return (
     scenario.execution.suiteIsolation === "isolated" ||
+    scenario.execution.parallelSafe === false ||
     scenario.execution.runtime !== undefined ||
     scenario.execution.liveConfiguredRuntime !== undefined ||
     scenario.execution.transportPolicy !== undefined ||

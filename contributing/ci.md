@@ -14,6 +14,10 @@ retains its historical profiles and timing keys: 4/8/16/32 profiles select
 Windows, ARM, hosted routing, coverage, and concurrency remain unchanged.
 See [runner allocation evidence](ci/routing-costs.md#blacksmith-physical-allocation).
 
+Baseline ratchets request the 16-GB Blacksmith 4-vCPU tier when routed to
+Blacksmith. The ratchet job exhausted the 8-GB tier; Boat and hosted
+routes keep their existing allocation. See [ratchet capacity evidence](ci/routing-costs.md#ratchet-admission-and-node-tests).
+
 Windows whole-file packing isolates the measured worker-deployment bottleneck
 within the existing five-row cap. Its current estimate and the passing source
 runs are recorded in [CI capacity](ci/capacity.md).
@@ -582,7 +586,7 @@ or failure. Package installation itself runs without a download deadline.
 
 The WebKit project requires every selected assertion to pass, with no expected-failure exceptions. Shared fixtures wait for usable overlay content, inspect native adopted stylesheets, and establish keyboard traversal independently of Safari's pointer-focus behavior.
 
-Linux repository checks and native grep tests reuse an existing `rg` or download the checksum-pinned ripgrep 15.2.0 release directly into the runner's temporary directory. Setup does not use apt, sudo, package-index refreshes, or package-manager locks. The small archive download has bounded retries and transfer timeouts; unsupported architectures and checksum failures fail the job.
+Linux baseline ratchets and native grep tests reuse an existing `rg` or download the checksum-pinned ripgrep 15.2.0 release directly into the runner's temporary directory. Setup does not use apt, sudo, package-index refreshes, or package-manager locks. The small archive download has bounded retries and transfer timeouts; unsupported architectures and checksum failures fail the job.
 
 Browser extension CI launches the installed, patched Chrome MCP dependency directly, on Node and on the pinned Bun fork.
 
@@ -780,15 +784,15 @@ The complete [startup corpus](ci/pipeline.md) uses eight state test files so exi
 
 | Page                                                             | Read it when                                                                                                        |
 | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| [CI pipeline jobs](ci/pipeline.md)                               | The job table, job ordering and failure reporting, and Control UI assets.                                           |
+| [CI pipeline jobs](ci/pipeline.md)                               | The job table, job ordering and failure reporting, and Control UI size budgets.                                     |
 | [Watch a CI run](ci/watching-runs.md)                            | Wait on one pull request head, recover a stuck run, and pass the evidence gate.                                     |
 | [CI checkout ownership](ci/checkout.md)                          | Shared checkout anchors, fetch retry budgets, and trusted action policy.                                            |
 | [CI scope and routing](ci/scope-and-routing.md)                  | Why a job did or did not run: changed-scope detection and manual dispatch.                                          |
-| [CI runner classes](ci/runners.md)                               | Trust-based runner routing, preflight and repository check admission, Blacksmith classes, and runner backend modes. |
+| [CI runner classes](ci/runners.md)                               | Trust-based runner routing, preflight and ratchet admission, Blacksmith classes, and runner backend modes.          |
 | [CI capacity and shard weights](ci/capacity.md)                  | Runner registration, bounded PR concurrency, and measured shard packing.                                            |
 | [Release validation workflows](ci/release-validation.md)         | Full Release Validation, live and E2E shards, Package Acceptance, install smoke, Docker E2E, and Plugin Prerelease. |
 | [Scheduled and maintenance workflows](ci/scheduled-workflows.md) | OpenClaw Performance, QA Lab, CodeQL, the maintenance jobs, and ClawSweeper activity forwarding.                    |
-| [Local checks and Testbox](ci/local-proof.md)                    | Reproduce a lane locally, run repository checks, and collect Crabbox or Testbox proof.                              |
+| [Local checks and Testbox](ci/local-proof.md)                    | Reproduce a lane locally, run baseline ratchets, and collect Crabbox or Testbox proof.                              |
 
 ## Where each section moved
 
@@ -796,7 +800,7 @@ Every section heading from the previous single-page version keeps its anchor her
 
 - <a id="pipeline-overview" />[Pipeline overview](ci/pipeline.md#pipeline-overview)
 - <a id="fail-fast-order" />[Job ordering and failure reporting](ci/pipeline.md#fail-fast-order)
-- <a id="control-ui-size-budgets" />[Control UI assets](ci/pipeline.md#control-ui-assets)
+- <a id="control-ui-size-budgets" />[Control UI size budgets](ci/pipeline.md#control-ui-size-budgets)
 - <a id="watching-pull-request-ci" />[Watching pull request CI](ci/watching-runs.md#watching-pull-request-ci)
 - <a id="recover-an-existing-pr-run-first" />[Recover an existing PR run first](ci/watching-runs.md#recover-an-existing-pr-run-first)
 - <a id="pr-context-and-evidence" />[PR context and evidence](ci/watching-runs.md#pr-context-and-evidence)
@@ -810,7 +814,7 @@ Every section heading from the previous single-page version keeps its anchor her
 - <a id="blacksmith-runner-capacity" />[Blacksmith runner capacity](ci/runners.md#blacksmith-runner-capacity)
 - <a id="runner-backend-modes" />[Runner backend modes](ci/runners.md#runner-backend-modes)
 - <a id="runner-registration-budget" />[Runner registration budget](ci/capacity.md#runner-registration-budget)
-- <a id="surface-ratchets" />[Repository checks](ci/local-proof.md#repository-checks)
+- <a id="surface-ratchets" />[Surface ratchets](ci/local-proof.md#surface-ratchets)
 - <a id="local-equivalents" />[Local equivalents](ci/local-proof.md#local-equivalents)
 - <a id="openclaw-performance" />[OpenClaw Performance](ci/scheduled-workflows.md#openclaw-performance)
 - <a id="vitest-paired-benchmark" />[Vitest paired benchmark](ci/scheduled-workflows.md#vitest-paired-benchmark)
@@ -838,7 +842,7 @@ Every section heading from the previous single-page version keeps its anchor her
 - <a id="docs-agent" />[Docs Agent](ci/scheduled-workflows.md#docs-agent)
 - <a id="duplicate-prs-after-merge" />[Duplicate PRs After Merge](ci/scheduled-workflows.md#duplicate-prs-after-merge)
 - <a id="local-check-gates-and-changed-routing" />[Local check gates and changed routing](ci/local-proof.md#local-check-gates-and-changed-routing)
-- <a id="config-baseline-count-ratchet" />[Config schema hash](ci/local-proof.md#config-schema-hash)
+- <a id="config-baseline-count-ratchet" />[Config baseline count ratchet](ci/local-proof.md#config-baseline-count-ratchet)
 - <a id="testbox-validation" />[Testbox validation](ci/local-proof.md#testbox-validation)
 
 ## Related

@@ -755,6 +755,12 @@ openclaw-pending-session-create {
   user-select: none;
 }
 
+.chat-history-boundary--context {
+  box-sizing: border-box;
+  height: 56px;
+  padding-block-end: 12px;
+}
+
 .chat-history-boundary__line {
   position: relative;
   flex: 1 1 0;
@@ -2367,30 +2373,6 @@ openclaw-chat-ci-details {
     flex: 1;
     text-overflow: clip;
     mask-image: linear-gradient(to right, black calc(100% - 16px), transparent);
-  }
-}
-
-.chat-session-rail__composer.agent-chat__input {
-  --chat-composer-min-height: auto;
-  --chat-composer-editor-inset-block: 4px;
-
-  flex: 0 0 auto;
-  margin: 0 10px 10px;
-}
-
-.shell:not(.shell--mobile-nav) .chat-session-rail__composer.agent-chat__input {
-  margin-bottom: 20px;
-}
-
-.chat-session-rail__composer.agent-chat__input .agent-chat__composer-footer {
-  margin-bottom: 4px;
-}
-
-@media (max-width: 1100px) {
-  .chat-session-rail__composer.agent-chat__input {
-    --chat-composer-editor-inset-inline: 10px;
-
-    margin-inline: 6px;
   }
 }
 

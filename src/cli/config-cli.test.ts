@@ -1065,7 +1065,7 @@ describe("config cli", () => {
 
     it("emits structured JSON and actionable stderr for a missing patch file", async () => {
       const file = "/nonexistent/openclaw-config-json-patch.json5";
-      const message = `--file not found: ${file}`;
+      const message = `--file not found: ${file}. Check the path and try again.`;
       await expect(runConfigPatch(file, "--dry-run", "--json")).rejects.toThrow(ExitError);
 
       expectNoCalls(mockReadConfigFileSnapshot, mockWriteConfigFile);
@@ -1080,9 +1080,10 @@ describe("config cli", () => {
         },
         refsChecked: 0,
         skippedExecRefs: 0,
-        errors: [{ kind: "schema", message: expect.stringContaining(message) }],
+        errors: [{ kind: "schema", message }],
       });
       expectErrorIncludes(message);
+      expect(getMockCallOutput(mockError)).not.toContain("ENOENT");
     });
 
     it("keeps distinct resolvability failures when messages are identical but refs differ", async () => {
@@ -1182,6 +1183,19 @@ describe("config cli", () => {
   });
 
   describe("path hardening", () => {
+    it.each([
+      ["get", ["."]],
+      ["unset", ["."]],
+      ["set", [".", "{}"]],
+    ])("names the key path fix when config %s gets the root path", async (command, args) => {
+      setSnapshot({ gateway: { port: 18789 } });
+      await expect(runConfigCommand(["config", command, ...args])).rejects.toThrow(ExitError);
+      expectErrorIncludes(
+        'Invalid path ".": a config path names a setting such as gateway.port, not the whole config.',
+      );
+      expect(mockWriteConfigFile).not.toHaveBeenCalled();
+    });
+
     it("rejects impractical array indexes for config set", async () => {
       setSnapshot({ agents: { entries: {} } });
       await expect(runConfigSet("agents.list.4294967294.id", '"main"')).rejects.toThrow(ExitError);

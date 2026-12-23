@@ -1,6 +1,7 @@
 import { createAiTransportHost, getAiTransportHost, runWithAiTransportHost } from "@openclaw/ai";
 import { streamSimpleOpenAICompletions } from "@openclaw/ai/internal/openai";
 import { assert, beforeAll, expect, it } from "vitest";
+import { expectedProfileThinking } from "../../test/helpers/expected-thinking-selection.js";
 import { loadBundledProviderPlugin } from "../../test/helpers/media-generation/bundled-provider-builders.js";
 import {
   resolveProviderThinkingLevel,
@@ -72,12 +73,7 @@ it.each([
       preparedModelProfile,
       catalogResolver: () => row,
     });
-    expect(selection).toStrictEqual({
-      requestedLevel: requested,
-      level: requested,
-      supported: true,
-      requestedProfileDefault: true,
-    });
+    expect(selection).toStrictEqual(expectedProfileThinking(requested, requested, true));
     const thinkingLevel = resolveProviderThinkingLevel({
       provider,
       model: modelId,

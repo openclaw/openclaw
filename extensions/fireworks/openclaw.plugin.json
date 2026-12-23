@@ -1,6 +1,9 @@
 {
   "id": "fireworks",
   "categories": ["models"],
+  "homepage": "https://fireworks.ai/",
+  "privacyPolicyUrl": "https://fireworks.ai/privacy-policy",
+  "termsOfServiceUrl": "https://fireworks.ai/terms-of-service",
   "activation": {
     "onStartup": false
   },

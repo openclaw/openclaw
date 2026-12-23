@@ -1,6 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
-import { listAgentIds } from "../../agents/agent-scope.js";
 import { isExecApprovalFollowupSessionRebound } from "../../agents/bash-tools.exec-approval-followup-state.js";
 import {
   resolveExistingSessionKeyForRequest,
@@ -10,7 +9,7 @@ import { resolveExplicitAgentSessionKey } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { emitDiagnosticEvent } from "../../infra/diagnostic-events.js";
 import { resolveAgentExplicitRecipientSession } from "../../infra/outbound/agent-delivery.js";
-import { classifySessionKeyShape, normalizeAgentId } from "../../routing/session-key.js";
+import { classifySessionKeyShape } from "../../routing/session-key.js";
 import { waitForAgentInputAdmission } from "../../state/agent-database-preparation-context.js";
 import {
   isDeliverableMessageChannel,
@@ -37,6 +36,8 @@ export async function prepareAgentRequestRouting(params: {
   admissionSignal?: AbortSignal;
   request: AgentRunRequest;
   cfg: OpenClawConfig;
+  knownAgents: string[];
+  requestedAgentId?: string;
   expectedSession?: ExpectedExistingSessionConstraint;
   isRawModelRun: boolean;
   execApprovalFollowupApprovalId?: string;
@@ -60,14 +61,8 @@ export async function prepareAgentRequestRouting(params: {
   const normalizedAttachments = normalizeRpcAttachmentsToChatAttachments(
     params.request.attachments,
   );
-  const knownAgents = listAgentIds(params.cfg);
-  const agentIdRaw = normalizeOptionalString(params.request.agentId) ?? "";
-  let agentId = agentIdRaw ? normalizeAgentId(agentIdRaw) : undefined;
-  if (agentId && !knownAgents.includes(agentId)) {
-    return rejectInvalidRequest(
-      `invalid agent params: unknown agent id "${params.request.agentId}"`,
-    );
-  }
+  const { knownAgents } = params;
+  let agentId = params.requestedAgentId;
   const requestedSessionKeyParam = normalizeOptionalString(params.request.sessionKey);
   const requestedSessionId = normalizeOptionalString(params.request.sessionId);
   const requestedToRaw = normalizeOptionalString(params.request.to);
@@ -151,7 +146,7 @@ export async function prepareAgentRequestRouting(params: {
     (!requestedSessionId
       ? resolveExplicitAgentSessionKey({
           cfg: params.cfg,
-          agentId: agentIdRaw ? agentId : undefined,
+          agentId: params.requestedAgentId ? agentId : undefined,
         })
       : undefined);
   const expectedSessionTargetError = validateExpectedExistingSessionTarget({
