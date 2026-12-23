@@ -1336,6 +1336,9 @@ describe("config cli", () => {
   });
 
   describe("config apply hints - issue #80722", () => {
+    const serviceHint =
+      "If this Gateway runs as a service installed by OpenClaw, run `openclaw gateway install --force` instead.";
+
     it.each([
       {
         name: "hot path with reload disabled",
@@ -1374,13 +1377,56 @@ describe("config cli", () => {
         ],
         runtimeDefaults: true,
         includes: ["Updated 2 config paths. Restart the gateway to apply."],
+        excludes: ["Change will apply without restarting the gateway.", "gateway install --force"],
+      },
+      {
+        name: "setting gateway.port",
+        config: { gateway: { port: 18789 } },
+        args: ["set", "gateway.port", "19001"],
+        includes: [`Updated gateway.port. Restart the gateway to apply. ${serviceHint}`],
+        excludes: ["Change will apply without restarting the gateway."],
+      },
+      {
+        name: "unsetting gateway.port",
+        config: { gateway: { port: 19001 } },
+        args: ["unset", "gateway.port"],
+        includes: [`Removed gateway.port. Restart the gateway to apply. ${serviceHint}`],
+        excludes: ["Change will apply without restarting the gateway."],
+      },
+      {
+        name: "batch including gateway.port",
+        config: { gateway: { port: 18789 } },
+        args: [
+          "set",
+          "--batch-json",
+          '[{"path":"gateway.port","value":19001},{"path":"gateway.auth.mode","value":"token"}]',
+        ],
+        includes: [`Updated 2 config paths. Restart the gateway to apply. ${serviceHint}`],
+        excludes: ["Change will apply without restarting the gateway."],
+      },
+      {
+        name: "setting gateway.port with the work profile",
+        config: { gateway: { port: 18789 } },
+        args: ["set", "gateway.port", "19001"],
+        profile: "work",
+        includes: [
+          "Updated gateway.port. Restart the gateway to apply. " +
+            "If this Gateway runs as a service installed by OpenClaw, run " +
+            "`openclaw --profile work gateway install --force` instead.",
+        ],
         excludes: ["Change will apply without restarting the gateway."],
       },
     ])(
       "prints the apply hint for $name",
-      async ({ config, args, runtimeDefaults, includes, excludes }) => {
+      async ({ config, args, runtimeDefaults, includes, excludes, profile }) => {
         setSnapshot(config, runtimeDefaults ? withRuntimeDefaults(config) : config);
-        await runConfigCommand(["config", ...args]);
+        vi.stubEnv("OPENCLAW_PROFILE", profile ?? "");
+        vi.stubEnv("OPENCLAW_CONTAINER_HINT", "");
+        try {
+          await runConfigCommand(["config", ...args]);
+        } finally {
+          vi.unstubAllEnvs();
+        }
         expect(mockWriteConfigFile).toHaveBeenCalledTimes(1);
         includes.forEach(expectLogIncludes);
         excludes.forEach(expectLogExcludes);

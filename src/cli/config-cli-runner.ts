@@ -31,7 +31,7 @@ import { ExitError, writeRuntimeJson } from "../runtime.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
 import { toDotPath } from "../shared/dot-path.js";
 import { parseConfigPathArrayIndex } from "../shared/path-array-index.js";
-import { formatCliCommand } from "./command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "./command-format.js";
 import type { ConfigMutationOptions, ConfigSetOperation } from "./config-cli-input.js";
 import {
   normalizeConfigMutationExplicitSetPath,
@@ -591,6 +591,10 @@ export async function runConfigOperations(params: {
       (plan.hotReasons.length > 0 && resolveGatewayReloadSettings(nextConfig).mode === "off")
     ) {
       hint = "Restart the gateway to apply.";
+      if (paths.includes("gateway.port")) {
+        const command = formatRecoveryCommand("openclaw gateway install --force");
+        hint += ` If this Gateway runs as a service installed by OpenClaw, run \`${command}\` instead.`;
+      }
     } else if (plan.hotReasons.length > 0) {
       hint = "Change will apply without restarting the gateway.";
     }
