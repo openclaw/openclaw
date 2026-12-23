@@ -7,7 +7,7 @@ const { provision, watch, startup, cleanup } = watcher.jobs;
 const context = {
   eventName: "workflow_dispatch" as const,
   workflowRef: "openclaw/openclaw/.github/workflows/full-release-validation.yml@refs/heads/main",
-  inputs: { mode: "decision", source_admitted: true },
+  inputs: { mode: "decision", source_admitted: true, runner_label: "boat" },
   boatReleaseRunnerGroup: "boat-watchers",
   additionalNeeds: {
     provision: {
@@ -33,7 +33,7 @@ it.each(["decision", "drain"])("preserves %s admission and cleanup after failure
   const admits = (job: typeof watch, overrides = {}) =>
     workflow.evaluateWorkflow(`\${{ ${job.if} }}`, {
       ...context,
-      inputs: { mode, source_admitted: true },
+      inputs: { ...context.inputs, mode },
       ...overrides,
     });
   expect(admits(provision)).toBe(true);
@@ -49,7 +49,7 @@ it.each(["decision", "drain"])("preserves %s admission and cleanup after failure
     { repository: "fork/openclaw" },
     { eventName: "pull_request" },
     { workflowRef: "openclaw/openclaw/.github/workflows/other.yml@refs/heads/main" },
-    { inputs: { mode: "unknown", source_admitted: true } },
+    { inputs: { ...context.inputs, mode: "unknown" } },
   ]) {
     expect(admits(provision, overrides)).toBe(false);
     expect(admits(watch, overrides)).toBe(false);
@@ -57,17 +57,40 @@ it.each(["decision", "drain"])("preserves %s admission and cleanup after failure
   }
 });
 
+it.each(["decision", "drain"])("runs hosted %s without a Boat allocation", (mode) => {
+  const hosted = {
+    ...context,
+    inputs: { ...context.inputs, mode, runner_label: "ubuntu-24.04" },
+    additionalNeeds: { provision: { result: "skipped" as const, outputs: {} } },
+  };
+  const admits = (job: typeof watch, overrides = {}) =>
+    workflow.evaluateWorkflow(`\${{ ${job.if} }}`, { ...hosted, ...overrides });
+  for (const job of [provision, startup, cleanup]) {
+    expect(admits(job)).toBe(false);
+  }
+  expect(admits(watch)).toBe(true);
+  expect(workflow.evaluateWorkflow(watch["runs-on"], hosted)).toBe("ubuntu-24.04");
+  expect(workflow.evaluateWorkflow(`\${{ ${watch.steps[0].if} }}`, hosted)).toBe(false);
+  expect(admits(watch, { cancelled: true })).toBe(false);
+  expect(admits(watch, { repository: "fork/openclaw" })).toBe(false);
+  expect(admits(watch, { inputs: { ...hosted.inputs, source_admitted: false } })).toBe(false);
+  expect(admits(watch, { additionalNeeds: context.additionalNeeds })).toBe(false);
+  for (const runner_label of ["boat", "self-hosted"]) {
+    expect(admits(watch, { inputs: { ...hosted.inputs, runner_label } })).toBe(false);
+  }
+});
+
 it("does not allocate a runner for rejected tooling", () => {
   expect(
     workflow.evaluateWorkflow(`\${{ ${provision.if} }}`, {
       ...context,
-      inputs: { mode: "decision", source_admitted: false },
+      inputs: { ...context.inputs, source_admitted: false },
     }),
   ).toBe(false);
   expect(
     workflow.evaluateWorkflow(`\${{ ${watch.if} }}`, {
       ...context,
-      inputs: { mode: "decision", source_admitted: false },
+      inputs: { ...context.inputs, source_admitted: false },
     }),
   ).toBe(false);
 });

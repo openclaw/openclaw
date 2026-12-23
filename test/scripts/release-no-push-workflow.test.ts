@@ -424,7 +424,7 @@ function runnerSandbox(context: Record<string, unknown>) {
 }
 
 describe("release validation no-push transport", () => {
-  it.each(["github", "hybrid", ""])(
+  it.each(["github", "hybrid", "boat", ""])(
     "keeps the QA Lab runtime-pair lane on Blacksmith when the backend is %j",
     (backend) => {
       const release = readWorkflow(RELEASE_CHECKS);
@@ -445,6 +445,30 @@ describe("release validation no-push transport", () => {
       expect(notice?.run).toContain("QA Lab runtime-pair stays on its dedicated runtime backend");
     },
   );
+
+  it.each(["", "release"])("keeps stable qualification off Boat with runner group %j", (group) => {
+    const context = runnerSandbox({
+      github: { event_name: "workflow_dispatch" },
+      startsWith: (value: string, prefix: string) => value.startsWith(prefix),
+      vars: { OPENCLAW_CI_RUNNER_BACKEND: "boat", OPENCLAW_RELEASE_RUNNER_GROUP: group },
+      inputs: {
+        dispatch_id: "full-release-validation-123",
+        runner_group: group,
+        use_github_hosted_runners: false,
+      },
+    });
+    for (const [file, id, labels] of [
+      ["npm-telegram-beta-e2e", "run_package_telegram_e2e", "ubuntu-24.04"],
+      ["qa-profile-evidence", "plan_qa_profile", "blacksmith-2vcpu-ubuntu-2404"],
+      ["openclaw-repo-e2e-reusable", "build", "blacksmith-8vcpu-ubuntu-2404"],
+      ["openclaw-repo-e2e-reusable", "test", "blacksmith-8vcpu-ubuntu-2404"],
+    ] as const) {
+      const runner = job(readWorkflow(`.github/workflows/${file}.yml`), id)["runs-on"]!;
+      expect(runInNewContext(runner.slice(3, -2), context)).toEqual(
+        group ? { group, labels } : labels,
+      );
+    }
+  });
 
   it("scopes release Gateway capacity to the existing repo E2E runner input", () => {
     const live = readWorkflow(LIVE_E2E);
