@@ -1603,6 +1603,7 @@ it.each<CronJobCreate["payload"]>([
     for (const patch of [
       { enabled: false },
       { schedule: { kind: "every", everyMs: 7_200_000 } },
+      { schedule: { kind: "every", everyMs: 10_800_000 }, delivery: { mode: "none" } },
     ] satisfies CronJobPatch[]) {
       await rpc(tokenAdmin, { id, patch });
       const saved = expectDefined(

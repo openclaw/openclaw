@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
 import type { SessionCreatedActor } from "../../config/sessions/session-entry-provenance.js";
@@ -14,6 +15,7 @@ import { createCronSourceIdentity } from "../source-schedule.js";
 import { normalizeCronStaggerMs, resolveDefaultCronStaggerMs } from "../stagger.js";
 import {
   assertCanonicalCronDeliveryMode,
+  deliveryToJson,
   hasCanonicalCronDeliveryMode,
 } from "../store/delivery-codec.js";
 import { applyDefaultCronToolsAllow, cronJobUsesToolRuntime } from "../tools-allow.js";
@@ -339,7 +341,7 @@ export function applyJobPatch(
   if (!hasCanonicalCronDeliveryMode(job.delivery)) {
     assertCanonicalCronDeliveryMode(patch.delivery ?? job.delivery);
   }
-  const keepNoneDelivery = job.delivery?.mode === "none" && !patch.delivery;
+  const previousNoneDelivery = job.delivery?.mode === "none" ? job.delivery : undefined;
   const previouslyUsedToolRuntime = cronJobUsesToolRuntime(job);
   const explicitlyClearsToolsAllow = patch.payload?.toolsAllow === null;
   const previousScheduleKind = job.schedule.kind;
@@ -476,6 +478,14 @@ export function applyJobPatch(
         delivery: authoredDelivery,
       });
     }
+    const keepNoneDelivery =
+      previousNoneDelivery &&
+      (!patch.delivery ||
+        (job.delivery &&
+          isDeepStrictEqual(
+            JSON.parse(JSON.stringify(deliveryToJson(previousNoneDelivery))),
+            JSON.parse(JSON.stringify(deliveryToJson(job.delivery))),
+          )));
     if (!keepNoneDelivery) {
       const failureDestination = job.delivery?.failureDestination;
       job.delivery = failureDestination ? { mode: "none", failureDestination } : undefined;
