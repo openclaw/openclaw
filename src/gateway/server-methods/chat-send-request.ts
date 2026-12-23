@@ -411,12 +411,8 @@ export function normalizeChatSendRequest(params: {
   if (p.workContext && !ordinaryChat) {
     return reject("Working context is only supported for ordinary chat messages.");
   }
-  const workContext: AttachedChatWorkContext | undefined = p.workContext
-    ? {
-        snapshot: captureChatWorkContext(p.workContext),
-        text: rawMessage,
-        ...(p.workContext.automatic ? { automatic: true } : {}),
-      }
+  const workContext = p.workContext
+    ? { snapshot: captureChatWorkContext(p.workContext), text: rawMessage }
     : undefined;
   if (workContext && !workContext.snapshot.page) {
     return reject("Working context requires a nonempty page.");

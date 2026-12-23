@@ -34,8 +34,6 @@ import { steerableQueuedMessage } from "./chat-queue.ts";
 import { retryQueuedChatMessage, resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import type { ChatHost, ChatSendSubmitOptions } from "./chat-send-contract.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
-import { resolveChatAttachmentLimits } from "./components/chat-attachment-admission.ts";
-import { createChatSelectionAttachment } from "./components/chat-selection-attachment.ts";
 import { createChatWorkContextAttachment } from "./components/chat-work-context-attachment.ts";
 import { getChatSessionProjection } from "./history-merge.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
@@ -562,44 +560,19 @@ describe("Home work context admission", () => {
     },
   );
 
-  it.each([
-    ["the page alone", undefined, true],
-    ["a quote from that page", "agent:main:parser", false],
-    ["a quote from another session", "agent:main:review", true],
-    ["a plugin reference", "plugin", false],
-  ])(
-    "marks context as automatic only when nobody attached it: %s",
-    async (_, source, automatic) => {
-      const attachment =
-        source === "plugin"
-          ? createChatWorkContextAttachment({ page: "workboard", title: "Welcome email" })
-          : source &&
-            createChatSelectionAttachment(
-              { text: "Check this.", start: 0, end: 11, comment: "Why?", sessionKey: source },
-              { attachmentLimits: resolveChatAttachmentLimits(undefined) },
-              0,
-            );
+  it.each([undefined, "Selected line"])(
+    "keeps the open page out of a plugin reference unless its text was selected: %s",
+    async (selection) => {
+      const card = { page: "workboard", title: "Welcome email" };
       const host = makeChatHost({
-        chatMessage: "What is left?",
-        chatAttachments: attachment ? [attachment] : [],
-        getWorkContext: () => ({
-          page: "chat",
-          title: "Parser work",
-          sessionKey: "agent:main:parser",
-          automatic: true,
-        }),
+        chatMessage: "Draft a reply",
+        chatAttachments: [createChatWorkContextAttachment(card)],
+        getWorkContext: () => ({ page: "chat", sessionKey: "agent:main:parser", selection }),
         requestHandlers: { "chat.send": { status: "started" } },
       });
       await handleSendChat(host);
       expect(findChatSendPayload(host).workContext).toEqual(
-        source === "plugin"
-          ? { page: "workboard", title: "Welcome email" }
-          : {
-              page: "chat",
-              title: "Parser work",
-              sessionKey: "agent:main:parser",
-              ...(automatic ? { automatic } : {}),
-            },
+        selection ? { ...card, sessionKey: "agent:main:parser", selection } : card,
       );
     },
   );

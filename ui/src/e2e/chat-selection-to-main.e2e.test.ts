@@ -558,9 +558,11 @@ suite.define(() => {
         workContext: { sessionKey: workKey, title: "Deploy review" },
       });
       expect(sent.params.workContext).not.toHaveProperty("selection");
-      expect(sent.params.workContext).not.toHaveProperty("automatic");
       expect(sent.params.attachments ?? []).toHaveLength(0);
       expect(await sourceComposer.inputValue()).toBe(draft);
+
+      await panel.getByText("Report back here.", { exact: true }).waitFor();
+      expect(await panel.locator(".chat-context-attachment").count()).toBe(0);
 
       const homeSource = panel.locator(".chat-bubble .chat-text p").first();
       await homeSource.waitFor({ state: "visible" });

@@ -169,7 +169,6 @@ suite.define(() => {
           page: "chat",
           sessionKey: work.key,
           title: "Renamed workspace",
-          automatic: true,
         },
       });
       await panel.getByText("Review the current work", { exact: true }).waitFor();
@@ -258,7 +257,7 @@ suite.define(() => {
 
       await submit("What can I do here?");
       const listed = await sent(2);
-      expect(listed.workContext).toEqual({ page: "sessions", automatic: true });
+      expect(listed.workContext).toEqual({ page: "sessions" });
       await expectNoVisibleContext(panel, "Release review");
     });
   });

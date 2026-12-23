@@ -4,7 +4,6 @@ import { expect, it, vi } from "vitest";
 import { validateChatSendParams } from "../../../packages/gateway-protocol/src/index.js";
 import { ChatSendParamsSchema } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { loadChatRequestIdentityKeyAsync } from "../../infra/device-identity-async.js";
-import { stripEnvelopeFromMessages } from "../chat-sanitize.js";
 import { applyChatSendParticipation, normalizeChatSendRequest } from "./chat-send-request.js";
 import {
   compareChatSendSubmittedInput,
@@ -207,22 +206,6 @@ it("keeps chat context out of authored text while preserving the model payload",
     workContext: { ...workContext, title: "Other work" },
   });
   expect(other.requestIdentity).not.toBe(value.requestIdentity);
-});
-
-it("sends automatic context to the model and keeps it out of displayed messages", async () => {
-  const snapshot = { page: "chat", title: "Parser work", sessionKey: "agent:main:parser" };
-  const { inboundMessage, workContext } = await normalizeValue({
-    message: "Explain this task",
-    workContext: { ...snapshot, automatic: true },
-  });
-  expect(inboundMessage).toContain(JSON.stringify(snapshot));
-  expect(inboundMessage).not.toContain("automatic");
-  expect(workContext).toEqual({ snapshot, text: "Explain this task", automatic: true });
-  expect(
-    stripEnvelopeFromMessages([
-      { role: "user", content: inboundMessage, __openclaw: { workContext } },
-    ]),
-  ).toEqual([{ role: "user", content: "Explain this task", __openclaw: {} }]);
 });
 
 it("binds the confirmed completed goal into the goal start, not the request identity", async () => {

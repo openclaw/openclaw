@@ -6,11 +6,7 @@ import {
   type ChatWorkContext,
 } from "../../packages/gateway-protocol/src/chat-work-context.js";
 
-export type AttachedChatWorkContext = {
-  snapshot: ChatWorkContext;
-  text: string;
-  automatic?: true;
-};
+export type AttachedChatWorkContext = { snapshot: ChatWorkContext; text: string };
 type WorkContextField = keyof typeof CHAT_WORK_CONTEXT_LIMITS;
 
 function captureText(text: string, limit: number): string {
@@ -55,13 +51,6 @@ export function readChatWorkContext(value: unknown): ChatWorkContext | undefined
   }
   const snapshot: ChatWorkContext = { page: value.page };
   for (const [key, field] of Object.entries(value)) {
-    if (key === "automatic") {
-      if (typeof field !== "boolean") {
-        return undefined;
-      }
-      snapshot.automatic = field;
-      continue;
-    }
     if (key === "detail") {
       if (!isRecord(field) || Object.keys(field).length > CHAT_WORK_CONTEXT_DETAIL_LIMITS.fields) {
         return undefined;
@@ -101,7 +90,7 @@ export function formatChatWorkContext(context: ChatWorkContext): string {
 
 export function readMessageWorkContext(
   message: unknown,
-): (Omit<AttachedChatWorkContext, "text"> & { text?: string }) | undefined {
+): { snapshot: ChatWorkContext; text?: string } | undefined {
   const entry = asOptionalRecord(message);
   if (entry?.role !== "user") {
     return undefined;
@@ -109,11 +98,7 @@ export function readMessageWorkContext(
   const attached = asOptionalRecord(asOptionalRecord(entry["__openclaw"])?.workContext);
   const snapshot = readChatWorkContext(attached?.snapshot);
   return snapshot
-    ? {
-        snapshot,
-        ...(typeof attached?.text === "string" ? { text: attached.text } : {}),
-        ...(attached?.automatic === true ? { automatic: true } : {}),
-      }
+    ? { snapshot, ...(typeof attached?.text === "string" ? { text: attached.text } : {}) }
     : undefined;
 }
 
@@ -124,12 +109,11 @@ export function projectChatWorkContextForDisplay(message: unknown): unknown {
   }
   // SAFETY: readMessageWorkContext only succeeds for a non-array record with a user role.
   const original = message as Record<string, unknown>;
-  const { workContext: _stored, ...metadata } = asOptionalRecord(original["__openclaw"]) ?? {};
   const entry: Record<string, unknown> = {
     ...original,
     __openclaw: {
-      ...metadata,
-      ...(attached.automatic ? {} : { workContext: { snapshot: attached.snapshot } }),
+      ...asOptionalRecord(original["__openclaw"]),
+      workContext: { snapshot: attached.snapshot },
     },
   };
   if (Array.isArray(entry.content)) {

@@ -13,6 +13,5 @@ export const CHAT_WORK_CONTEXT_DETAIL_LIMITS = { fields: 4, key: 32, value: 128 
 
 export type ChatWorkContext = {
   page: string;
-  automatic?: boolean;
   detail?: Readonly<Record<string, string>>;
 } & Partial<Record<Exclude<keyof typeof CHAT_WORK_CONTEXT_LIMITS, "page">, string>>;

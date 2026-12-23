@@ -24,7 +24,6 @@ import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import { captureMcpAppContext } from "../../lib/mcp-app-context.ts";
 import { scopedAgentIdForSession, visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import {
-  areUiSessionKeysEquivalent,
   resolveUiConversationIdentity,
   resolveStoredUiConversationIdentity,
 } from "../../lib/sessions/session-key.ts";
@@ -562,17 +561,10 @@ async function submitChat(
     ? inlineEdit
       ? inlineEdit.source.workContext
       : attachedContext
-        ? { ...(ambientContext?.automatic ? undefined : ambientContext), ...attachedContext }
+        ? { ...(ambientContext?.selection ? ambientContext : undefined), ...attachedContext }
         : ambientContext
     : undefined;
-  const contextIsAutomatic =
-    context?.automatic &&
-    !draft.attachments.some(({ selectionAnnotation }) =>
-      areUiSessionKeysEquivalent(selectionAnnotation?.sessionKey, context.sessionKey),
-    );
-  const workContext = context
-    ? { ...captureChatWorkContext(context), ...(contextIsAutomatic ? { automatic: true } : {}) }
-    : undefined;
+  const workContext = context ? captureChatWorkContext(context) : undefined;
   const keepsReference = !(workContext && attachedContext);
   const appContext = acceptsAmbientContext
     ? inlineEdit
