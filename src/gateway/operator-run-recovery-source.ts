@@ -33,6 +33,7 @@ export function captureChatRunRecoveryStart(params: {
   sessionKey: string;
   entry: SessionEntry | undefined;
   authority: AdmittedRunOperatorAuthority | undefined;
+  permissionCeiling?: QueuedOperatorRecoverySource["permissionCeiling"];
   originatingChannel: string | undefined;
   memoryImport?: unknown;
 }) {
@@ -55,7 +56,9 @@ export function captureChatRunRecoveryStart(params: {
     ? {
         resumeAfterRestart: createRestartResumeMarker({
           sourceRunId: params.runId,
-          admittedSource,
+          admittedSource: params.permissionCeiling
+            ? { ...admittedSource, permissionCeiling: params.permissionCeiling }
+            : admittedSource,
           ...(memoryImport && { memoryImport }),
         }),
       }
