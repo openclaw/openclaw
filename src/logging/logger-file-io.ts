@@ -13,7 +13,7 @@ const MAX_ROTATED_LOG_FILES = 5;
 const MAX_LOG_AGE_MS = 24 * 60 * 60 * 1000;
 const ROTATED_LOG_SLOT_RE = /\.([1-9]\d*)\.log$/u;
 const RELOCATE_STATE_HINT =
-  "If this is a new setup and you cannot change it, set OPENCLAW_STATE_DIR to a private directory whose parent directories all pass this check. Existing state is not moved.";
+  "Only if you have no saved OpenClaw settings or data (you have not run onboarding), you can instead set OPENCLAW_STATE_DIR to a private directory whose parent directories all pass this check. Otherwise keep your state path and have the permissions fixed.";
 
 function rotatedLogPath(file: string, index: number): string {
   const ext = path.extname(file);

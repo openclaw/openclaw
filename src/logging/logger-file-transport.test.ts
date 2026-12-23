@@ -228,6 +228,9 @@ it.skipIf(process.platform === "win32" || process.platform === "android")(
       );
       expect(warning).toContain('chmod go-w "$HOME"');
       expect(warning).toContain('chmod +t "$HOME"');
+      expect(warning).toContain(
+        "Only if you have no saved OpenClaw settings or data (you have not run onboarding)",
+      );
       expect(warning).toContain("set OPENCLAW_STATE_DIR");
       expect(warning).not.toContain(home);
       expect(warning).not.toContain("writable regular file");

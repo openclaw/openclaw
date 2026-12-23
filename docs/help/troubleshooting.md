@@ -164,11 +164,11 @@ Deeper docs: [Blocked plugin path ownership](/tools/plugin#blocked-plugin-path-o
 
 `openclaw gateway status` stops with `Directory "<path>" is writable by group or others and has no sticky bit` while choosing its default log directory. OpenClaw does not write logs below such a directory, because other users could replace them.
 
-If you own the directory, run `chmod go-w <path>`. If you do not, ask its owner to run `chmod go-w <path>` for a private directory, or `chmod +t <path>` for a shared temp directory.
+Choose the repair by how the directory is used. For a private directory, run `chmod go-w <path>`. For a shared temp directory that others must keep writing to, run `chmod +t <path>`. If you cannot change the directory, ask its owner to run the matching command.
 
-Only for a new setup with no existing state, you can instead set `OPENCLAW_STATE_DIR` to a private directory whose parent directories all pass this check. A directory in `/tmp` does not survive cleanup, so do not keep state there. The Gateway service must use the same value.
+Only if you have no saved OpenClaw settings or data (you have not run onboarding), you can instead set `OPENCLAW_STATE_DIR` to a private directory whose parent directories all pass this check. A directory in `/tmp` does not survive cleanup, so do not keep state there. The Gateway service must use the same value.
 
-If you already have state, keep your state path unchanged and have the permissions fixed. Changing `OPENCLAW_STATE_DIR` does not move existing config or databases, so OpenClaw would look for them in the new directory.
+If you have run onboarding or already have state, keep your state path unchanged and have the permissions fixed. Changing `OPENCLAW_STATE_DIR` does not move existing config or databases, so OpenClaw would look for them in the new directory.
 
 The error names one directory at a time, so it can name another parent after you fix the first.
 
