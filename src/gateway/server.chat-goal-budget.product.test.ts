@@ -42,6 +42,7 @@ it(
     await fs.mkdir(state.workspaceDir, { recursive: true });
     await fs.writeFile(poemFile, "A synthetic poem for the Goal budget regression.\n");
     let needsRead = true;
+    let moved = false;
     const storePath = state.path("agent", "openclaw-agent.sqlite");
     const scope = { storePath, sessionKey: "" };
     const provider = productProvider(errors, async (text, response) => {
@@ -64,16 +65,22 @@ it(
         writeToolCall(response, "read", { path: poemFile }, 100, 50);
         return;
       }
-      if (samples.length === 1) {
+      if (!moved) {
         started.resolve();
         await release.promise;
+        moved = true;
+        writeToolCall(response, "read", { path: poemFile, limit: 1 }, 100, 50);
+        return;
       }
       needsRead = true;
       writeOpenAiResponsesText(response, {
         text: "There are more poems to index.",
         messageId: randomUUID(),
         responseId: randomUUID(),
-        usage: { input_tokens: 39_900, output_tokens: 4_950, total_tokens: 44_850 },
+        usage:
+          samples.length === 1
+            ? { input_tokens: 39_800, output_tokens: 4_900, total_tokens: 44_700 }
+            : { input_tokens: 39_900, output_tokens: 4_950, total_tokens: 44_850 },
       });
       if (samples.length === 3) {
         receivedThird.resolve();
@@ -109,12 +116,12 @@ it(
     });
     await withinTest(started.promise, signal);
     try {
-      const moved = await gateway.client.request("chat.background", {
+      const result = await gateway.client.request("chat.background", {
         sessionKey: key,
         sessionId: loadSessionEntry(scope)?.sessionId,
         runId,
       });
-      expect(moved).toMatchObject({ moved: true });
+      expect(result).toMatchObject({ moved: true });
     } finally {
       release.resolve();
     }

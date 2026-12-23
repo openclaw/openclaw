@@ -29,7 +29,10 @@ import {
   withPluginRuntimeGenerationScope,
 } from "../../plugins/runtime/generation-scope.js";
 import { chatRef } from "../../sessions/chat-ref.js";
-import { getBackgroundSessionOperation } from "../../sessions/session-controller.background.js";
+import {
+  getBackgroundSessionOperation,
+  getBackgroundSessionOwner,
+} from "../../sessions/session-controller.background.js";
 import {
   AsyncWorkScope,
   captureAsyncWorkTracker,
@@ -107,7 +110,7 @@ import {
 import { prepareEmbeddedRunSession } from "./run/session-bootstrap.js";
 import { resolveEmbeddedToolResultFormat } from "./tool-result-format.js";
 import type { EmbeddedAgentRunResult } from "./types.js";
-import { createUsageAccumulator } from "./usage-accumulator.js";
+import { createUsageAccumulator, toNormalizedUsage } from "./usage-accumulator.js";
 
 const EMPTY_EMBEDDED_AGENT_CONFIG: OpenClawConfig = Object.freeze({});
 
@@ -714,6 +717,8 @@ async function runEmbeddedAgentForSession(
           if (payloads?.length) {
             const { commitBackgroundPayloadsToSession } =
               await import("../../sessions/background-result-payloads.js");
+            const movedUsage =
+              params.replyOperation && getBackgroundSessionOwner(params.replyOperation)?.usage;
             const committed = await runWithoutOwnedSessionTranscriptWrites(() =>
               commitBackgroundPayloadsToSession({
                 config: params.config ?? EMPTY_EMBEDDED_AGENT_CONFIG,
@@ -724,7 +729,7 @@ async function runEmbeddedAgentForSession(
                   replyToId: background.replyToId,
                 },
                 payloads,
-                usage: result.meta.agentMeta?.lastCallUsage,
+                usage: movedUsage && toNormalizedUsage(movedUsage),
                 idempotencyKey: `chat:background:${background.runId}`,
                 signal: callerAbortSignal,
                 assertCurrent: laneController.assertCurrent,

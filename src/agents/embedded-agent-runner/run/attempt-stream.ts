@@ -5,6 +5,7 @@ import { DEFAULT_UNDICI_STREAM_TIMEOUT_MS } from "../../../infra/net/undici-glob
 import type { AssistantMessage } from "../../../llm/types.js";
 import type { DiagnosticEmbeddedRunOwner } from "../../../logging/diagnostic-run-activity.js";
 import { resolveToolCallArgumentsEncoding } from "../../../plugins/provider-model-compat.js";
+import { getBackgroundSessionOwner } from "../../../sessions/session-controller.background.js";
 import {
   assertOperatorModelAllowed,
   readRunOperatorAuthority,
@@ -36,6 +37,7 @@ import {
   wrapAnthropicStreamWithRecovery,
 } from "../thinking.js";
 import { createHtmlEntityToolCallArgumentDecodingWrapper } from "../tool-call-argument-decoding.js";
+import { createUsageAccumulator, mergeUsageIntoAccumulator } from "../usage-accumulator.js";
 import type { EmbeddedAttemptExecutionPhaseInput } from "./attempt-execution-types.js";
 import {
   createYieldAbortedResponse,
@@ -524,6 +526,11 @@ export function installEmbeddedAttemptStreamGuards(
       usage: NormalizedUsage | undefined,
       identity?: Pick<AssistantMessage, "responseId" | "turnId">,
     ) => {
+      const moved = attempt.replyOperation && getBackgroundSessionOwner(attempt.replyOperation);
+      if (moved) {
+        moved.usage ??= createUsageAccumulator();
+        mergeUsageIntoAccumulator(moved.usage, usage);
+      }
       if (modelResponseTerminal) {
         modelResponseTerminal = false;
         cacheObserver.onModelUsage(usage, providerPromptState.lastAttempt, identity);

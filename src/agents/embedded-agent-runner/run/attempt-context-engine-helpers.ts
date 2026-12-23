@@ -1,5 +1,6 @@
 import { parseDateFirstTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import type { AssistantHistoryMessage } from "../../../llm/types.js";
+import { isOpenClawAutomationResultMessage } from "../../../shared/transcript-only-openclaw-assistant.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { hasNonzeroUsage, normalizeUsage, type NormalizedUsage } from "../../usage.js";
 import type { PromptCacheChange } from "../prompt-cache-observability.js";
@@ -72,7 +73,7 @@ function findLatestCurrentAttemptUsageSnapshot(params: {
   const firstAttemptIndex = Math.max(0, params.prePromptMessageCount);
   for (let i = params.messagesSnapshot.length - 1; i >= firstAttemptIndex; i--) {
     const message = params.messagesSnapshot[i];
-    if (message?.role !== "assistant") {
+    if (message?.role !== "assistant" || isOpenClawAutomationResultMessage(message)) {
       continue;
     }
     const usage = normalizeUsage(message.usage);

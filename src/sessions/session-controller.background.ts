@@ -1,3 +1,4 @@
+import type { UsageAccumulator } from "../agents/embedded-agent-runner/usage-accumulator.js";
 import { selectBySessionId } from "../config/sessions/session-entry-view.js";
 import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -15,6 +16,7 @@ type BackgroundOperation = {
   live?: {
     operation: SessionControllerOperation;
     backendRunId?: string;
+    usage?: UsageAccumulator;
     releaseTranscript?: () => void;
     attachment: SessionControllerEntry["attachment"];
     claim?: SessionControllerMailboxClaim;
