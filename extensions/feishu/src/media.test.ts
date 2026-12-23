@@ -186,7 +186,7 @@ describe("sendMediaFeishu msg_type routing", () => {
     loadWebMediaMock.mockResolvedValue(webMedia("remote.opus", "audio/ogg", "remote-audio"));
     messageResourceGetMock.mockImplementation(async () => resourceResponse("resource-bytes"));
     transcodeAudioMock.mockResolvedValue(oggOpus);
-    runFfprobeMock.mockResolvedValue("1.234\n");
+    runFfprobeMock.mockRejectedValue(new Error("ffprobe not installed"));
     runFfmpegMock.mockImplementation(async (args) => {
       await fs.writeFile(args.at(-1)!, videoCover);
       return "";
@@ -261,9 +261,28 @@ describe("sendMediaFeishu msg_type routing", () => {
     ).rejects.toThrow("Feishu attachments cannot be empty");
     expectNotCalled(imageCreateMock, fileCreateMock);
   });
-  it("omits audio duration when probing fails", async () => {
-    runFfprobeMock.mockRejectedValueOnce(new Error("ffprobe missing"));
+  it("sends the voice note duration without ffprobe", async () => {
+    const voiceNote = await fs.readFile("test/fixtures/media/voice-note.ogg");
 
+    await sendMedia({ mediaBuffer: voiceNote, fileName: "reply.ogg" });
+
+    expect(uploadData()).toMatchObject({ file_type: "opus", duration: 1500 });
+    expect(messageData().msg_type).toBe("audio");
+    expect(runFfprobeMock).not.toHaveBeenCalled();
+  });
+
+  it("falls back to ffprobe for a voice note the shared reader can't measure", async () => {
+    const voiceNote = await fs.readFile("test/fixtures/media/voice-note.ogg");
+    voiceNote.writeUInt32LE(0, voiceNote.indexOf("OpusHead") + 12);
+    runFfprobeMock.mockResolvedValueOnce("1.507\n");
+
+    await sendMedia({ mediaBuffer: voiceNote, fileName: "reply.ogg" });
+
+    expect(uploadData()).toMatchObject({ file_type: "opus", duration: 1507 });
+    expect(messageData().msg_type).toBe("audio");
+  });
+
+  it("omits audio duration when the length can't be read", async () => {
     await sendMedia({ mediaBuffer: oggOpus, fileName: "reply.ogg" });
 
     expect(transcodeAudioMock).not.toHaveBeenCalled();
