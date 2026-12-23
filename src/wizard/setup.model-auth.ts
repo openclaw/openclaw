@@ -14,7 +14,10 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { t } from "./i18n/index.js";
-import { runWizardStepWithBackFromFirstPrompt } from "./navigation-prompter.js";
+import {
+  runWizardStepWithBackFromFirstPrompt,
+  runWizardWithPromptNavigationScope,
+} from "./navigation-prompter.js";
 import { WizardCancelledError, type WizardPrompter } from "./prompts.js";
 import { readSetupConfigAuthority } from "./setup.shared.js";
 
@@ -244,10 +247,12 @@ export async function runSetupModelAuthStep(params: {
           setAsPrimary: !params.preserveExistingModelSelection,
           verification: "deferred",
         });
-      const outcome =
-        authChoiceFromPrompt && params.stagedCandidate
-          ? await runWizardStepWithBackFromFirstPrompt(prompter, promptCustom)
-          : { status: "completed" as const, value: await promptCustom(prompter) };
+      const runCustom = params.stagedCandidate
+        ? runWizardStepWithBackFromFirstPrompt
+        : runWizardWithPromptNavigationScope;
+      const outcome = authChoiceFromPrompt
+        ? await runCustom(prompter, promptCustom)
+        : { status: "completed" as const, value: await promptCustom(prompter) };
       if (outcome.status === "back") {
         continue;
       }

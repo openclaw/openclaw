@@ -15,6 +15,7 @@ import { ConfigMutationConflictError } from "../config/mutation-conflict.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import { createCanonicalAgentConfigFixture } from "../test-utils/config-roster.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { runWizardWithPromptNavigation } from "./navigation-prompter.js";
 import { WizardCancelledError, WizardNavigationError, type WizardPrompter } from "./prompts.js";
 import { agentConfig, authCandidate as candidate } from "./setup.credentials.test-support.js";
 import { runSetupModelAuthStep } from "./setup.model-auth.js";
@@ -351,6 +352,38 @@ describe("runSetupModelAuthStep", () => {
       expect.objectContaining({ authChoice: "anthropic-cli" }),
     );
     expect(prompter.note).not.toHaveBeenCalledWith(expect.anything(), "Provider setup failed");
+  });
+
+  it("keeps custom setup navigable after leaving another provider", async () => {
+    const questions: string[] = [];
+    const base = createWizardPrompter({
+      text: async ({ message, navigation }) => {
+        questions.push(message);
+        expect(navigation?.canGoBack).toBe(true);
+        if (questions.length === 2) {
+          return "https://example.test/v1";
+        }
+        throw new WizardNavigationError("back");
+      },
+    });
+    promptAuthChoiceGrouped
+      .mockResolvedValueOnce("google-plan")
+      .mockResolvedValueOnce("custom-api-key")
+      .mockResolvedValueOnce("__keep-current");
+    applyAuthChoice.mockImplementationOnce(async ({ prompter }) => {
+      await prompter.text({ message: "Sign in" });
+    });
+    const askEndpoint = async ({ prompter }: { prompter: WizardPrompter }) => {
+      await prompter.text({ message: "API Base URL" });
+      await prompter.text({ message: "API Key", sensitive: true });
+    };
+    promptCustomApiConfig.mockImplementationOnce(askEndpoint).mockImplementationOnce(askEndpoint);
+    await runWizardWithPromptNavigation(base, async (prompter) => {
+      await runStep({ prompter });
+    });
+    expect(questions).toEqual(["Sign in", "API Base URL", "API Key", "API Base URL"]);
+    expect(applyAuthChoice).toHaveBeenCalledOnce();
+    expect(promptAuthChoiceGrouped).toHaveBeenCalledTimes(3);
   });
 
   it("keeps the staged sign-in after Back from a custom provider retry", async () => {
