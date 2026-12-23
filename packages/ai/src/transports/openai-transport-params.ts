@@ -56,10 +56,18 @@ function readCodeModePayloadToolIdentity(
     return undefined;
   }
   const type = readToolPayloadField(tool, "type");
-  if (typeof type === "string" && allowedHostedToolTypes?.has(type)) {
+  const anthropicSearch = type === "web_search_20250305";
+  const allowedHosted = typeof type === "string" && allowedHostedToolTypes?.has(type);
+  if (anthropicSearch && !allowedHosted) {
+    return false;
+  }
+  if (allowedHosted) {
     try {
+      const invalidDescriptor = anthropicSearch
+        ? readToolPayloadField(tool, "name") !== "web_search" || Object.hasOwn(tool, "input_schema")
+        : Object.hasOwn(tool, "name");
       if (
-        Object.hasOwn(tool, "name") ||
+        invalidDescriptor ||
         Object.hasOwn(tool, "function") ||
         Object.hasOwn(tool, "functionDeclarations") ||
         Object.hasOwn(tool, "function_declarations")

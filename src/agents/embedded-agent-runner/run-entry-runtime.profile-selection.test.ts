@@ -45,6 +45,45 @@ describe("central candidate planner profile selection", () => {
     },
   );
 
+  it("restores persistent after a fallback that only accepts a fixed effort", async () => {
+    const fallback = { provider: "fixture", model: "fixed" };
+    const plan = createRunEntryCandidatePlanner({
+      cfg: {},
+      requested,
+      agentId: "main",
+      thinking: {
+        pinnedLevel: "persistent",
+        catalog: [
+          {
+            provider: requested.provider,
+            id: requested.model,
+            api: "openai-responses",
+            baseUrl: "https://api.openai.com/v1",
+            reasoning: true,
+            compat: {
+              thinkingLevels: ["medium", "persistent"],
+              supportedReasoningEfforts: ["medium", "persistent"],
+            },
+          },
+          {
+            provider: fallback.provider,
+            id: fallback.model,
+            reasoning: true,
+            compat: { thinkingLevels: ["low"], defaultThinkingLevel: "low" },
+          },
+        ],
+      },
+    });
+    const selected = [];
+    for (const { provider, model } of [requested, fallback, requested]) {
+      const attempt = await plan(provider, model, "openclaw");
+      expect(attempt.requestedThinkLevel).toBe("persistent");
+      expect(attempt.thinkingExplicit).toBe(true);
+      selected.push(attempt.thinkLevel);
+    }
+    expect(selected).toEqual(["persistent", "low", "persistent"]);
+  });
+
   it("keeps automatic provider policy without configured selection", async () => {
     const result = await planner({})(requested.provider, requested.model, "openclaw");
     expect(result.preparedModelProfile).toBeDefined();
