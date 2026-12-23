@@ -51,7 +51,6 @@ import { getWorkerInferenceSessionControl } from "../worker-environments/inferen
 import {
   bindChatAbortManagedSession,
   canRequesterAbortChatRun,
-  canRequesterStopWaitingRestartTurn,
   captureChatAbortAuthority,
   getChatRunAbortAuthority,
   inputStartedBy,
@@ -611,9 +610,7 @@ export async function handleChatAbortRequestWithLifecycle(
       resolveGatewayContext,
     );
     if (waitingTurns.runIds.includes(runId)) {
-      if (
-        waitingTurns.turns.some((turn) => !canRequesterStopWaitingRestartTurn(turn, runRequester))
-      ) {
+      if (!canRequesterAbortChatRun({}, runRequester)) {
         respondError(respond, ErrorCodes.INVALID_REQUEST, "unauthorized");
         return;
       }

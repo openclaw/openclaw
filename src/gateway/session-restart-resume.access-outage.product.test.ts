@@ -5,6 +5,7 @@ import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import * as sessionEventTarget from "../auto-reply/reply/session-event-target.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import * as restartRecovery from "../config/sessions/session-restart-recovery.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
@@ -16,7 +17,7 @@ const RUNNING = "INTERRUPTED_REQUEST";
 const FOLLOW_UP = "SAVED_FOLLOW_UP";
 const FRESH = "FRESH_MESSAGE";
 
-it.for(["new message", "stop", "handoff"] as const)(
+it.for(["new message", "stop", "failed stop", "handoff"] as const)(
   "keeps an interrupted turn while access is unavailable after a restart (%s)",
   { timeout: 120_000 },
   async (scenario, { signal }) =>
@@ -97,7 +98,7 @@ it.for(["new message", "stop", "handoff"] as const)(
             await expect(attempt()).rejects.toMatchObject({
               code: "UNAVAILABLE",
               retryable: true,
-              details: { reason: "chat-recovery-pending" },
+              details: { code: "CHAT_RECOVERY_PENDING" },
             });
           }
           expect(await savedMarker()).toBeDefined();
@@ -109,6 +110,18 @@ it.for(["new message", "stop", "handoff"] as const)(
             });
             expect(await savedMarker()).toBeUndefined();
           }
+          if (scenario === "failed stop") {
+            using _ = vi
+              .spyOn(restartRecovery, "acknowledgeRestartResumeMarker")
+              .mockRejectedValue(new Error("disk full"));
+            await expect(fixture.client.request("chat.abort", target)).rejects.toThrow();
+            expect(await savedMarker()).toBeDefined();
+          }
+          if (scenario === "failed stop") {
+            await vi.waitFor(async () => expect(await savedMarker()).toBeUndefined(), {
+              timeout: 20_000,
+            });
+          }
           available = true;
           await send(FRESH);
           const resumed = () => fixture.requests.slice(before);
@@ -117,8 +130,9 @@ it.for(["new message", "stop", "handoff"] as const)(
             { timeout: 30_000 },
           );
           const firstWith = (text: string) => resumed().findIndex((body) => body.includes(text));
+          expect(firstWith(FOLLOW_UP)).toBeGreaterThanOrEqual(0);
           expect(firstWith(FOLLOW_UP)).toBeLessThan(firstWith(FRESH));
-          if (scenario === "stop") {
+          if (scenario === "stop" || scenario === "failed stop") {
             expect(firstWith(NOTICE)).toBe(-1);
           } else {
             expect(firstWith(NOTICE)).toBeLessThan(firstWith(FOLLOW_UP));

@@ -16,7 +16,6 @@ import {
   type RpcSourceRef,
   type RpcSourceAdapter,
 } from "../../sessions/session-controller.rpc-sources.js";
-import type { WaitingRestartTurn } from "../../sessions/session-restart-waiting-turns.js";
 import { isPreAdmissionRetryStopReason } from "../../shared/chat-send-ack-status.js";
 import { setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
 import { ADMIN_SCOPE } from "../method-scopes.js";
@@ -254,18 +253,6 @@ export function canRequesterAbortChatRun(
     (ownerDeviceId && requester.deviceId && ownerDeviceId === requester.deviceId) ||
     (ownerConnId && requester.connId && ownerConnId === requester.connId),
   );
-}
-
-export function canRequesterStopWaitingRestartTurn(
-  turn: Pick<WaitingRestartTurn, "profileId">,
-  requester: ChatAbortRequester,
-): boolean {
-  if (canRequesterAbortChatRun({}, requester)) {
-    return true;
-  }
-  const personal = requester.personalAuthority;
-  personal?.assertCurrent();
-  return personal !== undefined && personal.profileId === turn.profileId;
 }
 
 export function resolveChatAbortSessionRestriction(params: {

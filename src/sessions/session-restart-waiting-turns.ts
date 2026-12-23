@@ -8,7 +8,6 @@ export type WaitingRestartTurn = Readonly<{
   agentId: string;
   sessionKey: string;
   runId?: string;
-  profileId?: string;
   stop: () => Promise<void>;
 }>;
 

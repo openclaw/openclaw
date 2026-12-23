@@ -1034,6 +1034,9 @@ async function resumeRestartStore(
         }
       } catch (error) {
         signal.throwIfAborted();
+        if (stop?.aborted) {
+          throw error;
+        }
         deferred.incomplete = true;
         log.warn(`Skipped restart resume for ${sessionKey}: ${String(error)}`);
       } finally {
@@ -1152,15 +1155,21 @@ async function resumeRestartStore(
         waiting = false;
         unregister();
         signal.removeEventListener("abort", unregister);
-        const queued = queuedByKey.get(sessionKey);
-        if (queued) {
-          await replayQueuedInputs(queued, custody, isHuman);
+        try {
+          const queued = queuedByKey.get(sessionKey);
+          if (queued) {
+            await replayQueuedInputs(queued, custody, isHuman);
+          }
+          await own.resume();
+        } catch (error) {
+          deferred.incomplete = true;
+          throw error;
+        } finally {
+          if (deferred.get(sessionKey) === retry) {
+            deferred.delete(sessionKey);
+          }
+          finished.resolve();
         }
-        await own.resume();
-        if (deferred.get(sessionKey) === retry) {
-          deferred.delete(sessionKey);
-        }
-        finished.resolve();
       };
       const attempt = () =>
         (flight ??= runInDetachedAsyncContext(() =>
@@ -1184,24 +1193,22 @@ async function resumeRestartStore(
         ).finally(() => {
           flight = undefined;
         }));
-      const retry = async () => {
-        await attempt();
-        const remaining = deferred.get(sessionKey);
-        if (remaining && remaining !== retry) {
-          await remaining();
-        }
-      };
+      const retry = Object.assign(
+        async () => {
+          await attempt();
+          const remaining = deferred.get(sessionKey);
+          if (remaining && remaining !== retry) {
+            await remaining();
+          }
+        },
+        { settled: finished.promise },
+      );
       const marker = entry.resumeAfterRestart;
-      const source = marker?.operatorSource ?? marker?.admittedSource;
       const unregister = registerWaitingRestartTurn(
         {
           agentId,
           sessionKey,
           runId: marker?.sourceRunId ?? entry.lifecycleRunId,
-          profileId:
-            source?.kind === "gateway" || source?.kind === "channel"
-              ? source.snapshot.profileId
-              : undefined,
           stop: async () => {
             stop.abort(new Error("The interrupted turn was stopped."));
             await flight?.catch(() => {});
@@ -1221,7 +1228,8 @@ async function resumeRestartStore(
       retryInBackground(
         sessionKey,
         retry,
-        (error) => error === undefined || isOperatorAuthorityUnavailable(error),
+        (error) =>
+          error === undefined || stop.signal.aborted || isOperatorAuthorityUnavailable(error),
         (error) => log.warn(`Restart resume remains saved for ${sessionKey}: ${String(error)}`),
       );
     };

@@ -19,8 +19,9 @@ continue.
 
 If the Gateway cannot check that access yet, for example while OpenClaw ID is still connecting,
 the interrupted work stays saved and continues when the check succeeds. Until then, new messages
-to that conversation return an "unavailable" error; send them again later, or use Stop to end the
-interrupted work.
+from the app return an "unavailable" error; send them again later, or use Stop in the app to end
+the interrupted work. Messages from connected channels, including `/stop`, wait until the check
+succeeds.
 
 ## What survives a restart
 

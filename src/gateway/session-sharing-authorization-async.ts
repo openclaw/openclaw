@@ -532,6 +532,7 @@ export async function resolveSessionMutationAuthorizationAsync({
           sessionKey: target.sessionKey,
           owner: params.context.agentDatabaseStartup,
           signal: preparationSignal,
+          rejectWhileAccessUnavailable: true,
         })?.catch((error: unknown) => {
           if (!isPendingChatRecovery(error)) {
             throw error;

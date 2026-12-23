@@ -48,7 +48,6 @@ import {
   type ReplySourceBinding,
 } from "./reply-source-binding.types.js";
 import { readChannelSourceTurnId } from "./source-turn-id.js";
-import { waitForInputOrStop } from "./stop-input-admission.js";
 
 const sourcePreparationRetry = Symbol("openclaw.replySourcePreparationRetry");
 type ReplySourcePreparationRetry = <T>(work: () => Promise<T>) => Promise<T>;
@@ -196,10 +195,7 @@ export async function prepareReplySourceInput(
     return { options: { ...prepared, abortSignal: signal }, created: false };
   }
   signal?.throwIfAborted();
-  const preparation = waitForInputOrStop(
-    () => waitForAgentInputAdmission(agentId, { cfg, sessionKey, signal }),
-    { ctx, sessionKey, agentId, readConfig: () => cfg },
-  );
+  const preparation = waitForAgentInputAdmission(agentId, { cfg, sessionKey, signal });
   if (preparation) {
     await preparation;
     signal?.throwIfAborted();

@@ -177,6 +177,7 @@ export async function prepareAgentRequestRouting(params: {
           sessionKey: requestedSessionKey,
           signal: params.admissionSignal,
           owner: params.context.resolveGatewayContext?.()?.agentDatabaseStartup,
+          rejectWhileAccessUnavailable: true,
         })?.catch((error: unknown) => {
           if (!(error instanceof Error) || !isPendingChatRecovery(error)) {
             throw error;

@@ -1,6 +1,9 @@
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
-import { markPendingChatRecovery } from "../infra/operator-authority-error.js";
+import {
+  isPendingChatRecovery,
+  markPendingChatRecovery,
+} from "../infra/operator-authority-error.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { normalizeSessionKeyPreservingOpaquePeerIds } from "../sessions/session-key-utils.js";
@@ -51,7 +54,7 @@ export function createAgentDatabaseStartupObservation(
         return undefined;
       }
       const signal = options.signal ? AbortSignal.any([lifetime, options.signal]) : lifetime;
-      const waitForInputs = () => {
+      const waitForInputs = (): Promise<void> | undefined => {
         const recovery = options.forInput ? inputs.get(key) : undefined;
         const sessionKey = options.sessionKey
           ? normalizeSessionKeyPreservingOpaquePeerIds(options.sessionKey)
@@ -76,7 +79,15 @@ export function createAgentDatabaseStartupObservation(
                     throw error;
                   },
                 );
-                await racePromiseWithAbortSignal(replay, signal);
+                try {
+                  await racePromiseWithAbortSignal(replay, signal);
+                } catch (error) {
+                  if (!options.waitForAccess || !resume.settled || !isPendingChatRecovery(error)) {
+                    throw error;
+                  }
+                  await racePromiseWithAbortSignal(resume.settled, signal);
+                  await waitForInputs();
+                }
               }
             })
           : undefined;

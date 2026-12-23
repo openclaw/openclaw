@@ -14,7 +14,6 @@ import {
 } from "../../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { testing } from "../../sessions/session-controller.test-support.js";
-import { registerWaitingRestartTurn } from "../../sessions/session-restart-waiting-turns.js";
 import {
   withAgentDatabasePreparationContext,
   withAgentInputRecovery,
@@ -86,33 +85,37 @@ it("lets restart recovery claim its session before a fresh input reserves FIFO c
   );
 });
 
-it("lets only an authorized Stop through while a turn waits for access after a restart", async () => {
+it("keeps a channel message waiting while a turn waits for access after a restart", async () => {
   const owner = createAgentDatabaseStartupObservation(new Map(), new AbortController().signal);
-  const unavailable = new GatewayOperatorAccessUnavailableError();
-  const resume = vi.fn(() => Promise.reject(unavailable));
+  const settled = createDeferred();
+  const resume = Object.assign(
+    vi.fn(() => Promise.reject(new GatewayOperatorAccessUnavailableError())),
+    { settled: settled.promise },
+  );
+  const deferred = new Map([[key, resume]]);
   owner.registerInputRecovery("main", {
     sessions: new Map([[key, Promise.resolve()]]),
     completion: new Promise(() => {}),
-    deferred: new Map([[key, resume]]),
+    deferred,
   });
-  const unregister = registerWaitingRestartTurn(
-    { agentId: "main", sessionKey: key, stop: async () => {} },
-    undefined,
-  );
   await withAgentDatabasePreparationContext(
     () => owner,
     async () => {
-      const send = (Body: string, CommandAuthorized: boolean) =>
-        prepare({ SessionKey: key, Provider: "telegram", SenderId: "42", Body, CommandAuthorized });
-      await expect(send("Hello", true)).rejects.toBe(unavailable);
-      await expect(send("/stop", false)).rejects.toBe(unavailable);
-      resume.mockClear();
-      const stop = await send("/stop", true);
-      expect(stop.input).toBeDefined();
-      expect(resume).not.toHaveBeenCalled();
-      retireUnadoptedReplySource(stop.input);
+      const passed = vi.fn();
+      const message = prepare({ SessionKey: key, Provider: "telegram", Body: "Hello" }).then(
+        ({ input }) => {
+          passed();
+          retireUnadoptedReplySource(input);
+        },
+      );
+      await vi.waitFor(() => expect(resume).toHaveBeenCalled());
+      expect(passed).not.toHaveBeenCalled();
+      deferred.delete(key);
+      settled.resolve();
+      await message;
+      expect(passed).toHaveBeenCalledOnce();
     },
-  ).finally(unregister);
+  );
 });
 
 it("marks who wrote an input, whether or not its place was reserved first", async () => {

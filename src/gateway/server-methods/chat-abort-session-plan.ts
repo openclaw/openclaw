@@ -44,7 +44,6 @@ import type { WorkerInferenceCancellation } from "../worker-environments/inferen
 import {
   bindChatAbortManagedSession,
   canRequesterAbortChatRun,
-  canRequesterStopWaitingRestartTurn,
   captureSessionAbortRequestOrigin,
   inputStartedBy,
   selectAuthorizedRpcSourceRuns,
@@ -216,7 +215,7 @@ export function prepareChatSessionAbort(
     queuedPlan.hasUnauthorizedRuns ||
     refusedInputs.size > 0 ||
     refusedOperations.size > 0 ||
-    waitingTurns.turns.some((turn) => !canRequesterStopWaitingRestartTurn(turn, requester)) ||
+    waitingTurns.turns.some(() => !canRequesterAbortChatRun({}, requester)) ||
     (hasWorkerRun && !hasControllerRepresentedWorkerRun && !params.requester.isAdmin);
   const hasProtectedLifecycleRuns = hasProtectedActiveRuns || queuedPlan.hasProtectedRuns;
   const hasUnauthorizedProtectedOwner =

@@ -3,8 +3,6 @@ import {
   type DispatchProcessedNote,
 } from "../../auto-reply/reply/dispatch-processed-outcome.js";
 import { clearChannelHistoryIfEnabled } from "../../auto-reply/reply/history.js";
-import { waitForInputOrStop } from "../../auto-reply/reply/stop-input-admission.js";
-import { getRuntimeConfig } from "../../config/io.js";
 import {
   createDiagnosticTraceContextFromActiveScope,
   runWithDiagnosticTraceContext,
@@ -185,15 +183,11 @@ export async function runPreparedChannelTurnCore<
           if (!agentId) {
             continue;
           }
-          const preparation = waitForInputOrStop(
-            () =>
-              waitForAgentInputAdmission(agentId, {
-                storePath: params.storePath,
-                sessionKey,
-                signal: getPluginServiceSchedulerBinding()?.().signal,
-              }),
-            { ctx: params.ctxPayload, sessionKey, agentId, readConfig: getRuntimeConfig },
-          );
+          const preparation = waitForAgentInputAdmission(agentId, {
+            storePath: params.storePath,
+            sessionKey,
+            signal: getPluginServiceSchedulerBinding()?.().signal,
+          });
           if (preparation) {
             log.info("channel message waiting for agent database preparation", {
               agentId,

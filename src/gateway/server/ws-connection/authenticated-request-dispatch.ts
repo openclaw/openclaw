@@ -364,11 +364,9 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
     }
     let handlerStarted = false;
     const responseOutcome = (failure: ErrorShape) => {
-      const details = asOptionalRecord(failure.details);
       if (
         handlerStarted &&
-        details?.code === "OPERATOR_ACCESS_UNAVAILABLE" &&
-        details.reason !== "chat-recovery-pending"
+        asOptionalRecord(failure.details)?.code === "OPERATOR_ACCESS_UNAVAILABLE"
       ) {
         failure.retryable = false;
         failure.message =
