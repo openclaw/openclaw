@@ -89,7 +89,13 @@ describe("native lazy renderer failures", () => {
       parent.querySelectorAll<HTMLButtonElement>('[role="alert"] button'),
     ).find((item) => item.textContent === "Close");
     expect(button).toBeDefined();
-    button!.click();
+    if (root === "dialog") {
+      const cancel = new Event("cancel", { cancelable: true });
+      dialog.dispatchEvent(cancel);
+      expect(cancel.defaultPrevented).toBe(true);
+    } else {
+      button!.click();
+    }
     expect(close).toHaveBeenCalledOnce();
     expect(close).toHaveBeenCalledWith(expect.objectContaining({ bubbles: true, composed: true }));
     expect(document.querySelector("openclaw-image-lightbox")).toBe(lightbox);

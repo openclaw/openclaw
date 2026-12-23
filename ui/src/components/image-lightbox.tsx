@@ -1,5 +1,6 @@
 import { Portal } from "@solidjs/web";
-import { Errored, lazy, Loading, Show } from "solid-js";
+import { Errored, lazy, Loading, onSettled, Show } from "solid-js";
+import { listen } from "../lib/reactive/listener.ts";
 import { defineSolidBridge } from "../lib/solid-bridge.ts";
 import { ImageLightboxHost } from "./image-lightbox-context.ts";
 import type {
@@ -18,32 +19,46 @@ const ImageLightbox = defineSolidBridge<ImageLightboxProps>(
   (props, host) => (
     <ImageLightboxHost value={host}>
       <Errored
-        fallback={(error, reset) => (
-          <Portal mount={host.closest("dialog[open]") ?? host.ownerDocument.body}>
-            <div
-              style={{
-                position: "fixed",
-                right: "1rem",
-                bottom: "1rem",
-                width: "min(420px, calc(100vw - 2rem))",
-                "z-index": "var(--z-toast)",
-              }}
-            >
-              <LazyViewError
-                error={error()}
-                subtitle={props.gallery?.filePreview?.initial.title ?? props.imageTitle}
-                onRetry={() => reset()}
-                onClose={() => {
-                  props.gallery?.filePreview?.returnFocusTarget.focus({ preventScroll: true });
-                  host.dispatchEvent(
-                    new CustomEvent("image-lightbox-close", { bubbles: true, composed: true }),
-                  );
+        fallback={(error, reset) => {
+          const dialog = host.closest("dialog[open]");
+          const close = () => {
+            props.gallery?.filePreview?.returnFocusTarget.focus({ preventScroll: true });
+            host.dispatchEvent(
+              new CustomEvent("image-lightbox-close", { bubbles: true, composed: true }),
+            );
+          };
+          if (dialog) {
+            const cancel = (event: Event) => {
+              if (event.target === dialog) {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                close();
+              }
+            };
+            onSettled(() => listen(dialog, "cancel", cancel, true));
+          }
+          return (
+            <Portal mount={dialog ?? host.ownerDocument.body}>
+              <div
+                style={{
+                  position: "fixed",
+                  right: "1rem",
+                  bottom: "1rem",
+                  width: "min(420px, calc(100vw - 2rem))",
+                  "z-index": "var(--z-toast)",
                 }}
-                inline
-              />
-            </div>
-          </Portal>
-        )}
+              >
+                <LazyViewError
+                  error={error()}
+                  subtitle={props.gallery?.filePreview?.initial.title ?? props.imageTitle}
+                  onRetry={() => reset()}
+                  onClose={close}
+                  inline
+                />
+              </div>
+            </Portal>
+          );
+        }}
       >
         <Loading>
           <Content {...props} />
