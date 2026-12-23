@@ -193,6 +193,49 @@ describe("irc setup", () => {
     );
   });
 
+  const savedConnection = {
+    enabled: true,
+    host: "irc.example.com",
+    port: 6667,
+    tls: false,
+    nick: "openclaw",
+    username: "claw",
+    realname: "OpenClaw Bot",
+    password: "secret",
+    channels: ["#ops"],
+  };
+
+  it.each([
+    {
+      name: "keeps omitted settings on the same host",
+      input: { host: "irc.example.com", nick: "renamed" },
+      expected: { ...savedConnection, nick: "renamed" },
+    },
+    {
+      name: "clears omitted options on another host",
+      input: { host: "irc.example.org", nick: "openclaw" },
+      expected: { enabled: true, host: "irc.example.org", nick: "openclaw" },
+    },
+    {
+      name: "resets only the port when TLS is turned on",
+      input: { host: "irc.example.com", nick: "openclaw", tls: true },
+      expected: { ...savedConnection, port: undefined, tls: true },
+    },
+    {
+      name: "clears saved settings for environment configuration",
+      input: { useEnv: true },
+      expected: { enabled: true },
+    },
+  ])("$name when an account is added again", ({ input, expected }) => {
+    expect(
+      ircSetupAdapter.applyAccountConfig({
+        cfg: ircConfig(savedConnection),
+        accountId: "default",
+        input,
+      }),
+    ).toEqual(ircConfig(expected));
+  });
+
   it("configures host and nick via setup prompts", async () => {
     const { prompter } = createQueuedWizardPrompter({
       textValues: [

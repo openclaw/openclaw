@@ -12,6 +12,7 @@ import {
   createTopLevelChannelDmPolicySetter,
   patchScopedAccountConfig,
 } from "openclaw/plugin-sdk/setup";
+import { resolveIrcAccount } from "./accounts.js";
 import type { CoreConfig, IrcAccountConfig, IrcNickServConfig } from "./types.js";
 
 const channel = "irc" as const;
@@ -113,9 +114,10 @@ export const ircSetupAdapter: ChannelSetupAdapter = {
     });
     const portInput =
       typeof setupInput.port === "number" ? String(setupInput.port) : (setupInput.port ?? "");
+    const host = setupInput.host?.trim();
     const patch: Partial<IrcAccountConfig> = {
       enabled: true,
-      host: setupInput.host?.trim(),
+      host,
       port: portInput
         ? (parseTcpPort(portInput) ?? (setupInput.tls === false ? 6667 : 6697))
         : undefined,
@@ -126,11 +128,19 @@ export const ircSetupAdapter: ChannelSetupAdapter = {
       password: setupInput.password?.trim(),
       channels: setupInput.channels,
     };
+    const saved = resolveIrcAccount({ cfg, accountId });
+    const keepsHost = !setupInput.useEnv && host === saved.host;
+    const switchesTls = setupInput.tls !== undefined && setupInput.tls !== saved.tls;
     return patchScopedAccountConfig({
       cfg: namedConfig,
       channelKey: channel,
       accountId,
-      patch,
+      patch: keepsHost
+        ? {
+            ...(switchesTls ? { port: undefined } : {}),
+            ...Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined)),
+          }
+        : patch,
     }) as CoreConfig;
   },
 };
