@@ -1,6 +1,6 @@
+import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { compareOpenClawVersions } from "../config/version.js";
-import { sortPluginEntriesForAutoDetect } from "../plugins/plugin-entry-order.js";
 import type { PluginWebFetchProviderEntry } from "../plugins/web-provider-types.js";
 import { VERSION } from "../version.js";
 import {
@@ -17,7 +17,8 @@ type FetchCredentialProvider = Pick<
   | "requiresCredential"
 >;
 
-export function isWebFetchProviderConfigured(params: {
+function hasFetchCredential(params: {
+  requireCredential?: boolean;
   provider: FetchCredentialProvider;
   config?: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -25,7 +26,9 @@ export function isWebFetchProviderConfigured(params: {
   const { provider, config, env } = params;
   return hasWebProviderEntryCredential({
     provider: {
-      ...provider,
+      envVars: provider.envVars,
+      requiresCredential: params.requireCredential ?? provider.requiresCredential,
+      getConfiguredCredentialFallback: provider.getConfiguredCredentialFallback,
       getConfiguredCredentialValue: () =>
         provider.getConfiguredCredentialValue?.(config) ??
         provider.getCredentialValue(config?.tools?.web?.fetch),
@@ -33,6 +36,13 @@ export function isWebFetchProviderConfigured(params: {
     config,
     resolveEnvValue: () => readWebProviderEnvValue(provider.envVars, env),
   });
+}
+
+export function isWebFetchProviderConfigured(params: {
+  provider: FetchCredentialProvider;
+  config?: OpenClawConfig;
+}): boolean {
+  return hasFetchCredential(params);
 }
 
 const LAST_CREDENTIAL_ORDERED_FETCH_RELEASE = "2026.12.21-beta.1";
@@ -55,21 +65,25 @@ export function shouldCheckLegacyWebFetchProvider(
   );
 }
 
-export function findLegacyWebFetchProvider(
+export function listLegacyWebFetchProviderIds(
   config: OpenClawConfig | undefined,
   providers: readonly PluginWebFetchProviderEntry[],
   env?: NodeJS.ProcessEnv,
-): string | undefined {
-  const ordered = sortPluginEntriesForAutoDetect(
-    providers.map((entry) => ({
-      entry,
-      id: entry.id,
-      pluginId: entry.pluginId,
-      autoDetectOrder:
-        entry.id === "firecrawl" && entry.pluginId === "firecrawl" ? 50 : entry.autoDetectOrder,
-    })),
+): string[] {
+  return [
+    ...new Set(
+      providers
+        .filter((provider) =>
+          hasFetchCredential({ provider, config, env, requireCredential: true }),
+        )
+        .map((provider) => provider.id),
+    ),
+  ];
+}
+
+export function describeAmbiguousLegacyFetchProviders(ids: readonly string[]): string {
+  const commands = ids.map(
+    (id) => `openclaw config set tools.web.fetch.provider ${quoteCliArg(id)}`,
   );
-  return ordered.find(({ entry }) =>
-    isWebFetchProviderConfigured({ provider: { ...entry, requiresCredential: true }, config, env }),
-  )?.id;
+  return `Several fetch providers have credentials (${ids.join(", ")}); the previous fallback was not saved. No provider was selected. To choose one, run one of: ${commands.join(" or ")}.`;
 }

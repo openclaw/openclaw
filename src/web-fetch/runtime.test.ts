@@ -40,31 +40,24 @@ describe("web fetch runtime", () => {
     vi.clearAllMocks();
     ({ resolveWebFetchDefinition } = await import("./runtime.js"));
   });
-  it.each([
-    [true, "early"],
-    [false, "firecrawl"],
-  ] as const)(
-    "only reports the historical choice (early credential=%s)",
-    (earlyReady, expected) => {
-      const entries = [
-        provider("late", 55),
-        provider("firecrawl"),
-        provider("early", 45, earlyReady),
-      ];
-      fetchProviders.mockReturnValue(entries);
-      const config = { ...oldConfig, tools: { web: { search: { provider: "late" } } } };
-      for (let i = 0; i < 2; i++) {
-        expect(resolveWebFetchDefinition({ config, runtimeWebFetch })).toBeNull();
-      }
-      expect(logWarn).toHaveBeenCalledExactlyOnceWith(
-        expect.stringContaining(`openclaw config set tools.web.fetch.provider ${expected}`),
-      );
-      expect(fetchProviders).toHaveBeenCalledTimes(1);
-      for (const entry of entries) {
-        expect(entry.createTool).not.toHaveBeenCalled();
-      }
-    },
-  );
+  it("never selects a fallback from multiple ready providers or their obsolete priority fields", () => {
+    const entries = [provider("late", 55), provider("firecrawl"), provider("early", -100)];
+    const config = { ...oldConfig, tools: { web: { search: { provider: "late" } } } };
+    for (const entry of entries) {
+      Object.defineProperty(entry, "autoDetectOrder", {
+        get() {
+          throw new Error("ignored fetch priority was read");
+        },
+      });
+    }
+    fetchProviders.mockReturnValue(entries);
+    expect(resolveWebFetchDefinition({ config, runtimeWebFetch })).toBeNull();
+    expect(resolveWebFetchDefinition({ config, runtimeWebFetch })).toBeNull();
+    expect(logWarn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("No provider was selected"),
+    );
+    for (const entry of entries) expect(entry.createTool).not.toHaveBeenCalled();
+  });
   it("retries a missing credential without interpreting keyless support as a legacy choice", () => {
     const keyless = { ...provider("keyless", 1, false), requiresCredential: false };
     fetchProviders.mockReturnValueOnce([keyless]).mockReturnValueOnce([keyless, provider("late")]);

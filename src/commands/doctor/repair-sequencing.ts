@@ -330,7 +330,11 @@ export async function runDoctorRepairSequence(params: {
     applyMutation(repairStalePluginConfig(state.candidate));
   }
   await applyRepairStages([
-    (candidate) => preserveLegacyWebFetchProvider(candidate, env),
+    async (candidate) => {
+      const repair = await preserveLegacyWebFetchProvider(candidate, env);
+      appendNotes(warningNotes, repair.warnings ?? []);
+      return repair;
+    },
     maybeRepairInvalidPluginConfig,
     maybeRepairAllowlistPolicyAllowFrom,
     maybeRepairOpenPolicyAllowFrom,

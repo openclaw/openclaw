@@ -29,7 +29,7 @@ function entry(id: string, order?: number): PluginWebFetchProviderEntry {
 }
 
 const legacy = { meta: { lastTouchedVersion: "2026.12.16" } };
-const env = { EARLY: "first", FIRECRAWL: "second", LATE: "third" };
+const env = { EARLY: "first" };
 
 describe("legacy credential-ordered fetch provider migration", () => {
   beforeEach(() => {
@@ -40,19 +40,36 @@ describe("legacy credential-ordered fetch provider migration", () => {
 
   it.each([
     [env, "early"],
-    [{ ...env, EARLY: "   " }, "firecrawl"],
+    [{ EARLY: "   ", FIRECRAWL: "second" }, "firecrawl"],
     [{ LATE: "last" }, "late"],
     [{}, undefined],
   ] as const)(
-    "uses the first credential-bearing provider in historical order",
+    "preserves only an unambiguous credential-bearing provider",
     async (keys, expected) => {
       const result = await preserveLegacyWebFetchProvider(legacy, keys);
       expect(result.config.tools?.web?.fetch?.provider).toBe(expected);
-      if (!expected) {
-        expect(result.config).toBe(legacy);
-      }
+      if (!expected) expect(result.config).toBe(legacy);
     },
   );
+
+  it("does not replay plugin priorities or invent a previous winner when several providers were eligible", async () => {
+    const first = entry("firecrawl", 50),
+      second = entry("tinyfish", 60);
+    for (const provider of [first, second])
+      Object.defineProperty(provider, "autoDetectOrder", {
+        get() {
+          throw new Error("ignored fetch priority was read");
+        },
+      });
+    resolveProviders.mockResolvedValue([second, first]);
+    const result = await preserveLegacyWebFetchProvider(legacy, {
+      FIRECRAWL: "first",
+      TINYFISH: "second",
+    });
+    expect(result.config).toBe(legacy);
+    expect(result.changes).toEqual([]);
+    expect(result.warnings).toEqual([expect.stringContaining("tinyfish, firecrawl")]);
+  });
 
   it("preserves a provider with a plugin-scoped fallback credential without writing the key", async () => {
     const config = {

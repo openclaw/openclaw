@@ -2,7 +2,7 @@
 summary: "web_fetch tool -- HTTP fetch with readable content extraction"
 read_when:
   - You want to fetch a URL and extract readable content
-  - You need to configure web_fetch or its Firecrawl fallback
+  - You need to configure web_fetch or choose a fallback provider
   - You want to understand web_fetch limits and caching
 title: "Web fetch"
 sidebarTitle: "Web Fetch"
@@ -42,6 +42,7 @@ Truncate output to this many characters. Clamped to `tools.web.fetch.maxCharsCap
 | `extractMode`, `extractor`           | How the content was extracted.                                                          |
 | `contentType`, `title`, `warning`    | Included when available.                                                                |
 | `text`                               | The content, marked as untrusted external content (`externalContent`).                  |
+| `nextStep`                           | What to try when the response contains no readable content.                             |
 | `truncated`, `length`, `rawLength`   | Whether content was cut, and its length with and without the untrusted-content wrapper. |
 | `fetchedAt`, `tookMs`, `cached`      | When it was fetched, how long it took, and whether it came from the cache.              |
 | `spill: { path, chars, truncated? }` | Where the rest was saved. See [Saved output](#saved-output).                            |
@@ -54,7 +55,8 @@ Hooks and Code Mode do. `text`, `title`, and `warning` share the `maxChars` limi
 1. OpenClaw sends a direct HTTP GET. It checks the destination and every redirect against your network policy.
 2. For HTML, it extracts the main content locally with Readability. A readable page needs no provider call.
 3. If the request fails, the page yields no useful text (for example, only a JavaScript placeholder), or the response is a PDF or Office document, OpenClaw can retry the public URL through your [selected fetch provider](#provider-selection).
-4. It caches the result for 15 minutes. Set `tools.web.fetch.cacheTtlMinutes: 0` to turn the cache off. A provider can have its own cache, such as Firecrawl's `maxAgeMs`.
+4. If the page is still unreadable, the agent tries the [browser tool](/tools/browser) first if it is available. If the browser is unavailable or cannot read the page, the agent tells you. For a public URL eligible for fallback, you can then set up a fetch provider in **Plugins, Web category**.
+5. It caches the result for 15 minutes. Set `tools.web.fetch.cacheTtlMinutes: 0` to turn the cache off. A provider can have its own cache, such as Firecrawl's `maxAgeMs`.
 
 Local, private, and tailnet URLs are never sent to a provider. If your network policy allows one, OpenClaw can fetch it directly; a blocked URL stays blocked. A hostname allowlist or `ssrfPolicy.blockedHostnames` also disables provider fallback, because OpenClaw cannot check redirects followed by the provider.
 
@@ -72,7 +74,7 @@ If you install the plugin from the CLI or add credentials in Settings, choose th
 - **Settings:** Open **Agents → Agent defaults → Tools → Web tools → Fetch** and enter the provider ID in **Web fetch provider**. The [search provider setting](/tools/web#search-settings) is separate.
 - **CLI:** Run `openclaw infer web providers` to list IDs, then `openclaw config set tools.web.fetch.provider <id>`. To use only the built-in fetcher, run `openclaw config unset tools.web.fetch.provider`.
 
-On upgrade, if an older installation relied on credentials to choose a fallback, the runtime notice names that provider and shows the command to select it. `openclaw doctor --fix` saves that same provider once. It does not replace an explicit choice or restore a selection you later remove.
+On upgrade, if an older installation relied on credentials to choose a fallback, a single eligible provider can be identified from its credential. The notice names it, and `openclaw doctor --fix` saves it once. Older releases did not persist a winner when several providers were ready; Doctor lists those choices without guessing. Doctor does not replace an explicit choice or restore a selection you later remove.
 
 ## Config
 
@@ -118,54 +120,9 @@ needs JavaScript. Use the [browser tool](/tools/browser) for those pages.
 This retry is skipped when you set [custom request headers](#custom-request-headers),
 because a provider cannot send them.
 
-## Firecrawl fallback
+## Provider fallback
 
-If Readability extraction fails, `web_fetch` can fall back to
-[Firecrawl](/tools/firecrawl) for bot-circumvention and better extraction:
-
-```json5
-{
-  tools: {
-    web: {
-      fetch: {
-        provider: "firecrawl",
-      },
-    },
-  },
-  plugins: {
-    entries: {
-      firecrawl: {
-        enabled: true,
-        config: {
-          webFetch: {
-            // apiKey: "fc-...", // optional; omit for keyless starter access
-            baseUrl: "https://api.firecrawl.dev",
-            onlyMainContent: true,
-            maxAgeMs: 172800000, // cache duration (2 days)
-            timeoutSeconds: 60,
-          },
-        },
-      },
-    },
-  },
-}
-```
-
-`plugins.entries.firecrawl.config.webFetch.apiKey` is optional and supports
-SecretRef objects. If a SecretRef is unresolved and there is no
-`FIRECRAWL_API_KEY` env fallback, the Gateway still starts, but Firecrawl is unavailable
-until you fix the reference. `openclaw doctor --fix`
-moves legacy `tools.web.fetch.firecrawl` options to
-`plugins.entries.firecrawl.config.webFetch`; existing plugin values win.
-
-<Warning>
-  This migration removes the old `tools.web.fetch.firecrawl.enabled: false` switch
-  and can enable the Firecrawl plugin. To keep Firecrawl off, including search and
-  scrape, set `plugins.entries.firecrawl.enabled: false`.
-</Warning>
-
-Hosted Firecrawl traffic uses `https://api.firecrawl.dev`. A `baseUrl` override
-must target a private or internal endpoint, and `http://` is accepted only there.
+A selected provider can retry eligible public URLs when direct extraction is insufficient. Providers have their own credentials, limits and configuration; see [Firecrawl](/tools/firecrawl) and [TinyFish](/tools/tinyfish#use-an-api-key) for examples.
 
 **Documents.** PDF, Word (`.doc`, `.docx`), Excel (`.xls`, `.xlsx`), and
 PowerPoint (`.ppt`, `.pptx`) files cannot be extracted locally. For a public document,

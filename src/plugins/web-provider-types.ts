@@ -109,7 +109,7 @@ export type PluginWebSearchProviderEntry = WebSearchProviderPlugin & {
 };
 
 export type WebFetchProviderPlugin = WebProviderPluginBase & {
-  /** @deprecated Fetch requires explicit selection. Used only to identify the historical fallback for upgrade diagnostics and Doctor. */
+  /** @deprecated Ignored. Fetch requires explicit selection. */
   autoDetectOrder?: number;
   resolveRuntimeMetadata?: (
     ctx: WebFetchProviderContext & {

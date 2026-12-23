@@ -307,9 +307,7 @@ merge a nested value such as voice settings.
     Declare your provider IDs in `contracts.webFetchProviders` and
     `contracts.webSearchProviders`. At runtime, only `tools.web.fetch.provider`
     selects a fetch fallback. A readable direct response does not call your provider.
-    Fetch `autoDetectOrder` is deprecated but still accepted: OpenClaw uses it
-    only to identify the previous credential-based choice for the upgrade notice
-    and Doctor migration. Web search auto-detection is independent.
+    Web search auto-detection is independent.
 
     During web fetch fallback, `context.sourceMaxChars` is the most
     extracted text the host needs. Return it unwrapped in `text` and set

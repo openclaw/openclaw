@@ -11,7 +11,8 @@ import { getActiveRuntimeWebToolsMetadataFromState } from "../secrets/runtime-we
 import type { RuntimeWebFetchMetadata } from "../secrets/runtime-web-tools.types.js";
 import { resolveWebProviderConfig } from "../web/provider-runtime-shared.js";
 import {
-  findLegacyWebFetchProvider,
+  describeAmbiguousLegacyFetchProviders,
+  listLegacyWebFetchProviderIds,
   isWebFetchProviderConfigured,
   shouldCheckLegacyWebFetchProvider,
 } from "./provider-selection.js";
@@ -51,11 +52,14 @@ export function resolveWebFetchDefinition(
   const explicit = options?.providerId ?? normalizeLowercaseStringOrEmpty(fetch?.provider);
   if (!explicit) {
     if (!warnedAboutUnselectedProvider && shouldCheckLegacyWebFetchProvider(config)) {
-      const previous = findLegacyWebFetchProvider(config, listWebFetchProviders(options));
+      const candidates = listLegacyWebFetchProviderIds(config, listWebFetchProviders(options));
+      const [previous] = candidates;
       if (previous) {
         warnedAboutUnselectedProvider = true;
         logWarn(
-          `[web-fetch] No fetch provider is selected. Earlier releases would have used ${previous} if direct fetching failed. Run openclaw doctor --fix to keep that fallback, or choose it explicitly: openclaw config set tools.web.fetch.provider ${quoteCliArg(previous)}`,
+          candidates.length > 1
+            ? `[web-fetch] ${describeAmbiguousLegacyFetchProviders(candidates)}`
+            : `[web-fetch] No fetch provider is selected. Earlier releases would have used ${previous} if direct fetching failed. Run openclaw doctor --fix to keep that fallback, or choose it explicitly: openclaw config set tools.web.fetch.provider ${quoteCliArg(previous)}`,
         );
       }
     }

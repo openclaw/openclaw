@@ -118,7 +118,7 @@ Notes:
 `firecrawl_scrape` uses the same settings, but it needs an API key. It rejects private, loopback, metadata, and
 non-HTTP(S) addresses.
 
-`openclaw doctor --fix` migrates the old `tools.web.fetch.firecrawl.*` and `tools.web.search.firecrawl.*` config.
+`openclaw doctor --fix` migrates the old `tools.web.fetch.firecrawl.*` and `tools.web.search.firecrawl.*` config to the corresponding Firecrawl plugin blocks. Existing plugin settings win. The old `tools.web.fetch.firecrawl.enabled: false` switch is removed; to keep the whole plugin off, set `plugins.entries.firecrawl.enabled: false`.
 
 ### Self-hosted Firecrawl
 

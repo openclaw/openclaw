@@ -1,6 +1,7 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
-  findLegacyWebFetchProvider,
+  describeAmbiguousLegacyFetchProviders,
+  listLegacyWebFetchProviderIds,
   shouldCheckLegacyWebFetchProvider,
 } from "../web-fetch/provider-selection.js";
 
@@ -8,7 +9,7 @@ export async function preserveLegacyWebFetchProvider(
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv,
   stateAppVersion?: string,
-): Promise<{ config: OpenClawConfig; changes: string[] }> {
+): Promise<{ config: OpenClawConfig; changes: string[]; warnings?: string[] }> {
   const unchanged = { config, changes: [] };
   const web = config.tools?.web;
   const fetch = web?.fetch;
@@ -18,7 +19,11 @@ export async function preserveLegacyWebFetchProvider(
   const { resolvePluginWebFetchProvidersAsync } =
     await import("../plugins/web-fetch-providers.runtime.js");
   const entries = await resolvePluginWebFetchProvidersAsync({ config, env });
-  const provider = findLegacyWebFetchProvider(config, entries, env);
+  const candidates = listLegacyWebFetchProviderIds(config, entries, env);
+  if (candidates.length > 1) {
+    return { ...unchanged, warnings: [describeAmbiguousLegacyFetchProviders(candidates)] };
+  }
+  const [provider] = candidates;
   if (!provider) {
     return unchanged;
   }
