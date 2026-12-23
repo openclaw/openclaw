@@ -152,7 +152,8 @@ export function DailyChartCompact(props: {
     dates().map((_, index) => series().reduce((sum, entry) => sum + (entry.values[index] ?? 0), 0)),
   );
   const scale = createMemo(() => niceCeiling(Math.max(...totals(), 0)));
-  const sharesKnown = () => props.range.complete;
+  const sharesKnown = () =>
+    props.range.complete && (isTokens() || !days().some((day) => day.missingCostEntries > 0));
   const shares = createMemo(() => {
     const sum = totals().reduce((total, value) => total + value, 0);
     return series().map((entry) => ({
