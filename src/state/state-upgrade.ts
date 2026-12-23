@@ -21,7 +21,7 @@ import {
 } from "../infra/schema-migration-diagnostics.js";
 import { sqliteErrorCode } from "../infra/sqlite-error-diagnostics.js";
 import type { LegacyStateDetection } from "../infra/state-migrations.types.js";
-import { shouldCheckLegacyWebFetchProvider } from "../update/legacy-web-fetch-provider.js";
+import { legacyWebFetchOrigin } from "../update/legacy-web-fetch-provider.js";
 import { resolveRuntimeServiceBuildId, resolveRuntimeServiceCommit, VERSION } from "../version.js";
 import { readConfigMachineState } from "./config-machine-state.js";
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
@@ -159,7 +159,7 @@ export async function upgradeStateDirectory(params: {
     snapshot.valid &&
     inventory.targets.length === 0 &&
     !inventory.legacySources &&
-    !shouldCheckLegacyWebFetchProvider(snapshot.sourceConfig, inventory.stateAppVersion ?? null);
+    legacyWebFetchOrigin(snapshot.sourceConfig, inventory.stateAppVersion ?? null) === "current";
   let fetchConfig = snapshot.config;
   let fetchRepairPending = false;
   const buildId = resolveRuntimeServiceBuildId() ?? resolveRuntimeServiceCommit();

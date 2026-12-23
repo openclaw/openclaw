@@ -19,34 +19,47 @@ import { readObjectPath } from "../shared/dot-path.js";
 import { normalizeOptionalSecretInput } from "../utils/normalize-secret-input.js";
 import { VERSION } from "../version.js";
 import { readWebProviderEnvValue } from "../web/provider-runtime-shared.js";
+import {
+  LAST_CREDENTIAL_ORDERED_FETCH_RELEASE,
+  readUnrankedWebFetchHistory,
+} from "./legacy-web-fetch-history.js";
 
-const LAST_CREDENTIAL_ORDERED_FETCH_RELEASE = "2026.12.18";
-
-export function shouldCheckLegacyWebFetchProvider(
-  config: OpenClawConfig | undefined,
-  stateAppVersion?: string | null,
-): boolean | undefined {
+export function legacyWebFetchOrigin(
+  config: OpenClawConfig,
+  writer?: string | null,
+): "legacy" | "current" | "read-writer" | "ambiguous" {
   if (
-    !config ||
     config.meta?.migrations?.webFetchProvider ||
     config.plugins?.enabled === false ||
     config.tools?.web?.fetch?.enabled === false
   ) {
-    return false;
+    return "current";
   }
-  const configVersion = config?.meta?.lastTouchedVersion ?? config?.wizard?.lastRunVersion;
-  if (configVersion !== undefined) {
-    if ((compareOpenClawVersions(configVersion, LAST_CREDENTIAL_ORDERED_FETCH_RELEASE) ?? 1) <= 0) {
-      return true;
+  const authored = config.meta?.lastTouchedVersion ?? config.wizard?.lastRunVersion;
+  const inLegacyRange = (version: string | null | undefined) =>
+    (compareOpenClawVersions(version, LAST_CREDENTIAL_ORDERED_FETCH_RELEASE) ?? 1) <= 0;
+  if (
+    (!authored || authored === VERSION) &&
+    inLegacyRange(VERSION) &&
+    requiresGatewayOnlyWebFetch(config)
+  ) {
+    if (writer === undefined) {
+      return "read-writer";
     }
-    if ((compareOpenClawVersions(configVersion, VERSION) ?? 1) > 0) {
-      return false;
+    if (writer === VERSION || (!writer && authored === VERSION)) {
+      return "ambiguous";
     }
   }
-  return stateAppVersion === undefined
-    ? undefined
-    : (compareOpenClawVersions(stateAppVersion, LAST_CREDENTIAL_ORDERED_FETCH_RELEASE) ?? 1) <= 0 &&
-        compareOpenClawVersions(stateAppVersion, VERSION) !== 0;
+  if (authored && inLegacyRange(authored)) {
+    return "legacy";
+  }
+  if (authored && (compareOpenClawVersions(authored, VERSION) ?? 1) > 0) {
+    return "current";
+  }
+  if (writer === undefined) {
+    return "read-writer";
+  }
+  return inLegacyRange(writer) && writer !== VERSION ? "legacy" : "current";
 }
 
 function legacyFetchCredential(
@@ -89,6 +102,21 @@ function legacyFetchCredential(
   return authored ? ref : null;
 }
 
+function describeUncertainFetchChoice(reason: string, ids: readonly string[]): string {
+  const select = ids.length
+    ? ids
+        .toSorted()
+        .map((id) => "openclaw config set tools.web.fetch.provider " + quoteCliArg(id))
+        .join(" or ")
+    : "openclaw infer web providers, then openclaw config set tools.web.fetch.provider <id>";
+  return (
+    reason +
+    ". Your fetch selection was not changed. To retain the fallback you used, run " +
+    select +
+    ". To record no plugin fallback, run openclaw config unset tools.web.fetch.provider."
+  );
+}
+
 export function describeLegacyWebFetchSourceEdit(provider: string): string {
   return `The fetch fallback cannot be saved automatically. In the authoritative config, set tools.web.fetch.provider to ${JSON.stringify(provider)} to preserve it. Without that selection, web fetch will not use the plugin.`;
 }
@@ -121,36 +149,67 @@ export async function preserveLegacyWebFetchProvider(
       "Recorded that no previous web fetch fallback needs migration. No provider was selected.",
     ],
   });
-  if (
-    verifiedFresh &&
-    config.plugins?.enabled !== false &&
-    fetch?.enabled !== false &&
-    requiresGatewayOnlyWebFetch(config)
-  ) {
-    return noFallback();
-  }
-  let eligible = shouldCheckLegacyWebFetchProvider(config, stateAppVersion);
-  if (eligible === undefined) {
+  let writer = stateAppVersion;
+  let origin = legacyWebFetchOrigin(config, writer);
+  if (origin === "read-writer") {
     const { readExistingStateWriterVersion } = await import("../state/existing-state-writer.js");
-    eligible = shouldCheckLegacyWebFetchProvider(
-      config,
-      (await readExistingStateWriterVersion(env)) ?? null,
-    );
+    writer = (await readExistingStateWriterVersion(env)) ?? null;
+    origin = legacyWebFetchOrigin(config, writer);
   }
-  if (!eligible) {
-    return unchanged;
+  if (origin === "current") {
+    return verifiedFresh &&
+      config.plugins?.enabled !== false &&
+      fetch?.enabled !== false &&
+      requiresGatewayOnlyWebFetch(config)
+      ? noFallback()
+      : unchanged;
   }
   const { resolvePluginWebFetchProvidersAsync } =
     await import("../plugins/web-fetch-providers.runtime.js");
   const entries = await resolvePluginWebFetchProvidersAsync({ config, env });
+  if (origin === "ambiguous") {
+    return {
+      ...unchanged,
+      warnings: [
+        describeUncertainFetchChoice(
+          "The earlier writer and this build report the same version (" +
+            VERSION +
+            "); OpenClaw cannot verify which fetch fallback was previously used",
+          entries.map((entry) => entry.id),
+        ),
+      ],
+    };
+  }
   const saved = normalizeLowercaseStringOrEmpty(fetch?.provider);
   if (saved && entries.some((entry) => entry.id === saved)) {
     return unchanged;
   }
-  const ranked = sortPluginEntriesForAutoDetect(
-    entries.filter((entry) => Number.isFinite(entry.autoDetectOrder)),
+  const unranked = entries.filter((entry) => !Number.isFinite(entry.autoDetectOrder));
+  const history = unranked.length
+    ? await readUnrankedWebFetchHistory(unranked, env, writer)
+    : undefined;
+  const unresolved = unranked.filter(
+    (entry) =>
+      !history?.has(entry.id) ||
+      history.get(entry.id) === "unknown" ||
+      (history.get(entry.id) === "verified" && entry.autoDetectOrder != null),
   );
-  let confirmedKeyless = ranked.length > 0 && ranked.length === entries.length;
+  if (unresolved.length) {
+    return {
+      ...unchanged,
+      warnings: [
+        describeUncertainFetchChoice(
+          "OpenClaw cannot verify whether these unranked fetch registrations were eligible on the earlier release: " +
+            unresolved.map((entry) => JSON.stringify(entry.id)).join(", "),
+          entries.map((entry) => entry.id),
+        ),
+      ],
+    };
+  }
+  const ranked = sortPluginEntriesForAutoDetect(
+    entries.filter((entry) => history?.get(entry.id) !== "introduced"),
+  );
+  let confirmedKeyless = entries.length > 0;
   const cache: SecretRefResolveCache = {};
   for (const entry of ranked) {
     const credential = legacyFetchCredential(entry, config, env);

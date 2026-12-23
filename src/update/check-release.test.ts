@@ -13,6 +13,11 @@ import {
 import { createWebFetchTestProvider } from "../test-utils/web-provider-runtime.test-helpers.js";
 import { checkRelease } from "./check-release.js";
 
+vi.mock("../version.js", async (original) => ({
+  ...(await original<typeof import("../version.js")>()),
+  VERSION: "2026.12.17",
+}));
+
 let root: string;
 let configPath: string;
 
@@ -147,6 +152,43 @@ it.each(["read-only", "include"])(
     expect(await checkRelease()).toMatchObject({ ok: true });
   },
 );
+
+it("refuses an unproved equal writer build without silently choosing its currently keyed fetch provider", async () => {
+  const { openOpenClawStateDatabase } = await import("../state/openclaw-state-db.js");
+  const { closeOpenClawStateDatabaseAsync } = await import("../state/openclaw-state-db-cache.js");
+  const db = openOpenClawStateDatabase({ env: process.env }).db;
+  db.prepare("UPDATE schema_meta SET app_version=? WHERE meta_key='primary'").run("2026.12.17");
+  await closeOpenClawStateDatabaseAsync();
+  const raw = JSON.stringify({ gateway: { mode: "local" } });
+  await fs.writeFile(configPath, raw);
+  const providers = vi
+    .spyOn(fetchProviders, "resolvePluginWebFetchProvidersAsync")
+    .mockResolvedValue([
+      createWebFetchTestProvider({
+        id: "reader",
+        pluginId: "reader",
+        autoDetectOrder: 50,
+        credentialPath: "",
+        getConfiguredCredentialValue: () => "fixture",
+      }),
+    ]);
+  onTestFinished(() => providers.mockRestore());
+  expect(await checkRelease()).toMatchObject({
+    ok: false,
+    reason: expect.stringMatching(
+      /same version.*config set tools.web.fetch.provider reader.*config unset tools.web.fetch.provider/is,
+    ),
+  });
+  expect(await fs.readFile(configPath, "utf8")).toBe(raw);
+  await fs.writeFile(
+    configPath,
+    JSON.stringify({
+      gateway: { mode: "local" },
+      meta: { migrations: { webFetchProvider: true } },
+    }),
+  );
+  expect(await checkRelease()).toMatchObject({ ok: true });
+});
 
 it("keeps a writable executable-backed fetch choice on the old release until decided", async () => {
   const marker = path.join(root, "executed");

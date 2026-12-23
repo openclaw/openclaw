@@ -3,9 +3,11 @@ import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { stampConfigWriteMetadata } from "../config/io.meta.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { hashJson } from "../plugins/installed-plugin-index-hash.js";
 import type { PluginWebFetchProviderEntry } from "../plugins/web-provider-types.js";
 import { withTempDir } from "../test-utils/temp-dir.js";
 import { VERSION } from "../version.js";
+import * as fetchHistory from "./legacy-web-fetch-history.js";
 import {
   inspectLegacyWebFetchSourceEdit,
   preserveLegacyWebFetchProvider,
@@ -36,6 +38,54 @@ function entry(id: string, order?: number): PluginWebFetchProviderEntry {
     getCredentialValue: () => undefined,
     setCredentialValue: () => {},
     createTool: () => null,
+  };
+}
+
+function retainedReaderFixture() {
+  const digest = "a".repeat(64),
+    owner = {
+      id: "reader",
+      packageName: "@fixture/reader",
+      packageVersion: "1.0.0",
+      rootDir: "/fixture/reader",
+      origin: "global" as const,
+    };
+  const install = {
+    source: "npm" as const,
+    resolvedName: owner.packageName,
+    resolvedVersion: owner.packageVersion,
+    installPath: owner.rootDir,
+    integrity: "synthetic-integrity",
+    sourceSnapshotDigests: {
+      reader: { contentDigest: digest, dependencyClosureDigest: "c".repeat(64) },
+    },
+  };
+  const prior = {
+    pluginId: owner.id,
+    packageName: owner.packageName,
+    packageVersion: owner.packageVersion,
+    rootDir: owner.rootDir,
+    origin: owner.origin,
+    enabled: true,
+    installRecordHash: hashJson(install),
+    contributions: {
+      channels: [],
+      channelConfigs: [],
+      providers: [],
+      modelCatalogProviders: [],
+      modelSupportPrefixes: [],
+      modelSupportPatterns: [],
+      autoEnableProviderIds: [],
+      commandAliases: [],
+      contracts: { webFetchProviders: ["reader"] },
+    },
+  };
+  return {
+    owner,
+    digest,
+    prior,
+    install,
+    closure: install.sourceSnapshotDigests.reader.dependencyClosureDigest,
   };
 }
 
@@ -207,13 +257,187 @@ describe("legacy credential-ordered fetch provider migration", () => {
         { ...entry("reader"), getConfiguredCredentialFallback: getFallback },
         entry("firecrawl", 50),
       ]);
-      const result = await preserveLegacyWebFetchProvider(config, keys);
-      if (!expected) expect(result.config).toBe(config);
-      expect(result.config.tools?.web?.fetch?.provider).toBe(expected);
-      expect(result.warnings).toBeUndefined();
+      const history = vi
+        .spyOn(fetchHistory, "readUnrankedWebFetchHistory")
+        .mockResolvedValue(new Map([["reader", "introduced"]]));
+      try {
+        const result = await preserveLegacyWebFetchProvider(config, keys);
+        const restart = await preserveLegacyWebFetchProvider(result.config, {});
+        const third = await preserveLegacyWebFetchProvider(restart.config, {
+          FIRECRAWL: "first-seen-on-third-process",
+        });
+        expect(third.config.tools?.web?.fetch?.provider).toBe(expected);
+        expect(result.config.meta?.migrations?.webFetchProvider).toBe(true);
+        expect(result.warnings).toBeUndefined();
+        expect(restart.config).toBe(result.config);
+        expect(third.changes).toEqual([]);
+      } finally {
+        history.mockRestore();
+      }
       expect(getFallback).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    ["verified", false, "reader"],
+    ["verified", true, "firecrawl"],
+    ["unknown", true, undefined],
+  ] as const)(
+    "uses release last-place order only for a %s unranked registration (ranked key %s)",
+    async (status, rankedKey, expected) => {
+      const history = vi
+        .spyOn(fetchHistory, "readUnrankedWebFetchHistory")
+        .mockResolvedValue(new Map([["reader", status]]));
+      try {
+        resolveProviders.mockResolvedValue([entry("reader"), entry("firecrawl", 50)]);
+        const keys = { READER: "fixture", ...(rankedKey ? { FIRECRAWL: "fixture" } : {}) };
+        const first = await preserveLegacyWebFetchProvider(legacy, keys);
+        expect(first.config.tools?.web?.fetch?.provider).toBe(expected);
+        if (status === "unknown") {
+          expect(first.config).toBe(legacy);
+          expect(await inspectLegacyWebFetchSourceEdit(legacy, keys)).toMatch(
+            /reader.*cannot verify|cannot verify.*reader/i,
+          );
+          expect(
+            (await preserveLegacyWebFetchProvider(first.config, { FIRECRAWL: "added-later" }))
+              .config,
+          ).toBe(legacy);
+        }
+      } finally {
+        history.mockRestore();
+      }
+    },
+  );
+
+  it("never promotes a candidate-appended source admission into historical eligibility on later Doctor runs", async () => {
+    const { owner, digest, prior, install, closure } = retainedReaderFixture();
+    const { sourceSnapshotDigests: _unrecorded, ...originalInstall } = install;
+    const base = { ...prior, installRecordHash: hashJson(originalInstall) };
+    const appended = {
+      ...base,
+      sourceAdmissions: {
+        candidate: {
+          signature: "current-candidate",
+          sourceDigest: digest,
+          nativeArtifacts: {},
+          nativeNamespaces: {},
+        },
+      },
+    };
+    let snapshot: typeof base = base;
+    const history = vi
+      .spyOn(fetchHistory, "readUnrankedWebFetchHistory")
+      .mockImplementation(
+        async () =>
+          new Map([
+            [
+              "reader",
+              fetchHistory.classifyUnrankedWebFetchHistory(
+                "reader",
+                owner,
+                digest,
+                snapshot,
+                originalInstall,
+                closure,
+              ),
+            ],
+          ]),
+      );
+    try {
+      resolveProviders.mockResolvedValue([entry("reader"), entry("firecrawl", 50)]);
+      for (const [previous, keys] of [
+        [base, {}],
+        [appended, {}],
+        [appended, { FIRECRAWL: "third-process-only" }],
+      ] as const) {
+        snapshot = previous;
+        expect(
+          fetchHistory.classifyUnrankedWebFetchHistory(
+            "reader",
+            owner,
+            digest,
+            snapshot,
+            originalInstall,
+            closure,
+          ),
+        ).toBe("unknown");
+        const plan = await preserveLegacyWebFetchProvider(legacy, keys);
+        expect(plan.config).toBe(legacy);
+        expect(plan.changes).toEqual([]);
+        expect(plan.warnings?.[0]).toContain("cannot verify");
+      }
+    } finally {
+      history.mockRestore();
+    }
+  });
+
+  it("distinguishes the trusted search-only release from a same-name third-party registration", () => {
+    const owner = {
+      id: "tavily",
+      packageName: "@openclaw/tavily-plugin",
+      origin: "bundled" as const,
+    };
+    expect(fetchHistory.classifyUnrankedWebFetchHistory("tavily", owner)).toBe("introduced");
+    expect(fetchHistory.classifyUnrankedWebFetchHistory("different", owner)).toBe("unknown");
+    expect(
+      fetchHistory.classifyUnrankedWebFetchHistory("tavily", { ...owner, origin: "config" }),
+    ).toBe("unknown");
+    expect(
+      fetchHistory.classifyUnrankedWebFetchHistory("tavily", { ...owner, packageName: "other" }),
+    ).toBe("unknown");
+  });
+  it("admits a declared unranked reader only for matching installed source and dependency closure", () => {
+    const { owner, digest, prior, install, closure } = retainedReaderFixture();
+    expect(
+      fetchHistory.classifyUnrankedWebFetchHistory("reader", owner, digest, prior, install),
+    ).toBe("unknown");
+    expect(
+      fetchHistory.classifyUnrankedWebFetchHistory(
+        "reader",
+        owner,
+        digest,
+        prior,
+        install,
+        "d".repeat(64),
+      ),
+    ).toBe("unknown");
+    expect(
+      fetchHistory.classifyUnrankedWebFetchHistory(
+        "reader",
+        owner,
+        digest,
+        prior,
+        install,
+        closure,
+      ),
+    ).toBe("verified");
+    expect(
+      fetchHistory.classifyUnrankedWebFetchHistory(
+        "reader",
+        owner,
+        "b".repeat(64),
+        prior,
+        install,
+        closure,
+      ),
+    ).toBe("unknown");
+    expect(
+      fetchHistory.classifyUnrankedWebFetchHistory("other", owner, digest, prior, install, closure),
+    ).toBe("unknown");
+    expect(
+      fetchHistory.classifyUnrankedWebFetchHistory(
+        "reader",
+        owner,
+        digest,
+        prior,
+        {
+          ...install,
+          integrity: "changed",
+        },
+        closure,
+      ),
+    ).toBe("unknown");
+  });
 
   it("preserves a provider with a plugin-scoped fallback credential without writing the key", async () => {
     const config = {
