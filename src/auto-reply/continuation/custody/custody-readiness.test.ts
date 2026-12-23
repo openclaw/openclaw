@@ -3,10 +3,15 @@
 // test here hydrates directly unless it says so: phase A runs because a real
 // custody command, or Gateway startup, needed it.
 import fs from "node:fs";
+import { setTimeout } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import { captureRuntimeConfigAsyncReader } from "../../../config/io.runtime.js";
 import { clearRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
+import { captureSessionEntryNativeMutationWitness } from "../../../config/sessions/session-entry-read-ordered.js";
+import { closeOpenClawAgentDatabasesForTestAsync } from "../../../state/openclaw-agent-db-lifecycle.js";
+import { openOpenClawAgentDatabase } from "../../../state/openclaw-agent-db.js";
+import { runOpenClawAgentWriteAdmissions } from "../../../state/openclaw-agent-write-admission.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseByPathAsync,
@@ -121,6 +126,7 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
     resetContinuationCustodyProjection();
     clearRuntimeConfigSnapshot();
+    await closeOpenClawAgentDatabasesForTestAsync();
     await closeOpenClawStateDatabaseAsync();
     vi.unstubAllEnvs();
     cleanup();
@@ -203,6 +209,44 @@ describe("continuation custody readiness (phase A)", () => {
 
     expect(bootReadControl.calls).toBe(2);
     expect(await recordIds()).toEqual([committed, created.recordId].toSorted());
+  });
+
+  it("waits for an admitted session read before opening its agent store", async () => {
+    await seedCommittedDelegate(OWNER_A, "committed earlier");
+    const { path } = openOpenClawAgentDatabase({ agentId: "main", env: process.env });
+    await closeOpenClawAgentDatabasesForTestAsync();
+    const database = { agentId: "main", path, env: process.env };
+    const order: string[] = [];
+    let admitRead: () => void = () => {};
+    const readAdmitted = new Promise<void>((resolve) => {
+      admitRead = resolve;
+    });
+    let finishRead: () => void = () => {};
+    const readHeld = new Promise<void>((resolve) => {
+      finishRead = resolve;
+    });
+
+    const read = runOpenClawAgentWriteAdmissions([database], async () => {
+      const assertReadCurrent = captureSessionEntryNativeMutationWitness([database]);
+      admitRead();
+      await readHeld;
+      assertReadCurrent();
+      order.push("read finished");
+    });
+    await readAdmitted;
+    // Started outside the read's admission, as the Gateway's own timer does.
+    const boot = runContinuationCustodyBoot({
+      armedAt: Date.now(),
+      whenSubagentRegistryActivated: async () => {
+        order.push("store booted");
+      },
+    });
+    await arrivals.reached("boot-read");
+    await setTimeout(250);
+    finishRead();
+    await Promise.all([read, boot]);
+
+    expect(order).toEqual(["read finished", "store booted"]);
   });
 
   it("lets startup's phase A finish while a concurrent first write waits for it (no deadlock)", async () => {

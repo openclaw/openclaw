@@ -26,6 +26,7 @@ import {
 } from "../../state/continuation-settlement-boot.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
+import { runOpenClawAgentWriteAdmissions } from "../../state/openclaw-agent-write-admission.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { reapOrphanedContinuationCustody } from "./custody-orphan-reaper.js";
@@ -135,7 +136,7 @@ export async function runContinuationCustodyBoot(params: {
     // 1b. Allocate ONE durable shared boot epoch for this Gateway start and fence/transfer
     //     pre-restart custody across EVERY agent store BEFORE releasing recovered outbound handoff.
     //     Fail CLOSED on any boot error or missing state DB when agent adoptions exist!
-    runGatewayAgentContinuationCustodyBoot(process.env);
+    await runAdmittedGatewayAgentContinuationCustodyBoot(process.env);
   } catch (err) {
     failContinuationBootFenceGate(err);
     throw err;
@@ -203,8 +204,29 @@ function discoverAgentStoresForContinuationBoot(
   return [...byPath.values()].toSorted((a, b) => a.dbPath.localeCompare(b.dbPath));
 }
 
-/** @internal Directly tested; production calls via bootGatewayContinuationCustody. */
-export function runGatewayAgentContinuationCustodyBoot(env: NodeJS.ProcessEnv = process.env): {
+/**
+ * Boots the agent stores under their writer admissions. Opening a store on the Gateway thread
+ * replaces the handle that an admitted session read pins, so an unadmitted boot fails that turn.
+ */
+async function runAdmittedGatewayAgentContinuationCustodyBoot(
+  env: NodeJS.ProcessEnv,
+): Promise<void> {
+  const stateDb = fs.existsSync(resolveOpenClawStateSqlitePath(env))
+    ? // SAFETY: SQLite continuation custody operates only on SQLite database connections.
+      (openOpenClawStateDatabase({ env }).db as DatabaseSync)
+    : undefined;
+  const stores = discoverAgentStoresForContinuationBoot(env, stateDb);
+  await runOpenClawAgentWriteAdmissions(
+    stores.map(({ agentId, dbPath }) => ({ agentId, path: dbPath, env })),
+    () => void runGatewayAgentContinuationCustodyBoot(env, stores),
+  );
+}
+
+/** @internal Directly tested; production calls via runContinuationCustodyBoot. */
+export function runGatewayAgentContinuationCustodyBoot(
+  env: NodeJS.ProcessEnv = process.env,
+  admittedStores?: readonly DiscoveredAgentStore[],
+): {
   bootEpoch: number | null;
   processedAgentIds: string[];
   processedStorePaths: string[];
@@ -212,7 +234,7 @@ export function runGatewayAgentContinuationCustodyBoot(env: NodeJS.ProcessEnv = 
   try {
     const stateDbPath = resolveOpenClawStateSqlitePath(env);
     if (!fs.existsSync(stateDbPath)) {
-      const diskStores = discoverAgentStoresForContinuationBoot(env);
+      const diskStores = admittedStores ?? discoverAgentStoresForContinuationBoot(env);
       for (const store of diskStores) {
         const agentDb = openOpenClawAgentDatabase({
           agentId: store.agentId,
@@ -237,7 +259,7 @@ export function runGatewayAgentContinuationCustodyBoot(env: NodeJS.ProcessEnv = 
     // SAFETY: SQLite continuation custody operates only on SQLite database connections.
     const stateDb = openOpenClawStateDatabase({ env }).db as DatabaseSync;
     const currentBootEpoch = allocateGatewayContinuationBootEpoch(stateDb);
-    const stores = discoverAgentStoresForContinuationBoot(env, stateDb);
+    const stores = admittedStores ?? discoverAgentStoresForContinuationBoot(env, stateDb);
     for (const store of stores) {
       const agentDb = openOpenClawAgentDatabase({
         agentId: store.agentId,
