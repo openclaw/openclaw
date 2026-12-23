@@ -1,3 +1,4 @@
+import path from "node:path";
 import {
   abortAgentHarnessRun,
   resolveActiveEmbeddedRunSessionId,
@@ -35,6 +36,10 @@ import {
   tempDir,
 } from "./run-attempt-test-harness.js";
 import { createSteeringRecorder } from "./run-attempt.steering.test-support.js";
+import {
+  attachSqliteSessionTarget,
+  readTranscriptMessagesByIdentity,
+} from "./sqlite-session.test-helpers.js";
 import { createCodexTestOAuthProfile } from "./test-support.js";
 
 type ReplyBackend = Parameters<
@@ -162,10 +167,14 @@ async function runWithObservedReplyTurn(params: ReturnType<typeof createParams>)
 function holdAgentEnd() {
   const deferred = createDeferred<void>();
   const agentEnd = vi.fn(() => deferred.promise);
+  const llmOutput = vi.fn();
   initializeGlobalHookRunner(
-    createMockPluginRegistry([{ hookName: "agent_end", handler: agentEnd }]),
+    createMockPluginRegistry([
+      { hookName: "agent_end", handler: agentEnd },
+      { hookName: "llm_output", handler: llmOutput },
+    ]),
   );
-  return { agentEnd, releaseAgentEnd: deferred.resolve };
+  return { agentEnd, llmOutput, releaseAgentEnd: deferred.resolve };
 }
 
 function diagnosticParams(captureContent = false) {
@@ -510,6 +519,65 @@ describe("runCodexAppServerAttempt hooks and model diagnostics", () => {
     expect(resolveActiveEmbeddedRunSessionId("agent:main:session-1")).toBeUndefined();
   });
 
+  it.each(["withdraw", "stop"] as const)(
+    "settles a provisional answer exactly once after %s during agent_end",
+    async (action) => {
+      const input = createTestParams();
+      await attachSqliteSessionTarget(
+        input,
+        path.join(tempDir, "sessions.sqlite"),
+        input.sessionId,
+      );
+      let wanted = true;
+      const checkRefresh = vi.fn(() => wanted);
+      const {
+        agentEnd,
+        releaseAgentEnd,
+        harness,
+        params,
+        run,
+        turnSettled,
+        onAgentEvent,
+        onAttemptAbort,
+      } = await heldAttempt({ ...input, pluginRuntimeRefreshPending: checkRefresh });
+      await run.waitForTurnAccepted();
+      await harness.notify(agentMessage("answer", "Completed work.", { phase: "final_answer" }));
+      await complete(harness);
+      const stopped = action === "stop";
+      try {
+        await vi.waitFor(() => expect(agentEnd).toHaveBeenCalledOnce(), fastWait);
+        expect(checkRefresh.mock.results.some(({ value }) => value === true)).toBe(true);
+        expect(mockCall(agentEnd, "agent_end")[1]).not.toHaveProperty("completedTurn");
+        if (stopped) {
+          expect(abortAgentHarnessRun(params.sessionId)).toBe(true);
+        } else {
+          wanted = false;
+        }
+      } finally {
+        releaseAgentEnd();
+      }
+      const result = await run;
+      await turnSettled;
+      expect(readAttemptTerminal(result).aborted).toBe(stopped);
+      expect(onAttemptAbort).toHaveBeenCalledTimes(stopped ? 1 : 0);
+      expect(result.pluginRuntimeRefreshMessages).toBeUndefined();
+      expect(Boolean(result.assistantTranscriptOwned)).toBe(!stopped);
+      const messages = await readTranscriptMessagesByIdentity(params);
+      expect(messages.filter((m) => m.role === "assistant").map((m) => m.content)).toEqual(
+        stopped ? [] : [[{ type: "text", text: "Completed work." }]],
+      );
+      const replacements = onAgentEvent.mock.calls.flatMap(([e]) =>
+        e.stream === "assistant" && e.data.replace === true ? [e.data.itemId] : [],
+      );
+      expect(replacements).toEqual(stopped ? [] : [expect.any(String)]);
+      if (!stopped) {
+        expect(result.assistantTranscriptIdempotencyKey).toBe(replacements[0]);
+        expect(result.contextEngineTerminalAnchor?.entryId).toBeTruthy();
+      }
+      expect(harness.requests.filter((r) => r.method === "turn/start")).toHaveLength(1);
+    },
+  );
+
   it("keeps an already-persisted user request in agent_end observations", async () => {
     const persistedUser = { role: "user" as const, content: "real user request", timestamp: 1 };
     const { agentEnd, releaseAgentEnd, harness, run, turnSettled } = await heldAttempt({
@@ -549,19 +617,20 @@ describe("runCodexAppServerAttempt hooks and model diagnostics", () => {
       timestamp: 1,
       idempotencyKey: "turn-1:user",
     };
-    const { agentEnd, releaseAgentEnd, harness, params, run, turnSettled } = await heldAttempt({
-      prompt: "Remember alpha",
-      suppressNextUserMessagePersistence: true,
-      pluginRuntimeRefreshPending: () => pendingRefresh,
-      userTurnTranscriptRecorder: {
-        ...createSteeringRecorder(
-          persistedUser,
-          async () => undefined,
-          () => true,
-        ),
-        getPersistedMessage: () => persistedUser,
-      },
-    });
+    const { agentEnd, llmOutput, releaseAgentEnd, harness, params, run, turnSettled } =
+      await heldAttempt({
+        prompt: "Remember alpha",
+        suppressNextUserMessagePersistence: true,
+        pluginRuntimeRefreshPending: () => pendingRefresh,
+        userTurnTranscriptRecorder: {
+          ...createSteeringRecorder(
+            persistedUser,
+            async () => undefined,
+            () => true,
+          ),
+          getPersistedMessage: () => persistedUser,
+        },
+      });
     await run.waitForTurnAccepted();
     expect(
       queueActiveRunMessageForTest(params.sessionId!, "Also beta", {
@@ -598,7 +667,10 @@ describe("runCodexAppServerAttempt hooks and model diagnostics", () => {
       expect.objectContaining(persistedUser),
       expect.objectContaining({ role: "user", content: "Also beta" }),
     ]);
-    expect(event.messages.filter((message) => message.role === "assistant")).toHaveLength(1);
+    expect(
+      event.messages.filter((message) => message.role === "assistant").map((m) => m.content),
+    ).toEqual([[{ type: "text", text: "Done." }]]);
+    expect(mockCall(llmOutput, "llm_output")[0]).toMatchObject({ assistantTexts: ["Done."] });
 
     releaseAgentEnd();
     await run;

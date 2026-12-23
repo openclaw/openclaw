@@ -331,21 +331,22 @@ export async function finalizeCodexAttempt(
         completedTurnStatus,
       };
     };
-    if (projectTerminalOutcome().turnSucceeded) {
+    const beforeMirror = projectTerminalOutcome();
+    if (beforeMirror.turnSucceeded) {
       state.pluginRefreshAtCompletion = Boolean(params.pluginRuntimeRefreshPending?.());
-      if (state.pluginRefreshAtCompletion) {
-        activeProjector.transcriptCheckpoint.omittedMirrorIdentities.add(
-          `${activeTurnId}:assistant`,
-        );
-      }
     }
+    const provisionalAnswer =
+      state.pluginRefreshAtCompletion &&
+      terminalAssistantSource &&
+      beforeMirror.completedTurnStatus === "completed" &&
+      !state.localCompletionRequested;
     type MirrorOutcome = Awaited<ReturnType<typeof codexTranscriptMirrorRuntime.mirrorBestEffort>>;
     const unavailableMirror: MirrorOutcome = {
       assistantTranscriptOwned: false,
       mirroredMessages: [],
     };
     let mirrorOutcome = unavailableMirror;
-    const mirrorFinal = () => {
+    const mirrorFinal = (part?: "work" | "terminal") => {
       const warning = state.settlementWarning;
       const mirrorTerminal = projectTerminalOutcome();
       state.pendingSettlementStage = "transcript/mirror";
@@ -356,6 +357,10 @@ export async function finalizeCodexAttempt(
           }
           const current = projectTerminalOutcome();
           if (
+            (part === "terminal" &&
+              (!current.turnSucceeded ||
+                runAbortController.signal.aborted ||
+                resourceState.nativeSettlementExpired)) ||
             current.finalAborted !== mirrorTerminal.finalAborted ||
             current.effectiveTimedOut !== mirrorTerminal.effectiveTimedOut ||
             current.finalPromptError !== mirrorTerminal.finalPromptError
@@ -368,6 +373,7 @@ export async function finalizeCodexAttempt(
         settlementWarning: warning,
         agentId: sessionAgentId,
         notifyUserMessagePersisted,
+        part,
         result,
         sessionKey: contextSessionKey,
         cwd: effectiveCwd,
@@ -378,14 +384,14 @@ export async function finalizeCodexAttempt(
     };
     if (projectionDrained && isSettlementActive() && !state.settlementWarning) {
       mirrorOutcome = await Promise.race([
-        mirrorFinal(),
+        mirrorFinal(state.pluginRefreshAtCompletion ? "work" : undefined),
         drainGraceElapsed.promise.then(() => unavailableMirror),
         degradedSettlement.then(() => unavailableMirror),
       ]);
     }
     if (state.settlementWarning && !runAbortController.signal.aborted) {
       mirrorOutcome = await Promise.race([
-        mirrorFinal(),
+        mirrorFinal(state.pluginRefreshAtCompletion ? "work" : undefined),
         drainGraceElapsed.promise.then(() => unavailableMirror),
       ]);
       if (mirrorOutcome === unavailableMirror) {
@@ -418,60 +424,57 @@ export async function finalizeCodexAttempt(
       ]);
     }
     await settleReplyMedia(activeTurn, result, turnRuntime, runAbortController.signal);
-    closeSettlement();
-    const {
-      effectiveTimedOut,
-      finalPromptError,
-      codexAppServerFailure,
-      promptTimeoutOutcome,
-      finalAborted,
-      turnSucceeded,
-      attemptSucceeded,
-      completedTurnStatus,
-    } = projectTerminalOutcome();
-    terminalState.settledTurnStatus = turnSucceeded
-      ? "completed"
-      : completedTurnStatus === "failed" &&
-          !finalAborted &&
-          !effectiveTimedOut &&
-          !state.clientClosedPromptError &&
-          !resourceState.executionDisconnectError
-        ? "failed"
-        : undefined;
-    terminalState.sharedAbortAllowedAfterTerminalOutcome = shouldKeepCodexSharedAbortOpen({
-      trigger: params.trigger,
-      result,
-      attemptSucceeded,
-      explicitCancellationObserved: terminalState.explicitCancellationObserved,
-    });
-    freezeRunTerminalOutcome();
-    const modelCallFailureKind =
-      classifyCodexModelCallFailureKind({
-        error: finalPromptError,
-        timedOut: effectiveTimedOut,
-        runAborted: finalAborted,
-        abortReason: terminalState.explicitCancellationReason ?? runAbortController.signal.reason,
-        clientClosedAbort: state.clientClosedAbort,
-        formatError: formatErrorMessage,
-      }) ?? (finalAborted ? "aborted" : undefined);
-    if (modelCallFailureKind) {
-      codexModelCallDiagnostics.emitError(
-        finalPromptError ?? "codex app-server attempt interrupted",
-        {
-          failureKind: modelCallFailureKind,
-        },
-      );
-    } else if (finalPromptError) {
-      codexModelCallDiagnostics.emitError(finalPromptError);
-    } else {
-      codexModelCallDiagnostics.emitCompleted(result);
-    }
-    const { assistantTranscriptOwned, assistantTranscriptIdempotencyKey, terminalAnchor } =
-      mirrorOutcome;
-    const settledTurnFinalizationEligible =
-      result.assistantTexts.every((text) => !text.trim()) &&
-      result.messagesSnapshot.some((message) => message.role === "toolResult") &&
-      (!finalPromptError || activeProjector.settledTurnFailureFinalizationAllowed);
+    const finishSettlement = () => {
+      closeSettlement();
+      const outcome = projectTerminalOutcome();
+      const {
+        effectiveTimedOut,
+        finalPromptError,
+        finalAborted,
+        turnSucceeded,
+        attemptSucceeded,
+        completedTurnStatus,
+      } = outcome;
+      terminalState.settledTurnStatus = turnSucceeded
+        ? "completed"
+        : completedTurnStatus === "failed" &&
+            !finalAborted &&
+            !effectiveTimedOut &&
+            !state.clientClosedPromptError &&
+            !resourceState.executionDisconnectError
+          ? "failed"
+          : undefined;
+      terminalState.sharedAbortAllowedAfterTerminalOutcome = shouldKeepCodexSharedAbortOpen({
+        trigger: params.trigger,
+        result,
+        attemptSucceeded,
+        explicitCancellationObserved: terminalState.explicitCancellationObserved,
+      });
+      freezeRunTerminalOutcome();
+      const modelCallFailureKind =
+        classifyCodexModelCallFailureKind({
+          error: finalPromptError,
+          timedOut: effectiveTimedOut,
+          runAborted: finalAborted,
+          abortReason: terminalState.explicitCancellationReason ?? runAbortController.signal.reason,
+          clientClosedAbort: state.clientClosedAbort,
+          formatError: formatErrorMessage,
+        }) ?? (finalAborted ? "aborted" : undefined);
+      if (modelCallFailureKind) {
+        codexModelCallDiagnostics.emitError(
+          finalPromptError ?? "codex app-server attempt interrupted",
+          {
+            failureKind: modelCallFailureKind,
+          },
+        );
+      } else if (finalPromptError) {
+        codexModelCallDiagnostics.emitError(finalPromptError);
+      } else {
+        codexModelCallDiagnostics.emitCompleted(result);
+      }
+      return outcome;
+    };
+    const hookOutcome = provisionalAnswer ? projectTerminalOutcome() : finishSettlement();
     runAgentHarnessLlmOutputHook({
       event: {
         ...buildLlmOutputEvent(),
@@ -486,11 +489,14 @@ export async function finalizeCodexAttempt(
       (diagnostic) => diagnostic.type === "provider_refusal",
     );
     await runCodexAgentEndHook(params, {
-      completedTurnSource: providerRefusal ? undefined : terminalAnchor,
+      completedTurnSource:
+        providerRefusal || provisionalAnswer ? undefined : mirrorOutcome.terminalAnchor,
       event: {
         messages: buildCodexAgentEndMessages(params, result.messagesSnapshot, activeTurnId),
-        success: !finalAborted && !finalPromptError,
-        ...(finalPromptError ? { error: formatErrorMessage(finalPromptError) } : {}),
+        success: !hookOutcome.finalAborted && !hookOutcome.finalPromptError,
+        ...(hookOutcome.finalPromptError
+          ? { error: formatErrorMessage(hookOutcome.finalPromptError) }
+          : {}),
         durationMs: Date.now() - attemptStartedAt,
         modelIterations: result.modelIterations,
       },
@@ -516,6 +522,46 @@ export async function finalizeCodexAttempt(
       },
       hookRunner,
     });
+    if (provisionalAnswer) {
+      const succeeded =
+        !runAbortController.signal.aborted && projectTerminalOutcome().turnSucceeded;
+      state.pluginRefreshAtCompletion =
+        succeeded && Boolean(params.pluginRuntimeRefreshPending?.());
+      const canSettleAnswer =
+        succeeded &&
+        !state.pluginRefreshAtCompletion &&
+        projectionDrained &&
+        isSettlementActive() &&
+        !state.settlementWarning &&
+        !resourceState.nativeSettlementExpired;
+      if (canSettleAnswer) {
+        const terminal = await Promise.race([
+          mirrorFinal("terminal"),
+          drainGraceElapsed.promise.then(() => unavailableMirror),
+          degradedSettlement.then(() => unavailableMirror),
+        ]);
+        mirrorOutcome = {
+          ...terminal,
+          mirroredMessages: [...mirrorOutcome.mirroredMessages, ...terminal.mirroredMessages],
+        };
+      }
+    }
+
+    const {
+      effectiveTimedOut,
+      finalPromptError,
+      codexAppServerFailure,
+      promptTimeoutOutcome,
+      finalAborted,
+      turnSucceeded,
+      completedTurnStatus,
+    } = provisionalAnswer ? finishSettlement() : hookOutcome;
+    const { assistantTranscriptOwned, assistantTranscriptIdempotencyKey, terminalAnchor } =
+      mirrorOutcome;
+    const settledTurnFinalizationEligible =
+      result.assistantTexts.every((text) => !text.trim()) &&
+      result.messagesSnapshot.some((message) => message.role === "toolResult") &&
+      (!finalPromptError || activeProjector.settledTurnFailureFinalizationAllowed);
     state.shouldDelayNativeHookRelayUnregister =
       completedTurnStatus === "completed" &&
       !effectiveTimedOut &&
@@ -597,6 +643,11 @@ export async function finalizeCodexAttempt(
     const terminalAssistantItemId = assistantTranscriptIdempotencyKey ?? terminalSourceKey;
     if (
       !state.pluginRefreshAtCompletion &&
+      (!provisionalAnswer ||
+        (turnSucceeded &&
+          !state.settlementWarning &&
+          !resourceState.nativeSettlementExpired &&
+          (!params.sessionTarget || assistantTranscriptOwned))) &&
       terminalAssistantText &&
       (assistantTranscriptIdempotencyKey ||
         ((!streamState.eventEmitted || streamState.needsTerminalSnapshot) &&
