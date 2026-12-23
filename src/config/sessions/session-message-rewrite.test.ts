@@ -23,7 +23,10 @@ import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { readSessionEntryRow } from "./session-accessor.sqlite-entry-store.js";
 import { replaceSessionEntrySync } from "./session-accessor.sqlite-entry.js";
-import { readTranscriptEventRows } from "./session-accessor.sqlite-read.js";
+import {
+  readTranscriptEventRows,
+  readTranscriptEventRowsDigest,
+} from "./session-accessor.sqlite-read.js";
 import { resolveSqliteTranscriptScope } from "./session-accessor.sqlite-scope.js";
 import { readActiveTranscriptEntryAnchor } from "./session-accessor.sqlite-transcript-admitted-read.js";
 import { rewriteSqliteTranscriptEventRowsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
@@ -94,6 +97,11 @@ it("refreshes a locked append snapshot without rereading its unchanged prefix", 
     const f = fixture();
     const scope = resolveSqliteTranscriptScope(f.scope);
     const before = f.rows();
+    const witness = (rows: typeof before) => ({
+      kind: "current" as const,
+      digest: readTranscriptEventRowsDigest(f.database, scope.sessionId),
+      lastSeq: rows.at(-1)?.seq,
+    });
     let committed: LockedTranscriptCommitted | undefined;
     let collector = createSqliteWorkerTransferCollector("patch", (value) => {
       assert(isRecord(value) && value.kind === "session-transcript-locked");
@@ -130,7 +138,7 @@ it("refreshes a locked append snapshot without rereading its unchanged prefix", 
       freshSources: [],
       freshAuthorityPrepared: true,
       sequenced: false,
-      snapshot: { kind: "current" as const, rows: before },
+      snapshot: witness(before),
       options: {
         message: { idempotencyKey: message.idempotencyKey },
         eventId: "locked-tail",
@@ -157,10 +165,11 @@ it("refreshes a locked append snapshot without rereading its unchanged prefix", 
       );
       // One full conflict check and one tail row.
       expect(sql.rowCounts.payload).toBe(before.length + 1);
-      expect(committed?.snapshot).toEqual({ kind: "current", rows: f.rows() });
-      expect(f.rows().slice(0, before.length)).toEqual(before);
-      const snapshot = committed?.snapshot;
-      assert(snapshot?.kind === "current");
+      const after = f.rows();
+      expect(after).toHaveLength(before.length + 1);
+      expect(after.slice(0, before.length)).toEqual(before);
+      expect(committed?.snapshot).toEqual({ kind: "appended", rows: after.slice(before.length) });
+      const snapshot = witness(after);
       collector = createSqliteWorkerTransferCollector("patch", (value) => {
         assert(isRecord(value) && value.kind === "session-transcript-locked");
         committed = value as LockedTranscriptCommitted;
@@ -172,7 +181,8 @@ it("refreshes a locked append snapshot without rereading its unchanged prefix", 
         }),
       );
       expect(committed?.result?.appended).toBe(false);
-      expect(committed?.snapshot).toEqual(snapshot);
+      expect(committed?.snapshot).toEqual({ kind: "appended", rows: [] });
+      expect(f.rows()).toEqual(after);
     } finally {
       sql.restore();
       await backend.close();
