@@ -40,13 +40,8 @@ type CodexMultiAgentSnapshot = {
 
 const multiAgentVersionSnapshots = new WeakMap<
   CodexAppServerClient,
-  Promise<CodexMultiAgentSnapshot> | CodexMultiAgentSnapshot
+  Promise<CodexMultiAgentSnapshot>
 >();
-
-const cachedAudioRestriction: CodexAudioRestriction = (client, model) => {
-  const snapshot = multiAgentVersionSnapshots.get(client);
-  return Boolean(snapshot && "excludesAudio" in snapshot && snapshot.excludesAudio(client, model));
-};
 
 async function loadCodexMultiAgentSnapshot(
   client: CodexAppServerClient,
@@ -73,6 +68,7 @@ async function loadCodexMultiAgentSnapshot(
 async function readCodexMultiAgentVersions(
   client: CodexAppServerClient,
   signal: AbortSignal | undefined,
+  observe?: CodexModelListObserver,
 ): Promise<CodexMultiAgentVersions> {
   let lookup = multiAgentVersionSnapshots.get(client);
   if (!lookup) {
@@ -89,9 +85,7 @@ async function readCodexMultiAgentVersions(
     signal?.throwIfAborted();
     return new Map();
   }
-  if (snapshot !== lookup) {
-    multiAgentVersionSnapshots.set(client, snapshot);
-  }
+  observe?.(snapshot.excludesAudio);
   return snapshot.versions;
 }
 
@@ -115,7 +109,6 @@ export async function shouldRotateCodexMultiAgentBinding(params: {
   requestedModel: string;
   observeModels?: CodexModelListObserver;
 }): Promise<boolean> {
-  params.observeModels?.(cachedAudioRestriction);
   const bindingModel = params.binding.model;
   if (
     !bindingModel ||
@@ -124,7 +117,11 @@ export async function shouldRotateCodexMultiAgentBinding(params: {
   ) {
     return false;
   }
-  const versions = await readCodexMultiAgentVersions(params.client, params.signal);
+  const versions = await readCodexMultiAgentVersions(
+    params.client,
+    params.signal,
+    params.observeModels,
+  );
   const bindingVersion = resolveCodexMultiAgentVersion(versions, bindingModel);
   const requestedVersion = resolveCodexMultiAgentVersion(versions, params.requestedModel);
   return Boolean(bindingVersion && requestedVersion && bindingVersion !== requestedVersion);

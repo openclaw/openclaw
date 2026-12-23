@@ -5,6 +5,8 @@ import { resolveDefaultAgentDir } from "openclaw/plugin-sdk/agent-harness-regist
 import {
   ensureAuthProfileStoreAsync,
   findPersistedAuthProfileCredentialAsync,
+  isPendingOAuthRefreshFence,
+  isSameOAuthRefreshGeneration,
   refreshOAuthCredentialForRuntime,
   resolveApiKeyForProfile,
   resolvePersistedAuthProfileOwnerAgentDirAsync,
@@ -81,10 +83,8 @@ const CODEX_APP_SERVER_PREPARED_AUTH_ENV_VARS = [
 ];
 const CODEX_APP_SERVER_HOME_ENV_VARS = new Set([CODEX_HOME_ENV_VAR, HOME_ENV_VAR]);
 type AuthProfileOrderConfig = Parameters<typeof resolveCodexAppServerAuthProfileId>[0]["config"];
-const scopedOAuthRefreshQueues = new WeakMap<
-  AuthProfileStore,
-  Map<string, Promise<OAuthCredential>>
->();
+type ScopedOAuthRefresh = Promise<{ initial: OAuthCredential; refreshed: OAuthCredential }>;
+const scopedOAuthRefreshQueues = new WeakMap<AuthProfileStore, Map<string, ScopedOAuthRefresh>>();
 
 export async function bridgeCodexAppServerStartOptions(
   params: Omit<CodexAppServerAuthProfileLookup, "authProfileId"> & {
@@ -621,12 +621,18 @@ async function resolveOAuthCredentialForCodexAppServer(
         agentDir: params.agentDir,
         profileId,
       });
-  const persistedCredential = scoped
+  const storedCredential = scoped
     ? undefined
     : await findPersistedAuthProfileCredentialAsync({
         agentDir: ownerAgentDir,
         profileId,
       });
+  const persistedCredential =
+    storedCredential?.type === "oauth" &&
+    isPendingOAuthRefreshFence(storedCredential) &&
+    isSameOAuthRefreshGeneration({ profileId, left: storedCredential, right: credential })
+      ? credential
+      : storedCredential;
   const useScopedCredential =
     params.preferStoreCredential &&
     (!persistedProfile ||
@@ -797,7 +803,7 @@ async function resolveScopedOAuthCredential(params: {
 }): Promise<OAuthCredential> {
   const { store, profileId, credential } = params;
   const storeRefreshes =
-    scopedOAuthRefreshQueues.get(store) ?? new Map<string, Promise<OAuthCredential>>();
+    scopedOAuthRefreshQueues.get(store) ?? new Map<string, ScopedOAuthRefresh>();
   let refresh = storeRefreshes.get(profileId);
   if (!refresh) {
     if (!params.forceRefresh && hasUsableOAuthCredential(credential)) {
@@ -810,16 +816,16 @@ async function resolveScopedOAuthCredential(params: {
           `Codex app-server auth profile "${profileId}" could not refresh. Sign in again with OpenClaw, then retry.`,
         );
       }
-      return refreshed;
+      return { initial: credential, refreshed };
     })();
     storeRefreshes.set(profileId, refresh);
     scopedOAuthRefreshQueues.set(store, storeRefreshes);
   }
   try {
-    const refreshed = await refresh;
+    const { initial, refreshed } = await refresh;
     params.validate(refreshed);
     const current = store.profiles[profileId];
-    if (current !== refreshed && !isDeepStrictEqual(current, credential)) {
+    if (current !== refreshed && !isDeepStrictEqual(current, initial)) {
       throw new Error(
         `Codex app-server auth profile "${profileId}" changed while refreshing. Retry with the newly selected OpenAI profile.`,
       );

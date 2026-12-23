@@ -1,9 +1,12 @@
 import { isDeepStrictEqual } from "node:util";
+import { normalizeProviderIdForAuth } from "@openclaw/model-catalog-core/provider-id";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { parseSecretRef } from "../../config/types.secrets.js";
+import { resolveOpenAICodexRecordingIdentity } from "../../plugin-sdk/provider-openai-chatgpt-auth.js";
 import { secretRefKey } from "../../secrets/ref-contract.js";
 import { resolveAuthProfileSecretOwnerId } from "../../secrets/runtime-auth-profile-owner.js";
 import { findActiveDegradedSecretOwner } from "../../secrets/runtime-degraded-state.js";
+import { resolveRuntimeAuthProfileAgentDir } from "./runtime-scope.js";
 import {
   getRuntimeAuthProfileStoreSnapshotCore,
   readRuntimeAuthProfileCredential,
@@ -78,4 +81,36 @@ export function resolvePublishedProfileCredential(
     refKey: authProfileSecretRefKey(cred, refDefaults),
     degraded,
   };
+}
+
+export function resolveRecordingAccountIdentity(params: {
+  profile: AuthProfileCredential;
+  profileId: string;
+  config?: OpenClawConfig;
+  agentDir?: string;
+}) {
+  const { profile, profileId, agentDir, config } = params;
+  if (normalizeProviderIdForAuth(profile.provider) !== "openai") {
+    return undefined;
+  }
+  if (profile.type !== "token") {
+    return resolveOpenAICodexRecordingIdentity(profile);
+  }
+  const { cred, degraded, refKey, published } = resolvePublishedProfileCredential(
+    profile,
+    profileId,
+    resolveRuntimeAuthProfileAgentDir(agentDir),
+    config?.secrets?.defaults,
+  );
+  return degraded || (refKey && !published) ? undefined : resolveOpenAICodexRecordingIdentity(cred);
+}
+
+export function satisfiesRecordingAccount(params: {
+  requirement: "chatgpt";
+  profile: AuthProfileCredential;
+  profileId: string;
+  config?: OpenClawConfig;
+  agentDir?: string;
+}) {
+  return params.requirement === "chatgpt" && Boolean(resolveRecordingAccountIdentity(params));
 }

@@ -38,7 +38,11 @@ import { CODEX_INFERENCE_GENERATION_KEY } from "./inference-context.js";
 import { getCodexInferenceThread } from "./inference-routing.js";
 import { ownsCodexAppServerProcess } from "./launch-args.js";
 import { readCodexRuntimeModelId } from "./model-runtime.js";
-import { codexCatalogExcludesAudio, listAllCodexAppServerModels } from "./models.js";
+import {
+  codexCatalogExcludesAudio,
+  codexThreadModelExcludesAudio,
+  listAllCodexAppServerModels,
+} from "./models.js";
 import { assertCodexTurnStartResponse } from "./protocol-validators.js";
 import type { CodexGetAccountResponse, CodexTurnStartResponse } from "./protocol.js";
 import { prepareCodexProviderReviewContinuation } from "./provider-review-continuation.js";
@@ -361,6 +365,7 @@ export async function prepareCodexAttemptTurnRequest(
     if (
       hasAudio &&
       ((catalog && codexCatalogExcludesAudio(catalog.models, selectedModel)) ||
+        codexThreadModelExcludesAudio(turnClient, selectedModel) ||
         selectedThread.preparedAudioRestrictions?.some((excludesAudio) =>
           excludesAudio(turnClient, selectedModel),
         ))

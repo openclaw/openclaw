@@ -68,6 +68,18 @@ export async function listCodexAppServerModels(
 export type CodexAudioRestriction = (client: CodexAppServerClient, model: string) => boolean;
 export type CodexModelListObserver = (excludesAudio: CodexAudioRestriction) => void;
 
+const threadModelInputs = new WeakMap<
+  CodexAppServerClient,
+  { listedAt: number; excludesAudio: CodexAudioRestriction }
+>();
+
+export function codexThreadModelExcludesAudio(
+  client: CodexAppServerClient,
+  model: string,
+): boolean {
+  return threadModelInputs.get(client)?.excludesAudio(client, model) ?? false;
+}
+
 export async function listCodexThreadModels(
   client: CodexAppServerClient,
   request: CodexAppServerScopedRequest,
@@ -83,6 +95,13 @@ export async function listCodexThreadModels(
     client.getModelCatalogRevision() === revision &&
     performance.now() - listedAt < CODEX_MODEL_CACHE_TTL_MS &&
     codexCatalogExcludesAudio(inputs, model);
+  if (
+    revision !== undefined &&
+    client.getModelCatalogRevision() === revision &&
+    (threadModelInputs.get(client)?.listedAt ?? -Infinity) <= listedAt
+  ) {
+    threadModelInputs.set(client, { listedAt, excludesAudio });
+  }
   return { models, excludesAudio };
 }
 

@@ -317,7 +317,9 @@ export function createCodexAppServerModelCatalog(runtime: string) {
         return { entries: [] };
       }
       const { account, isCurrent, scope } = result;
-      catalogScopes.set(result.client, { account, isCurrent, scope });
+      if (scope !== "unknown") {
+        catalogScopes.set(result.client, { account, isCurrent, scope });
+      }
       observation.discovery = result;
       rememberCodexAccessProgramCatalog(result.client, result);
       const models = result.models.filter(

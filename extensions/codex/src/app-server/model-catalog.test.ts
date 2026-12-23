@@ -481,6 +481,40 @@ describe("Codex app-server model catalog", () => {
     expect(listModelsMock).toHaveBeenCalledTimes(1);
   });
 
+  it("rechecks unknown catalog scope after expiry without an account change", async () => {
+    const account = { account: { type: "apiKey" }, requiresOpenaiAuth: true };
+    let reads = 0;
+    rpc.request.mockImplementation(async ({ method }) => {
+      if (method !== "config/read") {
+        return account;
+      }
+      if (++reads === 1) {
+        throw new CodexAppServerRpcError(
+          { code: -32603, message: "temporary failure" },
+          "config/read",
+        );
+      }
+      return { config: { model_catalog_json: "/fixture/models.json" } };
+    });
+    listModelsMock.mockResolvedValue({
+      models: [{ ...opaqueCatalog().models[0]!, serviceTiers: [] }],
+    });
+    const first = await owner.load(catalogParams, undefined);
+    expect(first.entries[0]?.compat?.supportedServiceTiers).toBeUndefined();
+    expect(await owner.load(catalogParams, undefined)).toEqual(first);
+    expect(reads).toBe(1);
+    const now = performance.now();
+    const clock = vi.spyOn(performance, "now").mockReturnValue(now + 300_001);
+    try {
+      const next = await owner.load(catalogParams, undefined);
+      expect(next.entries[0]?.compat?.supportedServiceTiers).toEqual([]);
+      expect(reads).toBe(2);
+      expect(listModelsMock).toHaveBeenCalledTimes(2);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("keeps model/list available without profile exemptions when config/read fails", async () => {
     profiles.store.profiles["openai:work"] = {
       type: "api_key",

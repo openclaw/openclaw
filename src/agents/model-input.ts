@@ -10,15 +10,16 @@ import {
 } from "../config/model-provider-config.js";
 import { hasDefaultedInput } from "../config/model-provider-rows.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { hasOpenAICodexRecordingIdentity } from "../plugin-sdk/provider-openai-chatgpt-auth.js";
 import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
 import { createProviderModelCatalogIdNormalizer } from "../plugins/provider-model-routes.js";
 import { resolveBundledProviderPolicySurface } from "../plugins/provider-public-artifacts.js";
 import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
 import type { readUnsentRecording } from "../sessions/user-turn-transcript-admission.js";
 import { isDefaultAgentRuntimeId, OPENCLAW_AGENT_RUNTIME_ID } from "./agent-runtime-id.js";
-import { resolvePublishedProfileCredential } from "./auth-profiles/published-credential.js";
-import { resolveRuntimeAuthProfileAgentDir } from "./auth-profiles/runtime-scope.js";
+import {
+  resolveRecordingAccountIdentity,
+  satisfiesRecordingAccount,
+} from "./auth-profiles/published-credential.js";
 import type { AuthProfileCredential } from "./auth-profiles/types.js";
 import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types.js";
 import type { AgentHarnessPreparedAuthSupport, AgentHarnessRouteSupport } from "./harness/types.js";
@@ -121,15 +122,8 @@ export function supportsRecordingRuntime(runtime: string): boolean {
   return runtime === OPENCLAW_AGENT_RUNTIME_ID || runtime === "codex";
 }
 
-const recordingAccount = Symbol.for("openclaw.internal.recording-account.v1");
-const recordingAccountFor = Symbol.for("openclaw.internal.recording-account-for.v1");
-type RecordingRouteSupport = AgentHarnessRouteSupport & {
-  [recordingAccount]?: string;
-  [recordingAccountFor]?: (config: OpenClawConfig) => string | undefined;
-};
-
 export function runtimeRejectsRecording(
-  route: RecordingRouteSupport | undefined,
+  route: AgentHarnessRouteSupport | undefined,
   selected: Pick<AgentHarnessPreparedAuthSupport, "source" | "requirement"> | undefined,
   profile: AuthProfileCredential | undefined,
   profileId: string | undefined,
@@ -139,31 +133,17 @@ export function runtimeRejectsRecording(
   if (!route || !selected || selected.source === "harness" || selected.source === "none") {
     return false;
   }
-  const requirement =
-    config && route[recordingAccountFor]
-      ? route[recordingAccountFor](config)
-      : route[recordingAccount];
-  if (requirement !== "chatgpt") {
+  const requirement = route.resolveRecordingAccount?.(config);
+  if (!requirement) {
     return false;
   }
-  if (
+  return (
     selected.requirement === "api-key" ||
     selected.source !== "profile" ||
     !profileId ||
-    !profile
-  ) {
-    return true;
-  }
-  if (profile.type !== "token") {
-    return !hasOpenAICodexRecordingIdentity(profile);
-  }
-  const { cred, published, refKey, degraded } = resolvePublishedProfileCredential(
-    profile,
-    profileId,
-    resolveRuntimeAuthProfileAgentDir(agentDir),
-    config?.secrets?.defaults,
+    !profile ||
+    !satisfiesRecordingAccount({ requirement, profile, profileId, config, agentDir })
   );
-  return Boolean(degraded || (refKey && !published)) || !hasOpenAICodexRecordingIdentity(cred);
 }
 
 export function selectedRuntimeRejectsRecording(
@@ -209,12 +189,28 @@ export function recordingDestinationRevision(
     model: string;
     runtime: string;
     profileId?: string;
+    auth?: {
+      authStore?: EmbeddedRunAttemptParams["authProfileStore"];
+      cfg?: OpenClawConfig;
+      agentDir?: string;
+    };
   },
 ) {
-  const { agentId, provider, model, runtime, profileId, api, baseUrl } = target;
-  return createHash("sha256")
-    .update(JSON.stringify([agentId, provider, model, runtime, profileId, api, baseUrl]))
-    .digest("base64url");
+  const { agentId, provider, model, runtime, profileId, api, baseUrl, auth } = target;
+  const profile = profileId && auth?.authStore?.profiles[profileId];
+  const identity = profile
+    ? resolveRecordingAccountIdentity({
+        profileId,
+        profile,
+        config: auth?.cfg,
+        agentDir: auth?.agentDir,
+      })
+    : undefined;
+  const destination = [agentId, provider, model, runtime, profileId, api, baseUrl];
+  if (identity) {
+    destination.push(...identity);
+  }
+  return createHash("sha256").update(JSON.stringify(destination)).digest("base64url");
 }
 
 export async function captureQueuedRecordingRevision(target: {
@@ -295,6 +291,7 @@ export async function captureQueuedRecordingRevision(target: {
     model,
     runtime: runtimeId,
     profileId: evaluation.selectedProfileId,
+    auth: decisions,
     api: evaluation.selectedRoute?.api ?? entry.api,
     baseUrl: evaluation.selectedRoute?.baseUrl ?? entry.baseUrl,
   });
@@ -302,7 +299,11 @@ export async function captureQueuedRecordingRevision(target: {
 
 export async function recordingMatchesAttempt(
   recording: NonNullable<ReturnType<typeof readUnsentRecording>>,
-  attempt: Pick<EmbeddedRunAttemptParams, "provider" | "modelId" | "authProfileId" | "model">,
+  attempt: Pick<
+    EmbeddedRunAttemptParams,
+    "provider" | "modelId" | "authProfileId" | "model" | "config" | "agentDir"
+  > &
+    Partial<Pick<EmbeddedRunAttemptParams, "authProfileStore">>,
   agentId: string,
   runtime: string = OPENCLAW_AGENT_RUNTIME_ID,
 ) {
@@ -316,6 +317,11 @@ export async function recordingMatchesAttempt(
       model: modelId,
       runtime,
       profileId: authProfileId,
+      auth: {
+        authStore: attempt.authProfileStore,
+        cfg: attempt.config,
+        agentDir: attempt.agentDir,
+      },
       api: model.api,
       baseUrl: model.baseUrl,
     })

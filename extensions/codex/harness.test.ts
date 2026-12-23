@@ -187,6 +187,20 @@ describe("Codex agent harness supports()", () => {
     });
   });
 
+  it("uses the effective configuration to report the recording account requirement", () => {
+    const shared = { transport: "websocket", url: "ws://localhost:7100" };
+    const owned = { transport: "stdio", command: "fixture" };
+    const runtime = makeHarness({ pluginConfig: { appServer: shared } });
+    const resolve = runtime.routeSupport?.resolveRecordingAccount;
+    expect(runtime.routeSupport?.resolveRecordingAccount?.()).toBe("chatgpt");
+    expect(
+      resolve?.({ plugins: { entries: { codex: { config: { appServer: owned } } } } }),
+    ).toBeUndefined();
+    expect(resolve?.({ plugins: { entries: { codex: { config: { appServer: shared } } } } })).toBe(
+      "chatgpt",
+    );
+  });
+
   it.each([
     { enableUltrafast: false, expected: ["priority", "flex"] },
     { enableUltrafast: undefined, expected: ["priority", "ultrafast", "flex"] },

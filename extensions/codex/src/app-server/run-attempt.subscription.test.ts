@@ -946,6 +946,38 @@ describe("pre-dispatch recording refusals", () => {
   const unsupported =
     "The selected Codex model does not support audio input. Choose a model that accepts audio and try again.";
 
+  it("checks an observed text-only model in a fresh chat on the same client", async () => {
+    const first = recordingParams(false);
+    await seed(first);
+    const harness = fixture(first, false);
+    const send = async (params: typeof first, runId: string) => {
+      const run = runCodexAppServerAttempt(
+        { ...params, runId },
+        {
+          pluginConfig: { appServer: { transport: "websocket", url: "ws://127.0.0.1:12345" } },
+        },
+      );
+      await Promise.race([run.catch(() => undefined), harness.waitForMethod("turn/start")]);
+      if (harness.requests.some(({ method }) => method === "turn/start")) {
+        await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+      }
+      return run;
+    };
+    await expect(send(first, "observed")).rejects.toThrow(unsupported);
+    const fresh = {
+      ...recordingParams(false),
+      sessionId: "fresh-audio",
+      sessionKey: "agent:main:fresh-audio",
+      sessionFile: path.join(tempDir, "fresh-audio.jsonl"),
+    };
+    expect(await readCodexAppServerBinding(fresh.sessionFile)).toBeUndefined();
+    const refusal: unknown = await send(fresh, "fresh").catch((error: unknown) => error);
+    expect(requestsFor(harness, "thread/start")).toHaveLength(1);
+    expect(requestsFor(harness, "model/list")).toHaveLength(1);
+    expect(requestsFor(harness, "turn/start")).toHaveLength(0);
+    expect(refusal).toMatchObject({ userMessage: unsupported });
+  });
+
   it.each([
     ["same-model retry", unsupported],
     [

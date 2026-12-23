@@ -251,6 +251,7 @@ export function recordingDecision(input: {
     model,
     runtime: runtimeId,
     profileId,
+    auth: chosen,
     api: evaluation?.selectedRoute?.api ?? entry?.api,
     baseUrl: evaluation?.selectedRoute?.baseUrl ?? entry?.baseUrl,
   });

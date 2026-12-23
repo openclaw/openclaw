@@ -77,19 +77,19 @@ export function resolveCodexChatgptWorkspace(
   return stored && token && stored !== token ? null : (stored ?? token);
 }
 
-export function hasOpenAICodexRecordingIdentity(credential: AuthProfileCredential): boolean {
+export function resolveOpenAICodexRecordingIdentity(credential: AuthProfileCredential) {
   if (
     credential.type === "api_key" ||
     (credential.type === "oauth" &&
       (credential.authFlow === "chatgpt-token-sharing" ||
         credential.authFlow === "chatgpt-identity"))
   ) {
-    return false;
+    return undefined;
   }
   const access = credential.type === "oauth" ? credential.access : credential.token;
-  return Boolean(
-    access && resolveCodexChatgptUserId(access) && resolveCodexChatgptWorkspace(credential, access),
-  );
+  const user = access && resolveCodexChatgptUserId(access);
+  const workspace = user && resolveCodexChatgptWorkspace(credential, access);
+  return user && workspace ? ([user, workspace] as const) : undefined;
 }
 
 export function resolveOpenAICodexAccessTokenExpiry(access: string): number | undefined {
