@@ -3,19 +3,27 @@
 import { createComponent } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred, nextEventLoopTurn } from "../../../../../test/helpers/promise.js";
+import { showConfirmDialog } from "../../../components/confirm-dialog.ts";
 import {
   PANEL_HOSTED_TABS_CHANGE_EVENT,
   type PanelHostedTab,
   type PanelHostedTabsElement,
 } from "../../../components/panel-hosted-tabs.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
+import { getRenderedModalDialog } from "../../../test-helpers/modal-dialog.ts";
 import { createSidebarRegionCallbackMocks } from "../../../test-helpers/sidebar-region-callbacks.ts";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { sidebarPanelDefinitions } from "../chat-pane-embedded-panels.ts";
 import { createMountedPanes } from "../chat-pane-mounted.test-support.ts";
 import { getPaneTestRuntime } from "../chat-pane.test-support.ts";
 import type { LinkFaviconFetcher } from "../link-favicon-cache.ts";
-import { activatePanel, openSlot, closeSlot, type SidebarSlotId } from "../sidebar-layout.ts";
+import {
+  activatePanel,
+  openSlot,
+  closeSlot,
+  promoteSidebarPanel,
+  type SidebarSlotId,
+} from "../sidebar-layout.ts";
 import "./chat-sidebar-region.runtime.tsx";
 
 const shells: HTMLElement[] = [];
@@ -207,6 +215,26 @@ it("activates the Browser panel before selecting a hosted id containing colons",
   page(secondTab.id).click();
   expect(region.callbacks!.activatePanel).toHaveBeenCalledTimes(1);
   expect(select).toHaveBeenCalledTimes(2);
+});
+
+it("claims native Back only while a file is active, even without panel focus", async () => {
+  const { panel, layout, region } = await mount({ slot: "workspace", tabs: [firstTab] });
+  const back = () =>
+    window.dispatchEvent(new Event("openclaw:native-file-back", { cancelable: true }));
+  panel.closeHostedTab.mockImplementationOnce(() =>
+    showConfirmDialog({ title: "Save changes?", message: "Keep edits?", confirmLabel: "Save" }),
+  );
+  expect(back()).toBe(false);
+  await getRenderedModalDialog(document.body);
+  expect(back()).toBe(false);
+  await expect(panel.closeHostedTab.mock.results[0]!.value).resolves.toBe(false);
+  expect(panel.closeHostedTab).toHaveBeenCalledExactlyOnceWith(firstTab.id);
+  await layout(openSlot(region.layout, "dashboard"));
+  expect(back()).toBe(true);
+  await layout(promoteSidebarPanel(region.layout, "workspace"));
+  expect(back()).toBe(false);
+  expect(panel.closeHostedTab).toHaveBeenCalledTimes(2);
+  expect(region.callbacks!.closeSlot).not.toHaveBeenCalled();
 });
 
 it.each([false, true])("closes pages before the empty panel (native=%s)", async (native) => {

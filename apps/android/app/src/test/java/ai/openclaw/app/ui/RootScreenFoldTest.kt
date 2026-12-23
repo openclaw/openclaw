@@ -12,6 +12,8 @@ import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.closeNodeRuntimeTestFixture
 import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.GatewaySession
+import ai.openclaw.app.ui.chat.RichBlockWebViewCompatShadow
+import ai.openclaw.app.ui.chat.RichBlockWebViewFeatureShadow
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
@@ -19,6 +21,7 @@ import android.graphics.Rect
 import android.provider.Settings
 import android.view.View
 import android.view.inputmethod.InputMethodManager
+import android.webkit.WebView
 import androidx.activity.BackEventCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedDispatcher
@@ -86,6 +89,7 @@ import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.allViews
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -192,6 +196,30 @@ class RootScreenFoldTest {
       composeRule.onNodeWithContentDescription("Search settings").assertIsDisplayed()
       sidebar.assertIsDisplayed()
       composeRule.onNodeWithTag("sidebar-open-settings").assertDoesNotExist()
+    }
+  }
+
+  @Test
+  @Config(instrumentedPackages = ["androidx.webkit"], shadows = [RichBlockWebViewFeatureShadow::class, RichBlockWebViewCompatShadow::class])
+  fun dashboardOffersBackToTheOpenFileBeforeReturningToChat() {
+    withRoot(completed = true, destination = HomeDestination.Chat) {
+      emit(emptyList())
+      composeRule.onNodeWithContentDescription("Chat actions").performClick()
+      composeRule.onNodeWithText("Dashboard").performClick()
+      composeRule.waitForIdle()
+      val webViews = view.rootView.allViews.filterIsInstance<WebView>()
+      val dashboard = shadowOf(webViews.single { it.url.orEmpty().contains("/dashboard/") })
+      composeRule.runOnIdle {
+        backDispatcher.onBackPressed()
+        assertTrue("Back did not reach the Dashboard", dashboard.lastEvaluatedJavascript.orEmpty().contains("openclaw:native-file-back"))
+        dashboard.lastEvaluatedJavascriptCallback.onReceiveValue("false")
+      }
+      composeRule.onNodeWithText("Dashboard").assertIsDisplayed()
+      composeRule.runOnIdle {
+        backDispatcher.onBackPressed()
+        dashboard.lastEvaluatedJavascriptCallback.onReceiveValue("true")
+      }
+      composeRule.onNodeWithContentDescription("Chat actions").assertIsDisplayed()
     }
   }
 
