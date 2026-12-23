@@ -77,6 +77,7 @@ export function findOcPaths(ast: OcAst, pattern: OcPath): readonly OcPathMatch[]
     }
     const match = resolveOcPath(ast, path);
     if (!match) {
+      seen.add(key);
       return;
     }
     const address = ast.kind === "md" && block ? reusableMdPath(ast, block, path, index) : path;
