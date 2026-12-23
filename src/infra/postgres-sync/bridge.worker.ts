@@ -6,6 +6,7 @@ import {
   inspectPostgresGeneration,
   lockPostgresGeneration,
 } from "../../snapshot/postgres-generation.js";
+import { listDatabaseEngineStores } from "../database-engine/registry.js";
 import { materializeErrorStack } from "../error-graph-internal.js";
 import type { PostgresPoolEndpoint } from "./pool-state.js";
 import type { PostgresPoolSetup, PostgresPoolWorkerData } from "./pool.js";
@@ -47,8 +48,9 @@ const STATEMENT_LIMIT = 256;
 const CACHED_PLAN_RESULT_CHANGED = "0A000";
 const TRANSPORT_TIMEOUT_MS = 10_000;
 
-function applicationName(family = "other") {
-  return `openclaw:${family}:${process.pid}`;
+function applicationName(family?: string) {
+  const store = listDatabaseEngineStores().find(({ id, postgres }) => postgres && id === family);
+  return `openclaw:${store?.id ?? "other"}:${process.pid}`;
 }
 
 function createStatementCache(client: pg.Client) {
@@ -130,6 +132,7 @@ function createStatementCache(client: pg.Client) {
 function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
   const { port, signal, url, connectTimeoutMs, lockTimeoutMs, statementTimeoutMs } = data;
   let schema = data.schema;
+  let currentFamily: string | undefined;
   let generatedName: string | null = null;
   const control = new Int32Array(signal);
   let client: pg.Client;
@@ -167,7 +170,16 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
       query_timeout: TRANSPORT_TIMEOUT_MS,
     };
     const result = await client.query<{ generated_name: string | null }>(settings);
+    if (initial && data.readOnly) {
+      const readOnly = {
+        text: "SET default_transaction_read_only = on",
+        query_timeout: TRANSPORT_TIMEOUT_MS,
+      };
+      await client.query(readOnly);
+    }
     generatedName = result.rows[0]?.generated_name ?? null;
+    currentFamily = family;
+    schema = namespace;
   }
 
   async function connect(namespace: string, family?: string) {
@@ -194,14 +206,6 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
     });
     await client.connect();
     await configureSchema(namespace, family, true);
-    if (data.readOnly) {
-      const readOnly = {
-        text: "SET default_transaction_read_only = on",
-        query_timeout: TRANSPORT_TIMEOUT_MS,
-      };
-      await client.query(readOnly);
-    }
-    schema = namespace;
   }
 
   async function useSchema(
@@ -217,19 +221,19 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
       await connect(namespace, family);
       return;
     }
-    if (schema === namespace && !validateIfIdle) {
+    const switching = schema !== namespace || currentFamily !== family;
+    if (!switching && !validateIfIdle) {
       return;
     }
     if (client.getTransactionStatus() !== "I") {
       throw new Error("Cannot switch PostgreSQL schemas inside a transaction");
     }
     try {
-      if (schema === namespace) {
+      if (switching) {
+        await configureSchema(namespace, family);
+      } else {
         const validation = { text: "SELECT 1", query_timeout: TRANSPORT_TIMEOUT_MS };
         await client.query(validation);
-      } else {
-        await configureSchema(namespace, family);
-        schema = namespace;
       }
     } catch {
       await connect(namespace, family);

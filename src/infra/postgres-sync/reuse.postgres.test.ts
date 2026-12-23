@@ -357,20 +357,18 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
     expect(all()).toEqual([{ id: 1, own: null }]);
   });
 
-  it("renames only unnamed connections when reusing a backend across stores", () => {
+  it("renames only unnamed connections when reusing a backend across stores", async () => {
     const stateName = `openclaw:state:${process.pid}`;
-    const agentName = `openclaw:agent:${process.pid}`;
+    const initial = await admin.query<{ application_name: string }>("SHOW application_name");
+    const inherited = initial.rows[0]!.application_name;
     const name = (db: PostgresSyncConnection) =>
       get(db, "SELECT current_setting('application_name') AS name")!.name;
     for (const [index, configured] of [undefined, randomUUID(), stateName].entries()) {
       const dsn = new URL(connection!);
-      dsn.searchParams.delete("fallback_application_name");
       if (configured) {
         dsn.searchParams.set("application_name", configured);
-      } else {
-        dsn.searchParams.delete("application_name");
       }
-      const operator = configured || process.env.PGAPPNAME;
+      const operator = configured ?? inherited;
       const options = { reuse: true, statementTimeoutMs: 54_321 + index };
       const state = open(dsn.href, schema, { ...options, family: "state" });
       const backend = pid(state);
@@ -378,7 +376,12 @@ describe.skipIf(!connection)("PostgreSQL exclusive idle connection reuse", () =>
       close(state);
       const agent = open(dsn.href, "public", { ...options, family: "agent" });
       expect(pid(agent)).toBe(backend);
-      expect(name(agent)).toBe(operator || agentName);
+      expect(name(agent)).toBe(operator || `openclaw:agent:${process.pid}`);
+      close(agent);
+      const other = open(dsn.href, "public", { ...options, family: "x".repeat(64) });
+      expect(pid(other)).toBe(backend);
+      expect(name(other)).toBe(operator || `openclaw:other:${process.pid}`);
+      close(other);
     }
   });
 
