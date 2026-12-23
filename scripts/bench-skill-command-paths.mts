@@ -250,8 +250,12 @@ async function runOnce(
   const fx = makeFixture();
   liveFixtures.add(fx.home);
   const loadBefore = os.loadavg();
+  // Secretless, fixture-only environment: never inherit ambient credentials
+  // or skill-root overrides into the measured checkout code.
   const env = {
-    ...process.env,
+    PATH: process.env.PATH ?? "",
+    LANG: process.env.LANG ?? "C.UTF-8",
+    NODE_ENV: "test",
     HOME: fx.home,
     OPENCLAW_STATE_DIR: path.join(fx.home, ".openclaw"),
     OPENCLAW_CONFIG_PATH: fx.configPath,
