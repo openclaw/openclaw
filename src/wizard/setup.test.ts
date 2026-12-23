@@ -21,7 +21,7 @@ import type { PluginCompatibilityNotice } from "../plugins/status.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { createCanonicalAgentConfigFixture } from "../test-utils/config-roster.js";
 import { expectCallCount, expectNoCalls } from "../test-utils/mock-call-assertions.js";
-import type { WizardPrompter, WizardSelectParams } from "./prompts.js";
+import { WizardNavigationError, type WizardPrompter, type WizardSelectParams } from "./prompts.js";
 import {
   expectSavedSetupCredential,
   modelConfigWithApiKey,
@@ -1119,13 +1119,18 @@ describe("runSetupWizard", () => {
     }
   });
 
-  it("reuses the saved retry credential when a later Fix keeps the current auth", async () => {
+  it("reuses the saved retry credential after Back and Keep current config", async () => {
     const stateDir = await makeCaseDir("kept-auth-profile-retry-");
     const agentDir = path.join(stateDir, "agent");
     prepareMockAuthProfilesIn(agentDir);
     queueAuthChoices(agentDir, "test-original-key", "test-kept-retry-key");
+    applyAuthChoice.mockImplementationOnce(async ({ prompter }) => {
+      await prompter.text({ message: "Enter a different provider's key" });
+      throw new Error("Unexpected provider answer");
+    });
     promptAuthChoiceGrouped
       .mockResolvedValueOnce("demo-provider")
+      .mockResolvedValueOnce("gemini-api-key")
       .mockResolvedValueOnce("__keep-current");
     queueCredentialVerification(agentDir, "test-original-key");
     queueCredentialVerification(agentDir, "test-kept-retry-key", {
@@ -1138,13 +1143,25 @@ describe("runSetupWizard", () => {
       modelRef: "openai/gpt-5.5",
       latencyMs: 300,
     });
-    const select = vi.fn(async () => "fix") as unknown as WizardPrompter["select"];
-    const prompter = buildWizardPrompter({ confirm: vi.fn(async () => true), select });
+    const prompter = buildWizardPrompter(
+      {
+        confirm: async () => true,
+        text: async ({ message, initialValue, navigation }) => {
+          if (message !== "Enter a different provider's key") {
+            return initialValue ?? "";
+          }
+          expect(navigation?.canGoBack).toBe(true);
+          throw new WizardNavigationError("back");
+        },
+      },
+      { defaultSelect: "fix" },
+    );
 
     try {
       await runWizard({ authChoice: "demo-provider" }, createRuntime(), prompter);
 
-      expectCallCount(2, applyAuthChoice, promptAuthChoiceGrouped);
+      expectCallCount(3, applyAuthChoice, promptAuthChoiceGrouped);
+      expect(prompter.note).not.toHaveBeenCalledWith(expect.anything(), "Provider setup failed");
       expect(verifySetupInferenceConfig).toHaveBeenCalledTimes(3);
       const selected = expectSavedSetupCredential(
         verifiedConfig(2),
