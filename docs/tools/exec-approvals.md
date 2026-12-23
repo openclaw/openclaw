@@ -337,7 +337,8 @@ In allowlist mode:
 
 - Chains (`&&`, `||`, `;`) are allowed when every part is allowed.
 - Redirections and command substitution (`$()` and backticks) are not supported. For literal text, use single quotes.
-- `NAME=value cmd` never passes on the allowlist alone. Neither do assignments with `$((...))` or `${...}`.
+- `NAME=value cmd` never passes on the allowlist alone. Standalone assignments such as `NAME=value; cmd` also fail allowlist analysis, even when the value is literal or single-quoted.
+- Arithmetic loops (`for ((…))`) also fail allowlist analysis. If OpenClaw cannot bind an approval to the command, it denies the request before prompting.
 - The macOS app treats any command with shell syntax as not allowed, unless the shell itself is allowlisted.
 - Shell wrappers such as `bash -c` keep only these environment overrides: `TERM`, `LANG`, `LC_*`, `COLORTERM`,
   `NO_COLOR`, and `FORCE_COLOR`.

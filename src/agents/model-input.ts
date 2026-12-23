@@ -215,7 +215,7 @@ type AccountInput = {
   privateOutcomes?: ModelCatalogSnapshot["providerOutcomes"];
 };
 
-export function accountAudioInput(
+function accountAudioInput(
   provider: string,
   id: string,
   route: RecordingRoute,
