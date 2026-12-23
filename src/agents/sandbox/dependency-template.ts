@@ -199,7 +199,7 @@ export async function retireSandboxDependencyBuilder(
       }
       if (remove) {
         if (expectedRuntimeId && id !== expectedRuntimeId) {
-          throw new Error("Dependency template builder identity changed before removal");
+          throw new Error("Dependency template builder does not match the admitted container");
         }
         phases.mark(`${DEPENDENCY_PHASE}.retire.remove`);
         const { removeSandboxRuntimeGeneration } = await import("./manage.js");
