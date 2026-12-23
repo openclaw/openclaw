@@ -175,17 +175,19 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
       },
       (payload, restore) => {
         const scalar = payload.reasoning_effort;
-        // A hook can disable an optional switch-only request. Align the
-        // native field too, without bypassing a mandatory minimum.
+        const admitted = acceptsEdit(scalar);
+        // An optional switch can be turned off by a hook through the switch
+        // itself or an admitted disabled scalar. Keep the two fields in sync.
         if (
           reasoningEffort &&
           !offTarget &&
           !turnOff &&
           !effort &&
-          scalar === undefined &&
           configuredSwitch === undefined &&
           configuredThinking === undefined &&
-          switchDisabled(payload)
+          (scalar === undefined
+            ? switchDisabled(payload)
+            : admitted && (scalar === "off" || scalar === "none"))
         ) {
           applySwitch(payload, false);
           payload.thinking = { type: "disabled" };
@@ -195,7 +197,7 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
           disabled ||
           turnOff ||
           configuredSwitch === false ||
-          (reasoningEffort !== undefined && (scalar === undefined ? !effort : !acceptsEdit(scalar)))
+          (reasoningEffort !== undefined && (scalar === undefined ? !effort : !admitted))
         ) {
           restore();
         } else if (configuredSwitch) {

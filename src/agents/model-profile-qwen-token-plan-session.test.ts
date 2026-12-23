@@ -236,6 +236,7 @@ const clearTemplate = { chat_template_kwargs: null };
 const disabledTemplate = { ...binaryTemplate, ...disabledDefault };
 const offOrLow = { supportedReasoningEfforts: ["none", "low"] };
 const scalarOff = { reasoning_effort: "none" };
+const clearEffort = { reasoning_effort: null };
 
 it.each([
   [
@@ -253,6 +254,9 @@ it.each([
   ["zai", "glm-5.2", "high", binaryTemplate, clearTemplate, clearTemplate, undefined],
   ["qwen", "qwen3.8-flash", "xhigh", disabledTemplate, clearTemplate, clearTemplate, undefined],
   ["zai", "glm-5.2", "high", offOrLow, scalarOff, disabledSwitch, "none"],
+  ["zai", "glm-5.2", "high", highOnly, clearEffort, clearEffort, null],
+  ["zai", "glm-5.3", "high", {}, clearEffort, clearEffort, null],
+  ["xiaomi", "mimo-v2.5", "high", highOnly, clearEffort, clearEffort, null],
   ["zai", "glm-5.3", "off", binaryTemplate, clearTemplate, clearTemplate, undefined],
   ["xiaomi", "mimo-v2.5", "off", binaryTemplate, clearTemplate, clearTemplate, undefined],
   ["zai", "glm-5.2", "high", binaryTemplate, {}, templateOff, undefined, undefined, templateOff],
@@ -432,6 +436,9 @@ it.each([
   ["zai", "glm-5.2", "high", "extra_body", binaryTemplate, clearTemplate],
   ["qwen-token-plan", "qwen3.8-max", "xhigh", "extra_body", disabledTemplate, clearTemplate],
   ["zai", "glm-5.2", "high", "extraBody", offOrLow, scalarOff, undefined, explicitOff],
+  ["zai", "glm-5.2", "high", "extraBody", highOnly, clearEffort],
+  ["zai", "glm-5.3", "high", "extra_body", {}, clearEffort],
+  ["xiaomi", "mimo-v2.5", "high", "extra_body", highOnly, clearEffort],
   ["zai", "glm-5.3", "off", "extraBody", binaryTemplate, clearTemplate],
   ["xiaomi", "mimo-v2.5", "off", "extra_body", binaryTemplate, clearTemplate],
   ["zai", "glm-5.4", "off", "extraBody", {}, { thinking: explicitThinking }],

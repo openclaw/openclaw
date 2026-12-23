@@ -497,6 +497,11 @@ export function resolveOpenAICompatibleEffortTiers<
     // A proxy may advertise its own identifiers. A native tier still has
     // to pass the model's exclusions unless the selected alias encodes it.
     acceptsEdit: (value: unknown) => {
+      // The body policy keeps null to clear an inherited scalar. Treat only
+      // that explicit clear as intentional, without admitting null as a tier.
+      if (configured === null && value === null) {
+        return true;
+      }
       const choices = tiers.some((tier) => tier === value) ? allowed : efforts;
       return choices?.some((tier) => tier === value) ?? false;
     },
