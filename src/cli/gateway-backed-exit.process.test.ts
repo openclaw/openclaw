@@ -444,8 +444,9 @@ it("renders a devices list URL override without explicit credentials as expected
   });
 
   expect(result).toMatchObject({ code: 1, signal: null, stdout: "" });
-  expect(result.stderr).toContain("Fix: pass --token or --password");
-  expect(result.stderr).toContain("--url (or gatewayToken in tools).");
+  expect(result.stderr).toContain(
+    "Fix: with --url, also pass --token or --password. In tools, pass gatewayToken.",
+  );
   expect(result.stderr).toContain("remove --url to use the configured target.");
   expect(result.stderr).toContain(`Config: ${configPath}`);
   expectGuidance(result.stderr, "gateway url override requires explicit credentials");
