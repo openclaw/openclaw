@@ -146,6 +146,20 @@ export function createPluginsTool(options?: {
       let method: string;
       let request: Record<string, unknown>;
       switch (action) {
+        case "install": {
+          const version = readToolStringParam(params, "version");
+          const target =
+            params.source === "clawhub"
+              ? `clawhub:${required("packageName")}${version ? `@${version}` : ""}`
+              : required("pluginId");
+          throw new ToolInputError(
+            `Only the user can install ${target}. ` +
+              (version
+                ? "Give them the exact pinned reference for the plugins install CLI. Do not substitute a latest-version card."
+                : "Offer the package with the message tool's clawhub field for the user to review in the Control UI.") +
+              " Never run the install yourself.",
+          );
+        }
         case "list":
           method = "plugins.list";
           request = {};

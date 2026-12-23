@@ -28,8 +28,10 @@ openclaw plugins search "notion"
 ## Offer an install
 
 Never install a plugin or skill yourself, with a tool or a shell command. When
-the user asks to install one, offer it with the `message` tool and let them
-install it. Omit channel and target:
+the user requests a specific release or an external install-only reference,
+follow the exact handoff below instead of offering a latest-version card.
+Otherwise, offer it with the `message` tool and let them install it. Omit
+channel and target:
 
 - A named app: `message(action: "send", clawhub: {query: "Gmail", kind: "app"})`.
   Pass the app name, not the whole request.
@@ -72,8 +74,23 @@ openclaw skills verify @owner/my-skill
 openclaw skills verify @owner/my-skill --version 1.2.3
 ```
 
-For native skills, `verify` defaults to the installed version if present. For a
-new skill it checks the latest release, which can change before installation.
+### Exact handoff
+
+A card doesn't pin a release. Keep the same publisher, package, version and
+scope from verification through install. Give the user the matching command to
+review and run **themselves**; never run it for them. For example:
+
+- After `openclaw skills verify @owner/my-skill --version 1.2.3 --agent research`,
+  give the user `openclaw skills install @owner/my-skill --version 1.2.3 --agent research`.
+- For an install-only source, keep the entire reference, e.g.
+  `openclaw skills install skills-sh:owner/repo/slug --agent research`. Don't
+  substitute a native skill. Use the requesting agent ID for both commands,
+  or `--global` instead of `--agent` only for an explicitly shared install.
+- For a pinned plugin, give the user `openclaw plugins install clawhub:@scope/name@1.2.3`
+  with the requested package and release. Don't substitute the latest version.
+
+Without a version, native skill verification defaults to the installed release
+if present, otherwise the latest release, which can change before installation.
 
 ## Discover and add Templates
 

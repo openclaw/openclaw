@@ -26,7 +26,11 @@ import {
   fetchClawHubPluginDetail,
   type ClawHubPluginCatalogEntry,
 } from "../clawhub-plugin-catalog.js";
-import { fetchClawHubSkillDetail, searchClawHubSkills } from "../clawhub-skills.js";
+import {
+  fetchClawHubSkillCatalog,
+  fetchClawHubSkillDetail,
+  searchClawHubSkills,
+} from "../clawhub-skills.js";
 
 const requestSchema = z.union(
   [
@@ -52,6 +56,13 @@ type ClawHubRecommendationResult = {
   cards: ClawHubRecommendation[];
   text: string;
   notice?: string;
+};
+
+type OfferContext = {
+  config: OpenClawConfig;
+  agentId: string;
+  delivery: "cards" | "links";
+  workspaceDir?: string;
 };
 
 type SkillEntry = {
@@ -84,21 +95,21 @@ function pluginCards(
 
 async function skillCards(
   entries: readonly SkillEntry[],
-  params: { config: OpenClawConfig; agentId?: string; workspaceDir?: string },
+  params: OfferContext,
 ): Promise<ClawHubRecommendation[]> {
   if (entries.length === 0) {
     return [];
   }
-  if (!params.workspaceDir) {
-    throw new Error("ClawHub skill recommendations require the current agent workspace.");
-  }
   const registry = resolveClawHubBaseUrl();
-  const local = (
-    await prepareWorkspaceSkillStatus(params.workspaceDir, {
-      config: params.config,
-      agentId: params.agentId,
-    })
-  ).report.skills;
+  const local =
+    params.delivery === "cards" && params.workspaceDir
+      ? (
+          await prepareWorkspaceSkillStatus(params.workspaceDir, {
+            config: params.config,
+            agentId: params.agentId,
+          })
+        ).report.skills
+      : [];
   const cards = entries.map((entry): ClawHubRecommendation => ({
     type: "clawhub",
     kind: "skill",
@@ -131,13 +142,14 @@ function missing(error: unknown): "missing" | undefined {
   return error instanceof ClawHubRequestError && error.status === 404 ? "missing" : undefined;
 }
 
-export async function resolveClawHubRecommendations(params: {
-  request: unknown;
-  config: OpenClawConfig;
-  agentId?: string;
-  workspaceDir?: string;
-}): Promise<ClawHubRecommendationResult> {
+export async function resolveClawHubRecommendations(
+  params: OfferContext & { request: unknown },
+): Promise<ClawHubRecommendationResult> {
   const request = requestSchema.parse(params.request);
+  const inventory = () =>
+    params.delivery === "cards"
+      ? listManagedPlugins({ config: params.config })
+      : { plugins: [], diagnostics: [], mutationAllowed: false };
   const unavailable = {
     cards: [],
     text: "ClawHub recommendations are unavailable. OpenClaw couldn’t verify any matches or their installation status. Try again.",
@@ -148,7 +160,7 @@ export async function resolveClawHubRecommendations(params: {
     if ("plugin" in request) {
       const found = await Promise.all([
         fetchClawHubPluginDetail({ packageName: request.plugin }),
-        listManagedPlugins({ config: params.config }),
+        inventory(),
       ]).catch(missing);
       if (!found) {
         return unavailable;
@@ -190,7 +202,7 @@ export async function resolveClawHubRecommendations(params: {
     const plugins = async (official: boolean) => {
       const found = await Promise.all([
         fetchClawHubPluginCatalog({ query, intent: official ? "official" : "all", limit }),
-        listManagedPlugins({ config: params.config }),
+        inventory(),
       ]).catch(() => undefined);
       if (!found) {
         return undefined;
@@ -219,12 +231,15 @@ export async function resolveClawHubRecommendations(params: {
         local,
       );
     };
-    let remoteSkills: Awaited<ReturnType<typeof searchClawHubSkills>> | undefined;
     const skills = async (official: boolean) => {
-      remoteSkills ??= await searchClawHubSkills({
-        query: request.query,
-        limit: SKILL_SEARCH_LIMIT,
-      }).catch(() => undefined);
+      const options = { query, limit: SKILL_SEARCH_LIMIT };
+      const remoteSkills = await (
+        official
+          ? fetchClawHubSkillCatalog({ ...options, officialOnly: true }).then(
+              (catalog) => catalog.items,
+            )
+          : searchClawHubSkills(options)
+      ).catch(() => undefined);
       return (
         remoteSkills &&
         (await skillCards(
@@ -276,6 +291,10 @@ export async function resolveClawHubRecommendations(params: {
       notice = `No plugin with “${appName}” in its title was returned${searched}. Search by capability instead, or name the exact plugin package.`;
     }
   }
+  if (params.delivery === "links" && cards.length > 0) {
+    const text = linkClawHubRecommendations(cards, params, notice);
+    return { cards: [], text, notice: text };
+  }
   return {
     cards,
     ...(notice ? { notice } : {}),
@@ -297,28 +316,23 @@ export async function resolveClawHubRecommendations(params: {
   };
 }
 
-export function linkClawHubRecommendations(
-  found: ClawHubRecommendationResult,
-  config: OpenClawConfig,
-): ClawHubRecommendationResult {
-  if (found.cards.length === 0) {
-    return found;
-  }
+function linkClawHubRecommendations(
+  cards: ClawHubRecommendation[],
+  { config, agentId }: OfferContext,
+  notice?: string,
+): string {
   const location = resolveControlUiLinkLocation(config);
-  const links = found.cards.map((card) => {
-    const page = card.kind === "plugin" ? "Plugins" : "Skills";
+  const links = cards.map((card) => {
     const path =
       card.kind === "plugin"
         ? `/plugins/${pluginCatalogRouteSuffix(card.id)}`
-        : `/skills/clawhub/${card.skillRef}`;
+        : `/skills/clawhub/${card.skillRef}?${new URLSearchParams({ agent: agentId })}`;
     const where = location
       ? `${location.origin}${location.basePath}${path}`
-      : `open ${page} in the Control UI`;
-    return `${card.name}${card.installed ? " (installed)" : ""}: ${where}`;
+      : card.kind === "plugin"
+        ? "open Plugins in the Control UI"
+        : `open Skills for ${agentId} in the Control UI and find ${card.skillRef}`;
+    return `${card.name}: ${where}`;
   });
-  return {
-    cards: [],
-    text: found.text,
-    notice: [found.notice, "Install from the Control UI:", ...links].filter(Boolean).join("\n"),
-  };
+  return [notice, "Install from the Control UI:", ...links].filter(Boolean).join("\n");
 }

@@ -45,12 +45,21 @@ beforeEach(() => {
 });
 afterEach(() => refresh.close());
 
-it("has no install action: installing is the user's action", async () => {
-  await expect(
-    execute({ action: "install", source: "clawhub", packageName: "@tiny-fish/openclaw-plugin" }),
-  ).rejects.toThrow("Unknown plugin action: install");
-  expect(callGateway).not.toHaveBeenCalled();
-});
+it.each([
+  [
+    { source: "clawhub", packageName: "@tiny-fish/openclaw-plugin", version: "0.2.0" },
+    "clawhub:@tiny-fish/openclaw-plugin@0.2.0",
+  ],
+  [{ source: "official", pluginId: "calendar" }, "calendar"],
+])(
+  "hands legacy install requests to the user without calling the Gateway: %j",
+  async (request, ref) => {
+    await expect(execute({ action: "install", ...request })).rejects.toThrow(
+      `Only the user can install ${ref}`,
+    );
+    expect(callGateway).not.toHaveBeenCalled();
+  },
+);
 
 it("keeps earlier-publication facts when a later failure exceeds the budget", async () => {
   fail({

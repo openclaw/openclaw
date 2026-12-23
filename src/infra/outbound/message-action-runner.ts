@@ -4,7 +4,11 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
-import { resolveAgentWorkspaceDir, resolveSessionAgentId } from "../../agents/agent-scope.js";
+import {
+  resolveAgentWorkspaceDir,
+  resolveDefaultAgentId,
+  resolveSessionAgentId,
+} from "../../agents/agent-scope.js";
 import type { AgentToolResult } from "../../agents/runtime/index.js";
 import {
   readStringArrayParam,
@@ -298,21 +302,25 @@ async function handleBroadcastAction(
   };
 }
 
-async function resolveClawHubReply(input: MessageActionInput, request: unknown, agentId?: string) {
-  const { resolveClawHubRecommendations, linkClawHubRecommendations } =
-    await loadClawHubRecommendations();
+async function resolveClawHubReply(
+  input: MessageActionInput,
+  request: unknown,
+  delivery: "cards" | "links",
+) {
+  const { resolveClawHubRecommendations } = await loadClawHubRecommendations();
+  const agentId = input.agentId ?? resolveDefaultAgentId(input.cfg);
   const found = await resolveClawHubRecommendations({
     request,
     config: input.cfg,
+    delivery,
     agentId,
     workspaceDir:
-      input.workspaceDir ?? (agentId ? resolveAgentWorkspaceDir(input.cfg, agentId) : undefined),
+      delivery === "cards"
+        ? (input.workspaceDir ?? resolveAgentWorkspaceDir(input.cfg, agentId))
+        : undefined,
   });
   throwIfAborted(input.abortSignal);
-  return normalizeMessageChannel(input.toolContext?.currentChannelProvider) ===
-    INTERNAL_MESSAGE_CHANNEL
-    ? found
-    : linkClawHubRecommendations(found, input.cfg);
+  return found;
 }
 
 async function handleInternalSourceReplySendAction(
@@ -328,7 +336,14 @@ async function handleInternalSourceReplySendAction(
       >
     | undefined;
   if (params.clawhub !== undefined) {
-    recommendations = await resolveClawHubReply(input, params.clawhub, agentId);
+    recommendations = await resolveClawHubReply(
+      input,
+      params.clawhub,
+      normalizeMessageChannel(input.toolContext?.currentChannelProvider) ===
+        INTERNAL_MESSAGE_CHANNEL
+        ? "cards"
+        : "links",
+    );
     if (
       !recommendations.notice &&
       recommendations.cards.length === 0 &&
@@ -561,7 +576,11 @@ export async function runMessageAction(
     return handleInternalSourceReplySendAction({ ...input, agentId: resolvedAgentId }, params);
   }
   if (params.clawhub !== undefined) {
-    const found = await resolveClawHubReply(input, params.clawhub, resolvedAgentId);
+    const found = await resolveClawHubReply(
+      { ...input, agentId: resolvedAgentId },
+      params.clawhub,
+      "links",
+    );
     params.message = [normalizeOptionalString(params.message), found.notice ?? found.text]
       .filter(Boolean)
       .join("\n\n");

@@ -12,6 +12,7 @@ const registry = vi.hoisted(() => ({
   detail: vi.fn(),
   local: vi.fn(),
   skills: vi.fn(),
+  officialSkills: vi.fn(),
   skillDetail: vi.fn(),
   skillStatus: vi.fn(),
 }));
@@ -24,6 +25,7 @@ vi.mock("../../plugins/management-service.js", () => ({ listManagedPlugins: regi
 vi.mock("../../infra/clawhub-skills.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/clawhub-skills.js")>()),
   searchClawHubSkills: registry.skills,
+  fetchClawHubSkillCatalog: registry.officialSkills,
   fetchClawHubSkillDetail: registry.skillDetail,
 }));
 vi.mock("../../skills/discovery/status.js", () => ({
@@ -74,6 +76,7 @@ beforeEach(() => {
     .mockReset()
     .mockResolvedValue({ plugins: [], diagnostics: [], mutationAllowed: true });
   registry.skills.mockReset().mockResolvedValue([]);
+  registry.officialSkills.mockReset().mockResolvedValue({ items: [] });
   registry.skillDetail.mockReset();
   registry.skillStatus.mockReset().mockReturnValue({ skills: [] });
 });
@@ -226,6 +229,7 @@ it("shows the exactly named skill, official or community, without searching", as
     undefined,
     "/workspace",
   );
+  expect(registry.officialSkills).not.toHaveBeenCalled();
   expect(registry.skillDetail).toHaveBeenCalledWith({ slug: "calendar", ownerHandle: "someone" });
   expect(registry.skills).not.toHaveBeenCalled();
   expect(registry.plugins).not.toHaveBeenCalled();
@@ -244,7 +248,12 @@ it("shows the exactly named skill, official or community, without searching", as
   expect(missing.reply?.text).toContain("No ClawHub skill named “@someone/calendar” was found");
 });
 it("matches an official skill to its exact linked publisher instead of its display name", async () => {
-  registry.skills.mockResolvedValue([{ ...skill("Calendar", "verified", true), icon: "📆" }]);
+  registry.skills.mockResolvedValue(
+    Array.from({ length: 20 }, (_, i) => skill("Calendar", `maker${i}`)),
+  );
+  registry.officialSkills.mockResolvedValue({
+    items: [{ ...skill("Calendar", "verified", true), icon: "📆" }],
+  });
   const link = {
     valid: true,
     registry: "https://clawhub.ai",
@@ -270,6 +279,10 @@ it("matches an official skill to its exact linked publisher instead of its displ
       official: true,
     },
   ]);
+  expect(registry.officialSkills).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ query: "calendar", officialOnly: true }),
+  );
+  expect(registry.skills).not.toHaveBeenCalled();
   expectNotice(result, "Calendar: Available to install.");
 });
 it("preserves a media caption alongside intentional recommendation cards", async () => {
