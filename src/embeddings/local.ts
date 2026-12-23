@@ -34,9 +34,9 @@ type EmbeddingRequest = Omit<Search, "signal"> | { text: string };
 type Admission = { signal?: AbortSignal; assertCurrent?: () => void };
 type SearchInput = Omit<Search, "documents" | "signal"> &
   Admission & {
-    documents: Search["documents"] | (() => Promise<Search["documents"]>);
+    documents: Search["documents"] | ((signal: AbortSignal) => Promise<Search["documents"]>);
   };
-type Prepare = () => EmbeddingRequest | Promise<EmbeddingRequest>;
+type Prepare = (signal: AbortSignal) => EmbeddingRequest | Promise<EmbeddingRequest>;
 
 export function localEmbeddingsEnabled(config: OpenClawConfig | null = getRuntimeConfigSnapshot()) {
   return config?.agents?.defaults?.experimental?.localEmbeddings === true;
@@ -188,7 +188,7 @@ function createHost() {
         return null;
       }
       assertCurrent?.();
-      const request = await prepare();
+      const request = await prepare(signal);
       return send(request, epoch, signal).catch(() => failed(epoch));
     }
     try {
@@ -221,9 +221,9 @@ export const localEmbeddings = {
       return localEmbeddingsEnabled() && !admission.signal?.aborted ? { hits: [] } : null;
     }
     const result = await requestEmbeddings(
-      async () => ({
+      async (signal) => ({
         query,
-        documents: typeof documents === "function" ? await documents() : documents,
+        documents: typeof documents === "function" ? await documents(signal) : documents,
         limit,
         minScore,
       }),

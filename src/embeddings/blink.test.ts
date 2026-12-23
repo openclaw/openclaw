@@ -78,12 +78,23 @@ test("reuses vectors after idle exit and drops them on deletion and switch-off",
     await vi.advanceTimersByTimeAsync(2001);
     expect((await search())?.hits).toEqual([{ index: 0, score: 1 }]);
     expect(fork).toHaveBeenCalledTimes(2);
-    emitSessionIdentityMutation({
-      agentId: "main",
-      databaseIdentity: "main",
-      kind: "delete",
-      previous: { sessionKeys: ["agent:main:tap"] },
+    let read: AbortSignal | undefined;
+    const cancelled = await localEmbeddings.search({
+      query: "taps",
+      limit: 1,
+      documents: async (signal) => {
+        read = signal;
+        emitSessionIdentityMutation({
+          agentId: "main",
+          databaseIdentity: "main",
+          kind: "delete",
+          previous: { sessionKeys: ["agent:main:tap"] },
+        });
+        return [{ text: "deleted" }];
+      },
     });
+    expect(read?.aborted).toBe(true);
+    expect(cancelled).toBeNull();
     await search();
     setRuntimeConfigSnapshot({});
     enable();

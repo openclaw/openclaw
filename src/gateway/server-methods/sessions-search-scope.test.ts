@@ -687,8 +687,11 @@ test("only ranks accessible chats while the local embeddings lab is enabled", as
     await seed("main", "private", "other", "Faucet repair", { visibility: "draft" });
     const rank = vi.spyOn(localEmbeddings, "search");
     const batches: (readonly { title?: string; text: string }[])[] = [];
-    rank.mockImplementation(async ({ documents }) => {
-      const batch = typeof documents === "function" ? await documents() : documents;
+    rank.mockImplementation(async ({ documents, signal }) => {
+      const batch =
+        typeof documents === "function"
+          ? await documents(expectDefined(signal, "search lifetime"))
+          : documents;
       batches.push(batch);
       return { hits: batch.length ? [{ index: 0, score: 0.8 }] : [] };
     });
@@ -717,9 +720,9 @@ test("only ranks accessible chats while the local embeddings lab is enabled", as
       new Error("History unavailable"),
     );
     expect((await search(enabled, identifiedClient(owner), request)).ok).toBe(false);
-    rank.mockImplementationOnce(async ({ documents }) => {
+    rank.mockImplementationOnce(async ({ documents, signal }) => {
       if (typeof documents === "function") {
-        await documents();
+        await documents(expectDefined(signal, "search lifetime"));
       }
       const scope = resolveSqliteTranscriptScope({
         agentId: "main",

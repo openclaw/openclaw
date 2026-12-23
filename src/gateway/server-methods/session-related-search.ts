@@ -8,16 +8,17 @@ export async function findRelatedChats(
   rows: SelectionRow[],
   limit: number,
   signal: AbortSignal,
-  readOpenings: (missing: SelectionRow[]) => Promise<Map<SelectionRow, string>>,
+  readOpenings: (rows: SelectionRow[], signal: AbortSignal) => Promise<Map<SelectionRow, string>>,
 ) {
   let eligible: SelectionRow[] = [];
   const result = await localEmbeddings.search({
     query,
-    documents: async () => {
+    documents: async (active) => {
       const candidates = rows.filter(
         (row) => !row.entry.incognito && !isIncognitoSessionKey(row.key),
       );
-      const openings = await readOpenings(candidates);
+      const openings = await readOpenings(candidates, active);
+      active.throwIfAborted();
       eligible = candidates.filter((row) => openings.has(row));
       return eligible.map((row) => ({
         title: deriveSessionTitle(row.entry)?.slice(0, 256),

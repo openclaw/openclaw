@@ -163,7 +163,7 @@ export async function searchProjectedSessionTranscripts(params: {
         Array.from(selected.stores.values()).flatMap((store) => Array.from(store.rows.values())),
         limit,
         signal,
-        async (rows) => {
+        async (rows, active) => {
           if (
             getSessionRowProjection(params.context) !== projection ||
             projection.needsSelectionPreparation(selection) ||
@@ -171,7 +171,7 @@ export async function searchProjectedSessionTranscripts(params: {
           ) {
             return new Map();
           }
-          return readSearchTexts(selected.stores, rows, true, signal);
+          return readSearchTexts(selected.stores, rows, true, active);
         },
       );
       signal.throwIfAborted();
@@ -365,6 +365,7 @@ async function readSearchTexts(
         signal?.throwIfAborted();
         return [];
       });
+      signal?.throwIfAborted();
       for (const [index, title] of read.entries()) {
         if (title) {
           titles.set(rows[index]!, title);
