@@ -526,11 +526,10 @@ describe("controller mailbox scheduling", () => {
       const result = queueTask(order, "result");
       const person = reserveSource();
       person.fromPerson = true;
-      let tries = 0;
-      const ask = () => claimSessionControllerTask(person, () => tries++);
+      const ask = () => claimSessionControllerTask(person, () => {});
       let next = ask();
       active.complete();
-      while (!order.length && tries < 20) {
+      for (let tries = 0; tries < 20 && !order.length; tries++) {
         const claim = await next;
         expect(deferSessionControllerClaimBeforeExecution(claim)).toBe(true);
         const release = releaseClaim(claim);
