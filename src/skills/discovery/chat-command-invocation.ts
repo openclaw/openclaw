@@ -115,8 +115,19 @@ export function resolveSkillCommandInvocation(params: {
   return command ? { command, args: invocation[2]?.trim() || undefined } : null;
 }
 
-export function expandBundleCommandPromptTemplate(template: string, args?: string): string {
+export function expandBundleCommandPromptTemplate(
+  template: string,
+  args?: string,
+  bundleFormat?: SkillCommandSpec["bundleFormat"],
+): string {
   const normalizedArgs = args?.trim() ?? "";
+  if (bundleFormat !== "claude") {
+    if (template.includes("$ARGUMENTS")) {
+      return template.replaceAll("$ARGUMENTS", () => normalizedArgs).trim();
+    }
+    const rendered = template.trim();
+    return normalizedArgs ? `${rendered}\n\nUser input:\n${normalizedArgs}` : rendered;
+  }
   let positional: string[] | undefined;
   let usedArgs = false;
   const rendered = template
@@ -159,6 +170,7 @@ export function expandExplicitSkillReferences(params: {
       body: expandBundleCommandPromptTemplate(
         leadingInvocation.command.promptTemplate,
         leadingInvocation.args,
+        leadingInvocation.command.bundleFormat,
       ),
       skills: [leadingInvocation.command],
     };

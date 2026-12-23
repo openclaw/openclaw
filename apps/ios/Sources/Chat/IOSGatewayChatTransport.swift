@@ -444,6 +444,29 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
         return try OpenClawChatGatewayPayloadCodec.decodeModelChoices(response)
     }
 
+    func loadModelFavorites(agentID: String?) async throws -> [String]? {
+        guard let (agentID, request) = try await self.modelFavoritesRequest(agentID: agentID) else { return nil }
+        return try await ChatModelFavorites.read(agentID: agentID, using: request)
+    }
+
+    func updateModelFavorites(
+        agentID: String?,
+        change: @escaping ChatModelFavorites.Change) async throws -> [String]?
+    {
+        guard let (agentID, request) = try await self.modelFavoritesRequest(agentID: agentID) else { return nil }
+        return try await ChatModelFavorites.update(agentID: agentID, using: request, change: change)
+    }
+
+    private func modelFavoritesRequest(agentID: String?) async throws
+        -> (agentID: String, request: ChatModelFavorites.Request)?
+    {
+        guard let route = await self.currentSessionMutationRoute(), let agentID = agentID ?? self.globalAgentId
+        else { throw CancellationError() }
+        let gateway = self.gateway
+        guard await gateway.supportsServerMethod("users.prefs.set", ifCurrentRoute: route) == true else { return nil }
+        return (agentID, { try await gateway.request($0, ifCurrentRoute: route) })
+    }
+
     func acquireModelSignInContext(agentID: String?) async -> OpenClawChatModelSignInContext? {
         guard let route = await self.currentSessionMutationRoute(),
               await self.gateway.supportsServerMethod("models.authLogin", ifCurrentRoute: route) == true,

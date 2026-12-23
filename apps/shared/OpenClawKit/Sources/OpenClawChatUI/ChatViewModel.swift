@@ -105,6 +105,16 @@ public final class OpenClawChatViewModel {
     @ObservationIgnored
     var presentationModelCatalogRequest: (session: SessionSnapshot, requestID: UInt64, task: Task<Void, Never>)?
     var modelPickerFavorites: [String]
+    @ObservationIgnored
+    var modelFavoritesAgentID: String??
+    @ObservationIgnored
+    var modelFavoritesAreShared = false
+    @ObservationIgnored
+    var modelFavoritesRevision: UInt64 = 0
+    @ObservationIgnored
+    var modelFavoriteWrites = 0
+    @ObservationIgnored
+    var modelFavoriteWrite: Task<Void, Never>?
     var modelPickerRecents: [String]
     public internal(set) var slashCommands: [OpenClawChatCommandChoice] = []
     public internal(set) var isLoadingSlashCommands = false

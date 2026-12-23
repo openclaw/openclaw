@@ -18,6 +18,7 @@ import {
 import { withAdmittedCliCandidate } from "../../agents/embedded-agent-runner/run-entry-cli.js";
 import type { CompactionAccountingFact } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
+import { isMemoryScribeSelection } from "../../agents/knowledge-scribe-scope.js";
 import {
   getGeneratedMediaTaskIdsForSessionKey,
   hasNewGeneratedMediaTaskForSessionKey,
@@ -30,6 +31,7 @@ import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import { promptAudioInput } from "../../media/prompt-image-input.js";
 import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../sessions/input-provenance.js";
 import { readToolGrant } from "../../shared/tool-grant.js";
+import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { createAgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal.js";
 import { resolveRunAuthProfile } from "./agent-runner-auth-profile.js";
 import {
@@ -71,6 +73,7 @@ export async function runCliFallbackCandidate(
 ): ReturnType<typeof runCliAgentWithLifecycle> {
   assertParticipationRuntime(readRunOperatorAuthority(params)?.participationCeiling, "cli");
   const turn = params.turn;
+  const scribe = turn.followupRun.run.toolBindings?.knowledge_scribe;
   const audio = promptAudioInput({
     media: turn.followupRun.media,
     replyOperation: turn.replyOperation,
@@ -431,6 +434,7 @@ export async function runCliFallbackCandidate(
               params.turn.followupRun.run.cliSessionBindingFacts?.sourceReplyDeliveryMode,
             ),
             ...buildReplyRunStateParams(turn.followupRun.run),
+            ...(isMemoryScribeSelection(scribe) && { toolBindings: { knowledge_scribe: scribe } }),
             diagnosticOwner,
             publishContext,
             sessionId: turn.followupRun.run.sessionId,
@@ -528,6 +532,10 @@ export async function runCliFallbackCandidate(
             toolAuthorityFingerprint,
             onBlockReply: onNativeBlockReply,
             onPartialReply: turn.opts?.onPartialReply,
+            omitPreToolText:
+              !turn.blockStreamingEnabled &&
+              !turn.opts?.onPartialReply &&
+              !isInternalMessageChannel(hookMessageProvider),
             onExecutionPhase: params.signalExecutionPhaseForTyping,
           },
         });

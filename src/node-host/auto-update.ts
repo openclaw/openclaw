@@ -4,6 +4,7 @@ import path from "node:path";
 import { sleepWithAbort } from "@openclaw/retry";
 import { createConfigIO } from "../config/io.js";
 import { resolveStateDir } from "../config/paths.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import {
@@ -101,6 +102,8 @@ export async function pruneNodeRuntimeReleases(
 
 type NodeUpdateRuntime = {
   tryPauseForUpdate(): Promise<boolean>;
+  /** Set while an advertised command reads this machine's agent databases. */
+  localAgentSessionConfig(): OpenClawConfig | undefined;
   resumeAfterUpdate(): void;
 };
 
@@ -175,6 +178,7 @@ export function startNodeHostAutoUpdate(params: {
         packageRoot: candidate.packageRoot,
         stateDir,
         signal,
+        agentSessionConfig: params.runtime.localAgentSessionConfig(),
       });
       const intervalAllowed = await activationAllowed();
       const policy = await readPolicy();

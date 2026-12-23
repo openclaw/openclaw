@@ -14,6 +14,7 @@ export function isModelNotFoundErrorMessage(raw: string): boolean {
     /no endpoints found for/i.test(msg) ||
     /\brouter not found\b/i.test(msg) ||
     /unknown model/i.test(msg) ||
+    /\bmodel is no longer available to new users\b/i.test(msg) ||
     /\bmodel\b[^\r\n]{0,120}?\b(?:was|is|has been) retired\b/i.test(msg) ||
     /(?= was retired at \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} [+-]\d{4} [a-z]+ \(ref:)(?<=\b[a-z0-9][a-z0-9._:/-]*)/i.test(
       msg,

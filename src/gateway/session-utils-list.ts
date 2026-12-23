@@ -881,13 +881,21 @@ export async function listProjectedSessions(params: {
   const search = opts.search?.trim();
   const pageOnly =
     Boolean(search) && !params.acceptsSerializedJson && sessionToolListPages.has(opts);
-  const metadataOnly = !search && opts.hasBoard === undefined;
+  const archiveTitles =
+    Boolean(search) &&
+    projection.configRefresh &&
+    opts.archived === true &&
+    opts.searchTitlesOnly === true &&
+    opts.hasBoard === undefined &&
+    !opts.boardFace;
+  const metadataOnly = archiveTitles || (!search && opts.hasBoard === undefined);
   const selectionPreparation = {
     metadataOnly,
+    prepareArchivedFacts: archiveTitles,
     includeCatalog: true,
     scope:
       metadataOnly &&
-      opts.rowMode === "sidebar" &&
+      (opts.rowMode === "sidebar" || archiveTitles) &&
       (opts.agentId || opts.configuredAgentsOnly) &&
       !opts.includeOwnerSessionCounts &&
       !opts.activeOnly &&
@@ -971,7 +979,8 @@ export async function listProjectedSessions(params: {
                 opts.involvingProfileId && hasStableActivityFacets(filters)
                   ? filters.profileIndex?.activityFacetRevision
                   : undefined,
-                prepared.readPartitions !== undefined,
+                prepared.readPartitions !== undefined &&
+                  (!opts.search || (archiveTitles && projection.configRefresh)),
                 // A search whose matches depend only on rows and matched agent names reuses the
                 // cached per-partition selection. Narrowed reads (label, key, candidates) have no
                 // retained partitions and keep the lazy per-row walk.

@@ -444,7 +444,6 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
           assertCurrent: preparedSessionTargetScope.assertCurrent,
         }
       : undefined;
-  const memoryScribe = terminalRetryState.completionCheck?.memoryScribe;
   const attemptBase = {
     ...(resumeAfterEngineCompaction && { resumeAfterEngineCompaction }),
     modelCallSequence: (runInput.modelCallSequence ??= { value: 0 }),
@@ -492,13 +491,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     gatewayUiCommandTarget: params.gatewayUiCommandTarget,
     mcpRequesterProfileId: params.mcpRequesterProfileId,
     pinnedWidgetAuthoring: params.pinnedWidgetAuthoring,
-    toolBindings: memoryScribe
-      ? {
-          ...params.toolBindings,
-          knowledge_memory_import_progress: memoryScribe.observe,
-          knowledge_memory_import_report: memoryScribe.formatReport,
-        }
-      : params.toolBindings,
+    toolBindings: params.toolBindings,
     chatType: params.chatType,
     agentAccountId: params.agentAccountId,
     conversationRoutePeerId: params.conversationRoutePeerId,

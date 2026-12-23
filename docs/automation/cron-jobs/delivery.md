@@ -97,6 +97,7 @@ Use `--announce --channel telegram --to "-1001234567890"` for channel delivery.
 - A bare channel ID, alias, or target prefix such as `channel:` is not a destination. Set `delivery.channel` explicitly or qualify `delivery.to`.
 - With multiple configured channels, isolated announce jobs must set `--channel` unless a provider-prefixed `--to` or a saved session route selects one.
 - Without `delivery.accountId`, OpenClaw uses the remembered session account, then the agent's channel binding, then the channel's default account.
+- Remembered threads require matching channels and accounts; omitted accounts use the channel default.
 - Moving an announcement to another channel (`openclaw automations edit <id> --announce --channel slack --to channel:<id>`) clears the old account. Use `--account` to pick one, or `--clear-account` to remove a stale one.
 - An implicit recipient must be in the channel allowlist. A DM pairing approval is not enough: set `delivery.to`, or add the channel `allowFrom` entry.
 - With `--best-effort-deliver`, a delivery failure does not fail the job.
