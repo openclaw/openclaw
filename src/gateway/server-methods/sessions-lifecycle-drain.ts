@@ -12,7 +12,9 @@ import { hasPendingGeneratedMediaTaskForSessionKey } from "../../agents/media-ge
 import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import { hasPendingFollowupQueueWork } from "../../auto-reply/reply/queue/state.js";
 import { hasBatchedSessionEvent } from "../../auto-reply/reply/session-event-batch.js";
+import { memorySessionActorRegistry } from "../../config/sessions/session-actor-memory-registry.js";
 import {
+  archiveParentKey,
   IDLE_ARCHIVE_BUSY,
   type IdleArchiveGuard,
 } from "../../config/sessions/session-idle-archive.js";
@@ -36,6 +38,10 @@ import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { isIncognitoSessionKey } from "../../shared/incognito-session-key.js";
 import { settlesWithin } from "../../shared/settle-within.js";
 import { listAgentDatabaseAdmissionRefusals } from "../../state/agent-database-admission.js";
+import {
+  isIncognitoOpenClawAgentSqlitePath,
+  resolveExplicitIncognitoAgentSqliteTarget,
+} from "../../state/openclaw-agent-db.paths.js";
 import {
   findChatAbortDrainBlocker,
   waitForChatAbortControllerRemoval,
@@ -194,8 +200,46 @@ export async function prepareIdleSessionArchive(
     restartScope: resolveRestartResumeScope(),
   };
   const memory = entry?.incognito === true || isIncognitoSessionKey(sessionKey);
+  const privateRoot = memory
+    ? resolveExplicitIncognitoAgentSqliteTarget(params.storePath, { agentId })
+    : undefined;
+  const family = new Set([sessionKey]);
+  const crossStore = () =>
+    new SessionLifecycleDrainError(
+      errorShape(
+        ErrorCodes.UNAVAILABLE,
+        "Cannot verify helpers in another store, including archived helpers that could be restored. Skip this chat and leave it open; ordinary archive can stop work.",
+        { retryable: false },
+      ),
+    );
   const assertComplete = () => {
-    if (!memory && listAgentDatabaseAdmissionRefusals().length) {
+    if (memory) {
+      if (!privateRoot) {
+        throw crossStore();
+      }
+      for (const owner of memorySessionActorRegistry.list()) {
+        if (
+          owner.path === params.storePath ||
+          !isIncognitoOpenClawAgentSqlitePath(owner.path, {
+            agentId: owner.agentId,
+            env: privateRoot.env,
+          })
+        ) {
+          continue;
+        }
+        const linked = owner
+          .listSessionEntries(
+            { assertCurrent: owner.assertCurrent, authorize: owner.assertCurrent },
+            "list",
+          )
+          .some((child) => family.has(archiveParentKey(child.sessionKey, child.entry) ?? ""));
+        if (linked) {
+          throw crossStore();
+        }
+      }
+      return;
+    }
+    if (listAgentDatabaseAdmissionRefusals().length) {
       throw new SessionLifecycleDrainError(
         errorShape(
           ErrorCodes.UNAVAILABLE,
@@ -221,15 +265,12 @@ export async function prepareIdleSessionArchive(
           (child) => (parseAgentSessionKey(child.sessionKey)?.agentId ?? store.agentId) !== agentId,
         )
       ) {
-        throw new SessionLifecycleDrainError(
-          errorShape(
-            ErrorCodes.UNAVAILABLE,
-            "Cannot verify idle helpers in another session store, including archived helpers that could be restored.",
-            { retryable: false },
-          ),
-        );
+        throw crossStore();
       }
       for (const { sessionKey: key, entry: child } of children) {
+        if (memory) {
+          family.add(key);
+        }
         if (child.archivedAt !== undefined) {
           continue;
         }
@@ -265,6 +306,7 @@ export async function prepareIdleSessionArchive(
     },
   });
   params.authorize?.();
+  assertComplete();
   params.onPrepared?.();
   return {
     idleArchive: guard,
