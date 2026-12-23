@@ -176,3 +176,24 @@ it("checks existing chat backups and needs space only for the missing copy on re
     validatedTranscriptEvents: 2,
   });
 });
+
+it("lets startup skip an unreadable folder without an index but keeps Doctor explicit about it", async () => {
+  const { env, sessionDir, storePath } = createLegacyStore();
+  fs.unlinkSync(storePath);
+  const readdir = fs.readdirSync;
+  using listing = vi.spyOn(fs, "readdirSync");
+  listing.mockImplementation((directory, options) => {
+    if (directory === sessionDir) {
+      throw Object.assign(new Error("unreadable sessions"), { code: "EACCES" });
+    }
+    // oxlint-disable-next-line openclaw-boundaries/no-recursive-readdir -- Preserve options outside the inaccessible directory.
+    return readdir(directory, options);
+  });
+  const scope = { env, allAgents: true };
+  await expect(
+    runDoctorSessionSqlite({ ...scope, mode: "import", invocationPurpose: "startup" }),
+  ).resolves.toMatchObject({ targets: [] });
+  await expect(runDoctorSessionSqlite({ ...scope, mode: "dry-run" })).rejects.toMatchObject({
+    code: "EACCES",
+  });
+});

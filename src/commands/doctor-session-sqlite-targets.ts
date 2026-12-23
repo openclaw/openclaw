@@ -6,6 +6,7 @@ import { formatCliCommand } from "../cli/command-format.js";
 import { loadConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
 import { selectSessionStoreMaintenanceTargets } from "../config/sessions/targets-maintenance.js";
+import { shouldSkipDiscoveryError } from "../config/sessions/targets-path-validation.js";
 import {
   resolveAgentSessionStoreTargetsSync,
   resolveAllAgentSessionStoreCandidateTargetsSync,
@@ -366,21 +367,35 @@ function withNativeAgentDatabasePaths(
 
 export function filterLegacySessionStoreTargets(
   targets: SessionStoreTarget[],
-  mode: DoctorSessionSqliteMode,
+  { mode, invocationPurpose }: DoctorSessionSqliteOptions,
   historicalArchives: HistoricalArchiveSources,
   settledStores: ReadonlySet<string>,
 ): SessionStoreTarget[] {
   if (mode === "inspect" || mode === "compact" || mode === "restore" || mode === "recover") {
     return targets;
   }
-  return targets.filter(
-    (target) =>
-      !target.storePath.endsWith(".sqlite") &&
-      (settledStores.has(target.storePath) ||
-        fs.existsSync(target.storePath) ||
-        (historicalArchives.get(canonicalMigrationFilePath(target.storePath))?.transcripts.length ??
-          0) > 0 ||
-        (fs.existsSync(path.dirname(target.storePath)) &&
-          fs.readdirSync(path.dirname(target.storePath)).some((file) => file.endsWith(".jsonl")))),
-  );
+  return targets.filter(({ storePath }) => {
+    if (storePath.endsWith(".sqlite")) {
+      return false;
+    }
+    if (
+      settledStores.has(storePath) ||
+      fs.existsSync(storePath) ||
+      historicalArchives.get(canonicalMigrationFilePath(storePath))?.transcripts.length
+    ) {
+      return true;
+    }
+    const directory = path.dirname(storePath);
+    try {
+      return (
+        fs.existsSync(directory) &&
+        fs.readdirSync(directory).some((file) => file.endsWith(".jsonl"))
+      );
+    } catch (error) {
+      if (invocationPurpose === "startup" && shouldSkipDiscoveryError(error)) {
+        return false;
+      }
+      throw error;
+    }
+  });
 }

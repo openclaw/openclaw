@@ -167,7 +167,7 @@ export async function runDoctorSessionSqlite(
     );
     candidates = filterLegacySessionStoreTargets(
       candidates,
-      options.mode,
+      options,
       historical.sources,
       settlingStores,
     ).filter(({ storePath }) => {
@@ -198,7 +198,7 @@ export async function runDoctorSessionSqlite(
   let historicalArchives = historicalSources?.sources ?? new Map();
   const targets = filterLegacySessionStoreTargets(
     candidates,
-    options.mode,
+    options,
     historicalArchives,
     new Set(settlements.map(({ target }) => target.storePath)),
   );
