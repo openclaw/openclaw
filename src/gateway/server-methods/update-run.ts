@@ -223,6 +223,7 @@ async function runUpdateInBackground(
     tag: options.tag,
     timeoutMs: options.timeoutMs,
     acceptCapabilities: options.acceptCapabilities,
+    signal: currentUpdateCheckLifecycle().signal,
   });
   const restart = {
     reason: "update.run",

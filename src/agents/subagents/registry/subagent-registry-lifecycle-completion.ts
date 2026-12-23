@@ -102,13 +102,7 @@ export async function completeSubagentRunAttempt(
         peekSwarmStructuredOutput(selected.runId) ??
         (selected.swarmRunId ? peekSwarmStructuredOutput(selected.swarmRunId) : undefined))
       : undefined;
-    const terminal = subagentTerminalTransition.prepare(
-      context,
-      selected,
-      completeParams,
-      now,
-      structuredOutput,
-    );
+    const terminal = subagentTerminalTransition.prepare(context, selected, completeParams, now);
     const prepared = {
       now,
       childAgentId: resolveSubagentChildSessionOwner(selected, params.getRuntimeConfig()).agentId,

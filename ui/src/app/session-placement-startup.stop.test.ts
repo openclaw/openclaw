@@ -12,7 +12,7 @@ import {
 import * as toast from "../lib/toast.ts";
 import { reviewPrivateComposerDraft } from "../pages/chat/components/private-composer-recovery-dialog.tsx";
 import { PendingSessionPlacementRecoveryState } from "../pages/new-session/session-placement-recovery-state.ts";
-import { restoreMocksAndGlobals } from "../test-helpers/mock-cleanup.ts";
+import { restoreMocksAndGlobals, useMockCleanup } from "../test-helpers/mock-cleanup.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
 import { createChatAttachmentHandoff } from "./chat-attachment-handoff.ts";
 import { canReloadControlUiDocument } from "./document-reload-guard.ts";
@@ -320,10 +320,7 @@ describe("placement startup Stop", () => {
 
 describe("placement startup Retry", () => {
   beforeEach(() => sessionStorage.clear());
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-  });
+  useMockCleanup({ realTimers: true });
 
   async function restorePausedStartup(request: ReturnType<typeof vi.fn>) {
     const harness = createPlacementStartupHarness(request);

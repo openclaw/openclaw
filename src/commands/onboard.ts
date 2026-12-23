@@ -17,6 +17,7 @@ import { resolveProviderInstallCatalogEntries } from "../plugins/provider-instal
 import { normalizeAgentId } from "../routing/session-key.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { defaultRuntime } from "../runtime.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { resolveUserPath } from "../utils.js";
 import { t } from "../wizard/i18n/index.js";
 import { withSetupMigrationTargetLock } from "../wizard/setup.migration-snapshot.js";
@@ -136,13 +137,15 @@ function validatePreflightOptions(opts: OnboardOptions, runtime: RuntimeEnv): bo
       return reject(remoteUrlError);
     }
   }
-  if (
-    opts.nonInteractive &&
-    (opts.flow === "import" || opts.importSource || opts.importSecrets) &&
-    !opts.importFrom?.trim()
-  ) {
+  if (opts.importSource?.trim() === "") {
+    return reject("Provide a source directory for --import-source or omit the flag.");
+  }
+  const requiresProvider =
+    opts.importFrom !== undefined ||
+    (opts.nonInteractive && (opts.flow === "import" || opts.importSource || opts.importSecrets));
+  if (requiresProvider && !opts.importFrom?.trim()) {
     return reject(
-      `--import-from is required for non-interactive migration import. Run ${formatCliCommand("openclaw migrate list")} to choose a provider.`,
+      `--import-from is required for migration import. Run ${formatCliCommand("openclaw migrate list")} to choose a provider.`,
     );
   }
   return true;
@@ -158,7 +161,7 @@ async function validateResetAuthChoice(params: {
 }): Promise<boolean> {
   const reject = (message: string) => rejectOption(params.opts, params.runtime, message);
   const inferredAuthChoice =
-    params.opts.authChoice ||
+    params.opts.authChoice !== undefined ||
     params.opts.mode === "remote" ||
     (!params.opts.nonInteractive && !wantsClassicInteractiveSetup(params.opts))
       ? undefined
@@ -180,7 +183,7 @@ async function validateResetAuthChoice(params: {
     return true;
   }
   const authChoice = params.opts.authChoice ?? inferredAuthChoice?.choice;
-  if (!authChoice) {
+  if (authChoice === undefined) {
     return true;
   }
   const availableChoices = new Set(
@@ -573,11 +576,23 @@ export async function setupWizardCommand(
     }
   }
 
+  let foregroundGateway: Promise<void> | undefined;
   const runSetup = normalizedOpts.nonInteractive
     ? (await import("./onboard-non-interactive.js")).runNonInteractiveSetup
     : wantsClassicInteractiveSetup(normalizedOpts)
       ? (await import("./onboard-interactive.js")).runInteractiveSetup
-      : (await import("./onboard-guided.js")).runGuidedOnboarding;
+      : async (setupOpts: OnboardOptions, setupRuntime: RuntimeEnv) => {
+          const { runGuidedOnboarding } = await import("./onboard-guided.js");
+          const ready = createDeferredCore();
+          const guided = runGuidedOnboarding(setupOpts, setupRuntime, {
+            onForegroundGatewayReady: () => {
+              foregroundGateway = guided;
+              ready.resolve();
+              return setupFinished;
+            },
+          });
+          await Promise.race([guided, ready.promise]);
+        };
 
   const runSetupAfterOptionalReset = async () => {
     if (normalizedOpts.reset) {
@@ -667,5 +682,13 @@ export async function setupWizardCommand(
 
     await runSetup(normalizedOpts, runtime);
   };
-  await withSetupMigrationTargetLock(resolveStateDir(), runSetupAfterOptionalReset);
+  const setupFinished: Promise<void> = withSetupMigrationTargetLock(
+    resolveStateDir(),
+    runSetupAfterOptionalReset,
+  );
+  try {
+    await setupFinished;
+  } finally {
+    await foregroundGateway;
+  }
 }

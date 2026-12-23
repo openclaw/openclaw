@@ -26,24 +26,14 @@ import {
   filterSparseMissingOxlintTargets,
   shouldPrepareExtensionPackageBoundaryArtifacts,
 } from "../../scripts/run-oxlint.mts";
-import {
-  fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
-} from "../helpers/fixture-receipts.js";
+import { fixtureReceiptClientSource, useFixtureReceipts } from "../helpers/fixture-receipts.js";
 import { isProcessAlive, waitForDead } from "../helpers/process-wait.js";
 import { startProcessWatchdogFixture } from "../helpers/process-watchdog.js";
 import { withinTest } from "../helpers/promise.js";
 import { createScriptTestHarness } from "./test-helpers.js";
 
 const { createTempDir } = createScriptTestHarness();
-let receipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  receipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await receipts.close();
-});
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "required");
 
 async function fixtureEventBeforeSettlement(
   file: string,
@@ -63,7 +53,7 @@ async function fixtureEventBeforeSettlement(
       }
     },
   );
-  await Promise.race([receipts.waitFor(file, "ready"), settled]);
+  await Promise.race([getReceipts().waitFor(file, "ready"), settled]);
 }
 const CONSTRAINED_HOST = { totalMemoryBytes: 8 * 1024 ** 3, logicalCpuCount: 4 };
 const ROOMY_HOST = { totalMemoryBytes: 64 * 1024 ** 3, logicalCpuCount: 16 };
@@ -108,7 +98,7 @@ async function runParentTerminationScenario(signal: AbortSignal) {
   const readyFile = join(tempDir, "ready");
   writeModule(runner, [
     "import { writeFileSync } from 'node:fs';",
-    fixtureReceiptClientSource(receipts.endpoint),
+    fixtureReceiptClientSource(getReceipts().endpoint),
     "setInterval(() => {}, 1000);",
     "writeFileSync(process.env.READY_FILE, String(process.pid));",
     "sendReceipt(process.env.READY_FILE, 'ready');",
@@ -274,7 +264,7 @@ describe("run-oxlint", () => {
       const childPidPath = join(tempDir, "child.pid");
       writeModule(runner, [
         "import fs from 'node:fs';",
-        fixtureReceiptClientSource(receipts.endpoint),
+        fixtureReceiptClientSource(getReceipts().endpoint),
         "setInterval(() => {}, 1000);",
         "fs.writeFileSync(process.env.CHILD_PID_PATH + '.tmp', String(process.pid));",
         "fs.renameSync(process.env.CHILD_PID_PATH + '.tmp', process.env.CHILD_PID_PATH);",

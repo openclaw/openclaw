@@ -536,6 +536,14 @@ async function prepareGatewayServerBootstrapSelected(input: {
     startupTrace.measure("cron.store-path", () =>
       resolveCronJobsStorePathFromConfigAsync(cfgAtStart),
     ),
+    // Reads the whole registry in its own worker, so it overlaps the session databases' cold reads.
+    opts.updateCanary
+      ? Promise.resolve()
+      : startupTrace.measure("gateway.subagent-registry", async () => {
+          const { initSubagentRegistry } =
+            await import("../agents/subagents/registry/subagent-registry.js");
+          await initSubagentRegistry();
+        }),
   ] as const;
   await Promise.allSettled(preparations);
   const [
@@ -549,13 +557,6 @@ async function prepareGatewayServerBootstrapSelected(input: {
   } = { current: undefined };
   const resolvePluginGatewayContext = () => pluginGatewayContext.current;
   publishSystemEventStoreConfig(cfgAtStart);
-  if (!opts.updateCanary) {
-    await startupTrace.measure("gateway.subagent-registry", async () => {
-      const { initSubagentRegistry } =
-        await import("../agents/subagents/registry/subagent-registry.js");
-      await initSubagentRegistry();
-    });
-  }
   const pluginBootstrap = await startupTrace.measure("plugins.bootstrap", () =>
     prepareGatewayPluginBootstrap({
       cfgAtStart,

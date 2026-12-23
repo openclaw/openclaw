@@ -8,6 +8,7 @@ import { z } from "zod";
 import { createReasoningTagTextPartitioner } from "../../packages/markdown-core/src/reasoning-tags.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { resolveNativeModelPrimary } from "../agents/agent-scope.js";
+import { AgentHarnessModelRequestPolicyError } from "../agents/harness/errors.js";
 import type { UtilityCompletionAttempt } from "../agents/utility-completion.js";
 import { resolveUtilityModelRefForAgent } from "../agents/utility-model.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -241,7 +242,11 @@ export async function summarizeTranscriptsWithModel(params: {
           source: "model" as const,
           model: `${completion.provider}/${completion.model}`,
         };
-      } catch {}
+      } catch (error) {
+        if (error instanceof AgentHarnessModelRequestPolicyError) {
+          return undefined;
+        }
+      }
     }
     return undefined;
   };

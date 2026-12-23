@@ -145,11 +145,15 @@ it("warns once when reclamation stops making progress and again after it recover
   expect(monitor(stalled(), 7)).toContain("stalled for 2 passes");
 });
 
-it("warns when the retired backlog keeps growing for an hour", () => {
-  const monitor = createWorktreeGcStallMonitor();
-  const pass = (directories: number, at: number) => {
+it("reports retired backlog growth separately from a later reclamation stall", () => {
+  const growth: string[] = [];
+  const monitor = createWorktreeGcStallMonitor((message) => growth.push(message));
+  const pass = (directories: number, at: number, removed = true) => {
     const progress = new WorktreeGcProgress();
-    progress.result.removed.push("progress");
+    if (removed) {
+      progress.result.removed.push("progress");
+    }
+    progress.protect("idle", "other-checkout", "branch-moved");
     progress.result.retiredCheckoutBacklog = {
       directories,
       directoriesComplete: true,
@@ -160,9 +164,18 @@ it("warns when the retired backlog keeps growing for an hour", () => {
   };
   expect(pass(10, 0)).toBeUndefined();
   expect(pass(20, 30 * 60_000)).toBeUndefined();
-  expect(pass(30, 90 * 60_000)).toContain("retired backlog grew for 90 min to 30 directories");
+  expect(pass(30, 90 * 60_000)).toBeUndefined();
+  const [warning] = growth;
+  expect(warning).toContain("retired backlog grew for 90 min to 30 directories");
+  expect(warning).toContain("Retired checkout deletion batch");
+  expect(warning).not.toMatch(/branch-moved|other-checkout|openclaw worktrees gc/);
+  expect(pass(31, 100 * 60_000, false)).toBeUndefined();
+  const stall = pass(32, 110 * 60_000, false);
+  expect(stall).toContain("stalled for 2 passes");
+  expect(stall).toContain("branch-moved");
   expect(pass(25, 120 * 60_000)).toBeUndefined();
   expect(pass(26, 150 * 60_000)).toBeUndefined();
+  expect(growth).toHaveLength(1);
 });
 
 it("detects an actionable deferral hidden behind 64 live protections", () => {
@@ -180,7 +193,8 @@ it("detects an actionable deferral hidden behind 64 live protections", () => {
 });
 
 it("ignores incomplete backlog counts when tracking growth", () => {
-  const monitor = createWorktreeGcStallMonitor();
+  const growth: string[] = [];
+  const monitor = createWorktreeGcStallMonitor((message) => growth.push(message));
   const pass = (directories: number, directoriesComplete: boolean, at: number) => {
     const progress = new WorktreeGcProgress();
     progress.result.removed.push("progress");
@@ -196,4 +210,5 @@ it("ignores incomplete backlog counts when tracking growth", () => {
   expect(pass(20, true, 30 * 60_000)).toBeUndefined();
   expect(pass(40, false, 60 * 60_000)).toBeUndefined();
   expect(pass(30, true, 120 * 60_000)).toBeUndefined();
+  expect(growth).toEqual([]);
 });

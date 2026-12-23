@@ -176,10 +176,6 @@ export function renderSidebarUpdateSurface(params: {
   const snapshot = () => params.context.overlays.snapshot;
   const gateway = () => params.context.gateway.snapshot;
   const canCheck = () => canCallGatewayMethod(gateway(), "update.status", "operator.admin");
-  const statusBanner = () => {
-    const banner = snapshot().updateStatusCheckBanner;
-    return banner ? { ...banner, source: "read" as const } : snapshot().updateStatusBanner;
-  };
   const prepareRetry = async () => {
     const canRetry = () => {
       const liveGateway = context.gateway.snapshot;
@@ -221,7 +217,7 @@ export function renderSidebarUpdateSurface(params: {
         canCallGatewayMethod(context.gateway.snapshot, "update.run", "operator.admin")
       }
       onCheckStatus={canCheck() ? () => context.overlays.refreshUpdateStatus() : undefined}
-      statusBanner={statusBanner()}
+      statusBanner={snapshot().updateStatusBanner}
       watchUpdateProgress={params.watchUpdateProgress}
       canUpdate={canCheck() && canCallGatewayMethod(gateway(), "update.run", "operator.admin")}
       canNativeUpdate={canCallGatewayMethod(gateway(), "update.run", "operator.admin")}

@@ -7,9 +7,11 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { wrapToolWithBeforeToolCallHook } from "../agents/agent-tools.before-tool-call.js";
 import { runCodeModeScriptHeadless, type CodeModeHeadlessResult } from "../agents/code-mode.js";
+import { createAgentPluginRuntimeRefresh } from "../agents/plugin-runtime-refresh.js";
 import { clearToolSearchCatalog } from "../agents/tool-search.js";
 import { jsonResult, type AnyAgentTool } from "../agents/tools/common.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { createScheduledGatewayRunner } from "../gateway/scheduled-run-gateway-context.js";
 import { createCronScriptRuntimeFixture as createCronScriptRuntime } from "./trigger-script.test-helpers.js";
 
 type EvaluatorDeps = Parameters<typeof createCronScriptRuntime>[0];
@@ -84,6 +86,26 @@ function execEvaluator(host: "auto" | "node" | "gateway", node?: string) {
     },
   }).evaluateTrigger;
 }
+
+it("uses the scheduled tool catalog when the turn that queued a trigger has ended", async () => {
+  const schedule = createScheduledGatewayRunner();
+  const turn = createAgentPluginRuntimeRefresh();
+  const evaluate = execEvaluator("gateway");
+  const pending = turn.run(() =>
+    schedule(async () => {
+      await Promise.resolve();
+      return evaluate({
+        ...INPUT,
+        scheduledToolPolicy: { version: 1, mode: "trusted" },
+        toolsAllow: ["exec"],
+        script:
+          'const check = await exec({ command: "printf ready" }); return { fire: false, state: check.aggregated };',
+      });
+    }),
+  );
+  turn.close();
+  await expect(pending).resolves.toEqual({ kind: "evaluated", fire: false, state: "ready" });
+});
 
 function triggerNamespace(entries: Array<[string, unknown]>) {
   return [

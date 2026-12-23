@@ -428,12 +428,14 @@ export function resolveHarnessPreflightFallbackIndex(params: {
   return undefined;
 }
 
-export async function resolveModelFallbackCandidateHarnessAuthPrecheck(
-  params: ModelFallbackRuntimeContext & ModelCandidate & { skipAuthProfileRuntime?: boolean },
-): Promise<{ skipsProviderAuthCooldown: boolean; agentHarnessRuntimeOverride?: string }> {
+type CandidateAuthContext = ModelFallbackRuntimeContext &
+  ModelCandidate & { skipAuthProfileRuntime?: boolean };
+
+export function planFallbackCandidateHarnessAuth(params: CandidateAuthContext) {
   const { agentHarnessRuntimeOverride, explicitAgentRuntime, runtime, runtimeSource } =
     resolveModelFallbackCandidateAgentRuntime(params);
-  const result = (skipsProviderAuthCooldown: boolean) => ({
+  const result = (skipsProviderAuthCooldown: boolean, requiredRuntime?: string) => ({
+    requiredRuntime,
     skipsProviderAuthCooldown,
     agentHarnessRuntimeOverride,
   });
@@ -453,17 +455,28 @@ export async function resolveModelFallbackCandidateHarnessAuthPrecheck(
   ) {
     return result(false);
   }
+  return result(true, runtime);
+}
+
+export async function resolveModelFallbackCandidateHarnessAuthPrecheck(
+  params: CandidateAuthContext,
+): Promise<{ skipsProviderAuthCooldown: boolean; agentHarnessRuntimeOverride?: string }> {
+  const { requiredRuntime: runtime, ...result } = planFallbackCandidateHarnessAuth(params);
+  if (!runtime) {
+    return result;
+  }
+  const { agentHarnessRuntimeOverride } = result;
   await params.prepareAgentHarnessRuntime?.({
     provider: params.provider,
     model: params.model,
     agentHarnessRuntimeOverride,
   });
   if (getRegisteredAgentHarness(runtime)) {
-    return result(true);
+    return result;
   }
   const cliRuntime = normalizeOptionalString(runtime);
   if (cliRuntime && (isCliRuntimeAlias(cliRuntime) || isCliProvider(cliRuntime, params.cfg))) {
-    return result(true);
+    return result;
   }
   throw new MissingAgentHarnessError(runtime);
 }

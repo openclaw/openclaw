@@ -16,6 +16,7 @@ import {
   type OpenClawIdTunnelPrincipal,
 } from "../openclaw-id/tunnel-principal.js";
 import { invalidateOperatorRolePolicy } from "../operator-role-policy.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { dispatchProfile } from "../server/client-fixtures.test-support.js";
@@ -25,14 +26,11 @@ import { prepareSkillLibrarySessionCreation } from "../skill-library-session.js"
 const temps = useSessionStoreTempDirs(afterAll, "linked-owner-library-");
 const OWNER: OpenClawIdTunnelPrincipal = { kind: "owner", peerKey: `iroh:${"3c".repeat(32)}` };
 const cfg: OpenClawConfig = {
-  gateway: {
-    roles: {
-      default: "talker",
-      definitions: {
-        talker: { scopes: ["operator.talk"], agents: [], sessions: { others: "none" } },
-      },
-    },
-  },
+  gateway: gatewayWithRole("talker", {
+    scopes: ["operator.talk"],
+    agents: [],
+    sessions: { others: "none" },
+  }),
 };
 let stateDir: string | undefined;
 

@@ -1824,8 +1824,15 @@ function resolveIssueRelationshipPages(nodes) {
 }
 
 function resolveSourceWorkflowRuns(source, nodes, requiredReferences) {
-  const candidates = new Set();
+  const candidates = new Map();
   const required = new Set([...requiredReferences, ...source.pullRequests]);
+  function candidate(number, repository) {
+    if (candidates.has(number) && candidates.get(number) !== repository) {
+      required.add(number);
+    }
+    candidates.set(number, repository);
+    return " ";
+  }
   for (const commit of source.activeCommits) {
     if (commit.isRevert) {
       continue;
@@ -1833,25 +1840,35 @@ function resolveSourceWorkflowRuns(source, nodes, requiredReferences) {
     const message = `${commit.subject}\n${commit.body}`;
     // Mask only explicitly labelled, unqualified occurrences. The same number
     // anywhere else remains an issue/PR requirement, even in a different commit.
-    const remaining = message.replace(
-      /(?<![A-Za-z0-9_])(?:CI(?:[ \t]+run)?|Actions[ \t]+run|workflow[ \t]+run)[ \t]+#([1-9]\d*)(?![A-Za-z0-9_])/gi,
-      (_match, number) => {
-        candidates.add(Number(number));
-        return " ";
-      },
-    );
+    const remaining = message
+      .replace(
+        /\[public validation run #([1-9]\d*)\]\(https:\/\/github\.com\/([a-zA-Z0-9-]+\/openclaw)\/actions\/runs\/\1\)/g,
+        (match, number, repository) =>
+          repository === repo || !Number.isSafeInteger(Number(number))
+            ? match
+            : candidate(Number(number), repository),
+      )
+      .replace(
+        /(?<![A-Za-z0-9_])(?:CI(?:[ \t]+run)?|Actions[ \t]+run|workflow[ \t]+run)[ \t]+#([1-9]\d*)(?![A-Za-z0-9_])/gi,
+        (_match, number) => candidate(Number(number), repo),
+      );
     for (const number of referencesIn(remaining)) {
       required.add(number);
     }
   }
   const runs = [];
-  for (const number of candidates) {
+  for (const [number, repository] of candidates) {
     if (!source.references.includes(number) || nodes.has(number) || required.has(number)) {
       continue;
     }
-    const workflowRun = githubApi([`repos/${repo}/actions/runs/${number}`]);
-    if (workflowRun?.id === number && workflowRun.repository?.full_name === repo) {
-      runs.push({ id: number, repository: repo });
+    const runPath = `${repository}/actions/runs/${number}`;
+    const workflowRun = githubApi([`repos/${runPath}`]);
+    if (
+      workflowRun?.id === number &&
+      workflowRun.repository?.full_name === repository &&
+      (repository === repo || workflowRun.html_url === `https://github.com/${runPath}`)
+    ) {
+      runs.push({ id: number, repository });
     }
   }
   const runIds = new Set(runs.map((workflowRun) => workflowRun.id));

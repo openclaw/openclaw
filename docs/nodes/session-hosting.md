@@ -54,7 +54,7 @@ In Control UI New Session, a write-scoped operator chooses a paired device or **
 
 A device is selectable when it is connected, paired, and hosting sessions. Other devices show **Unavailable**; focus or tap the row for the reason.
 
-**Auto** picks an eligible device, trying up to three before work starts. OpenClaw and Codex use the lowest device ID; runtimes that use worker slots prefer the least-loaded host. If none is eligible, the error says why. API callers pass an exact `deviceId` or `autoDevice: true`.
+**Auto** picks an eligible device. If none is eligible, the error says why. API callers pass an exact `deviceId` or `autoDevice: true`.
 
 The selected model's **harness** must also support the device. For OpenAI models on the Codex harness, install the official Codex plugin on the node, not only the Gateway:
 
@@ -90,7 +90,7 @@ Every local exec command can read `toolData`, so never put secrets in it.
 
 ### Capacity and idle workers
 
-Worker slots apply only to runtimes that launch a worker process on the node, not to OpenClaw or Codex sessions. `nodeHost.workerRuns.capacity` defaults to one slot per CPU core. Launches beyond capacity wait up to 10 seconds for a slot. If the node advertises no slots after a failed refresh and does not recover, restart the node host.
+Worker slots apply only to runtimes that launch a worker process on the node, not to OpenClaw or Codex sessions. `nodeHost.workerRuns.capacity` defaults to one slot per CPU core. Launches beyond capacity wait up to 10 seconds for a slot.
 
 After a turn, a node can keep up to two idle workers for up to two minutes so follow-ups start faster. Each uses several hundred MiB of memory. Chat **Stop** cancels active work but does not release an idle worker; use placement Stop or reclaim for that.
 

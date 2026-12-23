@@ -443,22 +443,21 @@ describe("chat composer queue reordering", () => {
     expect(container.textContent).not.toContain("Notify or invite:");
   });
 
-  it("projects applying settings once and preserves the steer affordance", () => {
+  it("lists a send waiting on settings only until the conversation shows it", () => {
     const { container } = renderQueue({
       canAbort: true,
       queue: [
         waiting("a", 1, { queueMode: "steer", sendState: "waiting-model" }),
-        waiting("b", 2, { sendState: "waiting-model" }),
+        waiting("b", 2, { sendState: "waiting-model", sendSubmittedAtMs: 2 }),
       ],
       onQueueSteer: vi.fn(),
     });
 
-    expect(all(container, "global-state")).toHaveLength(1);
-    expect(text(container, "global-state")).toBe(t("chat.queue.states.applyingSettings"));
-    expect(all(container, "state")).toHaveLength(0);
-    const steerButtons = all<HTMLButtonElement>(container, "steer");
-    expect(steerButtons).toHaveLength(2);
-    expect(steerButtons.every((button) => button.disabled)).toBe(true);
+    expect(all(container, "global-state")).toHaveLength(0);
+    expect(all(container, "item").map((row) => row.dataset.chatQueueItem)).toEqual(["a"]);
+    expect(all<HTMLButtonElement>(container, "steer").map((button) => button.disabled)).toEqual([
+      true,
+    ]);
     expect(all(container, "badge--steered")).toHaveLength(1);
   });
 

@@ -4,6 +4,7 @@ import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { registerListener } from "../shared/listeners.js";
 import { hasErrnoCode } from "./errno.js";
 import { formatErrorMessage } from "./errors.js";
+import { readProcessClockNs } from "./process-clock.js";
 import { normalizeSqliteNumber, readFiniteSqliteNumber } from "./sqlite-number.js";
 import {
   readSqliteReaderDiagnosticsForPath,
@@ -131,7 +132,7 @@ function readCheckpointResult(row: Record<string, SQLOutputValue> | undefined) {
 const MAX_RECENT_CHECKPOINTS = 32;
 const recentCheckpoints = resolveGlobalSingleton(
   Symbol.for("openclaw.sqliteRecentCheckpoints"),
-  () => [] as { start: number; end: number }[],
+  (): { start: number; end: number }[] => [],
 );
 
 export function sqliteWalCheckpointOverlapMs(posted: number, received: number): number | undefined {
@@ -209,7 +210,7 @@ export function createSqliteWalCheckpoint(
       error: formatErrorMessage(error),
     };
     snapshot = {
-      observedAtNs: process.hrtime.bigint(),
+      observedAtNs: readProcessClockNs(),
       lastCompletedAtNs: snapshot?.lastCompletedAtNs,
       health: options.databasePath
         ? observeSqliteWalCheckpointHealth(options.databasePath, failed)
@@ -226,7 +227,7 @@ export function createSqliteWalCheckpoint(
     row: Record<string, SQLOutputValue> | undefined,
     quiet: boolean,
   ): boolean => {
-    const observedAtNs = process.hrtime.bigint();
+    const observedAtNs = readProcessClockNs();
     const observation = checkpointObservation();
     let busy: boolean;
     let sizeError: unknown;

@@ -1,12 +1,9 @@
 /* @vitest-environment jsdom */
-import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { useMockCleanup } from "../test-helpers/mock-cleanup.ts";
 import { observeLinkReaderInline } from "./link-reader-mutations.ts";
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ clearBody: true, unstubGlobals: true });
 
 it("shares provider observation and preserves retained records during a removal batch", async () => {
   const created = vi.spyOn(globalThis, "MutationObserver").mock.instances;
