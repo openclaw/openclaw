@@ -130,10 +130,12 @@ suite.define(() => {
     });
   });
 
-  it.each(["first visit", "saved copy of a running chat"] as const)(
-    "shows a preload that lands before the opening reply: %s",
+  it.each(["first visit", "saved copy of a running chat", "longer saved copy"] as const)(
+    "keeps every message when a preload lands before the opening reply: %s",
     async (visit) => {
-      const running = visit !== "first visit";
+      const running = visit === "saved copy of a running chat";
+      // Without a cursor, both replies are pages that start after the oldest saved message.
+      const longer = visit === "longer saved copy";
       const reportKey = "agent:main:weekly-report";
       const workKey = "agent:main:workspace";
       const workspace = createControlUiSessionRow(workKey, "Workspace", 2);
@@ -149,9 +151,16 @@ suite.define(() => {
         sessionId: report.sessionId,
         sessionInfo,
         messages,
-        deltaCursor,
+        ...(longer ? {} : { deltaCursor }),
         completeSnapshot: true,
         hasMore: false,
+        totalMessages: messages.length,
+      });
+      const tailPage = (messages: unknown[]) => ({
+        ...page(messages.slice(1), "", report),
+        completeSnapshot: false,
+        hasMore: true,
+        nextOffset: messages.length - 1,
         totalMessages: messages.length,
       });
       await suite.withPage(createControlUiE2eContextOptions(), async ({ page: tab }) => {
@@ -170,7 +179,7 @@ suite.define(() => {
         await pane.getByText("Workspace ready.").waitFor();
         const row = { ...report, updatedAt: 5, lastActivityAt: Date.now() + 60_000 };
         const current = running ? { ...row, hasActiveRun: true, status: "running" } : row;
-        if (running) {
+        if (visit !== "first visit") {
           await link(reportKey).click();
           await pane.getByText("Saved answer").waitFor();
           await link(workKey).click();
@@ -192,7 +201,9 @@ suite.define(() => {
                   messageSeq: message["__openclaw"].seq,
                 })),
               }
-            : page(messages, cursor, current);
+            : longer
+              ? tailPage(messages)
+              : page(messages, cursor, current);
         const target = { sessionKey: reportKey };
         const reads = (await gateway.getRequests("chat.history", target)).length;
         await gateway.deferNext("chat.history", target);
@@ -208,7 +219,12 @@ suite.define(() => {
           "chat.history",
           reply([...saved, preloaded], "preload-cursor"),
         );
-        await pane.getByText("Preloaded question").waitFor();
+        if (longer) {
+          // Hold any refetch of the oldest message, so losing it cannot be repaired unseen.
+          await gateway.deferNext("chat.history", target);
+        } else {
+          await pane.getByText("Preloaded question").waitFor();
+        }
 
         await gateway.setMethodResponse(
           "chat.startup",

@@ -38,8 +38,11 @@ export abstract class ChatPaneSnapshotHydration extends ChatPaneReplyNavigation 
       }
       return;
     }
-    applyChatCacheSnapshot(state, { ...history.snapshot, deltaCursor: undefined });
-    this.syncSessionReactions();
+    // A page can be shorter than the saved copy, which only the opening read may reconcile.
+    if (state.chatMessages.length === 0) {
+      applyChatCacheSnapshot(state, { ...history.snapshot, deltaCursor: undefined });
+      this.syncSessionReactions();
+    }
   }
 
   protected hydrateStoredChatSnapshot(
