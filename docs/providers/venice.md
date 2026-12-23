@@ -11,16 +11,16 @@ run with no logging, plus anonymized proxy access to Claude, GPT, Gemini, and
 Grok. Follow [OpenAI-compatible providers](/providers/openai-compatible) for
 install, auth, and config; Venice-specific values are below.
 
-| Property        | Value                                    |
-| --------------- | ---------------------------------------- |
-| Provider id     | `venice`                                 |
-| Package         | `@openclaw/venice-provider`              |
-| Auth env var    | `VENICE_API_KEY` (format `vapi_...`)     |
-| Onboarding flag | `--auth-choice venice-api-key`           |
-| Direct CLI flag | `--venice-api-key <key>`                 |
-| API             | OpenAI-compatible (`openai-completions`) |
-| Base URL        | `https://api.venice.ai/api/v1`           |
-| Default model   | `venice/zai-org-glm-4.7`                 |
+| Property        | Value                                        |
+| --------------- | -------------------------------------------- |
+| Provider id     | `venice`                                     |
+| Package         | `@openclaw/venice-provider`                  |
+| Auth env var    | `VENICE_API_KEY` (format `vapi_...`)         |
+| Onboarding flag | `--auth-choice venice-api-key`               |
+| Direct CLI flag | `--venice-api-key <key>`                     |
+| API             | OpenAI-compatible (`openai-completions`)     |
+| Base URL        | `https://api.venice.ai/api/v1`               |
+| Default model   | `venice/deepseek-v4-1-flash-1017-uncensored` |
 
 Create a key at [venice.ai](https://venice.ai) under **Settings > API Keys >
 Create new key**. Interactive onboarding reuses an existing `VENICE_API_KEY`,
@@ -44,7 +44,7 @@ processes the request. Use Private models when full privacy is required.
 
 | Use case               | Model                                  |
 | ---------------------- | -------------------------------------- |
-| General chat (default) | `zai-org-glm-4.7`                      |
+| General chat (default) | `deepseek-v4-1-flash-1017-uncensored`  |
 | Best overall quality   | `claude-opus-5` (anonymized)           |
 | Privacy + coding       | `qwen3-coder-480b-a35b-instruct-turbo` |
 | Fast + cheap           | `google-gemma-4-31b-it`                |
@@ -53,18 +53,19 @@ processes the request. Use Private models when full privacy is required.
 
 Private models:
 
-| Model ID                               | Name                        | Context | Notes                       |
-| -------------------------------------- | --------------------------- | ------- | --------------------------- |
-| `zai-org-glm-5-2`                      | GLM 5.2                     | 1M      | Recommended, coding         |
-| `zai-org-glm-4.7`                      | GLM 4.7                     | 198k    | Private reasoning           |
-| `venice-uncensored-1-2`                | Venice Uncensored 1.2       | 128k    | Most uncensored, vision     |
-| `google-gemma-4-31b-it`                | Google Gemma 4 31B Instruct | 256k    | Recommended, vision         |
-| `kimi-k2-6`                            | Kimi K2.6                   | 256k    | Recommended, coding, vision |
-| `deepseek-v3.2`                        | DeepSeek V3.2               | 160k    | Recommended, reasoning      |
-| `qwen3-235b-a22b-thinking-2507`        | Qwen3 235B Thinking         | 128k    | Default reasoning           |
-| `qwen3-coder-480b-a35b-instruct-turbo` | Qwen3 Coder 480B Turbo      | 256k    | Default coding              |
-| `qwen3-vl-235b-a22b`                   | Qwen3 VL 235B               | 128k    | Default vision              |
-| `grok-4-5`                             | Grok 4.5                    | 500k    | Recommended, coding, vision |
+| Model ID                               | Name                                | Context | Notes                       |
+| -------------------------------------- | ----------------------------------- | ------- | --------------------------- |
+| `deepseek-v4-1-flash-1017-uncensored`  | DeepSeek V4.1 Flash 1017 Uncensored | 1M      | Default, uncensored, vision |
+| `zai-org-glm-5-2`                      | GLM 5.2                             | 1M      | Recommended, coding         |
+| `zai-org-glm-4.7`                      | GLM 4.7                             | 198k    | Private reasoning           |
+| `venice-uncensored-1-2`                | Venice Uncensored 1.2               | 128k    | Most uncensored, vision     |
+| `google-gemma-4-31b-it`                | Google Gemma 4 31B Instruct         | 256k    | Recommended, vision         |
+| `kimi-k2-6`                            | Kimi K2.6                           | 256k    | Recommended, coding, vision |
+| `deepseek-v3.2`                        | DeepSeek V3.2                       | 160k    | Recommended, reasoning      |
+| `qwen3-235b-a22b-thinking-2507`        | Qwen3 235B Thinking                 | 128k    | Default reasoning           |
+| `qwen3-coder-480b-a35b-instruct-turbo` | Qwen3 Coder 480B Turbo              | 256k    | Default coding              |
+| `qwen3-vl-235b-a22b`                   | Qwen3 VL 235B                       | 128k    | Default vision              |
+| `grok-4-5`                             | Grok 4.5                            | 500k    | Recommended, coding, vision |
 
 Anonymized models:
 
