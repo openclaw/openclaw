@@ -7,7 +7,11 @@ import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { serveControlUiStartupRequest } from "../../../src/gateway/control-ui-availability.js";
 import { inlineControlUiStatusSidebar } from "../../config/control-ui-status-sidebar.ts";
-import { pauseVirtualClock, type ControlUiE2eServer } from "../test-helpers/control-ui-e2e.ts";
+import {
+  controlUiBundledSettingsStorageKey,
+  pauseVirtualClock,
+  type ControlUiE2eServer,
+} from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const indexHtmlPath = path.resolve(
@@ -77,6 +81,13 @@ async function startRegisteredElementFixture(): Promise<ControlUiE2eServer> {
     baseUrl: `http://127.0.0.1:${address.port}/`,
     close: promisify(server.close.bind(server)),
   };
+}
+
+async function seedAbsolutely(page: Page, themeMode: "dark" | "light") {
+  await page.addInitScript(({ key, value }) => localStorage.setItem(key, value), {
+    key: controlUiBundledSettingsStorageKey(registeredElementSuite.server.baseUrl),
+    value: JSON.stringify({ theme: "absolutely", themeMode }),
+  });
 }
 
 async function preparePage(page: Page): Promise<void> {
@@ -161,12 +172,7 @@ registeredElementSuite.define(() => {
         path.join(path.dirname(indexHtmlPath), "public/themes/absolutely.css"),
       );
       await registeredElementSuite.withPage(pageOptions, async ({ page }) => {
-        await page.addInitScript((mode) => {
-          localStorage.setItem(
-            "openclaw.control.settings.v1",
-            JSON.stringify({ theme: "absolutely", themeMode: mode }),
-          );
-        }, themeMode);
+        await seedAbsolutely(page, themeMode);
         await page.route("**/themes/absolutely.css", (route) =>
           route.fulfill({ contentType: "text/css", body: palette }),
         );
@@ -198,12 +204,7 @@ registeredElementSuite.define(() => {
   it("keeps the desktop rail in place when the download stalls", async () => {
     await registeredElementSuite.withPage(pageOptions, async ({ page }) => {
       await preparePage(page);
-      await page.addInitScript(() => {
-        localStorage.setItem(
-          "openclaw.control.settings.v1",
-          JSON.stringify({ theme: "absolutely", themeMode: "dark" }),
-        );
-      });
+      await seedAbsolutely(page, "dark");
       await page.route("**/themes/absolutely.css*", (route) =>
         route.fulfill({
           contentType: "text/css",

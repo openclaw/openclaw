@@ -4,7 +4,9 @@ import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
@@ -28,11 +30,13 @@ import okhttp3.mockwebserver.RecordedRequest
 import java.net.InetAddress
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+import javax.net.ssl.SSLSocketFactory
 
 /** Real WebSocket framing shared by runtime fixtures; domain responses remain with each test. */
 internal class GatewayWireTestServer(
   private val onConnection: (Int) -> Unit = {},
   private val httpResponse: (RecordedRequest) -> MockResponse = { MockResponse().setResponseCode(404) },
+  tls: SSLSocketFactory? = null,
   private val prepareResponse: (GatewayWireRequest) -> suspend () -> Unit,
 ) {
   private val json = Json { ignoreUnknownKeys = true }
@@ -45,21 +49,27 @@ internal class GatewayWireTestServer(
   val endpoint: GatewayEndpoint
 
   init {
+    if (tls != null) server.useHttps(tls, false)
     server.dispatcher =
       object : Dispatcher() {
         override fun dispatch(request: RecordedRequest): MockResponse {
           if (!request.getHeader("Upgrade").equals("websocket", ignoreCase = true)) return httpResponse(request)
           val number = sequence.incrementAndGet()
           onConnection(number)
-          return MockResponse().withWebSocketUpgrade(listener(number))
+          return MockResponse().withWebSocketUpgrade(listener(number, request))
         }
       }
     server.start(InetAddress.getByName("127.0.0.1"), 0)
-    endpoint = GatewayEndpoint.manual("127.0.0.1", server.port)
+    endpoint = GatewayEndpoint.manual(if (tls == null) "127.0.0.1" else "localhost", server.port, tlsEnabled = tls != null)
   }
 
-  private fun listener(number: Int) =
-    object : WebSocketListener() {
+  private fun listener(
+    number: Int,
+    upgrade: RecordedRequest,
+  ): WebSocketListener {
+    return object : WebSocketListener() {
+      private val closed = CompletableDeferred<Unit>()
+
       override fun onOpen(
         webSocket: WebSocket,
         response: Response,
@@ -81,6 +91,8 @@ internal class GatewayWireTestServer(
             method = frame.getValue("method").jsonPrimitive.content,
             params = frame["params"] as? JsonObject ?: JsonObject(emptyMap()),
             socket = webSocket,
+            upgrade = upgrade,
+            closed = closed,
           )
         val respond = prepareResponse(request)
         // Capture arrival-time state before dispatch; held replies stay independent.
@@ -98,6 +110,22 @@ internal class GatewayWireTestServer(
         }
       }
 
+      override fun onClosed(
+        webSocket: WebSocket,
+        code: Int,
+        reason: String,
+      ) {
+        closed.complete(Unit)
+      }
+
+      override fun onFailure(
+        webSocket: WebSocket,
+        t: Throwable,
+        response: Response?,
+      ) {
+        closed.complete(Unit)
+      }
+
       override fun onClosing(
         webSocket: WebSocket,
         code: Int,
@@ -106,6 +134,7 @@ internal class GatewayWireTestServer(
         webSocket.close(code, reason)
       }
     }
+  }
 
   suspend fun close() {
     try {
@@ -124,6 +153,8 @@ internal class GatewayWireRequest(
   val method: String,
   val params: JsonObject,
   val socket: WebSocket,
+  val upgrade: RecordedRequest,
+  val closed: Deferred<Unit>,
 ) {
   fun reply(payload: String): Boolean = socket.send("""{"type":"res","id":$id,"ok":true,"payload":$payload}""")
 

@@ -6,6 +6,7 @@ const inProgressPrompt = "Run the migration and report the row count.";
 
 const activePrompt = vi.hoisted(() => vi.fn<(key: string) => string | undefined>());
 const forkLatestTurn = vi.hoisted(() => vi.fn());
+const selectHarness = vi.hoisted(() => vi.fn(() => ({ id: "embedded", label: "Embedded" })));
 const nativeOwnership = vi.hoisted(() => ({
   current: undefined as { modelRef: { provider: string; model: string } } | undefined,
 }));
@@ -48,8 +49,8 @@ vi.mock("./harness/runtime-plugin.js", async (importOriginal) => ({
 }));
 vi.mock("./harness/selection.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./harness/selection.js")>()),
-  selectAgentHarness: () => ({ id: "embedded", label: "Embedded" }),
-  selectAgentHarnessForPreparedModelProviders: () => ({ id: "embedded", label: "Embedded" }),
+  selectAgentHarness: selectHarness,
+  selectAgentHarnessForPreparedModelProviders: selectHarness,
 }));
 vi.mock("./session-side-fork-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./session-side-fork-runtime.js")>()),
@@ -71,15 +72,30 @@ vi.mock("./session-side-fork-runtime.js", async (importOriginal) => ({
     runtimeAuthPreparation: { attempts: [] },
     ...(nativeOwnership.current ? { nativeOwnership: nativeOwnership.current } : {}),
   }),
+  prepareSideForkHarnessToolPolicies: async () => ({}),
+  resolveSideForkPreparedRuntimeAuth: async ({ model }: { model: unknown }) => ({
+    plan: {},
+    model,
+  }),
   recordSideForkUsage: async () => {},
 }));
 
+const { createTestOperatorAuthority } = await import("./admitted-run-context.test-support.js");
 const { runSessionSideFork, SideQuestionUnavailableError } = await import("./session-side-fork.js");
 const { SessionForkNoContextError } = await import("./session-fork-run.js");
 const { resolveEmbeddedCliBackendDispatchEligibilityAsync } =
   await import("./embedded-agent-runner/cli-backend-dispatch-eligibility.js");
 
-const sideQuestion = (cfg: OpenClawConfig = {}) =>
+const sideQuestion = (
+  cfg: OpenClawConfig = {},
+  overrides: Pick<
+    Parameters<typeof runSessionSideFork>[0],
+    "operatorAuthority" | "assertCurrent" | "sideForkHistory"
+  > &
+    Partial<
+      Pick<Parameters<typeof runSessionSideFork>[0], "owner" | "prompt" | "optionalTools">
+    > = {},
+) =>
   runSessionSideFork({
     owner: "btw",
     prompt: { sideQuestion: "what is it doing?" },
@@ -96,9 +112,41 @@ const sideQuestion = (cfg: OpenClawConfig = {}) =>
     isNewSession: false,
     resolvedThinkLevel: "off",
     resolvedReasoningLevel: "off",
+    ...overrides,
   });
 
 describe("runSessionSideFork", () => {
+  it("releases the operator hold when side question admission fails", async () => {
+    const release = vi.fn();
+    const retain = vi.fn(() => release);
+    const expired = new Error("Source ended before admission");
+    const runSideQuestion = vi.fn(async () => ({ text: "unexpected" }));
+    const harness = { id: "fixture", label: "Fixture", runSideQuestion };
+    selectHarness.mockReturnValueOnce(harness).mockReturnValueOnce(harness);
+    try {
+      await expect(
+        sideQuestion(
+          {},
+          {
+            operatorAuthority: createTestOperatorAuthority({
+              profileId: "reviewer",
+              scopes: [],
+              retain,
+            }),
+            assertCurrent() {
+              throw expired;
+            },
+          },
+        ),
+      ).rejects.toThrow(expired);
+      expect(runSideQuestion).not.toHaveBeenCalled();
+      expect(retain).toHaveBeenCalledOnce();
+      expect(release).toHaveBeenCalledOnce();
+    } finally {
+      selectHarness.mockReset();
+    }
+  });
+
   it("reads the running turn's prompt by session key and appends it after the question frame", async () => {
     activePrompt.mockImplementation((key) => (key === sessionKey ? inProgressPrompt : undefined));
     forkLatestTurn.mockResolvedValue({ status: "settled", value: { text: "It is migrating." } });
@@ -106,12 +154,25 @@ describe("runSessionSideFork", () => {
     await expect(sideQuestion()).resolves.toEqual({ text: "It is migrating." });
 
     expect(activePrompt).toHaveBeenCalledWith(sessionKey);
+    expect(forkLatestTurn.mock.lastCall?.[0]?.sideForkHistory).toBe("full");
     const prompt: string = forkLatestTurn.mock.calls[0]?.[0]?.prompt;
     expect(prompt).toContain(`<in_progress_request>\n${inProgressPrompt}\n</in_progress_request>`);
     expect(prompt.indexOf("<in_progress_request>")).toBeLessThan(
       prompt.indexOf("what is it doing?"),
     );
   });
+
+  it.each([undefined, "recent"] as const)(
+    "passes the plugin fork history option %s through unchanged",
+    async (sideForkHistory) => {
+      forkLatestTurn.mockResolvedValueOnce({ status: "settled", value: { text: "Review." } });
+      await sideQuestion(
+        {},
+        { owner: "plugin:reviewer", prompt: "Review the work.", sideForkHistory },
+      );
+      expect(forkLatestTurn.mock.lastCall?.[0]?.sideForkHistory).toBe(sideForkHistory);
+    },
+  );
 
   it("forks with the auth selection the runtime resolved, not the raw session override", async () => {
     activePrompt.mockReturnValue(undefined);

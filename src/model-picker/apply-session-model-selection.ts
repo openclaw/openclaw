@@ -28,6 +28,7 @@ import { resolveContextTokens } from "../auto-reply/reply/model-selection-contex
 import { refreshQueuedFollowupSession } from "../auto-reply/reply/queue.js";
 import { hasPendingFollowupQueueWork } from "../auto-reply/reply/queue/state.js";
 import { persistReplySessionEntry } from "../auto-reply/reply/session-entry-persistence.js";
+import type { MsgContext } from "../auto-reply/templating.js";
 import type { ThinkLevel } from "../auto-reply/thinking.shared.js";
 import { resolveCollapsedSessionAuthPinSource } from "../config/sessions/auth-profile-override-provenance.js";
 import {
@@ -39,6 +40,10 @@ import { composeSessionSourceAssertion } from "../config/sessions/session-source
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { triggerSessionPatchHook } from "../gateway/session-patch-hooks.js";
+import {
+  resolveSessionChannelModelRef,
+  shouldClearSessionModelPin,
+} from "../gateway/session-utils-model-selection.js";
 import { resolveSessionWorkerPlacementContext } from "../gateway/session-worker-placement-context.js";
 import { resolveDevicePlacementRuntimeSwitchError } from "../gateway/worker-environments/device-placement-eligibility.js";
 import {
@@ -91,6 +96,7 @@ export type ApplySessionModelSelectionParams = {
 };
 
 export type InternalApplySessionModelSelectionParams = ApplySessionModelSelectionParams & {
+  ctx?: MsgContext;
   operatorAuthority?: AdmittedRunOperatorAuthority;
   nativeCommitValidation?: true;
 };
@@ -136,6 +142,7 @@ function rejectNotAllowed(provider: string, model: string): ApplySessionModelSel
 
 export async function applySessionModelSelectionInternal(
   params: InternalApplySessionModelSelectionParams,
+  source: "sdk" | "command" = "sdk",
 ): Promise<ApplySessionModelSelectionResult> {
   const startingStoreEntry = params.sessionStore[params.sessionKey];
   const startingEntry = params.storePath
@@ -173,7 +180,7 @@ export async function applySessionModelSelectionInternal(
         : undefined,
       agentId: params.agentId,
     });
-  const selectedRef = resetToDefault
+  const configuredRef = resetToDefault
     ? resolveOperatorModelDefault({
         cfg: params.cfg,
         agentId: params.agentId,
@@ -182,6 +189,14 @@ export async function applySessionModelSelectionInternal(
         allows: policy.allows,
       })
     : params.request;
+  const selectedRef = resetToDefault
+    ? (resolveSessionChannelModelRef({
+        ...params,
+        entry: startingEntry,
+        agentPolicy: policy,
+        operatorPolicy: operatorAuthority?.modelPolicy,
+      }) ?? configuredRef)
+    : configuredRef;
   const validateOperatorSelection = () => {
     try {
       assertOperatorModelAllowed(operatorAuthority, selectedRef);
@@ -191,7 +206,7 @@ export async function applySessionModelSelectionInternal(
     }
   };
   const operatorError = validateOperatorSelection();
-  if (operatorError || !selectedRef) {
+  if (operatorError || !selectedRef || !configuredRef) {
     return {
       status: "rejected",
       reason: "not-allowed",
@@ -212,6 +227,7 @@ export async function applySessionModelSelectionInternal(
       (params.defaultModel !== undefined &&
         normalizedModelKey === modelKey(params.defaultProvider, params.defaultModel)),
   };
+  request.isDefault = shouldClearSessionModelPin(request, startingEntry, params);
   if (!resetToDefault && !policy.allows(request)) {
     return rejectNotAllowed(request.provider, request.model);
   }
@@ -450,7 +466,7 @@ export async function applySessionModelSelectionInternal(
     (!request.isDefault || params.stickyModelSelectionTarget)
       ? persistStickyModelSelectionBestEffort({
           agentId: params.agentId,
-          model: effectiveModelRef,
+          model: `${configuredRef.provider}/${configuredRef.model}`,
           target: params.stickyModelSelectionTarget ?? "effective",
         })
       : undefined;
@@ -470,6 +486,7 @@ export async function applySessionModelSelectionInternal(
     if (target) {
       refreshQueuedFollowupSession({
         target,
+        explicitModelSelection: source === "command",
         nextProvider: provider,
         nextModel: model,
         nextRouteResolution: "resolved",

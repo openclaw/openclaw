@@ -113,6 +113,22 @@ export function readScheduledMemoryParent(
   return memoryParentOf(run ? contextsByRun.get(run)?.resources.memory : undefined);
 }
 
+export function readScheduledOwnerRun(
+  run: OperationalRunInstanceRef | undefined,
+): { creatorSessionKey?: string } | undefined {
+  const context = run ? contextsByRun.get(run) : undefined;
+  if (!context?.authority.owner) {
+    return undefined;
+  }
+  const { principal, authority } = context;
+  if (principal.kind === "parent" && principal.requester.kind !== "unknown") {
+    return { creatorSessionKey: principal.parent.sessionKey };
+  }
+  return principal.kind === "operator" && authority.admissionSource === "operator-schedule"
+    ? {}
+    : undefined;
+}
+
 export function resolveScheduledRunMemoryReceipt(
   result: ScheduledExecutionContextResult,
 ): ScheduledMemoryParent | undefined {

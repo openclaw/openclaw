@@ -1,3 +1,4 @@
+import type { Faro } from "@grafana/faro-web-sdk";
 import { expect, it } from "vitest";
 import { waitForControlUiDocument } from "../../../src/commands/control-ui-handoff.js";
 import { reserveTestPortListener } from "../../../src/test-utils/port-claims.ts";
@@ -143,6 +144,9 @@ function findSendTrace(spans: CapturedSpan[], traceId: string) {
 
 suite.define(() => {
   it("traces a Send from Enter through the Gateway, the reply wait, aborts and a reconnect", async () => {
+    const observationStartedAt = Date.now();
+    let ackReadyAtMs: number | undefined;
+    let injectedErrorAtMs: number | undefined;
     await suite.withPage(
       { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
       async ({ page }) => {
@@ -181,6 +185,10 @@ suite.define(() => {
         const { pane, composer } = chatControls(page);
         const replies = pane.locator(".chat-bubble").getByText("pong", { exact: true });
         await replies.first().waitFor({ timeout: 60_000 });
+        // Gateway readiness does not wait for the optional tracing runtime to load.
+        await page.waitForFunction(() =>
+          Boolean((window as Window & { faro?: Faro }).faro?.api.getOTEL()),
+        );
 
         holdProbes = true;
         await page.evaluate(() => window.dispatchEvent(new Event("online")));
@@ -188,8 +196,11 @@ suite.define(() => {
         await composer.fill(prompt);
         await composer.press("Enter");
         const releaseSendAck = await sendAck.promise;
+        ackReadyAtMs = Date.now();
         await Promise.all([
-          page.waitForEvent("pageerror"),
+          page.waitForEvent("pageerror").then(() => {
+            injectedErrorAtMs = Date.now();
+          }),
           page.evaluate(
             ({ message, busyMs }) => {
               setTimeout(() => {
@@ -219,7 +230,59 @@ suite.define(() => {
         )!.traceId!;
         await expect
           .poll(() => findSendTrace(receiver.capturedSpans, errorTraceId), { timeout: 30_000 })
-          .toBeDefined();
+          .toBeDefined()
+          .catch((error: unknown) => {
+            const errors = receiver.capturedLogRecords.filter((record) => record.body === "Error");
+            const sendRpcs = receiver.capturedSpans.filter(
+              (span) => span.name === "gateway.rpc chat.send",
+            );
+            const traceIds = new Set(
+              [
+                errorTraceId,
+                ...errors.slice(0, 8).map((record) => record.traceId),
+                ...sendRpcs.slice(-8).map((span) => span.traceId),
+              ].filter(
+                (traceId): traceId is string => typeof traceId === "string" && traceId.length > 0,
+              ),
+            );
+            const spans = receiver.capturedSpans.filter(
+              (span) =>
+                traceIds.has(span.traceId ?? "") &&
+                (span.name === "ui.keydown" ||
+                  span.name === "ui.click" ||
+                  span.name === "gateway.rpc chat.send" ||
+                  span.name === "ui.chat.reply" ||
+                  span.name.startsWith("openclaw.gateway.rpc")),
+            );
+            process.stderr.write(
+              `${JSON.stringify({
+                traceJoinFailure: {
+                  pageClosed: page.isClosed(),
+                  elapsedMs: Date.now() - observationStartedAt,
+                  ackReadyAtMs,
+                  injectedErrorAtMs,
+                  errorTraceId,
+                  errorLogCount: errors.length,
+                  errors: errors.slice(0, 8).map((record) => ({
+                    traceId: record.traceId,
+                    spanId: record.spanId,
+                    complete: Boolean(findSendTrace(receiver.capturedSpans, record.traceId)),
+                  })),
+                  relevantSpanCount: spans.length,
+                  spans: spans.slice(-96).map((span) => ({
+                    name: span.name,
+                    traceId: span.traceId,
+                    spanId: span.spanId,
+                    parentSpanId: span.parentSpanId,
+                    startTimeMs: span.startTimeMs,
+                    endTimeMs: span.endTimeMs,
+                  })),
+                  recent: receiver.recentTraceSummary(),
+                },
+              })}\n`,
+            );
+            throw error;
+          });
         const { interaction, rpc, server, reply } = findSendTrace(
           receiver.capturedSpans,
           errorTraceId,

@@ -15,6 +15,7 @@ import {
   rmdirSync,
   rmSync,
 } from "node:fs";
+import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { performance } from "node:perf_hooks";
@@ -195,7 +196,30 @@ function recordLifetime(context, anchor) {
     .run(anchor.path, ...identityValues(anchor), path, ...identityValues(file));
 }
 
-function createDependencyLifetime(anchor, creatorPid) {
+function localLease(anchor) {
+  return join(anchor.path, ".pr-bootstrap", "lifetime");
+}
+
+class CacheDeviceChanged extends Error {}
+
+function createDependencyLifetime(anchor, creatorPid, localCleanup) {
+  try {
+    return createLedgerLifetime(anchor, creatorPid);
+  } catch (error) {
+    if (!localCleanup || !(error instanceof CacheDeviceChanged)) {
+      throw error;
+    }
+    assertAnchor(anchor);
+    const path = localLease(anchor);
+    closeSync(openSync(path, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600));
+    console.error(
+      "PR dependency cache device changed; using installed dependencies only. To restore the cache, see scripts/pr dependency-cache-recover.",
+    );
+    return path;
+  }
+}
+
+function createLedgerLifetime(anchor, creatorPid) {
   const cache = dependencyCacheRoot();
   return withDependencyCacheLock(cache, (lock) => {
     assertAnchor(anchor);
@@ -214,7 +238,13 @@ function createDependencyLifetime(anchor, creatorPid) {
 }
 
 function registerDependencyLifetime(anchor) {
-  return withDependencyCacheLock(dependencyCacheRoot(), (lock) => {
+  if (process.env.OPENCLAW_PR_LIFETIME_FILE === localLease(anchor)) {
+    if (!same(physicalFile(localLease(anchor)), fstatSync(7, { bigint: true }))) {
+      throw new Error("PR lifetime descriptor changed");
+    }
+    return;
+  }
+  withDependencyCacheLock(dependencyCacheRoot(), (lock) => {
     assertAnchor(anchor);
     const context = ledger(lock);
     transaction(context, () => {
@@ -470,14 +500,27 @@ function assertLedgerOwner(context) {
     throw new Error("PR dependency hold ledger layout differs; retain installations");
   }
   const owner = context.db.prepare("SELECT * FROM owner WHERE id = 1").get();
+  const { cacheIdentity, file } = context;
+  const mismatch = "PR dependency ledger owner differs; retain installations";
   if (
     !owner ||
-    !rowMatches(owner, "cache_", context.cacheIdentity) ||
-    !rowMatches(owner, "db_", context.file) ||
     context.db.prepare("PRAGMA user_version").get().user_version !== 0 ||
     context.db.prepare("PRAGMA foreign_keys").get().foreign_keys !== 1
   ) {
-    throw new Error("PR dependency ledger owner differs; retain installations");
+    throw new Error(mismatch);
+  }
+  if (!rowMatches(owner, "cache_", cacheIdentity) || !rowMatches(owner, "db_", file)) {
+    const dev = owner.cache_dev;
+    if (
+      /^[0-9]+$/.test(dev) &&
+      dev === owner.db_dev &&
+      cacheIdentity.dev === file.dev &&
+      rowMatches(owner, "cache_", { ...cacheIdentity, dev }) &&
+      rowMatches(owner, "db_", { ...file, dev })
+    ) {
+      throw new CacheDeviceChanged(`${mismatch}. See scripts/pr dependency-cache-recover.`);
+    }
+    throw new Error(mismatch);
   }
 }
 
@@ -1681,19 +1724,7 @@ export function releaseFinishedAnchor(reviewed) {
   }
   if (snapshot.lifetime) {
     const row = snapshot.lifetime;
-    const checked = processLifetime("retire", {
-      candidates: [
-        {
-          id: anchor.path,
-          path: anchor.path,
-          identity: identityRecord(anchor),
-          lease: { path: row.lease_path, ...identityRecord(row) },
-          targets: [],
-        },
-      ],
-      limit: 1,
-    });
-    if (checked.results[0].state !== "retired") {
+    if (retireLeasedAnchor(anchor, row.lease_path, row).state !== "retired") {
       throw new Error("PR dependency lifetime remains held; retain anchor");
     }
   } else if (lstatSync(anchor.path, { throwIfNoEntry: false })) {
@@ -1708,8 +1739,29 @@ export function releaseFinishedAnchor(reviewed) {
   return withCacheOwner(cache, (lock) => settleRetirement(ledger(lock), anchor, snapshot), false);
 }
 
+function retireLeasedAnchor(anchor, path, file) {
+  const lease = { path, ...identityRecord(file) };
+  const { results } = processLifetime("retire", {
+    candidates: [
+      { id: anchor.path, path: anchor.path, identity: identityRecord(anchor), lease, targets: [] },
+    ],
+  });
+  return results[0];
+}
+
 export function retireAnchorDependencies(anchor, retire) {
   assertAnchor(anchor);
+  const path = localLease(anchor);
+  if (process.env.OPENCLAW_PR_LIFETIME_FILE === path) {
+    const file = physicalFile(path);
+    const preload = join(dirname(path), "scripts/pr-lib/dependency-lifetime-inherit.cjs");
+    createRequire(import.meta.url).cache[preload].exports.release(path);
+    const result = retireLeasedAnchor(anchor, path, file);
+    if (result.state !== "retired") {
+      console.error(`Retaining PR wrapper ${anchor.path}: ${result.reason}`);
+    }
+    return;
+  }
   const cache = dependencyCacheRoot();
   // Startup without a private projection has nothing to release. Missing
   // ledger state can never authorize settlement of a cache installation.
@@ -1771,7 +1823,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   if (process.argv[2] === "create-lifetime") {
     const creatorPid = Number(process.argv[4]);
     process.stdout.write(
-      createDependencyLifetime(claimCreatedAnchor(process.argv[3], creatorPid), creatorPid),
+      createDependencyLifetime(
+        claimCreatedAnchor(process.argv[3], creatorPid),
+        creatorPid,
+        process.argv[5] === "local-cleanup",
+      ),
     );
   } else if (process.argv[2] === "register-lifetime") {
     registerDependencyLifetime(claimCreatedAnchor(process.argv[3], Number(process.argv[4])));

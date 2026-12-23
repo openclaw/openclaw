@@ -122,7 +122,7 @@ export async function resetCommand(runtime: RuntimeEnv, opts: ResetOptions) {
     return;
   }
 
-  if (confirmPartial || (interactive && !opts.yes)) {
+  if (confirmPartial || (interactive && !opts.yes && !dryRun)) {
     const ok = await confirm(
       confirmPartial
         ? {
@@ -186,7 +186,10 @@ export async function resetCommand(runtime: RuntimeEnv, opts: ResetOptions) {
   }
 
   if (scope === "full") {
-    const stateRemoved = await removeStateAndLinkedPaths(cleanupPlan, runtime, { dryRun });
+    const stateRemoved = await removeStateAndLinkedPaths(cleanupPlan, runtime, {
+      dryRun,
+      preserveInstallation: "cli",
+    });
     const workspaceFailures = await removeWorkspaceDirs(cleanupPlan.workspaceDirs, runtime, {
       dryRun,
       removeStateRows: !stateRemoved,

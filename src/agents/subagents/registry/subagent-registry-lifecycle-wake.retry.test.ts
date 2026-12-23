@@ -6,7 +6,10 @@ import {
   upsertSessionEntryCore,
 } from "../../../config/sessions/session-accessor.js";
 import { composePreparedOnlySessionSource } from "../../../config/sessions/session-source-authority.js";
-import type { SqliteWorkerCommand } from "../../../infra/sqlite-worker-contract.js";
+import {
+  type SqliteWorkerCommand,
+  SqliteWorkerError,
+} from "../../../infra/sqlite-worker-contract.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../../infra/sqlite-worker-owner-probe.test-support.js";
 import { resetGatewayWorkAdmission } from "../../../process/gateway-work-admission.js";
 import { withSessionControllerOwner } from "../../../sessions/session-controller.context.js";
@@ -521,6 +524,76 @@ describe("requester settle retry lifetime", () => {
           driver.controller.clearRuntimeState();
           await origin.drain();
           resetGatewayWorkAdmission();
+        }
+      });
+    },
+  );
+
+  it.each(["pending", "dispatching"] as const)(
+    "keeps a reply pending when SQLite refuses the dispatch write before commit (%s)",
+    async (status) => {
+      await withSubagentCompletionWorkerState(async (database) => {
+        const input = armRequesterWake(records());
+        input.subagent.requesterSettleWake = {
+          ...input.subagent.requesterSettleWake!,
+          status,
+          attemptCount: status === "pending" ? 0 : 1,
+        };
+        const driver = seedDriver(database, input);
+        const transport = vi.fn();
+        const before = storedRun(input);
+        let attempts = 0;
+        const worker = probe.command(stateWorker, (command, options, scope) => {
+          if (
+            isSubagentCompletionMutation(command) &&
+            command.input.mutation.kind === "requesterWake" &&
+            command.input.mutation.operation.kind === "transition"
+          ) {
+            attempts += 1;
+            if (attempts === 1) {
+              throw new SqliteWorkerError("SQLite worker queue capacity reached", "overloaded");
+            }
+          }
+          return scope.execute(command, options);
+        });
+        driver.wake.mockImplementation(async (params) => {
+          const batch = () => [currentCompletionRun(input)];
+          await params.transitionBatch(
+            batch(),
+            {
+              status: "dispatching",
+              attemptCount: 1,
+              rearmGeneration: 1,
+              batchRunIds: [input.subagent.runId],
+            },
+            () => {},
+          );
+          transport();
+          await params.completeBatch(batch(), 1, {
+            delivered: true,
+            path: "direct",
+            deliveredAt: 5_000,
+          });
+          return true;
+        });
+        try {
+          expect(before?.requesterSettleWake?.status).toBe(status);
+          await driver.sweep();
+          expect(attempts).toBe(1);
+          expect(transport).not.toHaveBeenCalled();
+          expect(storedWake(input)).toEqual(before?.requesterSettleWake);
+          expect(storedRun(input)?.delivery).toEqual(before?.delivery);
+          expect(currentCompletionRun(input).requesterSettleWake).toEqual(
+            before?.requesterSettleWake,
+          );
+          await driver.sweep();
+          expect(attempts).toBe(2);
+          expect(transport).toHaveBeenCalledOnce();
+          expect(storedRun(input)?.delivery?.status).toBe("delivered");
+          expect(storedWake(input)).toBeUndefined();
+        } finally {
+          driver.controller.clearRuntimeState();
+          worker.mockRestore();
         }
       });
     },

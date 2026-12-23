@@ -128,7 +128,7 @@ export const SYSTEM_PROMPT_SECTIONS = [
     id: "openclaw_control",
     owner: "system-prompt-control.ts",
     region: "dynamic",
-    includedWhen: "openclaw, gateway, or exec tool",
+    includedWhen: "openclaw or gateway tool, a setup issue, or an interactive channel",
     budgetBytes: 1_408,
   },
   {

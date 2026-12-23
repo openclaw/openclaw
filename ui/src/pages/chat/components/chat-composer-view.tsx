@@ -118,6 +118,25 @@ export function renderChatComposerView(
     },
   );
 
+  const recording = () => {
+    const model = props.composerControls?.model;
+    const catalogState = model?.modelCatalogState;
+    const session = model?.selectedSession;
+    if (
+      !model ||
+      model.snapshot ||
+      model.sessionRowCurrent === false ||
+      model.modelSwitching ||
+      model.modelSettingsPending ||
+      !catalogState?.hasSnapshot ||
+      catalogState.status !== "ready" ||
+      session?.deviceFolder ||
+      (session?.placement && session.placement.state !== "local")
+    ) {
+      return undefined;
+    }
+    return catalogState.recording;
+  };
   const mobileMicrophoneOptions = createMemo(() =>
     props.mobileComposer && context().canCompose && !props.suggestionComposer
       ? microphonePickerWithTalk(context().runControlsProps)
@@ -322,6 +341,15 @@ export function renderChatComposerView(
       }}
     </Show>
   );
+  const activityPills = (
+    <Show when={visibleChatActivityPills(props.mobileActivityPills)}>
+      {(activities) => (
+        <ChatLazyBoundary>
+          <ChatActivityPills {...activities()} onLayout={props.onActivityPillsLayout} />
+        </ChatLazyBoundary>
+      )}
+    </Show>
+  );
   const fallbackStatus = createMemo(() => renderFallbackIndicatorSolid(props.fallbackStatus));
   return (
     <div
@@ -337,6 +365,7 @@ export function renderChatComposerView(
     >
       {lifecycle}
       <div class="agent-chat__composer-float" ref={[elementRef(props.onComposerFloatRef)]}>
+        {props.mobileComposer ? null : activityPills}
         <div class="chat-footer__context" ref={(element) => (state.composerContext = element)}>
           {props.footerContent}
           <ComposerTaskSlot
@@ -403,6 +432,7 @@ export function renderChatComposerView(
                 <ChatLazyBoundary>
                   <ChatGoal
                     goal={goal()}
+                    goalRunState={props.selectedSession?.goalRunState}
                     sessionId={props.currentSessionId ?? undefined}
                     resuming={resuming()}
                     resumeBusy={props.goalResumeBusy}
@@ -442,13 +472,7 @@ export function renderChatComposerView(
             }}
           </Show>
         </div>
-        <Show when={visibleChatActivityPills(props.mobileActivityPills)}>
-          {(activities) => (
-            <ChatLazyBoundary>
-              <ChatActivityPills {...activities()} onLayout={props.onActivityPillsLayout} />
-            </ChatLazyBoundary>
-          )}
-        </Show>
+        {props.mobileComposer ? activityPills : null}
         {props.mobileApprovalContent}
       </div>
       <Show when={props.mobileComposer}>
@@ -748,7 +772,11 @@ export function renderChatComposerView(
                 </Show>
                 <ComposerDictationStatus readDictation={() => context().dictation} />
                 <div class="agent-chat__composer-actions">
-                  <ChatPrimaryActions {...context().runControlsProps} />
+                  <ChatPrimaryActions
+                    {...context().runControlsProps}
+                    recordingControls={props}
+                    recording={recording()}
+                  />
                 </div>
               </div>
             </div>

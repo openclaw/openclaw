@@ -92,6 +92,10 @@ type Created = {
   discoveryUrl?: string | null;
 };
 
+export function joinRequestSearch({ kind, inviteId }: Pick<MembershipInvite, "kind" | "inviteId">) {
+  return `?${new URLSearchParams({ request: `${kind}:${inviteId}` })}`;
+}
+
 export function usesMembership(link: { linked: boolean; clawId?: string; rootPub?: string }) {
   return Boolean(link.linked && link.clawId && !link.rootPub);
 }

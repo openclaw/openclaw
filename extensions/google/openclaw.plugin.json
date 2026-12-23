@@ -1,6 +1,9 @@
 {
   "id": "google",
   "categories": ["models"],
+  "homepage": "https://aistudio.google.com/welcome",
+  "privacyPolicyUrl": "https://policies.google.com/privacy?hl=en",
+  "termsOfServiceUrl": "https://aistudio.google.com/docs/terms",
   "capabilityCatalogEntry": "./capability-catalog.ts",
   "doctorContract": {},
   "sessionRouteStateOwners": [
@@ -504,6 +507,7 @@
               "decision": {
                 "protocol": "gemini-decisions",
                 "input": ["text", "image"],
+                "mediaInput": { "audio": true, "video": true, "document": true },
                 "reasoning": { "modes": ["auto"] },
                 "questions": {
                   "boolean": { "probabilities": "boolean", "abstention": false },

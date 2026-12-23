@@ -1,4 +1,5 @@
 import { lazyModule } from "solid-js";
+import type { ApplicationContext } from "../../../app/context.ts";
 import type { ChatSelectionSource } from "../../../lib/chat/chat-types.ts";
 import {
   KEYBOARD_SHORTCUT_COMBOS,
@@ -8,9 +9,10 @@ import { listen } from "../../../lib/reactive/listener.ts";
 
 export type ChatSelectionPopupActions = {
   paneId: string;
+  applicationContext?: ApplicationContext;
   onAddToChat?: (selection: ChatSelectionSource, anchorRect: DOMRect) => void;
   onAddToHomeAgent?: (selection: ChatSelectionSource, anchorRect: DOMRect) => void;
-  onAskSideChat: (selection: ChatSelectionSource, anchorRect: DOMRect) => void;
+  onAskSideChat?: (selection: ChatSelectionSource, anchorRect: DOMRect) => void;
   onAskNewSession: (selection: ChatSelectionSource) => void;
 };
 

@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 import { faro } from "@grafana/faro-web-sdk";
 import { afterEach, expect, it, vi } from "vitest";
-import { traceGatewayRequest } from "../api/gateway-request-trace.ts";
+import { captureChatSend, traceGatewayRequest } from "../api/gateway-request-trace.ts";
 import { startBrowserTelemetry } from "./browser-telemetry.runtime.ts";
 import { BROWSER_TELEMETRY_EXPORT_METHOD } from "./browser-telemetry.ts";
 import type { ApplicationGateway } from "./gateway.ts";
@@ -46,6 +46,7 @@ it("keeps errors on their click and stops SDK event capture", async () => {
   button.click();
   const second = traceGatewayRequest("sessions.list");
   await vi.advanceTimersByTimeAsync(300);
+  faro.api.pushError(new Error("still waiting for the request"));
 
   const traceIdOf = (trace: { traceparent: string } | undefined) =>
     trace?.traceparent.split("-")[1];
@@ -54,7 +55,32 @@ it("keeps errors on their click and stops SDK event capture", async () => {
   const errors = batches.flatMap(
     (batch) => (batch as { exceptions?: Array<{ trace?: { trace_id: string } }> }).exceptions ?? [],
   );
-  expect(errors.map(({ trace }) => trace?.trace_id)).toEqual([traceIdOf(first)]);
+  expect(errors.map(({ trace }) => trace?.trace_id)).toEqual([traceIdOf(first), traceIdOf(second)]);
+
+  button.click();
+  const releaseReservation = captureChatSend("abandoned-send");
+  const startedAtMs = Date.now();
+  const request = traceGatewayRequest("sessions.list");
+  vi.advanceTimersByTime(50);
+  request?.end({
+    id: "reservation-request",
+    method: "sessions.list",
+    ok: true,
+    durationMs: 50,
+    startedAtMs,
+    endedAtMs: Date.now(),
+  });
+  await vi.advanceTimersByTimeAsync(300);
+  faro.api.pushError(new Error("outside the interaction"));
+  const lastError = batches
+    .flatMap(
+      (batch) =>
+        (batch as { exceptions?: Array<{ trace?: { trace_id: string } }> }).exceptions ?? [],
+    )
+    .at(-1);
+  expect(lastError).toBeDefined();
+  expect(lastError?.trace).toBeUndefined();
+  releaseReservation?.();
 
   const schedule = vi.spyOn(window, "setTimeout");
   const cancel = vi.spyOn(window, "clearTimeout");

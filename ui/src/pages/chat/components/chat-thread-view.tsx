@@ -1,6 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import {
   merge,
+  For,
   Loading,
   Show,
   lazy,
@@ -27,6 +28,7 @@ import { handleMarkdownTableInteraction } from "../../../components/markdown-tab
 import { LoadingState } from "../../../components/solid/loading-state.tsx";
 import { PanelLoadingSkeleton } from "../../../components/solid/panel-loading-skeleton.tsx";
 import type { TemplateReference } from "../../../components/template-reference-surface.tsx";
+import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { cancelLayout, scheduleLayout } from "../../../lib/layout-frame.ts";
 import {
@@ -57,7 +59,11 @@ import { retainLinkFaviconCache } from "../link-favicon-cache.ts";
 import { splitChatConstruction, yieldChatTask } from "../yield-chat-task.ts";
 import { ChatConversationLoading } from "./chat-conversation-loading.tsx";
 import { ChatConversationMobile } from "./chat-conversation-presentation.ts";
-import { CHAT_HISTORY_BOUNDARY_HEIGHT_PX, ChatHistoryBoundary } from "./chat-history-boundary.tsx";
+import {
+  CHAT_CONTEXT_BOUNDARY_HEIGHT_PX,
+  CHAT_HISTORY_BOUNDARY_HEIGHT_PX,
+  ChatHistoryBoundary,
+} from "./chat-history-boundary.tsx";
 import { handoffRetiringChatHistoryAction } from "./chat-history-focus.ts";
 import { ChatPositionRail } from "./chat-position-rail-solid.tsx";
 import { watchChatSearchHighlight } from "./chat-search-highlight.ts";
@@ -78,6 +84,7 @@ import { resolveAssistantDisplayAvatar } from "./chat-welcome.ts";
 import { WIDGET_COMMENT_INTENT, type WidgetCommentIntent } from "./widget-comment-intent.ts";
 import "../../../styles/chat/selection-annotations.css";
 
+registerEnglishCatalog(registerChatComposerEnglish);
 registerEnglishCatalog(registerChatSessionEnglish);
 
 const TemplateReferenceView = lazy(
@@ -386,7 +393,7 @@ function ChatThreadContent(
         </Show>
       </Show>
       <Show when={localMessages() && !search().read().open}>
-        <div class="chat-history-boundary">
+        <div class="chat-history-boundary chat-history-boundary--context">
           <span class="chat-history-boundary__line" aria-hidden="true" />
           <button
             type="button"
@@ -413,7 +420,7 @@ function ChatThreadContent(
         ? CHAT_HISTORY_BOUNDARY_HEIGHT_PX
         : (input.historySupplement?.height ?? 0);
     const contextHeight =
-      localMessages() && !search().read().open ? CHAT_HISTORY_BOUNDARY_HEIGHT_PX : 0;
+      localMessages() && !search().read().open ? CHAT_CONTEXT_BOUNDARY_HEIGHT_PX : 0;
     return height + contextHeight === 0
       ? null
       : { content: headerContent, height: height + contextHeight };
@@ -618,6 +625,17 @@ function ChatThreadContent(
           <Show when={announcement()} keyed>
             {(entry) => <span>{entry.text}</span>}
           </Show>
+        </span>
+        <span
+          class="chat-delivery-announcement sr-only"
+          role="status"
+          aria-live={input.props.announceTranscript !== false ? "polite" : "off"}
+          aria-atomic="false"
+          aria-relevant="additions"
+        >
+          <For each={current().projection.pendingDeliveryKeys}>
+            {() => <span>{t("chat.queue.states.waitingToSend")}</span>}
+          </For>
         </span>
         <ChatPositionRail
           positions={current().projection.positionIndex}
