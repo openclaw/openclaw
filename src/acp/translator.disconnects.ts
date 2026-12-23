@@ -151,6 +151,7 @@ export class AcpTranslatorDisconnects {
       );
     } else {
       pending.disconnectContext = undefined;
+      await pending.yieldWait?.();
     }
   }
 

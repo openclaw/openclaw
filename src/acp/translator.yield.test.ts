@@ -518,40 +518,80 @@ it("cancels a yielded prompt without following late session messages", async () 
   expect(request.mock.calls.map(([name]) => name)).not.toContain("agent.wait");
 });
 
-it("ignores the predecessor's reconnect result after its successor starts", async () => {
-  const messages: unknown[] = [];
-  const predecessor = createDeferred<Record<string, unknown>>();
-  const successor = createDeferred<Record<string, unknown>>();
-  const { active, chat, event, agent, request } = createPromptScenario({
-    request: (method, params) => {
-      if (method === "chat.history") {
-        return { messages };
+it.each(["visible", "empty", "silent", "evicted", "pending"])(
+  "holds a live child until the %s reconnect result is applied",
+  async (outcome) => {
+    const messages: unknown[] = [];
+    const predecessor = createDeferred<Record<string, unknown>>();
+    const successor = createDeferred<Record<string, unknown>>();
+    const { active, chat, event, agent, request, sessionUpdate } = createPromptScenario({
+      request: (method, params) => {
+        if (method === "chat.history") {
+          return { messages };
+        }
+        return method === "agent.wait"
+          ? params?.runId === "resume"
+            ? successor.promise
+            : predecessor.promise
+          : {};
+      },
+    });
+    const { runId, result, settlement } = await active();
+    if (outcome === "visible") {
+      await chat(runId, { state: "delta", message: answer(runId, "Waiting") });
+    }
+    messages.push(spawn(runId, "a"));
+    await chat(runId, { yielded: true });
+    if (outcome === "pending") {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    }
+    try {
+      agent.handleGatewayDisconnect("socket closed");
+      if (outcome === "visible") {
+        messages.push(answer(runId, "Waiting for the result."));
       }
-      return method === "agent.wait"
-        ? params?.runId === "resume"
-          ? successor.promise
-          : predecessor.promise
-        : {};
-    },
-  });
-  const { runId, result, settlement } = await active();
-  messages.push(spawn(runId, "a"));
-  await chat(runId, { yielded: true });
-  agent.handleGatewayDisconnect("socket closed");
-  agent.handleGatewayReconnect();
-  await vi.waitFor(() =>
-    expect(
-      request.mock.calls.some(([name, args]) => name === "agent.wait" && args?.runId === runId),
-    ).toBe(true),
-  );
-  await event("session.message", { message: completion("resume", "a") });
-  predecessor.resolve({ status: "ok", yielded: true, terminalReply: { disposition: "empty" } });
-  await nextEventLoopTurn();
-  expect(settlement).not.toHaveBeenCalled();
-  messages.push(answer("resume", "done"));
-  successor.resolve({ status: "ok" });
-  await expect(result).resolves.toEqual({ stopReason: "end_turn" });
-});
+      agent.handleGatewayReconnect();
+      await vi.waitFor(() =>
+        expect(
+          request.mock.calls.some(([name, args]) => name === "agent.wait" && args?.runId === runId),
+        ).toBe(true),
+      );
+      await event("session.message", { message: completion("resume", "a") });
+      await nextEventLoopTurn();
+      const startedEarly = request.mock.calls.some(
+        ([method, args]) => method === "agent.wait" && args?.runId === "resume",
+      );
+      predecessor.resolve(
+        outcome === "pending"
+          ? { status: "pending" }
+          : outcome === "evicted"
+            ? { status: "timeout" }
+            : {
+                status: "ok",
+                yielded: true,
+                terminalReply:
+                  outcome === "visible" ? { disposition: "visible" } : { disposition: outcome },
+              },
+      );
+      await nextEventLoopTurn();
+      if (outcome === "pending") {
+        await vi.advanceTimersByTimeAsync(5_000);
+      }
+      expect(settlement).not.toHaveBeenCalled();
+      messages.push(answer("resume", "done"));
+      successor.resolve({ status: "ok" });
+      await expect(result).resolves.toEqual({ stopReason: "end_turn" });
+      expect(messageChunks(sessionUpdate)).toEqual(
+        outcome === "visible" ? ["Waiting", " for the result.", "done"] : ["done"],
+      );
+      expect(startedEarly).toBe(false);
+    } finally {
+      if (outcome === "pending") {
+        vi.useRealTimers();
+      }
+    }
+  },
+);
 
 it.each(["offset", "cursor"])(
   "recovers a paged spawn by %s and waits through queue admission",

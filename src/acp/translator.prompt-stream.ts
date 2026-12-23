@@ -1130,11 +1130,18 @@ export class AcpTranslatorPromptStream {
     const active = () =>
       pending.yieldWait === wait &&
       this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) === pending;
-    const resume = (message: unknown) => {
-      const runId = takeYieldSuccessor(children, message);
-      if (!runId) {
+    let successor: string | undefined;
+    const resume = (message?: unknown) => {
+      successor ??= takeYieldSuccessor(children, message);
+      if (!successor) {
         return false;
       }
+      // Subscription restoration precedes agent.wait. Keep just the matched
+      // run until reconciliation has delivered the parent's saved suffix.
+      if (pending.disconnectContext) {
+        return true;
+      }
+      const runId = successor;
       pending.yieldWait = undefined;
       pending.run = createPromptRun(runId, yieldedBy);
       pending.sentText = undefined;
@@ -1156,13 +1163,17 @@ export class AcpTranslatorPromptStream {
     let interrupted = false;
     const wait: NonNullable<AcpPendingPrompt["yieldWait"]> = (update) => {
       const { message, parent } = update ?? {};
+      const context = pending.disconnectContext;
       queued++;
       return withReadLock(async () => {
         queued--;
-        if (!active()) {
+        if (!active() || (parent && pending.disconnectContext !== context)) {
           return;
         }
-        if (message && (resume(message) || !interrupted)) {
+        if (parent) {
+          pending.disconnectContext = undefined;
+        }
+        if ((message && (resume(message) || !interrupted)) || pending.disconnectContext) {
           return;
         }
         try {
@@ -1177,13 +1188,17 @@ export class AcpTranslatorPromptStream {
               return;
             }
           }
+          if (successor) {
+            resume();
+            return;
+          }
           const messages = await readYieldHistory(
             this.gateway,
             pending.sessionKey,
             pending.idempotencyKey,
             signal,
           );
-          if (!active()) {
+          if (!active() || pending.disconnectContext) {
             return;
           }
           if (finishWithoutChildren) {
@@ -1271,7 +1286,6 @@ export class AcpTranslatorPromptStream {
     const terminal = resolveAgentRunWaitTerminalFacts(result);
     if (terminal?.status === "ok") {
       if (pending.yieldWait) {
-        pending.disconnectContext = undefined;
         await pending.yieldWait({ parent: result });
         return;
       }
