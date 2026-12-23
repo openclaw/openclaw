@@ -28,7 +28,6 @@ In a restricted turn:
 - Codex has no native shell, file tools, Code Mode, MCP servers, native hooks, or subagents.
 - OpenClaw supplies the tools your policy allows, including configured MCP tools.
 - The workspace `AGENTS.md` still applies.
-- A subagent's result keeps the conversation's thread and native tools unless the subagent ran with tighter limits than the conversation.
 - A restriction on the whole conversation keeps the same thread. A temporary one uses a temporary thread, and the conversation resumes its normal thread afterward.
 
 To check access before a turn, see [Verify tool access](/plugins/codex-harness/commands#verify-tool-access-before-a-codex-turn).

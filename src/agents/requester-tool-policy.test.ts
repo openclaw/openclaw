@@ -249,12 +249,7 @@ describe("resolveRequesterToolPolicies", () => {
     expect(isToolAllowedByPolicies("exec", completion.runtimePolicies)).toBe(!extra.length);
   });
 
-  it.each([
-    { name: "every conversation tool", omit: undefined, source: undefined, turn: false },
-    { name: "no native exec", omit: "exec", source: undefined, turn: true },
-    { name: "no hosted web search", omit: "web_search", source: undefined, turn: true },
-    { name: "sender limits", omit: undefined, source: "sender" as const, turn: true },
-  ])("classifies a captured allowlist with $name", async ({ omit, source, turn }) => {
+  it("keeps a captured allowlist isolated when it cannot show MCP or app limits", async () => {
     const parent = "agent:main:main";
     const child = "agent:main:subagent:captured";
     const native = ["exec", "process", "read", "write", "edit", "apply_patch"];
@@ -268,8 +263,7 @@ describe("resolveRequesterToolPolicies", () => {
     ];
     await writeChild(child, {
       spawnedBy: parent,
-      inheritedToolAllow: [...native, ...hosted, "sessions_spawn"].filter((name) => name !== omit),
-      inheritedToolPolicySource: source,
+      inheritedToolAllow: [...native, ...hosted, "sessions_spawn"],
     });
     const completion = await withPreparedSessionCapabilityRead(() =>
       resolvePluginHarnessToolPolicies(
@@ -286,12 +280,8 @@ describe("resolveRequesterToolPolicies", () => {
         native,
       ),
     );
-    expect(completion.toolPolicyScope).toBe(turn ? "turn" : "conversation");
-    expect(completion.toolPolicyRestricted).toBe(turn);
-    expect(isToolAllowedByPolicies("theme", completion.runtimePolicies)).toBe(false);
-    if (omit) {
-      expect(isToolAllowedByPolicies(omit, completion.runtimePolicies)).toBe(false);
-    }
+    expect(completion.toolPolicyScope).toBe("turn");
+    expect(completion.toolPolicyRestricted).toBe(true);
   });
 
   it("classifies sender/channel restriction provenance", () => {
