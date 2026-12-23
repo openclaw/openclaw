@@ -239,23 +239,17 @@ input tokens to each request, so deny it on agents that don't need it.
 
 ## Azure OpenAI and Microsoft Foundry
 
-**Microsoft Web IQ for Azure GPT is off by default.** Turn it on in **Settings → Search →
-Microsoft Web IQ for Azure GPT**, or set `tools.web.search.azureWebIQ.enabled: true`.
-Web IQ searches Microsoft's index, not the live internet. Queries may leave the Azure compliance
-boundary, Microsoft [bills per search request](https://learn.microsoft.com/en-us/web-iq/resources/pricing),
-and a subscription administrator can [block the tool](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/web-search#manage-web-search-tool).
-OpenClaw records the search request count Microsoft reports and marks a token-cost estimate as partial when it excludes the search fee.
+**Off by default.** In **Settings → Search**, enable **Microsoft Web IQ for Azure GPT**
+(`tools.web.search.azureWebIQ.enabled: true`). Web IQ searches Microsoft's index.
+Queries may leave the Azure compliance boundary, Microsoft [bills per search request](https://learn.microsoft.com/en-us/web-iq/resources/pricing),
+and a subscription administrator can [block it](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/web-search#manage-web-search-tool).
+OpenClaw records reported search requests; token-cost estimates exclude unpriced search fees and are marked partial.
 
-Without this choice, including after an upgrade, Azure uses a managed provider or no search.
-With it enabled, only an eligible GPT deployment on an Azure resource's `/openai/v1` Responses endpoint
-gets Web IQ. Configure an explicit `/openai/v1` base URL for embedded Azure chat. Enabling search does
-not rewrite a legacy chat URL. A dated API version on a versioned client is ineligible; a compatible
-v1 client sends no version query, so a dated setting for Azure images does not disable search.
-An override pointing to a different resource does not inherit the deployment's eligibility.
-Foundry needs a backing model identified separately from the deployment label: a matching label alone
-or the generic GPT/o-series family hint does not qualify. Chat Completions, non-GPT deployments
-and custom endpoints do not qualify. An explicitly selected managed provider still wins. Disabling
-search or denying `web_search` removes hosted search too. `web_fetch` is unchanged.
+Upgrades keep managed search or none until you opt in. Embedded Azure chat needs an eligible GPT
+deployment at an explicit `/openai/v1` Responses endpoint; enabling search does not change legacy URLs.
+Compatible v1 clients ignore dated image API versions. Foundry needs a backing model identified separately
+from the deployment label or generic family hint. A selected managed provider wins. Disabling search or
+denying `web_search` removes hosted search; `web_fetch` is unchanged.
 
 ## Native Codex web search
 
