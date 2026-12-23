@@ -470,22 +470,26 @@ export function submitForcedTalkRealtimeRelayToolResult(
         !suppressResponse && text && (!hasNativeCalls || providerOptions)
           ? sendForcedSpeech(session, callId, buildForcedConsultSpeechPrompt(text))
           : undefined;
-      return completeAfterToolResultSubmissions(session, [speech], () => {
-        if (session.toolResultEpoch !== terminal.epoch) {
-          return;
-        }
-        clearRelayAgentToolCall(session, callId);
-        if (!session.toolCalls.markAgentCompleted([callId])) {
-          return;
-        }
-        broadcastToolResultToOwner(session, {
-          callId,
-          turnId,
-          result: params.result,
-          forced: true,
-          final: true,
-        });
-      });
+      return completeAfterToolResultSubmissions(
+        session,
+        [speech, session.pendingWorkingToolResults.get(callId)],
+        () => {
+          if (session.toolResultEpoch !== terminal.epoch) {
+            return;
+          }
+          clearRelayAgentToolCall(session, callId);
+          if (!session.toolCalls.markAgentCompleted([callId])) {
+            return;
+          }
+          broadcastToolResultToOwner(session, {
+            callId,
+            turnId,
+            result: params.result,
+            forced: true,
+            final: true,
+          });
+        },
+      );
     },
   );
 }
