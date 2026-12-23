@@ -3,6 +3,7 @@ import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import { loadSettings, patchSettings } from "../../../app/settings.ts";
 import { formatUiError, formatUiExternalText } from "../../../lib/format-error.ts";
 import type { GatewaySpeechPlayback } from "../../../lib/speech-playback.ts";
+import { captureChatRealtimeWorkContext } from "../chat-realtime-context.ts";
 import type { ChatRealtimeState, stopChatRealtimeTalk } from "../chat-realtime.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import { RealtimeTalkSelectedMicrophoneError } from "./capture.ts";
@@ -210,6 +211,14 @@ export async function startChatRealtimeSession(
     client,
     sessionKey,
     {
+      captureWorkContext: () =>
+        captureChatRealtimeWorkContext(
+          state,
+          () =>
+            state.client === client &&
+            state.sessionKey === sessionKey &&
+            state.realtimeTalk.snapshot.realtimeTalkSession === session,
+        ),
       onConsultRun: (run) => state.adoptTalkConsultRun?.(run),
       onStatus: forCurrentSession((status, detail) => {
         state.realtimeTalk.update({

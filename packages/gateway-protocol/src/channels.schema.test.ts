@@ -2,6 +2,7 @@ import { Compile } from "typebox/compile";
 import { describe, expect, it } from "vitest";
 import {
   ChannelsStatusResultSchema,
+  TalkClientToolCallParamsSchema,
   TalkDictationRecoveryResultSchema,
   WebLoginWaitParamsSchema,
 } from "./schema/channels.js";
@@ -48,6 +49,25 @@ it("keeps channel sampling intervals integral while accepting fractional metrics
       }),
       `intervalMs=${intervalMs}`,
     ).toBe(intervalMs === 0 || intervalMs === 1);
+  }
+});
+
+it("accepts bounded Talk work context without requiring it from existing clients", () => {
+  const validate = Compile(TalkClientToolCallParamsSchema);
+  const request = { sessionKey: "main", callId: "call", name: "openclaw_agent_consult" };
+  expect(validate.Check(request)).toBe(true);
+  expect(
+    validate.Check({ ...request, workContext: { page: "example", detail: { itemId: "item-a" } } }),
+  ).toBe(true);
+  for (const workContext of [
+    null,
+    {},
+    { page: "" },
+    { page: "x".repeat(65) },
+    { page: "example", detail: { itemId: "x".repeat(129) } },
+    { page: "example", privileged: true },
+  ]) {
+    expect(validate.Check({ ...request, workContext })).toBe(false);
   }
 });
 
