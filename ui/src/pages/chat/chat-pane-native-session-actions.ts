@@ -8,7 +8,7 @@ import { canCallGatewayMethod, isGatewayMethodAdvertised } from "../../lib/gatew
 import { projectsForGateway, type ProjectCatalog } from "../../lib/projects.ts";
 import { registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { createSharedOwnerProjection } from "../../lib/reactive/shared-owner-projection.ts";
-import { pluginSessionMenuActions } from "../../plugins/control-ui-actions.ts";
+import { pluginSessionMenuActions } from "../../plugins/plugin-session-menu-actions.ts";
 import { ChatPaneHeaderMemo } from "./chat-pane-header-memo.ts";
 import type { HeaderMenuAction } from "./chat-pane-session-menu-contract.ts";
 import type { HeaderMenuSessionAction } from "./components/chat-quick-action.tsx";

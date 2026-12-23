@@ -35,10 +35,8 @@ import { canPromoteSidebarSession } from "../lib/sessions/sidebar-placement.ts";
 import { showToast } from "../lib/toast.ts";
 import { shareAgentAsTemplate } from "../pages/templates/creator-owner.ts";
 import { canCreateTemplateDraft } from "../pages/templates/draft-navigation.ts";
-import {
-  pluginSessionMenuActions,
-  runControlUiPluginAction,
-} from "../plugins/control-ui-actions.ts";
+import { runControlUiPluginAction } from "../plugins/control-ui-actions.ts";
+import { pluginSessionMenuActions } from "../plugins/plugin-session-menu-actions.ts";
 import { renderSidebarAgentMenu as SidebarAgentMenu } from "./app-sidebar-agent-menu.tsx";
 import { renderSidebarAutomationsFilterMenuForMenus } from "./app-sidebar-automations-filter.tsx";
 import { SidebarDropdown, renderSidebarMenuAction } from "./app-sidebar-dropdown.tsx";

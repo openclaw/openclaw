@@ -66,13 +66,18 @@ function mockPlugin(page: Page, revision: string, options: GatewayOptions = {}) 
     },
   });
 }
-function routePlugin(page: Page, module?: string, peers = false) {
+function routePlugin(page: Page, module?: string | ((revision: string) => string), peers = false) {
   return page.route(
     `**/__openclaw__/plugins/control-ui/${peers ? "*" : "ui-fixture"}/*/index.js`,
     (route) => {
       const parts = new URL(route.request().url()).pathname.split("/");
+      const revision = parts.at(-2)!;
       const body =
-        parts.at(-3) === "hung-ui" ? hungPluginModule : (module ?? pluginModule(parts.at(-2)!));
+        parts.at(-3) === "hung-ui"
+          ? hungPluginModule
+          : typeof module === "string"
+            ? module
+            : (module ?? pluginModule)(revision);
       return route.fulfill({ status: 200, contentType: "text/javascript", body });
     },
   );
@@ -168,6 +173,57 @@ async function returnFromCustomizeUi(page: Page) {
 }
 
 suite.define(() => {
+  it.each([400, 820, 1280])(
+    "keeps the saved-answer action strip at 24px after late registration at %ipx",
+    async (width) => {
+      await suite.withPage(
+        { viewport: { width, height: 900 }, serviceWorkers: "block" },
+        async ({ page }) => {
+          const sessionKey = "agent:main:answer-actions";
+          const gateway = await mockPlugin(page, "none", {
+            sessionKey,
+            historyMessages: [
+              {
+                role: "assistant",
+                content: [{ type: "text", text: "Saved answer" }],
+                timestamp: 1000,
+                __openclaw: { id: "answer-1", seq: 1 },
+              },
+            ],
+          });
+          await routePlugin(page, (revision) => {
+            const labels =
+              revision === "two"
+                ? ["Bookmark", "Translate"]
+                : revision === "one"
+                  ? ["Bookmark"]
+                  : [];
+            return `export default { id: "ui-fixture", activate(host) {
+          for (const label of ${JSON.stringify(labels)}) host.ui.registerAction({ id: label.toLowerCase(), label, placement: "message", icon: "star", run() {} });
+        } };`;
+          });
+          await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey, "chat"));
+          const slot = page.locator(".chat-group.assistant .chat-message-plugins");
+          const strip = page
+            .locator(".chat-group.assistant [data-message-actions-for]")
+            .filter({ has: page.locator(".chat-message-plugins") });
+          await slot.waitFor({ state: "attached" });
+          const height = () => strip.evaluate((element) => element.getBoundingClientRect().height);
+          expect(await slot.getByRole("button").count()).toBe(0);
+          await expect.poll(height).toBe(24);
+          for (const [revision, label] of [
+            ["one", "Bookmark"],
+            ["two", "More answer actions"],
+          ] as const) {
+            await reloadPlugin(gateway, revision);
+            await slot.getByRole("button", { name: label, exact: true }).waitFor();
+            expect(await height()).toBe(24);
+          }
+        },
+      );
+    },
+  );
+
   it("retires withdrawn action registrations without reviving pending invocations on reuse", async () => {
     await withPluginPage(async ({ page }) => {
       const sessionKey = "agent:main:held-action";

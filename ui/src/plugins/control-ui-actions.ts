@@ -1,13 +1,11 @@
 import type { BoardGetParams } from "@openclaw/gateway-protocol";
 import type {
   ControlUiAction,
-  ControlUiDraftProposal,
+  ControlUiComposerHandle,
   ControlUiSession,
 } from "../../../src/plugin-sdk/control-ui.js";
-import type { PluginSessionMenuAction } from "../components/session-menu-solid.tsx";
 import { i18n } from "../i18n/lib/translate.ts";
-import type { ComposerTasks } from "../lib/chat/composer-tasks.runtime.ts";
-import { formatUiError } from "../lib/format-error.ts";
+import type { ComposerActionDraft, ComposerTasks } from "../lib/chat/composer-tasks.runtime.ts";
 import type { ControlUiPluginCapability } from "./control-ui-capability.ts";
 import { scopeControlUiHost } from "./control-ui-scope.ts";
 
@@ -23,43 +21,10 @@ export type ComposerMenuAction = {
 };
 export type BindComposerActionMenu = (read: () => readonly ComposerMenuAction[]) => () => void;
 
-export type ControlUiComposerDraft = {
-  draft: string;
-  getDraft?: () => string;
-  onDraftChange: (next: string) => void;
+export type ControlUiComposerDraft = ComposerActionDraft & {
   tasks: () => ComposerTasks | null;
   loadTasks: () => Promise<ComposerTasks>;
 };
-
-export function pluginSessionMenuActions(
-  runtime: ControlUiPluginCapability,
-  session: ControlUiSession,
-): PluginSessionMenuAction[] {
-  return runtime
-    .registrations("actions")
-    .filter((entry) => entry.value.placement === "session")
-    .flatMap((entry) => {
-      try {
-        const state = entry.value.resolve?.({
-          sessionKey: session.key,
-          agentId: session.agentId,
-          session: structuredClone(session),
-        });
-        return state?.hidden
-          ? []
-          : [
-              {
-                id: entry.key,
-                label: state?.label ?? entry.value.label,
-                disabled: state?.disabled,
-              },
-            ];
-      } catch (error) {
-        runtime.reportError(entry.pluginId, error);
-        return [];
-      }
-    });
-}
 
 export async function runControlUiPluginAction(
   params: BoardGetParams & {
@@ -128,57 +93,25 @@ export async function runControlUiPluginAction(
       ),
     );
   }
-  const checkComposer = () => {
-    if (signal.aborted || params.isCurrent?.() === false) {
-      throw new Error("This plugin UI view has ended.");
-    }
-  };
-  const tasks: ReturnType<ComposerTasks["start"]>[] = [];
-  const owner = composer ? await composer.loadTasks() : undefined;
-  try {
-    await invoke({
+  const run = (handle?: ControlUiComposerHandle) =>
+    invoke({
       ...context,
       host: scopeControlUiHost(entry.host, signal, params.isCurrent),
       signal,
-      composer: composer &&
-        owner && {
-          get draft() {
-            checkComposer();
-            return composer.getDraft?.() ?? composer.draft;
-          },
-          setDraft: (text: string) => {
-            checkComposer();
-            composer.onDraftChange(text);
-          },
-          startTask: ({ title, startedAt }: { title: string; startedAt?: number }) => {
-            checkComposer();
-            const task = owner.start({
-              title,
-              startedAt,
-              signal,
-              actionKey: entry.key,
-              retry: params.retry,
-            });
-            tasks.push(task);
-            return task;
-          },
-          propose: async (text: string, proposal: ControlUiDraftProposal) => {
-            checkComposer();
-            return owner.offer(text, proposal, signal);
-          },
-        },
+      composer: handle,
     });
-  } catch (error) {
-    const latest = tasks.at(-1);
-    if (!latest) {
-      throw error;
-    }
-    if (latest.signal.aborted) {
-      return;
-    }
-    if (!latest.fail(formatUiError(error))) {
-      throw error;
-    }
+  if (composer) {
+    const owner = await composer.loadTasks();
+    return owner.runPluginAction({
+      composer,
+      signal,
+      actionKey: entry.key,
+      retry: params.retry,
+      isCurrent: params.isCurrent,
+      invoke: run,
+      check,
+    });
   }
+  await run();
   check();
 }

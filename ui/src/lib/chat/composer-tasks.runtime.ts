@@ -1,7 +1,15 @@
 import { createStore } from "solid-js";
+import type { ControlUiComposerHandle } from "../../../../src/plugin-sdk/control-ui.js";
 import { focusComposerInput, readComposerEditor } from "../composer-input.ts";
+import { formatUiError } from "../format-error.ts";
 import { t } from "../reactive/i18n.ts";
 import { listen } from "../reactive/listener.ts";
+
+export type ComposerActionDraft = {
+  draft: string;
+  getDraft?: () => string;
+  onDraftChange: (next: string) => void;
+};
 
 type ComposerProposalOutcome = "accepted" | "dismissed";
 type ComposerTaskStep = { label: string; state: "running" | "done" | "failed" };
@@ -145,6 +153,64 @@ export function createComposerTasks(pane: {
     };
   }
 
+  function offer(
+    text: string,
+    proposal: { title: string; insert?: boolean; send?: boolean },
+    signal: AbortSignal,
+  ) {
+    return start({ title: proposal.title, signal }).propose(text, proposal);
+  }
+
+  async function runPluginAction(options: {
+    composer: ComposerActionDraft;
+    actionKey: string;
+    signal: AbortSignal;
+    retry?: () => void;
+    isCurrent?: () => boolean;
+    invoke: (handle: ControlUiComposerHandle) => void | Promise<void>;
+    check: () => void;
+  }): Promise<void> {
+    const { composer, actionKey, signal, retry } = options;
+    const checkComposer = () => {
+      if (signal.aborted || options.isCurrent?.() === false) {
+        throw new Error("This plugin UI view has ended.");
+      }
+    };
+    let latest: ReturnType<typeof start> | undefined;
+    try {
+      await options.invoke({
+        get draft() {
+          checkComposer();
+          return composer.getDraft?.() ?? composer.draft;
+        },
+        setDraft(text) {
+          checkComposer();
+          composer.onDraftChange(text);
+        },
+        startTask({ title, startedAt }) {
+          checkComposer();
+          latest = start({ title, startedAt, signal, actionKey, retry });
+          return latest;
+        },
+        async propose(text, proposal) {
+          checkComposer();
+          return offer(text, proposal, signal);
+        },
+      });
+    } catch (error) {
+      if (!latest) {
+        throw error;
+      }
+      if (latest.signal.aborted) {
+        return;
+      }
+      if (!latest.fail(formatUiError(error))) {
+        throw error;
+      }
+    }
+    options.check();
+  }
+
   function writable(target: HTMLTextAreaElement) {
     return !target.readOnly && !target.disabled;
   }
@@ -207,13 +273,8 @@ export function createComposerTasks(pane: {
       return state.accepted;
     },
     start,
-    offer(
-      text: string,
-      proposal: { title: string; insert?: boolean; send?: boolean },
-      signal: AbortSignal,
-    ) {
-      return start({ title: proposal.title, signal }).propose(text, proposal);
-    },
+    offer,
+    runPluginAction,
     accept,
     dismiss: () => {
       settle();
