@@ -424,7 +424,6 @@ export async function finalizeCodexAttempt(
       ]);
     }
     await settleReplyMedia(activeTurn, result, turnRuntime, runAbortController.signal);
-    // Decide while the native writer is still admitted. Completion hooks observe the settled row.
     if (provisionalAnswer) {
       const succeeded =
         !runAbortController.signal.aborted && projectTerminalOutcome().turnSucceeded;
