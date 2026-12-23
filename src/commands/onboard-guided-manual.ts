@@ -140,8 +140,6 @@ export async function runManualStage(params: {
         savedRetryKinds.add(entry.kind);
       }
     }
-    // The shared copy sends people to the app. When the next picker can change the model of a
-    // saved sign-in, name that entry instead. Utility entries keep their fixed model.
     const canChangeSavedModel = Array.from(candidatesByKind.values()).some(
       (entry) => savedRetryKinds.has(entry.kind) && !entry.modelTarget,
     );

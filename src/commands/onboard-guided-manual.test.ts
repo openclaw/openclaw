@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
 import { MODEL_NOT_FOUND_USER_TEXT } from "../agents/embedded-agent-helpers/error-text.js";
 import type { WizardSelectParams } from "../wizard/prompts.js";
@@ -23,6 +23,13 @@ vi.mock("../flows/provider-flow.js", () => ({
     },
   ],
 }));
+
+beforeEach(() => {
+  vi.stubEnv("OPENCLAW_LOCALE", "en");
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 describe("guided provider catalog", () => {
   it.each(["newly saved", "previously saved"])(
