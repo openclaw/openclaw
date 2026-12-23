@@ -96,9 +96,6 @@ function connectionHarness() {
   const send = vi.fn<LiveRequest>();
   const start = vi.fn<InferenceStartRequest>();
   const connection = {
-    get state() {
-      return state;
-    },
     isTerminal: () => WorkerConnection.prototype.isTerminal(state),
     waitForReady,
     rpc: {
@@ -130,9 +127,6 @@ function connectionHarness() {
     commit,
     send,
     start,
-    setState: (nextState: WorkerConnectionState) => {
-      state = nextState;
-    },
     emitReady: () => ready.emit(HELLO),
     emitTerminalError: (nextState: WorkerConnectionState, error: Error) => {
       state = nextState;
@@ -207,21 +201,12 @@ const TERMINAL_OUTCOME: WorkerInferenceTerminalOutcome = {
       content: [{ type: "text", text: "done" }],
       provider: "provider-1",
       model: "model-1",
+      usage: createUsageFixture(1, 1, 2),
       timestamp: 2,
     }),
-    usage: createUsageFixture(1, 1, 2),
     stopReason: "stop",
   },
 };
-
-it("accepts unpriced costs only while connected to a Gateway that supports them", () => {
-  const { client, setState } = transcriptHarness();
-  expect(client.acceptUnpricedCost).toBe(false);
-  setState({ kind: "ready", hello: { ...HELLO, acceptUnpricedCost: true } });
-  expect(client.acceptUnpricedCost).toBe(true);
-  setState({ kind: "idle" });
-  expect(client.acceptUnpricedCost).toBe(false);
-});
 
 it("rejects a message beyond the frame byte ceiling before submitting it", async () => {
   const { client, ...harness } = transcriptHarness();

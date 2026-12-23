@@ -151,7 +151,6 @@ function projectWorkerProviderReplay<TMessage extends WorkerTranscriptAssistantM
 
 function toWorkerAssistantMessage(
   message: AssistantHistoryMessage,
-  acceptUnpricedCost: boolean,
 ): WorkerTranscriptAssistantMessage {
   return {
     role: "assistant",
@@ -165,7 +164,7 @@ function toWorkerAssistantMessage(
       ? { diagnostics: message.diagnostics.map(projectWorkerDiagnostic) }
       : {}),
     usage: {
-      ...projectWorkerTokenUsage(message.usage, acceptUnpricedCost),
+      ...projectWorkerTokenUsage(message.usage),
       ...(message.usage.contextUsage ? { contextUsage: message.usage.contextUsage } : {}),
     },
     stopReason: message.stopReason,
@@ -187,12 +186,10 @@ export function toWorkerTranscriptMessage(
 export function toWorkerTranscriptMessage(
   message: AgentMessage,
   purpose: "transcript" | "launch",
-  acceptUnpricedCost?: boolean,
 ): WorkerMessageProjection<WorkerTranscriptMessage> | undefined;
 export function toWorkerTranscriptMessage(
   message: AgentMessage,
   purpose: WorkerMessageProjectionPurpose,
-  acceptUnpricedCost = false,
 ): WorkerMessageProjection<WorkerTranscriptMessage> | undefined {
   if (
     message.role === "custom" &&
@@ -227,7 +224,7 @@ export function toWorkerTranscriptMessage(
   }
   if (message.role === "assistant") {
     return projectWorkerProviderReplay({
-      message: toWorkerAssistantMessage(message, acceptUnpricedCost),
+      message: toWorkerAssistantMessage(message),
       providerReplay: message.providerReplay,
       purpose,
     });

@@ -1,4 +1,10 @@
-import type { AssistantMessage, HistoryUsage, ImageContent, TextContent } from "../llm/types.js";
+import type {
+  AssistantMessage,
+  HistoryUsage,
+  ImageContent,
+  TextContent,
+  Usage,
+} from "../llm/types.js";
 
 function projectWorkerTextContent(part: TextContent) {
   return {
@@ -37,8 +43,9 @@ export function projectWorkerAssistantContent(part: AssistantMessage["content"][
   };
 }
 
-export function projectWorkerTokenUsage(usage: HistoryUsage, acceptUnpricedCost = false) {
-  const { cost } = usage;
+export function projectWorkerTokenUsage(usage: Usage): Omit<Usage, "contextUsage">;
+export function projectWorkerTokenUsage(usage: HistoryUsage): Omit<HistoryUsage, "contextUsage">;
+export function projectWorkerTokenUsage(usage: HistoryUsage) {
   return {
     input: usage.input,
     output: usage.output,
@@ -46,17 +53,15 @@ export function projectWorkerTokenUsage(usage: HistoryUsage, acceptUnpricedCost 
     cacheWrite: usage.cacheWrite,
     totalTokens: usage.totalTokens,
     ...(usage.usageReport ? { usageReport: { ...usage.usageReport } } : {}),
-    // An older peer rejects "unpriced". Without a cost it prices the tokens
-    // itself instead of recording a partial total as complete.
-    ...(cost && (cost.totalOrigin !== "unpriced" || acceptUnpricedCost)
+    ...(usage.cost
       ? {
           cost: {
-            input: cost.input,
-            output: cost.output,
-            cacheRead: cost.cacheRead,
-            cacheWrite: cost.cacheWrite,
-            total: cost.total,
-            ...(cost.totalOrigin ? { totalOrigin: cost.totalOrigin } : {}),
+            input: usage.cost.input,
+            output: usage.cost.output,
+            cacheRead: usage.cost.cacheRead,
+            cacheWrite: usage.cost.cacheWrite,
+            total: usage.cost.total,
+            ...(usage.cost.totalOrigin ? { totalOrigin: usage.cost.totalOrigin } : {}),
           },
         }
       : {}),

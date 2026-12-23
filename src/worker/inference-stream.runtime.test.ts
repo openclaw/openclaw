@@ -21,6 +21,7 @@ import {
 } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { createUsageFixture } from "../agents/test-helpers/usage-fixtures.js";
+import type { Usage } from "../llm/types.js";
 import { createWorkerInferenceStreamAdapter } from "./inference-stream.runtime.js";
 import { createWorkerImageHistory } from "./replay-images.test-support.js";
 import {
@@ -31,7 +32,7 @@ import { createWorkerConnection } from "./worker-connection.js";
 import { WorkerInferenceProxyClient } from "./worker-rpc-inference-client.js";
 
 const modelRef: WorkerInferenceModelRef = { provider: "test", model: "test-model" };
-const usage = createUsageFixture(1, 2, 3);
+const usage: Usage = createUsageFixture(1, 2, 3);
 
 it.each(["local", "remote"] as const)(
   "reports only remote cancellation to the turn (%s)",

@@ -28,14 +28,15 @@ function assistantWithReplay(): AssistantMessage {
   };
 }
 
-it.each([false, true])(
-  "preserves historical cost availability across worker boundaries (priced=%s)",
-  async (priced) => {
+it.each([undefined, "provider-billed", "unpriced"] as const)(
+  "preserves historical cost availability across worker boundaries (cost origin=%s)",
+  async (totalOrigin) => {
+    const priced = totalOrigin !== undefined;
     const original = assistantWithReplay();
     const { cost, ...tokens } = original.usage;
     const message: AssistantHistoryMessage = {
       ...original,
-      usage: priced ? { ...tokens, cost: { ...cost, totalOrigin: "provider-billed" } } : tokens,
+      usage: priced ? { ...tokens, cost: { ...cost, totalOrigin } } : tokens,
     };
     const launch = toWorkerTranscriptMessage(message, "launch");
     if (!launch || launch.kind !== "complete") {
@@ -71,29 +72,6 @@ it.each([false, true])(
         usage: message.usage,
       }),
     ).toBe(priced);
-    expect(message.usage).toEqual(
-      priced ? { ...tokens, cost: { ...cost, totalOrigin: "provider-billed" } } : tokens,
-    );
-  },
-);
-
-it.each([undefined, true] as const)(
-  "sends the known subtotal only to a Gateway that accepts unpriced costs (%s)",
-  async (acceptUnpricedCost) => {
-    const original = assistantWithReplay();
-    const { cost, ...tokens } = original.usage;
-    const message = {
-      ...original,
-      usage: { ...tokens, cost: { ...cost, total: 0.111, totalOrigin: "unpriced" as const } },
-    };
-    const commit = vi.fn<WorkerTranscriptClient["commit"]>(async () => {});
-    const runtime = createWorkerTranscriptRuntime({ commit, acceptUnpricedCost });
-    runtime.onMessagePersisted(message);
-    await runtime.withSessionWriteSettlement(() => undefined);
-    const sent = commit.mock.calls[0]?.[0][0];
-    expect(sent).toHaveProperty("usage", acceptUnpricedCost ? message.usage : tokens);
-    expect(Value.Check(WorkerTranscriptMessageSchema, sent)).toBe(true);
-    // History for a launch can reach an older worker, so it never carries the marker.
-    expect(toWorkerTranscriptMessage(message, "launch")).toHaveProperty("message.usage", tokens);
+    expect(message.usage).toEqual(priced ? { ...tokens, cost: { ...cost, totalOrigin } } : tokens);
   },
 );

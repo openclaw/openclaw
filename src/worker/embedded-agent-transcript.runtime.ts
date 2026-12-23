@@ -131,7 +131,6 @@ export function toWorkerInferenceContext(context: Context): WorkerInferenceConte
 }
 
 export type WorkerTranscriptClient = {
-  readonly acceptUnpricedCost?: boolean;
   commit: (messages: WorkerTranscriptMessage[], onSubmitted?: () => void) => Promise<unknown>;
 };
 
@@ -143,7 +142,7 @@ export function createWorkerTranscriptRuntime(
   const pendingTranscriptMessages: WorkerTranscriptMessage[] = [];
   let failedCommit: { error: unknown } | undefined;
   const onMessagePersisted = (message: AgentMessage) => {
-    const projected = toWorkerTranscriptMessage(message, "transcript", client.acceptUnpricedCost);
+    const projected = toWorkerTranscriptMessage(message, "transcript");
     if (!projected) {
       return;
     }

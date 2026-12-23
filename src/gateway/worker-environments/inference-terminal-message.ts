@@ -1,6 +1,5 @@
 import type { WorkerInferenceTerminalOutcome } from "../../../packages/gateway-protocol/src/schema/worker-inference.js";
-
-type InferenceError = Extract<WorkerInferenceTerminalOutcome, { type: "error" }>;
+import type { Usage } from "../../llm/types.js";
 
 const ERROR_MESSAGES = {
   "model-not-approved": "Model is not approved for this agent.",
@@ -9,11 +8,14 @@ const ERROR_MESSAGES = {
   "session-not-attached": "Worker session is not attached.",
   "provider-error": "Model provider request failed.",
   cancelled: "Inference request was cancelled.",
-} as const satisfies Record<InferenceError["reason"], string>;
+} as const satisfies Record<
+  Extract<WorkerInferenceTerminalOutcome, { type: "error" }>["reason"],
+  string
+>;
 
 export function inferenceError(
-  reason: InferenceError["reason"],
-  usage?: InferenceError["usage"],
+  reason: Extract<WorkerInferenceTerminalOutcome, { type: "error" }>["reason"],
+  usage?: Usage,
   message: string = ERROR_MESSAGES[reason],
   retryAfterMs?: number | null,
 ): WorkerInferenceTerminalOutcome {

@@ -1,9 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { WORKER_LIVE_EVENT_PROTOCOL_FEATURE } from "../../../../packages/gateway-protocol/src/index.js";
-import {
-  WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE,
-  WORKER_UNPRICED_COST_PROTOCOL_FEATURE,
-} from "../../../../packages/gateway-protocol/src/schema/worker-admission.js";
+import { WORKER_TOOL_ATTEMPTS_PROTOCOL_FEATURE } from "../../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { WORKER_GATEWAY_TOOL_METHODS } from "../../../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import {
   WORKER_INFERENCE_PROTOCOL_FEATURE,
@@ -94,25 +91,6 @@ describe("dedicated worker websocket protocol", () => {
     );
     expect(JSON.stringify(harness.responses)).not.toContain("private");
   });
-
-  it.each([true, false])(
-    "accepts unpriced costs only from workers that negotiate them (%s)",
-    async (negotiated) => {
-      const harness = attachHarness({
-        identity: {
-          ...ATTACHED_IDENTITY,
-          protocolFeatures: [
-            ...HANDSHAKE.protocolFeatures,
-            ...(negotiated ? [WORKER_UNPRICED_COST_PROTOCOL_FEATURE] : []),
-          ],
-        },
-      });
-      await admit(harness);
-      const hello = harness.responses[0];
-      expect(validateWorkerAdmissionResponseFrame(hello)).toBe(true);
-      (negotiated ? expect(hello) : expect(hello).not).toHaveProperty("payload.acceptUnpricedCost");
-    },
-  );
 
   it("answers steering receipts only for negotiated workers and never closes on a late one", async () => {
     const receipt = { runEpoch: 1, runId: "run-1", steerIdentity: "input-1", state: "queued" };

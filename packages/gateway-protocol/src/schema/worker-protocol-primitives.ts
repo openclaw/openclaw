@@ -146,21 +146,15 @@ export const WorkerInferenceUsageSchema = closedObject({
     cacheRead: Type.Number({ minimum: 0 }),
     cacheWrite: Type.Number({ minimum: 0 }),
     total: Type.Number({ minimum: 0 }),
-    totalOrigin: Type.Optional(Type.Literal("provider-billed")),
+    totalOrigin: Type.Optional(
+      Type.Union([Type.Literal("provider-billed"), Type.Literal("unpriced")]),
+    ),
   }),
 });
 
 const WorkerTranscriptUsageSchema = closedObject({
   ...WorkerInferenceUsageSchema.properties,
-  cost: Type.Optional(
-    closedObject({
-      ...WorkerInferenceUsageSchema.properties.cost.properties,
-      // Send "unpriced" only when the Gateway's hello sets acceptUnpricedCost.
-      totalOrigin: Type.Optional(
-        Type.Union([Type.Literal("provider-billed"), Type.Literal("unpriced")]),
-      ),
-    }),
-  ),
+  cost: Type.Optional(WorkerInferenceUsageSchema.properties.cost),
 });
 
 const WorkerTranscriptAssistantDiagnosticSchema = closedObject({
