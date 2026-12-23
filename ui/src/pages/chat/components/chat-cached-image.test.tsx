@@ -92,7 +92,7 @@ it("retains scoped display-only thumbnail bytes without authorizing a read or ac
   expect(revoke).toHaveBeenCalledWith("blob:cached-thumbnail");
 });
 
-it("records the displayed thumbnail without a second request or replacing the live image", async () => {
+it("records displayed bytes only from HTTP cache without replacing the live image", async () => {
   const source = `media://inbound/${crypto.randomUUID()}.png`;
   const key = JSON.stringify([null, source, 480]);
   const [facts, setFacts] = createSignal<ChatRowDisplayFacts>({});
@@ -101,10 +101,10 @@ it("records the displayed thumbnail without a second request or replacing the li
     write: (update: Partial<ChatRowDisplayFacts>) =>
       setFacts((previous) => ({ ...previous, ...update })),
   };
-  const createUrl = vi.fn(() => "blob:recorded-thumbnail").mockReturnValueOnce("blob:live");
+  const createUrl = vi.fn(() => "blob:recorded-thumbnail");
   stubObjectUrls(createUrl);
-  const fetch = vi.fn(async (url: string) =>
-    url.includes("variant=thumbnail") ? imageResponse() : ticketResponse("synthetic-live-ticket"),
+  const fetch = vi.fn(async (_url: string, init?: RequestInit) =>
+    init?.cache === "only-if-cached" ? imageResponse() : ticketResponse("synthetic-live-ticket"),
   );
   vi.stubGlobal("fetch", fetch);
   const [live, setLive] = createSignal(true);
@@ -123,7 +123,7 @@ it("records the displayed thumbnail without a second request or replacing the li
     const frame = view.container.querySelector<HTMLElement>(".chat-image-frame")!;
     const reservedSize = frame.style.cssText;
     const displayedSource = image.getAttribute("src");
-    expect(displayedSource).toBe("blob:live");
+    expect(displayedSource).toContain("mediaTicket=synthetic-live-ticket");
     Object.defineProperties(image, {
       naturalWidth: { value: 480 },
       naturalHeight: { value: 240 },
@@ -132,9 +132,14 @@ it("records the displayed thumbnail without a second request or replacing the li
     await waitForSolid(() => expect(facts().images?.[key]?.thumbnail).toBeInstanceOf(Blob));
     expect(facts().images?.[key]).toMatchObject({ width: 480, height: 240 });
     expect(frame.style.cssText).toBe(reservedSize);
+    expect(fetch).toHaveBeenCalledWith(expect.stringContaining("variant=thumbnail"), {
+      cache: "only-if-cached",
+      mode: "same-origin",
+      credentials: "same-origin",
+    });
     expect(view.container.querySelector("img")).toBe(image);
     expect(image.getAttribute("src")).toBe(displayedSource);
-    expect(createUrl).toHaveBeenCalledOnce();
+    expect(createUrl).not.toHaveBeenCalled();
     setLive(false);
     flush();
     expect(view.container.querySelector(".chat-image-skeleton")).toBeNull();

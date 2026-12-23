@@ -104,10 +104,7 @@ export type ChatMediaResource<Value> = {
   abortController: AbortController | undefined;
   refresh: { at: number; timer: ReturnType<typeof setTimeout> } | undefined;
   retainUntil: number | undefined;
-  retainedImage?: {
-    element: HTMLImageElement;
-    thumbnail?: { source: string; blob: Blob };
-  };
+  retainedImage?: HTMLImageElement;
   releaseAuthRecovery?: () => void;
 };
 

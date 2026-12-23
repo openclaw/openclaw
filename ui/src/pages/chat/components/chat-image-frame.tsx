@@ -1,11 +1,8 @@
 import type { JSX } from "@solidjs/web";
-import { Show, createMemo, lazy } from "solid-js";
-import {
-  ignoreOptionalImportFailure,
-  retryControlUiImport,
-} from "../../../app/stale-chunk-reload.ts";
+import { Show, createMemo } from "solid-js";
 import { isInlineImageSource } from "../../../lib/chat/message-extract.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
+import { ChatImageActions } from "./chat-image-actions.tsx";
 import { imageTitle } from "./chat-image-presentation.ts";
 import {
   fitChatImagePreview,
@@ -13,27 +10,13 @@ import {
   resolveChatImagePreviewSize,
   type ChatImagePreviewSize,
 } from "./chat-image-preview-size.ts";
-import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import {
   AssistantAttachmentStatusCard,
   type AssistantAttachmentStatusCardProps,
 } from "./chat-message-attachment-status-solid.tsx";
-import { readImageOriginalBlob } from "./chat-message-image-open.ts";
+import { openMessageImage, readImageOriginalBlob } from "./chat-message-image-open.ts";
 import { isLocalAssistantAttachmentSource } from "./chat-message-local-media.ts";
 import type { ImageBlock, ImageRenderOptions } from "./chat-message-media.ts";
-
-async function loadImageActions() {
-  try {
-    return await import("./chat-image-actions.tsx");
-  } catch (error) {
-    ignoreOptionalImportFailure(error);
-    throw error;
-  }
-}
-
-const ChatImageActions = lazy(() => retryControlUiImport(loadImageActions), {
-  export: "ChatImageActions",
-});
 
 export type ImagePresentation = {
   image: ImageBlock;
@@ -64,6 +47,12 @@ export function updateImagePreview(
   };
   attribute("alt", title);
   attribute("loading", isInlineImageSource(url) || retaining ? "eager" : "lazy");
+  attribute(
+    "srcset",
+    url.includes("&variant=thumbnail&width=")
+      ? `${url.replace(/&width=\d+/u, "&width=480")} 1x, ${url.replace(/&width=\d+/u, "&width=960")} 2x`
+      : undefined,
+  );
   attribute("width", dimensions.width);
   attribute("height", dimensions.height);
   attribute("src", url);
@@ -74,7 +63,6 @@ export function ImageFrame(props: {
   presentation: {
     observeFrame: (element: Element | undefined) => void;
     admit: () => void;
-    openPreview: (url: string) => void;
     renderPreviewElement: (image: ImageBlock, url: string, title: string) => HTMLImageElement;
   };
   options: ImageRenderOptions;
@@ -149,7 +137,7 @@ export function ImageFrame(props: {
                 return;
               }
               if (props.model.previewUrl) {
-                props.presentation.openPreview(props.model.previewUrl);
+                openMessageImage(image(), props.model.previewUrl, props.options);
               } else {
                 props.presentation.admit();
               }
@@ -165,14 +153,12 @@ export function ImageFrame(props: {
         </span>
       </Show>
       <Show when={!pending() && hasFileActions()}>
-        <ChatLazyBoundary hideError>
-          <ChatImageActions
-            disabled={props.options.mediaReadAllowed === false}
-            title={title()}
-            readOriginalBlob={loadOriginal}
-            overlay={!compact() && !smallPreview()}
-          />
-        </ChatLazyBoundary>
+        <ChatImageActions
+          disabled={props.options.mediaReadAllowed === false}
+          title={title()}
+          readOriginalBlob={loadOriginal}
+          overlay={!compact() && !smallPreview()}
+        />
       </Show>
     </span>
   );

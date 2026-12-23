@@ -120,7 +120,6 @@ export function openMessageImage(
   opts: ImageRenderOptions | undefined,
   requestVersion = opts?.onRequestOpenImage?.(),
   previewWidth = chatImageRenditionWidth("inline"),
-  previewBlob?: Blob,
 ) {
   if (opts?.mediaReadAllowed === false) {
     return;
@@ -166,15 +165,10 @@ export function openMessageImage(
     const bounded = managed
       ? managedImageInlineVariant(img) === "thumbnail"
       : img.url !== undefined && isCanonicalInboundMediaSource(img.url);
-    const viewerUrl = !managed && previewBlob ? URL.createObjectURL(previewBlob) : undefined;
     open({
-      src: viewerUrl ?? safePreviewUrl,
+      src: safePreviewUrl,
       title,
-      release: viewerUrl
-        ? () => URL.revokeObjectURL(viewerUrl)
-        : preview
-          ? retainManagedImageBlobUrl(preview.cacheKey)
-          : undefined,
+      release: preview ? retainManagedImageBlobUrl(preview.cacheKey) : undefined,
       loadDisplayImage: bounded ? () => loadGalleryImage(img, opts, true) : undefined,
       readOriginalBlob: () => readImageOriginalBlob(img, opts),
     });

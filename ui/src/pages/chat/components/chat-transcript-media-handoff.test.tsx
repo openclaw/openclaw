@@ -3,7 +3,7 @@
 import { Buffer } from "node:buffer";
 import { expectDefined } from "@openclaw/normalization-core";
 import { createSignal } from "solid-js";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { notifyBrowserAuthRestored } from "../../../app/browser-http.ts";
 import { createChatSubmissions } from "../../../app/chat-submissions.ts";
 import type { ChatAttachment } from "../../../lib/chat/chat-types.ts";
@@ -25,7 +25,6 @@ import {
   threadProps,
 } from "./chat-transcript.test-support.ts";
 
-const cleanups: (() => void)[] = [];
 const ownedAttachments: ChatAttachment[] = [];
 const previewBlobs = new Map<string, Blob>();
 
@@ -122,7 +121,7 @@ function mountTranscriptPane(props: ChatThreadProps) {
     }
     flush();
   };
-  cleanups.push(() => {
+  onTestFinished(() => {
     root?.unmount();
     releaseChatMediaResourceOwner(renderPane);
     transcript.dispose();
@@ -166,17 +165,13 @@ async function imageFixture(
   inlineUrls = pngUrls("aW5saW5l"),
   origin: "canonical" | "queued" | "submitted" | "initial receipt" = "canonical",
 ) {
-  const thumbnails: string[] = [];
   const requests: Array<{ resolve: (response: Response) => void; signal?: AbortSignal | null }> =
     [];
   vi.stubGlobal(
     "fetch",
     vi.fn((url: string, init?: RequestInit) => {
       if (url.includes("variant=thumbnail")) {
-        thumbnails.push(url);
-        const response = new Response();
-        response.blob = async () => new Blob([url], { type: "image/png" });
-        return Promise.resolve(response);
+        return Promise.resolve(new Response(url, { headers: { "Content-Type": "image/png" } }));
       }
       return new Promise<Response>((resolve) => {
         requests.push({ resolve, signal: init?.signal });
@@ -297,7 +292,6 @@ async function imageFixture(
     previewUrls,
     media,
     requests,
-    thumbnails,
     images,
     publish,
     renderPane,
@@ -332,20 +326,16 @@ beforeEach(() => {
   vi.spyOn(URL, "revokeObjectURL").mockImplementation((url) => {
     expect(previewBlobs.delete(url)).toBe(true);
   });
-});
-afterEach(async () => {
-  try {
-    for (const cleanup of cleanups.splice(0).toReversed()) {
-      cleanup();
+  onTestFinished(() => {
+    try {
+      releaseChatAttachmentPayloads(ownedAttachments);
+      expect(previewBlobs.size).toBe(0);
+    } finally {
+      ownedAttachments.length = 0;
+      previewBlobs.clear();
+      resetTranscriptTestDom();
     }
-    await Promise.resolve();
-    releaseChatAttachmentPayloads(ownedAttachments);
-    expect(previewBlobs.size).toBe(0);
-  } finally {
-    ownedAttachments.length = 0;
-    previewBlobs.clear();
-    resetTranscriptTestDom();
-  }
+  });
 });
 
 it.each(["inline", "metadata", "loaded"] as const)(
@@ -549,7 +539,7 @@ it.each([
         view.expectEmpty();
       } else {
         view.expectImages();
-        expect(view.thumbnails.at(-1)).toContain("mediaTicket=after-refresh");
+        expect(displayed.getAttribute("src")).toContain("mediaTicket=after-refresh");
         imageEvent(displayed);
       }
     }),
@@ -567,7 +557,8 @@ it.each([
       await vi.advanceTimersByTimeAsync(0);
       await view.receive(metadataResponse(true, "before-offline"));
       const displayed = expectDefined(view.images()[0], "loaded canonical image");
-      expect(view.thumbnails.at(-1)).toContain("mediaTicket=before-offline");
+      const src = expectDefined(displayed.getAttribute("src"), "loaded preview URL");
+      expect((await previewBlobs.get(src)?.text()) ?? src).toContain("mediaTicket=before-offline");
       Object.defineProperty(displayed, "naturalWidth", { value: 1 });
       imageEvent(displayed);
       vi.mocked(fetch).mockImplementation(async () => {
@@ -585,19 +576,24 @@ it.each([
     }),
 );
 
-it.each(["native load error", "display load deadline"] as const)(
+it.each(["decode error", "stalled download"] as const)(
   "ends the retained handoff on %s and recovers only after explicit retry",
   (failure) =>
     withMediaTimers(async () => {
-      const view = await publishedImage(metadataResponse());
-      const displayed = expectDefined(view.displayed[0], "pending native image");
-      if (failure === "native load error") {
+      const view = await publishedImage();
+      if (failure === "stalled download") {
+        vi.mocked(fetch).mockResolvedValueOnce(new Response(new ReadableStream()));
+      }
+      await view.receive();
+      const displayed = expectDefined(view.displayed[0], "pending image");
+      if (failure === "decode error") {
         imageEvent(displayed, "error");
         await vi.advanceTimersByTimeAsync(0);
       } else {
         await vi.advanceTimersByTimeAsync(29_999);
         view.expectImages();
         await vi.advanceTimersByTimeAsync(1);
+        expect(vi.mocked(fetch).mock.calls.at(-1)?.[1]?.signal?.aborted).toBe(true);
       }
       view.expectEmpty();
       const card = expectDefined(
@@ -623,18 +619,35 @@ it.each(["native load error", "display load deadline"] as const)(
       await view.receive(metadataResponse(true, "after-explicit-retry"), 1);
       const recovered = expectDefined(view.images()[0], "retried native image");
       expect(recovered).not.toBe(displayed);
-      expect(view.thumbnails.at(-1)).toContain("mediaTicket=after-explicit-retry");
+      expect(recovered.getAttribute("src")).toContain("mediaTicket=after-explicit-retry");
       imageEvent(recovered);
       view.expectImages([recovered]);
     }),
 );
 
-it("keeps a successfully loaded native image after the handoff deadline", () =>
+it("shows a saved thumbnail that continues downloading past 30 seconds", () =>
   withMediaTimers(async () => {
-    const view = await publishedImage(metadataResponse());
-    const displayed = expectDefined(view.displayed[0], "pending native image");
+    const view = await publishedImage();
+    let stream!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        stream = controller;
+      },
+    });
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(body));
+    await view.receive();
+    const displayed = expectDefined(view.displayed[0], "local preview");
+    await vi.advanceTimersByTimeAsync(20_000);
+    stream.enqueue(new Uint8Array([1]));
+    await vi.advanceTimersByTimeAsync(20_000);
+    view.expectImages();
+    stream.enqueue(new Uint8Array([2]));
+    stream.close();
+    await settleMedia();
+    const url = expectDefined(displayed.getAttribute("src"), "saved preview");
+    expect(await previewBlobs.get(url)?.arrayBuffer()).toEqual(new Uint8Array([1, 2]).buffer);
     imageEvent(displayed);
     await vi.advanceTimersByTimeAsync(30_000);
-    view.expectImages([displayed]);
+    view.expectImages();
     expect(view.container.querySelector('[aria-busy="true"]')).toBeNull();
   }));

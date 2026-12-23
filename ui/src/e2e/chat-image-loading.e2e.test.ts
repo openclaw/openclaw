@@ -3,7 +3,6 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { mediaTicketPayload } from "../test-helpers/control-ui-attachment-fixtures.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { waitForChatScrollIdle } from "./chat-flow.test-support.ts";
-import { failControlUiModuleForDocuments } from "./control-ui-built-module.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({
@@ -28,7 +27,6 @@ suite.define(() => {
             canvas.getContext("2d")!.fillRect(0, 0, canvas.width, canvas.height);
             return canvas.toDataURL("image/png").split(",")[1]!;
           });
-          const imageRequested = createDeferred();
           const { promise: imageReady, resolve: releaseImage } = createDeferred();
           await page.route("**/__openclaw__/assistant-media?**", async (route) => {
             if (new URL(route.request().url()).searchParams.get("meta") === "1") {
@@ -39,7 +37,6 @@ suite.define(() => {
               });
               return;
             }
-            imageRequested.resolve();
             await imageReady;
             await route.fulfill({
               contentType: "image/png",
@@ -104,10 +101,12 @@ suite.define(() => {
           expect(before.imageHeight).toBeCloseTo(sized ? 200 : 400 / 1.5, 1);
           expect(await image.count()).toBe(0);
           metadataReady.resolve();
-          await imageRequested.promise;
+          await image.waitFor({ state: "attached" });
           await waitForChatScrollIdle(page);
           expect(await geometry()).toEqual(before);
-          expect(await frame.locator(".chat-image-skeleton").isVisible()).toBe(true);
+          expect(
+            await image.evaluate((element) => (element as HTMLImageElement).naturalHeight),
+          ).toBe(0);
           releaseImage();
           await image.evaluate((element) => (element as HTMLImageElement).decode());
           expect(
@@ -152,19 +151,16 @@ suite.define(() => {
     },
   );
   it.each([
-    { colorScheme: "light", reducedMotion: "no-preference", blockActions: false },
-    { colorScheme: "dark", reducedMotion: "no-preference", blockActions: true },
-    { colorScheme: "dark", reducedMotion: "reduce", blockActions: false },
+    { colorScheme: "light", reducedMotion: "no-preference" },
+    { colorScheme: "dark", reducedMotion: "no-preference" },
+    { colorScheme: "dark", reducedMotion: "reduce" },
   ] as const)(
     "keeps the themed shimmer and cached image stable ($colorScheme, $reducedMotion)",
-    async ({ colorScheme, reducedMotion, blockActions }) => {
+    async ({ colorScheme, reducedMotion }) => {
       await suite.withPage(
         { colorScheme, reducedMotion, viewport: { width: 1280, height: 900 } },
         async ({ page }) => {
           const ready = createDeferred();
-          const failure = blockActions
-            ? await failControlUiModuleForDocuments(page, /\/assets\/chat-image-actions-.+\.js$/u)
-            : undefined;
           let imageRequests = 0;
           const source = "/api/chat/media/outgoing/agent%3Amain%3Amain/shimmer-proof/full";
           await page.route("**/api/chat/media/outgoing/**", async (route) => {
@@ -234,14 +230,10 @@ suite.define(() => {
               expect(motion.duration).toBe(2);
               expect(motion.iterations).toBe("infinite");
             }
-            const origin = await page.evaluate(() => performance.timeOrigin);
             ready.resolve();
             const image = frame.locator("img");
             await image.waitFor({ state: "visible" });
             await image.evaluate((element) => (element as HTMLImageElement).decode());
-            if (failure) {
-              await expect.poll(failure.documentCount).toBe(1);
-            }
             await waitForChatScrollIdle(page);
             expect(await frame.boundingBox()).toEqual(before);
             expect(await surface.boundingBox()).toEqual(imageBefore);
@@ -257,7 +249,6 @@ suite.define(() => {
             expect(await skeleton.count()).toBe(0);
             await image.evaluate((element) => (element as HTMLImageElement).decode());
             expect(imageRequests).toBe(1);
-            expect(await page.evaluate(() => performance.timeOrigin)).toBe(origin);
           } finally {
             ready.resolve();
           }

@@ -7,7 +7,7 @@ import { createDeferred } from "../../../../../test/helpers/promise.js";
 import type { ImageLightboxItem } from "../../../components/image-lightbox.types.ts";
 import { ContentPresentation } from "../../../lib/solid/presentation.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
-import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import { flush } from "../../../test-helpers/solid-settle.ts";
 import { stubManualIntersectionObserver } from "./chat-media-observer.test-support.ts";
 import { resolveAssistantAttachmentAvailability } from "./chat-message-attachment-availability.ts";
 import { AssistantAttachments } from "./chat-message-attachments-solid.tsx";
@@ -24,7 +24,6 @@ import {
   type ImageRenderOptions,
   type AssistantAttachmentItem,
 } from "./chat-message-media.ts";
-import { TranscriptAttachmentRow } from "./chat-session-workspace-attachments.tsx";
 import { TranscriptMediaDisconnect } from "./chat-transcript-media-lifecycle.ts";
 
 let container: HTMLDivElement;
@@ -256,9 +255,7 @@ it("replaces failed native images with unavailable cards and offers local retry"
   );
   expect(card?.textContent).toContain("Couldn’t load this image. Try again.");
   expect(container.querySelector('img[alt="Local image"]')).toBeNull();
-  await waitForSolid(() =>
-    expect(container.querySelectorAll(".chat-image-action")).toHaveLength(1),
-  );
+  expect(container.querySelectorAll(".chat-image-action")).toHaveLength(1);
   for (const [index, frame] of container
     .querySelectorAll<HTMLElement>(".chat-image-frame")
     .entries()) {
@@ -581,70 +578,6 @@ it.each([
   await vi.advanceTimersByTimeAsync(0);
   expect(imageElement()).not.toBe(loaded);
   expect(fetch).toHaveBeenCalledTimes(2);
-});
-
-it("checks access in the Files list without downloading an undisplayed thumbnail", async () => {
-  const fetch = vi.fn(async () => ticketResponse("list-ticket"));
-  vi.stubGlobal("fetch", fetch);
-  const onOpenImage = vi.fn();
-  const image = { url: `media://inbound/${crypto.randomUUID()}.png` };
-  const row = mountSolid(() => (
-    <TranscriptAttachmentRow
-      presentation="desktop"
-      entry={{
-        kind: "image",
-        key: "upload",
-        label: "upload.png",
-        image,
-        options: { mediaOwner: onMediaChange, onOpenImage },
-        onOpenSidebar: () => {},
-      }}
-    />
-  ));
-  try {
-    intersections[0]!();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(fetch).toHaveBeenCalledOnce();
-    row.getByRole("button", { name: "upload.png" }).click();
-    expect(onOpenImage).toHaveBeenCalledWith(
-      expect.objectContaining({ src: expect.stringContaining("mediaTicket=list-ticket") }),
-    );
-  } finally {
-    row.unmount();
-  }
-});
-
-it("keeps an uploaded preview usable in the viewer across ticket renewal", async () => {
-  const revoke = stubObjectUrls();
-  const replacement = createDeferred<Response>();
-  const fetch = vi
-    .fn<typeof globalThis.fetch>()
-    .mockResolvedValueOnce(ticketResponse("first", 31_000))
-    .mockResolvedValueOnce(imageResponse())
-    .mockResolvedValueOnce(ticketResponse("renewed"))
-    .mockReturnValueOnce(replacement.promise)
-    .mockResolvedValueOnce(ticketResponse("retry"))
-    .mockResolvedValueOnce(imageResponse());
-  vi.stubGlobal("fetch", fetch);
-  const onOpenImage = vi.fn<(item: ImageLightboxItem) => void>();
-  draw([{ url: `media://inbound/${crypto.randomUUID()}.png` }], { onOpenImage });
-  const image = await loadAdmittedImage();
-  const original = image.src;
-  await vi.advanceTimersByTimeAsync(1_000);
-  expect(fetch.mock.calls[3]?.[0]).toContain("mediaTicket=renewed");
-  expect(revoke).not.toHaveBeenCalledWith(original);
-  imageButton().click();
-  const viewer = onOpenImage.mock.calls[0]![0];
-  replacement.resolve(new Response(null, { status: 503 }));
-  await vi.advanceTimersByTimeAsync(0);
-  expect(imageElement()).toBe(image);
-  expect(revoke).not.toHaveBeenCalledWith(original);
-  await vi.advanceTimersByTimeAsync(5_000);
-  expect(image.src).not.toBe(original);
-  expect(revoke).toHaveBeenCalledWith(original);
-  expect(revoke).not.toHaveBeenCalledWith(viewer.src);
-  viewer.release?.();
-  expect(revoke).toHaveBeenCalledWith(viewer.src);
 });
 
 it("admits on focus without replacing the pending control or opening an empty preview", async () => {

@@ -28,7 +28,7 @@ import {
   readCachedManagedImageUrl,
   resolveManagedImageResource,
 } from "./chat-message-image-loading.ts";
-import { openMessageImage, withMessageImageGallery } from "./chat-message-image-open.ts";
+import { withMessageImageGallery } from "./chat-message-image-open.ts";
 import {
   buildAssistantAttachmentUrl,
   isCanonicalInboundMediaSource,
@@ -53,20 +53,19 @@ export type MessageImageProps = {
   previewBounds?: ChatImagePreviewSize;
 };
 
-const CANONICAL_IMAGE_HANDOFF_TIMEOUT_MS = 30_000;
+const IMAGE_HANDOFF_IDLE_MS = 30_000;
 
 type RetainedInlineImage = {
   status: "retaining";
   previewUrl: string;
+  controller?: AbortController;
   timeout?: ReturnType<typeof setTimeout>;
 };
 
-export function createMessageImagePresentation(props: MessageImageProps, kind: "frame" | "action") {
+export function createMessageImagePresentation(props: MessageImageProps) {
   const display = useContext(ChatRowDisplayContext);
   let active = true;
   let loadedBlob: Blob | undefined;
-  let inbound: { source: string; url: string } | undefined;
-  let pendingInbound: { source: string; controller: AbortController } | undefined;
   let thumbnail: { blob: Blob; url: string; scope: string } | undefined;
   const displayKey = (image: ImageBlock) => chatImageDisplayKey(image, previewWidth);
   let currentImage: ImageBlock | undefined;
@@ -79,7 +78,11 @@ export function createMessageImagePresentation(props: MessageImageProps, kind: "
   let pendingPreview: Promise<unknown> | undefined;
   let imageKey = Symbol("image-presentation");
   let frameSize: ReturnType<typeof resolveChatImagePreviewSize> | undefined;
-  let retainedImage: RetainedInlineImage | { status: "unavailable" } | undefined;
+  let retainedImage:
+    | RetainedInlineImage
+    | { status: "downloaded"; source: string; url: string }
+    | { status: "unavailable" }
+    | undefined;
   let admitted = false;
   let stopObserving: (() => void) | undefined;
   const observeFrame = (element: Element | undefined) => {
@@ -134,15 +137,6 @@ export function createMessageImagePresentation(props: MessageImageProps, kind: "
       return;
     }
     if (
-      retainedImage?.status === "retaining" &&
-      loadedElement?.getAttribute("src") !== retainedImage.previewUrl
-    ) {
-      if (event.type === "error") {
-        failImage();
-      } else {
-        releaseRetainedImage();
-      }
-    } else if (
       event.type === "error" &&
       !managed &&
       currentImage?.url &&
@@ -152,20 +146,53 @@ export function createMessageImagePresentation(props: MessageImageProps, kind: "
     }
     if (loadedElement && image && key && row) {
       const canRetain = managedImageInlineVariant(image) === "thumbnail";
-      const { naturalWidth: width, naturalHeight: height } = element;
-      const previous = row.read()?.facts?.images?.[key];
-      const blob = canRetain && isChatThumbnail(loadedBlob) ? loadedBlob : previous?.thumbnail;
+      const record = (bytes = loadedBlob) => {
+        const { naturalWidth: width, naturalHeight: height } = element;
+        if (width <= 0 || height <= 0) {
+          return;
+        }
+        const previous = row.read()?.facts?.images?.[key];
+        const blob = canRetain && isChatThumbnail(bytes) ? bytes : previous?.thumbnail;
+        if (
+          previous?.width !== width ||
+          previous?.height !== height ||
+          previous?.thumbnail !== blob
+        ) {
+          row.write({
+            images: {
+              ...row.read()?.facts?.images,
+              [key]: { width, height, rendition: previewWidth, thumbnail: blob },
+            },
+          });
+        }
+      };
+      record();
+      const source =
+        !loadedBlob && image.url && isCanonicalInboundMediaSource(image.url) && canRetain
+          ? new URL(element.currentSrc || element.src, location.origin)
+          : undefined;
       if (
-        width > 0 &&
-        height > 0 &&
-        (previous?.width !== width || previous?.height !== height || previous?.thumbnail !== blob)
+        source?.origin === location.origin &&
+        source.searchParams.get("variant") === "thumbnail"
       ) {
-        row.write({
-          images: {
-            ...row.read()?.facts?.images,
-            [key]: { width, height, rendition: previewWidth, thumbnail: blob },
-          },
-        });
+        void fetch(source.href, {
+          cache: "only-if-cached",
+          mode: "same-origin",
+          credentials: "same-origin",
+        })
+          .then((response) => (response.ok ? response.blob() : undefined))
+          .then((bytes) => {
+            if (
+              bytes &&
+              active &&
+              previewElement === element &&
+              currentImage &&
+              displayKey(currentImage) === key
+            ) {
+              record(bytes);
+            }
+          })
+          .catch(() => {});
       }
     }
     if (loadedElement) {
@@ -184,7 +211,6 @@ export function createMessageImagePresentation(props: MessageImageProps, kind: "
     if (previous?.url !== image.url || previous?.artifactId !== image.artifactId) {
       managed = image.url === undefined || isManagedOutgoingMediaSource(image.url);
       pendingPreview = undefined;
-      releaseInbound();
       loadedBlob = undefined;
       releaseRetainedImage();
       retainedImage =
@@ -230,12 +256,10 @@ export function createMessageImagePresentation(props: MessageImageProps, kind: "
           scope: row.scope,
         };
       }
-      releaseInbound();
       releaseChatMediaResourceOwner(refreshImage);
       return { previewUrl: thumbnail.url };
     }
     if (!active || (options?.mediaReadAllowed === false && !isInlineImageSource(image.url))) {
-      releaseInbound();
       releaseRetainedImage();
       releaseChatMediaResourceOwner(refreshImage);
       return {};
@@ -251,16 +275,8 @@ export function createMessageImagePresentation(props: MessageImageProps, kind: "
             previewWidth,
           ),
         );
-      } else if (kind === "frame" && image.url && !loadedElement) {
-        const retained = takeRetainedAssistantImage(image.url, options);
-        loadedElement = retained?.element;
-        if (retained?.thumbnail) {
-          loadedBlob = retained.thumbnail.blob;
-          inbound = {
-            source: retained.thumbnail.source,
-            url: URL.createObjectURL(loadedBlob),
-          };
-        }
+      } else if (image.url && !loadedElement) {
+        loadedElement = takeRetainedAssistantImage(image.url, options);
         previewElement = loadedElement;
         admitted = Boolean(loadedElement);
       }
@@ -283,8 +299,6 @@ export function createMessageImagePresentation(props: MessageImageProps, kind: "
     const availability = resolveAssistantAttachmentAvailability(source, subscriptionOptions);
     const decodeFailed = retainedImage?.status === "unavailable";
     const failure = availability.status === "unavailable" ? availability : undefined;
-    const retryingImage = failure?.imageFailure && failure.retryAt !== undefined;
-    const keepLoaded = retryingImage || (failure?.unconfirmed && !failure.imageFailure);
     const displayUrl =
       availability.status === "available"
         ? buildAssistantAttachmentUrl(
@@ -296,21 +310,14 @@ export function createMessageImagePresentation(props: MessageImageProps, kind: "
             managed ? undefined : "thumbnail",
             previewWidth,
           )
-        : availability.status === "checking" || keepLoaded
+        : availability.status === "checking" || failure?.unconfirmed
           ? loadedElement?.getAttribute("src")
           : undefined;
-    if (pendingInbound && pendingInbound.source !== displayUrl) {
-      cancelInbound();
-    }
     if (!displayUrl || decodeFailed) {
-      releaseInbound();
       loadedElement = undefined;
       previewElement = undefined;
       if (!decodeFailed) {
         releaseRetainedImage();
-      }
-      if (retryingImage) {
-        return {};
       }
       const reason = failure
         ? failure.reason
@@ -346,72 +353,21 @@ export function createMessageImagePresentation(props: MessageImageProps, kind: "
 
     if (!managed) {
       const retained = retainedImage;
-      if (
-        availability.status === "available" &&
-        retained?.status === "retaining" &&
-        retained.timeout === undefined
-      ) {
-        retained.timeout = setTimeout(() => failImage(), CANONICAL_IMAGE_HANDOFF_TIMEOUT_MS);
-      }
-      if (
-        kind === "frame" &&
-        availability.status === "available" &&
-        isCanonicalInboundMediaSource(source)
-      ) {
-        if (!pendingInbound && inbound?.source !== displayUrl) {
-          const controller = new AbortController();
-          pendingInbound = { source: displayUrl, controller };
-          void loadThumbnail(displayUrl, controller.signal);
+      if (retained?.status === "retaining" && availability.status === "available") {
+        if (!retained.controller) {
+          void downloadThumbnail(retained, displayUrl);
         }
-        return { previewUrl: inbound?.url ?? loadedElement?.getAttribute("src") ?? undefined };
+        return { previewUrl: retained.previewUrl };
+      }
+      if (retained?.status === "downloaded" && availability.status === "available") {
+        if (retained.source === displayUrl) {
+          return { previewUrl: retained.url };
+        }
+        releaseRetainedImage();
       }
       return { previewUrl: displayUrl };
     }
     return renderManagedImage(image, subscriptionOptions, displayUrl);
-  }
-
-  function cancelInbound() {
-    pendingInbound?.controller.abort();
-    pendingInbound = undefined;
-  }
-
-  function releaseInbound() {
-    cancelInbound();
-    if (inbound) {
-      URL.revokeObjectURL(inbound.url);
-    }
-    inbound = undefined;
-  }
-
-  async function loadThumbnail(url: string, signal: AbortSignal) {
-    let blob: Blob;
-    try {
-      const response = await fetch(url, {
-        mode: "same-origin",
-        referrerPolicy: "no-referrer",
-        signal,
-      });
-      if (signal.aborted) {
-        return;
-      }
-      if (!response.ok || response.status === 202) {
-        failImage(response.status);
-        return;
-      }
-      blob = await response.blob();
-    } catch {
-      if (!signal.aborted) {
-        failImage(0);
-      }
-      return;
-    }
-    if (!signal.aborted) {
-      pendingInbound = undefined;
-      releaseInbound();
-      loadedBlob = blob;
-      inbound = { source: url, url: URL.createObjectURL(blob) };
-      refreshImage();
-    }
   }
 
   function renderManagedImage(
@@ -496,21 +452,70 @@ export function createMessageImagePresentation(props: MessageImageProps, kind: "
     return element;
   }
 
+  async function downloadThumbnail(retained: RetainedInlineImage, source: string) {
+    const controller = new AbortController();
+    retained.controller = controller;
+    const resetTimeout = () => {
+      clearTimeout(retained.timeout);
+      retained.timeout = setTimeout(failImage, IMAGE_HANDOFF_IDLE_MS);
+    };
+    resetTimeout();
+    try {
+      const response = await fetch(source, {
+        mode: "same-origin",
+        referrerPolicy: "no-referrer",
+        signal: controller.signal,
+      });
+      if (retainedImage !== retained) {
+        return;
+      }
+      if (!response.ok || !response.body) {
+        failImage();
+        return;
+      }
+      const reader = response.body.getReader();
+      const chunks: BlobPart[] = [];
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (retainedImage !== retained) {
+          return;
+        }
+        if (done) {
+          clearTimeout(retained.timeout);
+          loadedBlob = new Blob(chunks, { type: response.headers.get("content-type") ?? "" });
+          retainedImage = { status: "downloaded", source, url: URL.createObjectURL(loadedBlob) };
+          refreshImage();
+          return;
+        }
+        if (value.byteLength) {
+          chunks.push(value);
+          resetTimeout();
+        }
+      }
+    } catch {
+      if (retainedImage === retained) {
+        failImage();
+      }
+    }
+  }
+
   function releaseRetainedImage() {
     const retained = retainedImage;
     retainedImage = undefined;
     if (retained?.status === "retaining") {
       clearTimeout(retained.timeout);
+      retained.controller?.abort();
+    } else if (retained?.status === "downloaded") {
+      URL.revokeObjectURL(retained.url);
+      loadedBlob = undefined;
     }
   }
 
-  function failImage(status?: number) {
-    if (status === undefined) {
-      loadedElement = undefined;
-      releaseRetainedImage();
-    }
+  function failImage() {
+    releaseRetainedImage();
+    loadedElement = undefined;
     if (currentImage?.url && isLocalAssistantAttachmentSource(currentImage.url)) {
-      reportAssistantImageFailure(currentImage.url, subscribedOptions(currentOptions), status);
+      reportAssistantImageFailure(currentImage.url, subscribedOptions(currentOptions));
     } else {
       retainedImage = { status: "unavailable" };
     }
@@ -521,7 +526,6 @@ export function createMessageImagePresentation(props: MessageImageProps, kind: "
     if (retainedImage?.status !== "retaining") {
       return;
     }
-    releaseInbound();
     releaseRetainedImage();
     retainedImage = { status: "unavailable" };
     previewEvents?.stop();
@@ -585,12 +589,8 @@ export function createMessageImagePresentation(props: MessageImageProps, kind: "
         currentOptions,
         currentImage.fileName,
         previewWidth,
-        inbound && loadedBlob && loadedElement.getAttribute("src") === inbound.url
-          ? { source: inbound.source, blob: loadedBlob }
-          : undefined,
       );
     }
-    releaseInbound();
     previewElement = undefined;
     stopObserving?.();
     stopObserving = undefined;
@@ -601,12 +601,7 @@ export function createMessageImagePresentation(props: MessageImageProps, kind: "
     imageKey = Symbol("image-presentation");
     releaseChatMediaResourceOwner(refreshImage);
   });
-  function openPreview(url: string, version?: number) {
-    const blob =
-      inbound?.url === url ? loadedBlob : thumbnail?.url === url ? thumbnail.blob : undefined;
-    openMessageImage(props.image, url, props.options, version, previewWidth, blob);
-  }
-  return { model, observeFrame, admit, openPreview, renderPreviewElement };
+  return { model, observeFrame, admit, previewWidth, renderPreviewElement };
 }
 
 export type MessageImagesProps = {
@@ -734,7 +729,7 @@ function MessageImage(props: MessageImageProps): JSX.Element {
   return (
     <Show when={presented() || isInlineImageSource(props.image.url)}>
       {(_presented) => {
-        const view = createMessageImagePresentation(props, "frame");
+        const view = createMessageImagePresentation(props);
         return (
           <Show when={view.model().key} keyed>
             {(_key) => (
