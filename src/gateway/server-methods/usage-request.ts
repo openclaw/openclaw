@@ -14,7 +14,7 @@ import {
   type DateInterpretation,
   type DateRange,
 } from "./usage-date-range.js";
-import { loadCostUsageSummaryCached } from "./usage-result-cache.js";
+import { loadCostUsageSummaryCached, readRetainedCostUsageSummary } from "./usage-result-cache.js";
 import { withUsageRequestBudget } from "./usage-session-loading.js";
 import { resolveSessionUsageTarget } from "./usage-session-selection.js";
 
@@ -119,17 +119,18 @@ export const usageCostHandler = withUsageRequestBudget(
       }
       effectiveAgentId = requestedAgent.agentId;
     }
+    const summaryParams = {
+      startMs,
+      endMs,
+      dayBucket: resolveDayBucket(dateInterpretation, range.civilDays),
+      config,
+      agentId: effectiveAgentId,
+      agentScope,
+    };
+    const retained = readRetainedCostUsageSummary(summaryParams);
     const summary = await budget.read(
-      () =>
-        loadCostUsageSummaryCached({
-          startMs,
-          endMs,
-          dayBucket: resolveDayBucket(dateInterpretation, range.civilDays),
-          config,
-          agentId: effectiveAgentId,
-          agentScope,
-        }),
-      () => undefined,
+      () => loadCostUsageSummaryCached(summaryParams),
+      () => retained,
     );
     if (!summary) {
       respondError(respond, ErrorCodes.UNAVAILABLE, budget.hint);

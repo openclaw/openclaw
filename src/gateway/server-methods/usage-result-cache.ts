@@ -32,7 +32,11 @@ import {
 } from "../../state/user-profile-events.js";
 import { listGatewayAgentsBasic } from "../agent-list.js";
 import { readGatewayAccessRevision } from "../gateway-access-revision.js";
-import { loadUsageResultCached, type UsageCacheEntry } from "./usage-cache.js";
+import {
+  loadUsageResultCached,
+  readRetainedUsageResult,
+  type UsageCacheEntry,
+} from "./usage-cache.js";
 import type { UsageOverviewUsage } from "./usage-overview-report.js";
 import type { UsageOverviewSqlSummary } from "./usage-overview-sql.js";
 import {
@@ -313,27 +317,44 @@ export async function loadSessionsUsageSnapshotCached(
   });
 }
 
-export async function loadCostUsageSummaryCached(params: {
+type CostUsageSummaryParams = {
   startMs: number;
   endMs: number;
   dayBucket?: UsageDailyBucket;
   config: OpenClawConfig;
   agentId?: string;
   agentScope?: "all";
-}): Promise<CostUsageSummary> {
+};
+
+function costUsageCacheLookup(params: CostUsageSummaryParams) {
   const allAgents = params.agentScope === "all";
   const agentId = allAgents
     ? undefined
     : normalizeAgentId(params.agentId ?? resolveSessionAgentId({ config: params.config }));
   const dayBucketKey = usageDayBucketCacheKey(params.dayBucket);
   const cacheKey = `${allAgents ? "all" : `agent:${agentId}`}:${params.startMs}-${params.endMs}:${dayBucketKey}`;
+  const revision = `${getSessionCostUsageUpdatedAt()}:${readSessionTranscriptUpdateVersion()}:${readSessionRowChangeRevision()}:${getActiveRemoteModelCatalog(params.config)?.revision ?? ""}`;
+  return {
+    allAgents,
+    agentId,
+    entry: { cache: costUsageCache, cacheKey, configRef: params.config, revision },
+  };
+}
+
+export function readRetainedCostUsageSummary(
+  params: CostUsageSummaryParams,
+): CostUsageSummary | undefined {
+  return readRetainedUsageResult(costUsageCacheLookup(params).entry);
+}
+
+export async function loadCostUsageSummaryCached(
+  params: CostUsageSummaryParams,
+): Promise<CostUsageSummary> {
+  const { allAgents, agentId, entry } = costUsageCacheLookup(params);
   return await loadUsageResultCached({
-    cache: costUsageCache,
+    ...entry,
     shareInFlight: false,
     revisionOnly: true,
-    cacheKey,
-    configRef: params.config,
-    revision: `${getSessionCostUsageUpdatedAt()}:${readSessionTranscriptUpdateVersion()}:${readSessionRowChangeRevision()}:${getActiveRemoteModelCatalog(params.config)?.revision ?? ""}`,
     load: () =>
       allAgents
         ? loadAllAgentCostUsageSummary(params)

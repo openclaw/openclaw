@@ -317,6 +317,42 @@ it.each(["reply", "disconnect", "deadline"] as const)(
   },
 );
 
+it.each(["main", "all"])(
+  "returns the retained incomplete cost summary at the deadline for %s",
+  async (scope) => {
+    const config = agents("main");
+    const params = { ...dates, ...(scope === "all" ? { agentScope: "all" } : { agentId: "main" }) };
+    const cacheStatus = {
+      status: "refreshing" as const,
+      cachedFiles: 1,
+      pendingFiles: 1,
+      staleFiles: 0,
+    };
+    loadCost.mockResolvedValueOnce({ ...costSummary(10, 1), cacheStatus });
+    expectUsage(await request(params, config), { cacheStatus });
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const started = createDeferred();
+    const release = createDeferred();
+    loadCost.mockImplementationOnce(async () => {
+      started.resolve();
+      await release.promise;
+      return costSummary(20, 2);
+    });
+    const respond = vi.fn();
+    const pending = request(params, config, "usage.cost", respond);
+    try {
+      await started.promise;
+      await vi.advanceTimersByTimeAsync(15_000);
+      expectUsage(await pending, { totals: { totalTokens: 10, totalCost: 1 }, cacheStatus });
+    } finally {
+      release.resolve();
+      await pending;
+      vi.useRealTimers();
+    }
+  },
+);
+
 it("reuses current cost facts after the former freshness timeout", async () => {
   const config = {};
   const clock = vi.spyOn(performance, "now").mockReturnValue(0);
