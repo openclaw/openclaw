@@ -67,7 +67,7 @@ export function createCodexAttemptLifecycleController(
       string,
       { direct: boolean; result?: TerminalToolRelease; wait?: NativeWaitDecision; yieldCall?: true }
     >;
-    group?: NativeWaitGroup;
+    group: NativeWaitGroup;
     refreshers?: Map<CodexNativeSubagentDeliveryReceipts, () => void>;
     rewritten?: boolean;
   };
@@ -112,9 +112,7 @@ export function createCodexAttemptLifecycleController(
     response: ModelResponse,
     decision: "unpaired" | "advanced" | "unobserved",
   ) => {
-    if (response.group) {
-      response.group.open = false;
-    }
+    response.group.open = false;
     const yieldedCalls = [...response.calls.values()].filter((c) => c.yieldCall);
     const advanced =
       decision === "advanced" &&
@@ -252,6 +250,9 @@ export function createCodexAttemptLifecycleController(
       if (acceptedYield && resources.projectorRef.current) {
         resources.projectorRef.current.locallyReleasedYieldCallId = acceptedYield.call.callId;
       }
+      if (modelResponse) {
+        finishWaits(modelResponse, hasYield(modelResponse) ? "unobserved" : "unpaired");
+      }
       acceptedYield = undefined;
       modelResponse = undefined;
       if (authored) {
@@ -302,9 +303,6 @@ export function createCodexAttemptLifecycleController(
       prompt.context.attemptTools.toolState.yieldDetected
     ) {
       acceptedYield = value;
-      if (modelResponse?.closed && modelResponse.calls.has(value.call.callId)) {
-        finishWaits(modelResponse, "unobserved");
-      }
     }
     const modelCall = modelResponse?.calls.get(value.call.callId);
     if (modelCall) {
@@ -416,16 +414,18 @@ export function createCodexAttemptLifecycleController(
           finishWaits(modelResponse, "unobserved");
         }
         independentTerminalRelease = undefined;
-        modelResponse = { threadId, turnId, closed: false, calls: new Map() };
+        modelResponse = {
+          threadId,
+          turnId,
+          closed: false,
+          calls: new Map(),
+          group: { open: true, waits: [] },
+        };
       }
       modelResponse.closed = true;
-      if (modelResponse.group) {
-        modelResponse.group.open = false;
-      }
+      modelResponse.group.open = false;
       if (!hasYield(modelResponse)) {
         finishWaits(modelResponse, "unpaired");
-      } else if (acceptedYield && modelResponse.calls.has(acceptedYield.call.callId)) {
-        finishWaits(modelResponse, "unobserved");
       } else {
         refreshReceipts(modelResponse);
       }
@@ -464,7 +464,13 @@ export function createCodexAttemptLifecycleController(
         );
       }
       independentTerminalRelease = undefined;
-      modelResponse = { threadId, turnId, closed: false, calls: new Map() };
+      modelResponse = {
+        threadId,
+        turnId,
+        closed: false,
+        calls: new Map(),
+        group: { open: true, waits: [] },
+      };
     }
     if (callId && !modelResponse.calls.has(callId)) {
       const yieldCall =
@@ -474,11 +480,8 @@ export function createCodexAttemptLifecycleController(
         item.type === "function_call" && item.name === "wait_agent"
           ? { state: "pending", targets: readWaitTargets(item.arguments) }
           : undefined;
-      if (yieldCall || wait) {
-        const group = (modelResponse.group ??= { open: true, waits: [] });
-        if (wait && group.open) {
-          group.waits.push(wait);
-        }
+      if (wait) {
+        modelResponse.group.waits.push(wait);
       }
       modelResponse.calls.set(callId, {
         direct: item.namespace === CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE,
@@ -595,10 +598,8 @@ export function createCodexAttemptLifecycleController(
     [Symbol.dispose]() {
       prompt.context.attemptTools.toolState.captureNativeWaitDecisions = undefined;
       if (modelResponse) {
-        if (modelResponse.group) {
-          modelResponse.group.open = false;
-        }
-        for (const wait of modelResponse.group?.waits ?? []) {
+        modelResponse.group.open = false;
+        for (const wait of modelResponse.group.waits) {
           if (wait.state === "pending") {
             wait.state = "owed";
           }

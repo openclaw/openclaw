@@ -49,7 +49,7 @@ export function registerCodexNativeSubagentReceiptAlias<Parent extends ReceiptPa
 export type NativeWaitDecision = {
   state: "pending" | "ordinary" | "observed" | "owed";
   targets?: ReadonlySet<string>;
-  results?: Map<string, string | symbol | undefined>;
+  results?: ReadonlyMap<string, string | undefined>;
   output?: true;
 };
 export type NativeWaitGroup = { open: boolean; waits: NativeWaitDecision[] };
@@ -387,29 +387,20 @@ export class CodexNativeSubagentDeliveryReceipts {
     ) {
       recordNativeWaitResults(exactWait, receipts);
     }
-    for (const { id, agentPath, result } of receipts) {
+    for (const { id, agentPath, result, statusResult } of receipts) {
       if (this.seen.has(id)) {
         continue;
       }
       this.seen.add(id);
-      if (
-        result === undefined &&
-        exactWait?.results?.has(agentPath) &&
-        exactWait.results.get(agentPath) === undefined &&
-        exactWait.state !== "ordinary"
-      ) {
-        const matching = [...new Set(this.positions.values())].filter((position) =>
-          position.paths.has(agentPath),
+      if (exactWait && exactWait.state !== "ordinary" && statusResult !== undefined) {
+        const key = receiptResultKey(statusResult);
+        const matches = [...new Set(this.positions.values())].filter(
+          (position) =>
+            position.paths.has(agentPath) &&
+            canMatchReceipt({ result: key }, position.outcome?.result),
         );
-        if (matching.length === 1) {
-          const position = matching[0]!;
-          exactWait.results.set(
-            agentPath,
-            (position.identity ??= Symbol("native receipt assignment")),
-          );
-          if (position.outcome?.result !== undefined) {
-            this.claim(agentPath, position.outcome.result, position, exactWait);
-          }
+        if (matches.length === 1) {
+          this.claim(agentPath, key, matches[0]!, exactWait);
         }
       }
       const positions = agentPath.startsWith("/") ? [...this.positions.values()] : undefined;
@@ -534,7 +525,7 @@ export class CodexNativeSubagentDeliveryReceipts {
       if (
         !claim ||
         claim.wait.state === "ordinary" ||
-        waitTarget(claim.wait, position.paths, receipt.result, claim.identity) === false ||
+        waitTarget(claim.wait, position.paths, receipt.result) === false ||
         (policy.explicitWait && !group?.waits.includes(claim.wait))
       ) {
         continue;
@@ -553,7 +544,7 @@ export class CodexNativeSubagentDeliveryReceipts {
       }
       const target = policy.explicitWait
         ? receipt.agentPath
-        : waitTarget(wait, position.paths, receipt.result, position.identity);
+        : waitTarget(wait, position.paths, receipt.result);
       if (target === false) {
         continue;
       }
@@ -701,7 +692,7 @@ export function observeCodexNativeSubagentDeliveryReceipts<Parent extends Receip
   }
 }
 
-function canMatchReceipt(receipt: Receipt, result: string | undefined): boolean {
+function canMatchReceipt(receipt: Pick<Receipt, "result">, result: string | undefined): boolean {
   return result === undefined || result === receipt.result;
 }
 
@@ -714,7 +705,10 @@ export function recordNativeWaitResults(
   receipts: CodexNativeSubagentNotification["receipts"],
 ) {
   wait.results = new Map(
-    receipts.map(({ agentPath, result }) => [agentPath, result ?? wait.results?.get(agentPath)]),
+    receipts.map(({ agentPath, result, statusResult }) => [
+      agentPath,
+      result ?? statusResult ?? wait.results?.get(agentPath),
+    ]),
   );
 }
 
@@ -722,7 +716,6 @@ function waitTarget(
   wait: NativeWaitDecision,
   paths: Set<string>,
   result: string | undefined,
-  identity: symbol | undefined,
 ): string | undefined | false {
   const receivers = wait.results ?? wait.targets;
   if (!receivers) {
@@ -736,11 +729,7 @@ function waitTarget(
       return path;
     }
     const expected = wait.results.get(path);
-    if (
-      typeof expected === "symbol"
-        ? expected === identity
-        : expected !== undefined && receiptResultKey(expected) === result
-    ) {
+    if (expected !== undefined && receiptResultKey(expected) === result) {
       return path;
     }
     if (expected === undefined && wait.state === "pending") {

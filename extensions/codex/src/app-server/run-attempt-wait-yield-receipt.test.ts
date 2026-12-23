@@ -295,6 +295,8 @@ it("allows a different successor answer through its own mailbox", async () => {
   f.observe("old mailbox", undefined, "reading");
   expect(f.receipts.received("next")).toBe(false);
   f.observe("new mailbox", undefined, "later");
+  expect(f.receipts.received("next")).toBe(false);
+  await h.finishResponse();
   expect(f.receipts.received("next")).toBe(true);
 });
 
@@ -312,105 +314,126 @@ it("keeps a late predecessor notice off a successor even when the original resul
   expect(f.receipts.received("second")).toBe(false);
 });
 
-it.each([true, false])(
-  "holds mail from an open yield response until its sibling calls are known (paired=%s)",
-  async (paired) => {
-    await using h = createTerminalReleaseHarness({ yieldDetected: true });
-    const f = receiptFixture(h);
-    f.receipts.record("other", ["other-worker"], "reading");
+it.each([
+  "yield then wait",
+  "reasoning then pair",
+  "tool then pair",
+  "yield only",
+  "tool only",
+] as const)("classifies early mail against all sibling calls: %s", async (order) => {
+  const paired = order !== "yield only" && order !== "tool only";
+  await using h = createTerminalReleaseHarness({ yieldDetected: true });
+  const f = receiptFixture(h);
+  f.receipts.record("other", ["other-worker"], "reading");
+  if (order === "reasoning then pair") {
+    await h.notifyRawItem({ type: "reasoning", id: "reasoning", summary: [] });
+  } else if (order === "tool then pair" || order === "tool only") {
+    await h.notifyRawCall("read", "read");
+  } else {
     await h.notifyRawCall("call-yield", "sessions_yield");
-    f.observe("between calls");
-    f.observe("other mail", undefined, "reading", "other-worker");
-    expect(f.consume).not.toHaveBeenCalled();
-    if (paired) {
-      await h.notifyRawItem({
-        type: "function_call",
-        call_id: "w",
-        name: "wait_agent",
-        arguments: JSON.stringify({ targets: ["worker"] }),
-      });
-    }
-    await h.finishResponse();
-    expect(f.receipts.received("other")).toBe(true);
-    expect(f.receipts.received("first")).toBe(!paired);
+  }
+  f.observe("between calls");
+  f.observe("other mail", undefined, "reading", "other-worker");
+  expect(f.consume).not.toHaveBeenCalled();
+  if (order === "reasoning then pair" || order === "tool then pair") {
+    await h.notifyRawCall("call-yield", "sessions_yield");
+  }
+  if (paired) {
+    await h.notifyRawItem({
+      type: "function_call",
+      call_id: "w",
+      name: "wait_agent",
+      arguments: JSON.stringify({ targets: ["worker"] }),
+    });
+  }
+  await h.finishResponse();
+  expect(f.receipts.received("other")).toBe(true);
+  expect(f.receipts.received("first")).toBe(!paired);
+  if (order !== "tool only") {
     h.controller.recordDynamicToolResult(terminalYieldResult(true));
     await tick();
     expect(h.state.completed).toBe(true);
-    expect(f.receipts.received("first")).toBe(!paired);
-  },
-);
+  }
+  expect(f.receipts.received("first")).toBe(!paired);
+});
 
-it("keeps a parsed status-only wait and shutdown notice with the original receiver assignment", async () => {
-  await using h = createTerminalReleaseHarness({ yieldDetected: true });
-  const f = receiptFixture(h, false);
-  f.receipts.record("first", ["worker"], "(no output)");
-  f.receipts.record("other", ["other"], "(no output)");
-  await pair(h);
-  const w: CodexServerNotification = {
-    method: "item/completed",
-    params: {
-      ...scope,
-      item: {
-        type: "collabAgentToolCall",
-        id: "w",
-        tool: "wait",
-        status: "completed",
-        senderThreadId: scope.threadId,
-        receiverThreadIds: ["worker"],
-        agentsStates: { worker: { status: "shutdown" } },
-      },
-    },
-  };
-  await h.notify(w);
-  const waited = readCodexNativeSubagentNotification(w).receipts;
-  expect(waited).toHaveLength(1);
-  expect(waited[0]?.result).toBeUndefined();
-  f.observeParsed(waited, "w");
-  const notice = (path: string, id: string) =>
-    readCodexNativeSubagentNotification({
-      method: "rawResponseItem/completed",
+it.each([false, true])(
+  "keeps a parsed shutdown notice on its original assignment (prior=%s)",
+  async (prior) => {
+    await using h = createTerminalReleaseHarness({ yieldDetected: true });
+    const f = receiptFixture(h, false);
+    if (prior) {
+      f.receipts.record("prior", ["worker"], "earlier reply");
+    }
+    f.receipts.record("first", ["worker"], "(no output)");
+    f.receipts.record("other", ["other"], "(no output)");
+    await pair(h);
+    const w: CodexServerNotification = {
+      method: "item/completed",
       params: {
         ...scope,
         item: {
-          type: "message",
-          role: "user",
-          id,
-          internal_chat_message_metadata_passthrough: {
-            content_item_kinds: ["multi_agent.subagent_notification"],
-          },
-          content: [
-            {
-              type: "input_text",
-              text:
-                "<subagent_notification>" +
-                JSON.stringify({ agent_path: path, status: "shutdown" }) +
-                "</subagent_notification>",
-            },
-          ],
+          type: "collabAgentToolCall",
+          id: "w",
+          tool: "wait",
+          status: "completed",
+          senderThreadId: scope.threadId,
+          receiverThreadIds: ["worker"],
+          agentsStates: { worker: { status: "shutdown" } },
         },
       },
-    }).receipts;
-  const mail = notice("worker", "shutdown-mail");
-  expect(mail[0]?.result).toBe("(no output)");
-  f.observeParsed(mail);
-  f.observeParsed(notice("other", "other-shutdown"));
-  expect(f.receipts.received("other")).toBe(true);
-  expect(f.receipts.received("first")).toBe(false);
-  h.controller.recordDynamicToolResult(terminalYieldResult(true));
-  await tick();
-  expect(f.receipts.received("first")).toBe(false);
-  f.receipts.dropInterrupted("first");
-  f.receipts.record("identical", ["worker"], "(no output)");
-  f.observeParsed(notice("worker", "same-text-predecessor"));
-  expect(f.receipts.received("identical")).toBe(false);
-  f.receipts.dropInterrupted("identical");
-  f.receipts.record("next", ["worker"], "fresh");
-  f.observeParsed([{ id: "late-status-wait", agentPath: waited[0]!.agentPath }], "w");
-  f.observeParsed(notice("worker", "late-predecessor"));
-  expect(f.receipts.received("next")).toBe(false);
-  f.observe("fresh-mail", undefined, "fresh");
-  expect(f.receipts.received("next")).toBe(true);
-});
+    };
+    await h.notify(w);
+    const waited = readCodexNativeSubagentNotification(w).receipts;
+    expect(waited).toHaveLength(1);
+    expect(waited[0]?.result).toBeUndefined();
+    f.observeParsed(waited, "w");
+    const notice = (path: string, id: string) =>
+      readCodexNativeSubagentNotification({
+        method: "rawResponseItem/completed",
+        params: {
+          ...scope,
+          item: {
+            type: "message",
+            role: "user",
+            id,
+            internal_chat_message_metadata_passthrough: {
+              content_item_kinds: ["multi_agent.subagent_notification"],
+            },
+            content: [
+              {
+                type: "input_text",
+                text:
+                  "<subagent_notification>" +
+                  JSON.stringify({ agent_path: path, status: "shutdown" }) +
+                  "</subagent_notification>",
+              },
+            ],
+          },
+        },
+      }).receipts;
+    const mail = notice("worker", "shutdown-mail");
+    expect(mail[0]?.result).toBe("(no output)");
+    f.observeParsed(mail);
+    f.observeParsed(notice("other", "other-shutdown"));
+    expect(f.receipts.received("other")).toBe(true);
+    expect(f.receipts.received("first")).toBe(false);
+    h.controller.recordDynamicToolResult(terminalYieldResult(true));
+    await tick();
+    expect(f.receipts.received("first")).toBe(false);
+    f.receipts.dropInterrupted("first");
+    f.receipts.record("identical", ["worker"], "(no output)");
+    f.observeParsed(notice("worker", "same-text-predecessor"));
+    expect(f.receipts.received("identical")).toBe(false);
+    f.receipts.dropInterrupted("identical");
+    f.receipts.record("next", ["worker"], "fresh");
+    f.observeParsed([{ id: "late-status-wait", agentPath: waited[0]!.agentPath }], "w");
+    f.observeParsed(notice("worker", "late-predecessor"));
+    expect(f.receipts.received("next")).toBe(false);
+    f.observe("fresh-mail", undefined, "fresh");
+    expect(f.receipts.received("next")).toBe(true);
+  },
+);
 
 it("collects later wait targets without holding unrelated receivers after close", async () => {
   await using h = createTerminalReleaseHarness({ yieldDetected: true });
@@ -436,3 +459,42 @@ it("collects later wait targets without holding unrelated receivers after close"
   await tick();
   expect(f.receipts.received("second")).toBe(false);
 });
+
+it.each([true, false])(
+  "releases mail omitted by a wait that returns after yield (targets known=%s)",
+  async (known) => {
+    await using h = createTerminalReleaseHarness({ yieldDetected: true });
+    const f = receiptFixture(h);
+    f.receipts.record("other", ["other"], "reading");
+    await h.notifyRawItem({
+      type: "function_call",
+      call_id: "w",
+      name: "wait_agent",
+      arguments: JSON.stringify(known ? { targets: ["worker", "other"] } : {}),
+    });
+    await h.notifyRawCall("call-yield", "sessions_yield");
+    await h.finishResponse();
+    f.observe("returned mailbox");
+    f.observe("omitted mailbox", undefined, "reading", "other");
+    h.activeTurnItemIds.add("w");
+    h.controller.recordDynamicToolResult(terminalYieldResult(true));
+    expect(f.consume).not.toHaveBeenCalled();
+    await h.notify({
+      method: "item/completed",
+      params: {
+        ...scope,
+        item: {
+          type: "collabAgentToolCall",
+          id: "w",
+          tool: "wait",
+          status: "completed",
+          senderThreadId: scope.threadId,
+          receiverThreadIds: ["worker"],
+          agentsStates: { worker: { status: "completed", message: "reading" } },
+        },
+      },
+    });
+    expect(f.consume.mock.calls).toEqual([["other"]]);
+    expect(f.receipts.received("first")).toBe(false);
+  },
+);
