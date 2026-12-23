@@ -36,7 +36,7 @@ async function listLiveElections(
     { getRuntimeConfig },
     { resolveSessionStorePathCore },
     { loadSessionEntry },
-    { isSameSessionOccurrence },
+    { matchesRequesterOccurrence, resolveClaimedRequesterOccurrence },
   ] = await Promise.all([
     import("../continuation/custody/custody-store.js"),
     import("../continuation/delegate-flow-store.js"),
@@ -48,7 +48,7 @@ async function listLiveElections(
     import("../../config/config.js"),
     import("../../config/sessions/paths.js"),
     import("../../config/sessions/session-accessor.js"),
-    import("../../config/sessions/session-archive-undo.js"),
+    import("../continuation/requester-occurrence.js"),
   ]);
   let currentOwnerEntry: { sessionId: string; lifecycleRevision?: string } | undefined;
   try {
@@ -80,11 +80,7 @@ async function listLiveElections(
         continue;
       }
       const state = decodeDelegateState(record);
-      const planned = state?.persistedChainState?.expectedRequesterOccurrence;
-      const occurrence =
-        planned?.sessionId && planned?.lifecycleRevision
-          ? { sessionId: planned.sessionId, lifecycleRevision: planned.lifecycleRevision }
-          : state?.claimedRequesterOccurrence;
+      const occurrence = resolveClaimedRequesterOccurrence(state);
       if (!occurrence) {
         heldClaims.push({ record, reason: "held: requester incarnation unproven" });
         continue;
@@ -93,7 +89,7 @@ async function listLiveElections(
         heldClaims.push({ record, reason: "held: current session occurrence unreadable" });
         continue;
       }
-      if (!isSameSessionOccurrence(currentOwnerEntry, occurrence)) {
+      if (!matchesRequesterOccurrence(currentOwnerEntry, occurrence)) {
         heldClaims.push({ record, reason: "held: requester incarnation replaced" });
         continue;
       }
@@ -113,15 +109,11 @@ async function listLiveElections(
   );
   for (const record of owedFailed) {
     const state = decodeDelegateState(record);
-    const planned = state?.persistedChainState?.expectedRequesterOccurrence;
-    const occurrence =
-      planned?.sessionId && planned?.lifecycleRevision
-        ? { sessionId: planned.sessionId, lifecycleRevision: planned.lifecycleRevision }
-        : state?.claimedRequesterOccurrence;
+    const occurrence = resolveClaimedRequesterOccurrence(state);
     if (
       !occurrence ||
       !currentOwnerEntry ||
-      !isSameSessionOccurrence(currentOwnerEntry, occurrence)
+      !matchesRequesterOccurrence(currentOwnerEntry, occurrence)
     ) {
       heldClaims.push({
         record,

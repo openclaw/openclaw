@@ -7,6 +7,7 @@
 // session-delivery row for the same source.
 import type { QueuedSessionDeliveryPayload } from "../../../infra/session-delivery-queue-storage.js";
 import { formatDelegateTaskForSystemEvent } from "../delegate-system-event.js";
+import type { RequesterOccurrence } from "../requester-occurrence.js";
 
 /** @internal Tests find the notice by this tag; production emits it in this module. */
 export const CONTINUATION_SPAWN_INTERRUPTED_NOTICE_TAG =
@@ -39,7 +40,7 @@ export function buildContinuationSpawnInterruptedNotice(params: {
   sessionKey: string;
   source: ContinuationSpawnInterruptedSource;
   task: string;
-  expectedRequesterOccurrence?: { sessionId: string; lifecycleRevision: string };
+  expectedRequesterOccurrence?: RequesterOccurrence;
 }): QueuedSessionDeliveryPayload {
   return {
     kind: "systemEvent",

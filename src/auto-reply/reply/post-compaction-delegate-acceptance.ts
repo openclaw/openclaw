@@ -9,6 +9,7 @@ import {
   enqueueSessionDeliveryWithStatus,
   SessionDeliveryDeadLetteredError,
 } from "../../infra/session-delivery-queue-storage.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
   formatContinuationChildRunId,
   parseContinuationChildRunId,
@@ -26,25 +27,28 @@ import type {
 } from "./post-compaction-delegate-delivery.types.js";
 import { assertPostCompactionSourceLifecycle } from "./post-compaction-source-lifecycle.js";
 
+const log = createSubsystemLogger("continuation/delegate-interrupted");
+
 export async function enqueueQueueEntryInterruptedNotice(params: {
   entry: QueuedPostCompactionDelegateDelivery;
   queueContext?: OpenClawStateWorkerContext;
 }): Promise<void> {
-  const expectedRequesterOccurrence =
-    params.entry.sourceSessionId && params.entry.sourceLifecycleRevision
-      ? {
-          sessionId: params.entry.sourceSessionId,
-          lifecycleRevision: params.entry.sourceLifecycleRevision,
-        }
-      : undefined;
-  if (!expectedRequesterOccurrence) {
+  const { sourceSessionId, sourceLifecycleRevision, sourceOwnerAbsent } = params.entry;
+  if (!sourceSessionId || (!sourceLifecycleRevision && !sourceOwnerAbsent)) {
+    log.warn(
+      `[continuation:delegate-spawn-interrupted-notice-held] entry=${params.entry.id} session=${params.entry.sessionKey} holding interrupted notice because no requester occurrence was captured`,
+    );
     return;
   }
   const notice = buildContinuationSpawnInterruptedNotice({
     sessionKey: params.entry.sessionKey,
     source: { kind: "queue-entry", entryId: params.entry.id },
     task: params.entry.task,
-    expectedRequesterOccurrence,
+    expectedRequesterOccurrence: {
+      sessionId: sourceSessionId,
+      ...(sourceLifecycleRevision ? { lifecycleRevision: sourceLifecycleRevision } : {}),
+      ...(sourceOwnerAbsent ? { ownerAbsent: true as const } : {}),
+    },
   });
   // Insert-if-absent under the entry-derived key: a redelivery after a crash
   // between this insert and the entry's settlement resolves to the same row.

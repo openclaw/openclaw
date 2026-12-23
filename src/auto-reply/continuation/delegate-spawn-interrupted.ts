@@ -2,13 +2,8 @@
 // docs/design/continue-work-signal-v2.md §5.4.4): the record fails with its
 // attempts kept and owes exactly one `[continuation:delegate-spawn-interrupted]`
 // notice, whose queue insert and obligation clear commit together (§5.4.2).
-import { getRuntimeConfig } from "../../config/config.js";
-import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
-import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
-import { isSameSessionOccurrence } from "../../config/sessions/session-archive-undo.js";
 import { prepareSessionDeliveryEnqueue } from "../../infra/session-delivery-queue-storage.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { surfaceDurableContinuationNotice } from "./continuation-notice-surface.js";
 import { settleContinuationNotice } from "./custody/custody-store.js";
 import {
@@ -22,6 +17,11 @@ import {
   updateDelegateRecord,
   type DelegateCustodyRecord,
 } from "./delegate-flow-store.js";
+import {
+  loadRequesterSessionEntry,
+  matchesRequesterOccurrence,
+  resolveClaimedRequesterOccurrence,
+} from "./requester-occurrence.js";
 import type { PendingContinuationDelegate } from "./types.js";
 
 const log = createSubsystemLogger("continuation/delegate-store");
@@ -98,11 +98,7 @@ export async function deliverOwedDelegateNotice(
     return undefined;
   }
   const state = decodeDelegateState(record);
-  const planned = state?.persistedChainState?.expectedRequesterOccurrence;
-  const capturedOccurrence =
-    planned?.sessionId && planned?.lifecycleRevision
-      ? { sessionId: planned.sessionId, lifecycleRevision: planned.lifecycleRevision }
-      : state?.claimedRequesterOccurrence;
+  const capturedOccurrence = resolveClaimedRequesterOccurrence(state);
   if (!capturedOccurrence) {
     log.warn(
       `[continuation:delegate-spawn-interrupted-notice-held] flowId=${record.recordId} session=${record.ownerSessionKey} holding owed notice because no requester occurrence was captured`,
@@ -110,34 +106,14 @@ export async function deliverOwedDelegateNotice(
     return undefined;
   }
   const loadOwnerOccurrenceMatches = (): boolean => {
-    let currentEntry: { sessionId?: string; lifecycleRevision?: string } | undefined;
     try {
-      const agentId = options.ownerAgentId ?? parseAgentSessionKey(record.ownerSessionKey)?.agentId;
-      const storePath = resolveSessionStorePathCore(
-        getRuntimeConfig().session?.store,
-        agentId ? { agentId } : {},
-      );
-      currentEntry = loadSessionEntry({
-        hydrateSkillPromptRefs: false,
-        readConsistency: "latest",
-        sessionKey: record.ownerSessionKey,
-        storePath,
-      });
-    } catch {
-      currentEntry = undefined;
-    }
-    return Boolean(
-      currentEntry?.sessionId &&
-      isSameSessionOccurrence(
-        {
-          sessionId: currentEntry.sessionId,
-          ...(currentEntry.lifecycleRevision
-            ? { lifecycleRevision: currentEntry.lifecycleRevision }
-            : {}),
-        },
+      return matchesRequesterOccurrence(
+        loadRequesterSessionEntry(record.ownerSessionKey, options.ownerAgentId),
         capturedOccurrence,
-      ),
-    );
+      );
+    } catch {
+      return false;
+    }
   };
   if (!loadOwnerOccurrenceMatches()) {
     log.warn(

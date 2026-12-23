@@ -76,6 +76,10 @@ import { hasCrossSessionDelegateTargeting } from "./targeting-pure.js";
 import type { PendingContinuationDelegate } from "./types.js";
 
 export { resetDelegateDispatchHedgesForTests } from "./delegate-dispatch-hedge.js";
+import {
+  matchesRequesterOccurrence,
+  resolveClaimedRequesterOccurrence,
+} from "./requester-occurrence.js";
 
 const log = createSubsystemLogger("continuation/delegate-dispatch");
 
@@ -146,6 +150,10 @@ export async function dispatchToolDelegates(
     queuedOriginRunIds: params.queuedOriginRunIds,
     ignoreDelay,
     ...(claimRequesterOccurrence ? { requesterOccurrence: claimRequesterOccurrence } : {}),
+    ...(ctx.ownerAgentId ? { ownerAgentId: ctx.ownerAgentId } : {}),
+    ...(params.freshSpawnRequesterOccurrence?.sessionId
+      ? { requesterSessionId: params.freshSpawnRequesterOccurrence.sessionId }
+      : {}),
   });
 
   // Arm (or re-arm) a hedge timer for any remaining queued delegates so a
@@ -351,24 +359,17 @@ export async function dispatchToolDelegates(
     provablePendingDelegates.slice(0, delegateSlotsAvailable).map((delegate) => ({ delegate })),
   );
   const delegatesOverLimit = provablePendingDelegates.slice(delegateSlotsAvailable);
-  const interruptedClaimOccurrence = (delegate: PendingContinuationDelegate) => {
-    const planned = delegate.persistedChainState?.expectedRequesterOccurrence;
-    if (planned?.sessionId && planned?.lifecycleRevision) {
-      return { sessionId: planned.sessionId, lifecycleRevision: planned.lifecycleRevision };
-    }
-    return delegate.claimedRequesterOccurrence;
-  };
   const isUnprovenRecoveryInterruptedClaim = (delegate: PendingContinuationDelegate): boolean => {
     if (!params.persistBeforeTerminalCommit) {
       return false;
     }
-    const occurrence = interruptedClaimOccurrence(delegate);
+    const occurrence = resolveClaimedRequesterOccurrence(delegate);
     if (!occurrence) {
       return true;
     }
     if (
       !liveOwnerEntryForRecovery ||
-      !isSameSessionOccurrence(liveOwnerEntryForRecovery, occurrence)
+      !matchesRequesterOccurrence(liveOwnerEntryForRecovery, occurrence)
     ) {
       return true;
     }
@@ -497,7 +498,7 @@ export async function dispatchToolDelegates(
     const expectedOccurrence = isHistoricalPlan
       ? baseState.expectedRequesterOccurrence
       : (baseState.expectedRequesterOccurrence ??
-        interruptedClaimOccurrence(delegate) ??
+        resolveClaimedRequesterOccurrence(delegate) ??
         params.freshSpawnRequesterOccurrence);
     return persistTerminalChainState(
       delegate,
@@ -516,7 +517,7 @@ export async function dispatchToolDelegates(
 
   for (const { delegate } of unprovenInterruptedDelegates) {
     await persistHeldUnprovenScalarCohort(delegate);
-    const occurrence = interruptedClaimOccurrence(delegate);
+    const occurrence = resolveClaimedRequesterOccurrence(delegate);
     if (
       delegate.flowId &&
       occurrence &&

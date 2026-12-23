@@ -38,6 +38,7 @@ import {
   classifyPostCompactionDelegateAge,
   formatPostCompactionStaleRejection,
 } from "./post-compaction-staleness.js";
+import { captureRequesterOccurrence } from "./requester-occurrence.js";
 import type { ChainState } from "./scheduler.js";
 import {
   committedContinuationChainTokens,
@@ -85,7 +86,6 @@ function sessionRowChainState(sessionKey: string, storePath: string, entry: Sess
         const historicalMismatch =
           (modifiesChainState || nextState.expectedRequesterOccurrence !== undefined) &&
           (!nextState.expectedRequesterOccurrence?.sessionId ||
-            !nextState.expectedRequesterOccurrence?.lifecycleRevision ||
             !isSameSessionOccurrence(sessionEntry, {
               sessionId: nextState.expectedRequesterOccurrence.sessionId,
               lifecycleRevision: nextState.expectedRequesterOccurrence.lifecycleRevision,
@@ -465,6 +465,7 @@ export async function recoverAndReleaseStagedPostCompactionDelegates(options: {
         delegate: toSessionPostCompactionDelegate(delegate, now),
         sourceSessionId: entry.sessionId,
         ...(entry.lifecycleRevision ? { sourceLifecycleRevision: entry.lifecycleRevision } : {}),
+        ...(captureRequesterOccurrence(entry)?.ownerAbsent ? { sourceOwnerAbsent: true } : {}),
         sequence,
         ...(entry.compactionCount !== undefined ? { compactionCount: entry.compactionCount } : {}),
         ...(deliveryContext ? { deliveryContext } : {}),

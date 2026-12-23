@@ -3,11 +3,11 @@ import {
   findContinuationResetHold,
 } from "../agents/subagents/registry/subagent-continuation-reset-retention.js";
 import { requestContinuationWake } from "../auto-reply/continuation/continuation-wake.js";
+import { matchesRequesterOccurrence } from "../auto-reply/continuation/requester-occurrence.js";
 import { reportRefusedContinuationReturn } from "../auto-reply/continuation/return-refusal.js";
 import { deliverQueuedPostCompactionDelegate } from "../auto-reply/reply/post-compaction-delegate-delivery.js";
 import type { CliDeps } from "../cli/deps.types.js";
 import { getRuntimeConfig } from "../config/io.js";
-import { isSameSessionOccurrence } from "../config/sessions/session-archive-undo.js";
 import {
   isSessionRecipientAuthorityCurrentInWorker,
   withCurrentSessionRecipientAuthority,
@@ -266,7 +266,7 @@ export async function deliverQueuedSessionDeliveryCore(params: {
     params.entry.idempotencyKey?.startsWith("continuation-spawn-interrupted:") === true;
   if (
     expectedRequesterOccurrence
-      ? !entry || !isSameSessionOccurrence(entry, expectedRequesterOccurrence)
+      ? !matchesRequesterOccurrence(entry, expectedRequesterOccurrence)
       : isInterruptedNotice
   ) {
     const recordPrefix = "continuation-spawn-interrupted:record:";

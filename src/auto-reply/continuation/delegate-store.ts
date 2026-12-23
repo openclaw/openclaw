@@ -55,6 +55,11 @@ import {
   resolveQueuedDelegateCounts,
   updateDelegateRecord,
 } from "./delegate-flow-store.js";
+import {
+  captureRequesterOccurrence,
+  loadRequesterSessionEntry,
+  type RequesterOccurrence,
+} from "./requester-occurrence.js";
 import type { ChainState, PendingContinuationDelegate } from "./types.js";
 
 export { resolveQueuedDelegateCounts };
@@ -346,7 +351,10 @@ export async function consumePendingDelegates(
   sessionKey: string,
   options: QueuedDelegateCutoff & {
     ignoreDelay?: boolean;
-    requesterOccurrence?: { sessionId: string; lifecycleRevision: string };
+    requesterOccurrence?: RequesterOccurrence;
+    ownerAgentId?: string;
+    /** The session that asked; a different current occupant is not captured. */
+    requesterSessionId?: string;
   } = {},
 ): Promise<PendingContinuationDelegate[]> {
   const delegates: PendingContinuationDelegate[] = [];
@@ -358,20 +366,9 @@ export async function consumePendingDelegates(
   let requesterOccurrence = options.requesterOccurrence;
   if (!requesterOccurrence) {
     try {
-      const storePath = resolveSessionStorePathCore(getRuntimeConfig().session?.store, {
-        agentId: parseAgentSessionKey(sessionKey)?.agentId,
-      });
-      const currentEntry = loadSessionEntry({
-        hydrateSkillPromptRefs: false,
-        readConsistency: "latest",
-        sessionKey,
-        storePath,
-      });
-      if (currentEntry?.sessionId && currentEntry?.lifecycleRevision) {
-        requesterOccurrence = {
-          sessionId: currentEntry.sessionId,
-          lifecycleRevision: currentEntry.lifecycleRevision,
-        };
+      const currentEntry = loadRequesterSessionEntry(sessionKey, options.ownerAgentId);
+      if (!options.requesterSessionId || options.requesterSessionId === currentEntry?.sessionId) {
+        requesterOccurrence = captureRequesterOccurrence(currentEntry);
       }
     } catch {
       // Best-effort authoritative capture; if unavailable, claim remains unproven and held at recovery.

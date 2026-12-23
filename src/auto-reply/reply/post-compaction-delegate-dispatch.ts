@@ -28,6 +28,7 @@ import {
   POST_COMPACTION_DELEGATE_TTL_MS,
 } from "../continuation/post-compaction-staleness.js";
 import { captureContinuationQueueContext } from "../continuation/queue-context.js";
+import { captureRequesterOccurrence } from "../continuation/requester-occurrence.js";
 import type { ContinuationSignal } from "../continuation/signal.js";
 import type { ContinuationRuntimeConfig } from "../continuation/types.js";
 import {
@@ -45,6 +46,7 @@ type PostCompactionDelegateEnqueueParams = {
   sessionKey: string;
   sourceSessionId?: string;
   sourceLifecycleRevision?: string;
+  sourceOwnerAbsent?: true;
   delegate: SessionPostCompactionDelegate;
   sequence: number;
   compactionCount?: number;
@@ -474,6 +476,9 @@ export async function dispatchPostCompactionDelegates(
         sourceSessionId: sourceEntry?.sessionId,
         ...(sourceEntry?.lifecycleRevision
           ? { sourceLifecycleRevision: sourceEntry.lifecycleRevision }
+          : {}),
+        ...(captureRequesterOccurrence(sourceEntry)?.ownerAbsent
+          ? { sourceOwnerAbsent: true }
           : {}),
         delegate,
         sequence,

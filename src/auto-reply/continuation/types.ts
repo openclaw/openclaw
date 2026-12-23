@@ -11,6 +11,7 @@
 import type { ContinuationRecipientAuthorityBinding } from "../../config/sessions/session-recipient-authority-types.js";
 import type { InlineAttachment, InlineAttachmentMount } from "../../shared/inline-attachments.js";
 import type { ContinuationRecord } from "./custody/custody-store.types.js";
+import type { RequesterOccurrence } from "./requester-occurrence.js";
 import type {
   ContinuationCrossSessionTargetingPolicy,
   ContinuationDelegateFanoutMode,
@@ -101,10 +102,7 @@ export type PendingContinuationDelegate = {
     chainId: string;
   };
   /** Durable authoritative requester occurrence captured atomically with the claim transition. */
-  claimedRequesterOccurrence?: {
-    sessionId: string;
-    lifecycleRevision: string;
-  };
+  claimedRequesterOccurrence?: RequesterOccurrence;
   /** Runtime-only bound unpaid cohorts at this delegate's custody revision; never persisted in state_json. */
   foldCohorts?: readonly { cohortId: string; amount: number }[];
   /**

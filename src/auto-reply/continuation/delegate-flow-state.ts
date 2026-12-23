@@ -129,7 +129,8 @@ const PendingDelegateStateSchema = z
     claimedRequesterOccurrence: z
       .object({
         sessionId: z.string().min(1),
-        lifecycleRevision: z.string().min(1),
+        lifecycleRevision: z.string().min(1).optional(),
+        ownerAbsent: z.literal(true).optional(),
       })
       .optional(),
     persistedChainState: z
