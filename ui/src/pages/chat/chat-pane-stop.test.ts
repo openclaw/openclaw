@@ -11,6 +11,7 @@ import { createSessionsListResult } from "../../test-helpers/chat-model.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { setChatHistoryLoad } from "./chat-history-state.ts";
 import { createChatPaneSessionActionCallbacks } from "./chat-pane-session-controls.ts";
 import { createTestChatPane } from "./chat-pane.test-support.ts";
 import { createSessionCapabilityFixture } from "./chat-session-capability.test-support.ts";
@@ -218,6 +219,31 @@ describe("chat pane Stop intent", () => {
     expect(request).toHaveBeenCalledWith("chat.abort", { ...target, userInitiated: true });
     expect(state.chatRunId).toBe("later-run");
     expect(state.chatStream).toBe("Answer in progress");
+  });
+
+  it("keeps Stop on the foreground request while history reconnects", () => {
+    const { state, session, client, disconnect, reconnect, callbacks, request } =
+      createStopFixture();
+    state.currentSessionId = session.sessionId;
+    setChatHistoryLoad(state, {
+      phase: "committed",
+      sessions: state.sessions,
+      client,
+      connectionEpoch: state.connectionEpoch,
+      sessionKey: state.sessionKey,
+      requestAgentId: undefined,
+      sessionId: session.sessionId,
+      sessionInfo: session,
+      backgroundRuns: [{ runId: "background", label: "Checkout tests" }],
+    });
+    disconnect();
+    reconnect();
+    callbacks().onAbort?.();
+    expect(request).toHaveBeenCalledWith("chat.abort", {
+      sessionKey: session.key,
+      runId: "original-run",
+      userInitiated: true,
+    });
   });
 
   it("stops the session like /stop even with a local run and keeps the draft", async () => {
