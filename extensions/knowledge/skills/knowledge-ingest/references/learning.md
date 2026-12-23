@@ -64,7 +64,7 @@ owner's time zone).
    in-scope list. Learn only from messages newer than the corresponding checkpoint.
    A checkpoint is a cursor, not a source list: ignore old entries that do not
    match a listed key, including entries for other agents. Leave those entries
-   and existing claims unchanged for the owner to review.
+   and their claims unchanged for the owner to review.
    If `sessions_history` returns the error `No session found` for a listed key,
    count that conversation as skipped, leave its checkpoint unchanged, and
    continue with the next listed conversation without retrying. This is not a
@@ -92,14 +92,30 @@ owner's time zone).
    and `lessons: []`. This refreshes listing activity, not the lessons. Do not
    learn from that message again. Go directly to step 5. The cursor alone
    is not enough: an empty history is still a skip.
-   Make required corrections and subject-page updates only after the entire new
-   window is readable. Never advance past a gap or unresolved write.
+
+   **Check current claims before saving.** Once the window is complete,
+   use `knowledge_grep` for each decision and commitment. Skip facts the
+   original chat already saved, even if worded differently. For a changed
+   decision or fulfilled commitment, search for the old choice or the person
+   and task. Verify the exact earlier claim and the authority for the change.
+   A shared topic alone is insufficient. Skip rumors, questions and unapproved
+   proposals. If the match or outcome is unclear, keep the earlier claim current.
+
+   For each confirmed pair, use the same subject page for both claims.
+   Resolve the page or create it with `knowledge_save_page` for an established
+   subject. For a saved claim that lacks that link, add the page ID to its
+   existing `entities` with `knowledge_annotate` and keep the returned revision
+   and hash. Pass the page ID as the new lesson's `subject`. Update the
+   page's State. Never advance past a gap or unresolved write.
+
 4. **Publish the window.** Call `knowledge_finish_conversation` with the exact
    listed `sessionKey`, `through` (the last processed message timestamp in
    milliseconds, not the session activity time), and `lessons`. Each lesson
    has its exact supporting `excerpt`, claim `kind` and `text`; include its
-   subject and dates when known. No new lessons after reading means an empty
-   array. Never call it for an unread or missing source. A source whose complete
+   subject and dates when known. Record fulfillment as a fact or event that
+   explicitly says which commitment is complete. Omit the old deadline.
+   Pass an empty array if there are no new lessons. Never call it for an
+   unread or missing source. A source whose complete
    history is empty (every page read through its continuation, zero messages) is
    skipped for this run: never call it for that source either, never synthesize
    a timestamp from listing metadata, and leave its checkpoint unchanged. The
@@ -107,9 +123,14 @@ owner's time zone).
    batch. It supplies the mutation UUID. Inspect and recover an uncertain
    receipt before moving on.
 5. A published receipt has a `checkpoint` item and one `lesson…` item per new
-   claim. An `alreadyPublished` result returns the original receipt for the
-   window. Its items count as zero new writes in this run. Continue with the next window or the
-   next listed source. Only report success after every pending key has either
+   claim. For each confirmed pair call `knowledge_supersede` with the saved
+   outcome as `by` and the earlier claim in `superseded`. Reuse an outcome the
+   original chat already saved. Use each claim's `id`, `expectedRevision`
+   and `expectedHash` from its latest receipt or read, plus a fresh
+   `requestId` and the reason. Verify the retirement
+   before reporting success. An `alreadyPublished` result returns the
+   original receipt and counts as zero new writes. Continue with the next
+   window or source. Only report success after every pending key has either
    a published checkpoint covering the messages read, a genuine missing
    history response, or a complete empty history counted as skipped. If
    incomplete histories remain, finish the other sources
