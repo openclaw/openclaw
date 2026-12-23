@@ -29,46 +29,54 @@ export function projectGitHubPublication() {
   };
 }
 
+export type GitHubPublicationTaskView = GitHubPublicationView & { branch?: string };
+type PublicationTask = { binding: GitHubPublicationBinding; branch?: string };
+
 export function projectGitHubPublicationTasks() {
   const holders = new Map<string, { binding: GitHubPublicationBinding | null }>();
-  let bindings: GitHubPublicationBinding[] = [];
-  const projection = projectSource<GitHubPublicationBinding[], GitHubPublicationView[]>([], {
+  let tasks: PublicationTask[] = [];
+  const projection = projectSource<PublicationTask[], GitHubPublicationTaskView[]>([], {
     read: (sources) =>
-      sources.flatMap((source) => {
-        const view = source.view();
-        return view?.result || view?.error ? [view] : [];
+      sources.flatMap(({ binding, branch }) => {
+        const view = binding.view();
+        // Published tasks need no action here; the chat's pull request list already shows them.
+        const unfinished = view?.result ? view.result.status !== "published" : view?.error;
+        return view && unfinished ? [{ ...view, branch }] : [];
       }),
     subscribe: (sources, notify) => {
-      const releases = sources.map((source) => source.subscribe(notify));
+      const releases = sources.map(({ binding }) => binding.subscribe(notify));
       return () => releases.forEach((release) => release());
     },
     equality: "revision",
   });
   return {
     sync(
-      keys: string[],
+      rows: { key: string; branch?: string }[],
       synchronize: (key: string, holder: { binding: GitHubPublicationBinding | null }) => void,
     ) {
       for (const [key, holder] of holders) {
-        if (!keys.includes(key)) {
+        if (!rows.some((row) => row.key === key)) {
           holder.binding?.detach();
           holders.delete(key);
         }
       }
-      const next: GitHubPublicationBinding[] = [];
-      for (const key of keys) {
+      const next: PublicationTask[] = [];
+      for (const { key, branch } of rows) {
         const holder = holders.get(key) ?? { binding: null };
         holders.set(key, holder);
         synchronize(key, holder);
         if (holder.binding) {
-          next.push(holder.binding);
+          next.push({ binding: holder.binding, branch });
         }
       }
       if (
-        next.length !== bindings.length ||
-        next.some((binding, index) => binding !== bindings[index])
+        next.length !== tasks.length ||
+        next.some(
+          (task, index) =>
+            task.binding !== tasks[index]?.binding || task.branch !== tasks[index]?.branch,
+        )
       ) {
-        bindings = next;
+        tasks = next;
         projection.replaceSource(next);
       }
     },

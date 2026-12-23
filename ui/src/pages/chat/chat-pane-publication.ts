@@ -22,7 +22,7 @@ export function syncPublicationTasks(
   tasks.sync(
     readRows()
       .filter((row) => row.createdSurface === "github-publication")
-      .map((row) => row.key),
+      .map((row) => ({ key: row.key, branch: row.worktree?.branch })),
     (key, holder) => {
       const readRow = () => readRows().find((row) => row.key === key);
       synchronizeChatPanePublication({

@@ -1,27 +1,57 @@
-import { For } from "solid-js";
-import type { GitHubPublicationView } from "../../../lib/sessions/github-publication-owner.ts";
+import { createMemo, createSignal, For, Show } from "solid-js";
+import { registerChatSessionSharingEnglish } from "../../../i18n/locales/en-chat-session-sharing.ts";
+import type { GitHubPublicationTaskView } from "../../../lib/reactive/github-publication.ts";
+import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import { GitHubPublicationAction, GitHubPublicationDetails } from "./chat-github-publication.tsx";
 
+registerEnglishCatalog(registerChatSessionSharingEnglish);
+
+const COLLAPSED_ROWS = 3;
+
 export function ChatPublicationConfirmations(props: {
-  publications: GitHubPublicationView[];
+  publications: GitHubPublicationTaskView[];
   presented: boolean;
 }) {
+  const [expanded, setExpanded] = createSignal(false);
+  // Confirmations wait on the user, so older failures must not push them behind the expander.
+  const ordered = createMemo(() => {
+    const waiting = (view: GitHubPublicationTaskView) =>
+      view.result?.status === "needs_confirmation";
+    return [
+      ...props.publications.filter(waiting),
+      ...props.publications.filter((view) => !waiting(view)),
+    ];
+  });
+  const rendered = createMemo(() => (expanded() ? ordered() : ordered().slice(0, COLLAPSED_ROWS)));
   return (
-    <For
-      each={props.publications}
-      keyed={(view) => view.result?.requestId ?? view.readiness.retired}
-    >
-      {(publication) => (
-        <article class="chat-pr" data-publication-task={publication().result?.requestId}>
-          <div class="chat-pr__identity">
-            <strong>{publication().confirmation?.branch}</strong>
-          </div>
-          <div class="chat-pr__meta">
-            <GitHubPublicationAction publication={publication()} presented={props.presented} />
-          </div>
-          <GitHubPublicationDetails publication={publication()} />
-        </article>
-      )}
-    </For>
+    <>
+      <For each={rendered()} keyed={(view) => view.result?.requestId ?? view.readiness.retired}>
+        {(publication) => (
+          <article class="chat-pr" data-publication-task={publication().result?.requestId}>
+            <div class="chat-pr__identity">
+              <strong>{publication().confirmation?.branch ?? publication().branch}</strong>
+            </div>
+            <div class="chat-pr__meta">
+              <GitHubPublicationAction publication={publication()} presented={props.presented} />
+            </div>
+            <GitHubPublicationDetails publication={publication()} />
+          </article>
+        )}
+      </For>
+      <Show when={ordered().length > COLLAPSED_ROWS}>
+        <button
+          type="button"
+          class="session-suggestions__more"
+          aria-expanded={expanded() ? "true" : "false"}
+          onClick={() => setExpanded((value) => !value)}
+        >
+          {expanded()
+            ? t("chat.messages.showLess")
+            : t("chat.sessionSuggestions.more", {
+                count: String(ordered().length - COLLAPSED_ROWS),
+              })}
+        </button>
+      </Show>
+    </>
   );
 }
