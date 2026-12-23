@@ -18,21 +18,22 @@ type ConversationWindow = {
 };
 
 function supportsCorrection(message: string, excerpt: string) {
-  const uncertain =
-    /\b(?:rumou?rs?|unconfirmed|unapproved|tentative|draft for review|propos(?:al|ed)|hypothetical|for review only)\b/iu;
-  const pending =
-    /\b(?:(?:pending|awaiting|subject to) approval|approval (?:is )?pending|(?:no|not|never) [^.?!\n]*?(?:approved|confirmed))\b/iu;
-  const text = message.replace(/n['’]t\b/giu, " not");
+  const disclaimer =
+    /\b(?:rumou?rs?|unconfirmed|unapproved|tentative|draft for review|hypothetical|for review only|(?:no|not|never) [^.?!\n]*?(?:approved|confirmed))\b/iu;
+  const proposal = /\bpropos(?:al|ed)\b/iu;
+  const pending = /\b(?:(?:pending|awaiting|subject to) approval|approval (?:is )?pending)\b/iu;
   const start = message.indexOf(excerpt);
   const prefix = message.slice(0, start).split(/[.!?]/u).at(-1) ?? "";
   const after = message.slice(start + excerpt.length);
+  const suffix = /[.!]\s*$/u.test(excerpt) ? "" : (after.match(/^[^.!?]*[.!?]?/u)?.[0] ?? "");
+  const statement = prefix + excerpt + suffix;
   return (
-    !uncertain.test(text) &&
-    !pending.test(text) &&
-    !/\b(?:might|maybe|perhaps)\b/iu.test(prefix + excerpt) &&
+    !disclaimer.test(message.replace(/n['’]t\b/giu, " not")) &&
+    !proposal.test(statement) &&
+    !message.split(/[.!?]/u).some((part) => pending.test(part) && !proposal.test(part)) &&
+    !/\b(?:might|maybe|perhaps)\b/iu.test(statement) &&
     !/^\s*(?:yes|ok(?:ay)?|sure|no)[\s.!]*$/iu.test(excerpt) &&
-    !excerpt.includes("?") &&
-    (/[.!]\s*$/u.test(excerpt) || !/^[^.?!]*\?/u.test(after))
+    !statement.includes("?")
   );
 }
 

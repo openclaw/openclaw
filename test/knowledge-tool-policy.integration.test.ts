@@ -1825,6 +1825,7 @@ it("persists observed listing activity through the plugin-harness tool surface",
   const msgs = [
     { role: "user", timestamp: 998, content: "We picked tin." },
     { role: "user", timestamp: 999, content: "Actually, nothing was decided." },
+    { role: "user", timestamp: 1000, content: "We picked brass. It's still pending approval." },
     { role: "user", timestamp: 1000, content: "We picked iron. That’s a hypothetical example." },
     {
       role: "user",
@@ -1843,7 +1844,7 @@ it("persists observed listing activity through the plugin-harness tool surface",
       content:
         "We chose glass for underwater legibility. " +
         sent +
-        " Jo might call. Can you send a copy?",
+        " Jo’s travel proposal to fly is pending approval. Can you send a copy?",
     },
   ];
   let listedAt = 1046;
@@ -1929,9 +1930,11 @@ it("persists observed listing activity through the plugin-harness tool surface",
   await hist(s1, { offset: 1, limit: msgs.length - 1 });
   for (const excerpt of [
     "We picked tin.",
+    "We picked brass.",
     "We picked iron.",
     "the team chose oak",
     "We switched to steel",
+    "Jo’s travel proposal to fly",
   ]) {
     await expect(fin(s1, [{ ...lesson, excerpt, text: excerpt }])).rejects.toThrow(
       /confirmed statement/,
