@@ -69,6 +69,9 @@ Exec approvals are enforced locally on the execution host:
 - For shell scripts and direct interpreter/runtime file invocations, OpenClaw also tries to bind one concrete local file operand. If that file changes after approval but before execution, the run is denied instead of executing drifted content.
 - File binding is best-effort, not a complete model of every interpreter/runtime loader path. If exactly one concrete local file cannot be identified, OpenClaw refuses to mint an approval-backed run rather than pretend full coverage.
 
+- `NAME=value cmd` never passes on the allowlist alone. Standalone assignments such as `NAME=value; cmd` also fail allowlist analysis, even when the value is literal or single-quoted.
+- Arithmetic loops (`for ((…))`) also fail allowlist analysis. If OpenClaw cannot bind an approval to the command, it denies the request before prompting.
+
 ### Working directories in shell chains
 
 An **Allow Always** approval tied to a directory still works for commands started
