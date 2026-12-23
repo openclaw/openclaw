@@ -103,6 +103,9 @@ function resolveIsolatedTimeoutMs(value: number | undefined): number {
 }
 
 function isIsolatedRateLimit(error: unknown): boolean {
+  if (error instanceof IsolatedCompletionError) {
+    return error.retryableRateLimit;
+  }
   return (
     error instanceof Error &&
     isFailoverError(error) &&

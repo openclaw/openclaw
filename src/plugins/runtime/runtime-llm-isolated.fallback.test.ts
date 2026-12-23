@@ -1,11 +1,14 @@
 import { performance } from "node:perf_hooks";
 import { beforeEach, expect, it, vi } from "vitest";
 import {
+  isolatedAssistant,
   isolatedCompletionMocks as mocks,
+  isolatedErrorReply,
   isolatedReply,
   registerIsolatedHarness,
   resetIsolatedCompletionTestState,
 } from "../../agents/isolated-completion.test-support.js";
+import { PROVIDER_FAILURE_WITH_OUTPUT_ERROR_CODE } from "../../llm/types.js";
 import type { LlmIsolatedAgentRuntimeCompleteParams } from "./runtime-llm.types.js";
 
 const { createTestOperatorAuthority } =
@@ -33,6 +36,7 @@ function weeklyLimit() {
 beforeEach(() => {
   resetIsolatedCompletionTestState();
   mocks.runCliAgent.mockReset();
+  harness.mockReset().mockImplementation(async () => isolatedReply("backup report"));
   mocks.resolveCliRuntimeExecutionProvider.mockReturnValueOnce("claude-cli");
   registerIsolatedHarness({ id: "openclaw", runIsolatedCompletionV2: harness });
 });
@@ -215,4 +219,77 @@ it("does not start the backup after cancellation", async () => {
     code: "LLM_COMPLETION_ABORTED",
   });
   expect(harness).not.toHaveBeenCalled();
+});
+
+it.each([
+  "429 Too many requests",
+  "You have hit your ChatGPT usage limit. Try again in 120 minutes.",
+])(
+  "uses the backup within the remaining budget after a live harness reply: %s",
+  async (message) => {
+    mocks.resolveCliRuntimeExecutionProvider.mockReset();
+    using clock = vi.spyOn(performance, "now");
+    clock.mockReturnValue(0);
+    harness.mockImplementationOnce(async () => {
+      clock.mockReturnValue(400);
+      return isolatedErrorReply(message);
+    });
+    await expect(
+      complete({ execution: { mode: "isolated-agent-runtime", timeoutMs: 1000 } }),
+    ).resolves.toMatchObject({ text: "backup report", provider: "openai", model: "gpt-test" });
+    expect(harness).toHaveBeenCalledTimes(2);
+    expect(harness).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ provider: "anthropic", modelId: "claude-opus-5-5" }),
+    );
+    expect(harness).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ provider: "openai", modelId: "gpt-test", timeoutMs: 600 }),
+    );
+  },
+);
+
+it("fails after every configured model returns a live rate limit", async () => {
+  mocks.resolveCliRuntimeExecutionProvider.mockReset();
+  harness
+    .mockResolvedValueOnce(isolatedErrorReply("429 primary limit"))
+    .mockResolvedValueOnce(isolatedErrorReply("429 backup limit"));
+  await expect(complete()).rejects.toMatchObject({ code: "LLM_COMPLETION_FAILED" });
+  expect(harness).toHaveBeenCalledTimes(2);
+});
+
+it.each(["tool", "terminal", "authorization", "unknown"] as const)(
+  "does not use the backup after a rejected %s reply",
+  async (kind) => {
+    mocks.resolveCliRuntimeExecutionProvider.mockReset();
+    const assistant = isolatedAssistant(
+      kind === "tool" ? [{ type: "toolCall", id: "call-1", name: "write", arguments: {} }] : [],
+      "error",
+    );
+    assistant.errorMessage =
+      kind === "authorization"
+        ? "403 Permission denied"
+        : kind === "unknown"
+          ? "Unknown failure"
+          : "429 Too many requests";
+    if (kind === "terminal") {
+      assistant.errorCode = PROVIDER_FAILURE_WITH_OUTPUT_ERROR_CODE;
+    }
+    harness.mockResolvedValueOnce({ assistant });
+    await expect(complete()).rejects.toMatchObject({
+      code: "LLM_COMPLETION_OUTPUT_REJECTED",
+      message: assistant.errorMessage,
+    });
+    expect(harness).toHaveBeenCalledOnce();
+  },
+);
+
+it("does not use the backup for a pinned model after a live rate limit", async () => {
+  mocks.resolveCliRuntimeExecutionProvider.mockReset();
+  harness.mockResolvedValueOnce(isolatedErrorReply("429 Too many requests"));
+  await expect(complete({ model: primary })).rejects.toMatchObject({
+    code: "LLM_COMPLETION_OUTPUT_REJECTED",
+    message: "429 Too many requests",
+  });
+  expect(harness).toHaveBeenCalledOnce();
 });
