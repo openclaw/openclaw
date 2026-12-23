@@ -123,7 +123,7 @@ export function createControlUiComponents(options: {
   }
 
   return {
-    mountFilePreview(container, { files, index = 0, onClose }) {
+    mountFilePreview(container, { files, index = 0, returnFocusTarget, onClose }) {
       const load = (file: (typeof files)[number]): ImageLightboxItem => {
         if ("contents" in file) {
           return { title: file.name, src: "", document: { contents: file.contents } };
@@ -141,7 +141,11 @@ export function createControlUiComponents(options: {
         () => ({}),
         (element) => {
           const initial = load(selected);
-          element.gallery = { index, initial, items: files.map((file) => async () => load(file)) };
+          element.gallery = {
+            index,
+            filePreview: { initial, returnFocusTarget },
+            items: files.map((file) => async () => load(file)),
+          };
           const stop = listenTo(element, "image-lightbox-close", onClose);
           return () => {
             stop();

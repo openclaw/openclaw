@@ -27,27 +27,35 @@ function setup() {
 it("browses a plugin item's files in order and returns focus to its dialog", async () => {
   const { components, container: root } = setup();
   const container = document.createElement("div");
+  const draft = container.appendChild(document.createElement("input"));
+  draft.autofocus = true;
   const trigger = container.appendChild(document.createElement("button"));
-  trigger.autofocus = true;
   const onCancel = vi.fn();
   components.mountDialog(root, { label: "Item", content: container, onCancel });
-  await expect.poll(() => document.activeElement).toBe(trigger);
+  await expect.poll(() => document.activeElement).toBe(draft);
   const canvas = document.createElement("canvas");
   const image = await fetch(canvas.toDataURL()).then((response) => response.blob());
   const dispose = components.mountFilePreview!(container, {
     files: [
       { name: "notes.txt", contents: "# Notes" },
       { name: "lake.png", image },
+      { name: "damaged.png", image: new Blob(["unreadable"], { type: "image/png" }) },
       { name: "trail.md", contents: "# Trail" },
     ],
     index: 1,
+    returnFocusTarget: trigger,
     onClose: () => dispose(),
   });
   const picture = () => container.querySelector<HTMLImageElement>("img")?.naturalWidth;
   await expect.poll(picture).toBe(canvas.width);
+  const status = () => container.querySelector(".preview-document [role=status]")?.textContent;
+  await userEvent.keyboard("{ArrowRight}");
+  await expect.poll(status).toBe("Preview unavailable");
   await userEvent.keyboard("{ArrowRight}");
   await expect.poll(() => container.querySelector("h1")?.textContent).toBe("Trail");
   await userEvent.keyboard("{ArrowRight}{ArrowLeft}");
+  await expect.poll(status).toBe("Preview unavailable");
+  await userEvent.keyboard("{ArrowLeft}");
   await expect.poll(picture).toBe(canvas.width);
   await userEvent.keyboard("{ArrowLeft}");
   await expect.poll(() => container.querySelector("pre")?.textContent).toBe("# Notes");

@@ -45,8 +45,9 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
   const gallery = createImageLightboxGallery();
   const galleryState = gallery.state;
   const hasGallery = () => galleryState().count > 1;
-  const imageGallery = () => props.mediaKind === "image" && !props.gallery?.initial;
-  const currentImage = () => galleryState().current ?? props.gallery?.initial;
+  const filePreview = () => props.gallery?.filePreview;
+  const imageGallery = () => props.mediaKind === "image" && !filePreview();
+  const currentImage = () => galleryState().current ?? filePreview()?.initial;
   const preview = () => currentImage()?.document;
   const scrollsSideways = (event: Event) => {
     const block =
@@ -109,6 +110,7 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
     }
     destroyPanzoom();
     setScale(1);
+    gallery.imageUnavailable(t("chat.attachments.previewUnavailable"));
   };
 
   function initializePanzoom(target: HTMLImageElement) {
@@ -335,7 +337,7 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
     if (!host.isConnected || disposed || !crossfade.isCurrent(frame)) {
       return;
     }
-    if (changed && props.gallery?.initial && !host.matches(":focus-within")) {
+    if (changed && filePreview() && !host.matches(":focus-within")) {
       initialFocus()?.focus({ preventScroll: true });
     }
     if (changed && props.mediaKind !== "video") {
@@ -554,7 +556,15 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
               : t("chat.imageLightbox.label", { title: title() })
         }
         onModal-cancel={emitClose}
-        ref={nativeListener("keydown", handleKeydown, true)}
+        ref={[
+          nativeListener("keydown", handleKeydown, true),
+          (dialog) => {
+            const target = filePreview()?.returnFocusTarget;
+            if (target) {
+              dialog.setReturnFocusTarget(target);
+            }
+          },
+        ]}
       >
         <LightboxChrome
           focusableRef={focusableRef}
@@ -591,7 +601,7 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
               {
                 "stage--video": props.mediaKind === "video",
                 "stage--gallery": !preview() && props.mediaKind !== "video" && hasGallery(),
-                "stage--files": Boolean(props.gallery?.initial),
+                "stage--files": Boolean(filePreview()),
               },
             ]}
             ref={[
@@ -651,6 +661,7 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
                         <FilePreviewDocument
                           path={title()}
                           content={file.contents}
+                          message={file.message}
                           markdown
                           onClick={(event) => filePreviewDocumentLink(event, title())}
                         />

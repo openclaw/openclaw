@@ -84,6 +84,7 @@ export type ControlUiComponents = {
     preview: {
       files: readonly ({ name: string } & ({ image: Blob } | { contents: string }))[];
       index?: number;
+      returnFocusTarget: HTMLElement;
       onClose: () => void;
     },
   ) => () => void;

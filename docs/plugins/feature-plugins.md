@@ -350,12 +350,13 @@ lists longer than eight options show a search field.
 
 **File previews.** Pass one item's files in order. Use `{ name, image: Blob }` for
 pictures or `{ name, contents: string }` for text. OpenClaw renders `.md` as
-Markdown. The zero-based `index` defaults to 0.
+Markdown. The zero-based `index` defaults to 0. Set `returnFocusTarget` to the file button.
 
 ```typescript
 const dispose = context.host.components.mountFilePreview?.(container, {
   files,
   index,
+  returnFocusTarget: button,
   onClose: () => dispose?.(),
 });
 ```

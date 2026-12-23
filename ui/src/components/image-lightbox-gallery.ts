@@ -4,7 +4,7 @@ import type { ImageLightboxGallery, ImageLightboxItem } from "./image-lightbox.t
 const decodedImages = new WeakMap<ImageLightboxItem, HTMLImageElement>();
 
 async function decodeImage(item: ImageLightboxItem | null): Promise<ImageLightboxItem | null> {
-  if (!item || item.document || item.kind === "video") {
+  if (!item || item.kind === "video") {
     return item;
   }
   const image = new Image();
@@ -49,7 +49,7 @@ export function createImageLightboxGallery() {
   function reset(nextGallery: ImageLightboxGallery | undefined, fallback: ImageLightboxItem) {
     dispose();
     gallery = nextGallery;
-    const initial = gallery?.initial ?? fallback;
+    const initial = gallery?.filePreview?.initial ?? fallback;
     selection = initialSelection(initial, gallery);
     const preview = { ...initial, release: undefined };
     if (initial.loadDisplayImage) {
@@ -71,7 +71,7 @@ export function createImageLightboxGallery() {
     }
     const pending: Promise<ImageLightboxItem | null> = Promise.resolve()
       .then(() => (images.get(index) === pending ? loader() : null))
-      .then(decodeImage)
+      .then(gallery?.filePreview ? undefined : decodeImage)
       .catch(() => null)
       .then((item) => {
         if (preview && images.get(index) === pending && selection.index === index) {
@@ -209,6 +209,11 @@ export function createImageLightboxGallery() {
     move,
     connectPlayer,
     updateVideoStatus,
+    imageUnavailable(message: string) {
+      if (gallery?.filePreview && selection.current) {
+        publish({ current: { ...selection.current, document: { contents: "", message } } });
+      }
+    },
     stopPlayer,
     retryVideo,
     retryDisplayImage,

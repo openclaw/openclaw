@@ -3,7 +3,7 @@ import type { SolidBridgeElement } from "../lib/solid-bridge.ts";
 export type ImageLightboxItem = {
   kind?: "image" | "video";
   src: string;
-  document?: { contents: string };
+  document?: { contents: string; message?: string };
   originalSrc?: string;
   title: string;
   width?: number;
@@ -21,7 +21,7 @@ export type ImageLightboxItem = {
 
 export type ImageLightboxGallery = {
   index: number;
-  initial?: ImageLightboxItem;
+  filePreview?: { initial: ImageLightboxItem; returnFocusTarget: HTMLElement };
   items: readonly ((retryFailed?: boolean) => Promise<ImageLightboxItem | null>)[];
 };
 export type ImageLightboxProps = {
