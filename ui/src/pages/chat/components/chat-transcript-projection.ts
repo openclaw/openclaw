@@ -100,7 +100,11 @@ export function projectChatTranscript(
       : undefined,
   });
   const asyncQuestionGeneration = state.asyncQuestionGeneration;
-  const realtimeConversation = projectRealtimeTalkConversation(props);
+  const realtimeConversation = projectRealtimeTalkConversation(props, () => ({
+    assistant: assistantIdentity,
+    mediaReadAllowed: props.mediaReadAllowed,
+    show: avatarPlacement === "gutter",
+  }));
   const { asyncQuestions, selectedSession: activeSession } = props;
   const activeRunIds = activeSession?.hasActiveRun ? activeSession.activeRunIds : undefined;
   const { showOwnSenderName, replyPeople } = resolveTranscriptParticipants(props);

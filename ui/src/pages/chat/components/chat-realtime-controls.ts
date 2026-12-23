@@ -1,6 +1,7 @@
 import { createMemo } from "solid-js";
 import { createParkedProjection } from "../../../lib/reactive/parked-projection.ts";
 import { projectPresentation } from "../../../lib/reactive/presentation.ts";
+import type { ChatAvatarProps } from "../chat-avatar-view.tsx";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import type { ChatThreadProps } from "./chat-thread-interactions.ts";
 import { createTranscriptMemo, transcriptArraysEqual } from "./chat-transcript-memo.ts";
@@ -12,6 +13,11 @@ export function projectRealtimeTalkConversation(
     ChatThreadProps,
     "assistantName" | "userName" | "messages" | "readRealtimeTalkConversation" | "transcriptVisible"
   >,
+  readAvatar?: () => {
+    assistant: ChatAvatarProps["assistant"];
+    mediaReadAllowed?: boolean;
+    show: boolean;
+  },
 ) {
   const presentation = createMemo(() => projectPresentation(props.transcriptVisible ?? true));
   const entries = createParkedProjection(
@@ -56,6 +62,9 @@ export function projectRealtimeTalkConversation(
           kind: "realtime" as const,
           assistantName: props.assistantName,
           userName: props.userName,
+          get avatar() {
+            return readAvatar?.();
+          },
           get entries() {
             return entries().filter((entry) => entry.afterMessageId === afterMessageId);
           },

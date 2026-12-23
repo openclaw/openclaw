@@ -3,7 +3,9 @@ import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-compo
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { createParkedProjection } from "../../../lib/reactive/parked-projection.ts";
+import { participantPalette } from "../../../lib/reactive/participant-palette.ts";
 import { createDocumentVisibility } from "../../../lib/reactive/platform.ts";
+import { ChatAvatar, type ChatAvatarProps } from "../chat-avatar-view.tsx";
 import type { RealtimeTalkConversationEntry } from "../talk/conversation-state.ts";
 
 registerEnglishCatalog(registerChatSessionEnglish);
@@ -13,6 +15,7 @@ registerEnglishCatalog(registerChatComposerEnglish);
 export function RealtimeTalkConversation(props: {
   assistantName: string;
   userName?: string | null;
+  avatar?: { assistant: ChatAvatarProps["assistant"]; mediaReadAllowed?: boolean; show: boolean };
   entries: readonly RealtimeTalkConversationEntry[];
 }) {
   const documentVisible = createDocumentVisibility();
@@ -35,9 +38,19 @@ export function RealtimeTalkConversation(props: {
                 "chat-group--with-footer",
                 "agent-chat__voice-turn",
               ]}
+              style={entry().role === "user" ? (participantPalette.read()?.style(null) ?? "") : ""}
               data-role={entry().role}
             >
-              <span class="agent-chat__voice-turn-avatar" aria-hidden="true" />
+              <Show
+                when={entry().role === "assistant" && props.avatar?.show}
+                fallback={<span class="agent-chat__voice-turn-avatar" aria-hidden="true" />}
+              >
+                <ChatAvatar
+                  role="assistant"
+                  mediaReadAllowed={props.avatar?.mediaReadAllowed}
+                  assistant={props.avatar?.assistant}
+                />
+              </Show>
               <div class="chat-group-messages">
                 <div class="chat-bubble">
                   <span class="sr-only agent-chat__voice-turn-speaker">
