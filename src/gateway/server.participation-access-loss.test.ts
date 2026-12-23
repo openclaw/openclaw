@@ -27,12 +27,14 @@ import {
 import { hasReplyOperationExecutionStarted } from "../sessions/session-controller.state.js";
 import { STOPPED_PARTIAL_MODEL_TAG } from "../shared/transcript-only-openclaw-assistant.js";
 import type * as ChatAbortLifecycle from "./chat-abort-lifecycle-internal.js";
+import { stopWorkStartedBy } from "./chat-abort-stop-work.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
 import * as abortMetadata from "./server-methods/chat-aborted-partial.js";
 import * as ChatInject from "./server-methods/chat-inject.js";
 import * as chatDispatch from "./server-methods/chat-send-agent-dispatch.js";
 import * as transcriptPersistence from "./server-methods/chat-transcript-persistence.js";
+import type { GatewayRequestContext } from "./server-methods/types.js";
 import {
   chatEvents,
   holdReplies,
@@ -807,6 +809,7 @@ it("stops a worker, a woken turn and an automation running with a lowered person
         }
       };
       const automations = new Map<string, string>();
+      let gatewayContext: GatewayRequestContext | undefined;
       try {
         for (const [who, name] of [
           ["invited", "carol"],
@@ -833,10 +836,12 @@ it("stops a worker, a woken turn and an automation running with a lowered person
           await until(() => replies.held(`hold-${name}-worker`), `${name}'s worker`);
           const [source] = listRpcSourceEntries();
           assert.isDefined(source);
+          const resolveGatewayContext = getGatewayContextResolver(source[1].input);
+          gatewayContext = resolveGatewayContext?.();
           const sessionKey = await create();
           await withPluginRuntimeGatewayRequestScope(
             {
-              resolveGatewayContext: getGatewayContextResolver(source[1].input),
+              resolveGatewayContext,
               isWebchatConnect: () => false,
             },
             async () => {
@@ -895,6 +900,18 @@ it("stops a worker, a woken turn and an automation running with a lowered person
           { timeout: 10_000 },
         );
         expect(await lastRun("alice")).toBeUndefined();
+
+        const { profile } = await fixture.sender.request<{ profile: { id: string } }>(
+          "users.self",
+          {},
+          { signal },
+        );
+        await stopWorkStartedBy(gatewayContext!, {
+          profileId: profile.id,
+          stopReason: "access-removed",
+        });
+        expect(held("alice")).toEqual([false, false, true]);
+        expect(commandRunning("alice")).toBe(true);
       } finally {
         for (const name of ["alice", "carol"]) {
           replies.release(`hold-${name}-automation`);

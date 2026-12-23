@@ -37,6 +37,7 @@ import {
   captureSessionControllerStopCandidates,
   stopSession,
 } from "../sessions/session-controller.stop.js";
+import { isCronSessionKey } from "../sessions/session-key-utils.js";
 import { getResidentUserProfileDisplay } from "../state/user-profile-list.js";
 import {
   waitForChatAbortAcknowledgment,
@@ -143,7 +144,11 @@ async function stopOperatorWork(
     );
   const commands = captureExecRequestCancellation(
     selectedSession ?? {},
-    (identity) => startedBy(identity, identity.initiatingPersonalOperator),
+    (identity) =>
+      startedBy(identity, identity.initiatingPersonalOperator) &&
+      (params.automationLosesAccess !== undefined ||
+        identity.initiatingPersonalOperator?.originStartGrant !== "operator.cron" ||
+        !isCronSessionKey(identity.sessionKey)),
     { includeIndependentServices: true },
   );
   context.sessionActivitySummaries?.stopMatching(startedBy);
