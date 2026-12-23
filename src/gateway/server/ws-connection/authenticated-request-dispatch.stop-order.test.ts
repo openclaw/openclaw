@@ -204,8 +204,11 @@ it.each(["applied", "failed", "cancelled"] as const)(
   },
 );
 
-it("lets only the bounded interrupt pass a parked roster and never an earlier mutation", async () => {
-  const dispatch = browser("viewer");
+it("lets a bounded Stop pass a parked roster and only disjoint earlier mutations", async () => {
+  const config = { agents: { entries: { main: {}, research: {} } } };
+  const dispatch = browser("viewer", {
+    buildRequestContext: () => ({ getRuntimeConfig: () => config }),
+  });
   const held = createEnteredGate();
   const apply = createEnteredGate();
   const starts: string[] = [];
@@ -234,6 +237,8 @@ it("lets only the bounded interrupt pass a parked roster and never an earlier mu
     starts.length = 0;
     requests.push(
       dispatch("roster", "sessions.subscribe", { limit: 1 }),
+      dispatch("alpha-send", "chat.send", { ...send, sessionKey: "agent:main:alpha" }),
+      dispatch("cross-agent", "sessions.abort", { key: "agent:research:beta" }),
       dispatch("clear", "sessions.abort", clear),
       dispatch("exact", "chat.abort", { sessionKey: key, runId: "run" }),
       dispatch("withdraw", "chat.abort", {
@@ -242,16 +247,27 @@ it("lets only the bounded interrupt pass a parked roster and never an earlier mu
         discardPendingInput: true,
       }),
       dispatch("next-stop", "sessions.abort", { key }),
+      dispatch("same-chat", "sessions.abort", { key: "agent:main:alpha" }),
+      dispatch("unknown-stop", "sessions.abort", { runId: "run" }),
     );
     await dispatch("held-marker", "health");
-    expect.soft(starts).toEqual(["clear", "held-marker"]);
+    expect.soft(starts).toEqual(["cross-agent", "clear", "held-marker"]);
     apply.release();
     await dispatch("released-marker", "health");
-    expect.soft(starts).toEqual(["clear", "held-marker", "exact", "released-marker"]);
+    expect
+      .soft(starts)
+      .toEqual(["cross-agent", "clear", "held-marker", "exact", "released-marker"]);
   } finally {
     held.release();
     apply.release();
     await Promise.all(requests);
   }
-  expect(starts.slice(-3)).toEqual(["roster", "withdraw", "next-stop"]);
+  expect(starts.slice(-6, -4)).toEqual(["roster", "alpha-send"]);
+  expect(starts.indexOf("same-chat")).toBeGreaterThan(starts.indexOf("alpha-send"));
+  expect(starts.filter((id) => ["withdraw", "next-stop", "unknown-stop"].includes(id))).toEqual([
+    "withdraw",
+    "next-stop",
+    "unknown-stop",
+  ]);
+  expect(starts.at(-1)).toBe("unknown-stop");
 });

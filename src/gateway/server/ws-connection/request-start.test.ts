@@ -194,8 +194,11 @@ describe("Gateway request start fairness", () => {
     const { starts: events, start } = recordStarts((method, connId) => `${connId}:${method}`);
     await startHeld();
     const parked = start("sessions.subscribe", "blocked", { limit: 100 });
-    const mutation = start("chat.send", "blocked");
-    const stop = start("sessions.abort", "blocked", { key: "main", userInitiated: true });
+    const mutation = start("chat.send", "blocked", { sessionKey: "agent:main:alpha" });
+    const stop = start("sessions.abort", "blocked", {
+      key: "agent:main:beta",
+      userInitiated: true,
+    });
     const resume = start("gateway.suspend.resume", "blocked");
     const ordinary = start("chat.send", "ordinary");
     const status = start("gateway.suspend.status", "blocked");

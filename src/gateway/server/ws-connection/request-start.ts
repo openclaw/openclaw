@@ -90,7 +90,9 @@ async function grantStarts(): Promise<void> {
       const blockedBy = blockedConnections.get(work.connection.id);
       if (
         (work.preparation && preparations >= MAX_CONCURRENT_PREPARATIONS) ||
-        (!work.independentRead && blockedBy && !(work.interrupt && blockedBy === "preparation"))
+        (!work.independentRead &&
+          blockedBy &&
+          !(work.interrupt && (work.browserStart || blockedBy === "preparation")))
       ) {
         if (!work.independentRead && blockedBy !== "mutation") {
           blockedConnections.set(work.connection.id, work.preparation ? "preparation" : "mutation");
