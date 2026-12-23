@@ -208,6 +208,13 @@ export function createLazyGatewayCronState(
         ? runWithInstallation(() => loaded?.cron.stopOpenClawIdRuns?.(lineage))
         : undefined;
     },
+    async removeOwnedJobs(...args) {
+      const current = await load();
+      if (!current.cron.removeOwnedJobs || stopped || closed) {
+        throw new Error("The automation scheduler is unavailable.");
+      }
+      return await runWithInstallation(() => current.cron.removeOwnedJobs!(...args));
+    },
     async suspendOpenClawIdJobs(lineage, assertCurrent) {
       const captured = { ...lineage };
       assertCurrent();

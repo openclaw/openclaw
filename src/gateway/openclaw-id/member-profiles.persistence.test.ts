@@ -1,4 +1,4 @@
-import { expect, vi } from "vitest";
+import { expect, onTestFinished, vi } from "vitest";
 import type { UsersListResult } from "../../../packages/gateway-protocol/src/schema/users.js";
 import {
   bytesToBase64url,
@@ -52,6 +52,7 @@ import { usersHandlers } from "../server-methods/users.js";
 import { createOpenClawIdAuthority } from "./authority.js";
 import { clawStoreRows, readStoredClaw, writeStoredClaw } from "./claw-store.js";
 import { fullClaw } from "./claw-store.test-support.js";
+import type { ResetScheduler } from "./client-trust.js";
 import { createDiscoveryClient } from "./discovery-client.js";
 import { memberAddition } from "./member-addition.test-support.js";
 import { MEMBER_ROLE_PRESETS } from "./member-role-presets.test-support.js";
@@ -250,6 +251,42 @@ it("keeps canonical email and assigns a new approval time on direct member re-ad
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("deletes automations with a signed removal", async ({ state }) => {
+  state.applyEnv();
+  const claw = await linkedClaw({ read: readStoredClaw, write: writeStoredClaw });
+  const cron = {
+    removeOwnedJobs: vi.fn<NonNullable<ResetScheduler["removeOwnedJobs"]>>(
+      async (_profileIds, _membership, options) => {
+        options.onCommitted?.();
+        options.onStopping?.(Promise.resolve(1));
+      },
+    ),
+  };
+  const authority = createOpenClawIdAuthority(
+    { read: readStoredClaw, write: writeStoredClaw },
+    () => true,
+    undefined,
+    () => cron as unknown as ResetScheduler,
+  );
+  await authority.load();
+  const { service } = serviceFor(authority);
+  onTestFinished(() => service.stop());
+  const submit = async (target: MembershipTarget) =>
+    service.submitStatement("tunnel", await signCurrent(claw, authority, target));
+  await submit(directMember("bob", "operator"));
+  const { profileId } = (await readOpenClawIdLinkedProfile("bob"))!;
+  expect(cron.removeOwnedJobs).not.toHaveBeenCalled();
+  const [device] = authority.current()!.authority!.members.bob!.peer_keys;
+  await submit({ op: "revoke_device", peer_key: device! });
+  expect(cron.removeOwnedJobs).not.toHaveBeenCalled();
+  expect(await submit({ op: "remove", account_id: "bob" })).toMatchObject({
+    ok: true,
+    removal: { devices: 0, automationsUnconfirmed: 1 },
+  });
+  expect(cron.removeOwnedJobs).toHaveBeenCalledOnce();
+  expect(cron.removeOwnedJobs.mock.calls[0]?.[0]).toEqual(new Set([profileId]));
 });
 
 it("registers only eligible local profiles through RPC, retains selection across restart, and binds only on signed approval", async ({

@@ -306,7 +306,9 @@ export function mutateCronJobsInWorker(
     return runOpenClawStateWriteTransaction(
       ({ db }) => {
         try {
+          const { coreState } = input;
           const requiresAdmission =
+            coreState !== undefined ||
             input.jobMutation.kind === "suspend-openclaw-id" ||
             input.jobMutation.kind === "reauthorize-openclaw-id";
           if (requiresAdmission) {
@@ -471,6 +473,10 @@ export function mutateCronJobsInWorker(
               undefined,
               () => applyDeferredNoticeMutation(database, notices, job),
               () => approvalFacts ?? {},
+            );
+          } else if (coreState) {
+            withPluginStateWorkerReceipt(db, undefined, () =>
+              replacePluginStateNamespace(database, coreState),
             );
           } else if (approvalFacts) {
             deferSqliteWorkerCommitReceipt(db, approvalFacts, "commit");

@@ -14,12 +14,15 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { redactCronCommandSummaryForExternalDelivery } from "../cron/command-output-summary.js";
 import { isCronExecutionIdle } from "../cron/execution-idle.js";
+import { assertCronOwnerAccess, isCronOwnerAccessKnown } from "../cron/human-owner-access.js";
 import { cronScriptFailureMetadata, formatCronScriptFailure } from "../cron/script-failure.js";
 import { CronService } from "../cron/service.js";
+import { errorBackoffMs } from "../cron/service/jobs-scheduling.js";
 import { resolveCronSessionTargetSessionKey } from "../cron/session-target.js";
 import { createCronScriptRuntime } from "../cron/trigger-script.js";
 import type { CronJob, CronStoredJob } from "../cron/types.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+import { sleepWithAbort } from "../infra/backoff.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
@@ -90,6 +93,9 @@ import {
   registerSessionAutomationSource,
   unregisterSessionAutomationSource,
 } from "./session-automation-index.js";
+
+/** Longer than a stream stop, so its own bounded outcome is reported first. */
+const WATCHER_STOP_CONFIRMATION_MS = 25_000;
 
 export function buildGatewayCronService(params: {
   scheduler: GatewayScheduler;
@@ -615,7 +621,27 @@ export function buildGatewayCronService(params: {
     },
   });
 
+  const pauseForEndedAccess = async (job: CronStoredJob) => {
+    try {
+      await runWithGatewayIndependentRootWorkAdmission(
+        async () =>
+          await cron.updateWithPrecondition(job.id, { enabled: false }, (current) => {
+            if (!current.enabled || current.ownerProfileId !== job.ownerProfileId) {
+              throw new Error("The automation is already off or has a new owner.");
+            }
+          }),
+        "cron:owner-access-ended",
+      );
+    } catch (err) {
+      cronLogger.warn(
+        { err: formatErrorMessage(err), jobId: job.id },
+        "cron: could not pause an automation whose owner lost access",
+      );
+    }
+  };
+  const ownerAccess = { assert: assertCronOwnerAccess, pause: pauseForEndedAccess };
   const exitWatcherHandlers = {
+    ownerAccess,
     runUnderSource: (job, sourceGuard, run) =>
       withCronHostProcessSource(
         { job, deliveryAttemptFence: null, sourceGuard },
@@ -626,6 +652,10 @@ export function buildGatewayCronService(params: {
     getJob: (id) => cron.getJob(id),
     getProcessSupervisor,
     fireOnExit: async (job, exit, controls) => {
+      for (let attempt = 1; !(await isCronOwnerAccessKnown(job)); attempt += 1) {
+        await sleepWithAbort(errorBackoffMs(attempt), controls.signal);
+        controls.commitGuard();
+      }
       if (
         exitWatcherHandoffReady &&
         !(await racePromiseWithAbortSignal(exitWatcherHandoffReady.result.promise, controls.signal))
@@ -695,6 +725,7 @@ export function buildGatewayCronService(params: {
   } satisfies CronExitWatcherHandlers;
   exitWatchers = createCronExitWatchers(exitWatcherHandlers, params.scheduler);
   const streamWatchers = createCronStreamWatchers({
+    ownerAccess,
     hostExecutionDisabled,
     resolveGatewayContext: scheduledGatewayContextResolver,
     getDefaultAgentId: () => cron.getDefaultAgentId(),
@@ -788,6 +819,36 @@ export function buildGatewayCronService(params: {
     streamWatchers,
     reconcile: routeLiveStreamJobLogged,
   });
+  const confirmWatcherStops = async (jobIds: readonly string[]) => {
+    const signal = AbortSignal.timeout(WATCHER_STOP_CONFIRMATION_MS);
+    const stops = await Promise.all(
+      jobIds.map(async (jobId) => {
+        try {
+          await racePromiseWithAbortSignal(
+            Promise.all([routeStreamWatcherMutation(jobId, "removed"), exitWatchers?.stop(jobId)]),
+            signal,
+          );
+          return true;
+        } catch (err) {
+          cronLogger.warn(
+            { jobId, err: formatErrorMessage(err) },
+            "cron: could not confirm that a removed person's watched command stopped",
+          );
+          return false;
+        }
+      }),
+    );
+    return stops.filter((stopped) => !stopped).length;
+  };
+  const removeOwnedJobs = cron.removeOwnedJobs.bind(cron);
+  cron.removeOwnedJobs = async (profileIds, coreState, options) =>
+    await removeOwnedJobs(profileIds, coreState, {
+      ...options,
+      onWatchedRemoved: (jobIds) => {
+        const unconfirmed = confirmWatcherStops(jobIds);
+        options.onStopping?.(unconfirmed);
+      },
+    });
   const getCronSuspensionBlockerCount = cron.getSuspensionBlockerCount.bind(cron);
   cron.getSuspensionBlockerCount = () =>
     getCronSuspensionBlockerCount() +

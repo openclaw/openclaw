@@ -118,6 +118,8 @@ export type CronRuntimeMutationInputs = {
       approval?: { binding: string; input: Readonly<OperatorApprovalConsumptionInput> };
     };
     jobMutation: CronJobMutation;
+    /** Core state saved in the same transaction as the job change. */
+    coreState?: PluginStateNamespaceReplacement;
     expectedJob?: { id: string; configRevision: string };
     preconditionJob?: CronJob;
     receiptMutation?: {

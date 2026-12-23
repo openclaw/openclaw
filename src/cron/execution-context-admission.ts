@@ -30,7 +30,8 @@ import {
   type ScheduledExecutionContextResult,
   type ScheduledRequesterRef,
 } from "./execution-context.js";
-import { cronExecutionActor } from "./human-owner.js";
+import { assertCronOwnerAccess } from "./human-owner-access.js";
+import { CronHumanOwnerUnavailableError, cronExecutionActor } from "./human-owner.js";
 import { readCronOperatorSnapshot, resolveCronCreatorSandbox } from "./operator-source-snapshot.js";
 import { type ParentResetWatch, watchParentReset } from "./parent-reset-watch.js";
 import {
@@ -177,9 +178,15 @@ export async function admitScheduledOccurrence(
   let pause: CronParentUnavailable | undefined;
   let childParent: ScheduledOccurrence["childParent"];
   let parentWatch: ParentResetWatch | undefined;
+  let signInChecked = false;
   try {
     if (params.trigger === "cron" && !job.operatorSource) {
       requester = resolveScheduledRequester(job);
+      const access = assertCronOwnerAccess(job);
+      if (access) {
+        await access;
+        signInChecked = true;
+      }
     }
     const ownRunSession =
       job.sessionTarget !== "main" && !resolveCronSessionTargetSessionKey(job.sessionTarget);
@@ -231,7 +238,12 @@ export async function admitScheduledOccurrence(
   } catch (error) {
     parentWatch?.stop();
     generation?.release();
-    return unadmittedScheduledOccurrence(error instanceof Error ? error.message : String(error));
+    const occurrence = unadmittedScheduledOccurrence(
+      error instanceof Error ? error.message : String(error),
+    );
+    return error instanceof CronHumanOwnerUnavailableError
+      ? { ...occurrence, ownerUnavailable: error }
+      : occurrence;
   }
   const operatorSourceRequester =
     params.trigger === "cron" && !("error" in principal) && job.operatorSource !== undefined;
@@ -243,6 +255,8 @@ export async function admitScheduledOccurrence(
           await captureRuntimeConfigAsyncReader()(),
           run.agentId,
           requester,
+          undefined,
+          signInChecked,
         )
       : undefined;
   return {

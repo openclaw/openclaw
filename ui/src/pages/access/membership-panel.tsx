@@ -19,7 +19,12 @@ import { MemberDevices } from "./member-devices.tsx";
 import { buildNodeJoinCommands } from "./node-commands.ts";
 import { NodeSection } from "./node-section.tsx";
 import { peopleError, type PeopleError } from "./people-error.ts";
-import { formatDay, memberDeviceRemovalKeys, roleName } from "./people-format.ts";
+import {
+  formatDay,
+  memberDeviceRemovalKeys,
+  roleName,
+  unconfirmedStopNote,
+} from "./people-format.ts";
 import type { PeopleMotion } from "./people-motion.ts";
 import { OperationError } from "./people-operation-error.tsx";
 import { administratorWarning, grantableRoles } from "./people-roles.ts";
@@ -71,6 +76,7 @@ function membersOf(inventory: Membership): Member[] {
         displayName: row.displayName,
         recoveryKit: row.hasKit,
         approvedAt: row.approvedAt,
+        removal: row.removal,
         devices,
         peerKeys: devices.map((device) => device.peerKey),
       };
@@ -262,7 +268,15 @@ export function MembershipPanel(props: {
     }
     return valid() ? result : undefined;
   };
-  const apply = (change: MembershipMutation) =>
+  const removeMember = async (accountId: string) => {
+    const removal = await run((gateway, inventory) =>
+      changeMembership(gateway, inventory, { action: "removeMember", accountId }),
+    );
+    if (removal?.automationsUnconfirmed) {
+      setNotice(unconfirmedStopNote(removal.automationsUnconfirmed));
+    }
+  };
+  const apply = (change: Exclude<MembershipMutation, { action: "removeMember" }>) =>
     run(
       (gateway, inventory) => changeMembership(gateway, inventory, change),
       change.action === "approve",
@@ -544,12 +558,7 @@ export function MembershipPanel(props: {
                         </Show>
                       </>
                     }
-                    onRemove={(row) =>
-                      void apply({
-                        action: "removeMember",
-                        accountId: row.accountId,
-                      })
-                    }
+                    onRemove={(row) => void removeMember(row.accountId)}
                     onRemoveDevice={(_, device) =>
                       void apply({
                         action: "removeDevice",

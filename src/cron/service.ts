@@ -230,6 +230,17 @@ export class CronService implements CronServiceContract {
     return this.state.deps.storeKey;
   }
 
+  async removeOwnedJobs(
+    profileIds: ReadonlySet<string>,
+    coreState: Parameters<typeof mutationOps.removeOwnedJobs>[2],
+    options: Parameters<typeof mutationOps.removeOwnedJobs>[3] & {
+      /** Resolves to how many watched processes did not confirm they stopped. */
+      onStopping?: (unconfirmed: Promise<number>) => void;
+    },
+  ): Promise<void> {
+    await mutationOps.removeOwnedJobs(this.state, profileIds, coreState, options);
+  }
+
   async suspendOpenClawIdJobs(lineage: OpenClawIdScheduleLineage, assertCurrent: () => void) {
     return await mutationOps.suspendOpenClawIdJobs(this.state, lineage, assertCurrent);
   }

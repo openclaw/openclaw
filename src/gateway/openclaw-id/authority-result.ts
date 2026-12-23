@@ -10,6 +10,7 @@ export type AuthorityAccepted = {
   ok: true;
   status: "applied" | "pending";
   events: AuthorityEvent[];
+  unconfirmedStops?: Promise<number>;
 };
 
 const setupFailures = {

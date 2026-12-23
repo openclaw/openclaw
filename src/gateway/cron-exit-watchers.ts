@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
+import type { CronOwnerAccess } from "../cron/human-owner-access.types.js";
 import { assertCronHumanOwner, CronHumanOwnerUnavailableError } from "../cron/human-owner.js";
 import { CronOperatorSourceError } from "../cron/operator-source-error.js";
 import { hasCanonicalCronDeliveryMode } from "../cron/store/delivery-codec.js";
@@ -58,12 +59,15 @@ export type CronExitWatcherHandlers = {
     job: OnExitCronJob,
     patch: Pick<CronJob["state"], "lastError" | "consecutiveErrors">,
   ) => Promise<CronJob | void>;
+  ownerAccess?: CronOwnerAccess;
   logger: Logger;
 };
 
 export type CronExitWatchers = {
   reconcile: (jobs: CronJob[]) => void;
   cancel: (jobId: string) => void;
+  /** Cancels a job's watchers and waits for their processes to end. */
+  stop: (jobId: string) => Promise<void>;
   cancelAll: () => Promise<void>;
   activeJobIds: () => string[];
   updateHandlers: (handlers: CronExitWatcherHandlers) => Promise<void> | void;
@@ -272,6 +276,10 @@ export function createCronExitWatchers(
             signal?.addEventListener("abort", stop, { once: true });
             try {
               signal?.throwIfAborted();
+              const access = handlers.ownerAccess?.assert(slot.job);
+              if (access) {
+                await access;
+              }
               const run = await supervisor.spawn({
                 initiateSpawn: (launch) => {
                   const owner = handlers;
@@ -347,6 +355,14 @@ export function createCronExitWatchers(
               );
               await persistWatcherState({ lastError: err.message });
               slot.ownerBlocked = true;
+              const { ownerAccess } = handlers;
+              if (
+                ownerAccess &&
+                err instanceof CronHumanOwnerUnavailableError &&
+                err.refusal === "automation-owner-access-ended"
+              ) {
+                await settleOwnerCallback(ownerAccess.pause(slot.job));
+              }
             }
             return;
           }
@@ -503,6 +519,17 @@ export function createCronExitWatchers(
     }
   };
 
+  const settleSlots = async (slots: readonly WatcherSlot[]) => {
+    await Promise.all(slots.map((slot) => slot.settlement.promise));
+    const failed = slots.find((slot) => slot.settlementFailure);
+    if (failed?.settlementFailure) {
+      throw failed.settlementFailure.error;
+    }
+  };
+  const stop = async (jobId: string) => {
+    cancel(jobId);
+    await settleSlots(Array.from(settlingSlots).filter((slot) => slot.job.id === jobId));
+  };
   const cancelAll = async () => {
     const closingRetries = retries;
     closingRetries.beginClose();
@@ -511,16 +538,13 @@ export function createCronExitWatchers(
       cancel(jobId);
     }
     const slots = Array.from(settlingSlots);
-    await Promise.all([closingRetries.stop(), ...slots.map((slot) => slot.settlement.promise)]);
-    const failed = slots.find((slot) => slot.settlementFailure);
-    if (failed?.settlementFailure) {
-      throw failed.settlementFailure.error;
-    }
+    await Promise.all([closingRetries.stop(), settleSlots(slots)]);
   };
 
   return {
     reconcile,
     cancel,
+    stop,
     cancelAll,
     activeJobIds: () =>
       Array.from(

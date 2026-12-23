@@ -24,7 +24,6 @@ import {
   prepareCommandOwnerAuthority,
 } from "../auto-reply/command-owner-facts.js";
 import type { MsgContext } from "../auto-reply/templating.js";
-import { isChannelAccountExplicitlyDisabled } from "../channels/account-config-enabled.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isAbortError } from "../infra/abort-signal.js";
@@ -34,7 +33,10 @@ import {
 } from "../infra/device-pairing-identity.js";
 import { loadPairedDevicePairingStoreRecordReadOnly } from "../infra/device-pairing-store-readonly.js";
 import type { PairedDevice } from "../infra/device-pairing.types.js";
-import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
+import {
+  GatewayOperatorAccessUnavailableError,
+  isOperatorAuthorityUnavailable,
+} from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
 import { getProcessGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
 import { getCanonicalGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
@@ -56,15 +58,18 @@ import {
   readResidentUserProfileId,
   readResidentUserProfileRevision,
 } from "../state/user-profile-list.js";
+import { prepareCurrentUserProfileIdentity } from "../state/user-profile-reads.js";
 import { UserProfileNotFoundError } from "../state/user-profiles-schema.js";
 import type {
   PreparedUserProfileIdentity,
   UserChannelIdentity,
+  UserProfileAccessFacts,
 } from "../state/user-profiles.types.js";
 import { isInternalMessageChannel } from "../utils/message-channel.js";
 import { resolveGatewayAuthPolicyGrant } from "./auth-policy.js";
 import { resolveGatewayAuthForConfig } from "./auth-resolve.js";
 import { gatewayPersonPrincipalAuthError, type ResolvedGatewayAuth } from "./auth.js";
+import { type ChannelAccountSignIn, readChannelAccountSignIn } from "./channel-account-sign-in.js";
 import { prepareChannelOperatorAuthority } from "./channel-operator-authority.js";
 import type { CronAuthenticatedChannelRequester } from "./cron-creator-authority-grant.types.js";
 import {
@@ -268,15 +273,19 @@ function resolveAdmissionAuth(context: OperatorAdmissionContext, config: OpenCla
   );
 }
 
-/** A role alone must not outlive the sign-in that was the person's only way in. */
-export async function assertSignInRemains(
-  identity: PreparedUserProfileIdentity,
+/**
+ * How a person can sign in without OpenClaw ID. Only "available" gives access now, and only
+ * "unavailable" is certain to stay that way: a logged-out chat account is usually linked again.
+ */
+export async function readOtherSignIn(
+  profile: UserProfileAccessFacts,
   context: OperatorAdmissionContext,
   verifiedIdentity: string | undefined,
-): Promise<void> {
+): Promise<ChannelAccountSignIn> {
+  if (profile.profileId === GATEWAY_OWNER_PROFILE_ID) {
+    return "available";
+  }
   const config = (context.getCommittedRuntimeConfig ?? context.getRuntimeConfig)();
-  const { profile } = identity.readCurrentFacts();
-  const accounts = profile.openclawIdAccountIds;
   const auth = resolveAdmissionAuth(context, config);
   const allowUsers = auth.mode === "trusted-proxy" ? auth.trustedProxy?.allowUsers : undefined;
   const removedFromProxy =
@@ -290,18 +299,43 @@ export async function assertSignInRemains(
           matchesVerifiedIdentity(user, verifiedIdentity))
       );
     });
-  if (
-    (!removedFromProxy &&
-      (!accounts?.length || profile.emails.length > 0 || profile.hasOtherIdentity)) ||
-    (await listCanonicalUserChannelIdentities(profile.profileId)).some(
-      ({ identity: { channelId: channel, accountId } }) =>
-        !isChannelAccountExplicitlyDisabled({ cfg: config, channel, accountId }),
-    )
-  ) {
+  if (!removedFromProxy && (profile.emails.length > 0 || profile.hasOtherIdentity)) {
+    return "available";
+  }
+  const linked = new Set(
+    (await listCanonicalUserChannelIdentities(profile.profileId)).map(({ identity }) =>
+      readChannelAccountSignIn(config, identity.channelId, identity.accountId),
+    ),
+  );
+  return (
+    (["available", "unknown", "logged-out"] as const).find((state) => linked.has(state)) ??
+    "unavailable"
+  );
+}
+
+/** A role alone must not outlive the sign-in that was the person's only way in. */
+export async function assertSignInRemains(
+  identity: PreparedUserProfileIdentity,
+  context: OperatorAdmissionContext,
+  verifiedIdentity: string | undefined,
+): Promise<void> {
+  const config = (context.getCommittedRuntimeConfig ?? context.getRuntimeConfig)();
+  const { profile } = identity.readCurrentFacts();
+  const accounts = profile.openclawIdAccountIds;
+  if (!accounts?.length && profile.emails.length === 0) {
     return;
   }
+  const other = await readOtherSignIn(profile, context, verifiedIdentity);
+  if (other === "available") {
+    return;
+  }
+  const refuse = (reason: "requester-access-ended" | "sign-in-ended"): never => {
+    throw other === "unknown"
+      ? new GatewayOperatorAccessUnavailableError()
+      : new OperatorRefusalError(reason);
+  };
   if (!accounts?.length) {
-    throw new OperatorRefusalError("requester-access-ended");
+    return refuse("requester-access-ended");
   }
   if (config.gateway?.openclawId?.enabled) {
     await prepareOpenClawIdTunnelPrincipalLookup().catch(() => {
@@ -316,7 +350,7 @@ export async function assertSignInRemains(
     !isOpenClawIdProfileMember(accounts) &&
     (ownerAccount === undefined || !accounts.includes(ownerAccount))
   ) {
-    throw new OperatorRefusalError("sign-in-ended");
+    refuse("sign-in-ended");
   }
 }
 
@@ -899,13 +933,49 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
   }
 }
 
+export type ScheduledRequester =
+  | { kind: "channel"; requester: CronAuthenticatedChannelRequester; profileId?: string }
+  | { kind: "profile"; profileId: string };
+
+/** A configured channel owner acts on that listing, not on a profile's sign-in. */
+export async function assertScheduledRequesterSignIn(
+  config: OpenClawConfig,
+  requester: ScheduledRequester,
+): Promise<void> {
+  if (requester.kind === "channel") {
+    const { channel, accountId, senderId } = requester.requester;
+    if (decideChannelOwnerPrincipal(config, { channelId: channel, accountId, senderId })) {
+      return;
+    }
+  }
+  if (!requester.profileId) {
+    return;
+  }
+  let identity: PreparedUserProfileIdentity | undefined;
+  try {
+    const { profile } = await prepareCurrentUserProfileIdentity(requester.profileId);
+    identity = await prepareUserProfileIdentity(profile?.profileId ?? requester.profileId);
+    await assertSignInRemains(identity, { getRuntimeConfig: () => config }, undefined);
+  } catch (error) {
+    if (error instanceof UserProfileNotFoundError) {
+      throw new OperatorRefusalError("access-ended", { cause: error });
+    }
+    if (error instanceof OperatorRefusalError || isOperatorAuthorityUnavailable(error)) {
+      throw error;
+    }
+    // A check that could not finish must stay retryable, not end saved work.
+    throw Object.assign(new GatewayOperatorAccessUnavailableError(), { cause: error });
+  } finally {
+    identity?.release();
+  }
+}
+
 export async function admitScheduledRequesterGrant(
   config: OpenClawConfig,
   agentId: string,
-  requester:
-    | { kind: "channel"; requester: CronAuthenticatedChannelRequester; profileId?: string }
-    | { kind: "profile"; profileId: string },
+  requester: ScheduledRequester,
   recoveryGrant?: import("../plugins/gateway-access-policy.types.js").GatewayAccessGrantRef,
+  signInChecked = false,
 ): Promise<
   | {
       grant: TurnGrant;
@@ -915,6 +985,9 @@ export async function admitScheduledRequesterGrant(
     }
   | undefined
 > {
+  if (!signInChecked) {
+    await assertScheduledRequesterSignIn(config, requester);
+  }
   let enforced = false;
   try {
     let facts: Extract<Facts, { kind: "person" | "recorded" }>;

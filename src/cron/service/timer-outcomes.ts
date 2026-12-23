@@ -111,6 +111,11 @@ export function applyJobResult(
       candidate,
       deferredNotifications: opts.deferredNotifications,
     });
+  const ownerFailure =
+    result.failureNotificationDetail?.kind === "human-owner-unavailable"
+      ? result.failureNotificationDetail
+      : undefined;
+  const ownerUnavailable = ownerFailure !== undefined;
   const previousScheduleState = {
     enabled: job.enabled,
     nextRunAtMs: job.state.nextRunAtMs,
@@ -333,7 +338,8 @@ export function applyJobResult(
         !preserveOneShotSchedule &&
         !job.enabled &&
         !job.state.autoDisabled &&
-        !result.parentUnavailable
+        !result.parentUnavailable &&
+        !ownerUnavailable
       ) {
         job.state.oneShotEnded = true;
       }
@@ -355,7 +361,10 @@ export function applyJobResult(
       job.schedule.kind === "at"
         ? permanentFailure?.recovery !== undefined
         : isRecurringTimeSchedule(job.schedule) && permanentFailure?.recovery === "schedule";
-    if (permanentFailure && (isPluginCommandCronJob(job) || (job.operatorSource && !canRecover))) {
+    if (
+      permanentFailure &&
+      (isPluginCommandCronJob(job) || ownerUnavailable || (job.operatorSource && !canRecover))
+    ) {
       job.enabled = false;
       job.state.nextRunAtMs = undefined;
       job.state.startupCatchupAtMs = undefined;
@@ -409,8 +418,14 @@ export function applyJobResult(
           hadPotentialSideEffects: result.hadPotentialSideEffects,
           consecutiveErrors: job.state.consecutiveErrors,
         });
-        if (retryDecision.retryable && retryDecision.backoffMs !== undefined) {
-          const backoffAtMs = result.endedAt + retryDecision.backoffMs;
+        // An owner check that could not finish decides nothing, so the occurrence stays due.
+        const backoffMs =
+          retryDecision.backoffMs ??
+          (ownerFailure?.catalogUnavailable
+            ? errorBackoffMs(job.state.consecutiveErrors ?? 1)
+            : undefined);
+        if (backoffMs !== undefined && (retryDecision.retryable || ownerFailure)) {
+          const backoffAtMs = result.endedAt + backoffMs;
           if (scheduleNextRun(Math.max(backoffAtMs, retryFloorMs)) !== undefined) {
             sameOccurrence = true;
             pendingTransientRetry =
@@ -421,7 +436,7 @@ export function applyJobResult(
                 jobId: job.id,
                 jobName: job.name,
                 consecutiveErrors: retryDecision.consecutiveErrors,
-                backoffMs: retryDecision.backoffMs,
+                backoffMs,
                 nextRunAtMs: job.state.nextRunAtMs,
                 retryCategory: retryDecision.retryCategory,
               },

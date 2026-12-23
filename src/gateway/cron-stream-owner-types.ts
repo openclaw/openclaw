@@ -1,3 +1,4 @@
+import type { CronOwnerAccess } from "../cron/human-owner-access.types.js";
 import type { CronJob, CronJobState, CronStoredJob } from "../cron/types.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import type { ManagedRun, ProcessSupervisor } from "../process/supervisor/index.js";
@@ -39,6 +40,7 @@ export type CronStreamOwnerParams = {
     streamScheduleKey: string,
     streamSourceIdentity: string,
   ) => Promise<boolean | void>;
+  ownerAccess?: CronOwnerAccess;
   retireSource: (
     jobId: string,
     streamScheduleKey: string,

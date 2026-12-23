@@ -4,12 +4,27 @@ import {
   type AuthorityState,
   type SignedStatement,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
-import { prepareCorePluginStateReplacement } from "../../plugin-state/plugin-state-store.js";
+import {
+  prepareCorePluginStateReplacement,
+  type PreparedCorePluginStateReplacement,
+} from "../../plugin-state/plugin-state-store.js";
 import type { ClientTrust } from "./client-trust.js";
 import type { DeviceTokenBinding } from "./device-token-binding.js";
 import type { PreparedMemberRole } from "./member-profile-role-contract.js";
 import type { MemberRecoveryUse } from "./member-recovery-use-contract.js";
 import { generationLineageSchema } from "./tunnel-principal-schema.js";
+
+/** Saves the membership and deletes the removed person's automations in one transaction. */
+export type MemberRemoval = {
+  accountId: string;
+  /** Watched commands of deleted automations that did not confirm they stopped. */
+  unconfirmedStops?: Promise<number>;
+};
+
+export type RemoveMemberAutomations = (
+  membership: PreparedCorePluginStateReplacement,
+  options: { assertCurrent?: () => void; onCommitted?: () => void },
+) => Promise<void>;
 
 export type OpenClawIdAccount = {
   sub: string;
@@ -346,9 +361,17 @@ export async function writeStoredClaw(
   assertCurrent?: () => void,
   roles: readonly PreparedMemberRole[] = [],
   onCommitted?: () => void,
+  removeAutomations?: RemoveMemberAutomations,
 ): Promise<void> {
   const store = openStore();
   const entries = new Map(Object.entries(clawStoreRows(record)));
+  if (removeAutomations) {
+    if (roles.length) {
+      throw new Error("Member roles are still being set up. Try removing this person again.");
+    }
+    await removeAutomations(store.prepare(entries), { assertCurrent, onCommitted });
+    return;
+  }
   if (!roles.length) {
     await store.replace(entries, assertCurrent);
     onCommitted?.();

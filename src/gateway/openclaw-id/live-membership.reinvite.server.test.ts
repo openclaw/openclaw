@@ -16,6 +16,9 @@ import {
   proveJoin,
   randomBytes,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import { loseFirstCronMutationReply } from "../../../test/helpers/cron/runtime-mutation.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
+import type { ChannelAccountReadiness } from "../../channels/account-readiness.js";
 import {
   clearRuntimeConfigSnapshot,
   getRuntimeConfigSnapshot,
@@ -25,13 +28,26 @@ import {
   addSessionMember,
   readSessionMembersInWorker,
 } from "../../config/sessions/session-sharing-store.js";
+import { CronService } from "../../cron/service.js";
+import type { CronSchedule } from "../../cron/types.js";
 import { stateTest } from "../../plugin-state/plugin-state-fixtures.test-support.js";
-import { prepareUserProfileRoleAuthority } from "../../state/user-channel-identity-operations.js";
+import { setActivePluginRegistry } from "../../plugins/runtime.js";
+import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
+import {
+  changeCanonicalUserChannelIdentity,
+  prepareUserProfileRoleAuthority,
+} from "../../state/user-channel-identity-operations.js";
 import { readOpenClawIdLinkedProfile } from "../../state/user-profile-openclaw-id.js";
 import {
   ensureCanonicalUserProfileForEmail,
   ensureCanonicalUserProfileForOpenClawIdIdentity,
 } from "../../state/user-profile-writes.js";
+import {
+  createChannelTestPluginBase,
+  createTestRegistry,
+} from "../../test-utils/channel-plugins.js";
+import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
+import { registerChannelAccountReadiness } from "../channel-account-readiness.js";
 import { mentionRoles, SESSION_KEY, withMentionInbox } from "../mention-inbox.test-support.js";
 import { identifiedClient } from "../server-methods/sessions-sharing.test-support.js";
 import { projectSessionMemberProfiles } from "../session-member-profile.js";
@@ -40,6 +56,7 @@ import { emptyRecord, readStoredClaw, writeStoredClaw } from "./claw-store.js";
 import { advance, type ClientRecoveryTrustSource } from "./client-recovery-operations.js";
 import { ownerScopeDigest } from "./live-authority-inventory.js";
 import type { MembershipActor } from "./live-membership.js";
+import { setOpenClawIdMemberAccountLookup } from "./tunnel-principal.js";
 
 const it = stateTest("openclaw-id-reinvite");
 const peer = () => formatIrohEndpointKey(randomBytes(32));
@@ -48,7 +65,7 @@ const accountId = "repeat-member";
 const owner = { kind: "owner" } as const;
 const guard = () => {};
 
-async function setup(config?: ReturnType<typeof mentionRoles>) {
+async function setup(config?: ReturnType<typeof mentionRoles>, cron?: CronService) {
   const previous = getRuntimeConfigSnapshot();
   onTestFinished(() =>
     previous ? setRuntimeConfigSnapshot(previous) : clearRuntimeConfigSnapshot(),
@@ -144,6 +161,7 @@ async function setup(config?: ReturnType<typeof mentionRoles>) {
       { read: readStoredClaw, write: writeStoredClaw, clientRecovery },
       () => true,
       reduced,
+      cron && (() => cron),
     );
   const authority = open();
   const api = authority.liveMembership;
@@ -239,6 +257,189 @@ for (const existing of [false, true]) {
     }, config);
   });
 }
+
+it("deletes a removed person's automations with their membership, and nothing sooner", async ({
+  state,
+}) => {
+  state.applyEnv();
+  setOpenClawIdMemberAccountLookup((id) => id === accountId);
+  onTestFinished(() => setOpenClawIdMemberAccountLookup(undefined));
+  const started = createDeferred();
+  const stopped = createDeferred();
+  const cron = new CronService({
+    scheduler: createTestGatewayScheduler(),
+    storePath: state.statePath("cron", "jobs.json"),
+    cronEnabled: true,
+    defaultAgentId: "main",
+    log: { debug() {}, info() {}, warn() {}, error() {} },
+    enqueueSystemEvent() {},
+    runIsolatedAgentJob: async ({ abortSignal }) => {
+      abortSignal!.addEventListener("abort", () => stopped.resolve(), { once: true });
+      started.resolve();
+      await stopped.promise;
+      return { status: "error", error: "stopped" };
+    },
+  });
+  onTestFinished(async () => {
+    cron.stop();
+    await cron.waitForIdle();
+  });
+  const { invite, change, list } = await setup(undefined, cron);
+  const add = (
+    name: string,
+    ownerProfileId: string,
+    schedule: CronSchedule = { kind: "every", everyMs: 3_600_000 },
+  ) =>
+    cron.add(
+      {
+        name,
+        enabled: true,
+        ownerProfileId,
+        schedule,
+        sessionTarget: "isolated",
+        wakeMode: "now",
+        payload: { kind: "agentTurn", message: name },
+        delivery: { mode: "none" },
+      } as Parameters<CronService["add"]>[0],
+      { createdActor: { type: "human", source: "profile", id: ownerProfileId } },
+    );
+  const names = async () => (await cron.list({ includeDisabled: true })).map((job) => job.name);
+  const members = async () => (await list()).members.map((member) => member.accountId);
+
+  const first = await invite("writer");
+  await first.approve();
+  const spare = await invite("writer");
+  await spare.approve();
+  const { profileId } = (await readOpenClawIdLinkedProfile(accountId))!;
+  const other = await ensureCanonicalUserProfileForEmail("other@example.test");
+  const running = await add("running", profileId);
+  await add("idle", profileId);
+  await add("watched", profileId, { kind: "on-exit", command: "true" });
+  await add("someone else's", other.id);
+  expect((await list()).members[0]).toMatchObject({
+    removal: { automations: 3, keepsAccess: false },
+  });
+
+  await change({ action: "setRole", accountId, role: "reader" });
+  await change({ action: "removeDevice", peerKey: spare.peerKey });
+  expect(await names()).toHaveLength(4);
+
+  const run = cron.run(running.id, "force");
+  await started.promise;
+  const { db } = openOpenClawStateDatabase();
+  db.exec(
+    "CREATE TRIGGER refuse_delete BEFORE DELETE ON cron_jobs BEGIN SELECT RAISE(ABORT, 'refused'); END",
+  );
+  await expect(change({ action: "removeMember", accountId })).rejects.toThrow();
+  expect(await members()).toEqual([accountId]);
+  expect(await names()).toHaveLength(4);
+  db.exec("DROP TRIGGER refuse_delete");
+
+  const removeOwnedJobs = cron.removeOwnedJobs.bind(cron);
+  const telegram = { channelId: "telegram", accountId: "default", senderId: "42" };
+  const removal = vi.spyOn(cron, "removeOwnedJobs").mockImplementationOnce(async (...args) => {
+    await changeCanonicalUserChannelIdentity("link", profileId, telegram);
+    await removeOwnedJobs(...args);
+  });
+  await expect(change({ action: "removeMember", accountId })).rejects.toThrow(/sign-in options/);
+  removal.mockRestore();
+  expect(await members()).toEqual([accountId]);
+  expect(await names()).toHaveLength(4);
+  await changeCanonicalUserChannelIdentity("unlink", profileId, telegram);
+
+  const reply = loseFirstCronMutationReply("cron.mutateJobs");
+  vi.spyOn(cron, "removeOwnedJobs").mockImplementationOnce((ids, coreState, options) =>
+    removeOwnedJobs(ids, coreState, {
+      ...options,
+      onWatchedRemoved: (jobIds) => options.onStopping?.(Promise.resolve(jobIds.length)),
+    }),
+  );
+  try {
+    expect(await change({ action: "removeMember", accountId })).toEqual({
+      ok: true,
+      automationsUnconfirmed: 1,
+    });
+    expect(reply.wasDropped()).toBe(true);
+  } finally {
+    await reply.close();
+  }
+  await stopped.promise;
+  await run;
+  expect([await names(), await members()]).toEqual([["someone else's"], []]);
+  expect((await readStoredClaw())?.client_trust?.subjects).toHaveLength(1);
+});
+
+it("keeps the automations of a removed person who can still sign in another way", async ({
+  state,
+}) => {
+  state.applyEnv();
+  const cron = { getLoadedJobs: () => [], removeOwnedJobs: vi.fn() };
+  const { invite, change, list } = await setup(undefined, cron as unknown as CronService);
+  const profile = await ensureCanonicalUserProfileForEmail("chosen@example.test");
+  await (await invite("writer", { profileId: profile.id })).approve();
+  expect((await list()).members[0]).toMatchObject({ removal: { keepsAccess: true } });
+  await change({ action: "removeMember", accountId });
+  expect((await list()).members).toEqual([]);
+  expect(cron.removeOwnedJobs).not.toHaveBeenCalled();
+});
+
+it.for(["not-linked", "unknown"] as const)(
+  "keeps a removed person's automations while their chat account is %s",
+  async (link, { state }) => {
+    state.applyEnv();
+    const cron = { getLoadedJobs: () => [], removeOwnedJobs: vi.fn() };
+    const { invite, change, list } = await setup(undefined, cron as unknown as CronService);
+    await (await invite("writer")).approve();
+    const { profileId } = (await readOpenClawIdLinkedProfile(accountId))!;
+    const chat = { channelId: "whatsapp", accountId: "default", senderId: "42" };
+    await changeCanonicalUserChannelIdentity("link", profileId, chat);
+    const plugin = {
+      ...createChannelTestPluginBase({ id: "whatsapp" }),
+      gateway: { startAccount: async () => {} },
+    };
+    onTestFinished(
+      registerChannelAccountReadiness({
+        read: () => ({
+          cfg: {},
+          readiness: { state: "unlinked", linked: link === "not-linked" ? false : undefined },
+        }),
+      }),
+    );
+    setActivePluginRegistry(createTestRegistry([{ pluginId: "whatsapp", plugin, source: "test" }]));
+    onTestFinished(() => setActivePluginRegistry(createTestRegistry()));
+    expect((await list()).members[0]).toMatchObject({ removal: { keepsAccess: true } });
+    await change({ action: "removeMember", accountId });
+    expect(cron.removeOwnedJobs).not.toHaveBeenCalled();
+  },
+);
+
+it("refuses to delete automations when a chat account starts working during the removal", async ({
+  state,
+}) => {
+  state.applyEnv();
+  const plugin = {
+    ...createChannelTestPluginBase({ id: "whatsapp" }),
+    gateway: { startAccount: async () => {} },
+  };
+  setActivePluginRegistry(createTestRegistry([{ pluginId: "whatsapp", plugin, source: "test" }]));
+  onTestFinished(() => setActivePluginRegistry(createTestRegistry()));
+  let readiness: ChannelAccountReadiness = { state: "unconfigured", credentialUnresolved: false };
+  onTestFinished(registerChannelAccountReadiness({ read: () => ({ cfg: {}, readiness }) }));
+  const removeOwnedJobs = vi.fn<CronService["removeOwnedJobs"]>(async (_ids, _state, options) => {
+    options.assertCurrent?.();
+    readiness = { state: "ready", linked: true };
+    options.assertCurrent?.();
+  });
+  const cron = { getLoadedJobs: () => [], removeOwnedJobs };
+  const { invite, change, list } = await setup(undefined, cron as unknown as CronService);
+  await (await invite("writer")).approve();
+  const { profileId } = (await readOpenClawIdLinkedProfile(accountId))!;
+  const chat = { channelId: "whatsapp", accountId: "default", senderId: "42" };
+  await changeCanonicalUserChannelIdentity("link", profileId, chat);
+  await expect(change({ action: "removeMember", accountId })).rejects.toThrow(/sign-in options/);
+  expect(removeOwnedJobs).toHaveBeenCalledOnce();
+  expect((await list()).members).toHaveLength(1);
+});
 
 it("shows the selected profile only to the owner and keeps it when a re-invite reduces access", async ({
   state,

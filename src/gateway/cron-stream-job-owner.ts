@@ -47,6 +47,9 @@ export type { CronStreamOwnerParams, CronStreamStopReason } from "./cron-stream-
 
 export { isCronStreamJob } from "./cron-stream-owner-state.js";
 
+const ACCESS_ENDED_ERROR = new CronHumanOwnerUnavailableError("automation-owner-access-ended")
+  .message;
+
 export class CronStreamJobOwner {
   private state: CronStreamOwnerState = "idle";
   private desiredRunning = false;
@@ -381,6 +384,10 @@ export class CronStreamJobOwner {
 
     let run: ManagedRun;
     try {
+      const access = this.params.ownerAccess?.assert(this.job);
+      if (access) {
+        await access;
+      }
       run = await spawnCronStreamSource({
         job: this.job,
         scheduleKey: this.scheduleKey,
@@ -414,6 +421,10 @@ export class CronStreamJobOwner {
       ) {
         sourceAuthority.release();
         this.state = "backoff";
+        await this.persistState({
+          streamStatus: "restarting",
+          streamError: formatErrorMessage(error),
+        });
         void this.scheduleRestart(
           errorBackoffMs(this.consecutiveFailures || 1, this.params.retryBackoffMs),
         );
@@ -430,6 +441,11 @@ export class CronStreamJobOwner {
         this.desiredRunning = false;
         this.state = "stopped";
         await this.persistState({ streamStatus: "error", streamError: error.message });
+        this.job = { ...this.job, state: { ...this.job.state, streamError: error.message } };
+        if (error.refusal === "automation-owner-access-ended") {
+          // Pausing stops this owner, and that stop is queued behind this start.
+          void this.params.ownerAccess?.pause(this.job);
+        }
         return;
       }
       await this.recoverSource(`stream source failed to start: ${String(error)}`);
@@ -603,9 +619,12 @@ export class CronStreamJobOwner {
     }
     this.state = "stopped";
     const settledReason = reason === "shutdown" && !this.job.enabled ? "disabled" : reason;
-    await this.persistState(
-      stoppedSourceState(settledReason, this.restartExhausted, this.restartFailure),
-    );
+    await this.persistState({
+      ...stoppedSourceState(settledReason, this.restartExhausted, this.restartFailure),
+      ...(settledReason === "disabled" && this.job.state.streamError === ACCESS_ENDED_ERROR
+        ? { streamError: ACCESS_ENDED_ERROR }
+        : {}),
+    });
     if (retirementError !== undefined) {
       throw toErrorObject(retirementError, "stream source retirement failed");
     }

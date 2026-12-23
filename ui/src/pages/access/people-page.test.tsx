@@ -568,6 +568,9 @@ describe("Access page", () => {
       "Their devices disconnect now, and their running tasks stop.",
     );
     expect(container.textContent).toContain(
+      "Any automations they own are permanently deleted. This can't be undone.",
+    );
+    expect(container.textContent).toContain(
       "Completed work and conversations stay here. They need a new invite to return.",
     );
     button(container, "Remove Bob")!.click();

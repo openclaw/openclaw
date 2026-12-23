@@ -32,7 +32,12 @@ export async function readOwnerLinkStatus(params: {
     approvedAt: StoredClaw["member_approved_at"],
   ) => {
     const effects = await getEffects();
-    const profiles = await (await getAuthority()).memberProfiles(Object.keys(members));
+    const authority = await getAuthority();
+    const profiles = await authority.memberProfiles(Object.keys(members));
+    const removals = await authority.describeMemberRemoval(
+      authority.current(),
+      Object.keys(members),
+    );
     const keys = Object.values(members).flatMap((member) => member.peer_keys);
     const activity = effects?.describeActivity?.(keys) ?? {};
     return Promise.all(
@@ -46,6 +51,7 @@ export async function readOwnerLinkStatus(params: {
           email: profile?.email ?? null,
           displayName: profile?.displayName ?? null,
           approvedAt: approvedAt?.[accountId] ?? null,
+          removal: removals[accountId],
           devices: (await describeMemberDevices(member)).map((device) =>
             Object.assign(
               {

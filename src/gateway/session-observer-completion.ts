@@ -18,7 +18,7 @@ const SESSION_OBSERVER_MODEL_TIMEOUT_MS = 30_000;
 const REJECTED_OUTPUT_MAX_CHARS = 160;
 
 export class SessionObserverOwnerRefusal extends Error {
-  constructor(readonly reason: "agent-denied" | "role-policy") {
+  constructor(readonly reason: "agent-denied" | "role-policy" | "session-access") {
     super(`session observer refused for the session owner (${reason})`);
   }
 }
@@ -41,7 +41,7 @@ export function createSessionObserverCompletion(params: {
     try {
       const prepared = await owner.prepare(entry);
       const reason = prepared.refused?.reason;
-      if (reason === "agent-denied" || reason === "role-policy") {
+      if (reason && reason !== "profile-unavailable") {
         throw new SessionObserverOwnerRefusal(reason);
       }
       return prepared.operatorAuthority;
@@ -80,14 +80,7 @@ export function createSessionObserverCompletion(params: {
     const ownedWork = new AsyncWorkScope();
     try {
       const execute = async () => {
-        const operatorAuthority = await (state.ownerAuthority ??= resolveOwnerAuthority(
-          state,
-        ).catch((error: unknown) => {
-          if (!(error instanceof SessionObserverOwnerRefusal)) {
-            state.ownerAuthority = undefined;
-          }
-          throw error;
-        }));
+        const operatorAuthority = await resolveOwnerAuthority(state);
         const prepared = await ensurePrepared(state);
         clearTimeout(timeout);
         let lastRejectedText = "";

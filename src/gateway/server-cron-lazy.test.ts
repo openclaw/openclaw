@@ -152,6 +152,7 @@ describe("createLazyGatewayCronState", () => {
     const watchers = {
       reconcile: vi.fn(),
       cancel: vi.fn(),
+      stop: vi.fn(async () => {}),
       cancelAll: vi.fn(async () => {}),
       activeJobIds: vi.fn(() => ["watched-job"]),
       updateHandlers: vi.fn(),

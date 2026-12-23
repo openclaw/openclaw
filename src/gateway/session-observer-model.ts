@@ -5,7 +5,6 @@ import {
   type SessionObserverDigest,
   type SessionObserverHealth,
 } from "../../packages/gateway-protocol/src/schema/sessions.js";
-import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { normalizeAgentRunTerminalReplySnapshot } from "../agents/agent-run-terminal-reply.js";
 import {
   terminalHealthFor,
@@ -96,7 +95,6 @@ export type SessionObserverState = SessionActivityNoteState & {
   lastCompletedPreamble?: { itemId?: string; headline: string };
   previousDigest?: SessionObserverDigest;
   preparedPromise?: Promise<PreparedModel>;
-  ownerAuthority?: Promise<AdmittedRunOperatorAuthority | undefined>;
   activeController?: AbortController;
   timer?: ReturnType<typeof setTimeout>;
   inFlight: boolean;

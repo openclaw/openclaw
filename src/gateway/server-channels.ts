@@ -1,7 +1,7 @@
 import { RetrySupervisor } from "../../packages/retry/src/index.js";
 import { isChannelAccountExplicitlyDisabled } from "../channels/account-config-enabled.js";
-import { describeChannelAccount, resolveChannelAccount } from "../channels/account-resolution.js";
-import { getCredentialUnavailableDiagnostics } from "../channels/account-snapshot-fields.js";
+import { resolveChannelAccountReadiness } from "../channels/account-readiness.js";
+import { resolveChannelAccount } from "../channels/account-resolution.js";
 import {
   buildChannelAccountSnapshotFromInspection,
   buildChannelAccountSnapshotFromRuntime,
@@ -61,6 +61,7 @@ import {
   setActiveCredentialDegradedOwner,
 } from "../secrets/runtime-degraded-state.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { registerChannelAccountReadiness } from "./channel-account-readiness.js";
 import { resolveChannelHealthMonitorEnabled } from "./channel-health-policy.js";
 import {
   channelStartFailurePatch,
@@ -220,10 +221,28 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
       stops: new Map(),
       tasks: new Map(),
       runtimes: new Map(),
+      readiness: new Map(),
     };
     channelStores.set(channelId, next);
     return next;
   };
+
+  registerChannelAccountReadiness({
+    isClosed: opts.isClosing,
+    read: (channelId, accountId) => {
+      const store = channelStores.get(channelId);
+      const published = store?.readiness.get(accountId);
+      return published &&
+        published.plugin === getChannelPlugin(channelId) &&
+        !reloadOwnsStart(store?.startFence, accountId)
+        ? {
+            cfg: published.cfg,
+            readiness: published.readiness,
+            linked: store?.runtimes.get(accountId)?.linked,
+          }
+        : undefined;
+    },
+  });
 
   const getRuntime = (channelId: ChannelId, accountId: string): ChannelAccountSnapshot => {
     const store = getStore(channelId);
@@ -337,6 +356,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
         continue;
       }
       store.runtimes.delete(id);
+      store.readiness.delete(id);
       clearActiveCredentialDegradedOwner("account", restartKey(channelId, normalizeAccountId(id)));
       const key = restartKey(channelId, id);
       restarts.delete(key);
@@ -513,6 +533,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
         try {
           const normalizedId = normalizeAccountId(id);
           const secretOwnerId = restartKey(channelId, normalizedId);
+          store.readiness.delete(id);
           clearActiveCredentialDegradedOwner("account", secretOwnerId);
           if (
             explicitlyDisabled &&
@@ -561,60 +582,51 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
                 runPluginCleanup(stopAccount, () => stopAccount.call(gateway, context)),
             };
           }
-          const described = await describeChannelAccount({ plugin, account, cfg });
-          assertStartCurrent();
-          capabilityLease.assertActive("startup");
-          if (!resolveChannelAccountEnabled({ plugin, account, cfg })) {
+          const readiness = await resolveChannelAccountReadiness({
+            plugin,
+            account,
+            cfg,
+            readLastLinked: () => getRuntime(channelId, id).linked,
+            runStage: async (stage, run) => {
+              const result = await (stage === "describe"
+                ? run()
+                : measureStartup(`channels.${channelId}.${stage}`, async () => await run()));
+              if (stage === "describe") {
+                assertStartCurrent();
+              }
+              capabilityLease.assertActive("startup");
+              return result;
+            },
+            onConfigured: () =>
+              setRuntime(channelId, id, {
+                enabled: true,
+                configured: true,
+                ...(plugin.config.isLinked ? { linked: undefined } : {}),
+              }),
+          });
+          store.readiness.set(id, { cfg, readiness, plugin });
+          if (readiness.state === "disabled") {
             skipAccount("disabled", { enabled: false });
             return;
           }
-
-          const credentialDiagnostics = getCredentialUnavailableDiagnostics(account);
-          if (credentialDiagnostics.length > 0) {
+          if (readiness.state === "credential-unavailable") {
             setActiveCredentialDegradedOwner({
               ownerKind: "account",
               ownerId: secretOwnerId,
               state: "unavailable",
-              paths: credentialDiagnostics.map((diagnostic) => diagnostic.path),
+              paths: readiness.diagnostics.map((diagnostic) => diagnostic.path),
               refKeys: [],
               reason: "credential file is unavailable",
             });
             assertSecretOwnerAvailable("account", secretOwnerId);
+            throw new Error("channel account credential file is unavailable");
           }
-
-          let configured = true;
-          if (plugin.config.isConfigured) {
-            configured = await measureStartup(`channels.${channelId}.is-configured`, () =>
-              plugin.config.isConfigured!(account, cfg),
-            );
-          }
-          capabilityLease.assertActive("startup");
-          if (!configured) {
+          if (readiness.state === "unconfigured") {
             skipAccount("unconfigured", { enabled: true, configured: false, linked: undefined });
             return;
           }
-          setRuntime(channelId, id, {
-            enabled: true,
-            configured: true,
-            ...(plugin.config.isLinked ? { linked: undefined } : {}),
-          });
-
-          const fallbackLinked = described?.linked ?? getRuntime(channelId, id).linked;
-          const linkState = plugin.config.isLinked
-            ? await measureStartup(`channels.${channelId}.is-linked`, () =>
-                plugin.config.isLinked!(account, cfg),
-              )
-            : fallbackLinked === true
-              ? "linked"
-              : fallbackLinked === false
-                ? "not-linked"
-                : undefined;
-          capabilityLease.assertActive("startup");
-          if (linkState === "not-linked" || linkState === "unknown") {
-            skipAccount("unlinked", {
-              enabled: true,
-              linked: linkState === "not-linked" ? false : undefined,
-            });
+          if (readiness.state === "unlinked") {
+            skipAccount("unlinked", { enabled: true, linked: readiness.linked });
             return;
           }
 
@@ -658,7 +670,7 @@ export function createChannelManager(opts: ChannelManagerOptions): ChannelManage
           let channelRunDurationMs: number | undefined;
           setRuntime(channelId, id, {
             enabled: true,
-            ...(linkState === "linked" ? { linked: true } : {}),
+            ...(readiness.linked ? { linked: true } : {}),
             running: true,
             lifecycle: "starting",
             restartPending: false,

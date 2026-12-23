@@ -13,7 +13,7 @@ import { readDefaultProactiveJobReceiptsByKeyAsync } from "../proactive-job-rece
 import { isProactiveJobMigrationPending } from "../proactive-job-receipt.kernel.js";
 import { resolveCronRunAdmissionSource } from "../run-authority.js";
 import { createCronRunDiagnosticsFromError } from "../run-diagnostics.js";
-import type { ScheduledOccurrence } from "../scheduled-occurrence.js";
+import type { ScheduledOccurrence, ScheduledOwnerUnavailable } from "../scheduled-occurrence.js";
 import { resolveCronToolsAllowExecTargetRecoveryError } from "../scheduled-tool-policy.js";
 import { isCronScratchEffectivelyEmpty } from "../scratch-contract.js";
 import { readCronScratchSnapshotByKey } from "../scratch-read.js";
@@ -44,6 +44,23 @@ import {
 } from "./timer-execution-timeout.js";
 import { preparesCronSessionEvents, runsCronMainSessionRoute } from "./timer-session-route.js";
 import { resolveDeferredNoticePickupForRun } from "./wake.js";
+
+function ownerUnavailableResult(error: ScheduledOwnerUnavailable): CronJobExecutionResult {
+  return {
+    status: "error",
+    error: error.message,
+    executionStarted: false,
+    ...(error.retryable
+      ? { errorClassification: { kind: "transient-preflight" } }
+      : error.refusal === "automation-owner-access-ended"
+        ? { errorClassification: { kind: "permanent" } }
+        : {}),
+    failureNotificationDetail: {
+      kind: "human-owner-unavailable",
+      catalogUnavailable: error.retryable,
+    },
+  };
+}
 
 export async function executeJobCore(
   state: CronServiceState,
@@ -186,6 +203,11 @@ export async function executeJobCore(
   let hasNoticeOverflow = false;
   let settleSavedNotices: (() => Promise<void>) | undefined;
   try {
+    occurrence = await admitCronOccurrence(state, job, agentId);
+    if (occurrence.ownerUnavailable) {
+      return ownerUnavailableResult(occurrence.ownerUnavailable);
+    }
+    assertCurrent();
     if (preparesCronSessionEvents(job)) {
       const target = state.deps.resolveSessionEventTarget?.({
         agentId: job.agentId,
@@ -283,18 +305,8 @@ export async function executeJobCore(
       if (!(error instanceof CronHumanOwnerUnavailableError)) {
         throw error;
       }
-      return {
-        status: "error",
-        error: error.message,
-        executionStarted: false,
-        ...(error.retryable ? { errorClassification: { kind: "transient-preflight" } } : {}),
-        failureNotificationDetail: {
-          kind: "human-owner-unavailable",
-          catalogUnavailable: error.retryable,
-        },
-      };
+      return ownerUnavailableResult(error);
     }
-    occurrence = await admitCronOccurrence(state, job, agentId);
     const paused = resolvePausedOccurrence(job, occurrence);
     if (paused) {
       return paused;

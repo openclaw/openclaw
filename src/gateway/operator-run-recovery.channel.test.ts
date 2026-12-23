@@ -18,7 +18,9 @@ import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-d
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { changeCanonicalUserChannelIdentity } from "../state/user-channel-identity-operations.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
+import { ensureOpenClawIdUserProfile } from "../state/user-profile-openclaw-id.worker.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
+import { setOpenClawIdMemberAccountLookup } from "./openclaw-id/tunnel-principal.js";
 import { admitScheduledRequesterGrant } from "./operator-admission.js";
 import { decodeQueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
@@ -81,6 +83,30 @@ it("preserves temporary linked requester unavailability only when recovering a s
       expect(readSessionEventTargetScheduledRequester(recovered)?.gatewayAccessGrant).toBeNull();
     } finally {
       retried.release();
+    }
+  }));
+
+it("does not deliver a follow-up for a person whose sign-in ended or cannot be checked", () =>
+  withAdminIngress(async ({ cfg }) => {
+    using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+    setRuntimeConfigSnapshot({ ...cfg, gateway: { openclawId: { enabled: true } } });
+    const { id: profileId } = ensureOpenClawIdUserProfile({ accountId: "acct", email: null }, {});
+    const sessionKey = "agent:main:follow-up";
+    await replaceSessionEntry({ sessionKey }, { sessionId: "follow-up", updatedAt: 1 });
+    const deliver = async () => {
+      const target = await captureSessionEventTargetForHost("main", sessionKey, {
+        scheduledRequester: { kind: "profile", profileId },
+      });
+      (await prepareSessionEventTargetForHost(target)).release();
+    };
+    try {
+      await expect(deliver()).rejects.toBeInstanceOf(GatewayOperatorAccessUnavailableError);
+      setOpenClawIdMemberAccountLookup((account) => account === "acct");
+      await deliver();
+      setOpenClawIdMemberAccountLookup(() => false);
+      await expect(deliver()).rejects.toMatchObject({ refusal: "sign-in-ended" });
+    } finally {
+      setOpenClawIdMemberAccountLookup(undefined);
     }
   }));
 

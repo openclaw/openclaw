@@ -38,7 +38,14 @@ export type MintedScheduledExecution = Readonly<{
   release: () => void;
 }>;
 
+export type ScheduledOwnerUnavailable = Readonly<{
+  message: string;
+  refusal: string;
+  retryable: boolean;
+}>;
+
 export type ScheduledOccurrence = Readonly<{
+  ownerUnavailable?: ScheduledOwnerUnavailable;
   pause?: CronParentUnavailable;
   childParent?: Readonly<{
     binding?: Readonly<{ sessionKey: string; entry: SessionEntry }>;

@@ -10,10 +10,10 @@ import type { CronStoredJob } from "./types.js";
 
 export class CronHumanOwnerUnavailableError extends Error {
   constructor(
-    cause: OperatorRefusalCause,
+    readonly refusal: OperatorRefusalCause,
     readonly retryable = false,
   ) {
-    super(operatorRefusalText(cause, "run this automation"));
+    super(operatorRefusalText(refusal, "run this automation"));
   }
 }
 
@@ -27,6 +27,14 @@ function requireExistingOwner(ownerId: string | undefined): void {
   if (!ownerId) {
     throw new CronHumanOwnerUnavailableError("automation-owner-removed");
   }
+}
+
+/** Takes a person's profile ID with the IDs of profiles merged into it. */
+export function cronJobsOwnedBy(
+  jobs: readonly CronStoredJob[],
+  profileIds: ReadonlySet<string>,
+): readonly CronStoredJob[] {
+  return jobs.filter((job) => job.ownerProfileId && profileIds.has(job.ownerProfileId));
 }
 
 export function assertCronHumanOwner(job: RecordedJobOwner): void {

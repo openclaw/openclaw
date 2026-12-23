@@ -344,7 +344,9 @@ export async function launchCronRun(
     charge.release();
   }
   options.onTriggerDisposition?.(
-    hasUnstartedCronAdmission(result) && result.admissionDeferredReason === "busy"
+    (hasUnstartedCronAdmission(result) && result.admissionDeferredReason === "busy") ||
+      (result.failureNotificationDetail?.kind === "human-owner-unavailable" &&
+        result.failureNotificationDetail.catalogUnavailable)
       ? "busy"
       : result.status === "error"
         ? "error"

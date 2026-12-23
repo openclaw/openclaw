@@ -4,6 +4,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { AgentDeletionCommitUncertainError } from "../../agents/agent-lifecycle-registry.js";
 import { sameScheduleLineage } from "../../gateway/openclaw-id/schedule-lineage.js";
 import { scheduleLineageSchema } from "../../gateway/openclaw-id/tunnel-principal-schema.js";
+import type { PluginStateNamespaceReplacement } from "../../plugin-state/plugin-state-store.retention.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import {
   type CronActiveJobMarker,
@@ -23,6 +24,7 @@ import {
   usesLastCronChannel,
   withKnownLastChannel,
 } from "../delivery-plan.js";
+import { cronJobsOwnedBy } from "../human-owner.js";
 import { normalizeCronRunJobId } from "../run-history.js";
 import { removeCronJobBaseSession } from "../session-reaper.js";
 import { resolveCronDeliverySessionKey } from "../session-target.js";
@@ -527,21 +529,153 @@ export async function updateWithPrecondition(
   );
 }
 
+type RemovedSessionCleanup = {
+  activeMarker: CronActiveJobMarker | undefined;
+  run: () => Promise<string | undefined>;
+};
+
+function prepareRemovedSessionCleanup(
+  state: CronServiceState,
+  job: CronStoredJob,
+  agentId: string,
+  activeMarker: CronActiveJobMarker | undefined,
+): RemovedSessionCleanup | undefined {
+  const sessionStorePath =
+    state.deps.resolveSessionStorePath?.(agentId) ?? state.deps.sessionStorePath;
+  if (!sessionStorePath || (job.sessionTarget !== "isolated" && job.sessionTarget !== "current")) {
+    return undefined;
+  }
+  const { id } = job;
+  let finish!: () => void;
+  const done = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const release = registerPendingCronSessionCleanup(state, id, done, agentId);
+  return {
+    activeMarker,
+    async run() {
+      try {
+        const shouldRemove = await locked(state, async () => {
+          await ensureLoaded(state);
+          return !state.store?.jobs.some((current) => current.id === id);
+        });
+        if (shouldRemove) {
+          await removeCronJobBaseSession({ agentId, jobId: id, sessionStorePath });
+        }
+        return undefined;
+      } catch (error) {
+        const message = `Cron job ${id} was removed, but session cleanup failed: ${String(error)}. Use openclaw sessions list --json, then openclaw sessions delete to retry.`;
+        state.deps.log.warn({ jobId: id, err: message }, "cron: session cleanup failed");
+        return message;
+      } finally {
+        release();
+        finish();
+      }
+    },
+  };
+}
+
+/**
+ * Deletes a removed person's automations in the transaction that saves their removal.
+ * `onWatchedRemoved` receives the deleted automations whose watched process must be stopped.
+ */
+export async function removeOwnedJobs(
+  state: CronServiceState,
+  profileIds: ReadonlySet<string>,
+  coreState: PluginStateNamespaceReplacement,
+  opts: {
+    assertCurrent?: () => void;
+    onCommitted?: () => void;
+    onWatchedRemoved?: (jobIds: string[]) => void;
+  },
+): Promise<void> {
+  await prepareCronServiceStore(state);
+  const source = captureCronServiceMutationSource(state);
+  const cleanups: RemovedSessionCleanup[] = [];
+  const watched: string[] = [];
+  try {
+    await locked(state, async () => {
+      source.assertCurrent();
+      await ensureLoadedForOperation(state);
+      const jobs = cronJobsOwnedBy(state.store?.jobs ?? [], profileIds);
+      const defaultAgentId = resolveCurrentDefaultAgentId(state);
+      let settled = false;
+      const settle = (removed: readonly CronStoredJob[]) => {
+        settled = true;
+        for (const job of removed) {
+          if (job.schedule.kind === "stream" || job.schedule.kind === "on-exit") {
+            watched.push(job.id);
+          }
+          const marker = noteActiveCronJobRemoval(job.id);
+          const agentId = tryResolveCronJobEffectiveAgentId(job, defaultAgentId);
+          const cleanup = agentId && prepareRemovedSessionCleanup(state, job, agentId, marker);
+          if (cleanup) {
+            cleanups.push(cleanup);
+          }
+        }
+      };
+      const publish = (removed: readonly CronStoredJob[]) => {
+        for (const job of removed) {
+          emit(state, { jobId: job.id, action: "removed", job });
+        }
+      };
+      await persistCronJobMutation({
+        state,
+        source,
+        method: "cron.remove",
+        assertCurrent: opts.assertCurrent,
+        coreState,
+        jobMutation: { kind: "remove", ids: jobs.map((job) => job.id) },
+        jobMutationSnapshot: {
+          nowMs: state.deps.nowMs(),
+          scheduler: await captureCronSchedulerSnapshot(state),
+        },
+        afterCommit() {
+          opts.onCommitted?.();
+          settle(jobs);
+        },
+        afterPublish: () => publish(jobs),
+      }).catch(async (error: unknown) => {
+        if (!settled) {
+          // The commit reply can be lost after the rows are gone; stop those runs before reporting it.
+          await ensureLoadedForOperation(state).then(
+            () => {
+              const remaining = new Set(state.store?.jobs.map((job) => job.id));
+              const removed = jobs.filter((job) => !remaining.has(job.id));
+              settle(removed);
+              publish(removed);
+            },
+            (reloadError: unknown) =>
+              state.deps.log.warn(
+                { err: String(reloadError) },
+                "cron: could not confirm a removed person's automations",
+              ),
+          );
+        }
+        throw error;
+      });
+    });
+  } finally {
+    if (watched.length > 0) {
+      opts.onWatchedRemoved?.(watched);
+    }
+    for (const { activeMarker, run } of cleanups) {
+      if (activeMarker) {
+        onCronJobInactive(activeMarker, () => void trackAsyncWork(run));
+      } else {
+        await run();
+      }
+    }
+  }
+}
+
 export async function remove(state: CronServiceState, id: string, opts?: CronRemoveOptions) {
   const preparation = prepareCronServiceStore(state);
   if (preparation) {
     await preparation;
   }
   const source = captureCronJobMutationSource(state);
-  let sessionCleanup:
-    | {
-        activeMarker: CronActiveJobMarker | undefined;
-        agentId: string;
-        sessionStorePath: string;
-        finish: () => void;
-        release: () => void;
-      }
-    | undefined;
+  let sessionCleanup: RemovedSessionCleanup | undefined;
   const outcome = await locked(state, async () => {
     source.assertCurrent();
     warnIfDisabled(state, "remove");
@@ -566,8 +700,6 @@ export async function remove(state: CronServiceState, id: string, opts?: CronRem
     opts?.commitGuard?.();
 
     const agentId = resolveCronJobEffectiveAgentId(removedJob, resolveCurrentDefaultAgentId(state));
-    const sessionStorePath =
-      state.deps.resolveSessionStorePath?.(agentId) ?? state.deps.sessionStorePath;
     let activeRunCancellationRequested = false;
     await persistCronJobMutation({
       state,
@@ -586,23 +718,7 @@ export async function remove(state: CronServiceState, id: string, opts?: CronRem
       afterCommit: () => {
         noteActiveCronJobRemoval(id, opts?.commitGuard, (activeMarker) => {
           activeRunCancellationRequested = activeMarker?.cancellation?.kind === "requested";
-          if (
-            sessionStorePath &&
-            (removedJob.sessionTarget === "isolated" || removedJob.sessionTarget === "current")
-          ) {
-            let finish!: () => void;
-            const done = new Promise<void>((resolve) => {
-              finish = resolve;
-            });
-            const release = registerPendingCronSessionCleanup(state, id, done, agentId);
-            sessionCleanup = {
-              activeMarker,
-              agentId,
-              sessionStorePath,
-              finish,
-              release,
-            };
-          }
+          sessionCleanup = prepareRemovedSessionCleanup(state, removedJob, agentId, activeMarker);
         });
       },
       afterPublish: () => {
@@ -624,30 +740,7 @@ export async function remove(state: CronServiceState, id: string, opts?: CronRem
     }
     return outcome.value;
   }
-  const { activeMarker, agentId, sessionStorePath, finish, release } = sessionCleanup;
-  const cleanup = async () => {
-    try {
-      const shouldRemove = await locked(state, async () => {
-        await ensureLoaded(state);
-        return !state.store?.jobs.some((job) => job.id === id);
-      });
-      if (shouldRemove) {
-        await removeCronJobBaseSession({
-          agentId,
-          jobId: id,
-          sessionStorePath,
-        });
-      }
-      return undefined;
-    } catch (error) {
-      const message = `Cron job ${id} was removed, but session cleanup failed: ${String(error)}. Use openclaw sessions list --json, then openclaw sessions delete to retry.`;
-      state.deps.log.warn({ jobId: id, err: message }, "cron: session cleanup failed");
-      return message;
-    } finally {
-      release();
-      finish();
-    }
-  };
+  const { activeMarker, run: cleanup } = sessionCleanup;
   if (activeMarker) {
     onCronJobInactive(activeMarker, () => void trackAsyncWork(cleanup));
     if (!outcome.ok) {

@@ -600,10 +600,14 @@ export async function prepareSessionEventTargetForHost(
         requester,
         options.recoveryGrant,
       ).catch((error: unknown) => {
+        if (
+          error instanceof GatewayOperatorAccessUnavailableError ||
+          (error instanceof OperatorRefusalError &&
+            (error.refusal === "sign-in-ended" || error.refusal === "requester-access-ended"))
+        ) {
+          throw error;
+        }
         if (options.recoveringScriptWake) {
-          if (error instanceof GatewayOperatorAccessUnavailableError) {
-            throw error;
-          }
           if (
             (error instanceof OperatorRefusalError &&
               error.refusal === "access-check-unavailable") ||
