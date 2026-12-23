@@ -42,13 +42,12 @@ import "../styles/assistant-panel.css";
 
 type PluginSession = Parameters<AssistantDockOwner["openSession"]>[0];
 
-type AssistantDestination =
-  | "home"
-  | "custodian"
-  | {
-      params: PluginSession;
-      activation: object;
-    };
+type PluginDestination = {
+  params: PluginSession;
+  activation: object;
+  returnToPage?: () => void;
+};
+type AssistantDestination = "home" | "custodian" | PluginDestination;
 
 export type AssistantPanelProps = {
   context?: ApplicationContext;
@@ -155,6 +154,9 @@ export function createAssistantPanel(
       }
       if (props.firstUse && firstUseHold === "none") {
         firstUseHold = "held";
+      }
+      if (typeof destination !== "string" && destination.returnToPage && !openSessionKey()) {
+        destination = builtInDestination;
       }
       dockLayout.setSuppressed(restoreSuppressed());
       if (
@@ -424,13 +426,26 @@ export function createAssistantPanel(
     if (activation && (typeof destination === "string" || destination.activation !== activation)) {
       return;
     }
+    if (typeof destination !== "string" && destination.returnToPage) {
+      const close = mounted && openSessionKey() && destination.returnToPage;
+      destination = builtInDestination;
+      publishDockState();
+      if (close) {
+        close();
+      }
+      return;
+    }
     setOpen(false);
   }
 
   function openSessionKey(): string | null {
-    return typeof destination !== "string" && dockLayout.open && !suppressed()
-      ? destination.params.sessionKey
-      : null;
+    if (typeof destination === "string") {
+      return null;
+    }
+    const visible = destination.returnToPage
+      ? props.pageRouteId === "chat" && primaryPane(destination.params.sessionKey)
+      : dockLayout.open && !suppressed();
+    return visible ? destination.params.sessionKey : null;
   }
 
   function isHomeOpen(): boolean {
@@ -450,9 +465,11 @@ export function createAssistantPanel(
   function openDestination(nextDestination: AssistantDestination): void {
     if (opensAsPage(nextDestination) && !dockLayout.open) {
       if (nextDestination === "custodian") {
-        (props.onNavigate ?? getContext()?.navigate)?.("custodian");
+        if (props.pageRouteId === "chat") {
+          (props.onNavigate ?? getContext()?.navigate)?.("custodian", { search: "?from=chat" });
+        }
       } else {
-        openChatPage(nextDestination === "home" ? undefined : nextDestination.params);
+        openChatPage(nextDestination === "home" ? undefined : nextDestination);
       }
       return;
     }
@@ -528,15 +545,30 @@ export function createAssistantPanel(
     return (selection: ChatSelectionSource) => openChatPage(undefined, selection, target);
   }
 
-  function openChatPage(plugin?: PluginSession, selection?: ChatSelectionSource, target = chatPage(plugin)): void {
+  function openChatPage(
+    plugin?: PluginDestination,
+    selection?: ChatSelectionSource,
+    target = chatPage(plugin?.params),
+  ): void {
     const context = getContext();
     if (!context || !target) {
       return;
     }
     const { sessionKey, agentId } = target;
+    if (plugin) {
+      const pane = primaryPane(sessionKey);
+      if (pane) {
+        if (plugin.params.context) {
+          pane.workContext = undefined;
+          pane.workContextAttachment = plugin.params.context;
+        }
+        return;
+      }
+    }
     const { pageRouteId, pageSessionKey, pageAgentId } = props;
+    const origin = context.router.getState().location;
     const pageReference =
-      plugin && !plugin.context
+      plugin && !plugin.params.context
         ? buildHomeWorkContext(context, pageRouteId, pageSessionKey, pageAgentId)
         : undefined;
     const { client, hello } = context.gateway.snapshot;
@@ -545,7 +577,7 @@ export function createAssistantPanel(
       sessionKey,
       agentId,
       commit: () => {
-        const current = plugin ?? homeTarget();
+        const current = plugin?.params ?? homeTarget();
         if (
           getContext() !== context ||
           props.pageRouteId !== pageRouteId ||
@@ -567,20 +599,28 @@ export function createAssistantPanel(
               await pane?.updateComplete;
               await pane?.composerRestored;
               if (
-                pane?.composerElement?.disabled === false &&
-                context.gateway.snapshot.client === client &&
-                primaryPane(sessionKey) === pane
+                !pane ||
+                context.gateway.snapshot.client !== client ||
+                primaryPane(sessionKey) !== pane
               ) {
-                if (plugin) {
+                return;
+              }
+              if (plugin) {
+                destination = {
+                  ...plugin,
+                  returnToPage: () => context.replace(pageRouteId, origin),
+                };
+                publishDockState();
+                if (pane.composerElement?.disabled === false) {
                   pane.workContext = pageReference;
-                  pane.workContextAttachment = plugin.context;
-                } else if (selection) {
-                  pane.stageSelectionComment?.({
-                    ...selection,
-                    sessionKey: pageSessionKey,
-                    comment: "",
-                  });
+                  pane.workContextAttachment = plugin.params.context;
                 }
+              } else if (selection && pane.composerElement?.disabled === false) {
+                pane.stageSelectionComment?.({
+                  ...selection,
+                  sessionKey: pageSessionKey,
+                  comment: "",
+                });
               }
             })
             .catch((error: unknown) =>

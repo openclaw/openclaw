@@ -32,8 +32,10 @@ export function custodianChatParams(
   if (message === undefined) {
     return variantParams;
   }
-  const pathname = window.location.pathname;
-  const page = routeIdFromPath(pathname, inferBasePathFromPathname(pathname));
+  const { pathname, search } = window.location;
+  const route = routeIdFromPath(pathname, inferBasePathFromPathname(pathname));
+  const page =
+    route === "custodian" && new URLSearchParams(search).get("from") === "chat" ? "chat" : route;
   return {
     ...variantParams,
     message,

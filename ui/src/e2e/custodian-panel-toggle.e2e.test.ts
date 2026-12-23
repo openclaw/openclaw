@@ -309,7 +309,7 @@ suite.define(() => {
     "opens %s full width on a tablet and keeps both drafts through Back",
     async (target) => {
       await suite.withPage(tablet, async ({ page }) => {
-        await installMockGateway(page, tabletScenario);
+        const gateway = await installMockGateway(page, tabletScenario);
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, WORK_SESSION_KEY));
         const draft = page.locator(".agent-chat__composer-combobox textarea:visible");
         await draft.fill("Keep the original schedule");
@@ -331,6 +331,13 @@ suite.define(() => {
         await expect.poll(() => draft.inputValue()).toBe("Keep the original schedule");
         await page.goForward();
         await expect.poll(() => other.inputValue()).toBe("Check the time");
+        if (target === "Ask OpenClaw") {
+          await page.locator(".custodian-surface .chat-send-btn").click();
+          const turn = await gateway.waitForRequest("openclaw.chat", {
+            match: { message: "Check the time" },
+          });
+          expect(turn.params).toMatchObject({ context: { page: "chat" } });
+        }
       });
     },
   );
@@ -361,6 +368,7 @@ suite.define(() => {
       };
       const source = { page: "chat", sessionKey: WORK_SESSION_KEY };
       expect(await send("Check the schedule")).toMatchObject({ workContext: source });
+      await openCard(page);
       expect(await send("Check the date too")).toMatchObject({ workContext: source });
       await navigateToControlUiSession(page, secondKey);
       await openCard(page);
@@ -369,7 +377,15 @@ suite.define(() => {
         workContext: { sessionKey: secondKey },
       });
       await page.getByRole("button", { name: "Remove Plans", exact: true }).click();
+      await openCard(page);
       expect(await send("Start fresh")).not.toHaveProperty("workContext");
+      await openCard(page, { page: "board" });
+      await page.getByRole("button", { name: "Remove Card", exact: true }).waitFor();
+      const key = () => evaluateControlUiContext(page, (app) => app.assistantDock.openSessionKey);
+      expect(await key()).toBe(CARD_SESSION_KEY);
+      await evaluateControlUiContext(page, (app) => app.assistantDock.close());
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/plans" });
+      expect(await key()).toBeNull();
     });
   });
 
