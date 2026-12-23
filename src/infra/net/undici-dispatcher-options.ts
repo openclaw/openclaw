@@ -106,14 +106,26 @@ function createUndiciOriginDispatcher(
     : createUndiciPool(origin, options);
 }
 
+/**
+ * Agent options whose origin factory is always callable. Wrappers that observe
+ * created children delegate through it without asserting the optional member.
+ */
+export type Http1AgentOptions = NonNullable<UndiciAgentOptions> & {
+  factory: NonNullable<NonNullable<UndiciAgentOptions>["factory"]>;
+};
+
 export function buildHttp1AgentOptions(
   options: UndiciAgentOptions = {},
   timeoutMs?: number,
-): NonNullable<UndiciAgentOptions> {
+): Http1AgentOptions {
   const timeout = normalizedTimeout(timeoutMs);
+  const { factory = createUndiciOriginDispatcher } = options;
   return {
-    factory: createUndiciOriginDispatcher,
     ...options,
+    // Undici's own default factory is a per-origin Pool/Client. Ours is the
+    // HTTP/1-only origin dispatcher, normalized to always be callable so callers
+    // can wrap it without asserting the optional Undici member.
+    factory,
     allowH2: false,
     connect:
       typeof options.connect === "function"

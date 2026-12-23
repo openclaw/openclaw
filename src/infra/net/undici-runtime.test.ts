@@ -26,15 +26,22 @@ afterEach(() => {
 });
 
 class MockClient extends EventEmitter {
+  destroyed = false;
   constructor(
     public readonly origin: unknown,
     public readonly options: unknown,
   ) {
     super();
   }
+
+  destroy(): Promise<void> {
+    this.destroyed = true;
+    return Promise.resolve();
+  }
 }
 
 class MockAgent extends EventEmitter {
+  destroyed = false;
   constructor(public readonly options?: Record<string, unknown>) {
     super();
   }
@@ -45,6 +52,11 @@ class MockAgent extends EventEmitter {
       throw new Error("expected origin dispatcher factory");
     }
     return factory(new URL("https://service.test"), options) as EventEmitter;
+  }
+
+  destroy(): Promise<void> {
+    this.destroyed = true;
+    return Promise.resolve();
   }
 }
 
@@ -202,4 +214,19 @@ it.each([
       : expect.not.objectContaining({ servername }),
     expect.any(Function),
   );
+});
+it("destroys factory-created origin dispatchers even after close drops them", async () => {
+  // Undici's Agent[kClose] clears kClients before the children settle, so a
+  // later Agent[kDestroy] would miss them. createHttp1Agent tracks each child so
+  // the bounded-shutdown destroy fallback can still tear an unfinished stream's
+  // socket down and let the process exit.
+  const agent = createHttp1Agent() as unknown as MockAgent;
+  const child = agent.createOriginDispatcher({ connections: 1 }) as MockClient;
+  expect(child.destroyed).toBe(false);
+
+  // Simulate close() dropping the agent's child map before destroy runs.
+  await agent.destroy();
+
+  expect(agent.destroyed).toBe(true);
+  expect(child.destroyed).toBe(true);
 });

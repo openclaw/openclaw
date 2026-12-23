@@ -4,6 +4,7 @@ import {
   buildHttp1AgentOptions,
   buildHttp1ProxyAgentOptions,
   buildProxyConnectOptions,
+  type Http1AgentOptions,
   loadUndiciModule,
 } from "./undici-dispatcher-options.js";
 import { withUndiciErrorDiagnostics } from "./undici-error-diagnostics.js";
@@ -22,6 +23,8 @@ export type UndiciGlobalDispatcherDeps = Pick<
 >;
 
 type UndiciAgentOptions = ConstructorParameters<UndiciRuntimeDeps["Agent"]>[0];
+
+type LifecycleCallback = (error: Error | null, data: null) => void;
 type UndiciEnvHttpProxyAgentOptions = ConstructorParameters<
   UndiciRuntimeDeps["EnvHttpProxyAgent"]
 >[0];
@@ -40,7 +43,43 @@ export function createHttp1Agent(
   timeoutMs?: number,
 ): import("undici").Agent {
   const { Agent } = loadUndiciRuntimeDeps();
-  return withUndiciErrorDiagnostics(new Agent(buildHttp1AgentOptions(options, timeoutMs)));
+  const agentOptions = buildHttp1AgentOptions(options, timeoutMs);
+  // Undici's Agent[kClose] clears kClients before its children settle, so a
+  // later Agent[kDestroy] misses a child holding an unfinished stream. Track
+  // each child the factory creates so the destroy fallback can still reach it.
+  const ownedOriginDispatchers = new Set<import("undici").Dispatcher>();
+  const createOriginDispatcher = agentOptions.factory;
+  const factory: Http1AgentOptions["factory"] = (origin, childOptions) => {
+    const child = createOriginDispatcher(origin, childOptions);
+    for (const tracked of ownedOriginDispatchers) {
+      if (Reflect.get(tracked, "destroyed") === true) {
+        ownedOriginDispatchers.delete(tracked);
+      }
+    }
+    ownedOriginDispatchers.add(child);
+    return child;
+  };
+  const agent = withUndiciErrorDiagnostics(new Agent({ ...agentOptions, factory }));
+  return new Proxy(agent, {
+    get(target, property, receiver) {
+      if (property === "destroy") {
+        return (first?: Error | null | LifecycleCallback, second?: LifecycleCallback) =>
+          completeProxyLifecycle(
+            () => {
+              const error = typeof first === "function" ? null : (first ?? null);
+              const owned = [...ownedOriginDispatchers];
+              ownedOriginDispatchers.clear();
+              return Promise.all([
+                target.destroy(error),
+                ...owned.map((child) => child.destroy(error)),
+              ]);
+            },
+            typeof first === "function" ? first : second,
+          );
+      }
+      return Reflect.get(target, property, receiver);
+    },
+  });
 }
 
 function isSocksProxy(uri: string | undefined): boolean {
@@ -98,7 +137,6 @@ function createSocksProxyAgent(
   });
 }
 
-type LifecycleCallback = (error: Error | null, data: null) => void;
 function completeProxyLifecycle(
   start: () => Promise<unknown>,
   callback?: LifecycleCallback,
