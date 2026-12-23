@@ -367,7 +367,6 @@ extension OpenClawChatView {
                     sheet: self.$activitySheet)
                 #if os(iOS)
                 ChatTypingRow(viewModel: self.viewModel).chatColumn(column)
-                ChatReplyPill(viewModel: self.viewModel).chatColumn(column)
                 ChatMentionPickerList(viewModel: self.viewModel).chatColumn(column)
                 #endif
                 #if os(iOS)

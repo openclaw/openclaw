@@ -50,6 +50,8 @@ owner's time zone).
    only that entry before continuing.
 2. **List.** `sessions_list` with `agentId` from Runtime, `archived: false` for
    active only or `"all"` to include archived, and `excludeSubagents: true`.
+   Omit `activeOnly`: it filters for runs in progress, not unarchived chats.
+   Include idle conversations and completed cron sessions in the time window.
    List across channels without `relationship`, `ownerId`, or `creatorId`:
    an authorized chat need not be linked to the dashboard profile. If `visibility.mode`
    is `self` or `tree`, report that limit with the final counts. Follow

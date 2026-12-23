@@ -108,8 +108,9 @@ Plugin problems are warnings, not failed updates. The summary names the recovery
 command, for example `openclaw plugins update <id>` or `openclaw doctor --fix`. A
 plugin that cannot load stays off; `openclaw status` lists it under
 **Plugins not loaded**. If an official runtime such as Codex is reported as
-unavailable, run `openclaw update repair` or `openclaw plugins update codex`, then
-restart the Gateway. You update plugins from `plugins.load.paths` yourself.
+unavailable, run `openclaw update repair`, or stop the Gateway, run
+`openclaw plugins update codex`, and start the Gateway again. You update plugins
+from `plugins.load.paths` yourself.
 
 ### Installs that update elsewhere
 
