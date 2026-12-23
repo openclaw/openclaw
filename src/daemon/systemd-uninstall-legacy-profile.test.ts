@@ -22,21 +22,32 @@ vi.mock("./exec-file.js", async () => {
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 it("disables and removes only the installed legacy profile unit", async () => {
-  const env = { HOME: tempDirs.make("openclaw-systemd-uninstall-"), OPENCLAW_PROFILE: "work" };
+  const env = {
+    HOME: tempDirs.make("openclaw-systemd-uninstall-"),
+    OPENCLAW_PROFILE: "work",
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/fixture/bus",
+  };
   const directory = path.dirname(resolveSystemdUnitPath(env));
   await fs.mkdir(directory, { recursive: true });
   const name = "openclaw-work.service";
   const installed = path.join(directory, name);
   const unrelated = path.join(directory, "openclaw-other.service");
-  const content = legacyGatewayUnit("2026.6.35");
+  const content = legacyGatewayUnit("2026.6.35", "ExecStart=/usr/bin/openclaw gateway run");
   await writeUnit(installed, content);
   await writeUnit(unrelated, content);
-  execFileMock.mockResolvedValue(nativeExit());
+  execFileMock.mockImplementation(async (command, args) => {
+    if (command === "busctl") {
+      expect(args).toContain(name);
+      return nativeExit("", `Call failed: Unit ${name} not found.`, 1);
+    }
+    return nativeExit();
+  });
 
   await uninstallSystemdService({ env, stdout: captureOutput().stdout });
 
   expect(execFileMock.mock.calls.map(([, args]) => args)).toEqual([
     ["--user", "status"],
+    expect.arrayContaining(["LoadUnit", name]),
     ["--user", "disable", "--now", name],
     ["--user", "daemon-reload"],
   ]);
