@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import { onAgentEvent, type AgentEventPayload } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   createProcessPollDeliveryContract,
@@ -24,6 +25,7 @@ import {
   type CodexThreadStartParams,
 } from "./protocol.js";
 import { turnCompleted } from "./protocol.test-helpers.js";
+import { answerCompleted } from "./run-attempt-continuity.test-support.js";
 import {
   bindProductionHarnessHostCapabilitiesForTest,
   createTestParams,
@@ -118,6 +120,23 @@ function observeDiagnostics() {
 setupRunAttemptTestHooks();
 
 describe("runCodexAppServerAttempt dynamic tools", () => {
+  it("keeps a pending tool result when Codex completes silently before the tool", async () => {
+    const pending = pendingTool("lookup", "found");
+    const { harness, run } = await startTool(pending.tool);
+    await run.waitForTurnAccepted();
+    const request = callTool(harness, "lookup", "lookup-1");
+    await pending.started;
+    await harness.notify(answerCompleted("NO_REPLY"));
+    await setImmediate();
+    pending.finish();
+    await request;
+    const result = await run;
+    expect(readAttemptTerminal(result).promptError).toBeNull();
+    expect(result.messagesSnapshot).toContainEqual(
+      expect.objectContaining({ role: "toolResult", toolCallId: "lookup-1", isError: false }),
+    );
+  });
+
   it("enforces Gateway policy on an owner turn's tool declarations and callbacks", async () => {
     const task = createRuntimeDynamicTool("managed_task");
     task.parameters = {

@@ -106,6 +106,22 @@ export async function beginCodexAttemptSettlement(
       // Native exit may arrive while the inventory RPC is pending.
       await drainNotificationQueue();
     }
+    const { pendingOpenClawDynamicToolCompletionIds, openClawDynamicToolExecutions } = turnRuntime;
+    if (
+      activeProjector.settlement.terminalReceipt?.status === "completed" &&
+      pendingOpenClawDynamicToolCompletionIds.size > 0 &&
+      !runAbortController.signal.aborted
+    ) {
+      await Promise.allSettled(
+        Array.from(pendingOpenClawDynamicToolCompletionIds, (callId) =>
+          openClawDynamicToolExecutions.get({
+            threadId: resourceState.thread.threadId,
+            turnId: activeTurnId,
+            callId,
+          }),
+        ).filter((execution) => execution !== undefined),
+      );
+    }
     activeProjector.prepareTerminalToolResultCheckpoint(toolBridge.telemetry, {
       readRetainedNativeCommands: () => readRetainedNativeCommands?.() ?? new Map(),
     });
