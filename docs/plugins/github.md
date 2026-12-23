@@ -136,8 +136,9 @@ when available. Search does not discover repositories or search private content.
 - Hover previews can be up to one minute old, or older when marked stale. Reopen a
   stale hovercard after 30 seconds, or use **Refresh** for current data.
 - If a github.com preview is unavailable, the hovercard links to GitHub. If the
-  reader can’t load a link you click, it opens on GitHub in the current browser
-  tab. Use **Back** to return to OpenClaw. The Gateway’s API quota is separate
+  reader can’t load a link you click, it opens on GitHub in a new tab.
+  A temporary tab may appear while OpenClaw checks the link. It closes if the
+  item opens in the reader. The Gateway’s API quota is separate
   from your signed-in browser session.
 
 ## Plugin author integration

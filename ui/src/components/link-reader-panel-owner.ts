@@ -8,6 +8,7 @@ import { t } from "../i18n/index.ts";
 import { registerLinkReaderEnglish } from "../i18n/locales/en-link-reader.ts";
 import { createDockLayout } from "./dock-layout.ts";
 import { linkReaderErrorMessage } from "./link-reader-error.ts";
+import { takeGitHubOverview } from "./link-reader-github.ts";
 import { LinkReaderImages } from "./link-reader-images.ts";
 import {
   createLinkReaderPanelLifecycle,
@@ -64,7 +65,7 @@ export function createLinkReaderPanel(
   let requestAbort: AbortController | null = null;
   let recoveryScope: string | undefined;
   let returnFocus: HTMLElement | null = null;
-  let clickedGitHubTarget: LinkReaderTarget | undefined;
+  let initialOverview: ControlUiLinkReaderDocument | undefined;
   let entryTrigger: HTMLElement | undefined;
   let scrollContent = false;
   let focusAddress = false;
@@ -276,7 +277,7 @@ export function createLinkReaderPanel(
     }
   }
   function abortRequest(): void {
-    clickedGitHubTarget = undefined;
+    initialOverview = undefined;
     const active = activeTab();
     if (active?.view.status === "ready" && active.view.refreshing) {
       active.reloadPending = true;
@@ -446,13 +447,17 @@ export function createLinkReaderPanel(
       } else {
         createTab(target);
       }
+      const selected = activeTab();
       if (
-        detail?.trigger instanceof HTMLAnchorElement &&
-        target.reader.linkReader.detailMethod === "github.detail" &&
-        activeTab()?.view.status === "idle" &&
-        currentTarget()?.href === target.href
+        detail &&
+        selected &&
+        selected.target?.href === target.href &&
+        (selected.view.status === "idle" || selected.view.status === "error")
       ) {
-        clickedGitHubTarget = currentTarget() ?? undefined;
+        initialOverview = takeGitHubOverview(detail, target, props.client, props.agentId);
+        if (initialOverview) {
+          setTabView(selected, { status: "idle" });
+        }
       }
       if (
         props.embedded &&
@@ -540,8 +545,6 @@ export function createLinkReaderPanel(
     const generation = client.connectionGeneration;
     const requestRecoveryScope = client.recoveryScope;
     const previous = tab.view.status === "ready" ? tab.view : undefined;
-    const openOnFailure = clickedGitHubTarget === target;
-    clickedGitHubTarget = undefined;
     const focusedRetry = retryTrigger;
     retryTrigger = undefined;
     if (section && (!previous || previous.refreshing || previous.sections[section] !== "idle")) {
@@ -587,11 +590,15 @@ export function createLinkReaderPanel(
     refreshRequested = false;
     publish();
     try {
-      const detail = await client.request<ControlUiLinkReaderDocument>(
-        target.reader.linkReader.detailMethod,
-        requestParams,
-        { signal: request.signal },
-      );
+      const overview = initialOverview;
+      initialOverview = undefined;
+      const detail =
+        overview ??
+        (await client.request<ControlUiLinkReaderDocument>(
+          target.reader.linkReader.detailMethod,
+          requestParams,
+          { signal: request.signal },
+        ));
       if (isCurrent()) {
         if (!detail || !linkReaderResponseMatchesTarget(target, detail.url)) {
           throw new GatewayRequestError({
@@ -675,11 +682,6 @@ export function createLinkReaderPanel(
       }
     } catch (error) {
       if (isCurrent()) {
-        if (openOnFailure) {
-          closeTab(tab.id);
-          window.location.assign(target.href);
-          return;
-        }
         const retryable =
           !(error instanceof GatewayRequestError) ||
           error.retryable ||

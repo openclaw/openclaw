@@ -453,7 +453,6 @@ export function renderPreview(
 
 export type CacheEntry = {
   generation: number | undefined;
-  failed?: true;
   enrichment?: "needed" | "pending";
   preview?: ControlUiLinkReaderPreview;
   expiresAt: number;

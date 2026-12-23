@@ -270,6 +270,7 @@ suite.define(() => {
         const panelHeader = page.locator('[data-region-header="side"]');
         const active = panel.locator(".lr-content:not([hidden])");
         await heading(panel, issue.title);
+        await expect.poll(() => page.context().pages().length).toBe(1);
         await waitText(panel, "The sidebar keeps the review beside the conversation.");
         await page.evaluate(() => document.fonts.ready.then(() => undefined));
         await expect
@@ -420,17 +421,22 @@ suite.define(() => {
       },
     );
   });
-  it("opens an unavailable GitHub link in the same tab on the first click", async () => {
+  it("opens an unavailable GitHub link in a new tab without disturbing chat", async () => {
     await suite.withPage({ viewport: { width: 390, height: 844 } }, async ({ page }) => {
       await installReader(page, `Review the [pull request](${pullUrl}).`, {
         featureMethods: ["chat.startup", "chat.metadata", "github.detail"],
         methodResponses: { "github.detail": null },
       });
-      await page.route(pullUrl, (route) => route.fulfill({ body: "GitHub destination" }));
+      await page.context().route(pullUrl, (route) => route.fulfill({ body: "GitHub destination" }));
       await page.goto(suite.server.baseUrl + "chat");
+      const original = page.url();
+      const opened = page.context().waitForEvent("page");
       await named(page, "link", "pull request").click();
-      await page.waitForURL(pullUrl);
-      expect(page.context().pages()).toHaveLength(1);
+      const destination = await opened;
+      await destination.waitForURL(pullUrl);
+      expect(await destination.evaluate(() => window.opener === null)).toBe(true);
+      expect(page.url()).toBe(original);
+      expect(await page.locator(".lr-status[role=alert]").count()).toBe(0);
     });
   });
 

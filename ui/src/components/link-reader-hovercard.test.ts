@@ -305,10 +305,6 @@ describe("openclaw-link-reader-hovercard-provider", () => {
       vi.fn().mockRejectedValue(new GatewayRequestError({ code: "UNAVAILABLE", message })),
     );
     await hover(anchor);
-    expect(provider.hasFailedPreview({ href: scenario.url, reader: scenario.reader })).toBe(true);
-    expect(provider.hasFailedPreview({ href: scenario.url, reader: { ...scenario.reader } })).toBe(
-      false,
-    );
     const status = scenario.branded ? "Preview not available" : message;
     if (scenario.branded) {
       expect(card()?.textContent).not.toContain(message);
@@ -333,7 +329,6 @@ describe("openclaw-link-reader-hovercard-provider", () => {
     expect(request).toHaveBeenCalledTimes(1);
     leave(anchor);
     await vi.advanceTimersByTimeAsync(30_000);
-    expect(provider.hasFailedPreview({ href: scenario.url, reader: scenario.reader })).toBe(false);
     await hover(anchor);
     expect(request).toHaveBeenCalledTimes(2);
   });
