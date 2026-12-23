@@ -44,7 +44,16 @@ export function projectGitHubPublicationTasks() {
         return view && unfinished ? [{ ...view, branch }] : [];
       }),
     subscribe: (sources, notify) => {
-      const releases = sources.map(({ binding }) => binding.subscribe(notify));
+      const releases = sources.map(({ binding }) =>
+        binding.subscribe(() => {
+          // Published tasks have no row to dismiss, so acknowledge a confirmed one to free its slot.
+          const { result } = binding;
+          if (result?.status === "published" && result.publisher?.source === "personal") {
+            void binding.view()?.onNewAction?.();
+          }
+          notify();
+        }),
+      );
       return () => releases.forEach((release) => release());
     },
     equality: "revision",

@@ -1,4 +1,5 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
+import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatSessionSharingEnglish } from "../../../i18n/locales/en-chat-session-sharing.ts";
 import type { GitHubPublicationTaskView } from "../../../lib/reactive/github-publication.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
@@ -28,9 +29,16 @@ export function ChatPublicationConfirmations(props: {
       <For each={rendered()} keyed={(view) => view.result?.requestId ?? view.readiness.retired}>
         {(publication) => (
           <article class="chat-pr" data-publication-task={publication().result?.requestId}>
-            <div class="chat-pr__identity">
-              <strong>{publication().confirmation?.branch ?? publication().branch}</strong>
-            </div>
+            <span class="chat-pr__link chat-pr__link--static">
+              <span class="chat-pr__icon" aria-hidden="true">
+                <Icon name="gitPullRequest" />
+              </span>
+              <span class="chat-pr__identity">
+                <span class="chat-pr__branch">
+                  {publication().confirmation?.branch ?? publication().branch}
+                </span>
+              </span>
+            </span>
             <div class="chat-pr__meta">
               <GitHubPublicationAction publication={publication()} presented={props.presented} />
             </div>

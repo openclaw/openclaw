@@ -124,15 +124,19 @@ suite.define(() => {
         const rows = page.locator("[data-publication-task]");
         const confirm = page.getByRole("button", { name: "Publish as @alice-tools" });
         await confirm.waitFor();
-        if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
-          const composer = page.locator(".agent-chat__input");
-          const frame = await takeControlUiScreenshotFrame(page, page.locator("body"), [composer], {
-            animations: "disabled",
-          });
-          await writeFile(path.join(suite.artifactDir, "publication-tasks.png"), frame.png);
-        }
+        const capture = async (name: string) => {
+          if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
+            const composer = page.locator(".agent-chat__input");
+            const body = page.locator("body");
+            const frame = await takeControlUiScreenshotFrame(page, body, [composer], {
+              animations: "disabled",
+            });
+            await writeFile(path.join(suite.artifactDir, name), frame.png);
+          }
+        };
+        await capture("publication-tasks.png");
         await expect.poll(() => rows.count()).toBe(3);
-        expect(await rows.locator("strong").allTextContents()).toEqual([
+        expect(await rows.locator(".chat-pr__branch").allTextContents()).toEqual([
           "openclaw/change-22",
           "openclaw/change-18",
           "openclaw/change-19",
@@ -142,6 +146,9 @@ suite.define(() => {
         expect(await rows.getByRole("link", { name: "Open PR" }).count()).toBe(0);
         await page.getByRole("button", { name: "Show less", exact: true }).click();
         await expect.poll(() => rows.count()).toBe(3);
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.getByText("openclaw/change-18", { exact: true }).waitFor();
+        await capture("publication-tasks-mobile.png");
       },
     );
   });

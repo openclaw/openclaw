@@ -389,6 +389,18 @@ it("presents each child publication in its originating chat and confirms the sel
     generation,
     requestDigest: confirmation.requestDigest,
   });
+  // The published task leaves the list and is acknowledged, which releases its retained slot.
+  await vi.waitFor(() => {
+    flush();
+    expect(pane.chatProps?.githubPublicationTasks).toHaveLength(3);
+    expect(
+      request.mock.calls.filter(
+        ([method, params]) =>
+          method === "sessions.github.options" &&
+          (params as { sessionKey: string }).sessionKey === children[2]!.key,
+      ),
+    ).toHaveLength(2);
+  });
   Reflect.set(pane.swarm, "hydrator", null);
 });
 
