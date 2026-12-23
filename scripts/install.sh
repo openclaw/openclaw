@@ -2993,8 +2993,9 @@ warn_shell_path_missing_dir() {
             ;;
     esac
     if [[ -n "$shadowing_claw" && -n "$version" ]]; then
-        echo "  For new terminals, load nvm after any startup file line that adds ${shadowing_claw%/*}."
-        echo "  The new install is available when nvm uses Node.js ${version}."
+        echo "  If a new terminal does not inherit an nvm bin directory on PATH, load nvm after any startup file line that adds ${shadowing_claw%/*}."
+        echo "  This install uses nvm's Node.js ${version}."
+        echo "  If the older OpenClaw still comes first in a new terminal, run the command above there."
         return 0
     fi
     if [[ -n "$shadowing_claw" ]]; then

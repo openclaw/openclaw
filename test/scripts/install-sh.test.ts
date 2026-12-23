@@ -5053,11 +5053,16 @@ describe("install.sh with another openclaw earlier on PATH", () => {
     expect(stdout).toContain(`First on PATH: ${join(firstBin, "openclaw")}\n`);
     expect(stdout).toContain(`New install: ${join(newBin, "openclaw")}\n`);
     expect(stdout.includes("For future shells, add the command")).toBe(!nvm);
-    expect(stdout).toContain(
-      nvm
-        ? `load nvm after any startup file line that adds ${firstBin}.`
-        : `after any line that adds ${firstBin}.`,
-    );
+    if (nvm) {
+      expect(stdout).toContain(
+        `If a new terminal does not inherit an nvm bin directory on PATH, load nvm after any startup file line that adds ${firstBin}.`,
+      );
+      expect(stdout).toContain(
+        "If the older OpenClaw still comes first in a new terminal, run the command above there.",
+      );
+    } else {
+      expect(stdout).toContain(`after any line that adds ${firstBin}.`);
+    }
     expect(stdout).not.toMatch(/not on PATH|run: nvm use/);
     const command = stdout.match(/For this shell, run:\n {4}(.+)/)?.[1];
     expect(runSuccessfulInstall(`openclaw; ${command}; openclaw`, env).stdout).toBe(
