@@ -320,12 +320,12 @@ work behind fake-IP proxies such as Surge, Clash, and sing-box. For `web_fetch` 
 }
 ```
 
-| Key                                | Default     | Description                                                                                              |
-| ---------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------- |
-| `tools.web.search.enabled`         | `true`      | `false` disables managed and native search.                                                              |
-| `tools.web.search.provider`        | auto-detect | Provider id, matched case-insensitively. Must be declared by an installed plugin; typos fail validation. |
-| `tools.web.search.cacheTtlMinutes` | `15`        | Local result cache. `0` bypasses it; a longer TTL does not extend existing entries.                      |
-| `tools.web.outputBudget.maxChars`  | `20000`     | Managed `web_search` budget for structured results and answers; sets `truncated: true` when cut.         |
+| Key                                | Default     | Description                                                                                                        |
+| ---------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------ |
+| `tools.web.search.enabled`         | `true`      | `false` disables managed and native search.                                                                        |
+| `tools.web.search.provider`        | auto-detect | Provider id, matched case-insensitively. Must be declared by an installed plugin; typos fail validation.           |
+| `tools.web.search.cacheTtlMinutes` | `15`        | Local result cache. `0` bypasses it; a longer TTL does not extend existing entries.                                |
+| `tools.web.outputBudget.maxChars`  | `20000`     | Positive integer. Managed `web_search` budget for structured results and answers; sets `truncated: true` when cut. |
 
 `tools.web.outputBudget.maxChars` bounds the structured `web_search` output returned by managed
 providers (default `20000`). Result URLs and sanitized prose share it, results are trimmed one by
