@@ -175,6 +175,14 @@ it.each([
     1,
     false,
   ],
+  [
+    "a full-bleed report",
+    "ios",
+    { pluginKind: "session:report", presentation: "full-bleed" },
+    [],
+    1,
+    false,
+  ],
 ] as const)(
   "draws the widget bar and page as expected for %s",
   async (_, platform, widget, others, bars, page) => {
