@@ -87,7 +87,9 @@ export function pickFallbackThinkingLevel(params: {
     if (!thinkingEnabled) {
       // Omission, "off" and "none" are three different scalar requests.
       // A disabled boolean switch has only one representation.
-      return switchOnly && thinkingEnabled === false ? "off" : effort;
+      return switchOnly && thinkingEnabled === false
+        ? "off"
+        : effort && normalizeOpenAIReasoningEffort(effort);
     }
     if (binary) {
       return "on";
