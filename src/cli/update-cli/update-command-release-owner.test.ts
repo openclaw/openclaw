@@ -919,6 +919,7 @@ type NodeSelectionCase = {
     | "linked"
     | "separate"
     | "other state"
+    | "linked state"
     | "missing package"
     | "unreadable"
     | "failed inspection";
@@ -1050,6 +1051,12 @@ it.each<NodeSelectionCase>([
     message: /started with 2026\.12\.18, run openclaw update --tag 2026\.12\.18 /u,
   },
   {
+    name: "an update beside a separate node service that reaches this state directory through a link",
+    service: "linked state",
+    kept: true,
+    message: /its own copy of OpenClaw/u,
+  },
+  {
     name: "an update beside a node service for another state directory",
     service: "other state",
     kept: false,
@@ -1155,6 +1162,11 @@ it.each<NodeSelectionCase>([
   } else if (entry.service === "other state") {
     facts.serviceRoot = path.join(path.dirname(resolvePrefix()), "node-service");
     facts.serviceStateDir = path.join(path.dirname(resolvePrefix()), "other-state");
+  } else if (entry.service === "linked state") {
+    facts.serviceRoot = path.join(path.dirname(resolvePrefix()), "node-service");
+    await packageAt(facts.serviceRoot);
+    facts.serviceStateDir = path.join(path.dirname(resolvePrefix()), "linked-state");
+    await fs.symlink(path.dirname(directory), facts.serviceStateDir, "junction");
   }
   const finish = async () => {
     facts.unreadable = entry.service === "failed inspection";
