@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { userEvent } from "vitest/browser";
 import type { GatewaySessionRow } from "../api/types.ts";
 import {
   mountRoster,
@@ -41,6 +42,12 @@ it("keeps a catalog's active animation across unread changes and shows later sta
   const animation = spinner.getAnimations()[0]!;
   expect(animation).toBeDefined();
   expect(animation.playState).toBe("running");
+
+  await userEvent.hover(header);
+  expect(getComputedStyle(spinner).opacity).toBe("0");
+  expect(spinner.getAnimations()[0]).toBe(animation);
+  await userEvent.unhover(header);
+
   animation.pause();
   animation.currentTime = 500;
 
