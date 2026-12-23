@@ -10,6 +10,7 @@ import { listSessionExecProcesses } from "../../agents/bash-process-control.js";
 import { hasPendingGeneratedMediaTaskForSessionKey } from "../../agents/media-generation-activity.js";
 import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import { hasPendingFollowupQueueWork } from "../../auto-reply/reply/queue/state.js";
+import { hasBatchedSessionEvent } from "../../auto-reply/reply/session-event-batch.js";
 import { readSessionQueuedInputPage } from "../../config/sessions/session-pending-input-history.js";
 import {
   captureSessionTarget,
@@ -28,6 +29,7 @@ import {
   waitForChatAbortControllerRemoval,
 } from "../chat-abort-lifecycle-internal.js";
 import { createChatAbortOps } from "../chat-abort-ops.js";
+import { hasRetainedSessionContinuation } from "../session-continuation-lifetime.js";
 import type { AgentTerminalSessionDrain } from "../terminal/session-manager.types.js";
 import {
   getWorkerInferenceSessionControl,
@@ -229,10 +231,14 @@ export async function prepareIdleSessionArchive(
     isSessionControllerWorkActive(storePath, params.lifecycleIdentities, agentId) ||
     hasAuthoritativeSessionWork(params, undefined, []) ||
     hasPendingFollowupQueueWork(scopes, { storeScope: storePath, agentId }) ||
-    listSessionExecProcesses(scopes).some(
-      (process) => !process.agentId || process.agentId === agentId,
+    listSessionExecProcesses(scopes, undefined, agentId).length > 0 ||
+    sessionKeys.some(
+      (key) =>
+        hasBatchedSessionEvent(agentId, key) ||
+        (context.resolveGatewayContext &&
+          hasRetainedSessionContinuation(key, agentId, context.resolveGatewayContext)) ||
+        hasPendingGeneratedMediaTaskForSessionKey(key, agentId),
     ) ||
-    sessionKeys.some((key) => hasPendingGeneratedMediaTaskForSessionKey(key, agentId)) ||
     Boolean(
       sessionId &&
       (peekSessionMcpRuntimeManager()?.totalActiveLeasesForSession(sessionId) ||

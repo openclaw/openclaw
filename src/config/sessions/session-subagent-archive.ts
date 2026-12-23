@@ -39,7 +39,13 @@ function archiveParentKey(sessionKey: string, entry: SessionEntry): string | und
   return isSubagent(sessionKey, entry) ? (entry.spawnedBy ?? entry.parentSessionKey) : undefined;
 }
 
-async function archiveSubagentEntries(scope: ArchiveScope, children: readonly ArchiveChild[]) {
+type PreserveChild = (agentId: string, sessionKey: string, sessionId: string) => boolean;
+
+async function archiveSubagentEntries(
+  scope: ArchiveScope,
+  children: readonly ArchiveChild[],
+  preserveChild?: PreserveChild,
+) {
   if (children.length === 0) {
     return 0;
   }
@@ -55,6 +61,7 @@ async function archiveSubagentEntries(scope: ArchiveScope, children: readonly Ar
       const isProtected = (current: SessionEntry) => {
         const snapshot = preservation.refreshCandidates([sessionKey]);
         return (
+          preserveChild?.(scope.agentId, sessionKey, current.sessionId) ||
           current.pinnedAt !== undefined ||
           current.pluginOwnerId !== undefined ||
           current.delivery?.kind === "external" ||
@@ -117,6 +124,7 @@ async function archiveSubagentEntries(scope: ArchiveScope, children: readonly Ar
 export async function archiveSubagentDescendants(params: {
   cfg: OpenClawConfig;
   root: { agentId: string; sessionKey: string };
+  preserveChild?: PreserveChild;
 }): Promise<void> {
   const { cfg, root } = params;
   const stores = await resolveAllAgentSessionStoreTargetsAsync(cfg);
@@ -149,7 +157,11 @@ export async function archiveSubagentDescendants(params: {
         }
       }
       for (let start = 0; start < active.length; start += ARCHIVE_PAGE_SIZE) {
-        await archiveSubagentEntries(store, active.slice(start, start + ARCHIVE_PAGE_SIZE));
+        await archiveSubagentEntries(
+          store,
+          active.slice(start, start + ARCHIVE_PAGE_SIZE),
+          params.preserveChild,
+        );
       }
     }
   }

@@ -105,9 +105,19 @@ export async function publishSessionPatchEffects(params: {
             `sessions.patch: archived ${target.canonicalKey} but MCP cleanup failed: ${formatErrorMessage(error)}`,
           );
         }
-      } else if (entry.archivedAt !== undefined && target.initialEntry?.archivedAt === undefined) {
+      }
+      if (entry.archivedAt !== undefined && target.initialEntry?.archivedAt === undefined) {
         try {
           await archiveSubagentDescendants({
+            preserveChild: target.fullPatch.requireIdle
+              ? (agentId, agentSessionKey, agentSessionId) =>
+                  params.context.terminalSessions?.hasAgentSessionWork({
+                    kind: "agent",
+                    agentId,
+                    agentSessionKey,
+                    agentSessionId,
+                  }) === true
+              : undefined,
             cfg: params.cfg,
             root: {
               agentId: target.targetAgentId,

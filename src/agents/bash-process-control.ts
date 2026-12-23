@@ -233,12 +233,17 @@ export async function stopTaskExecProcesses(
 export function listSessionExecProcesses(
   scopeKeys: Iterable<string>,
   startedBy = Number.POSITIVE_INFINITY,
+  chatAgentId?: string,
 ) {
   const keys = new Set(scopeKeys);
   return listExecSessionsForCancellation().filter(
     (session) =>
-      session.scopeKey !== undefined &&
-      keys.has(session.scopeKey) &&
+      (!chatAgentId || !session.agentId || session.agentId === chatAgentId) &&
+      ((session.scopeKey !== undefined && keys.has(session.scopeKey)) ||
+        (chatAgentId !== undefined &&
+          session.agentId === chatAgentId &&
+          session.sessionKey !== undefined &&
+          keys.has(session.sessionKey))) &&
       session.startedAt <= startedBy &&
       (!session.exited || session.finalizing),
   );
