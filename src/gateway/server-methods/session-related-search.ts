@@ -1,6 +1,5 @@
 import { localEmbeddings } from "../../embeddings/local.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
-import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import type { SelectionRow } from "../session-row-selection-facts.js";
 import { deriveSessionTitle } from "../session-utils-core.js";
 
@@ -8,10 +7,9 @@ export async function findRelatedChats(
   query: string,
   rows: SelectionRow[],
   limit: number,
-  connection: AbortSignal | undefined,
+  signal: AbortSignal,
   readOpenings: (missing: SelectionRow[]) => Promise<Map<SelectionRow, string>>,
 ) {
-  const work = getAsyncWorkSignal();
   let eligible: SelectionRow[] = [];
   const result = await localEmbeddings.search({
     query,
@@ -28,7 +26,7 @@ export async function findRelatedChats(
     },
     limit: Math.min(limit, 5),
     minScore: 0.3244,
-    signal: work && connection ? AbortSignal.any([work, connection]) : (work ?? connection),
+    signal,
   });
   if (!result) {
     throw new Error("Related chat search is unavailable");

@@ -37,6 +37,7 @@ export async function searchProjectedSessionTranscripts(params: {
   personalPins?: ReadonlyMap<string, number> | null;
   context: GatewayRequestContext;
   client: GatewayClient | null;
+  relatedSignal: AbortSignal | undefined;
   onPhase?: (
     phase: "prepareSelection" | "select" | "transcripts" | "titles" | "rows" | "response",
   ) => void;
@@ -88,11 +89,7 @@ export async function searchProjectedSessionTranscripts(params: {
     };
   };
   const limit = params.limit ?? 10;
-  const sameSelection = (
-    previous: ReturnType<typeof select>,
-    current: ReturnType<typeof select>,
-    related: SelectionRow[] | undefined,
-  ) =>
+  const sameSelection = (previous: ReturnType<typeof select>, current: ReturnType<typeof select>) =>
     previous.revision === current.revision &&
     previous.stores.size === current.stores.size &&
     [...previous.stores].every(([path, store]) => {
@@ -105,7 +102,10 @@ export async function searchProjectedSessionTranscripts(params: {
           const currentRow = next.rows.get(key);
           return (
             currentRow?.generation === row.generation &&
-            (!related?.includes(row) || currentRow.entry === row.entry)
+            (!relatedChats ||
+              currentRow.entry === row.entry ||
+              (currentRow.entry.incognito === row.entry.incognito &&
+                deriveSessionTitle(currentRow.entry) === deriveSessionTitle(row.entry)))
           );
         })
       );
@@ -128,49 +128,59 @@ export async function searchProjectedSessionTranscripts(params: {
           right.hit.timestamp - left.hit.timestamp ||
           left.hit.messageId.localeCompare(right.hit.messageId),
       );
-  return projection.withSelectionPreparation(async (deviceFilter) => {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      params.onPhase?.("prepareSelection");
-      do {
-        await projection.prepareSelection(selection);
-        if (params.scope.search?.trim()) {
-          searchIdentities = await prepareSessionSearchIdentityNames(projection, params.scope);
-        }
-      } while (
-        projection.needsSelectionPreparation(selection) ||
-        (searchIdentities && searchIdentities.cfg !== projection.state.cfg)
-      );
-      params.onPhase?.("select");
-      const selected = select(deviceFilter);
+  const prepare = async (deviceFilter: SessionListFilterParams["deviceFilter"]) => {
+    params.onPhase?.("prepareSelection");
+    do {
+      await projection.prepareSelection(selection);
+      if (params.scope.search?.trim()) {
+        searchIdentities = await prepareSessionSearchIdentityNames(projection, params.scope);
+      }
+    } while (
+      projection.needsSelectionPreparation(selection) ||
+      (searchIdentities && searchIdentities.cfg !== projection.state.cfg)
+    );
+    params.onPhase?.("select");
+    return select(deviceFilter);
+  };
+  const signal = params.relatedSignal;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let prior: ReturnType<typeof select> | undefined;
+    let related: SelectionRow[] | undefined;
+    if (signal) {
+      signal.throwIfAborted();
+      const selected = await projection.withSelectionPreparation(prepare, scope.environmentId);
       if (
-        relatedChats &&
-        (selected.revision === undefined ||
-          !localEmbeddingsEnabled(params.context.getRuntimeConfig()))
+        selected.revision === undefined ||
+        !localEmbeddingsEnabled(params.context.getRuntimeConfig())
       ) {
         params.onResult({ results: [], sessions: [] });
         return;
       }
-      params.onPhase?.(relatedChats ? "titles" : "transcripts");
-      const related = relatedChats
-        ? await findRelatedChats(
-            params.query,
-            Array.from(selected.stores.values()).flatMap((store) =>
-              Array.from(store.rows.values()),
-            ),
-            limit,
-            params.client?.connectionSignal,
-            async (rows) => {
-              if (
-                getSessionRowProjection(params.context) !== projection ||
-                projection.needsSelectionPreparation(selection) ||
-                selected.revision !== projection.disclosureRevision
-              ) {
-                return new Map();
-              }
-              return readSearchTexts(selected.stores, rows, true);
-            },
-          )
-        : undefined;
+      prior = selected;
+      params.onPhase?.("titles");
+      related = await findRelatedChats(
+        params.query,
+        Array.from(selected.stores.values()).flatMap((store) => Array.from(store.rows.values())),
+        limit,
+        signal,
+        async (rows) => {
+          if (
+            getSessionRowProjection(params.context) !== projection ||
+            projection.needsSelectionPreparation(selection) ||
+            selected.revision !== projection.disclosureRevision
+          ) {
+            return new Map();
+          }
+          return readSearchTexts(selected.stores, rows, true, signal);
+        },
+      );
+      signal.throwIfAborted();
+    }
+    const published = await projection.withSelectionPreparation(async (deviceFilter) => {
+      const selected = prior ?? (await prepare(deviceFilter));
+      if (!relatedChats) {
+        params.onPhase?.("transcripts");
+      }
       const transcriptStores = relatedChats ? [] : selected.stores;
       const pages = await Promise.all(
         Array.from(transcriptStores, async ([path, { target, rows }]) => ({
@@ -199,12 +209,12 @@ export async function searchProjectedSessionTranscripts(params: {
         projection.needsSelectionPreparation(selection) ||
         (searchIdentities && searchIdentities.cfg !== projection.state.cfg)
       ) {
-        continue;
+        return false;
       }
       params.onPhase?.("select");
       const current = select(deviceFilter);
-      if (!sameSelection(selected, current, related)) {
-        continue;
+      if (!sameSelection(selected, current)) {
+        return false;
       }
       const hits = matchingHits(current, pages);
       const matches = hits.slice(0, limit);
@@ -235,7 +245,7 @@ export async function searchProjectedSessionTranscripts(params: {
         ? await readSearchTexts(current.stores, untitled, false)
         : undefined;
       params.onPhase?.("rows");
-      const published = await withReadySessionRows(
+      return withReadySessionRows(
         projection,
         () => {
           projection.setArchivePageSize(matchedRows.size);
@@ -253,7 +263,7 @@ export async function searchProjectedSessionTranscripts(params: {
             return false;
           }
           const refreshed = select(deviceFilter);
-          if (!sameSelection(selected, refreshed, related)) {
+          if (!sameSelection(selected, refreshed)) {
             return false;
           }
           if (relatedChats && !localEmbeddingsEnabled(params.context.getRuntimeConfig())) {
@@ -301,18 +311,19 @@ export async function searchProjectedSessionTranscripts(params: {
         },
         { selection },
       );
-      if (published) {
-        return;
-      }
+    }, scope.environmentId);
+    if (published) {
+      return;
     }
-    throw new Error("Session search scope changed while reading; retry the request");
-  }, params.scope.environmentId);
+  }
+  throw new Error("Session search scope changed while reading; retry the request");
 }
 
 async function readSearchTexts(
   stores: ReadonlyMap<string, { target: SessionStoreTarget }>,
   requested: SelectionRow[],
   opening: boolean,
+  signal = getAsyncWorkSignal(),
 ) {
   const titles = new Map<SelectionRow, string>();
   const byStore = new Map<SessionStoreTarget, SelectionRow[]>();
@@ -324,7 +335,6 @@ async function readSearchTexts(
   }
   const { withSessionHistoryWorkerDatabase } =
     await import("../../config/sessions/session-transcript-worker-runtime.js");
-  const signal = getAsyncWorkSignal();
   await Promise.all(
     Array.from(byStore, async ([store, rows]) => {
       const { path, env } = captureLifecycleDatabaseScope({
@@ -332,6 +342,7 @@ async function readSearchTexts(
         databaseAgentId: store.agentId,
         path: store.storePath,
       });
+      signal?.throwIfAborted();
       const read = await withSessionHistoryWorkerDatabase(
         { agentId: store.agentId, path, env },
         (worker) =>

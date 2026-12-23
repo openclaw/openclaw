@@ -25,6 +25,8 @@ import {
   normalizeAgentIdSelectorStrict,
   parseAgentSessionKey,
 } from "../../routing/session-key.js";
+import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
+import { readGatewayDeviceRevocationSignal } from "../device-revocation.js";
 import { errorShapeFromError } from "../error-shape.js";
 import { hasOperatorBoundary, operatorSessionCap } from "../operator-role-policy.js";
 import { readSessionMemberProfile } from "../session-member-profile.js";
@@ -136,6 +138,16 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
           query,
           limit: params.limit,
           scope: params.scope,
+          relatedSignal: params.scope.relatedChats
+            ? AbortSignal.any(
+                [
+                  options.signal,
+                  getAsyncWorkSignal(),
+                  client?.connectionSignal,
+                  readGatewayDeviceRevocationSignal(options.hasCurrentClientAuthority),
+                ].filter((signal) => signal !== undefined),
+              )
+            : undefined,
           context,
           client: client ?? null,
           onPhase: timing?.mark,

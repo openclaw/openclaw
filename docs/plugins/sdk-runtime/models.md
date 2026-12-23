@@ -26,7 +26,10 @@ const result = await api.runtime.embeddings?.search({
 
 Each entry in `result.hits` has an `index` into the supplied array and a cosine `score`. Choose
 `minScore` for your own data. The call waits for the supplied documents to be indexed.
-Keep keyword results if the capability is absent or returns `null`.
+Keep keyword results if the capability is absent. Both calls return `null` when
+disabled, busy, unavailable or cancelled through `signal`. Cancelling a call
+can leave a shared download running. A retired plugin can no longer use the
+capability. Its calls can reject, so discard the handle on shutdown.
 
 OpenClaw keeps document digests and vectors in memory only. Deleting or resetting a chat,
 turning off Local embeddings or restarting OpenClaw clears the cache.
