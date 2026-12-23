@@ -194,6 +194,7 @@ it.each([
   "scheduled-restore-stop",
   "scheduled-restore-requeued",
   "scheduled-restore-cancelled",
+  "scheduled-restore-detached",
   "archived-web",
   "archived-channel",
 ])(
@@ -328,7 +329,8 @@ it.each([
       }
       const noticeLost =
         mode === "scheduled-restore-requeued" || mode === "scheduled-restore-cancelled";
-      if (mode === "fresh" || mode === "scheduled-restore-fresh" || noticeLost) {
+      const detached = mode === "scheduled-restore-detached";
+      if (mode === "fresh" || mode === "scheduled-restore-fresh" || noticeLost || detached) {
         await updateRegistryWorktree(process.env, created.worktree.id, { snapshotRef: undefined });
       }
       if (archived) {
@@ -363,6 +365,52 @@ it.each([
         expect(loadSessionEntry({ agentId: "main", sessionKey })?.archivedAt).toBeUndefined();
         await fs.access(created.worktree.path);
         await expect(fs.access(saved)).rejects.toMatchObject({ code: "ENOENT" });
+        return;
+      }
+      if (detached) {
+        const job = await client.request<{ id: string }>("cron.add", {
+          name: "Synthetic detached check",
+          agentId: "main",
+          schedule: { kind: "every", everyMs: 86_400_000 },
+          sessionTarget: "isolated",
+          sessionKey,
+          wakeMode: "now",
+          delivery: { mode: "none" },
+          payload: { kind: "agentTurn", message: "Run the scheduled check." },
+        });
+        for (const finishedRuns of [1, 2]) {
+          await client.request("cron.run", { id: job.id, mode: "force" });
+          await vi.waitFor(
+            async () => {
+              const { entries } = await client.request<{ entries: Array<{ status: string }> }>(
+                "cron.runs",
+                { id: job.id },
+              );
+              expect(entries.map(({ status }) => status)).toEqual(
+                Array.from({ length: finishedRuns }, () => "ok"),
+              );
+            },
+            { timeout: 30_000, interval: 100 },
+          );
+        }
+        await client.request("chat.send", {
+          sessionKey,
+          message: "Continue after the scheduled check.",
+          deliver: false,
+          idempotencyKey: randomUUID(),
+        });
+        await vi.waitFor(() => expect(requests).toHaveLength(requestsBeforeRemoval + 3), {
+          timeout: 30_000,
+        });
+        const turns = requests.slice(requestsBeforeRemoval);
+        expect(turns[0]).toContain("Run the scheduled check.");
+        expect(turns[1]).toContain("Run the scheduled check.");
+        expect(turns[2]).toContain("Continue after the scheduled check.");
+        await fs.access(created.worktree.path);
+        expect(turns.map((body) => body.split("workspace was recreated").length - 1)).toEqual([
+          1, 0, 1,
+        ]);
+        expect(failures).toEqual([]);
         return;
       }
       if (scheduled) {
