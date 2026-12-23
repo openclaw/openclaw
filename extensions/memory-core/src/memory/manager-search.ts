@@ -549,7 +549,14 @@ export async function searchKeyword(
     !matchesOneShortWord &&
     (params.matchAny || plan.substringTerms.length === 0) &&
     rows.filter((row) => row.rank !== null).length === params.limit
-      ? uniqueStrings(tokenizeFtsQuery(params.query.normalize("NFC")))
+      ? [
+          ...new Map(
+            tokenizeFtsQuery(params.query.normalize("NFC")).map((word) => [
+              word.toLowerCase(),
+              word,
+            ]),
+          ).values(),
+        ]
           .filter((word) => !/^\p{L}{3,}$/u.test(word) || extractKeywords(word, params).length > 0)
           .map((word) => ({
             word,
