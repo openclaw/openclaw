@@ -103,6 +103,19 @@ enum ChatMarkdownPreprocessor {
         }
     }
 
+    static func lastLinkEnd(in excerpt: String) -> String.Index? {
+        guard excerpt.contains("[") else { return nil }
+        let source = MarkdownSourceMap(excerpt)
+        func lastEnd(_ node: any Markup) -> String.Index? {
+            if node is Markdown.Link, let range = node.range { return source.range(for: range)?.upperBound }
+            for child in node.children.reversed() {
+                if let end = lastEnd(child) { return end }
+            }
+            return nil
+        }
+        return lastEnd(Document(parsing: excerpt))
+    }
+
     static func accessibleExcerpt(_ prefix: String, from candidate: String) -> String {
         guard prefix.contains("["), candidate.hasPrefix(prefix) else { return prefix }
         let boundary = candidate.index(candidate.startIndex, offsetBy: prefix.count)

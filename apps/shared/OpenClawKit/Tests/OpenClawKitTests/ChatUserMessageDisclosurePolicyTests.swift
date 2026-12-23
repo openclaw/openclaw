@@ -95,4 +95,19 @@ struct ChatUserMessageDisclosurePolicyTests {
             repeating: " forecast",
             count: 77))
     }
+
+    @Test func `a compact reference link ends before the next partial word`() {
+        let id = String(repeating: "a", count: 679)
+        let link = "[\(id)]: https://x.co\n\n[Trail][\(id)]"
+        #expect(ChatUserMessageDisclosurePolicy.collapsedPreview(link + "internationalization") == link)
+    }
+
+    @Test func `lookahead does not request a favicon for a hidden list item`() throws {
+        let list = (1...12).map { "- Stop \($0)" }.joined(separator: "\n")
+        let text = list + "\n- [Trail](https://example.org/)\n- Finish"
+        let excerpt = try #require(ChatUserMessageDisclosurePolicy.prefix(text))
+        #expect(ChatMarkdownInlineChips.faviconHosts(in: excerpt).isEmpty)
+        #expect(ChatMarkdownInlineChips.faviconHosts(in: text) == ["example.org"])
+        #expect(ChatMarkdownInlineChips.faviconHosts(in: "https://notexample.org/") == ["notexample.org"])
+    }
 }

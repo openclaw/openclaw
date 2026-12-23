@@ -818,10 +818,10 @@ enum ChatUserMessageDisclosurePolicy {
                units.distance(from: units.startIndex, to: space) >= self.collapsedCharacterLimit
             {
                 end = space
-            } else if excerpt.contains("]("), let close = excerpt.lastIndex(of: ")"),
+            } else if let close = ChatMarkdownPreprocessor.lastLinkEnd(in: String(excerpt)),
                       units.distance(from: units.startIndex, to: close) >= self.collapsedCharacterLimit
             {
-                end = text.index(after: close)
+                end = close
             }
         }
         return String(text[..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1209,6 +1209,7 @@ extension ChatMessageBubble {
                     let accessible = fits ? text : ChatMarkdownPreprocessor.accessibleExcerpt(prefix, from: shown)
                     self.messageMarkdown(accessible, textColor: textColor, includeMentions: fits)
                 }
+                .environment(\.openClawChatFaviconHosts, fits ? nil : ChatMarkdownInlineChips.faviconHosts(in: prefix))
         } else {
             rendered
         }

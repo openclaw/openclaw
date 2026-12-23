@@ -409,6 +409,12 @@ enum ChatMarkdownInlineChips {
     private nonisolated(unsafe) static let linkDetector = try? NSDataDetector(
         types: NSTextCheckingResult.CheckingType.link.rawValue)
 
+    static func faviconHosts(in excerpt: String) -> Set<String> {
+        let range = NSRange(excerpt.startIndex..., in: excerpt)
+        let links = self.linkDetector?.matches(in: excerpt, range: range) ?? []
+        return Set(links.compactMap { $0.url?.host?.lowercased() })
+    }
+
     /// Turns GitHub item references into chips and marks file references in rendered prose.
     /// File references keep their source text: they become chips only where the renderer enables
     /// file links, labelled across the whole message (`resolvingFiles`).
