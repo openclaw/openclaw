@@ -173,7 +173,12 @@ export function createMarkdownParser(
         const pattern = self.re.get_http_validator();
         const quote = text.indexOf('"', pos);
         pattern.lastIndex = pos;
-        return pattern.exec(quote < 0 ? text : text.slice(0, quote))?.[0].length ?? 0;
+        const match = pattern.exec(quote < 0 ? text : text.slice(0, quote))?.[0] ?? "";
+        let length = match.length;
+        while (length > 0 && CJK_CHARACTER_RE.test(match[length - 1]!)) {
+          length--;
+        }
+        return length;
       },
     });
   }
@@ -419,24 +424,6 @@ export function createMarkdownParser(
             open.type === "hardbreak" ||
             (open.type === "text" && /^[\s,·]*$/u.test(open.content));
           continue;
-        }
-        if (open.markup === "linkify") {
-          const textToken = children[index + 1]!;
-          const displayText = textToken.content;
-          let end = displayText.length;
-          while (end > 0 && CJK_CHARACTER_RE.test(displayText[end - 1]!)) {
-            end--;
-          }
-          if (end > 0 && end < displayText.length) {
-            const trimmed = displayText.slice(0, end);
-            const href = String(open.attrGet("href") ?? "");
-            const prefix = href.indexOf(displayText);
-            open.attrSet("href", (prefix > 0 ? href.slice(0, prefix) : "") + trimmed);
-            textToken.content = trimmed;
-            const suffixToken = new state.Token("text", "", 0);
-            suffixToken.content = displayText.slice(end);
-            children.splice(index + 3, 0, suffixToken);
-          }
         }
         let end = index + 1;
         let label: Token | undefined;

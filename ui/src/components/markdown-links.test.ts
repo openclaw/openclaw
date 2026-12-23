@@ -111,8 +111,8 @@ describe("toSanitizedMarkdownHtml links", () => {
       ],
       [
         "https://example.com/path/%E4%BD%A0%E5%A5%BD",
-        '<a href="https://example.com/path/" class="markdown-bare-url"',
-        "https://example.com/path/</a>你好",
+        '<a href="https://example.com/path/%E4%BD%A0%E5%A5%BD" class="markdown-bare-url"',
+        "https://example.com/path/你好</a>",
       ],
       [
         "[OpenClaw中文](https://docs.openclaw.ai)",
@@ -145,6 +145,27 @@ describe("toSanitizedMarkdownHtml links", () => {
   });
 
   describe("link favicon placeholders", () => {
+    it.each(["", "了解更多"])("preserves encoded CJK destinations with suffix %s", (suffix) => {
+      const targets = [
+        repoUrl + "/blob/main/%E6%96%87%E6%A1%A3",
+        "https://example.test/path/%E4%BD%A0%E5%A5%BD",
+      ];
+      for (const renderer of [render, renderStreaming]) {
+        const fragment = renderer(targets.map((href) => href + suffix).join(" "), {
+          linkFavicons: true,
+        });
+        const links = Array.from(fragment.querySelectorAll("a"));
+        expect(links.map((link) => link.getAttribute("href"))).toEqual(targets);
+        expect(links.map((link) => link.textContent)).toEqual([
+          "文档",
+          "https://example.test/path/你好",
+        ]);
+        expect(fragment.textContent?.trim()).toBe(
+          "文档" + suffix + " https://example.test/path/你好" + suffix,
+        );
+      }
+    });
+
     it("emits an inert hostname-only placeholder for enabled web links", () => {
       const fragment = render("[Docs](https://docs.example.com/a?secret=1#fragment)", {
         linkFavicons: true,
