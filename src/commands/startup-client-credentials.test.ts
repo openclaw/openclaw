@@ -594,6 +594,7 @@ describe("automatic client credential preparation", () => {
     ]);
     expect(refusal.message).toContain("openclaw backup restore");
     expect(refusal.message).toContain("OPENCLAW_STATE_DIR");
+    expect(refusal.message).toContain("OPENCLAW_CONFIG_PATH to the restored config");
     expect(refusal.message).not.toContain("against the same state/config");
     expect(fs.readFileSync(fixture.local)).toEqual(bytes);
   });
