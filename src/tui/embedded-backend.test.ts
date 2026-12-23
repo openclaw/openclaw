@@ -854,11 +854,46 @@ describe("EmbeddedTuiBackend", () => {
     { provider: "cataloged", source: "the model catalog", accepted: true },
     { provider: "acme-cli", source: "a standalone CLI backend", accepted: true },
     { provider: "acme", source: "a configured CLI route", accepted: true },
+    { provider: "acme", source: "the default CLI account", accepted: true, account: true },
+    {
+      provider: "acme",
+      source: "the default over an automatic account",
+      accepted: true,
+      account: true,
+      pin: "auto" as const,
+    },
+    {
+      provider: "acme",
+      source: "an explicit non-CLI account",
+      accepted: false,
+      account: true,
+      pin: "user" as const,
+    },
+    {
+      provider: "acme",
+      source: "a non-default model without an account",
+      accepted: false,
+      account: true,
+      model: "other",
+    },
     { provider: "acme", source: "an unrouted model", accepted: false, model: "other" },
   ])("model choice with a provider from $source: accepted=$accepted", async (testCase) => {
     const { provider, accepted, model = "x" } = testCase;
     getRuntimeConfigMock.mockReturnValue({
-      agents: { defaults: { models: { "acme/x": { agentRuntime: { id: "acme-cli" } } } } },
+      agents: {
+        defaults: testCase.account
+          ? { model: { primary: "acme/x@work" } }
+          : { models: { "acme/x": { agentRuntime: { id: "acme-cli" } } } },
+      },
+      auth: testCase.account
+        ? {
+            profiles: {
+              work: { provider: "acme-cli", mode: "oauth" },
+              api: { provider: "acme", mode: "api_key" },
+            },
+            order: { acme: [] },
+          }
+        : undefined,
       models: {
         providers: {
           configured: { baseUrl: "http://127.0.0.1:1", models: [] },
@@ -876,13 +911,15 @@ describe("EmbeddedTuiBackend", () => {
         api: "openai-completions",
       },
     ]);
-    const entry = {
+    const entry: SessionEntry = {
       sessionId: "local-model",
       updatedAt: embeddedEventTimestamp,
       providerOverride: provider,
       modelOverride: model,
       agentRuntimeOverride: testCase.runtime,
       agentHarnessId: testCase.harness,
+      authProfileOverride: testCase.pin ? "api" : undefined,
+      authProfileOverrideSource: testCase.pin,
     };
     projectSessionsPatchEntryMock.mockImplementationOnce(
       async (params: { loadGatewayModelCatalogSnapshot: () => Promise<unknown> }) => {
@@ -933,6 +970,7 @@ describe("EmbeddedTuiBackend", () => {
           id: "fixture",
           enabledByDefault: true,
           providers: ["configured"],
+          providerAuthAliases: { "acme-cli": "acme" },
           modelCatalog: {
             aliases: {
               "fixture-alias": { provider: "configured" },

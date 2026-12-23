@@ -21,14 +21,21 @@ import { resolveAgentVerboseDefault, resolveDefaultAgentId } from "../agents/age
 import {
   resolveAgentDir,
   resolveAgentWorkspaceDir,
+  resolveNativeModelPrimary,
   resolveSessionAgentId,
 } from "../agents/agent-scope.js";
+import { resolveCommandAuthProfileSelection } from "../agents/command/attempt-auth-selection.js";
 import { ensureContextWindowCacheLoaded } from "../agents/context.js";
 import { resolveManifestModelCatalogProviderAliasMetadata } from "../agents/embedded-agent-runner/model.manifest-alias.js";
 import { resolveRunEntryCliRuntime } from "../agents/embedded-agent-runner/run-entry-runtime.js";
 import { claimPendingEmbeddedAgentQuestionAnswer } from "../agents/embedded-agent-runner/runs.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
-import { NO_MODEL_CONFIGURED_MESSAGE, resolveThinkingDefault } from "../agents/model-selection.js";
+import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
+import {
+  NO_MODEL_CONFIGURED_MESSAGE,
+  resolveDefaultModelForAgent,
+  resolveThinkingDefault,
+} from "../agents/model-selection.js";
 import { resolvePublishedModelCatalogOwner } from "../agents/prepared-model-catalog-owner.js";
 import {
   readPreparedModelCatalog,
@@ -621,14 +628,29 @@ export class EmbeddedTuiBackend implements TuiBackend {
           (alias.transport !== undefined ||
             alias.provider !== selected.provider ||
             isKnownModelSelectionProvider({ cfg, provider: selected.provider, catalog }));
+        if (knownProvider) {
+          return projected;
+        }
+        const profile = splitTrailingAuthProfile(
+          resolveNativeModelPrimary(cfg, target.agentId) ?? "",
+        ).profile;
+        const primary = profile
+          ? resolveDefaultModelForAgent({ cfg, agentId: target.agentId })
+          : undefined;
+        const authProfile = resolveCommandAuthProfileSelection({
+          sessionEntry: projected.entry,
+          configuredAuthProfileId:
+            primary?.provider === selected.provider && primary.model === selected.model
+              ? profile
+              : undefined,
+        });
         if (
-          !knownProvider &&
           !resolveRunEntryCliRuntime({
             config: cfg,
             agentId: target.agentId,
             provider: selected.provider,
             model: selected.model,
-            authProfileId: projected.entry.authProfileOverride,
+            authProfileId: authProfile?.id,
             sessionRuntimeOverride: resolveSessionRuntimeOverrideForProvider({
               cfg,
               provider: selected.provider,
