@@ -183,7 +183,15 @@ it.each([
     const workspaceStates: unknown[] = [];
     let failed = createDeferredCore<string>();
     let gateway: Awaited<ReturnType<typeof startGatewayWithClient>> | undefined;
+    const archived = mode.startsWith("archived-");
     try {
+      if (archived) {
+        await fs.mkdir(state.workspaceDir, { recursive: true });
+        await git(state.workspaceDir, "init", "-b", "main");
+        await git(state.workspaceDir, "config", "user.name", "OpenClaw Test");
+        await git(state.workspaceDir, "config", "user.email", "openclaw-test@example.invalid");
+        await git(state.workspaceDir, "commit", "--allow-empty", "-m", "initial");
+      }
       const provider = buildMockOpenAiResponsesProvider(
         await listenProvider(providerServer),
         "worktree-restore",
@@ -223,7 +231,7 @@ it.each([
           incognito,
           label: "Synthetic workspace restore",
           worktree: true,
-          worktreeSource: "empty",
+          ...(archived ? {} : { worktreeSource: "empty" }),
         },
       );
       await client.request("sessions.subscribe", {});
@@ -269,7 +277,7 @@ it.each([
       if (mode === "fresh") {
         await updateRegistryWorktree(process.env, created.worktree.id, { snapshotRef: undefined });
       }
-      if (mode === "archived-web" || mode === "archived-channel") {
+      if (archived) {
         const { sessionId } = loadSessionEntry({ agentId: "main", sessionKey })!;
         const target = { key: sessionKey, expectedSessionId: sessionId };
         await client.request("sessions.patch", { ...target, archived: true });
