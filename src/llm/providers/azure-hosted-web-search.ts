@@ -1,4 +1,6 @@
+import { isAzureWebIQEndpoint } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import type { ProviderNativeWebSearchPolicyContext } from "../../plugin-sdk/provider-model-types.js";
+import { resolveFoundryBackingModel } from "./microsoft-foundry-model-identity.js";
 
 const supportedModels = new Set([
   "gpt-4o",
@@ -36,9 +38,6 @@ const supportedModels = new Set([
   "gpt-6.3-astra",
   "gpt-chat-latest",
 ]);
-const resourceHost =
-  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(?:openai\.azure\.com|services\.ai\.azure\.com|cognitiveservices\.azure\.com)$/u;
-
 export function isAzureResponsesTransport(provider?: string, api?: string): boolean {
   return (
     api === "azure-openai-responses" &&
@@ -59,39 +58,13 @@ export function supportsAzureHostedWebSearch(ctx: ProviderNativeWebSearchPolicyC
 export function isAzureWebIQDeployment(ctx: ProviderNativeWebSearchPolicyContext): boolean {
   const foundry = ctx.provider === "microsoft-foundry" && ctx.api === "openai-responses";
   const azure = isAzureResponsesTransport(ctx.provider, ctx.api);
-  if (!foundry && !azure) {
+  if (!ctx.modelId || (!foundry && !azure) || !isAzureWebIQEndpoint(ctx.baseUrl, azure)) {
     return false;
-  }
-  const url = URL.parse(ctx.baseUrl ?? "");
-  if (
-    !url ||
-    url.protocol !== "https:" ||
-    url.port ||
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash ||
-    !resourceHost.test(url.hostname) ||
-    (url.pathname !== "/openai/v1" && url.pathname !== "/openai/v1/")
-  ) {
-    return false;
-  }
-  if (azure) {
-    const version = process.env.AZURE_OPENAI_API_VERSION?.trim();
-    const override = process.env.AZURE_OPENAI_BASE_URL?.trim();
-    const resource = process.env.AZURE_OPENAI_RESOURCE_NAME?.trim();
-    if (
-      (version && version !== "v1" && version !== "preview") ||
-      (override && override.replace(/\/$/u, "") !== url.href.replace(/\/$/u, "")) ||
-      (!override && resource && url.hostname !== resource + ".openai.azure.com")
-    ) {
-      return false;
-    }
   }
   const backing = ctx.modelParams?.canonicalModelId;
-  const model = typeof backing === "string" ? backing.toLowerCase() : ctx.modelId;
-  if (foundry && (!backing || (model === "gpt-5" && ctx.modelId !== model))) {
-    return false;
-  }
+  const canonical = typeof backing === "string" ? backing : undefined;
+  const model = foundry
+    ? resolveFoundryBackingModel(ctx.modelId, canonical)
+    : (canonical ?? ctx.modelId)?.toLowerCase();
   return typeof model === "string" && supportedModels.has(model);
 }

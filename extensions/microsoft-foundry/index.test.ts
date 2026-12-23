@@ -844,6 +844,8 @@ describe("microsoft-foundry plugin", () => {
     { name: "non-GPT backing model", backing: "DeepSeek-V4", id: "gpt-5.5" },
     { name: "unidentified deployment", backing: "prod-primary" },
     { name: "manual reasoning-family placeholder", backing: "gpt-5" },
+    { name: "deployment named for the manual family hint", id: "gpt-5", backing: "gpt-5" },
+    { name: "deployment label alone is not a backing identity", id: "gpt-5.5", backing: "gpt-5.5" },
     { name: "Chat Completions", api: "openai-completions" as const },
     { name: "OpenAI-compatible proxy", url: "https://example.invalid/openai/v1" },
     { name: "Azure lookalike", url: "https://test.openai.azure.com.example.org/openai/v1" },

@@ -1,5 +1,27 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { resolveNativeWebSearchRoute } from "./native-web-search.js";
+
+it("resolves equivalent Azure resource roots without moving deployment metadata to a different resource", () => {
+  const base = "https://example.openai.azure.com";
+  const active = {
+    modelProvider: "azure-openai-responses",
+    modelApi: "azure-openai-responses",
+    modelId: "gpt-5.5",
+    modelBaseUrl: base,
+    config: { tools: { web: { search: { azureWebIQ: { enabled: true } } } } },
+  };
+  try {
+    vi.stubEnv("AZURE_OPENAI_RESOURCE_NAME", undefined);
+    for (const endpoint of [undefined, base, base + "/openai", base + "/openai/v1/"]) {
+      vi.stubEnv("AZURE_OPENAI_BASE_URL", endpoint);
+      expect(resolveNativeWebSearchRoute(active).kind).toBe("native");
+    }
+    vi.stubEnv("AZURE_OPENAI_BASE_URL", "https://other.openai.azure.com/openai/v1");
+    expect(resolveNativeWebSearchRoute(active).kind).toBe("managed");
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
 
 describe.each([
   {

@@ -154,6 +154,25 @@ function createManagedFixtureStream(
 const managedOpenAIStream = createOpenAIResponsesTransportStreamFn();
 const managedAzureStream = createAzureOpenAIResponsesTransportStreamFn();
 
+it("sends both Azure Responses executors to the v1 route for a traditional resource root", async () => {
+  vi.stubEnv("AZURE_OPENAI_BASE_URL", undefined);
+  vi.stubEnv("AZURE_OPENAI_RESOURCE_NAME", undefined);
+  const target = { ...traditionalAzureModel, baseUrl: "https://resource.openai.azure.com" };
+  const urls: string[] = [];
+  configureAiTransportHost({
+    buildModelFetch: () => async (input, init) => {
+      urls.push(new Request(input, init).url);
+      return Response.json({ error: { message: "captured" } }, { status: 400 });
+    },
+  });
+  await createManagedFixtureStream(managedAzureStream, target).result();
+  await streamAzureOpenAIResponses(target, context, { apiKey: "fixture-token" }).result();
+  expect(urls.map((url) => new URL(url).pathname)).toEqual([
+    "/openai/v1/responses",
+    "/openai/v1/responses",
+  ]);
+});
+
 const fixtures = {
   openai: {
     name: "SDK OpenAI",

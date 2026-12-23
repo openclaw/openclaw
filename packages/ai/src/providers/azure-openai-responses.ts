@@ -15,13 +15,14 @@ import {
   resolvePromptCacheKey,
   withOpenAIErrorResponseHook,
 } from "../transports/openai-transport-shared.js";
-import type { Model, SimpleStreamOptions, StreamFunction } from "../types.js";
+import type { SimpleStreamOptions, StreamFunction } from "../types.js";
 import { AssistantMessageEventStream } from "../utils/event-stream.js";
 import { requireApiKey } from "../utils/required-api-key.js";
 import { resolveAzureDeploymentNameFromMap } from "./azure-deployment-map.js";
 import {
   isOpenAICompatibleAzureResponsesBaseUrl,
-  isTraditionalAzureOpenAIHost,
+  normalizeAzureBaseUrl,
+  resolveAzureResponsesConfig,
 } from "./azure-openai-responses-client-compat.js";
 import {
   resolveOpenAISimpleReasoningEffort,
@@ -35,7 +36,6 @@ import {
 } from "./openai-responses-shared.js";
 import { buildBaseOptions } from "./simple-options.js";
 
-const DEFAULT_AZURE_API_VERSION = "v1";
 const AZURE_TOOL_CALL_PROVIDERS = new Set(["openai", "opencode", "azure-openai-responses"]);
 
 interface AzureOpenAIResponsesOptions extends BaseOpenAIStreamOptions {
@@ -62,7 +62,7 @@ export const streamAzureOpenAIResponses: StreamFunction<
     context,
     options,
     resolveRequestModel: (requestModel) => {
-      const { baseUrl } = resolveAzureConfig(requestModel, options);
+      const { baseUrl } = resolveAzureResponsesConfig(requestModel.baseUrl, options);
       if (
         options?.[PROVIDER_MODEL_INPUT]?.includes("audio") &&
         (!requestModel.baseUrl || baseUrl !== normalizeAzureBaseUrl(requestModel.baseUrl)) &&
@@ -88,7 +88,7 @@ export const streamAzureOpenAIResponses: StreamFunction<
       if (options?.headers) {
         Object.assign(headers, options.headers);
       }
-      const { baseUrl, apiVersion } = resolveAzureConfig(requestModel, options);
+      const { baseUrl, apiVersion } = resolveAzureResponsesConfig(requestModel.baseUrl, options);
       const clientOptions = {
         apiKey,
         dangerouslyAllowBrowser: true,
@@ -164,53 +164,3 @@ export const streamSimpleAzureOpenAIResponses: StreamFunction<
     reasoningEffort: resolveOpenAISimpleReasoningEffort(model, options?.reasoning),
   } satisfies AzureOpenAIResponsesOptions);
 };
-
-function normalizeAzureBaseUrl(baseUrl: string): string {
-  const trimmed = baseUrl.trim().replace(/\/+$/, "");
-  const url = URL.parse(trimmed);
-  if (!url) {
-    throw new Error(`Invalid Azure OpenAI base URL: ${baseUrl}`);
-  }
-
-  const normalizedPath = url.pathname.replace(/\/+$/, "");
-
-  if (
-    isTraditionalAzureOpenAIHost(url.hostname) &&
-    (normalizedPath === "" || normalizedPath === "/" || normalizedPath === "/openai")
-  ) {
-    url.pathname = "/openai/v1";
-    url.search = "";
-  }
-
-  return url.toString().replace(/\/+$/, "");
-}
-
-function resolveAzureConfig(
-  model: Model<"azure-openai-responses">,
-  options?: AzureOpenAIResponsesOptions,
-): { baseUrl: string; apiVersion: string } {
-  const apiVersion =
-    options?.azureApiVersion || process.env.AZURE_OPENAI_API_VERSION || DEFAULT_AZURE_API_VERSION;
-
-  const baseUrl =
-    options?.azureBaseUrl?.trim() || process.env.AZURE_OPENAI_BASE_URL?.trim() || undefined;
-  const resourceName = options?.azureResourceName || process.env.AZURE_OPENAI_RESOURCE_NAME;
-  if (!baseUrl && resourceName && !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(resourceName)) {
-    throw new Error("Invalid Azure OpenAI resource name: expected a single DNS label");
-  }
-
-  const resolvedBaseUrl =
-    baseUrl ||
-    (resourceName ? `https://${resourceName}.openai.azure.com/openai/v1` : model.baseUrl);
-
-  if (!resolvedBaseUrl) {
-    throw new Error(
-      "Azure OpenAI base URL is required. Set AZURE_OPENAI_BASE_URL or AZURE_OPENAI_RESOURCE_NAME, or pass azureBaseUrl, azureResourceName, or model.baseUrl.",
-    );
-  }
-
-  return {
-    baseUrl: normalizeAzureBaseUrl(resolvedBaseUrl),
-    apiVersion,
-  };
-}

@@ -248,7 +248,10 @@ OpenClaw records the search request count Microsoft reports and marks a token-co
 
 Without this choice, including after an upgrade, Azure uses a managed provider or no search.
 With it enabled, only an eligible GPT deployment on an Azure resource's `/openai/v1` Responses endpoint
-gets Web IQ. Foundry needs an identifiable backing model. Chat Completions, non-GPT deployments
+gets Web IQ. On the direct Azure transport, a resource root and its equivalent v1 URL use the same route;
+an override pointing to a different resource does not inherit the deployment's eligibility.
+Foundry needs a backing model identified separately from the deployment label: a matching label alone
+or the generic GPT/o-series family hint does not qualify. Chat Completions, non-GPT deployments
 and custom endpoints do not qualify. An explicitly selected managed provider still wins. Disabling
 search or denying `web_search` removes hosted search too. `web_fetch` is unchanged.
 

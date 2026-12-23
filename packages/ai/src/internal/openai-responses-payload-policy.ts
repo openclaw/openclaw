@@ -1,3 +1,4 @@
+export { isAzureWebIQEndpoint } from "../providers/azure-openai-responses-client-compat.js";
 export {
   supportsNativeOpenAIResponsesEndpoint,
   hasPersistentReasoningRoute,

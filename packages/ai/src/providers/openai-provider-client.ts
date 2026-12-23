@@ -8,7 +8,10 @@ import {
   withOpenAIErrorResponseHook,
 } from "../transports/openai-transport-shared.js";
 import type { Model, ModelRequestHeaders, StreamOptions } from "../types.js";
-import { isOpenAICompatibleAzureResponsesBaseUrl } from "./azure-openai-responses-client-compat.js";
+import {
+  isOpenAICompatibleAzureResponsesBaseUrl,
+  normalizeAzureBaseUrl,
+} from "./azure-openai-responses-client-compat.js";
 import { isCloudflareProvider, resolveCloudflareBaseUrl } from "./cloudflare.js";
 
 export function createOpenAIProviderClient(
@@ -71,7 +74,7 @@ export function createAzureOpenAIClient(
   defaultHeaders: ModelRequestHeaders,
   fetchOverride?: typeof globalThis.fetch,
 ) {
-  const baseURL = model.baseUrl.replace(/\/+$/, "");
+  const baseURL = model.baseUrl && normalizeAzureBaseUrl(model.baseUrl);
   const clientOptions = {
     apiKey,
     dangerouslyAllowBrowser: true,
