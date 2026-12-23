@@ -1,6 +1,6 @@
 import { Type, type Static } from "typebox";
 import { text, id, Envelope, Evidence } from "./model.js";
-import { ClaimInput, requestId, Receipt } from "./mutation-contract.js";
+import { ClaimInput, CorrectionRef, requestId, Receipt } from "./mutation-contract.js";
 
 export const REMEMBER_EXCERPT_MAX_BYTES = 16 * 1024;
 export const REMEMBER_ATTRIBUTION_MAX_CHARS = 1000;
@@ -169,30 +169,44 @@ export const ConversationPlan = Type.Object(
 
 export type ConversationPlan = Static<typeof ConversationPlan>;
 
-export const FinishConversationInput = Type.Object(
-  {
-    sessionKey: Type.String({
-      minLength: 1,
-      maxLength: 512,
-      pattern: "^\\S+$",
-      description: "Exact key from the current in-scope history result.",
-    }),
-    through: Type.Integer({
-      minimum: 0,
-      maximum: 8_640_000_000_000_000,
-      description:
-        "Newest processed message timestamp in milliseconds. On refresh, use the saved timestamp verified in history.",
-    }),
-    lessons: Type.Array(
-      Type.Object(
-        { ...RememberItem.properties, excerpt: RememberInput.properties.excerpt },
-        { additionalProperties: false },
+const replaces = Type.Array(CorrectionRef, {
+  description:
+    "For a confirmed change or fulfilled commitment, copy every obsolete claim’s correctionRef from knowledge_grep. Use [] for new facts. Never replace a claim on rumour or proposal.",
+  uniqueItems: true,
+});
+function finishConversationInput<T extends typeof replaces>(targets: T) {
+  return Type.Object(
+    {
+      sessionKey: Type.String({
+        minLength: 1,
+        maxLength: 512,
+        pattern: "^\\S+$",
+        description: "Exact key from the current in-scope history result.",
+      }),
+      through: Type.Integer({
+        minimum: 0,
+        maximum: 8_640_000_000_000_000,
+        description:
+          "Newest processed message timestamp in milliseconds. On refresh, use the saved timestamp verified in history.",
+      }),
+      lessons: Type.Array(
+        Type.Object(
+          {
+            ...RememberItem.properties,
+            excerpt: RememberInput.properties.excerpt,
+            replaces: targets,
+          },
+          { additionalProperties: false },
+        ),
+        { maxItems: 24 },
       ),
-      { maxItems: 24 },
-    ),
-  },
-  { additionalProperties: false },
-);
+    },
+    { additionalProperties: false },
+  );
+}
+
+export const FinishConversationToolInput = finishConversationInput(replaces);
+export const FinishConversationInput = finishConversationInput(Type.Optional(replaces));
 export type FinishConversationInput = Static<typeof FinishConversationInput>;
 
 const refreshInstruction =

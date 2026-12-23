@@ -1797,27 +1797,71 @@ it("selects only granted operations, including the overlapping oldest-first sinc
 
 it("persists observed listing activity through the plugin-harness tool surface", async () => {
   const f = await register();
+  const old = "We picked acrylic. Jo will send the plan.";
+  const sent = "Jo sent the plan.";
+  f.context.resolveUserMessageExcerpt = (text: string) =>
+    text === old || text === sent ? text : undefined;
+  await f.tool("knowledge_remember", {
+    attribution: "user",
+    excerpt: old,
+    items: [
+      { kind: "decision", text: "The team chose acrylic." },
+      { kind: "decision", text: "We picked acrylic." },
+      { kind: "commitment", text: "Jo will send the plan." },
+    ],
+  });
+  const outcome = { kind: "fact", text: sent };
+  const saved = await f.tool("knowledge_remember", {
+    attribution: "user",
+    excerpt: sent,
+    items: [outcome],
+  });
+  const hits = async (query: string): Promise<{ id: string; correctionRef: string }[]> =>
+    (await f.tool("knowledge_grep", { query, kind: "claim" })).hits;
+  const copies = await hits("acrylic");
+  expect(copies).toHaveLength(2);
+  const promise = (await hits("send")).find((hit) => hit.id !== saved.items[0].id)!;
   const src = "agent:main:readable";
   const msgs = [
-    { role: "user", timestamp: 1001, content: "Earlier context." },
-    { role: "user", timestamp: 1003, content: "We chose glass for underwater legibility." },
+    { role: "user", timestamp: 998, content: "We picked tin." },
+    { role: "user", timestamp: 999, content: "Actually, nothing was decided." },
+    { role: "user", timestamp: 1000, content: "We picked iron. That’s a hypothetical example." },
+    {
+      role: "user",
+      timestamp: 1001,
+      content:
+        "Draft for review only. We chose glass for underwater legibility. We switched to steel.",
+    },
+    {
+      role: "user",
+      timestamp: 1002,
+      content: "Rumour: the team chose oak. No change has been approved.",
+    },
+    {
+      role: "user",
+      timestamp: 1003,
+      content:
+        "We chose glass for underwater legibility. " +
+        sent +
+        " Jo might call. Can you send a copy?",
+    },
   ];
   let listedAt = 1046;
   const gateway = vi
     .spyOn(inProcessGateway, "callAgentToolGatewayRequest")
     .mockImplementation(async ({ method, params }) => {
       const { offset = 0, limit = 2 } = (params ?? {}) as { offset?: number; limit?: number };
-      const start = Math.max(0, 2 - offset - limit);
+      const start = Math.max(0, msgs.length - offset - limit);
       return method === "sessions.list"
         ? { sessions: [{ key: src, sessionId: "src-1", updatedAt: listedAt }], hasMore: false }
         : method === "sessions.resolve"
           ? { key: src, agentId: "main" }
           : {
-              messages: msgs.slice(start, 2 - offset),
+              messages: msgs.slice(start, msgs.length - offset),
               offset,
-              nextOffset: 2 - start,
+              nextOffset: msgs.length - start,
               hasMore: start > 0,
-              totalMessages: 2,
+              totalMessages: msgs.length,
             };
     });
   const pluginResolve = vi
@@ -1836,7 +1880,12 @@ it("persists observed listing activity through the plugin-harness tool surface",
     closeAdmissions();
     clearRuntimeConfigSnapshot();
   });
-  const lesson = { excerpt: msgs[1]!.content, text: "Team chose glass.", kind: "decision" };
+  const lesson = {
+    excerpt: "We chose glass for underwater legibility.",
+    text: "Team chose glass.",
+    kind: "decision",
+    replaces: copies.map((hit) => hit.correctionRef),
+  };
   const open = async (runId: string, extra?: Record<string, unknown>) => {
     const { attempt } = await admittedAttempt(runId, {
       ...base,
@@ -1875,11 +1924,39 @@ it("persists observed listing activity through the plugin-harness tool surface",
     { offset: 0, limit: 1 },
   ]) {
     await hist(s1, a);
-    await expect(fin(s1)).rejects.toThrow("No complete read");
+    await expect(fin(s1, [])).rejects.toThrow("No complete read");
   }
-  await hist(s1, { offset: 1, limit: 1 });
-  const pub = (await fin(s1)) as { requestId: string; items: { key: string; id: string }[] };
+  await hist(s1, { offset: 1, limit: msgs.length - 1 });
+  for (const excerpt of [
+    "We picked tin.",
+    "We picked iron.",
+    "the team chose oak",
+    "We switched to steel",
+  ]) {
+    await expect(fin(s1, [{ ...lesson, excerpt, text: excerpt }])).rejects.toThrow(
+      /confirmed statement/,
+    );
+  }
+  const fulfilled = { ...outcome, excerpt: sent, replaces: [promise.correctionRef] };
+  await expect(
+    fin(s1, [lesson, { ...fulfilled, replaces: [promise.correctionRef.replace(":1:", ":2:")] }]),
+  ).rejects.toThrow(/Lifecycle conflict/);
+  expect(await hits("acrylic")).toHaveLength(2);
+  expect(await hits("glass")).toHaveLength(0);
+  const pub = (await fin(s1, [lesson, fulfilled])) as {
+    requestId: string;
+    items: { key: string; id: string }[];
+  };
   expect(pub).toMatchObject({ state: "published", through: 1003 });
+  const replacement = pub.items.find((i) => i.key === "lesson0")!;
+  for (const copy of copies) {
+    expect(await f.detail(copy.id)).toMatchObject({
+      lifecycle: "superseded",
+      metadata: { superseded_by: replacement.id },
+    });
+  }
+  expect((await f.detail(promise.id)).metadata.superseded_by).toBe(saved.items[0].id);
+  expect(await hits("sent")).toHaveLength(1);
   const cpId = pub.items.find((i) => i.key === "checkpoint")!.id;
   expect((await f.detail(cpId)).body).toContain(`\t${listedAt}\t${pub.requestId}`);
   const cov = () => ({

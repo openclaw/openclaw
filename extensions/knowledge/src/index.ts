@@ -19,6 +19,7 @@ import { hasMemorySourceSelection } from "./memory-import-sources.js";
 import { id as recordId } from "./model.js";
 import { ClaimInput, requestId } from "./mutation-contract.js";
 import { toolRequestId } from "./publication-request-id.js";
+import { FinishConversationToolInput } from "./remember-contract.js";
 import { createKnowledgeService } from "./service.js";
 import { PluginConfig, STORES_CONFIG_PATH } from "./stores-config.js";
 import { leanToolResults } from "./tool-results.js";
@@ -120,6 +121,9 @@ const entry = definePluginEntry({
           if (registered && (isMemoryScribe(scribe) || scribe === "conversations")) {
             for (const tool of Array.isArray(registered) ? registered : [registered]) {
               tool.catalogMode = "direct-only";
+              if (tool.name === contract.operations.finish_conversation.tool.name) {
+                tool.parameters = FinishConversationToolInput;
+              }
               if (
                 tool.name === "knowledge_memory_import_progress" &&
                 hasMemorySourceSelection(scribe) &&

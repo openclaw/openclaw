@@ -2,8 +2,13 @@ import { randomUUID } from "node:crypto";
 import { Check } from "typebox/value";
 import type { VaultAccess } from "./access.js";
 import { resolveExcerptUpload } from "./attachments.js";
+import { contradictsCitedPassage } from "./claim-polarity.js";
 import type { BatchInput } from "./ingestion-contract.js";
-import { requestId as requestIdSchema, type Receipt } from "./mutation-contract.js";
+import {
+  correctionTarget,
+  requestId as requestIdSchema,
+  type Receipt,
+} from "./mutation-contract.js";
 import { publicationRequestId } from "./publication-request-id.js";
 import {
   type ConversationPlan,
@@ -352,7 +357,7 @@ export class StorageConversations extends StorageIngestion {
     }
     const when = new Date(input.through).toISOString();
     const attribution = input.sessionKey + " through " + when;
-    const { parts, excerpts, fingerprint } = await this.run(access, async (vault) => {
+    const { parts, excerpts, fingerprint, corrections } = await this.run(access, async (vault) => {
       const data = await vault.scan();
       return this.store.withDatabase((db) => {
         const withdrawn = withdrawnIds(db, this.retrievalBinding(access));
@@ -364,6 +369,28 @@ export class StorageConversations extends StorageIngestion {
               { items: input.lessons, attribution },
               withdrawn,
             );
+        const plannedCorrections = plan.flatMap((item, n) => {
+          const lesson = input.lessons[n]!;
+          return (lesson.replaces ?? []).map((ref) => {
+            const target = correctionTarget(ref, requestId, lesson.text);
+            if (
+              target.expectedVaultId !== this.config.vaultId ||
+              target.expectedOntologyFingerprint !== data.ontology?.fingerprint ||
+              lesson.origin === "user_belief" ||
+              lesson.kind === "belief" ||
+              contradictsCitedPassage(lesson.text, lesson.excerpt)
+            ) {
+              throw new Error(
+                "A correction needs a confirmed source and current references from this store.",
+              );
+            }
+            return {
+              target,
+              by: item.duplicateOf ?? "@lesson" + (item.sameAs ?? n),
+              byHash: item.duplicateOf && data.records.find((r) => r.id === item.duplicateOf)?.hash,
+            };
+          });
+        });
         const pendingExcerpts = plan.flatMap((item, n) => {
           const { id, pending } = resolveExcerptUpload(
             db,
@@ -382,6 +409,7 @@ export class StorageConversations extends StorageIngestion {
         return {
           parts: checkpointParts(data, withdrawn),
           excerpts: pendingExcerpts,
+          corrections: plannedCorrections,
           fingerprint: data.ontology?.fingerprint,
         };
       });
@@ -507,7 +535,11 @@ export class StorageConversations extends StorageIngestion {
       },
       access,
       "agent",
-      { intent, conversationWindow: { sessionKey: input.sessionKey, through: input.through } },
+      {
+        intent,
+        corrections,
+        conversationWindow: { sessionKey: input.sessionKey, through: input.through },
+      },
     );
   }
 }

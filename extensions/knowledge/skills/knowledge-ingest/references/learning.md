@@ -108,20 +108,18 @@ owner's time zone).
    and `lessons: []`. This refreshes listing activity, not the lessons. Do not
    learn from that message again. Go directly to step 5. The cursor alone
    is not enough: an empty history is still a skip.
-   Make required corrections and subject-page updates only after the entire new
-   window is readable. Never advance past a gap or unresolved write.
-4. **Publish the window.** Call `knowledge_finish_conversation` with the exact
-   listed `sessionKey`, `through` (the last processed message timestamp in
-   milliseconds, not the session activity time), and `lessons`. Each lesson
-   has its exact supporting `excerpt`, claim `kind` and `text`; include its
-   subject and dates when known. No new lessons after reading means an empty
-   array. Never call it for an unread or missing source. A source whose complete
-   history is empty (every page read through its continuation, zero messages) is
-   skipped for this run: never call it for that source either, never synthesize
-   a timestamp from listing metadata, and leave its checkpoint unchanged. The
-   operation publishes the new claims and this window's checkpoint in the same
-   batch. It supplies the mutation UUID. Inspect and recover an uncertain
-   receipt before moving on.
+   Once the window is complete, check existing claims with `knowledge_grep`
+   and update affected subject pages. Never advance past an unresolved write.
+4. **Publish the window.** Call `knowledge_finish_conversation` with the listed
+   `sessionKey`, `through` (last processed message timestamp in milliseconds)
+   and `lessons`. Give each lesson its exact supporting `excerpt`, claim `kind`,
+   `text` and any known subject and dates. For a confirmed change or fulfilled promise,
+   put all obsolete copies’ `correctionRef` values in that lesson’s `replaces`.
+   Reuse the exact text and kind of an already saved outcome. Skip other duplicates.
+   Use `[]` when nothing changed. Skip unread, missing or empty histories without
+   advancing their checkpoints. Never use listing activity as a message timestamp.
+   The batch saves lessons, replacements and checkpoint together. Recover any
+   uncertain receipt before moving on.
 5. A published receipt has a `checkpoint` item and one `lesson…` item per new
    claim. An `alreadyPublished` result returns the original receipt for the
    window. Count none of its original items again. A separate `checkpointReceipt`

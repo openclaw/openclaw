@@ -1,5 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
+import { extractTextFromChatContent } from "../shared/chat-content.js";
 import { prepareAgentRunTerminalReply } from "./agent-run-terminal-reply.js";
 import { scribeStatusLine } from "./knowledge-scribe-scope.js";
 
@@ -13,7 +14,27 @@ type ConversationWindow = {
   complete?: boolean;
   exhausted?: boolean;
   hasMessages?: boolean;
+  sources?: { user: boolean; text: string; stamp: number }[];
 };
+
+function supportsCorrection(message: string, excerpt: string) {
+  const uncertain =
+    /\b(?:rumou?rs?|unconfirmed|unapproved|tentative|draft for review|propos(?:al|ed)|hypothetical|for review only)\b/iu;
+  const pending =
+    /\b(?:(?:pending|awaiting|subject to) approval|approval (?:is )?pending|(?:no|not|never) [^.?!\n]*?(?:approved|confirmed))\b/iu;
+  const text = message.replace(/n['’]t\b/giu, " not");
+  const start = message.indexOf(excerpt);
+  const prefix = message.slice(0, start).split(/[.!?]/u).at(-1) ?? "";
+  const after = message.slice(start + excerpt.length);
+  return (
+    !uncertain.test(text) &&
+    !pending.test(text) &&
+    !/\b(?:might|maybe|perhaps)\b/iu.test(prefix + excerpt) &&
+    !/^\s*(?:yes|ok(?:ay)?|sure|no)[\s.!]*$/iu.test(excerpt) &&
+    !excerpt.includes("?") &&
+    (/[.!]\s*$/u.test(excerpt) || !/^[^.?!]*\?/u.test(after))
+  );
+}
 
 function outstanding(window: ConversationWindow) {
   return window.state === "pending" || (window.state === "incomplete" && !window.exhausted);
@@ -258,6 +279,7 @@ export class ConversationScribeWork {
         window.through = undefined;
         window.nextOffset = undefined;
         window.hasMessages = false;
+        window.sources = [];
       }
       if (reset || !Array.isArray(data.messages)) {
         return;
@@ -289,9 +311,19 @@ export class ConversationScribeWork {
         window.state = "empty";
       }
       for (const message of data.messages) {
-        const stamp = asOptionalRecord(message)?.timestamp;
+        const row = asOptionalRecord(message);
+        const stamp = row?.timestamp;
         if (typeof stamp === "number" && Number.isSafeInteger(stamp)) {
           window.through = Math.max(stamp, window.through ?? 0);
+          if (
+            stamp > (window.cursor?.through ?? -1) &&
+            (row?.role === "user" || row?.role === "assistant")
+          ) {
+            const text = extractTextFromChatContent(row.content, { normalizeText: (s) => s });
+            if (text) {
+              window.sources?.push({ user: row.role === "user", text, stamp });
+            }
+          }
         }
       }
     } else if (
@@ -306,6 +338,7 @@ export class ConversationScribeWork {
       const window = this.windows.get(data.sessionKey);
       if (window?.state === "pending" && window.complete && data.through === window.through) {
         window.state = "published";
+        window.sources = undefined;
         if (window.updatedAt !== this.listed.get(data.sessionKey)) {
           this.invalidatePlan();
         }
@@ -417,7 +450,11 @@ export class ConversationScribeWork {
     );
   }
 
-  publicationWindow(key: string, through: number): number | "covered" | undefined {
+  publicationWindow(
+    key: string,
+    through: number,
+    corrections: string[] = [],
+  ): number | "covered" | undefined {
     const window = this.windows.get(key);
     if (
       (window?.state === "covered" || window?.state === "published") &&
@@ -434,6 +471,30 @@ export class ConversationScribeWork {
       throw new Error(
         "No complete read of this planned source matches the proposed checkpoint. Nothing was published.",
       );
+    }
+    if (corrections.length) {
+      const messages = window.sources ?? [];
+      const typed = messages.some((s) => s.user);
+      const sources = messages
+        .filter((s) => !typed || s.user)
+        .toSorted((a, b) => b.stamp - a.stamp);
+      const retraction = sources.find((s) =>
+        /\b(?:nothing (?:was|is|has been) (?:decided|approved|confirmed)|no decision (?:was|has been) made)\b/iu.test(
+          s.text,
+        ),
+      );
+      for (const excerpt of corrections) {
+        const source = sources.find((s) => s.text.includes(excerpt));
+        if (
+          !source ||
+          (retraction && retraction.stamp >= source.stamp) ||
+          !supportsCorrection(source.text, excerpt)
+        ) {
+          throw new Error(
+            "A correction needs a confirmed statement quoted from the new messages. Nothing was published.",
+          );
+        }
+      }
     }
     return window.updatedAt;
   }
@@ -578,7 +639,7 @@ export function createConversationScribeToolBindings(
     },
     knowledge_plan_conversations: (key: string, updatedAt: number) =>
       getWork()?.isListedAt(key, updatedAt) ?? true,
-    knowledge_finish_conversation: (key: string, through: number) =>
-      getWork()?.publicationWindow(key, through),
+    knowledge_finish_conversation: (key: string, through: number, corrections?: string[]) =>
+      getWork()?.publicationWindow(key, through, corrections),
   };
 }

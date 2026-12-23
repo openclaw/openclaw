@@ -15,12 +15,14 @@ import { AttachmentReplayMismatch, verifyRetainedChunk } from "./attachments.js"
 import { isOccurrencePeriod } from "./claim-occurrence.js";
 import { contradictsCitedPassage } from "./claim-polarity.js";
 import { BatchInput, batchInputErrors } from "./ingestion-contract.js";
+import { assertLifecycleTarget, lifecycleRecord } from "./lifecycle.js";
 import { referenceIds } from "./merge.js";
 import {
   SavePage,
   ClaimInput,
   RelationshipInput,
   type Receipt,
+  type WithdrawInput,
   type WriteInput,
   type WriteKind,
 } from "./mutation-contract.js";
@@ -155,7 +157,11 @@ function recordedRememberPlan(
 
 const CLAIM_GROUP_INPUT_MIB = 32;
 
-type BatchPublication = { intent: string; conversationWindow?: Plan["conversationWindow"] };
+type BatchPublication = {
+  intent: string;
+  conversationWindow?: Plan["conversationWindow"];
+  corrections?: { target: WithdrawInput; by: string; byHash?: string }[];
+};
 
 function acceptedMemoryRows(plan: Plan, vault: string, agent: string): Plan["memoryImportRows"] {
   if (plan.actor !== "agent" || plan.agentId !== agent) {
@@ -520,7 +526,13 @@ export class StorageIngestion extends StorageLifecycle {
       }
       return { id: keys.get(item.key)!, key: item.key, input: write, kind: item.kind };
     });
-    const prepared = await this.prepareGroup(drafts, access, actor, remember?.excerpt);
+    const prepared = await this.prepareGroup(
+      drafts,
+      access,
+      actor,
+      remember?.excerpt,
+      publication?.corrections?.map((entry) => ({ ...entry, by: String(resolve(entry.by)) })),
+    );
     const records = [prepared.record, ...(prepared.additional ?? []).map((part) => part.after)];
     if (
       input.source &&
@@ -529,7 +541,7 @@ export class StorageIngestion extends StorageLifecycle {
       throw new Error("Source hash must match retained evidence on a batch record.");
     }
     prepared.batch = {
-      items: records.map((r, n) => ({
+      items: records.slice(0, input.items.length).map((r, n) => ({
         key: input.items[n]!.key,
         id: r.id,
         path: r.path,
@@ -551,6 +563,7 @@ export class StorageIngestion extends StorageLifecycle {
     access: VaultAccess,
     actor: string,
     excerpt?: { path: string; text: string },
+    corrections: BatchPublication["corrections"] = [],
   ): Promise<Prepared> {
     return this.real.run(access, async (vault) => {
       const snapshot = new PublicationFiles(this.config.root).snapshot(scopeKey(access.scope));
@@ -588,7 +601,31 @@ export class StorageIngestion extends StorageLifecycle {
       if (new Set(records.map((record) => record.path)).size !== records.length) {
         throw new Error("Batch record path collision.");
       }
-      const preview = await vault.scan({ records, artifacts });
+      const current = corrections.length
+        ? this.store.withDatabase((db) =>
+            eligible(data, withdrawnIds(db, this.retrievalBinding(access)), false),
+          )
+        : [];
+      const retired = new Set<string>();
+      const changes = corrections.map(({ target, by, byHash }) => {
+        const before = assertLifecycleTarget(data.records, target, true);
+        if (
+          before.kind !== "claim" ||
+          retired.has(before.id) ||
+          !current.some((r) => r.id === before.id)
+        ) {
+          throw new Error("Each correction must target a distinct current claim.");
+        }
+        if (byHash && !data.records.some((r) => r.id === by && r.hash === byHash)) {
+          throw new Error("The saved outcome changed. Read it again before correcting.");
+        }
+        retired.add(before.id);
+        return { before, after: lifecycleRecord(before, "superseded", target, actor, by) };
+      });
+      const preview = await vault.scan({
+        records: changes.length ? [...records, ...changes.map((c) => c.after)] : records,
+        artifacts,
+      });
       const active = this.store.withDatabase(
         (db) =>
           new Set(
@@ -597,6 +634,9 @@ export class StorageIngestion extends StorageLifecycle {
             ),
           ),
       );
+      if (corrections.some(({ by }) => !active.has(by))) {
+        throw new Error("A correction must leave its replacement current.");
+      }
       for (const [i, record] of records.entries()) {
         if (!record.valid) {
           throw new Error(
@@ -617,7 +657,10 @@ export class StorageIngestion extends StorageLifecycle {
         ...parts[0]!,
         artifacts,
         requiredDescriptors,
-        additional: parts.slice(1).map((p) => ({ before: p.previous, after: p.record })),
+        additional: [
+          ...parts.slice(1).map((p) => ({ before: p.previous, after: p.record })),
+          ...changes,
+        ],
       };
     });
   }

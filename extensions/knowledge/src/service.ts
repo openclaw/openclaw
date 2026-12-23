@@ -405,8 +405,18 @@ export function createKnowledgeService(
           throw chatOnly();
         }
         const window = context.tool.toolBindings?.knowledge_finish_conversation;
+        const corrections = input.lessons.filter((lesson) => lesson.replaces?.length);
         const observed: unknown =
-          typeof window === "function" ? window(input.sessionKey, input.through) : undefined;
+          typeof window === "function"
+            ? window(
+                input.sessionKey,
+                input.through,
+                corrections.map((lesson) => lesson.excerpt),
+              )
+            : undefined;
+        if (corrections.length && observed === undefined) {
+          throw new Error("Corrections require a complete read of this conversation.");
+        }
         return {
           ...(await agentChange("finishConversation")(
             {
