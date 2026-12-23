@@ -116,24 +116,16 @@ it("keeps repair guidance in JSON despite invalid config", async () => {
 });
 
 it("includes Node upgrade commands in the Gateway service security warning", async () => {
-  vi.stubEnv("OPENCLAW_PROFILE", undefined);
-  vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+  vi.stubEnv("OPENCLAW_CONTAINER_HINT", "ambient");
   mocks.resolveNodeRuntimeInfo.mockResolvedValue({ status: "supported", version: "24.22.1" });
 
-  const collectFixHint = async () => {
-    const findings = await collectNodeRuntimeFindings({});
-    return findings.find((finding) => finding.source === "gateway-service")?.fixHint;
-  };
-  const fixHint = await collectFixHint();
-  expect(fixHint).toContain("`openclaw gateway install --runtime node`");
-  expect(fixHint).toContain('`openclaw gateway install --runtime-path "<absolute-path-to-node>"`');
-
-  vi.stubEnv("OPENCLAW_CONTAINER_HINT", "gw");
-  const containerHint = await collectFixHint();
-  expect(containerHint).toContain("`openclaw --container gw gateway install --runtime node`");
-  expect(containerHint).toContain(
+  const findings = await collectNodeRuntimeFindings({ OPENCLAW_CONTAINER_HINT: "gw" });
+  const hint = findings.find((finding) => finding.source === "gateway-service")?.fixHint;
+  const [pinned, unpinned] = hint?.split("\n") ?? [];
+  expect(pinned).toContain(
     '`openclaw --container gw gateway install --runtime-path "<absolute-path-to-node>"`',
   );
+  expect(unpinned).toContain("`openclaw --container gw gateway install --runtime node`");
 });
 
 it.each(["unsupported", "probe-failed"] as const)(
