@@ -15,7 +15,7 @@ import { publishedModelCatalogOwnerMatchesAgent } from "../../agents/prepared-mo
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { resolveAgentTimeoutMs } from "../../agents/timeout.js";
 import { DEFAULT_AGENT_WORKSPACE_DIR } from "../../agents/workspace.js";
-import { resolveChannelModelOverride } from "../../channels/model-overrides.js";
+import { resolveSessionChannelModelOverride } from "../../channels/model-overrides.js";
 import { type OpenClawConfig, getRuntimeConfig } from "../../config/config.js";
 import { isSessionWorkStartInvalidatedError } from "../../config/sessions/lifecycle.js";
 import { resolveSessionModelOverrideSource } from "../../config/sessions/model-override-provenance.js";
@@ -35,10 +35,6 @@ import {
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { readToolGrant } from "../../shared/tool-grant.js";
 import { readAgentDatabaseAdmissionRefusal } from "../../state/agent-database-admission.js";
-import {
-  sessionDeliveryChannel,
-  sessionDeliveryOrigin,
-} from "../../utils/delivery-context.read.js";
 import type { ReplyPayload } from "../reply-payload.js";
 import { readChannelOperatorRefusal } from "../requester-profile.js";
 import type { RuntimeMsgContext as MsgContext } from "../templating.js";
@@ -592,27 +588,12 @@ async function resolveReplyFromConfig(
     }
 
     const channelModelOverride = cfg.channels?.modelByChannel
-      ? resolveChannelModelOverride({
+      ? resolveSessionChannelModelOverride({
           cfg,
-          channel:
-            groupResolution?.channel ??
-            sessionDeliveryChannel(sessionEntry) ??
-            finalized.OriginatingChannel ??
-            finalized.Provider,
-          groupId: groupResolution?.id ?? sessionEntry.groupId,
-          groupChatType: sessionEntry.chatType ?? sessionCtx.ChatType ?? finalized.ChatType,
-          groupChannel:
-            sessionEntry.groupChannel ?? sessionCtx.GroupChannel ?? finalized.GroupChannel,
-          groupSubject: sessionEntry.subject ?? sessionCtx.GroupSubject ?? finalized.GroupSubject,
-          parentSessionKey: sessionCtx.ModelParentSessionKey ?? sessionCtx.ParentSessionKey,
-          directUserIds: [
-            sessionDeliveryOrigin(sessionEntry)?.nativeDirectUserId,
-            sessionDeliveryOrigin(sessionEntry)?.from,
-            sessionDeliveryOrigin(sessionEntry)?.to,
-            finalized.OriginatingTo,
-            finalized.From,
-            finalized.SenderId,
-          ],
+          sessionEntry,
+          sessionKey,
+          ctx: sessionCtx,
+          groupResolution,
         })
       : null;
     const resolvedChannelModelOverride =
@@ -806,7 +787,7 @@ async function resolveReplyFromConfig(
     if (!model) {
       return rejectSessionPreparation(new Error(NO_MODEL_CONFIGURED_MESSAGE));
     }
-    const runAutoFallbackPrimaryProbe =
+    let runAutoFallbackPrimaryProbe =
       directives.hasModelDirective ||
       (autoFallbackPrimaryProbe &&
         resolvedOpts?.operatorAuthority?.modelPolicy &&
@@ -849,7 +830,14 @@ async function resolveReplyFromConfig(
         }
         throw error;
       }
-      if (runModelState.operatorModelOverride && runModelState.model) {
+      const recording = finalized.media?.some((fact) => fact.nativeAudio);
+      if (runModelState.model && (recording || runModelState.operatorModelOverride)) {
+        if (
+          recording &&
+          (runProvider !== runModelState.provider || runModel !== runModelState.model)
+        ) {
+          runAutoFallbackPrimaryProbe = undefined;
+        }
         runProvider = runModelState.provider;
         runModel = runModelState.model;
       }

@@ -280,6 +280,9 @@ export function createSessionCompanionAskRuntime(params: {
         );
       }
       if (sideFork && error instanceof sideFork.SideQuestionUnavailableError) {
+        if (error.reason === "context-limit") {
+          throw new SessionCompanionAskError("context-unavailable", error.message);
+        }
         throw new SessionCompanionAskError(
           error.reason === "no-context"
             ? "context-unavailable"

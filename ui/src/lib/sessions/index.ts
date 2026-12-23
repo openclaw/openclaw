@@ -3,17 +3,20 @@ import type { SessionCatalogPullRequestSummary } from "../../../../packages/gate
 import { CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT } from "../../../../src/gateway/control-ui-contract.js";
 import { registerListener } from "../../../../src/shared/listeners.js";
 import type { SessionsListResult } from "../../api/types.ts";
+import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { type SelectedAgentSource, watchSelectedAgent } from "../agents/watch-selected-agent.ts";
 import { createGatewayConnectionLifecycle } from "../gateway-connection-lifecycle.ts";
 import { isSessionRunStateActive } from "../session-run-state.ts";
 import type { SessionCreateOutcome } from "./create.ts";
+import { deliverToSessionListener } from "./listener-delivery.ts";
 import { captureBootRoster } from "./session-boot-roster.ts";
 import { createSessionBootSnapshot } from "./session-boot-snapshot.ts";
 import {
   createSessionState,
   type SessionCacheOptions,
   type SessionCapability,
+  type SessionConnectionScope,
   type SessionGateway,
   type SessionState,
 } from "./session-capability.ts";
@@ -113,7 +116,23 @@ export function createSessionCapability(
         await task();
       }
     };
-    await (cacheOptions.connectionBootstrap?.run(key, run, { background: true }) ?? run());
+    if (cacheOptions.connectionBootstrap) {
+      await cacheOptions.connectionBootstrap.run(key, run, { background: "startup" });
+      return;
+    }
+    if (!scope) {
+      return;
+    }
+    while (connection.isCurrent(scope)) {
+      const reply = pendingReconnectReply(scope.client);
+      if (!reply) {
+        break;
+      }
+      if (!(await reply)) {
+        return;
+      }
+    }
+    await run();
   };
   const githubPublication = createSessionGitHubPublication({
     connection,
@@ -126,6 +145,8 @@ export function createSessionCapability(
   const createdListeners = new Set<(key: string) => void>();
   const thinkingClaims = createSessionThinkingClaims(gateway, () => roster.requestRevision);
   let publicationRevision = 0;
+  /** Moves when a per-row fact outside the rows changes: see sidebarFactsRevision. */
+  let sidebarFacts = { key: "", revision: 0 };
   let canonicalListRevision = 0;
   let canonicalListScopeKey: number | undefined;
   let hydratedClient: SessionGateway["snapshot"]["client"] = null;
@@ -137,7 +158,7 @@ export function createSessionCapability(
   const notifySubscribers = () => {
     publicationRevision += 1;
     for (const listener of listeners) {
-      listener(state);
+      deliverToSessionListener(() => listener(state));
     }
   };
 
@@ -208,8 +229,20 @@ export function createSessionCapability(
     return decorated;
   };
 
+  const scheduleSessionEventSubscription = (
+    scope: SessionConnectionScope,
+    task: () => Promise<void>,
+  ) =>
+    pendingReconnectReply(scope.client)
+      ? background(scope, async () => {
+          if (connection.isCurrent(scope)) {
+            await task();
+          }
+        })
+      : task();
   const sessionEventSubscription = createSessionEventSubscriptionOwner({
     isCurrent: connection.isCurrent,
+    schedule: scheduleSessionEventSubscription,
     retryDelayMs: sessionRetryDelayMs,
     onError: (scope, error) => {
       if (!connection.isCurrent(scope)) {
@@ -511,7 +544,7 @@ export function createSessionCapability(
         roster.scheduleEvent();
         return;
       }
-      void sessionEventSubscription.ensure(scope);
+      void scheduleSessionEventSubscription(scope, () => sessionEventSubscription.ensure(scope));
       void roster
         .bootstrap(
           {
@@ -621,6 +654,21 @@ export function createSessionCapability(
   return {
     get revision() {
       return publicationRevision;
+    },
+    get sidebarFactsRevision() {
+      const factsKey = [
+        ...[...pullRequestSummaries].map(
+          ([key, summary]) => `pr\0${key}\0${summary.state}\0${summary.numbers.join(",")}`,
+        ),
+        ...mutations.sidebarFacts(),
+        ...deletions.facts(),
+      ]
+        .toSorted()
+        .join("\n");
+      if (factsKey !== sidebarFacts.key) {
+        sidebarFacts = { key: factsKey, revision: sidebarFacts.revision + 1 };
+      }
+      return sidebarFacts.revision;
     },
     get state() {
       return state;

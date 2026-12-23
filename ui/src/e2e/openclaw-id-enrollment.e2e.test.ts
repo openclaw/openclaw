@@ -106,4 +106,74 @@ suite.define(() => {
       );
     },
   );
+
+  it("keeps an owner-first approval waiting until the new device confirms", async () => {
+    await suite.withPage(
+      { ...createControlUiE2eContextOptions(), viewport: { width: 1280, height: 720 } },
+      async ({ page }) => {
+        const device = {
+          operationId: "synthetic-operation",
+          role: "owner",
+          code: "HWBW-YY82",
+          expiresAtMs: Date.now() + 120_000,
+        };
+        const confirmed = Promise.withResolvers<void>();
+        await installMockGateway(
+          page,
+          {
+            openclawIdEnabled: true,
+            featureMethods: [
+              ...defaultControlUiFeatureMethods,
+              "openclawId.status",
+              "openclawId.authority",
+              "openclawId.reset",
+              "openclawId.enrollment.pending",
+              "openclawId.enrollment.approve",
+            ],
+            methodResponses: {
+              "openclawId.status": {
+                channel: "local_operator",
+                status: { state: "on" },
+                link: { linked: false },
+                owner: true,
+                connection: { kind: "local" },
+                services: { clientId: "control-ui" },
+                accountSignIn: "popup",
+                remoteAccessSetup: "local",
+              },
+              "openclawId.reset": { state: "idle" },
+            },
+          },
+          {
+            requestHandlers: {
+              "openclawId.enrollment.pending": async () => ({ pending: device }),
+              "openclawId.enrollment.approve": async () => {
+                await confirmed.promise;
+                return { ok: true };
+              },
+            },
+          },
+        );
+        await page.goto(new URL("new", suite.server.baseUrl).href);
+        await page.waitForFunction(() => window.openclawControlUi?.snapshot().ready);
+        await page.locator("openclaw-app-sidebar:visible .sidebar-identity-card").click();
+        await page.locator('[data-value="openclaw-id:enroll"]').click();
+        const dialog = page.getByRole("dialog", { name: "Approve another device" });
+        await dialog.getByText(device.code).waitFor();
+        await dialog.getByRole("checkbox", { name: /same code/ }).check();
+        await dialog.getByRole("button", { name: "Approve device", exact: true }).click();
+        await dialog.getByText("Waiting for the new device to confirm", { exact: false }).waitFor();
+        expect(await dialog.getByRole("alert").count()).toBe(0);
+        expect(await dialog.getByRole("button", { name: "Refresh" }).isDisabled()).toBe(true);
+        if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
+          await page.screenshot({
+            path: `${suite.artifactDir}/owner-first-waiting.png`,
+            animations: "disabled",
+          });
+        }
+        confirmed.resolve();
+        await dialog.getByText("Device approved", { exact: false }).waitFor();
+      },
+    );
+  });
 });

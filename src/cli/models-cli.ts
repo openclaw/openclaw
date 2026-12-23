@@ -116,10 +116,10 @@ export function runAuthModelCommand<T extends object>(
     const pasteApiKey = command.name() === "paste-api-key";
     const listProfiles = command.name() === "list";
     const orderGet = command.name() === "get" && command.parent?.name() === "order";
-    const { provider, profileId, json } = command.opts<{
+    const json = "json" in opts && opts.json === true;
+    const { provider, profileId } = command.opts<{
       provider?: string;
       profileId?: string;
-      json?: boolean;
     }>();
     const requestedProfileId = profileId?.trim() || undefined;
     const result = await runWithLocalStateOwner<ModelsAuthSetApiKeyResult | void>({

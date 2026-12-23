@@ -127,7 +127,7 @@ export function ProviderCatalog(props: {
               const summary = createMemo(() =>
                 waysIn(
                   provider(),
-                  [provider().id, ...provider().authProviders].some((id) =>
+                  provider().authProviders.some((id) =>
                     props.connected.has(canonicalModelAuthProviderId(id)),
                   ),
                 ),

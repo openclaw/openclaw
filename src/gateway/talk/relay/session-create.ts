@@ -275,6 +275,7 @@ export function createTalkRealtimeRelaySession(
         if (!outputTurnId) {
           return;
         }
+        const outputAudioTargetMs = bridgeRef.current?.bridge.outputAudioTargetMs;
         for (let offset = 0; offset < audio.byteLength; offset += RELAY_OUTPUT_AUDIO_FRAME_BYTES) {
           const frame = audio.subarray(
             offset,
@@ -285,6 +286,7 @@ export function createTalkRealtimeRelaySession(
             {
               type: "audio",
               audioBase64: frame.toString("base64"),
+              ...(outputAudioTargetMs !== undefined ? { outputAudioTargetMs } : {}),
               ...(currentOutputItemId ? { itemId: currentOutputItemId } : {}),
               ...(outputOwnership.responseId ? { responseId: outputOwnership.responseId } : {}),
             },

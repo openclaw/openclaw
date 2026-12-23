@@ -7,6 +7,7 @@ import {
   formatProviderCyberPolicyText,
 } from "./assistant-error-format.js";
 import { resolveProviderFailureNotice } from "./provider-failure-notice.js";
+import bundledProviderNames from "./provider-names.generated.js";
 import {
   API_KEY_EXPIRED_ERROR_CODE,
   FREE_TIER_INLINE_TITLE,
@@ -36,6 +37,20 @@ type RequestFailureCopy = ProviderRunFailurePresentation & {
   legacyTitle?: string;
   legacyDescription?: string;
 };
+
+export function refusedProviderRoutePresentation(
+  provider: unknown,
+): RunFailurePresentation | undefined {
+  const names: Readonly<Record<string, string>> = bundledProviderNames;
+  if (typeof provider !== "string" || !Object.hasOwn(names, provider)) {
+    return undefined;
+  }
+  return {
+    title: `${names[provider]} isn’t responding.`,
+    description: "Check that it’s running.",
+    recoveries: ["retry"],
+  };
+}
 
 export const ERROR_DETAILS_HINT =
   "For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow` in your terminal.";
@@ -190,6 +205,12 @@ const REQUEST_FAILURE_COPY: Record<RequestFailureId, RequestFailureCopy> = {
   },
   free_tier_client_restricted: {
     title: FREE_TIER_INLINE_TITLE,
+  },
+  persistent_chain_lost: {
+    title: "Persistent lost the response chain",
+    description:
+      "OpenClaw couldn't match this step to the previous response. Try again to check completed actions and continue from there.",
+    recoveries: ["retry"],
   },
   item_conflict: {
     title: "Conversation state unavailable",

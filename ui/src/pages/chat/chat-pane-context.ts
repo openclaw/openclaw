@@ -1,4 +1,5 @@
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { pendingReconnectDispatch, pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { resolveControlUiAuthToken } from "../../app/control-ui-auth.ts";
 import type { ExecApprovalDecision } from "../../app/exec-approval.ts";
@@ -416,6 +417,7 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       state.chatSessionApprovalQueue = [];
       state.chatSessionApprovalReplay = undefined;
       state.guardianNotices = [];
+      state.pendingHistoryNotice = null;
       state.chatContextHandoff = null;
       state.providerPolicyNotice = null;
       this.resetSessionPullRequests();
@@ -563,6 +565,8 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       resetToolStream(state, { preserveStreamSegments: state.chatRunId !== null });
       return;
     }
+    const dispatch = snapshot.client && pendingReconnectDispatch(snapshot.client);
+    const release = dispatch?.owner === this ? dispatch.release : undefined;
     this.refreshSwarmRoster();
     if (
       (this.connectedClient !== snapshot.client || (sourceChanged && catalogRouteKey)) &&
@@ -578,6 +582,13 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
         state.connected;
       const finishStartup = async () => {
         if (!clientIsCurrent()) {
+          return;
+        }
+        const reply = pendingReconnectReply(startupClient);
+        if (
+          reply &&
+          (!(await reply) || !clientIsCurrent() || state.sessionKey !== startupSessionKey)
+        ) {
           return;
         }
         const agentsList = await this.context.agents.ensureList();
@@ -612,6 +623,14 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
         deferBranches: true,
         historyLoad: resumedHistory,
       });
+      if (release) {
+        const resumeIfBlocked = () => {
+          if (!startupClient.recoveryScopeReady) {
+            release();
+          }
+        };
+        void historyRefresh.then(resumeIfBlocked, resumeIfBlocked);
+      }
       this.deferSessionHydrationUntilTranscript(
         startupSessionKey,
         historyRefresh.then(() => getChatHistoryLoadState(state).phase === "committed"),
@@ -628,7 +647,12 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
     }
     if (resumeOutboxes && !catalogRouteKey) {
       this.chatState.composerPersistence.persistChangedState();
-      void resumeStoredChatOutboxes(state);
+      const resumed = resumeStoredChatOutboxes(state);
+      if (release) {
+        void resumed.then(release, release);
+      }
+    } else if (clientChanged && (!readsAvailable || !snapshot.hello?.auth?.recoveryScope)) {
+      release?.();
     }
     this.reconcileWaitingApprovalSnapshot();
     this.renewPresentedChatBranches();

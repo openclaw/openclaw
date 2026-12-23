@@ -408,6 +408,7 @@ export function attachGatewayUpgradeHandler(opts: {
       if (requestPath === NODE_DESKTOP_ATTACH_PATH || requestPath === NODE_PORTAL_ATTACH_PATH) {
         const context = opts.getGatewayRequestContext?.();
         if (
+          !gatewaySubsystems.nodes ||
           (requestPath === NODE_PORTAL_ATTACH_PATH && !gatewaySubsystems.portals) ||
           !opts.nodeDesktopStreamBroker ||
           !context
