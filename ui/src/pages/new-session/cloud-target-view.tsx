@@ -152,15 +152,6 @@ function holdCardSize(content: HTMLElement) {
   card.style.minHeight = `${height}px`;
 }
 
-const resetCardSizeOnOpen = () =>
-  elementRef((tooltip: HTMLElement) =>
-    listen(tooltip, "overlay-show", () => {
-      const card = tooltip.querySelector<HTMLElement>(".new-session-page__environment-card");
-      card?.style.removeProperty("min-width");
-      card?.style.removeProperty("min-height");
-    }),
-  );
-
 function UnavailableReason(props: {
   reason: string;
   item: Pick<NativeSessionMenuItem, "remediation" | "updateStatus" | "onUpdate">;
@@ -220,7 +211,13 @@ export function SessionMenuItem(props: {
 }) {
   const optionRef = pickerOptionRef();
   const guidance = createHostedReasonScroll();
-  const cardSizeRef = resetCardSizeOnOpen();
+  let cardElement: HTMLDivElement | undefined;
+  const cardSizeRef = elementRef((tooltip: HTMLElement) =>
+    listen(tooltip, "overlay-show", () => {
+      cardElement?.style.removeProperty("min-width");
+      cardElement?.style.removeProperty("min-height");
+    }),
+  );
   let rowElement: HTMLButtonElement | undefined;
   const unavailableReason = () =>
     props.item.disabled ? props.item.title || props.item.description : undefined;
@@ -317,7 +314,11 @@ export function SessionMenuItem(props: {
               </button>
             ) : undefined}
           </div>
-          <div slot="content" class="new-session-page__environment-card">
+          <div
+            slot="content"
+            class="new-session-page__environment-card"
+            ref={(element) => (cardElement = element)}
+          >
             {accessibilityHints() ? <span hidden>{accessibilityHints()}, </span> : undefined}
             {unavailableReason() ? (
               <span
