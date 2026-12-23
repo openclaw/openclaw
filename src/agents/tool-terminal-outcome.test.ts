@@ -617,6 +617,131 @@ describe("tool terminal outcome observer", () => {
     expect(payloads[0]).toMatchObject({ isError: true });
   });
 
+  it("clears a failed message read once later work succeeds in a quiet cron run", () => {
+    const observe = createToolTerminalObserver("run-recovered-message-read");
+    observe(
+      failed("message", "Message action read not supported for channel whatsapp.", {
+        arguments: { action: "read", channel: "whatsapp", target: "+15555550123" },
+        executionStarted: true,
+      }),
+    );
+    const { lastToolError } = observe({
+      toolName: "read",
+      arguments: { path: "notes.md" },
+      executionStarted: true,
+      outcome: "success",
+    });
+    const payloads = buildPayloads({
+      isCronTrigger: true,
+      assistantTexts: ["NO_REPLY"],
+      lastToolError,
+    });
+    expect(payloads).toEqual([]);
+    expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(false);
+  });
+
+  it("keeps a failed message send after later work in a quiet cron run", () => {
+    const observe = createToolTerminalObserver("run-kept-message-send");
+    observe(
+      failed("message", "Message action send rejected.", {
+        arguments: { action: "send", channel: "whatsapp", target: "+15555550123" },
+        executionStarted: true,
+      }),
+    );
+    const { lastToolError } = observe({
+      toolName: "read",
+      arguments: { path: "notes.md" },
+      executionStarted: true,
+      outcome: "success",
+    });
+    const payloads = buildPayloads({
+      isCronTrigger: true,
+      assistantTexts: ["NO_REPLY"],
+      lastToolError,
+    });
+    expect(payloads.map((payload) => payload.text)).toEqual(["⚠️ Message failed"]);
+    expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(true);
+  });
+
+  it("classifies a tracked message read from its adjusted arguments", () => {
+    const runId = "run-recovered-message-read-tracked";
+    const toolCallId = "call-message-read-tracked";
+    recordToolExecutionStarted(toolCallId, runId);
+    recordAdjustedParamsForToolCall(
+      toolCallId,
+      { action: "read", channel: "whatsapp", target: "+15555550123" },
+      runId,
+    );
+    const observe = createToolTerminalObserver(runId);
+    const failedRead = observe({
+      toolCallId,
+      toolName: "message",
+      arguments: { action: "send", channel: "whatsapp", target: "+15555550123" },
+      outcome: "failure",
+      failure: {
+        error: "Message action read not supported for channel whatsapp.",
+        executionStarted: false,
+      },
+    });
+    expect(failedRead.lastToolError).toMatchObject({
+      error: "Message action read not supported for channel whatsapp.",
+      executionStarted: true,
+      mutatingAction: false,
+    });
+    expect(
+      observe({ toolName: "read", arguments: { path: "notes.md" }, outcome: "success" })
+        .lastToolError,
+    ).toBeUndefined();
+  });
+
+  it("keeps a failed browser snapshot after read, since snapshot can open a tab", () => {
+    const observe = createToolTerminalObserver("run-kept-browser-snapshot");
+    observe(
+      failed("browser", "page frame not found", {
+        arguments: { action: "snapshot" },
+        executionStarted: true,
+      }),
+    );
+    expect(
+      observe({ toolName: "read", arguments: {}, outcome: "success", executionStarted: true })
+        .lastToolError,
+    ).toMatchObject({ error: "page frame not found" });
+    expect(
+      observe({
+        toolName: "browser",
+        arguments: { action: "snapshot" },
+        outcome: "success",
+        executionStarted: true,
+      }).lastToolError,
+    ).toBeUndefined();
+  });
+
+  it.each([
+    ["message", { action: "delete", channel: "whatsapp", target: "+15555550123" }],
+    ["process", { action: "kill", sessionId: "session-1" }],
+  ] as const)("keeps a failed mutating %s action after later work succeeds", (toolName, args) => {
+    const observe = createToolTerminalObserver(`run-kept-${toolName}`);
+    observe(failed(toolName, "failed", { arguments: args, executionStarted: true }));
+    expect(
+      observe({ toolName: "read", arguments: {}, outcome: "success", executionStarted: true })
+        .lastToolError,
+    ).toMatchObject({ error: "failed" });
+  });
+
+  it("keeps a failed native MCP call after read when its write effect is unknown", () => {
+    const observe = createToolTerminalObserver("run-kept-native-mcp");
+    observe(
+      failed("tracker.create_ticket", "Ticket was not created", {
+        arguments: { title: "Restock" },
+        executionStarted: true,
+        nativeMutation: { mutatingAction: false, replaySafe: false },
+      }),
+    );
+    expect(observe({ toolName: "read", outcome: "success" }).lastToolError).toMatchObject({
+      error: "Ticket was not created",
+    });
+  });
+
   it.each(["write", "exec"])("clears a read-only failure once %s runs and succeeds", (next) => {
     const observe = createToolTerminalObserver(`run-recovered-${next}`);
     observe(failed("read", "File not found"));
