@@ -224,6 +224,7 @@ export async function runSetupModelAuthStep(params: {
       break;
     }
 
+    const previous = { nextConfig, authProfiles, persistAuthProfiles };
     nextConfig = replacementBaseConfig;
     authProfiles = [];
     persistAuthProfiles = async () => {};
@@ -333,12 +334,12 @@ export async function runSetupModelAuthStep(params: {
           },
         });
       if (authChoiceFromPrompt) {
-        // Back on the provider's first question returns to the provider picker.
         const outcome = await runWizardStepWithBackFromFirstPrompt(
           prompter,
           async (authPrompter, lockBack) => await prepare(authPrompter, async () => lockBack()),
         );
         if (outcome.status === "back") {
+          ({ nextConfig, authProfiles, persistAuthProfiles } = previous);
           continue;
         }
         authResult = outcome.value;
