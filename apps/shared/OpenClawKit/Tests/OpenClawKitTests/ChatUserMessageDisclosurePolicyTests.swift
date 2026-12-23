@@ -48,13 +48,20 @@ struct ChatUserMessageDisclosurePolicyTests {
         #expect(preview.utf16.count <= 1400)
         let prefix = try #require(ChatUserMessageDisclosurePolicy.prefix(text))
         #expect(ChatMarkdownPreprocessor.accessibleExcerpt(prefix, from: preview) ==
-            "[Trail](https://example.org/ \"\(title)\")")
+            "[Trail](<https://example.org/>)")
     }
 
     @Test func `accessible links keep destinations defined beyond the visible excerpt`() {
         let prefix = "[Trail][route] is open"
         let text = prefix + " past the ridge.\n\n[route]: https://example.org/trail"
         #expect(ChatMarkdownPreprocessor.accessibleExcerpt(prefix, from: text) ==
-            "[Trail](https://example.org/trail) is open")
+            "[Trail](<https://example.org/trail>) is open")
+    }
+
+    @Test func `accessible links keep parentheses and omit clipped label text`() {
+        let prefix = "[Guide][route] and [visible"
+        let text = prefix + " hidden](https://example.org/)\n\n[route]: <https://example.org/a)b>"
+        #expect(ChatMarkdownPreprocessor.accessibleExcerpt(prefix, from: text) ==
+            "[Guide](<https://example.org/a)b>) and [visible](<https://example.org/>)")
     }
 }

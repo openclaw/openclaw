@@ -115,7 +115,19 @@ enum ChatMarkdownPreprocessor {
             {
                 result += candidate[cursor..<range.lowerBound]
                 let raw = candidate[range]
-                result += raw.hasSuffix("]") ? link.format() : String(raw)
+                if let destination = link.destination, raw.hasSuffix("]") || range.upperBound > boundary {
+                    let visible = candidate[range.lowerBound..<min(range.upperBound, boundary)].dropFirst()
+                    let labelEnd = link.children.compactMap { $0.range.flatMap { source.range(for: $0) } }.last?
+                        .upperBound
+                    let label = (labelEnd ?? range.upperBound) <= boundary ? link.plainText : String(visible)
+                    let target = destination.replacingOccurrences(of: "\\", with: "\\\\")
+                        .replacingOccurrences(of: "&", with: "&amp;")
+                        .replacingOccurrences(of: "<", with: "\\<")
+                        .replacingOccurrences(of: ">", with: "\\>")
+                    result += "[\(self.markdownEscapedLiteral(label))](<\(target)>)"
+                } else {
+                    result += raw
+                }
                 cursor = range.upperBound
                 return
             }

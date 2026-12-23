@@ -827,6 +827,7 @@ private struct ChatPreviewFade: ViewModifier {
     let isCollapsed: Bool
     let lineLimit: Int?
     let sourceHeight: CGFloat?
+    let hasPartialTail: Bool
     @Binding var fits: Bool
 
     @ScaledMetric(relativeTo: .body) private var expectedHeight: CGFloat = 40
@@ -876,7 +877,8 @@ private struct ChatPreviewFade: ViewModifier {
         if let lineLimit {
             return lines.prefix(lineLimit).last ?? 0...min(height, self.expectedHeight)
         }
-        let bottom = min(self.sourceHeight ?? height, height)
+        let limit = self.hasPartialTail && lines.count > 1 ? lines[lines.count - 2].upperBound : height
+        let bottom = min(self.sourceHeight ?? height, limit)
         if let last = lines.last(where: { ($0.lowerBound + $0.upperBound) / 2 <= bottom }),
            bottom - last.upperBound < last.upperBound - last.lowerBound
         {
@@ -1181,6 +1183,8 @@ extension ChatMessageBubble {
                 isCollapsed: collapsed,
                 lineLimit: self.isForwardedRun ? ChatUserMessageDisclosurePolicy.forwardedLineLimit : nil,
                 sourceHeight: self.isForwardedRun ? nil : self.sourceHeight,
+                hasPartialTail: collapsed && shown != text &&
+                    shown.utf16.count == ChatUserMessageDisclosurePolicy.collapsedCharacterLimit * 2,
                 fits: Binding(get: { fits }, set: { self.previewFits = $0 })))
         if collapsed, !self.isForwardedRun, let prefix = ChatUserMessageDisclosurePolicy.prefix(text) {
             let excerpt = self.messageMarkdown(prefix, textColor: textColor, includeMentions: false)
