@@ -5,7 +5,11 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { defaultRuntime } from "../../runtime.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
 import { getSandboxBackendManager, usesSandboxRuntimeReservations } from "./backend.js";
-import { stopCachedBrowserBridgesForContainer } from "./browser-bridges.js";
+import {
+  BROWSER_BRIDGES,
+  stopCachedBrowserBridge,
+  stopCachedBrowserBridgesForContainer,
+} from "./browser-bridges.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
 import { SandboxContainerEngineNotFoundError } from "./container-engine.js";
 import { withSandboxContainerLifecycle } from "./container-lifecycle.js";
@@ -337,6 +341,19 @@ async function pruneSandboxes(
 ) {
   using phases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.prune.import");
   try {
+    for (const [key, cached] of BROWSER_BRIDGES) {
+      if (typeof key === "string" || !key.disposed) {
+        continue;
+      }
+      try {
+        await stopCachedBrowserBridge(key, cached, assertCurrent);
+      } catch (error) {
+        assertCurrent?.();
+        defaultRuntime.error?.(
+          `Sandbox browser bridge cleanup failed: ${formatErrorMessage(error)}`,
+        );
+      }
+    }
     const currentConfig = config ?? getRuntimeConfig();
     const { recoverSandboxPersistentExecOrphans } = await import("./persistent-exec.js");
     const { entries } = await readRegistry();
