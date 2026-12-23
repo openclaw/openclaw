@@ -153,9 +153,9 @@ export async function installGatewayTerminalCli(params: {
       );
       return;
     }
-    const name = windows ? "openclaw.cmd" : "openclaw";
-    const launcher = path.join(state, "bin", name);
-    const terminal = path.join(home, ".openclaw/bin", name);
+    const executableName = windows ? "openclaw.cmd" : "openclaw";
+    const launcher = path.join(state, "bin", executableName);
+    const terminal = path.join(home, ".openclaw/bin", executableName);
     const existing = await lstatIfExists(launcher);
     const previous = existing?.isFile() ? await snapshot(launcher) : undefined;
     const previousText = previous
