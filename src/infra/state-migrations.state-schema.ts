@@ -51,7 +51,7 @@ export function createStateSchemaMigrationStep(params: {
       if (result.warnings.length > 0) {
         const recovery =
           result.failure instanceof ClientCredentialDatabaseMismatchError
-            ? `Stage the matching trusted full backup with ${ClientCredentialDatabaseMismatchError.restoreCommand}. Stop the Gateway and node hosts. Set OPENCLAW_STATE_DIR to the restored state directory. If you use a separate config or have OPENCLAW_CONFIG_PATH set, point OPENCLAW_CONFIG_PATH to the restored config. Check custom paths against manifest.json, then run openclaw doctor.`
+            ? ClientCredentialDatabaseMismatchError.recovery
             : SCHEMA_RECOVERY;
         return { ...result, notices: [recovery] };
       }

@@ -38,13 +38,15 @@ export class ClientCredentialMigrationRequiredError extends StartupMaintenanceRe
 }
 
 export class ClientCredentialDatabaseMismatchError extends ClientCredentialMigrationRequiredError {
-  static readonly restoreCommand =
-    "openclaw backup restore <archive.tar.gz> --target <fresh-directory>";
+  static readonly recovery = [
+    "Restore the matching database and local credentials from a trusted full backup into a new directory with openclaw backup restore <archive.tar.gz> --target <fresh-directory>.",
+    "Stop the Gateway and node hosts. Set OPENCLAW_STATE_DIR to the restored state directory.",
+    "If you use a separate config or have OPENCLAW_CONFIG_PATH set, point OPENCLAW_CONFIG_PATH to the restored config.",
+    "Check custom paths against manifest.json, then run openclaw doctor.",
+  ].join(" ");
 
   constructor(reason = "Existing client credentials belong to a previous shared database.") {
-    super(
-      `${reason} Keep the current files. Restore the matching database and local credentials from a trusted full backup into a new directory with ${ClientCredentialDatabaseMismatchError.restoreCommand}.`,
-    );
+    super(`${reason} Keep the current files. ${ClientCredentialDatabaseMismatchError.recovery}`);
   }
 }
 

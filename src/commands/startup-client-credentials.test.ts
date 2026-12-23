@@ -566,9 +566,12 @@ describe("automatic client credential preparation", () => {
         fs.copyFileSync(replacement.shared, fixture.shared);
       }
 
-      await expect(fixture.prepare({ prepareRuntimePins: true })).rejects.toThrow(
+      const refusal = fixture.prepare({ prepareRuntimePins: true });
+      await expect(refusal).rejects.toThrow(
         /Restore the matching database and local credentials from a trusted full backup/,
       );
+      await expect(refusal).rejects.toThrow("OPENCLAW_STATE_DIR to the restored state directory");
+      await expect(refusal).rejects.toThrow("OPENCLAW_CONFIG_PATH to the restored config");
       expect(fs.readFileSync(fixture.local)).toEqual(bytes);
       if (state !== "empty" && state !== "replaced") {
         expect(fs.existsSync(fixture.shared)).toBe(false);
