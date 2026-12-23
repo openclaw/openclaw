@@ -154,6 +154,7 @@ export async function handleChatAbortRequestWithLifecycle(
   const prepareAbortSession = (key = canonicalAbortSessionKey, agentId = abortAgentId) =>
     prepareChatAbortSessionSnapshot({
       excludeInternalEffects: true,
+      pointRead: lifecycle.pointRead,
       cfg: abortCfg,
       key,
       agentId,

@@ -236,6 +236,8 @@ it("Stop without clearQueued ends the active turn and keeps queued input", async
 it.each([
   { caller: "narrow", incarnation: "current", scopes: ["operator.sessions.write"] },
   { caller: "narrow", incarnation: "replaced", scopes: ["operator.sessions.write"] },
+  { caller: "nonowner", incarnation: "current", scopes: ["operator.sessions.write"] },
+  { caller: "revoked", incarnation: "current", scopes: ["operator.sessions.write"] },
   { caller: "ordinary", incarnation: "current", scopes: ["operator.read", "operator.write"] },
   {
     caller: "admin",
@@ -243,7 +245,7 @@ it.each([
     scopes: ["operator.read", "operator.write", "operator.admin"],
   },
 ] as const)(
-  "checks the $incarnation resident incarnation for the $caller browser without waiting on session store discovery",
+  "checks the $incarnation resident incarnation for the $caller browser while the ordinary session store pool is held",
   async ({ caller, incarnation, scopes }) => {
     const fixture = await setup({}, scopes);
     const cfg = fixture.context.getRuntimeConfig();
@@ -268,12 +270,20 @@ it.each([
       databaseBirthtime: expect.any(String),
     });
     const context = bindSessionRowProjection(fixture.context, () => projection);
-    const client = Object.assign(createOperatorWsClient(), fixture.client);
+    const authority = new AbortController();
+    const client = Object.assign(
+      createOperatorWsClient(),
+      caller === "nonowner" ? roleClient("view", "other-stop-requester") : fixture.client,
+    );
     client.connect.scopes = [...scopes];
     client.internal = {
       ...client.internal,
       authenticatedOperator: true,
       authenticatedControlUi: true,
+      operatorAccessAuthority: {
+        signal: authority.signal,
+        assertCurrent: () => authority.signal.throwIfAborted(),
+      },
       ...(caller === "admin" ? { controlUiAdmin: true as const } : {}),
     };
     expect(client.preparedSessionProfile?.profileId).toBe(
@@ -285,7 +295,12 @@ it.each([
       buildRequestContext: () => context,
       extraHandlers: {
         "sessions.abort": (options) => {
-          expect(captureChatAbortAuthority(options).narrow).toBe(caller === "narrow");
+          expect(captureChatAbortAuthority(options).narrow).toBe(
+            scopes.some((value) => value === "operator.sessions.write"),
+          );
+          if (caller === "revoked") {
+            authority.abort(new Error("Fixture access revoked"));
+          }
           phase = "handler";
           if (incarnation === "replaced") {
             replaceSessionEntrySync(scope, {
@@ -297,41 +312,70 @@ it.each([
         },
       },
     });
-    const gates = {
-      ordinary: createEnteredGate(),
-      admission: createEnteredGate(),
-      handler: createEnteredGate(),
-    };
-    const ordinaryInventory = { storePath: resident.storePath };
-    const reads: string[] = [];
-    const original = sessionWorker.prepareSessionStoreCandidatesInWorker;
-    using hold = vi
-      .spyOn(sessionWorker, "prepareSessionStoreCandidatesInWorker")
-      .mockImplementation(async (...args) => {
-        const result = await original(...args);
-        if (args[0] === ordinaryInventory) {
-          await gates.ordinary.wait();
-        } else if (!aborted(fixture.active)) {
-          reads.push(phase);
-          await gates[phase].wait();
+    const ordinaryGate = createEnteredGate();
+    const blocked = createEnteredGate();
+    const signalled = Promise.withResolvers<void>();
+    fixture.active.input.abortSignal.addEventListener("abort", () => signalled.resolve(), {
+      once: true,
+    });
+    const { pool } = sessionWorker.sessionStoreLane;
+    const run = pool.run.bind(pool);
+    let ordinaryStarted = false;
+    let ordinaryDone = false;
+    using hold = vi.spyOn(pool, "run").mockImplementation(async (input, options) => {
+      if (!options?.pointRead) {
+        if (!ordinaryStarted) {
+          ordinaryStarted = true;
+          await ordinaryGate.wait();
+        } else {
+          await blocked.wait();
         }
-        return result;
-      });
+      }
+      return run(input, options);
+    });
     void hold;
-    const ordinary = sessionWorker.prepareSessionStoreCandidatesInWorker(ordinaryInventory);
-    await gates.ordinary.waitForEntry(ordinary, "ordinary inventory did not reach its hold");
+    using preparations = vi.spyOn(sessionWorker, "prepareSessionStoreCandidatesInWorker");
+    const ordinary = sessionWorker
+      .prepareSessionStoreCandidatesInWorker({ storePath: resident.storePath })
+      .then(() => {
+        ordinaryDone = true;
+      });
+    await ordinaryGate.waitForEntry(ordinary, "ordinary inventory did not enter the pool");
+    preparations.mockClear();
     const done = harness.dispatcher.dispatch(
       requestFrame("stop", "sessions.abort", { key, userInitiated: true }),
       client,
     );
-    const stop = harness.awaitResponseFrame("stop");
     try {
-      await Promise.race([stop, gates.admission.entered, gates.handler.entered]);
-      gates.admission.release();
-      await Promise.race([stop, gates.handler.entered]);
-      gates.handler.release();
-      const response = await stop;
-      expect(reads).toEqual([]);
+      const outcome = await Promise.race([
+        done.then(() => "settled"),
+        signalled.promise.then(() => "signalled"),
+        blocked.entered.then(() => "blocked"),
+      ]);
+      expect(outcome).not.toBe("blocked");
+      expect(ordinaryDone).toBe(false);
+      expect(preparations).not.toHaveBeenCalled();
+      expect(aborted(fixture.queued)).toBe(false);
+      expect(getRpcSource("queued")).toBe(fixture.queued);
+      if (caller === "revoked") {
+        expect(phase).toBe("handler");
+        expect(aborted(fixture.active)).toBe(false);
+        expect(client.invalidated).toBe(true);
+        return;
+      }
+      if (incarnation === "current" && caller !== "nonowner") {
+        expect(aborted(fixture.active)).toBe(true);
+      }
+      blocked.release();
+      ordinaryGate.release();
+      const response = await harness.awaitResponseFrame("stop");
+      if (caller === "nonowner") {
+        expect(phase).toBe("admission");
+        expect(response.ok).toBe(false);
+        expect(response.error?.code).toBe("INVALID_REQUEST");
+        expect(aborted(fixture.active)).toBe(false);
+        return;
+      }
       if (incarnation === "replaced") {
         expect(response.ok).toBe(false);
         expect(response.error?.message).toMatch(/session changed/i);
@@ -347,9 +391,8 @@ it.each([
       expect(aborted(fixture.active)).toBe(true);
       expect(aborted(fixture.queued)).toBe(false);
     } finally {
-      gates.ordinary.release();
-      gates.admission.release();
-      gates.handler.release();
+      ordinaryGate.release();
+      blocked.release();
       await Promise.all([done, ordinary]);
     }
   },

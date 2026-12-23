@@ -289,6 +289,7 @@ export async function withGatewaySessionStoreTarget<T>(
   > & {
     includeMembership?: boolean;
     ordered?: boolean;
+    pointRead?: true;
     relatedKeys?: ReadonlyArray<
       Pick<GatewaySessionStoreLookupParams, "key" | "agentId" | "preserveQualifiedAddress">
     >;
@@ -354,12 +355,22 @@ export async function withGatewaySessionStoreTarget<T>(
     ],
     params.env,
   );
+  const pointRead = related.length === 0 ? params.pointRead : undefined;
   const inventory = {
-    ...(await prepareSessionStorePointInventory(capturedInventory, { captureIdentity: false })),
+    ...(await prepareSessionStorePointInventory(capturedInventory, {
+      captureIdentity: false,
+      pointRead,
+    })),
     config: capturedInventory.config,
     env: capturedInventory.env,
   };
-  const inventoryRead = prepareSessionStoreTargetInventoryRead(inventory);
+  const inventoryRead = prepareSessionStoreTargetInventoryRead(
+    inventory,
+    undefined,
+    undefined,
+    undefined,
+    pointRead,
+  );
   return inventoryRead.withRead(async (sources, assertDiscoveryCurrent) => {
     const targetDiscoveryCache: GatewaySessionStoreDiscoveryCache = new Map();
     for (const source of sources.agents) {
@@ -427,6 +438,7 @@ export async function withGatewaySessionStoreTarget<T>(
                   : params.projection === "list"
                     ? []
                     : undefined,
+              pointRead,
               includeMembers: params.includeMembership,
               includeAuthorization: true,
               env: inventory.env,

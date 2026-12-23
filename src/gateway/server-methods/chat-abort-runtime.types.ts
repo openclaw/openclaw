@@ -52,6 +52,7 @@ export type ChatSessionAbortResult = {
 };
 
 export type ChatAbortLifecycle = {
+  pointRead?: true;
   onExactRunAborted?: (runId: string) => void;
   onDescendantsCancelled?: (
     result: NonNullable<Awaited<ReturnType<typeof abortControlledSubagents>>>,
