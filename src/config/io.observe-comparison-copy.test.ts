@@ -143,6 +143,16 @@ describe("config comparison copy without recorded history", () => {
     }
   });
 
+  it("never points to a backup that a write has replaced with the shrunk file", async () => {
+    const { configPath, deps, io } = fixture({ bak: largeRaw });
+    const writer = createConfigIO({ ...deps, observe: false });
+    for (const port of [19001, 19002]) {
+      await writer.writeConfigFile({ gateway: { mode: "local", port } });
+      expect(await io.readConfigShrinkNotice(await writer.readConfigFileSnapshot())).toBeNull();
+    }
+    expect(fs.readFileSync(`${configPath}.bak.2`, "utf8")).toBe(largeRaw);
+  });
+
   it("records nothing for a refused write", async () => {
     const { configPath, deps } = fixture({ active: largeRaw, lastGood: largeRaw });
     const writer = createConfigIO({ ...deps, observe: false });
