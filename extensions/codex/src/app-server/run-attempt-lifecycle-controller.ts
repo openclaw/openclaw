@@ -9,9 +9,11 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { readCodexNotificationItem, readRawResponseToolCallId } from "./attempt-notifications.js";
 import { itemName } from "./event-projector-items.js";
-import type {
-  CodexNativeSubagentDeliveryReceipts,
-  NativeWaitDecision,
+import {
+  recordNativeWaitResults,
+  type CodexNativeSubagentDeliveryReceipts,
+  type NativeWaitDecision,
+  type NativeWaitGroup,
 } from "./native-subagent-delivery-receipts.js";
 import { readCodexNativeSubagentNotification } from "./native-subagent-notification.js";
 import {
@@ -65,6 +67,7 @@ export function createCodexAttemptLifecycleController(
       string,
       { direct: boolean; result?: TerminalToolRelease; wait?: NativeWaitDecision; yieldCall?: true }
     >;
+    group?: NativeWaitGroup;
     refreshers?: Map<CodexNativeSubagentDeliveryReceipts, () => void>;
     rewritten?: boolean;
   };
@@ -75,8 +78,6 @@ export function createCodexAttemptLifecycleController(
   >();
   const hasYield = (response: ModelResponse) =>
     [...response.calls.values()].some((call) => call.yieldCall);
-  const decisions = (response: ModelResponse) =>
-    [...response.calls.values()].flatMap((call) => (call.wait ? [call.wait] : []));
   const refreshReceipts = (response: ModelResponse) => {
     for (const refresh of response.refreshers?.values() ?? []) {
       refresh();
@@ -95,22 +96,25 @@ export function createCodexAttemptLifecycleController(
     const response = modelResponse;
     const previous = waitCallId ? pairedWaits.get(waitCallId) : undefined;
     if (previous?.threadId === threadId && previous.turnId === turnId) {
-      return [previous.decision];
+      return { open: false, waits: [previous.decision] };
     }
     if (!response || response.threadId !== threadId || response.turnId !== turnId) {
       return undefined;
     }
     const wait = waitCallId ? response.calls.get(waitCallId)?.wait : undefined;
-    const candidates = waitCallId ? (wait ? [wait] : []) : decisions(response);
-    if (candidates.some((w) => w.state === "pending")) {
+    const group = waitCallId ? (wait ? { open: false, waits: [wait] } : undefined) : response.group;
+    if (group?.open || group?.waits.some((w) => w.state === "pending")) {
       (response.refreshers ??= new Map()).set(tracker, refresh);
     }
-    return candidates;
+    return group;
   };
   const finishWaits = (
     response: ModelResponse,
     decision: "unpaired" | "advanced" | "unobserved",
   ) => {
+    if (response.group) {
+      response.group.open = false;
+    }
     const yieldedCalls = [...response.calls.values()].filter((c) => c.yieldCall);
     const advanced =
       decision === "advanced" &&
@@ -298,7 +302,7 @@ export function createCodexAttemptLifecycleController(
       prompt.context.attemptTools.toolState.yieldDetected
     ) {
       acceptedYield = value;
-      if (modelResponse?.calls.has(value.call.callId)) {
+      if (modelResponse?.closed && modelResponse.calls.has(value.call.callId)) {
         finishWaits(modelResponse, "unobserved");
       }
     }
@@ -367,8 +371,7 @@ export function createCodexAttemptLifecycleController(
       ) {
         if (notification.method === "item/completed") {
           const { receipts } = readCodexNativeSubagentNotification(notification);
-          wait.results = new Map(receipts.map((r) => [r.agentPath, r.result]));
-          wait.targets = new Set(wait.results.keys());
+          recordNativeWaitResults(wait, receipts);
         } else if (item.receiverThreadIds.length) {
           wait.targets = new Set(
             item.receiverThreadIds.filter((v): v is string => typeof v === "string"),
@@ -416,8 +419,15 @@ export function createCodexAttemptLifecycleController(
         modelResponse = { threadId, turnId, closed: false, calls: new Map() };
       }
       modelResponse.closed = true;
+      if (modelResponse.group) {
+        modelResponse.group.open = false;
+      }
       if (!hasYield(modelResponse)) {
         finishWaits(modelResponse, "unpaired");
+      } else if (acceptedYield && modelResponse.calls.has(acceptedYield.call.callId)) {
+        finishWaits(modelResponse, "unobserved");
+      } else {
+        refreshReceipts(modelResponse);
       }
       scheduleTerminalDynamicToolReleaseCheck();
       return;
@@ -457,16 +467,23 @@ export function createCodexAttemptLifecycleController(
       modelResponse = { threadId, turnId, closed: false, calls: new Map() };
     }
     if (callId && !modelResponse.calls.has(callId)) {
+      const yieldCall =
+        item.type === "function_call" &&
+        (item.name === "sessions_yield" || item.name === "openclaw_sessions_yield");
+      const wait: NativeWaitDecision | undefined =
+        item.type === "function_call" && item.name === "wait_agent"
+          ? { state: "pending", targets: readWaitTargets(item.arguments) }
+          : undefined;
+      if (yieldCall || wait) {
+        const group = (modelResponse.group ??= { open: true, waits: [] });
+        if (wait && group.open) {
+          group.waits.push(wait);
+        }
+      }
       modelResponse.calls.set(callId, {
         direct: item.namespace === CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE,
-        ...(item.type === "function_call" &&
-          (item.name === "sessions_yield" || item.name === "openclaw_sessions_yield") && {
-            yieldCall: true as const,
-          }),
-        ...(item.type === "function_call" &&
-          item.name === "wait_agent" && {
-            wait: { state: "pending" as const, targets: readWaitTargets(item.arguments) },
-          }),
+        yieldCall: yieldCall || undefined,
+        wait,
       });
     }
   };
@@ -578,7 +595,10 @@ export function createCodexAttemptLifecycleController(
     [Symbol.dispose]() {
       prompt.context.attemptTools.toolState.captureNativeWaitDecisions = undefined;
       if (modelResponse) {
-        for (const wait of decisions(modelResponse)) {
+        if (modelResponse.group) {
+          modelResponse.group.open = false;
+        }
+        for (const wait of modelResponse.group?.waits ?? []) {
           if (wait.state === "pending") {
             wait.state = "owed";
           }

@@ -15,7 +15,7 @@ import type { CodexInferenceThreadQualification } from "./inference-qualificatio
 import type { NativeSubagentAssignment } from "./native-subagent-assignment.js";
 import type {
   CodexNativeSubagentDeliveryReceipts,
-  NativeWaitDecision,
+  NativeWaitGroup,
 } from "./native-subagent-delivery-receipts.js";
 import type { CodexNativeSubagentHistoryOwner } from "./native-subagent-history-owner.js";
 import type { CodexNativeSubagentCompletion } from "./native-subagent-notification.js";
@@ -103,7 +103,7 @@ export type CaptureNativeWaitDecisions = (
   waitCallId: string | undefined,
   tracker: CodexNativeSubagentDeliveryReceipts,
   refresh: () => void,
-) => readonly NativeWaitDecision[] | undefined;
+) => NativeWaitGroup | undefined;
 
 export type ParentOwner = {
   requestCustody?: NativeRequestCustody;

@@ -49,10 +49,11 @@ export function registerCodexNativeSubagentReceiptAlias<Parent extends ReceiptPa
 export type NativeWaitDecision = {
   state: "pending" | "ordinary" | "observed" | "owed";
   targets?: ReadonlySet<string>;
-  results?: ReadonlyMap<string, string | undefined>;
+  results?: Map<string, string | symbol | undefined>;
   output?: true;
 };
-type ReceiptPolicy = { explicitWait: boolean; waits: readonly NativeWaitDecision[] };
+export type NativeWaitGroup = { open: boolean; waits: NativeWaitDecision[] };
+type ReceiptPolicy = { explicitWait: boolean; group?: NativeWaitGroup };
 type MailClaim = { identity: symbol; wait: NativeWaitDecision };
 
 type Receipt = {
@@ -259,7 +260,11 @@ export class CodexNativeSubagentDeliveryReceipts {
       }
     }
     for (const receipt of this.pending) {
-      for (const wait of receipt.policy?.waits ?? []) {
+      const group = receipt.policy?.group;
+      if (group) {
+        group.open = false;
+      }
+      for (const wait of group?.waits ?? []) {
         if (wait.state === "pending") {
           wait.state = "owed";
         }
@@ -374,11 +379,39 @@ export class CodexNativeSubagentDeliveryReceipts {
     canSettleEarly?: (runId: string) => boolean,
     policy?: ReceiptPolicy,
   ): string[] {
+    const exactWait = policy?.explicitWait ? policy.group?.waits[0] : undefined;
+    if (
+      exactWait &&
+      exactWait.state !== "ordinary" &&
+      receipts.some((receipt) => receipt.result === undefined)
+    ) {
+      recordNativeWaitResults(exactWait, receipts);
+    }
     for (const { id, agentPath, result } of receipts) {
       if (this.seen.has(id)) {
         continue;
       }
       this.seen.add(id);
+      if (
+        result === undefined &&
+        exactWait?.results?.has(agentPath) &&
+        exactWait.results.get(agentPath) === undefined &&
+        exactWait.state !== "ordinary"
+      ) {
+        const matching = [...new Set(this.positions.values())].filter((position) =>
+          position.paths.has(agentPath),
+        );
+        if (matching.length === 1) {
+          const position = matching[0]!;
+          exactWait.results.set(
+            agentPath,
+            (position.identity ??= Symbol("native receipt assignment")),
+          );
+          if (position.outcome?.result !== undefined) {
+            this.claim(agentPath, position.outcome.result, position, exactWait);
+          }
+        }
+      }
       const positions = agentPath.startsWith("/") ? [...this.positions.values()] : undefined;
       const awaitingAlias =
         positions !== undefined && !positions.some((entry) => entry.paths.has(agentPath));
@@ -473,12 +506,27 @@ export class CodexNativeSubagentDeliveryReceipts {
     return this.match();
   }
 
+  private claim(
+    path: string,
+    result: string | undefined,
+    position: ReceiptPosition,
+    wait: NativeWaitDecision,
+  ) {
+    const claims = this.mailClaims.get(path) ?? new Map<string | undefined, MailClaim>();
+    this.mailClaims.set(path, claims);
+    claims.set(result, {
+      identity: (position.identity ??= Symbol("native receipt assignment")),
+      wait,
+    });
+  }
+
   private disposition(receipt: Receipt, position: ReceiptPosition): "confirm" | "hold" | "discard" {
     const policy = receipt.policy;
     if (!policy) {
       return "confirm";
     }
-    if (!policy.waits.length && (policy.explicitWait || !this.mailClaims.size)) {
+    const group = policy.group;
+    if (!group?.open && !group?.waits.length && (policy.explicitWait || !this.mailClaims.size)) {
       return "confirm";
     }
     for (const path of position.paths) {
@@ -486,8 +534,8 @@ export class CodexNativeSubagentDeliveryReceipts {
       if (
         !claim ||
         claim.wait.state === "ordinary" ||
-        waitTarget(claim.wait, position.paths, receipt.result) === false ||
-        (policy.explicitWait && !policy.waits.includes(claim.wait))
+        waitTarget(claim.wait, position.paths, receipt.result, claim.identity) === false ||
+        (policy.explicitWait && !group?.waits.includes(claim.wait))
       ) {
         continue;
       }
@@ -498,24 +546,19 @@ export class CodexNativeSubagentDeliveryReceipts {
         return "hold";
       }
     }
-    let held = false;
-    for (const wait of policy.waits) {
+    let held = Boolean(group?.open);
+    for (const wait of group?.waits ?? []) {
       if (wait.state === "ordinary") {
         continue;
       }
       const target = policy.explicitWait
         ? receipt.agentPath
-        : waitTarget(wait, position.paths, receipt.result);
+        : waitTarget(wait, position.paths, receipt.result, position.identity);
       if (target === false) {
         continue;
       }
       if (target) {
-        const claims = this.mailClaims.get(target) ?? new Map<string | undefined, MailClaim>();
-        this.mailClaims.set(target, claims);
-        claims.set(receipt.result, {
-          identity: (position.identity ??= Symbol("native receipt assignment")),
-          wait,
-        });
+        this.claim(target, receipt.result, position, wait);
       }
       if (wait.state === "owed") {
         return "discard";
@@ -633,7 +676,7 @@ export function observeCodexNativeSubagentDeliveryReceipts<Parent extends Receip
   captureWaits?: (
     tracker: CodexNativeSubagentDeliveryReceipts,
     refresh: () => void,
-  ) => readonly NativeWaitDecision[] | undefined;
+  ) => NativeWaitGroup | undefined;
 }): void {
   const { state, notification, knownChildren, applyReceipts, captureWaits } = params;
   const trackers = new Set([state.deliveryReceipts]);
@@ -650,7 +693,7 @@ export function observeCodexNativeSubagentDeliveryReceipts<Parent extends Receip
         notification.receipts.length
           ? {
               explicitWait: params.explicitWait,
-              waits: captureWaits?.(tracker, () => applyReceipts(tracker.refresh())) ?? [],
+              group: captureWaits?.(tracker, () => applyReceipts(tracker.refresh())),
             }
           : undefined,
       ),
@@ -666,21 +709,42 @@ function receiptResultKey(result: string | undefined): string | undefined {
   return result?.replace(/\s+/g, " ").trim();
 }
 
+export function recordNativeWaitResults(
+  wait: NativeWaitDecision,
+  receipts: CodexNativeSubagentNotification["receipts"],
+) {
+  wait.results = new Map(
+    receipts.map(({ agentPath, result }) => [agentPath, result ?? wait.results?.get(agentPath)]),
+  );
+}
+
 function waitTarget(
   wait: NativeWaitDecision,
   paths: Set<string>,
   result: string | undefined,
+  identity: symbol | undefined,
 ): string | undefined | false {
-  if (!wait.targets) {
+  const receivers = wait.results ?? wait.targets;
+  if (!receivers) {
     return undefined;
   }
   for (const path of paths) {
+    if (!receivers.has(path)) {
+      continue;
+    }
+    if (!wait.results) {
+      return path;
+    }
+    const expected = wait.results.get(path);
     if (
-      wait.targets.has(path) &&
-      (!wait.results ||
-        (wait.results.has(path) && receiptResultKey(wait.results.get(path)) === result))
+      typeof expected === "symbol"
+        ? expected === identity
+        : expected !== undefined && receiptResultKey(expected) === result
     ) {
       return path;
+    }
+    if (expected === undefined && wait.state === "pending") {
+      return undefined;
     }
   }
   return false;

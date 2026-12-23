@@ -2,6 +2,11 @@ import { setImmediate as tick } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { CodexNativeSubagentDeliveryReceipts } from "./native-subagent-delivery-receipts.js";
 import {
+  readCodexNativeSubagentNotification,
+  type CodexNativeSubagentNotification,
+} from "./native-subagent-notification.js";
+import type { CodexServerNotification } from "./protocol.js";
+import {
   createTerminalReleaseHarness,
   scope,
   terminalYieldResult,
@@ -21,20 +26,26 @@ function receiptFixture(h: Harness, initial = true) {
     agentPath = "worker",
     canSettleEarly?: (id: string) => boolean,
   ) {
-    const ids = receipts.observe([{ id, agentPath, result }], canSettleEarly, {
+    observeParsed([{ id, agentPath, result }], callId, canSettleEarly);
+  }
+  function observeParsed(
+    parsed: CodexNativeSubagentNotification["receipts"],
+    callId?: string,
+    canSettleEarly?: (id: string) => boolean,
+  ) {
+    const ids = receipts.observe(parsed, canSettleEarly, {
       explicitWait: callId !== undefined,
-      waits:
-        h.stageReceipt(scope.threadId, scope.turnId, callId, receipts, () => {
-          for (const runId of receipts.refresh()) {
-            consume(runId);
-          }
-        }) ?? [],
+      group: h.stageReceipt(scope.threadId, scope.turnId, callId, receipts, () => {
+        for (const runId of receipts.refresh()) {
+          consume(runId);
+        }
+      }),
     });
     for (const runId of ids) {
       consume(runId);
     }
   }
-  return { receipts, consume, observe };
+  return { receipts, consume, observe, observeParsed };
 }
 const output = (h: Harness, id: string) =>
   h.notifyRawItem({ type: "function_call_output", call_id: id, output: "reading" });
@@ -298,5 +309,130 @@ it("keeps a late predecessor notice off a successor even when the original resul
   f.receipts.dropInterrupted("first");
   f.receipts.record("second", ["worker"], "reading");
   f.observe("late predecessor", undefined, "reading");
+  expect(f.receipts.received("second")).toBe(false);
+});
+
+it.each([true, false])(
+  "holds mail from an open yield response until its sibling calls are known (paired=%s)",
+  async (paired) => {
+    await using h = createTerminalReleaseHarness({ yieldDetected: true });
+    const f = receiptFixture(h);
+    f.receipts.record("other", ["other-worker"], "reading");
+    await h.notifyRawCall("call-yield", "sessions_yield");
+    f.observe("between calls");
+    f.observe("other mail", undefined, "reading", "other-worker");
+    expect(f.consume).not.toHaveBeenCalled();
+    if (paired) {
+      await h.notifyRawItem({
+        type: "function_call",
+        call_id: "w",
+        name: "wait_agent",
+        arguments: JSON.stringify({ targets: ["worker"] }),
+      });
+    }
+    await h.finishResponse();
+    expect(f.receipts.received("other")).toBe(true);
+    expect(f.receipts.received("first")).toBe(!paired);
+    h.controller.recordDynamicToolResult(terminalYieldResult(true));
+    await tick();
+    expect(h.state.completed).toBe(true);
+    expect(f.receipts.received("first")).toBe(!paired);
+  },
+);
+
+it("keeps a parsed status-only wait and shutdown notice with the original receiver assignment", async () => {
+  await using h = createTerminalReleaseHarness({ yieldDetected: true });
+  const f = receiptFixture(h, false);
+  f.receipts.record("first", ["worker"], "(no output)");
+  f.receipts.record("other", ["other"], "(no output)");
+  await pair(h);
+  const w: CodexServerNotification = {
+    method: "item/completed",
+    params: {
+      ...scope,
+      item: {
+        type: "collabAgentToolCall",
+        id: "w",
+        tool: "wait",
+        status: "completed",
+        senderThreadId: scope.threadId,
+        receiverThreadIds: ["worker"],
+        agentsStates: { worker: { status: "shutdown" } },
+      },
+    },
+  };
+  await h.notify(w);
+  const waited = readCodexNativeSubagentNotification(w).receipts;
+  expect(waited).toHaveLength(1);
+  expect(waited[0]?.result).toBeUndefined();
+  f.observeParsed(waited, "w");
+  const notice = (path: string, id: string) =>
+    readCodexNativeSubagentNotification({
+      method: "rawResponseItem/completed",
+      params: {
+        ...scope,
+        item: {
+          type: "message",
+          role: "user",
+          id,
+          internal_chat_message_metadata_passthrough: {
+            content_item_kinds: ["multi_agent.subagent_notification"],
+          },
+          content: [
+            {
+              type: "input_text",
+              text:
+                "<subagent_notification>" +
+                JSON.stringify({ agent_path: path, status: "shutdown" }) +
+                "</subagent_notification>",
+            },
+          ],
+        },
+      },
+    }).receipts;
+  const mail = notice("worker", "shutdown-mail");
+  expect(mail[0]?.result).toBe("(no output)");
+  f.observeParsed(mail);
+  f.observeParsed(notice("other", "other-shutdown"));
+  expect(f.receipts.received("other")).toBe(true);
+  expect(f.receipts.received("first")).toBe(false);
+  h.controller.recordDynamicToolResult(terminalYieldResult(true));
+  await tick();
+  expect(f.receipts.received("first")).toBe(false);
+  f.receipts.dropInterrupted("first");
+  f.receipts.record("identical", ["worker"], "(no output)");
+  f.observeParsed(notice("worker", "same-text-predecessor"));
+  expect(f.receipts.received("identical")).toBe(false);
+  f.receipts.dropInterrupted("identical");
+  f.receipts.record("next", ["worker"], "fresh");
+  f.observeParsed([{ id: "late-status-wait", agentPath: waited[0]!.agentPath }], "w");
+  f.observeParsed(notice("worker", "late-predecessor"));
+  expect(f.receipts.received("next")).toBe(false);
+  f.observe("fresh-mail", undefined, "fresh");
+  expect(f.receipts.received("next")).toBe(true);
+});
+
+it("collects later wait targets without holding unrelated receivers after close", async () => {
+  await using h = createTerminalReleaseHarness({ yieldDetected: true });
+  const f = receiptFixture(h);
+  f.receipts.record("second", ["b"], "reading");
+  f.receipts.record("third", ["c"], "reading");
+  await h.notifyRawCall("call-yield", "sessions_yield");
+  const waitFor = (id: string, target: string) =>
+    h.notifyRawItem({
+      type: "function_call",
+      call_id: id,
+      name: "wait_agent",
+      arguments: JSON.stringify({ targets: [target] }),
+    });
+  await waitFor("a-wait", "worker");
+  f.observe("b-mail", undefined, "reading", "b");
+  f.observe("c-mail", undefined, "reading", "c");
+  await waitFor("b-wait", "b");
+  await h.finishResponse();
+  expect(f.receipts.received("second")).toBe(false);
+  expect(f.receipts.received("third")).toBe(true);
+  h.controller.recordDynamicToolResult(terminalYieldResult(true));
+  await tick();
   expect(f.receipts.received("second")).toBe(false);
 });
