@@ -119,6 +119,59 @@ it("keeps a saved voice turn above the live captions that followed it", async ()
   expect(order()).toEqual(["Typed answer.", "Spoken question.", "Spoken answer."]);
 });
 
+it("keeps an interrupting voice caption below the reply it interrupted", async () => {
+  await page.viewport(1440, 900);
+  fixture = createComposerContainer();
+  fixture.style.cssText = "display:block;height:900px;width:100%";
+  document.body.append(fixture);
+  const saved = [
+    { role: "assistant", content: "Typed answer.", __openclaw: { id: "m-1" } },
+    { role: "user", content: "Spoken question.", __openclaw: { id: "voice:call:1" } },
+  ];
+  const props = createChatProps({
+    transcript: createChatTranscript(() => "talk-interrupt", { canFollowEnd: () => true }),
+    paneId: "talk-interrupt",
+    assistantName: "Assistant",
+    realtimeTalkActive: true,
+    messages: saved,
+    readRealtimeTalkConversation: () => [
+      {
+        id: "rt-2",
+        role: "assistant",
+        text: "Interrupted answer.",
+        isStreaming: false,
+        transcriptId: "voice:call:2",
+        afterMessageId: "m-1",
+      },
+      {
+        id: "rt-3",
+        role: "user",
+        text: "Wait, shorter please.",
+        isStreaming: true,
+        afterMessageId: "voice:call:1",
+      },
+    ],
+  });
+  renderChatPropsInto(fixture, props);
+  const order = () =>
+    [...fixture!.querySelectorAll(".chat-text, .agent-chat__voice-turn-text")].map((element) =>
+      element.textContent?.trim(),
+    );
+  await expect.poll(() => order().length).toBe(4);
+  props.messages = [
+    ...saved,
+    { role: "assistant", content: "Interrupted answer.", __openclaw: { id: "voice:call:2" } },
+  ];
+  renderChatPropsInto(fixture, props);
+  await expect.poll(() => fixture!.querySelectorAll(".chat-text").length).toBe(3);
+  expect(order()).toEqual([
+    "Typed answer.",
+    "Spoken question.",
+    "Interrupted answer.",
+    "Wait, shorter please.",
+  ]);
+});
+
 it("keeps an unsaved voice caption above messages typed after it", async () => {
   await page.viewport(1440, 900);
   fixture = createComposerContainer();
