@@ -138,6 +138,7 @@ If you run a code that someone sent you, their browser gets control of your Gate
 - Codes expire after ten minutes.
 - **Cancel** withdraws the request. If it was already approved, remove the browser in **Devices**.
 - A browser that is already paired with limited or revoked access cannot use a code. Use `openclaw dashboard`, or remove the device first.
+- If the browser's saved sign-in requires a proxy, the page keeps waiting when approval fails. Try the proxy address if you know it, or follow the [pairing instructions for administrator access](/cli/pair#troubleshooting).
 - Gateways with `gateway.roles`, and connections through OpenClaw ID, do not accept codes. Use the normal sign-in.
 - Codes work on plain `http://` LAN addresses, but anyone on that network can read the traffic. Prefer HTTPS.
 - The device token works as a bearer token on some HTTP routes. Treat it as a secret.
