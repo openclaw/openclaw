@@ -1088,7 +1088,39 @@ describe("web-provider-runtime-shared", () => {
     );
 
     expect(providers).toEqual(["artifact"]);
+    expect(resolveBundledPublicArtifactProviders).toHaveBeenCalledWith(
+      expect.objectContaining({ mode: "setup" }),
+    );
     expect(mocks.loadOpenClawPlugins).not.toHaveBeenCalled();
+  });
+
+  it("does not synthesize trust for an unapproved workspace provider during setup inspection", () => {
+    const loadedRegistry = createEmptyPluginRegistry();
+    const manifestRecords = [
+      createPluginManifestRecordFixture({
+        id: "workspace-provider",
+        origin: "workspace",
+        contracts: { webSearchProviders: ["workspace-provider"] },
+      }),
+    ];
+    const resolveCandidatePluginIds = vi.fn(() => ["workspace-provider"]);
+    const mapRegistryProviders = vi.fn(() => ["provider"]);
+    mocks.loadOpenClawPlugins.mockReturnValue(loadedRegistry);
+
+    const providers = resolvePluginWebProviders(
+      { config: {}, mode: "setup", manifestRecords },
+      resolution({
+        resolveCandidatePluginIds,
+        mapRegistryProviders,
+        resolveBundledPublicArtifactProviders: () => null,
+      }),
+    );
+
+    expect(providers).toEqual(["provider"]);
+    expect(loadedPluginScopes()).toEqual([[]]);
+    expect(resolveCandidatePluginIds).toHaveBeenCalledWith(
+      expect.objectContaining({ manifestRecords }),
+    );
   });
 
   it("caches a scoped setup load when artifacts do not cover the candidates", () => {

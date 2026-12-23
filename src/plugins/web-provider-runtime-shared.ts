@@ -75,7 +75,8 @@ export type WebProviderRuntimeResolution<TEntry> = {
     params: Pick<
       ResolvePluginWebProvidersParams,
       "config" | "workspaceDir" | "env" | "onlyPluginIds" | "manifestRecords"
-    >,
+    > &
+      Pick<ResolvePluginWebProvidersParams, "mode">,
   ) => TEntry[] | null;
 };
 
@@ -126,7 +127,7 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
   const env = params.env ?? process.env;
   const workspaceDir = params.workspaceDir ?? getActivePluginRegistryWorkspaceDir();
   if (params.mode === "setup") {
-    const pluginIds =
+    const discoveredPluginIds =
       deps.resolveCandidatePluginIds({
         config: params.config,
         workspaceDir,
@@ -135,12 +136,40 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
         origin: params.origin,
         ...(params.manifestRecords ? { manifestRecords: params.manifestRecords } : {}),
       }) ?? [];
+    const manifestRecords =
+      params.manifestRecords ??
+      getCurrentPluginMetadataSnapshot({
+        config: params.config,
+        env,
+        workspaceDir,
+        allowWorkspaceScopedSnapshot: true,
+      })?.plugins;
+    const activationSource = createPluginActivationSource({ config: params.config });
+    const normalizedConfig = normalizePluginsConfig(params.config?.plugins);
+    const manifests =
+      manifestRecords && new Map(manifestRecords.map((manifest) => [manifest.id, manifest]));
+    const pluginIds = discoveredPluginIds.filter((pluginId) => {
+      const manifest = manifests?.get(pluginId);
+      if (!manifest) {
+        return true;
+      }
+      return resolveEffectivePluginActivationState({
+        id: manifest.id,
+        origin: manifest.origin,
+        channelIds: manifest.channels,
+        config: normalizedConfig,
+        rootConfig: params.config,
+        activationSource,
+        enabledByDefault: isPluginEnabledByDefaultForPlatform(manifest),
+      }).enabled;
+    });
     const bundledArtifactProviders = deps.resolveBundledPublicArtifactProviders?.({
       config: params.config,
       workspaceDir,
       env,
       onlyPluginIds: pluginIds,
-      ...(params.manifestRecords ? { manifestRecords: params.manifestRecords } : {}),
+      ...(manifestRecords ? { manifestRecords } : {}),
+      mode: params.mode,
     });
     if (bundledArtifactProviders) {
       return bundledArtifactProviders;
