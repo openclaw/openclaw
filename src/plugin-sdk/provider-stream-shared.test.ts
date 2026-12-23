@@ -22,6 +22,25 @@ import {
 
 type StreamEvent = { type: string } & Record<string, unknown>;
 
+it("keeps proxy overrides distinct from generated effort tiers", () => {
+  const tiers = ["high", "max"] as const;
+  for (const supported of [undefined, [], ["high"], ["high", "none", "low"]]) {
+    for (const value of ["none", "low", "max"]) {
+      const result = resolveOpenAICompatibleEffortTiers(
+        { compat: { supportedReasoningEfforts: supported } },
+        "high",
+        tiers,
+        "high",
+        { extraBody: { reasoning_effort: value } },
+      );
+      expect(result.allowed).toEqual(tiers.filter((tier) => supported?.includes(tier) !== false));
+      const excluded = supported?.includes(value) === false;
+      expect(result.override).toBe(excluded ? undefined : value);
+      expect(result.disabled).toBe(excluded && value === "none");
+    }
+  }
+});
+
 it("intersects declared aliases with every subset of account efforts", () => {
   const tiers = ["low", "high", "xhigh"] as const;
   for (let mask = 0; mask < 1 << tiers.length; mask++) {

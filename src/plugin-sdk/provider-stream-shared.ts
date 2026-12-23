@@ -417,9 +417,18 @@ export function resolveOpenAICompatibleEffortTiers<
   level: ProviderWrapStreamFnContext["thinkingLevel"],
   tiers: readonly T[],
   selectedLevel = level,
+  extraParams?: ProviderWrapStreamFnContext["extraParams"],
 ) {
   const map = model.thinkingLevelMap;
   const efforts = resolveOpenAIModelReasoningEfforts({ compat: model.compat });
+  // An operator's exact wire override can be outside the generated tiers.
+  // Honor account restrictions without adding that value to the native menu.
+  const body = asOptionalObjectRecord(extraParams?.extra_body ?? extraParams?.extraBody);
+  const configured = body?.reasoning_effort;
+  const override =
+    typeof configured === "string" && efforts?.includes(configured) !== false
+      ? configured
+      : undefined;
   const aliases = resolveOpenAIReasoningEffortMap(model);
   const readAlias = (key: typeof level) => {
     if (!key || key === "adaptive" || map?.[key] === null) {
@@ -435,12 +444,15 @@ export function resolveOpenAICompatibleEffortTiers<
     selectedLevel === level || selected === "off" || selected === "none"
       ? selected
       : readAlias(level);
-  const disabled = alias === "none" || alias === "off";
+  const disabled =
+    alias === "none" ||
+    alias === "off" ||
+    (override === undefined && (configured === "none" || configured === "off"));
   const mapped = tiers.find((tier) => tier === alias);
   const allowed = tiers.filter(
     (tier) => efforts?.includes(tier) !== false && (map?.[tier] !== null || mapped === tier),
   );
-  return { allowed, mapped, disabled };
+  return { allowed, mapped, disabled, override, configuredThinking: body?.thinking };
 }
 
 /** @deprecated OpenAI-compatible provider stream helper; do not use from third-party plugins. */

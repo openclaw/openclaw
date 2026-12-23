@@ -119,6 +119,7 @@ function normalizeMiMoModel({ model }: { model: ProviderRuntimeModel }) {
 function wrapMiMoStream({
   streamFn,
   thinkingLevel,
+  extraParams,
 }: ProviderWrapStreamFnContext): ProviderWrapStreamFnContext["streamFn"] {
   if (!streamFn) {
     return undefined;
@@ -131,27 +132,28 @@ function wrapMiMoStream({
       return streamFn(model, context, options);
     }
     const level = options?.reasoning ?? thinkingLevel;
-    const { allowed, mapped, disabled } = resolveOpenAICompatibleEffortTiers(
-      model,
-      level,
-      ["high", "max"],
-      thinkingLevel,
-    );
-    const enabled = !disabled && isOpenAICompatibleThinkingEnabled({ thinkingLevel, options });
+    const { allowed, mapped, disabled, override, configuredThinking } =
+      resolveOpenAICompatibleEffortTiers(model, level, ["high", "max"], thinkingLevel, extraParams);
+    const overrideOff = override === "none" || override === "off";
+    const enabled =
+      !disabled && !overrideOff && isOpenAICompatibleThinkingEnabled({ thinkingLevel, options });
     const hint = mapped ?? (level === "max" || level === "xhigh" ? "max" : "high");
     const accepts = (effort: unknown) => enabled && allowed.some((tier) => tier === effort);
+    const generated =
+      hint === "max" && accepts("max") ? "max" : accepts("high") ? "high" : undefined;
     return streamWithPayloadPatch(
       streamFn,
       model,
       context,
       options,
       (payload) => {
-        payload.thinking = { type: enabled ? "enabled" : "disabled" };
+        if (configuredThinking === undefined || payload.thinking !== configuredThinking) {
+          payload.thinking = { type: enabled ? "enabled" : "disabled" };
+        }
         normalizeOpenAICompatibleReasoningReplay(payload, { thinkingEnabled: enabled });
-        if (hint === "max" && accepts("max")) {
-          payload.reasoning_effort = "max";
-        } else if (accepts("high")) {
-          payload.reasoning_effort = "high";
+        const selected = override && payload.reasoning_effort === override ? override : generated;
+        if (selected) {
+          payload.reasoning_effort = selected;
         } else {
           delete payload.reasoning_effort;
         }

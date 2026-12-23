@@ -208,6 +208,9 @@ it.each([
 );
 
 const lowOnly = { supportsReasoningEffort: true, supportedReasoningEfforts: ["low"] };
+const offOrHigh = { supportsReasoningEffort: true, supportedReasoningEfforts: ["none", "high"] };
+const explicitOff = { reasoning_effort: "none", thinking: { type: "disabled" } };
+const explicitHigh = { reasoning_effort: "high", thinking: { type: "enabled" } };
 const disabledDefault = { reasoningEffortMap: { xhigh: "none" } };
 const explicitThinking = { type: "enabled", clear_thinking: false };
 
@@ -222,6 +225,10 @@ it.each([
     undefined,
   ],
   ["zai", "glm-5.2", "high", lowOnly, { reasoning_effort: "low" }, {}, "low"],
+  ["zai", "glm-5.2", "high", offOrHigh, { reasoning_effort: "none" }, {}, "none"],
+  ["zai", "glm-5.2", "high", {}, { reasoning_effort: "none" }, {}, "none"],
+  ["zai", "glm-5.2", "high", lowOnly, explicitOff, { thinking: { type: "disabled" } }, undefined],
+  ["zai", "glm-5.3", "high", lowOnly, explicitOff, { thinking: { type: "disabled" } }, undefined],
   [
     "zai",
     "glm-5.2",
@@ -302,23 +309,31 @@ it.each([
   },
 );
 
-it.each(["extra_body", "extraBody"])(
-  "preserves an exact Z.AI %s thinking override",
-  async (key) => {
+it.each([
+  ["zai", "glm-5.4", "off", "extra_body", {}, { thinking: explicitThinking }],
+  ["zai", "glm-5.4", "off", "extraBody", {}, { thinking: explicitThinking }],
+  ["zai", "glm-5.2", "high", "extraBody", offOrHigh, { reasoning_effort: "none" }],
+  ["zai", "glm-5.2", "off", "extra_body", offOrHigh, explicitHigh],
+  ["xiaomi", "mimo-v2.5", "high", "extra_body", offOrHigh, explicitOff],
+  ["xiaomi", "mimo-v2.5", "off", "extraBody", offOrHigh, explicitHigh],
+  ["xiaomi-token-plan", "mimo-v2.5", "high", "extraBody", lowOnly, { reasoning_effort: "low" }],
+] as const)(
+  "preserves configured effort on %s/%s at %s from %s",
+  async (providerId, id, reasoning, key, compat, body) => {
     const model = makeProviderModelFixture<"openai-completions">({
-      id: "glm-5.4",
-      provider: "zai",
+      id,
+      provider: providerId,
       api: "openai-completions",
       reasoning: true,
-      baseUrl: "https://api.z.ai/api/coding/paas/v4",
+      baseUrl: "https://example.invalid/v1",
+      compat,
     });
-    const thinking = { type: "enabled", clear_thinking: false };
-    const extraParams = { [key]: { thinking } };
-    const wrapped = zai.wrapStreamFn?.({
+    const extraParams = { [key]: body };
+    const wrapped = requireRegisteredProvider(providers, providerId).wrapStreamFn?.({
       provider: model.provider,
       modelId: model.id,
       model,
-      thinkingLevel: "off",
+      thinkingLevel: reasoning,
       extraParams,
       streamFn: createOpenAICompletionsTransportStreamFn(),
     });
@@ -329,12 +344,12 @@ it.each(["extra_body", "extraBody"])(
       send(
         model,
         { messages: [{ role: "user", content: "hello", timestamp: 1 }] },
-        { apiKey: "fixture", reasoning: "off" },
+        { apiKey: "fixture", reasoning },
       ),
     );
     expect((await response.result()).stopReason).toBe("stop");
     expect(requests).toHaveLength(1);
-    expect(await requests[0]!.json()).toMatchObject({ thinking });
+    expect(await requests[0]!.json()).toMatchObject(body);
   },
 );
 
