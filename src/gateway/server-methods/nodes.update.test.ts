@@ -48,7 +48,9 @@ it("refuses a node that is offline or does not advertise updates", async () => {
   expectNodeFailure(await requestUpdate(h), { message: expect.stringContaining("offline") });
   h.register("legacy");
   expectNodeFailure(await requestUpdate(h), {
-    message: expect.stringContaining("openclaw update"),
+    message: expect.stringContaining(
+      "stop the node, run openclaw update, then start the node again",
+    ),
   });
   expect(status(h)).toBeUndefined();
 });
@@ -61,7 +63,9 @@ it("refuses an update that Gateway policy denies without asking the node", async
   });
   send.mockClear();
   expectNodeFailure(await requestUpdate(h), {
-    message: expect.stringContaining("openclaw update"),
+    message: expect.stringContaining(
+      "stop the node, run openclaw update, then start the node again",
+    ),
   });
   expect(send.mock.calls.filter(([data]) => String(data).includes(NODE_UPDATE_COMMAND))).toEqual(
     [],

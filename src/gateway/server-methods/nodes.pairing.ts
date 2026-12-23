@@ -396,7 +396,7 @@ export const nodePairingHandlers: GatewayRequestHandlers = {
           undefined,
           errorShape(
             ErrorCodes.INVALID_REQUEST,
-            "This device cannot update itself from here. Run openclaw update on it.",
+            "This device cannot update itself from here. On the device, stop the node, run openclaw update, then start the node again.",
           ),
         );
         return;
