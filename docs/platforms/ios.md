@@ -185,7 +185,7 @@ Open **Settings** in the sidebar. **Appearance**, **Voice & Talk**, **Permission
 - **Accessories**: Apple Watch and ESP setup. **About** has **Diagnostics**.
 - **Advanced**: Dashboard settings for full-access (`operator.admin`) connections, including channels, skills, providers, and credentials.
 
-To sign in to a model provider, open the model picker and choose **Sign in** or **Provider accounts**.
+Tap the model in chat to adjust effort and speed. For accounts, choose **More** > **Provider sign in**.
 
 The sidebar opens these Gateway pages in the embedded Dashboard. They need a connected `operator.admin` session:
 

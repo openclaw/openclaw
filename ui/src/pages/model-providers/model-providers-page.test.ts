@@ -915,6 +915,7 @@ describe("ModelProvidersPage agent scope", () => {
     await waitForProviders(page);
     const data = createApiKeyProviderData();
     const connectProfile = "openai:studio";
+    data.authStatus!.sharedApiKeyProviders = ["openai"];
     const original = request.getMockImplementation()!;
     request.mockImplementation(async (method) =>
       method === "models.authSetApiKey" ? { profileId: connectProfile } : original(method),
@@ -945,7 +946,11 @@ describe("ModelProvidersPage agent scope", () => {
     await page.updateComplete;
     expect(page.querySelector(editor)).toBeNull();
     publishRouteData(page, data);
-    await waitForSolid(() => expect(page.querySelector(editor)?.textContent).toContain("Studio"));
+    await waitForSolid(() =>
+      expect(page.querySelector(editor)?.textContent).toContain(
+        "Replace the API key for Studio · Only for Main",
+      ),
+    );
     page.view.props.onAddProviderKeyChange("synthetic-replacement");
     await page.updateComplete;
     page.querySelector<HTMLButtonElement>(`${editor} button.primary`)!.click();
