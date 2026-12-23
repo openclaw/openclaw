@@ -350,7 +350,11 @@ it.each(["main", "all"])(
       expectUsage(await pending, {
         totals: { totalTokens: 10, totalCost: 1 },
         cacheStatus,
-        partial: { reason: "time-budget", message: expect.stringContaining("15-second budget") },
+        partial: {
+          reason: "time-budget",
+          message:
+            "Usage cost request exceeded its 15-second budget; these are retained totals and may be incomplete. Retry later.",
+        },
       });
     } finally {
       release.resolve();

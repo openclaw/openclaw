@@ -70,6 +70,9 @@ export function resolveUsageDateRangeOrRespond(
   return { interpretation: interpretation.value, range: range.value };
 }
 
+const RETAINED_COST_HINT =
+  "Usage cost request exceeded its 15-second budget; these are retained totals and may be incomplete. Retry later.";
+
 export const usageCostHandler = withUsageRequestBudget(
   async ({ respond, params, context, client }, budget) => {
     const dateRange = resolveUsageDateRangeOrRespond(params ?? {}, respond);
@@ -134,7 +137,10 @@ export const usageCostHandler = withUsageRequestBudget(
         if (!retained?.cacheStatus || retained.cacheStatus.status === "fresh") {
           return retained;
         }
-        return { ...retained, partial: { reason: "time-budget" as const, message: budget.hint } };
+        return {
+          ...retained,
+          partial: { reason: "time-budget" as const, message: RETAINED_COST_HINT },
+        };
       },
     );
     if (!summary) {
