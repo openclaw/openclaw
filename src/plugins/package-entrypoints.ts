@@ -12,6 +12,10 @@ export const PUBLIC_SURFACE_SOURCE_EXTENSIONS = [
 
 export const PACKED_TYPESCRIPT_ENTRY_SUFFIX = ".openclaw-packed-ts";
 
+export function isPackedTypeScriptEntry(file: string) {
+  return path.parse(file).name.endsWith(PACKED_TYPESCRIPT_ENTRY_SUFFIX);
+}
+
 export function resolveOperationDirectory({
   rootDir,
   source,

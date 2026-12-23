@@ -7,7 +7,7 @@ import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { shouldRejectHardlinkedPluginFiles } from "./hardlink-policy.js";
 import {
   isTypeScriptPackageEntry,
-  PACKED_TYPESCRIPT_ENTRY_SUFFIX,
+  isPackedTypeScriptEntry,
   pluginStateOperationStem,
   PUBLIC_SURFACE_SOURCE_EXTENSIONS,
 } from "./package-entrypoints.js";
@@ -36,7 +36,7 @@ export function bindPluginStateOperationModuleSource(params: {
   const rejectHardlinks = shouldRejectHardlinkedPluginFiles({ origin, rootDir: params.rootDir });
   const sourceFamily = isTypeScriptPackageEntry(params.source);
   const rootDir = path.resolve(params.rootDir);
-  const packedTypeScript = path.parse(params.source).name.endsWith(PACKED_TYPESCRIPT_ENTRY_SUFFIX);
+  const packedTypeScript = isPackedTypeScriptEntry(params.source);
   const familyRelative = sourceFamily
     ? ""
     : relativePluginPathInsideRootSync(rootDir, path.dirname(path.resolve(params.source)));
@@ -45,7 +45,8 @@ export function bindPluginStateOperationModuleSource(params: {
   }
   const familyDirectory = path.join(rootDir, familyRelative);
   const extensions = PUBLIC_SURFACE_SOURCE_EXTENSIONS.filter(
-    (extension) => isTypeScriptPackageEntry(`module${extension}`) === sourceFamily,
+    (extension) =>
+      isTypeScriptPackageEntry(`module${extension}`) === (sourceFamily || packedTypeScript),
   );
   const modules = new Map<string, PluginStateOperationModule>();
   sources.set(instance, {
@@ -60,8 +61,7 @@ export function bindPluginStateOperationModuleSource(params: {
       if (!stem) {
         throw new Error("Plugin state operations require a top-level operation-api filename");
       }
-      const suffix = path.extname(moduleName);
-      const requestedExtension = packedTypeScript ? suffix.replace(/ts$/u, "js") : suffix;
+      const requestedExtension = path.extname(moduleName);
       const candidates = [
         ...(extensions.some((extension) => extension === requestedExtension)
           ? [requestedExtension]
@@ -69,7 +69,8 @@ export function bindPluginStateOperationModuleSource(params: {
         ...extensions.filter((extension) => extension !== requestedExtension),
       ];
       for (const extension of candidates) {
-        const selected = path.join(familyDirectory, `${stem}${extension}`);
+        const output = packedTypeScript ? extension.replace(/ts$/u, "js") : extension;
+        const selected = path.join(familyDirectory, `${stem}${output}`);
         if (!artifact.hasSource(selected)) {
           continue;
         }

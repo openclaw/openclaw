@@ -16,6 +16,7 @@ import {
   validatePackageExtensionEntriesForInstall,
 } from "../plugins/package-entry-resolution.js";
 import {
+  isPackedTypeScriptEntry,
   isTypeScriptPackageEntry,
   PACKED_TYPESCRIPT_ENTRY_SUFFIX,
   pluginStateOperationFiles,
@@ -130,7 +131,9 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
       (operationRoot(setupEntry) !== operationRoot(entry) ||
         isTypeScriptPackageEntry(setupEntry) !== isTypeScriptPackageEntry(entry));
     const entryKey = (key: string, file: string) =>
-      isTypeScriptPackageEntry(file) ? `${key}${PACKED_TYPESCRIPT_ENTRY_SUFFIX}` : key;
+      isTypeScriptPackageEntry(file) || isPackedTypeScriptEntry(file)
+        ? `${key}${PACKED_TYPESCRIPT_ENTRY_SUFFIX}`
+        : key;
     const indexKey = entryKey("index", entry);
     entryPoints[indexKey] = entry;
     const setupKey = setupEntry && entryKey(separateSetup ? "setup/setup" : "setup", setupEntry);
@@ -171,16 +174,6 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
     }
     const backendExtension = commonJsScopes.size ? ".mjs" : ".js";
     groups.set(backendExtension, { ...entryPoints, ...groups.get(backendExtension) });
-    const scopes = new Set(commonJsScopes);
-    if (commonJsScopes.has(".") && groups.has(".js")) {
-      scopes.add("setup");
-    }
-    for (const directory of scopes) {
-      const type = commonJsScopes.has(directory) ? "commonjs" : "module";
-      const scope = path.join("dist", directory);
-      await destination.mkdir(scope);
-      await destination.create(path.join(scope, "package.json"), JSON.stringify({ type }));
-    }
     const packedPackage = {
       name: packageManifest.name,
       version: packageManifest.version,
@@ -305,6 +298,18 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
             { overwrite: false, preserveSourceMode: true },
           );
         }
+      }
+    }
+    const scopes = new Set(commonJsScopes);
+    if (commonJsScopes.has(".") && groups.has(".js")) {
+      scopes.add("setup");
+    }
+    for (const directory of scopes) {
+      const type = commonJsScopes.has(directory) ? "commonjs" : "module";
+      const scope = path.join("dist", directory);
+      const manifestPath = path.join(scope, "package.json");
+      if (!(await destination.exists(manifestPath))) {
+        await destination.create(manifestPath, JSON.stringify({ type }));
       }
     }
     for (const directory of skillRoots) {
