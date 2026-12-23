@@ -119,7 +119,13 @@ it("checks bulk imports across agents in place without a live owner and admits t
   expect(snapshot).not.toHaveBeenCalled();
   expect(asyncSnapshot).not.toHaveBeenCalled();
   expect(listDirectoryTreeStrictSync(root)).toEqual(before);
-  listing.mockRestore();
+  await fs.mkdir(path.join(root, "agents", "main", "sessions", "before-import"));
+  listing.mockImplementation((dir) => {
+    if (path.basename(path.dirname(dir)) === "second") {
+      throw Object.assign(new Error("unreadable sessions"), { code: "EACCES" });
+    }
+    return [];
+  });
   expect((await checkRelease()).ok).toBe(true);
 });
 

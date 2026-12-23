@@ -124,6 +124,7 @@ async function checkCandidate(): Promise<CheckReleaseResult> {
       const source = published ? `openclaw@${VERSION}` : "./openclaw.tgz";
       const steps = [
         "Your chat history is too large to import during an update.",
+        "Use the service account and its OPENCLAW_STATE_DIR and OPENCLAW_CONFIG_PATH for every step.",
         `Run \`${formatCliCommand("openclaw gateway stop", env)}\` when you can take OpenClaw offline.`,
         git
           ? `In a separate checkout of ${build?.commit ?? "the new version"}, run \`pnpm install --frozen-lockfile\` and \`pnpm ${command}\` to back up and import your chats.`

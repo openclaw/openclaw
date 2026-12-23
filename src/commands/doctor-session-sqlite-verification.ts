@@ -365,10 +365,13 @@ function validateLegacySessionRecord(
   if (beforeArchive && record.preserveCurrentSession && hasIssue("legacy_import_deferred")) {
     return;
   }
+  const result = countTranscriptEventsForPath(record.transcriptPath);
+  if (purpose === "verify-import" && result.status === "missing") {
+    return;
+  }
   if (!beforeArchive) {
     report.validatedEntries += 1;
   }
-  const result = countTranscriptEventsForPath(record.transcriptPath);
   if (result.status === "missing") {
     if (!beforeArchive) {
       report.validatedTranscriptEvents +=

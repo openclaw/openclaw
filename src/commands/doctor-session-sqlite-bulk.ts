@@ -1,7 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { root } from "@openclaw/fs-safe/root";
-import { listLegacySessionTranscriptFiles } from "../config/sessions/legacy-store-inspection.js";
+import {
+  isEmptyLegacySessionIndex,
+  listLegacySessionTranscriptFiles,
+} from "../config/sessions/legacy-store-inspection.js";
+import { shouldSkipDiscoveryError } from "../config/sessions/targets-path-validation.js";
 import type { SessionStoreTarget } from "../config/sessions/targets.js";
 import { formatDiskSpaceBytes, tryReadDiskSpace } from "../infra/disk-space.js";
 import {
@@ -15,7 +19,10 @@ import type { DoctorSqliteMaintenanceAuthority } from "./doctor-sqlite-maintenan
 const OFFLINE_IMPORT_THRESHOLD = 60_000;
 const BACKUP_DIRECTORY = "before-import";
 
-export function bulkSessionSources(targets: readonly SessionStoreTarget[]) {
+export function bulkSessionSources(
+  targets: readonly SessionStoreTarget[],
+  purpose: "preflight" | "import" = "preflight",
+) {
   const directories = new Map<string, Set<string>>();
   let count = 0;
   let resuming = false;
@@ -26,14 +33,24 @@ export function bulkSessionSources(targets: readonly SessionStoreTarget[]) {
     const directory = path.dirname(store);
     let sources = directories.get(directory);
     if (!sources) {
-      sources = new Set(listLegacySessionTranscriptFiles(directory));
+      try {
+        sources = new Set(listLegacySessionTranscriptFiles(directory));
+      } catch (error) {
+        if (purpose === "import" || !shouldSkipDiscoveryError(error)) {
+          throw error;
+        }
+        sources = new Set();
+      }
       count += sources.size;
       directories.set(directory, sources);
     }
     if (fs.existsSync(store)) {
       sources.add(store);
     }
-    resuming ||= sources.size > 0 && fs.existsSync(path.join(directory, BACKUP_DIRECTORY));
+    resuming ||=
+      sources.size > 0 &&
+      fs.existsSync(path.join(directory, BACKUP_DIRECTORY)) &&
+      (sources.size > 1 || !sources.has(store) || !isEmptyLegacySessionIndex(store));
   }
   return resuming || count >= OFFLINE_IMPORT_THRESHOLD ? directories : undefined;
 }

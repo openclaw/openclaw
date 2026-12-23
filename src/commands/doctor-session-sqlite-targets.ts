@@ -14,6 +14,7 @@ import {
   type SessionStoreTarget as ResolvedSessionStoreTarget,
 } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { readDeferredPluginSessionImport } from "../infra/deferred-plugin-session-sources.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { isPathInside } from "../infra/path-guards.js";
@@ -124,9 +125,16 @@ export async function prepareDoctorSessionSqliteTargets(
       params.authority &&
       !isTruthyEnvValue(params.env.OPENCLAW_UPDATE_IN_PROGRESS)
     ) {
-      const sources = bulkSessionSources(resolved.targets);
+      const state = resolveStateDir(params.env);
+      const physical = resolvePathViaExistingAncestorSync(state);
+      const targets = resolved.targets.map((target) =>
+        physical !== state && isPathInside(state, target.storePath)
+          ? { ...target, storePath: path.join(physical, path.relative(state, target.storePath)) }
+          : target,
+      );
+      const sources = bulkSessionSources(targets, "import");
       if (sources) {
-        await backupBulkSessionSources(sources, resolved.targets, params.authority);
+        await backupBulkSessionSources(sources, targets, params.authority);
         bulkImport = true;
       }
     }

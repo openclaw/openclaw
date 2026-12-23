@@ -134,10 +134,13 @@ it.each([
 it("checks existing chat backups and needs space only for the missing copy on retry", async ({
   onTestFinished,
 }) => {
-  const { env, sessionDir, storePath, transcriptPath, unreferencedJsonlPath } = createLegacyStore({
-    entryOverrides: { sessionFile: "history.jsonl.bak" },
-    transcriptLines: RECOVERY_TRANSCRIPT_LINES,
-  });
+  const { env, stateDir, sessionDir, storePath, transcriptPath, unreferencedJsonlPath } =
+    createLegacyStore({
+      entryOverrides: { sessionFile: "history.jsonl.bak" },
+      transcriptLines: RECOVERY_TRANSCRIPT_LINES,
+    });
+  fs.renameSync(stateDir, `${stateDir}-physical`);
+  fs.symlinkSync(`${stateDir}-physical`, stateDir, "junction");
   fs.unlinkSync(unreferencedJsonlPath);
   const transcript = fs.readFileSync(transcriptPath);
   fs.renameSync(transcriptPath, path.join(sessionDir, "history.jsonl.bak"));
@@ -167,4 +170,9 @@ it("checks existing chat backups and needs space only for the missing copy on re
   expect(result.totals.validatedTranscriptEvents).toBe(2);
   expect(fs.readFileSync(copy)).toEqual(index);
   expect(fs.readFileSync(path.join(backup, "history.jsonl.bak"))).toEqual(transcript);
+  fs.copyFileSync(copy, storePath);
+  expect((await retry()).totals).toMatchObject({
+    validatedEntries: 1,
+    validatedTranscriptEvents: 2,
+  });
 });
