@@ -9,6 +9,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
+import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import type { AuthProfileStore } from "./auth-profiles.js";
 import { ensureAuthProfileStore, saveAuthProfileStore } from "./auth-profiles/store-runtime.js";
 import type { EmbeddedRunAttemptResult } from "./embedded-agent-runner/run/types.js";
@@ -160,10 +161,16 @@ export async function withModelFallbackWorkspace<T>(
   const workspaceDir = path.join(root, "workspace");
   await fs.mkdir(agentDir, { recursive: true });
   await fs.mkdir(workspaceDir, { recursive: true });
+  const maintenance = createOpenClawDatabaseMaintenanceScope();
   try {
-    return await fn({ agentDir, workspaceDir });
+    return await maintenance.run(() => fn({ agentDir, workspaceDir }));
   } finally {
-    clearRuntimeConfigSnapshot();
+    try {
+      // Success bookkeeping can still be queued when the fallback result returns.
+      await maintenance.close();
+    } finally {
+      clearRuntimeConfigSnapshot();
+    }
     await closeOpenClawAgentDatabasesAsync(root);
     await fs.rm(root, { recursive: true, force: true });
   }
