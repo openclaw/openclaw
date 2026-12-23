@@ -339,6 +339,7 @@ export type ControlUiHost = {
       sessionKey: string;
       agentId: string;
       label: string;
+      focusComposer?: boolean;
       context?: { page: string; title?: string; detail?: Readonly<Record<string, string>> };
     }) => void;
     close: () => void;
