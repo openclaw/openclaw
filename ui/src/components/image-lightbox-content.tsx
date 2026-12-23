@@ -59,6 +59,8 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
   const [scale, setScale] = createSignal(1, { ownedWrite: true });
   const [canZoom, setCanZoom] = createSignal(false, { ownedWrite: true });
   const focusables = new Set<HTMLElement>();
+  const initialFocus = () =>
+    [...focusables].find((element) => element.isConnected && element.autofocus) ?? null;
   const focusableRef = () =>
     elementRef((element: HTMLElement) => {
       focusables.add(element);
@@ -330,6 +332,9 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
     if (!host.isConnected || disposed || !crossfade.isCurrent(frame)) {
       return;
     }
+    if (changed && props.gallery?.initial && !host.matches(":focus-within")) {
+      initialFocus()?.focus({ preventScroll: true });
+    }
     if (changed && props.mediaKind !== "video") {
       crossfade.show(frame, slide(), motionQuery?.matches);
       animateSlide(0);
@@ -408,7 +413,9 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
       zoom();
       return;
     }
-    trapLightboxTabFocus(event, focusables);
+    if (!preview()) {
+      trapLightboxTabFocus(event, focusables);
+    }
   };
 
   const downloadCurrentImage = () => {
@@ -534,9 +541,7 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
     <>
       <style>{imageLightboxStyles}</style>
       <openclaw-modal-dialog
-        prop:initialFocus={() =>
-          [...focusables].find((element) => element.isConnected && element.autofocus) ?? null
-        }
+        prop:initialFocus={initialFocus}
         class="mobile-edge-to-edge viewport-edge-to-edge"
         label={
           preview()
@@ -629,7 +634,7 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
                     }
                   >
                     {(file) => (
-                      <section class="preview-document sidebar-markdown">
+                      <section class="preview-document sidebar-markdown" tabindex="0">
                         <strong>{title()}</strong>
                         <FilePreviewDocument
                           path={title()}
