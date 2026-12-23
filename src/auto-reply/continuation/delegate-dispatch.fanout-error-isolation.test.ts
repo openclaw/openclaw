@@ -128,6 +128,7 @@ import {
   closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
+import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import {
   listCustodyRecordsForTest,
   readCustodyRecordForTest,
@@ -445,15 +446,46 @@ describe("interrupted-spawn notice for the admitted requester", () => {
     );
   }
 
-  async function expectOneNotice(recordId: string, occurrence: object): Promise<void> {
+  async function expectOneNotice(recordId: string, binding: object): Promise<void> {
     const rows = await loadPendingSessionDeliveries(captureContinuationQueueContext());
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
       kind: "systemEvent",
       idempotencyKey: `continuation-spawn-interrupted:record:${recordId}`,
     });
-    expect(rows[0]).toHaveProperty("expectedRequesterOccurrence", occurrence);
+    expect(rows[0]).toMatchObject(binding);
     expect(interruptedNoticeEvents()).toHaveLength(1);
+  }
+
+  async function expectOneHeldNotice(recordId: string): Promise<void> {
+    const record = await readCustodyRecordForTest(recordId);
+    expect(record).toMatchObject({ status: "failed", failureReason: "spawn-interrupted" });
+    expect(record?.terminalNoticePending).toBeUndefined();
+    expect(await loadPendingSessionDeliveries(captureContinuationQueueContext())).toEqual([]);
+    expect(interruptedNoticeEvents()).toEqual([]);
+    const rows = openOpenClawStateDatabase()
+      .db.prepare(
+        "SELECT status, entry_json FROM delivery_queue_entries WHERE queue_name = 'session' AND session_key = ?",
+      )
+      .all(sessionKey);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ status: "held" });
+    expect(JSON.parse(String(rows[0]?.entry_json))).toMatchObject({
+      kind: "systemEvent",
+      idempotencyKey: `continuation-spawn-interrupted:record:${recordId}`,
+      text: expect.stringContaining(task),
+    });
+
+    const { handleContinuationsCommand } = await import("../reply/commands-continuations.js");
+    const { baseCommandTestConfig, buildCommandTestParams } =
+      await import("../reply/commands.test-harness.js");
+    const command = buildCommandTestParams("/continuations", baseCommandTestConfig);
+    command.sessionKey = sessionKey;
+    command.command.senderIsOwner = true;
+    const listing = (await handleContinuationsCommand(command, true))?.reply?.text ?? "";
+    expect(listing).toContain("Held recovery claims (1, payload omitted):");
+    expect(listing).toContain(recordId);
+    expect(listing).not.toContain(task);
   }
 
   it.each([
@@ -468,9 +500,11 @@ describe("interrupted-spawn notice for the admitted requester", () => {
     await seedRequester(lifecycleRevision);
     const recordId = await interruptSpawn({ ownerSessionKey: key });
     await expectOneNotice(recordId, {
-      sessionId: "admitted-session",
-      ...(lifecycleRevision ? { lifecycleRevision } : {}),
-      ownerAbsent: true,
+      expectedRequesterOccurrence: {
+        sessionId: "admitted-session",
+        ...(lifecycleRevision ? { lifecycleRevision } : {}),
+        ownerAbsent: true,
+      },
     });
   });
 
@@ -488,7 +522,9 @@ describe("interrupted-spawn notice for the admitted requester", () => {
           mainThreadOwnerRead.refuse = true;
         },
       });
-      await expectOneNotice(recordId, { sessionId: "admitted-session", ownerAbsent: true });
+      await expectOneNotice(recordId, {
+        expectedRequesterOccurrence: { sessionId: "admitted-session", ownerAbsent: true },
+      });
       expect(await readCustodyRecordForTest(recordId)).not.toHaveProperty(
         "terminalNoticePending",
         "delegate-spawn-interrupted",
@@ -513,10 +549,12 @@ describe("interrupted-spawn notice for the admitted requester", () => {
         expect(Number(armed[0])).toBeGreaterThanOrEqual(1_000);
       },
     });
-    await expectOneNotice(recordId, { sessionId: "admitted-session", ownerAbsent: true });
+    await expectOneNotice(recordId, {
+      expectedRequesterOccurrence: { sessionId: "admitted-session", ownerAbsent: true },
+    });
   });
 
-  it("still claims on the caller's occurrence when the requester can't be read", async () => {
+  it("claims on the caller's occurrence when the requester can't be read, then holds the unproven notice", async () => {
     await seedRequester("life-1");
     const occurrence = { sessionId: "admitted-session", lifecycleRevision: "life-1" };
     const recordId = await interruptSpawn({
@@ -526,38 +564,29 @@ describe("interrupted-spawn notice for the admitted requester", () => {
       },
     });
     expect(workerOwnerRead.failures).toBe(0);
-    await expectOneNotice(recordId, occurrence);
+    await expectOneHeldNotice(recordId);
   });
 
   it("delivers once when the caller names the ownerless requester", async () => {
     await seedRequester("life-1");
     const occurrence = { sessionId: "admitted-session", lifecycleRevision: "life-1" };
     const recordId = await interruptSpawn({ freshSpawnRequesterOccurrence: occurrence });
-    await expectOneNotice(recordId, { ...occurrence, ownerAbsent: true });
+    await expectOneNotice(recordId, {
+      expectedRequesterOccurrence: { ...occurrence, ownerAbsent: true },
+    });
   });
 
-  it("still delivers once to an owned requester", async () => {
+  it("still delivers once to an owned requester, bound to that owner", async () => {
     await seedRequester("life-1");
     assignOwner();
     const recordId = await interruptSpawn();
     await expectOneNotice(recordId, {
-      sessionId: "admitted-session",
-      lifecycleRevision: "life-1",
+      recipientAuthority: {
+        noticeTarget: { agentId: "main", sessionKey, ownerType: owner.type, ownerId: owner.id },
+        noticeOccurrence: { sessionId: "admitted-session", lifecycleRevision: "life-1" },
+      },
     });
   });
-
-  it.each(undecodableOwners)(
-    "binds by lifecycleRevision alone when the admitted owner has $label",
-    async ({ write }) => {
-      await seedRequester("life-1");
-      write();
-      const recordId = await interruptSpawn();
-      await expectOneNotice(recordId, {
-        sessionId: "admitted-session",
-        lifecycleRevision: "life-1",
-      });
-    },
-  );
 
   it.each<{
     name: string;
@@ -593,6 +622,11 @@ describe("interrupted-spawn notice for the admitted requester", () => {
       },
     },
     ...undecodableOwners.flatMap(({ label, write }) => [
+      {
+        name: `the admitted owner has ${label}, with a lifecycleRevision`,
+        lifecycleRevision: "life-1",
+        arrange: write,
+      },
       { name: `the admitted owner has ${label} and no lifecycleRevision`, arrange: write },
       { name: `the owner has ${label} before the notice is written`, beforeThrow: write },
       {
@@ -613,22 +647,7 @@ describe("interrupted-spawn notice for the admitted requester", () => {
         beforeThrow,
       });
 
-      expect(await readCustodyRecordForTest(recordId)).toMatchObject({
-        terminalNoticePending: "delegate-spawn-interrupted",
-      });
-      expect(await loadPendingSessionDeliveries(captureContinuationQueueContext())).toEqual([]);
-      expect(interruptedNoticeEvents()).toEqual([]);
-
-      const { handleContinuationsCommand } = await import("../reply/commands-continuations.js");
-      const { baseCommandTestConfig, buildCommandTestParams } =
-        await import("../reply/commands.test-harness.js");
-      const command = buildCommandTestParams("/continuations", baseCommandTestConfig);
-      command.sessionKey = sessionKey;
-      command.command.senderIsOwner = true;
-      const listing = (await handleContinuationsCommand(command, true))?.reply?.text ?? "";
-      expect(listing).toContain("Held recovery claims (1, payload omitted):");
-      expect(listing).toContain(recordId);
-      expect(listing).not.toContain(task);
+      await expectOneHeldNotice(recordId);
     },
   );
 });
