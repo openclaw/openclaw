@@ -74,10 +74,16 @@ it("collects unmentioned numeric group ids and flags wildcard", () => {
       "-1004": { requireMention: true, topics: { "99": { requireMention: true } } },
       "-1005": { topics: { "99": { requireMention: false, enabled: false } } },
       "-1006": { enabled: false, topics: { "99": { requireMention: false } } },
+      "-1007": { topics: { "*": { enabled: false }, "99": { requireMention: false } } },
+      "-1008": {
+        topics: { "*": { enabled: false }, "99": { enabled: true, requireMention: false } },
+      },
+      "-1009": { topics: { "99": { requireMention: false, groupPolicy: "disabled" } } },
+      "-1010": { requireMention: false, groupPolicy: "disabled" },
     }),
   ).toEqual({
     hasWildcardUnmentionedGroups: false,
-    groupIds: ["-1001", "-1002", "-1003"],
+    groupIds: ["-1001", "-1002", "-1003", "-1008"],
     unresolvedGroups: 0,
   });
 });
