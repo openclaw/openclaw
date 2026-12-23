@@ -47,7 +47,6 @@ import {
   resolveCronDeliveryContext,
 } from "./run-delivery-trace.js";
 import { resolveCronPreflight } from "./run-fallback-policy.js";
-import { runPreparedCronContext } from "./run-prepare-context.js";
 import {
   resolveCronAuthSelection,
   createCronSessionRowWriter,
@@ -91,27 +90,13 @@ export type PreparedCronRunContext = Extract<
   { ok: true }
 >["context"];
 
-type CronRunPreparationParams = {
+export type CronRunPreparationParams = {
   input: RunCronAgentTurnParams;
   isFastTestEnv: boolean;
   onLifecycleInterrupt: (reason?: unknown) => void;
 };
 
-export async function prepareCronRunContext(
-  params: CronRunPreparationParams & {
-    runPrepared?: (
-      context: PreparedCronRunContext,
-    ) => Promise<import("./run.types.js").RunCronAgentTurnResult>;
-  },
-) {
-  const resolved = await resolveCronRunPreparation(params);
-  if (!resolved.ok) {
-    return resolved;
-  }
-  return runPreparedCronContext(resolved, params.input.job.id, params.runPrepared);
-}
-
-async function resolveCronRunPreparation(params: CronRunPreparationParams) {
+export async function resolveCronRunPreparation(params: CronRunPreparationParams) {
   let { input } = params;
   input.assertCurrent?.();
   const commandPromptPreflight = resolveCronCommandPromptPreflight(input.job);

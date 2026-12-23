@@ -1,6 +1,6 @@
+import type { CronAddOptions } from "../../cron/service/job-options.types.js";
 import { readGatewayDeviceSourceAuthority } from "../device-revocation.js";
 import type { CronCallerScope } from "./cron-caller-scope.js";
-import type { captureCronCreatorSession } from "./cron-input-validation.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 export function isDirectCronControlUi(
   caller: Pick<GatewayRequestHandlerOptions, "client" | "hasCurrentClientAuthority">,
@@ -17,7 +17,7 @@ export function isDirectCronControlUi(
 export function cronEditorOptions(
   callerScope: CronCallerScope | undefined,
   client: GatewayRequestHandlerOptions["client"],
-  operatorCapture: Awaited<ReturnType<typeof captureCronCreatorSession>> | undefined,
+  operatorCapture: Pick<CronAddOptions, "operatorSource" | "directGatewayCapture"> | undefined,
   operatorSourceExecutionRevision: string | undefined,
 ) {
   return {

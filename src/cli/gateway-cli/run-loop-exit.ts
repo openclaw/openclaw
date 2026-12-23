@@ -12,7 +12,6 @@ import type { GatewayRestartIntent } from "../../infra/restart-intent.js";
 import type { SubsystemLogger } from "../../logging/subsystem.js";
 import { sleep } from "../../utils/sleep.js";
 import type { createGatewayHostLifecycle } from "./host-lifecycle.js";
-import type { createGatewayRunCleanup } from "./run-loop-cleanup.js";
 import type { GatewayRunSignalRequest, GatewayShutdownFailure } from "./run-loop-request.js";
 import { armShutdownHardExitWatchdog } from "./shutdown-hard-exit.js";
 import type { GatewayUpdateSuccessor } from "./update-successor.js";
@@ -110,7 +109,10 @@ export function createForcedExitAfterStabilityBundle(params: {
   getOwner: () => ManagedUpdateOwner | undefined;
   successor: GatewayUpdateSuccessor;
   retireHost: () => ReturnType<ReturnType<typeof createGatewayHostLifecycle>["retire"]> | undefined;
-  cleanup: Pick<ReturnType<typeof createGatewayRunCleanup>, "retain" | "flushLogs">;
+  cleanup: {
+    retain(completion: Promise<void>): void;
+    flushLogs(graceMs: number): Promise<boolean>;
+  };
   writeStabilityBundle: ReturnType<typeof createGatewayStabilityReporter>;
   forceRestartExit: () => void;
   completeBoot: (completion: GatewayBootLifecycleCompletion) => void;

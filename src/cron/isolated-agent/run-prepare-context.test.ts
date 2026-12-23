@@ -23,7 +23,7 @@ import {
   removeCronRunContinuationSessionIfIdleMock,
 } from "./run.test-harness.js";
 
-const { prepareCronRunContext } = await import("./run-prepare.js");
+const { prepareCronRunContext } = await import("./run-prepare-context.js");
 const sessionState = await import("./run-session-state.js");
 
 setupRunCronIsolatedAgentTurnSuite({ fast: true });

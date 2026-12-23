@@ -4,12 +4,31 @@ import { getGatewayRestartDrainSignal } from "../../process/gateway-work-admissi
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { captureSessionControllerSettlement } from "../../sessions/session-controller.lifecycle.js";
 import { removeCronRunContinuationSessionIfIdle } from "../run-continuation-cleanup.js";
-import type { CronRunPreparation, PreparedCronRunContext } from "./run-prepare.js";
+import {
+  resolveCronRunPreparation,
+  type CronRunPreparationParams,
+  type CronRunPreparation,
+  type PreparedCronRunContext,
+} from "./run-prepare.js";
 import { withCronSessionPreparation } from "./run-session-state.js";
 import { logWarn } from "./run.runtime.js";
 import type { RunCronAgentTurnResult } from "./run.types.js";
 
-export async function runPreparedCronContext(
+export type { PreparedCronRunContext };
+
+export async function prepareCronRunContext(
+  params: CronRunPreparationParams & {
+    runPrepared?: (context: PreparedCronRunContext) => Promise<RunCronAgentTurnResult>;
+  },
+) {
+  const resolved = await resolveCronRunPreparation(params);
+  if (!resolved.ok) {
+    return resolved;
+  }
+  return runPreparedCronContext(resolved, params.input.job.id, params.runPrepared);
+}
+
+async function runPreparedCronContext(
   resolved: CronRunPreparation,
   jobId: string,
   runPrepared?: (context: PreparedCronRunContext) => Promise<RunCronAgentTurnResult>,

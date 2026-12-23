@@ -5,10 +5,19 @@ import { WorktreeRemovalLockError } from "./removal-errors.js";
 import type { RemoveWorktreeParams } from "./removal.js";
 import { withWorktreeRunEnd } from "./run-end-lifecycle.js";
 import { rebindLiveWorktreeRepository } from "./service-preparation.js";
-import type { ManagedWorktreeService } from "./service.js";
-import type { ManagedWorktreeRecord } from "./types.js";
+import type {
+  ManagedWorktreeRecord,
+  RemoveManagedWorktreeResult,
+  WorktreeMutationGuard,
+} from "./types.js";
+
+type LosslessRemovalOwner = {
+  release(id: string, guard: WorktreeMutationGuard): Promise<void>;
+  remove(input: RemoveWorktreeParams): Promise<RemoveManagedWorktreeResult>;
+};
+
 export async function removeLosslessWithOwner(
-  service: Pick<ManagedWorktreeService, "release" | "remove">,
+  service: LosslessRemovalOwner,
   env: NodeJS.ProcessEnv,
   getConfig: () => OpenClawConfig,
   id: string,
