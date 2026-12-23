@@ -2275,6 +2275,88 @@ it.each(["on-exit", "stream"] as const)(
   },
 );
 
+it("clears a legacy account pin after applying the final caller exec target", async () => {
+  await withSharedOwner(async ({ cron, context, source, invoke, readJobs, stateDir }) => {
+    const sessionKey = "agent:main:main";
+    const payload = {
+      kind: "agentTurn" as const,
+      message: "Read notes",
+      model: "openai/gpt-5",
+      toolsAllow: ["exec"],
+    };
+    const created = await cron.add(
+      {
+        ...jobInput,
+        owner: { agentId: "main", sessionKey, accountId: "default" },
+        payload,
+      },
+      {
+        ...ownedBy("gateway-owner", source),
+        scheduledToolPolicy: createAccountCronScheduledToolPolicy({
+          ownerSessionKey: sessionKey,
+          ownerAccountId: "default",
+        }),
+      },
+    );
+    const job = structuredClone(expectDefined(cron.getJob(created.id), "legacy pinned job"));
+    job.inferenceBinding = { provider: "openai", profileId: "openai:work", source: "user" };
+    job.operatorSource = { source, executionRevision: resolveCronOperatorExecutionRevision(job) };
+    await saveCronStore(context.cronStorePath, { version: 1, jobs: [job] });
+    await cron.status();
+    const { sourceAuthority } = await recoveryFixture(stateDir, "gateway-owner", {
+      config: context.getRuntimeConfig(),
+      context,
+      sessionKey,
+      openclawIdPrincipal: principal,
+    });
+    const { operationalRunInstance } = createTestAdmittedRunContext("legacy-pin-exec-target");
+    const authority = claimAgentRunDelegatedAuthority(operationalRunInstance);
+    const scope = createCronCreatorAuthorityRunScope(
+      operationalRunInstance.runId,
+      { kind: "local" },
+      { source: "operator" },
+    );
+    const client = createSyntheticPluginRuntimeClient({ scopes: ["operator.admin"] });
+    client.internal = { ...client.internal, operatorRunAuthority: sourceAuthority };
+    try {
+      const response = await runWithCronCreatorAuthorityCapability(scope, async () => {
+        const identity: AgentRuntimeIdentity = {
+          kind: "agentRuntime",
+          agentId: "main",
+          sessionKey,
+          operationalRunInstance,
+          delegatedAuthority: { kind: "local", ...authority },
+          cronToolsAllowCapture: "final-executable-surface",
+          cronExecToolTarget: { host: "gateway", ask: "always" },
+          cronCreatorAuthorityGrant: mintCronCreatorAuthorityGrant(scope),
+          cronManagementGrant: mintCronCreatorAuthorityGrant(scope, undefined, undefined, {
+            method: "cron.update",
+            authority,
+          }),
+        };
+        return await withGatewayToolCallerIdentity(
+          { ...identity, approvalAuthority: authority },
+          () =>
+            invoke("cron.update", { id: job.id, patch: { payload } }, identity, undefined, client),
+        );
+      });
+      expect(response[0], response[2]?.message).toBe(true);
+      const saved = expectDefined(
+        (await readJobs()).jobs.find((item) => item.id === job.id),
+        "saved job",
+      );
+      expect(saved.inferenceBinding).toBeUndefined();
+      expect(saved.toolsAllowExecTarget).toEqual({ version: 1, host: "gateway", ask: "always" });
+      expect(saved.operatorSource?.executionRevision).toBe(
+        resolveCronOperatorExecutionRevision(saved),
+      );
+    } finally {
+      revokeCronCreatorAuthorityRunScope(scope);
+      releaseAgentRunDelegatedAuthority(authority);
+    }
+  });
+});
+
 it.each([
   "form echo",
   "model only",

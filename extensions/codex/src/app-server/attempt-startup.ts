@@ -187,11 +187,15 @@ export async function startCodexAttemptThread(params: {
         const threadConfig = params.directToolEndpoint
           ? CODEX_DIRECT_TOOL_ENDPOINT_THREAD_CONFIG
           : undefined;
+        const pluginAttemptParams = params.buildAttemptParams();
         const pluginStartupPolicy = resolveCodexPluginThreadConfigStartupPolicy({
           pluginConfig: params.pluginConfig,
           nativeToolSurfaceEnabled: params.nativeToolSurfaceEnabled,
           hostedAppsSupported: !isCodexResponsesOAuth(params.clientOptions.preparedAuth),
-          scheduledRuntimeAuthority: params.buildAttemptParams().scheduledRuntimeAuthority,
+          scheduledRuntimeAuthority: pluginAttemptParams.scheduledRuntimeAuthority,
+          scheduledRuntimeAuthorityRecoveryRequired:
+            pluginAttemptParams.trigger === "cron" &&
+            pluginAttemptParams.scheduledRuntimeAuthorityRecoveryRequired,
         });
         const { resolvedPluginPolicy } = pluginStartupPolicy;
         const mcpElicitationDelegationRequired =

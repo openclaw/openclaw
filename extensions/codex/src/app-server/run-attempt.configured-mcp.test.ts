@@ -81,6 +81,7 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
     { name: "Codex app", appTools: ["codex_apps.notion.fetch"], needsAppRecovery: true },
     { name: "Codex glob", appTools: ["codex_*"], needsAppRecovery: true },
     { name: "Codex suffix glob", appTools: ["codex_*fetch"], needsAppRecovery: true },
+    { name: "all tools", appTools: ["*"], needsAppRecovery: true },
   ])(
     "scopes scheduled app recovery instructions to the $name tool cap",
     async ({ appTools, needsAppRecovery }) => {
@@ -93,9 +94,17 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
       try {
         const threadStart = harness.requests.find((request) => request.method === "thread/start")
           ?.params as
-          | { developerInstructions?: string; dynamicTools?: CodexDynamicToolSpec[] }
+          | {
+              developerInstructions?: string;
+              dynamicTools?: CodexDynamicToolSpec[];
+              config?: Record<string, unknown>;
+            }
           | undefined;
         expect(threadStart).toMatchObject({
+          config: {
+            "features.apps": false,
+            apps: { _default: { enabled: false } },
+          },
           developerInstructions: needsAppRecovery
             ? expect.stringContaining("Scheduled Codex app access is unavailable")
             : expect.not.stringContaining("Scheduled Codex app access is unavailable"),

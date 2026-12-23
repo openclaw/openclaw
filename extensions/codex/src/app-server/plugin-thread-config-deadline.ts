@@ -73,15 +73,19 @@ export function resolveCodexPluginThreadConfigStartupPolicy(params: {
   nativeToolSurfaceEnabled: boolean;
   hostedAppsSupported?: boolean;
   scheduledRuntimeAuthority?: EmbeddedRunAttemptParams["scheduledRuntimeAuthority"];
+  scheduledRuntimeAuthorityRecoveryRequired?: boolean;
 }) {
-  const pluginThreadConfigPluginConfig =
+  const hostedAppsAllowed =
     params.hostedAppsSupported !== false &&
-    (params.nativeToolSurfaceEnabled || params.scheduledRuntimeAuthority)
+    (!params.scheduledRuntimeAuthorityRecoveryRequired ||
+      Boolean(params.scheduledRuntimeAuthority));
+  const pluginThreadConfigPluginConfig =
+    hostedAppsAllowed && (params.nativeToolSurfaceEnabled || params.scheduledRuntimeAuthority)
       ? params.pluginConfig
       : disableCodexPluginThreadConfig(params.pluginConfig);
   const policy = resolveCodexPluginsPolicy(pluginThreadConfigPluginConfig);
   const pluginThreadConfigRequired =
-    params.hostedAppsSupported === false ||
+    !hostedAppsAllowed ||
     Boolean(params.scheduledRuntimeAuthority) ||
     !params.nativeToolSurfaceEnabled ||
     policy.configured;

@@ -406,13 +406,6 @@ export const cronHandlers: GatewayRequestHandlers = {
         adoptPersonalOwner,
         toolOptions: personalEdit ? toolOptions : undefined,
       });
-      clearCronInferenceBindingForUpdate(
-        jobToUpdate,
-        nextJob,
-        definitionPatch,
-        context.cron.getDefaultAgentId(),
-        clearsInferenceBinding,
-      );
       if (
         jobToUpdate.ownerProfileId !== nextJob.ownerProfileId &&
         !canRetainCronRecipientSource(jobToUpdate, nextJob.ownerProfileId, nextJob)
@@ -478,6 +471,13 @@ export const cronHandlers: GatewayRequestHandlers = {
           cronConfig: cfg.cron,
         });
       }
+      clearCronInferenceBindingForUpdate(
+        jobToUpdate,
+        nextJob,
+        definitionPatch,
+        context.cron.getDefaultAgentId(),
+        clearsInferenceBinding,
+      );
       return nextJob;
     };
     try {
