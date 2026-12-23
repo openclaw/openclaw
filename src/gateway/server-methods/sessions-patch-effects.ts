@@ -97,8 +97,15 @@ export async function publishSessionPatchEffects(params: {
     }
     if (target.fullPatch.archived === true) {
       archivedSessionKeys.add(target.canonicalKey);
-      await target.archivePreparation?.retireIdleMcp?.(assertCurrent);
-      if (entry.archivedAt !== undefined && target.initialEntry?.archivedAt === undefined) {
+      if (target.fullPatch.requireIdle) {
+        try {
+          await target.archivePreparation?.retireIdleMcp?.(assertCurrent);
+        } catch (error) {
+          sessionLog.warn(
+            `sessions.patch: archived ${target.canonicalKey} but MCP cleanup failed: ${formatErrorMessage(error)}`,
+          );
+        }
+      } else if (entry.archivedAt !== undefined && target.initialEntry?.archivedAt === undefined) {
         try {
           await archiveSubagentDescendants({
             cfg: params.cfg,

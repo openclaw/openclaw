@@ -8,6 +8,7 @@ export type SessionArchiveUndoIntent =
 
 const ARCHIVE_UNDO_REQUEST_FIELDS = new Set([
   "archived",
+  "requireIdle",
   "requestArchiveUndo",
   "archiveUndoToken",
   "key",

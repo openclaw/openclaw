@@ -5,6 +5,7 @@ import {
   type ErrorShape,
   type SessionWorkspaceRecoveryRequiredErrorDetails,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { peekSessionMcpRuntimeManager } from "../../agents/agent-bundle-mcp-manager-cleanup.js";
 import { listSessionExecProcesses } from "../../agents/bash-process-control.js";
 import { hasPendingGeneratedMediaTaskForSessionKey } from "../../agents/media-generation-activity.js";
 import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
@@ -234,7 +235,8 @@ export async function prepareIdleSessionArchive(
     sessionKeys.some((key) => hasPendingGeneratedMediaTaskForSessionKey(key, agentId)) ||
     Boolean(
       sessionId &&
-      (worker?.hasSession(sessionId, undefined, { includeOperations: true }) ||
+      (peekSessionMcpRuntimeManager()?.totalActiveLeasesForSession(sessionId) ||
+        worker?.hasSession(sessionId, undefined, { includeOperations: true }) ||
         sessionKeys.some((agentSessionKey) =>
           context.terminalSessions?.hasAgentSessionWork({
             kind: "agent",
