@@ -172,34 +172,112 @@ const GITHUB_PUBLICATION_READ_METHODS = new Set([
   "sessions.github.status",
 ]);
 
-const DIRECT_SESSION_READ_METHODS = new Set([
+const QUEUE_INDEPENDENT_DIRECT_READS = [
   "talk.catalog",
   "board.get",
   "chat.history",
-  "controlUi.sessionPullRequests.subscribe",
   "controlUi.sessionPullRequests.checks",
   "sessions.processes.list",
   "sessions.describe",
   "sessions.get",
   "sessions.preview",
   "sessions.branches.list",
-  "sessions.companion.ask",
   "sessions.companion.state",
   "sessions.diff",
   "sessions.files.get",
   "sessions.files.stat",
-  "sessions.files.download",
   "sessions.files.assets",
-  "sessions.files.preview",
-  "sessions.files.preview.release",
   "sessions.files.list",
-  "sessions.files.reveal",
   ...GITHUB_PUBLICATION_READ_METHODS,
-  "sessions.messages.unsubscribe",
-  "sessions.setInvolvement",
   "talk.voice.get",
   "tools.effective",
+];
+
+const DIRECT_SESSION_READ_METHODS = new Set([
+  ...QUEUE_INDEPENDENT_DIRECT_READS,
+  "controlUi.sessionPullRequests.subscribe",
+  "sessions.companion.ask",
+  "sessions.files.download",
+  "sessions.files.preview",
+  "sessions.files.preview.release",
+  "sessions.files.reveal",
+  "sessions.messages.unsubscribe",
+  "sessions.setInvolvement",
 ]);
+
+const QUEUE_INDEPENDENT_PANEL_READS = new Set([
+  ...QUEUE_INDEPENDENT_DIRECT_READS,
+  "agents.files.get",
+  "agents.files.list",
+  "agents.workspace.get",
+  "agents.workspace.list",
+  "artifacts.get",
+  "artifacts.list",
+  "canvas.document.preview",
+  "canvas.document.view",
+  "chat.message.get",
+  "chat.metadata",
+  "config.get",
+  "config.schema",
+  "config.schema.lookup",
+  "controlUi.githubDetail",
+  "controlUi.githubPreview",
+  "controlUi.linkPreview",
+  "controlUi.sessionPreview",
+  "cron.get",
+  "cron.history",
+  "cron.runs",
+  "cron.status",
+  "mentions.list",
+  "plugins.list",
+  "session.discussion.info",
+  "session.members.list",
+  "session.members.listEvidence",
+  "session.reactions.list",
+  "session.suggestions.list",
+  "sessions.catalog.read",
+  "sessions.catalog.resolve",
+  "sessions.catalog.route",
+  "sessions.groups.list",
+  "sessions.search",
+  "sessions.usage",
+  "sessions.usage.logs",
+  "sessions.usage.timeseries",
+  "skills.library.list",
+  "skills.library.read",
+  "users.listModelAccounts",
+  "users.mentionable",
+  "users.prefs.get",
+  "worktrees.list",
+]);
+
+export function browserSessionQueueEffect(
+  method: string,
+  params: Record<string, unknown> | undefined,
+): "read" | "observation" | undefined {
+  if (
+    method === "sessions.subscribe" ||
+    method === "sessions.messages.subscribe" ||
+    method === "sessions.messages.unsubscribe" ||
+    method === "sessions.viewers.set" ||
+    method === "sessions.observer.visibility" ||
+    method === "controlUi.sessionPullRequests.subscribe" ||
+    (method === "chat.startup" && typeof params?.shortId === "string") ||
+    (method === "sessions.catalog.list" && typeof params?.progressId === "string")
+  ) {
+    return "observation";
+  }
+  if (
+    QUEUE_INDEPENDENT_PANEL_READS.has(method) ||
+    (method === "environments.list" && !params?.runtimeId && !params?.includeDesktopSetup) ||
+    (method === "plugins.inspect" && typeof params?.pluginId === "string") ||
+    (method === "chat.startup" && typeof params?.sessionKey === "string") ||
+    (method === "chat.pendingInputs.own" && params?.inputIds === undefined)
+  ) {
+    return "read";
+  }
+  return undefined;
+}
 
 const INDIRECT_SESSION_READ_METHODS = new Set([
   "board.widget.appView",

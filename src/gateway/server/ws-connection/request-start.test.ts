@@ -411,9 +411,11 @@ describe("Gateway request start fairness", () => {
         true,
         getConfig,
       );
-    const work = Array.from({ length: 256 }, send);
+    const fileRead = () => receive(100, { method: "sessions.files.list" }, false, getConfig);
+    const work = Array.from({ length: 256 }, (_, i) => (i % 2 ? send() : fileRead()));
     expect(work.every(Boolean)).toBe(true);
     expect(send()).toBeNull();
+    expect(fileRead()).toBeNull();
     const subscribe = () => receive(100, subscribeRequest, false, getConfig);
     const controls = [subscribe(), ...Array.from({ length: 15 }, clear)];
     expect(controls.every(Boolean)).toBe(true);

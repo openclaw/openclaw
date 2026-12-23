@@ -173,12 +173,106 @@ it("keeps disjoint chats on the same connection responsive while a clear is appl
   expect(starts.slice(-3)).toEqual(["alpha-patch", "alpha-send", "unknown-stop"]);
 });
 
+it("starts browser panel reads and Stop while another chat's clear is applying", async () => {
+  const dispatch = browser("viewer", {
+    buildRequestContext: () => ({ getRuntimeConfig: () => twoAgentConfig }),
+  });
+  const apply = createEnteredGate();
+  const starts: string[] = [];
+  handle.mockImplementation(async ({ req, onSessionQueueClearApplied }) => {
+    starts.push(req.id);
+    if (req.id === "clear") {
+      await apply.wait();
+      onSessionQueueClearApplied?.();
+    }
+  });
+  const requests = [dispatch("clear", "sessions.abort", clear)];
+  try {
+    await apply.entered;
+    requests.push(
+      dispatch("files", "sessions.files.list", { sessionKey: beta }),
+      dispatch("file", "sessions.files.get", { sessionKey: beta, path: "notes.md" }),
+      dispatch("artifacts", "artifacts.list", { sessionKey: beta }),
+      dispatch("diff", "sessions.diff", { sessionKey: beta }),
+      dispatch("processes", "sessions.processes.list", { key: beta }),
+      dispatch("preview", "sessions.preview", { keys: [beta] }),
+      dispatch("lookup", "chat.message.get", { sessionKey: beta, messageId: "message" }),
+      dispatch("skills", "skills.library.list", { sessionKey: beta }),
+      dispatch("artwork", "plugins.list"),
+      dispatch("own-inputs", "chat.pendingInputs.own", { sessionKey: beta }),
+      dispatch("stop", "sessions.abort", { key: beta }),
+      dispatch("overlap", "sessions.abort", { key }),
+    );
+    await dispatch("marker", "health");
+    expect(starts.toSorted()).toEqual(
+      [
+        "clear",
+        "files",
+        "file",
+        "artifacts",
+        "diff",
+        "processes",
+        "preview",
+        "lookup",
+        "skills",
+        "artwork",
+        "own-inputs",
+        "stop",
+        "marker",
+      ].toSorted(),
+    );
+  } finally {
+    apply.release();
+    await Promise.all(requests);
+  }
+  expect(starts.at(-1)).toBe("overlap");
+});
+
+it("orders browser watch replacements across preparation without parking reads or Stop", async () => {
+  const dispatch = browser("viewer");
+  const prepare = createEnteredGate();
+  vi.spyOn(expectedProfile, "createExpectedProfileBinding").mockImplementationOnce(async () => {
+    await prepare.wait();
+    return undefined;
+  });
+  const starts: string[] = [];
+  handle.mockImplementation(({ req }) => {
+    starts.push(req.id);
+  });
+  const watch = "controlUi.sessionPullRequests.subscribe";
+  const requests = [dispatch("watch", watch, { sessionKeys: [key] }, "selected")];
+  try {
+    await prepare.entered;
+    requests.push(
+      dispatch("replace", watch, { sessionKeys: [] }),
+      dispatch("files", "sessions.files.list", { sessionKey: key }),
+      dispatch("stop", "sessions.abort", { key }),
+    );
+    await dispatch("marker", "health");
+    expect(starts.toSorted()).toEqual(["files", "marker", "stop"]);
+  } finally {
+    prepare.release();
+    await Promise.all(requests);
+  }
+  expect(starts.slice(-2)).toEqual(["watch", "replace"]);
+});
+
 it.each([
   ["an overlapping patch", "sessions.patch", { key: "main", agentId: "main", label: "renamed" }],
   ["a sidebar move", "sessions.patch", { key: beta, sidebarParentKey: key }],
   ["an archive", "sessions.patch", { key: beta, archived: true, expectedSessionId: "beta-id" }],
   ["a model selection", "sessions.patch", { key: beta, model: "example/model" }],
   ["an unscoped key", "sessions.patch", { key: "beta", label: "renamed" }],
+  ["a file save", "sessions.files.set", { sessionKey: beta, path: "notes.md", content: "after" }],
+  [
+    "a preview grant release",
+    "sessions.files.preview.release",
+    { sessionKey: beta, path: "notes.html", previewId: "preview" },
+  ],
+  ["a companion run", "sessions.companion.ask", { sessionKey: beta, question: "Recap?" }],
+  ["a queued-input dismissal", "chat.pendingInputs.own", { sessionKey: beta, inputIds: ["old"] }],
+  ["a profile change", "users.prefs.set", { preferences: {} }],
+  ["an unknown lookup", "custom.files.list", { sessionKey: beta }],
   ["a child creation", "sessions.create", { key: beta, parentSessionKey: key }],
   ["a group rename", "sessions.groups.rename", { name: "before", to: "after" }],
   [

@@ -11,7 +11,10 @@ import { runOutsideGatewayRootWorkAdmission } from "../../../process/gateway-wor
 import { parseAgentSessionKey } from "../../../routing/session-key.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { resolveScopedAbortKey } from "../../server-methods/sessions-abort-target.js";
-import { singleSessionQueueTargetKey } from "../../session-method-policy.js";
+import {
+  browserSessionQueueEffect,
+  singleSessionQueueTargetKey,
+} from "../../session-method-policy.js";
 import {
   resolveChatSendSessionKey,
   selectRequestedSessionAgentId,
@@ -215,7 +218,11 @@ type BrowserRequestStart = {
   releaseAt?: "start" | "clear";
 };
 
-type BrowserReceipt = { config?: OpenClawConfig; key?: string };
+type BrowserReceipt = {
+  config?: OpenClawConfig;
+  key?: string;
+  effect?: ReturnType<typeof browserSessionQueueEffect>;
+};
 
 function browserQueueReceipt(
   method: string,
@@ -269,7 +276,9 @@ export function createBrowserStopOrder() {
     getConfig: () => OpenClawConfig,
   ): BrowserRequestStart | null => {
     const policy = classifyRequestStart(frameBytes, request, browserStop);
-    if (policy.independentRead) {
+    const params = asOptionalRecord(request.params);
+    const effect = browserSessionQueueEffect(request.method, params);
+    if (policy.independentRead && effect !== "observation") {
       return { policy };
     }
     if (
@@ -279,7 +288,6 @@ export function createBrowserStopOrder() {
     ) {
       return null;
     }
-    const params = asOptionalRecord(request.params);
     const stop = request.method === "sessions.abort" || request.method === "chat.abort";
     const removesQueuedInput =
       (request.method === "sessions.abort" &&
@@ -289,31 +297,32 @@ export function createBrowserStopOrder() {
       (request.method === "chat.abort" &&
         typeof params?.sessionKey === "string" &&
         (params.runId === undefined || params.discardPendingInput === true));
-    const before = stop && !policy.interrupt ? pendingStarts : mutations;
-    const sessionObservation =
-      request.method === "sessions.subscribe" ||
-      request.method === "sessions.messages.subscribe" ||
-      request.method === "sessions.messages.unsubscribe" ||
-      request.method === "sessions.viewers.set";
-    const receipt = browserQueueReceipt(request.method, params, getConfig);
-    const dependencies = sessionObservation
-      ? []
-      : Array.from(before).filter(
-          (earlier) =>
-            !earlier.key ||
-            !receipt.key ||
-            earlier.config !== receipt.config ||
-            earlier.key === receipt.key,
-        );
+    const before =
+      effect === "observation" || (stop && !policy.interrupt) ? pendingStarts : mutations;
+    const receipt: BrowserReceipt = effect
+      ? { effect }
+      : browserQueueReceipt(request.method, params, getConfig);
+    const dependencies =
+      effect === "read"
+        ? []
+        : Array.from(before).filter((earlier) =>
+            effect === "observation"
+              ? earlier.effect === "observation"
+              : earlier.effect !== "read" &&
+                (!earlier.key ||
+                  !receipt.key ||
+                  earlier.config !== receipt.config ||
+                  earlier.key === receipt.key),
+          );
     pendingStarts.add(receipt);
     if (policy.control) {
       pendingControls++;
     }
-    if (!policy.preparation && !sessionObservation) {
+    if (!policy.preparation && !effect) {
       mutations.add(receipt);
     }
     return {
-      policy,
+      policy: effect ? { ...policy, independentRead: effect === "read" } : policy,
       waiting: dependencies.length
         ? () => dependencies.some((prior) => before.has(prior))
         : undefined,
