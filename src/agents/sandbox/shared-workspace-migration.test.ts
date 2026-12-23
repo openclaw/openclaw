@@ -750,6 +750,7 @@ it("preserves an intentional workdir override after the managed-root cutover", a
   expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
 
   runtimeSharedWorkspaceCutover = false;
+  runtimeId = "2".repeat(64);
   expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
   expect(legacyExists).toBe(false);
 });
@@ -1827,17 +1828,22 @@ it.each(["docker", "podman"] as const)(
     expect(vi.mocked(execContainer).mock.calls.some(([, args]) => args[0] === "inspect")).toBe(
       false,
     );
+    expect(
+      vi.mocked(execContainer).mock.calls.filter(([, args]) => args[0] === "info"),
+    ).toHaveLength(1);
   },
 );
 
 it.each(["docker", "podman"] as const)(
-  "batches legacy %s inspections within each fresh workspace admission",
+  "reuses immutable %s layouts while checking each fresh workspace admission",
   async (backend) => {
     using owner = acquireSandboxGatewayOwner(state.root);
     owner.assertCurrent();
     legacyExists = false;
     config.agents!.defaults!.sandbox!.backend = backend;
     config.agents!.defaults!.sandbox!.workspaceAccess = "ro";
+    await prepare();
+    vi.mocked(execContainer).mockClear();
     vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
       { type: "bind", source: state.root, destination: state.root, writable: true },
     ]);
@@ -1846,6 +1852,7 @@ it.each(["docker", "podman"] as const)(
     );
     const exposingId = "e".repeat(64);
     let exposeRoot = false;
+    let replacedStore = false;
     const execute = vi.mocked(execContainer).getMockImplementation()!;
     vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
       if (args[0] === "ps") {
@@ -1871,7 +1878,10 @@ it.each(["docker", "podman"] as const)(
                 Mounts: [
                   {
                     Type: "bind",
-                    Source: id === exposingId ? root : path.join(state.root, "foreign", id),
+                    Source:
+                      id === exposingId || (replacedStore && id === ids[0])
+                        ? root
+                        : path.join(state.root, "foreign", id),
                     Destination: "/workspace",
                     RW: true,
                   },
@@ -1891,7 +1901,7 @@ it.each(["docker", "podman"] as const)(
     );
     expect(
       vi.mocked(execContainer).mock.calls.filter(([, args]) => args[0] === "inspect"),
-    ).toHaveLength(4);
+    ).toHaveLength(2);
     exposeRoot = true;
     await expect(prepare()).rejects.toThrow("belongs to another or unfinished state owner");
     expect(vi.mocked(execContainer).mock.calls.filter(([, args]) => args[0] === "ps")).toHaveLength(
@@ -1899,7 +1909,25 @@ it.each(["docker", "podman"] as const)(
     );
     expect(
       vi.mocked(execContainer).mock.calls.filter(([, args]) => args[0] === "inspect"),
-    ).toHaveLength(6);
+    ).toHaveLength(3);
+    exposeRoot = false;
+    config.agents!.defaults!.sandbox!.workspaceAccess = "none";
+    config.agents!.defaults!.sandbox!.workspaceRoot = path.join(state.root, "foreign", ids[0]!);
+    await expect(prepare()).rejects.toThrow("belongs to another or unfinished state owner");
+    expect(
+      vi.mocked(execContainer).mock.calls.filter(([, args]) => args[0] === "inspect"),
+    ).toHaveLength(3);
+    config.agents!.defaults!.sandbox!.workspaceRoot = root;
+    replacedStore = true;
+    if (backend === "docker") {
+      vi.stubEnv("DOCKER_HOST", "unix:///tmp/different-docker.sock");
+    } else {
+      podmanStore = "/var/lib/containers/replacement-storage";
+    }
+    await expect(prepare()).rejects.toThrow("belongs to another or unfinished state owner");
+    expect(
+      vi.mocked(execContainer).mock.calls.filter(([, args]) => args[0] === "inspect"),
+    ).toHaveLength(5);
   },
 );
 

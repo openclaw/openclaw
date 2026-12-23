@@ -19,7 +19,7 @@ import {
   type SandboxContainerEngine,
   type SandboxContainerEngineTarget,
 } from "./container-engine.js";
-import { containerState, inspectContainerStates } from "./container-inspect.js";
+import { containerState } from "./container-inspect.js";
 import { resolveDockerSourceNamespace, type InspectedSandboxMount } from "./docker-mount-source.js";
 import {
   getSandboxHostPathPolicyKey,
@@ -40,6 +40,7 @@ import {
   captureSharedWorkspaceEngineStore,
   validateSharedWorkspaceEngineTarget,
 } from "./shared-workspace-engine.js";
+import { inspectSharedWorkspaceContainerLayouts } from "./shared-workspace-inspection.js";
 import type {
   SharedWorkspaceMigration,
   SharedWorkspaceRuntime,
@@ -81,10 +82,13 @@ export function createSharedWorkspaceMigrationInventory() {
     string,
     Promise<Array<{ id: string; name?: string; cutover: boolean }>>
   >();
-  const inspections = new Map<string, ReturnType<typeof inspectContainerStates>>();
+  const inspections = new Map<string, ReturnType<typeof inspectSharedWorkspaceContainerLayouts>>();
   const retired = new Set<string>();
   const retainedRoots = new Set<string>();
   const engineProbes = new Map<string, Promise<string | undefined>>();
+  const currentTargets = new Map<string, Promise<SandboxContainerEngineTarget>>();
+  const probeKey = (engine: SandboxContainerEngine, target: SandboxContainerEngineTarget) =>
+    JSON.stringify([engineKey(engine), target]);
   const sourceNamespaces = new Map<string, Promise<readonly InspectedSandboxMount[] | undefined>>();
   const retainRoot = (rootDir: string | undefined) => {
     if (rootDir) {
@@ -99,14 +103,34 @@ export function createSharedWorkspaceMigrationInventory() {
     retainRoot,
     isRetired: (engine: SandboxContainerEngine, id: string) =>
       retired.has(JSON.stringify([engineKey(engine), id])),
-    async inspect(engine: SandboxContainerEngine, ids: readonly string[], signal?: AbortSignal) {
+    currentTarget(backend: "docker" | "podman", signal?: AbortSignal) {
+      let pending = currentTargets.get(backend);
+      if (!pending) {
+        pending =
+          backend === "docker"
+            ? captureSharedWorkspaceDockerTarget(signal).then((target) => {
+                engineProbes.set(
+                  probeKey(bindSharedWorkspaceDockerTarget(target), target),
+                  Promise.resolve(undefined),
+                );
+                return target;
+              })
+            : resolvePodmanSandboxRuntimeInfo().then((info) => info.target);
+        currentTargets.set(backend, pending);
+      }
+      return racePromiseWithAbortSignal(pending, signal);
+    },
+    async inspect(
+      engine: SandboxContainerEngine,
+      target: SandboxContainerEngineTarget,
+      store: string | undefined,
+      ids: readonly string[],
+      signal?: AbortSignal,
+    ) {
       const key = engineKey(engine);
       let pending = inspections.get(key);
       if (!pending) {
-        pending = inspectContainerStates(engine, ids, {
-          signal,
-          createProbeSignal: () => createSharedWorkspaceProbeSignal(signal),
-        });
+        pending = inspectSharedWorkspaceContainerLayouts(engine, target, store, ids, signal);
         inspections.set(key, pending);
       }
       const states = await racePromiseWithAbortSignal(pending, signal);
@@ -127,7 +151,7 @@ export function createSharedWorkspaceMigrationInventory() {
       target: SandboxContainerEngineTarget,
       signal?: AbortSignal,
     ): Promise<string | undefined> {
-      const key = JSON.stringify([engineKey(engine), target]);
+      const key = probeKey(engine, target);
       let pending = engineProbes.get(key);
       if (!pending) {
         pending = (async () => {
@@ -233,12 +257,8 @@ export async function assertLegacySharedWorkspaceRetired(
     configuredBackends.add(params.cfg.backend);
   }
   const recordedMigrations = new Map<SharedWorkspaceRuntime, SharedWorkspaceMigration>();
-  let currentDockerTarget: Promise<SandboxContainerEngineTarget> | undefined;
-  let currentPodmanTarget: Promise<SandboxContainerEngineTarget> | undefined;
   const currentTarget = (backend: "docker" | "podman") =>
-    backend === "docker"
-      ? (currentDockerTarget ??= captureSharedWorkspaceDockerTarget(params.signal))
-      : (currentPodmanTarget ??= resolvePodmanSandboxRuntimeInfo().then((info) => info.target));
+    inventory.currentTarget(backend, params.signal);
   const overlaps = (left: string, right: string) =>
     isPathInside(left, right) || isPathInside(right, left);
   const replacementRoot = (migration: SharedWorkspaceMigration) =>
@@ -624,7 +644,7 @@ export async function assertLegacySharedWorkspaceRetired(
     const legacyIds = listed
       .filter(({ id, cutover }) => !cutover && !inventory.isRetired(engine, id))
       .map(({ id }) => id);
-    const states = await inventory.inspect(engine, legacyIds, params.signal);
+    const states = await inventory.inspect(engine, target, store, legacyIds, params.signal);
     params.assertCurrent();
     for (const { id, name, cutover } of listed) {
       if (cutover || inventory.isRetired(engine, id)) {

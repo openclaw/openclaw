@@ -70,15 +70,14 @@ export async function captureSharedWorkspaceDockerTarget(
           ];
     const provisional = { key: "docker:pending", globalArgs };
     const engine = bindSharedWorkspaceDockerTarget(provisional);
+    if (globalArgs[0] === "--context") {
+      await validateSharedWorkspaceDockerEndpoint(engine, provisional, operationSignal);
+    }
     const result = await execContainer(engine, ["info", "--format", "{{.ID}}"], {
       signal: operationSignal,
     });
     const target = { key: `docker:${result.stdout.trim()}`, globalArgs };
-    await validateSharedWorkspaceEngineTarget(
-      bindSharedWorkspaceDockerTarget(target),
-      target,
-      operationSignal,
-    );
+    bindSharedWorkspaceDockerTarget(target);
     return target;
   } catch (error) {
     signal?.throwIfAborted();
@@ -103,6 +102,25 @@ export async function assertSharedWorkspaceDockerTargetSelected(
   }
 }
 
+async function validateSharedWorkspaceDockerEndpoint(
+  engine: SandboxContainerEngine,
+  target: SandboxContainerEngineTarget,
+  signal: AbortSignal,
+): Promise<void> {
+  if (target.globalArgs[0] === "--context") {
+    const result = await execContainer(
+      engine,
+      ["context", "inspect", target.globalArgs[1]!, "--format", "{{json .Endpoints.docker}}"],
+      { signal },
+    );
+    const endpoint: unknown = JSON.parse(result.stdout);
+    if (!isRecord(endpoint) || typeof endpoint.Host !== "string") {
+      throw new Error("Docker did not identify its selected endpoint.");
+    }
+    assertSupportedDockerEndpoint(endpoint.Host);
+  }
+}
+
 export async function validateSharedWorkspaceEngineTarget(
   engine: SandboxContainerEngine,
   target: SandboxContainerEngineTarget,
@@ -117,18 +135,7 @@ export async function validateSharedWorkspaceEngineTarget(
     return;
   }
   const selected = bindSharedWorkspaceDockerTarget(target);
-  if (target.globalArgs[0] === "--context") {
-    const result = await execContainer(
-      selected,
-      ["context", "inspect", target.globalArgs[1]!, "--format", "{{json .Endpoints.docker}}"],
-      { signal: operationSignal },
-    );
-    const endpoint: unknown = JSON.parse(result.stdout);
-    if (!isRecord(endpoint) || typeof endpoint.Host !== "string") {
-      throw new Error("Docker did not identify its selected endpoint.");
-    }
-    assertSupportedDockerEndpoint(endpoint.Host);
-  }
+  await validateSharedWorkspaceDockerEndpoint(selected, target, operationSignal);
   const result = await execContainer(selected, ["info", "--format", "{{.ID}}"], {
     signal: operationSignal,
   });

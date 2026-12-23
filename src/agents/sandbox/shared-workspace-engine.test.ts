@@ -65,6 +65,7 @@ it.each([
   vi.mocked(execContainer).mockResolvedValue({ code: 0, stdout: "original-daemon", stderr: "" });
   const target = await captureSharedWorkspaceDockerTarget();
   expect(target).toEqual({ key: "docker:original-daemon", globalArgs: ["--host", endpoint] });
+  expect(execContainer).toHaveBeenCalledTimes(1);
   const engine = bindSharedWorkspaceDockerTarget(target);
   vi.mocked(execContainer).mockResolvedValue({ code: 0, stdout: "replacement-daemon", stderr: "" });
   await expect(validateSharedWorkspaceEngineTarget(engine, target)).rejects.toThrow(
