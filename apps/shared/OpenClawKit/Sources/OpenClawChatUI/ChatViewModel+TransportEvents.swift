@@ -118,7 +118,6 @@ extension OpenClawChatViewModel {
             self.gapReleasedRunIDs.removeAll()
         }
         self.clearPendingRuns()
-        self.recoverMissedSideReplies()
         self.invalidateIncompleteLiveRunUsage()
         self.clearStreamingActivity()
         let context = self.beginHistoryRequest()
@@ -710,6 +709,7 @@ extension OpenClawChatViewModel {
                     self.turnToolCallsById = [:]
                 }
                 self.appendFinalChatMessageIfPresent(chat)
+                self.recoverMissedSideReplies()
                 let context = self.beginHistoryRequest()
                 return Task { _ = await self.refreshHistoryAfterRun(historyRequest: context) }
             }
@@ -933,6 +933,7 @@ extension OpenClawChatViewModel {
         var updated = self.messages
         updated.insert(reply, at: questionIndex + 1)
         self.replaceMessages(updated)
+        self.confirmOutboxSideQuestion(runID: runID)
     }
 
     var sideExchangeMessageIDs: Set<UUID> {
@@ -967,11 +968,13 @@ extension OpenClawChatViewModel {
 
     /// The live reply can be missed while the app is suspended or its connection drops, and history never holds
     /// it. The Gateway keeps it on the finished run, so ask there for each question no longer being watched.
-    private func recoverMissedSideReplies() {
+    func recoverMissedSideReplies() {
         let answered = self.sideExchangeMessageIDs
         for message in self.messages where !answered.contains(message.id) {
             guard let runID = Self.sideQuestionRunID(message),
                   !self.pendingRuns.contains(runID),
+                  // A question sent mid-run goes through the outbox, and has no run until it is accepted.
+                  [nil, .confirming].contains(self.outboxState(for: message.id)),
                   self.sideReplyRecoveryRunIDs.insert(runID).inserted
             else { continue }
             Task { [weak self, transport = self.transport] in
@@ -987,6 +990,7 @@ extension OpenClawChatViewModel {
                         self?.showSideReply(text, runID: runID)
                         return
                     case .terminal:
+                        self?.confirmOutboxSideQuestion(runID: runID)
                         return
                     case .checkAgain, .unavailable:
                         try? await Task.sleep(nanoseconds: retryMs * 1_000_000)
@@ -1959,5 +1963,6 @@ extension OpenClawChatViewModel {
         if hadPendingRuns, let hapticEvent {
             self.haptics.perform(hapticEvent)
         }
+        self.recoverMissedSideReplies()
     }
 }

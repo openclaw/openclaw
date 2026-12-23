@@ -815,6 +815,7 @@ extension OpenClawChatViewModel {
         let context = self.beginHistoryRequest()
         let refresh = await refreshHistoryAfterRun(historyRequest: context)
         guard self.isCurrentSession(context.session) else { return }
+        defer { self.recoverMissedSideReplies() }
         if refresh.applied,
            refresh.runSnapshotApplied,
            context.runOwnershipGeneration == self.runOwnershipGeneration,
@@ -949,7 +950,7 @@ extension OpenClawChatViewModel {
         // published the durable answer. Serializing the reads must not erase that answer.
         let retainsAnsweredTurn = !isDelta && !replacingCanonicalHistory && preservingOptimisticLocalMessages &&
             request.latestUserTurn.map {
-                Self.hasAnsweredUser($0, in: self.messages) && !Self.hasAnsweredUser($0, in: incoming)
+                Self.hasAnsweredUser($0, in: self.conversationMessages) && !Self.hasAnsweredUser($0, in: incoming)
             } == true
         var nextMessages = if isDelta, canonical.isEmpty {
             self.messages
@@ -1023,7 +1024,7 @@ extension OpenClawChatViewModel {
         // Incomplete refreshes can arrive before durable assistant history.
         // The latest visible user turn must survive answered before it can reject older replies.
         let canInvalidateOlderHistory = if let latestUserTurn = request.latestUserTurn {
-            Self.hasAnsweredUser(latestUserTurn, in: self.messages)
+            Self.hasAnsweredUser(latestUserTurn, in: self.conversationMessages)
         } else {
             !Self.hasUnansweredLatestUser(in: self.conversationMessages)
         }

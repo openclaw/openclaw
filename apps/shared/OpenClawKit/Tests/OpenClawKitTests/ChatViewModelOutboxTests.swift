@@ -2221,6 +2221,33 @@ struct ChatViewModelOutboxTests {
         })
     }
 
+    @Test func `side reply settles a queued side question`() async throws {
+        let (store, _, databaseDirectory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: databaseDirectory) }
+        let transport = OutboxTestTransport(healthy: false)
+        let vm = await makeOutboxViewModel(transport: transport, outbox: store)
+        await MainActor.run { vm.load() }
+        try await sendWhileOffline(vm, text: "/btw what is left?")
+        let sendGate = OutboxTestGate()
+        await transport.state.update {
+            // History never holds a side question.
+            $0.staleHistoryRows = []
+            $0.sendGate = sendGate
+        }
+        await transport.goOnline()
+        try await finishOutboxFlush(vm, at: sendGate)
+        #expect(await store.loadCommands().map(\.status) == [.awaitingConfirmation])
+
+        let runID = try #require(await transport.state.sentIdempotencyKeys.last)
+        transport.emit(.sideResult(OpenClawChatSideResultEvent(
+            runId: runID, sessionKey: "main", agentId: nil, text: "Side answer.")))
+        try await waitForOutboxState { vm.messages.count == 2 && vm.outboxStatesByMessageID.isEmpty }
+        #expect(await store.loadCommands().isEmpty)
+        #expect(await MainActor.run { vm.messages.compactMap { $0.content.first?.text } } == [
+            "/btw what is left?", "Side answer.",
+        ])
+    }
+
     @Test func `acknowledged turn stays in client state until history confirms it`() async throws {
         let (store, _, databaseDirectory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }
