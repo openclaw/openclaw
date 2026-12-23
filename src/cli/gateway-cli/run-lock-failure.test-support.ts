@@ -47,6 +47,10 @@ export function registerGatewayLockFailureTests(f: {
   runtimeErrors: string[];
   triageAfterFailure: Mock<() => Promise<undefined>>;
 }) {
+  const portHint =
+    "If another program is using the port, stop it or use a different port: " +
+    "openclaw gateway run --port <port>";
+
   it("skips failure bundles but exits nonzero for unconfirmed gateway lock conflicts", async () => {
     const port = await getFreePort();
     f.configState.snapshot = {
@@ -65,8 +69,32 @@ export function registerGatewayLockFailureTests(f: {
     expect(f.writeDiagnosticStabilityBundleForFailureSync).not.toHaveBeenCalled();
     expect(f.runtimeErrors.join("\n")).toContain(`gateway already running on port ${port}`);
     expect(f.runtimeErrors.join("\n")).toContain("gateway stop");
+    expect(f.runtimeErrors.join("\n").split("\n")).not.toContain(portHint);
     expect(f.triageAfterFailure).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { serviceName: "gateway", suggestsPort: true },
+    { serviceName: "MCP App sandbox", suggestsPort: false },
+  ])(
+    "suggests a different Gateway port only for the Gateway listener ($serviceName)",
+    async ({ serviceName, suggestsPort }) => {
+      f.runGatewayLoop.mockRejectedValueOnce(
+        new GatewayLockError(
+          `another ${serviceName} instance is already listening on ws://127.0.0.1:18789`,
+          Object.assign(new Error("listen EADDRINUSE: address already in use 127.0.0.1:18789"), {
+            code: "EADDRINUSE",
+          }),
+        ),
+      );
+
+      await withEnvAsync(f.withoutSupervisorEnv, () => f.expectExit(1));
+
+      const output = f.runtimeErrors.join("\n");
+      expect(output.split("\n").includes(portHint)).toBe(suggestsPort);
+      expect(output).toContain("gateway stop");
+    },
+  );
 
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     "hardens a real user-owned read-only state database before acquiring it",
