@@ -282,8 +282,11 @@ it.each(["missing", "offline"])(
       const installs = parsePluginInstallRecordMap(
         JSON.parse(serializePluginInstallRecordMap(updated.config.plugins?.installs ?? {})),
       );
-      expect(installs?.demo?.version).toBe(version);
-      expect(installs?.demo?.clawhubReleasePresentation).toBeUndefined();
+      if (!installs) {
+        throw new Error("Expected the saved ClawHub install receipt to parse");
+      }
+      expect(installs.demo?.version).toBe(version);
+      expect(installs.demo?.clawhubReleasePresentation).toBeUndefined();
       for (let i = 0; i < 2; i++) {
         const check = await updateNpmInstalledPlugins({
           config: { plugins: { installs } },
