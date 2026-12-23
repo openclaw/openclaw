@@ -77,13 +77,18 @@ function currentClaudeCodeVersionFloor(): string {
   return learnedClaudeCodeVersion ?? ANTHROPIC_CLAUDE_CODE_VERSION;
 }
 
-export function readRequiredClaudeCodeVersion(error: unknown): string | undefined {
+function readBadRequestPayload(error: unknown): Record<string, unknown> | undefined {
   if (!isRecord(error) || error.status !== 400) {
     return undefined;
   }
   const body = error.errorBody ?? error.error;
   const payload = isRecord(body) && isRecord(body.error) ? body.error : body;
-  if (!isRecord(payload) || typeof payload.message !== "string") {
+  return isRecord(payload) ? payload : undefined;
+}
+
+export function readRequiredClaudeCodeVersion(error: unknown): string | undefined {
+  const payload = readBadRequestPayload(error);
+  if (!payload || typeof payload.message !== "string") {
     return undefined;
   }
   const details = payload.details;
@@ -106,15 +111,21 @@ export function resetLearnedClaudeCodeVersionForTest(): void {
   learnedClaudeCodeVersion = undefined;
 }
 
-export function isUnsupportedClaudeFastModeError(error: unknown): boolean {
-  if (!isRecord(error) || error.status !== 400) {
-    return false;
-  }
-  const body = error.errorBody ?? error.error;
-  const payload = isRecord(body) && isRecord(body.error) ? body.error : body;
+export function isWebSearchDisabledError(error: unknown): boolean {
+  const payload = readBadRequestPayload(error);
   return (
-    isRecord(payload) &&
+    payload?.type === "invalid_request_error" &&
     typeof payload.message === "string" &&
+    /^(?:the )?web[ _]search(?: tool)? is (?:not enabled|disabled)(?: for (?:this|your|the) organization)?(?:[.!:]|$)/i.test(
+      payload.message,
+    )
+  );
+}
+
+export function isUnsupportedClaudeFastModeError(error: unknown): boolean {
+  const payload = readBadRequestPayload(error);
+  return (
+    typeof payload?.message === "string" &&
     payload.message.includes("does not support the `speed` parameter")
   );
 }

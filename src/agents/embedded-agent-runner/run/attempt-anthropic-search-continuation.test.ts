@@ -21,22 +21,29 @@ it.each([
   "forwards scoped paused search blocks through embedded replay cleanup for %s (%s)",
   async (id, thinkingLevel, wireThinking) => {
     const model = makeAnthropicTransportModel({ id });
-    const blocks = [
-      { type: "thinking", thinking: "Searching", signature: "signed" },
-      { type: "server_tool_use", id: "srvtoolu_1", name: "web_search", input: { query: "docs" } },
-      { type: "web_search_tool_result", tool_use_id: "srvtoolu_1", content: [] },
-    ];
-    fixture.guardedFetchMock.mockResolvedValueOnce(
-      createSseResponse([
-        anthropicMessageStart({ id: "paused" }),
-        ...blocks.flatMap((block, index) => [
-          anthropicContentBlockStart(index, block),
-          { type: "content_block_stop", index },
+    const fragments = [1, 2].map((n) => [
+      { type: "thinking", thinking: "Searching " + n, signature: "signed-" + n },
+      {
+        type: "server_tool_use",
+        id: "srvtoolu_" + n,
+        name: "web_search",
+        input: { query: "docs " + n },
+      },
+      { type: "web_search_tool_result", tool_use_id: "srvtoolu_" + n, content: [] },
+    ]);
+    for (const [fragmentIndex, blocks] of fragments.entries()) {
+      fixture.guardedFetchMock.mockResolvedValueOnce(
+        createSseResponse([
+          anthropicMessageStart({ id: "paused-" + fragmentIndex }),
+          ...blocks.flatMap((block, index) => [
+            anthropicContentBlockStart(index, block),
+            { type: "content_block_stop", index },
+          ]),
+          anthropicMessageDelta({ stop_reason: "pause_turn" }),
+          { type: "message_stop" },
         ]),
-        anthropicMessageDelta({ stop_reason: "pause_turn" }),
-        { type: "message_stop" },
-      ]),
-    );
+      );
+    }
     const dispatch = vi.fn(createAnthropicMessagesTransportStreamFn());
     const streamFn = wrapStreamFnSanitizeMalformedToolCalls(
       dispatch,
@@ -60,15 +67,15 @@ it.each([
         }),
     });
     await agent.prompt("Search for docs");
-    expect(fixture.guardedFetchMock).toHaveBeenCalledTimes(2);
+    expect(fixture.guardedFetchMock).toHaveBeenCalledTimes(3);
     const body = fixture.guardedFetchMock.mock.lastCall?.[1]?.body;
     const payload = JSON.parse(typeof body === "string" ? body : new TextDecoder().decode(body));
     expect(payload.thinking).toMatchObject({ type: wireThinking });
     expect(payload.messages).toMatchObject([
       { role: "user" },
-      { role: "assistant", content: blocks },
+      ...fragments.map((content) => ({ role: "assistant", content })),
     ]);
-    const request = dispatch.mock.calls[1];
+    const request = dispatch.mock.lastCall;
     if (!request) {
       throw new Error("Expected the continuation request");
     }

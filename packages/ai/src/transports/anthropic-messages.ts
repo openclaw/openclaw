@@ -243,15 +243,22 @@ export async function buildAnthropicRequest(
   const inHistorySystemUpdates =
     !isOAuthToken && isDirectAnthropicModel(model) && supportsClaudeInHistorySystemMessages(model);
   const imageBudget = createAnthropicInlineImageBudget();
-  const pausedSearch = replayThinkingEnabled
-    ? undefined
-    : restorePausedSearchReplay(transformed.at(-1), model, options);
+  const pausedSearches = new Map<number, NonNullable<ReturnType<typeof restoreSearchReplay>>>();
+  if (supportsTools && !replayThinkingEnabled) {
+    for (let i = transformed.length - 1; i >= 0; i--) {
+      const paused = restorePausedSearchReplay(transformed[i], model, options);
+      if (!paused) {
+        break;
+      }
+      pausedSearches.set(i, paused);
+    }
+  }
   const activeToolTurnAssistantIndex =
-    !supportsTools || replayThinkingEnabled
+    !supportsTools || replayThinkingEnabled || pausedSearches.size > 0
       ? -1
-      : pausedSearch
-        ? transformed.length - 1
-        : findActiveAnthropicToolTurnAssistantIndex(transformed);
+      : findActiveAnthropicToolTurnAssistantIndex(transformed);
+  const activeThinking = (index: number) =>
+    index === activeToolTurnAssistantIndex || pausedSearches.has(index);
   const convertMessage = async (
     msg: Context["messages"][number],
     i: number,
@@ -313,9 +320,7 @@ export async function buildAnthropicRequest(
       const blocks: AnthropicReplayBlock[] = [];
       const reasoningContent: string[] = [];
       let omittedThinking = false;
-      const search =
-        (i === activeToolTurnAssistantIndex ? pausedSearch : undefined) ??
-        restoreSearchReplay(msg, model, options);
+      const search = pausedSearches.get(i) ?? restoreSearchReplay(msg, model, options);
       for (const [index, block] of msg.content.entries()) {
         const before = search?.before.get(index);
         if (before) {
@@ -328,10 +333,7 @@ export async function buildAnthropicRequest(
         }
         if (block.type === "text") {
           const progressUpdateSignature = readAnthropicProgressUpdateSignature(block.textSignature);
-          if (
-            progressUpdateSignature &&
-            (replayThinkingEnabled || i === activeToolTurnAssistantIndex)
-          ) {
+          if (progressUpdateSignature && (replayThinkingEnabled || activeThinking(i))) {
             blocks.push({
               type: "thinking",
               thinking: block.text,
@@ -348,11 +350,7 @@ export async function buildAnthropicRequest(
         if (block.type === "thinking") {
           const thinkingSignature = block.thinkingSignature?.trim();
           const isReasoningContent = thinkingSignature === "reasoning_content";
-          if (
-            !replayThinkingEnabled &&
-            i !== activeToolTurnAssistantIndex &&
-            (!managed || !isReasoningContent)
-          ) {
+          if (!replayThinkingEnabled && !activeThinking(i) && (!managed || !isReasoningContent)) {
             omittedThinking = true;
             continue;
           }
@@ -546,7 +544,7 @@ export async function buildAnthropicRequest(
       const following = transformed[j];
       reusable = following !== undefined && canReuse(following);
     }
-    const baseKey = i === activeToolTurnAssistantIndex ? activeProjectionKey : projectionKey;
+    const baseKey = activeThinking(i) ? activeProjectionKey : projectionKey;
     const key =
       msg.role === "assistant" && msg.providerReplay
         ? JSON.stringify([

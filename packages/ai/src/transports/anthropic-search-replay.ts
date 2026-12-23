@@ -310,7 +310,7 @@ export function createSearchCollector(onNetworkResult: (() => void) | undefined)
   const entries: Entry[] = [];
   const pending = new Map<number, { index: number; block: SearchBlock; json: string }>();
   const citations = new Map<number, CitationWebSearchResultLocationParam[]>();
-  const uses = new Set<string>();
+  const reportedResults = new Set<string>();
   return {
     entries,
     start(wire: number, index: number, value: unknown) {
@@ -341,8 +341,8 @@ export function createSearchCollector(onNetworkResult: (() => void) | undefined)
           }
           block.input = input;
         }
-        uses.add(block.id);
-      } else if (uses.delete(block.tool_use_id) && Array.isArray(block.content)) {
+      } else if (Array.isArray(block.content) && !reportedResults.has(block.tool_use_id)) {
+        reportedResults.add(block.tool_use_id);
         onNetworkResult?.();
       }
       entries.push({ index, block });

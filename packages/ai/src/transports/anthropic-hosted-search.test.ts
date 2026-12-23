@@ -253,6 +253,59 @@ it("continues a text-only pause only for admitted search on the same session", a
   }
 });
 
+it("reports a successful deferred server result without another server use in this response", async () => {
+  respond([start(0, result), stop(0), start(1, { type: "text", text: "Found it." }), stop(1)]);
+  const observer = vi.fn();
+  await call([question], observer);
+  expect(observer.mock.calls).toEqual([
+    [{ toolName: "web_search", resultContentSource: "network" }],
+  ]);
+});
+
+it.each(["provider", "transport"] as const)(
+  "keeps ordinary chat working when the organization disables hosted search (%s)",
+  async (profile) => {
+    const tool = { name: "web_search", type: "web_search_20250305" };
+    const reject =
+      (message: string, status = 400) =>
+      () =>
+        Response.json(
+          { type: "error", error: { type: "invalid_request_error", message } },
+          { status },
+        );
+    const disabled = reject("Web search is not enabled for your organization.");
+    const onPayloadPatch = (payload: Record<string, unknown>) => {
+      payload.tools = [...(Array.isArray(payload.tools) ? payload.tools : []), tool];
+    };
+    const ok = await captureAnthropicExchange(profile, {
+      leadingResponses: [disabled],
+      onPayloadPatch,
+    });
+    expect(ok.terminal.stopReason).toBe("stop");
+    expect(ok.requests).toHaveLength(2);
+    expect(ok.requests[0]?.payload.tools).toEqual(expect.arrayContaining([tool]));
+    expect(ok.requests[1]?.payload.tools).toEqual([expect.objectContaining({ name: "lookup" })]);
+    for (const [message, status, forced, count] of [
+      ["Invalid model parameter.", 400, false, 1],
+      ["Web search is not enabled for your organization.", 403, false, 1],
+      ["Web search is not enabled for your organization.", 400, true, 1],
+      ["Web search is not enabled for your organization.", 400, false, 2],
+    ] as const) {
+      const fail = await captureAnthropicExchange(profile, {
+        leadingResponses: [reject(message, status), disabled],
+        onPayloadPatch: (payload) => {
+          onPayloadPatch(payload);
+          if (forced) {
+            payload.tool_choice = { type: "tool", name: "web_search" };
+          }
+        },
+      });
+      expect(fail.terminal.stopReason).toBe("error");
+      expect(fail.requests).toHaveLength(count);
+    }
+  },
+);
+
 it("replays a server search error without reporting network-result activity", async () => {
   const error = {
     ...result,

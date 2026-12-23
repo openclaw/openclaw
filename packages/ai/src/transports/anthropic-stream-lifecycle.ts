@@ -12,6 +12,7 @@ import {
   usesClaudeStreamingRefusalContract,
   mapAnthropicStopReason,
   isUnsupportedClaudeFastModeError,
+  isWebSearchDisabledError,
   raiseClaudeCodeVersionFloor,
   readRequiredClaudeCodeVersion,
 } from "../providers/anthropic-model-contract.js";
@@ -92,6 +93,15 @@ type SentAnthropicRequest = {
   hostedSearch: boolean;
 };
 
+function isHostedSearchTool(tool: NonNullable<MessageCreateParams["tools"]>[number]): boolean {
+  return (
+    "name" in tool &&
+    tool.name === "web_search" &&
+    "type" in tool &&
+    tool.type?.startsWith("web_search_") === true
+  );
+}
+
 function readRejectedEarlierMessage(errorMessage: string | undefined, sentMessages: number) {
   const index = Number(/\bmessages\.(\d+)\./u.exec(errorMessage ?? "")?.[1]);
   return Number.isInteger(index) && index < sentMessages - 1 ? `messages.${index}` : undefined;
@@ -114,6 +124,7 @@ export async function runAnthropicStreamLifecycle(params: {
     const send = async (retry: {
       version: boolean;
       speed: boolean;
+      search: boolean;
     }): Promise<SentAnthropicRequest> => {
       const prepared = await params.prepare();
       const built = await buildAnthropicRequest(
@@ -142,6 +153,16 @@ export async function runAnthropicStreamLifecycle(params: {
       const wireBody: MessageCreateParams = prewarm
         ? { ...body, max_tokens: 0, stream: false }
         : { ...body, stream: true };
+      if (!retry.search && wireBody.tools) {
+        const tools = wireBody.tools.filter((tool) => !isHostedSearchTool(tool));
+        if (tools.length) {
+          wireBody.tools = tools;
+        } else {
+          delete wireBody.tools;
+          delete wireBody.tool_choice;
+        }
+      }
+      const hostedSearch = wireBody.tools?.some(isHostedSearchTool) === true;
       sentMessages = wireBody.messages.length;
       if (!retry.speed) {
         delete wireBody.speed;
@@ -158,16 +179,25 @@ export async function runAnthropicStreamLifecycle(params: {
           built,
           events: prewarm ? anthropicMessageEvents(asRecord(await response.json())) : events,
           maxTokens: wireBody.max_tokens,
-          hostedSearch:
-            wireBody.tools?.some(
-              (tool) =>
-                "name" in tool &&
-                tool.name === "web_search" &&
-                "type" in tool &&
-                tool.type?.startsWith("web_search_"),
-            ) === true,
+          hostedSearch,
         };
       } catch (error) {
+        if (
+          hostedSearch &&
+          retry.search &&
+          !prepared.options?.signal?.aborted &&
+          (!wireBody.tool_choice || wireBody.tool_choice.type === "auto") &&
+          isWebSearchDisabledError(error)
+        ) {
+          const last = wireBody.messages.at(-1);
+          if (
+            last?.role === "user" &&
+            (typeof last.content === "string" ||
+              !last.content.some((block) => block.type === "tool_result"))
+          ) {
+            return send({ ...retry, search: false });
+          }
+        }
         const required = prepared.isOAuthToken ? readRequiredClaudeCodeVersion(error) : undefined;
         if (retry.version && required && raiseClaudeCodeVersionFloor(required)) {
           notifyOwner(() => prepared.options?.onClaudeCodeVersionRequired?.(required));
@@ -187,6 +217,7 @@ export async function runAnthropicStreamLifecycle(params: {
     const { billingModel, prepared, built, events, maxTokens, hostedSearch } = await send({
       version: true,
       speed: true,
+      search: true,
     });
     let terminalStopReason: string | undefined;
     await (async () => {
