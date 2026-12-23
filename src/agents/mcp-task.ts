@@ -100,7 +100,7 @@ export function createFollowedMcpTask(params: {
         }
       } catch (error) {
         throw signal.aborted
-          ? new Error("the server did not report in time that the job ended", { cause: error })
+          ? new Error("the server did not report in time that the job ended")
           : error;
       }
     },
