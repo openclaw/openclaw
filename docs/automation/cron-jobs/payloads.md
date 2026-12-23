@@ -118,7 +118,7 @@ Fast mode for isolated runs resolves from stored session `fastMode`, then `agent
 
 #### Local endpoint preflight
 
-Before an isolated run, OpenClaw checks that local providers are reachable. This covers `api: "ollama"` and `api: "openai-completions"` providers whose `baseUrl` is loopback, private-network, or `.local`, except those with [`localService`](/gateway/local-model-services) or behind a managed proxy.
+Before an isolated run, OpenClaw checks that local providers are reachable. This covers `api: "ollama"` and `api: "openai-completions"` providers whose `baseUrl` is loopback, private-network, or `.local`, except those with [`localService`](/gateway/local-model-services) or those reached through a proxy. If `NO_PROXY` makes the connection direct, OpenClaw still checks it.
 
 - The run is marked `skipped` only when every candidate in the fallback chain is unreachable.
 - Results are reused for 5 minutes across scheduled runs; **Run Now** checks again immediately.
@@ -254,7 +254,7 @@ Automations created in Codex can keep the app access of the thread that created 
 
     **Isolated** jobs run a fresh agent turn each time.
 
-    **Custom sessions** (`session:xxx`) keep context across runs and wait for active work in that session. They use the session's saved workspace and worktree; a missing worktree stops the run. A new `session:custom-id` starts in the agent workspace. Use `delivery: { mode: "none" }` for quiet work.
+    **Custom sessions** (`session:xxx`) retain context and wait for active work. [Web chat messages wait](/concepts/queue-steering) during scheduled turns. Jobs reuse the saved workspace and worktree; a missing worktree stops the run. New sessions start in the agent workspace. Use `delivery: { mode: "none" }` for quiet work.
 
     To return to the current conversation later (for example, to recheck CI), add a one-shot `at` job with `payload: { kind: "agentTurn", message: "Instructions for your next turn" }` and `sessionTarget: "session:<your session key from Runtime>"`.
 

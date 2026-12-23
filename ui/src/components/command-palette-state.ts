@@ -47,6 +47,7 @@ import { CommandPaletteModes, paletteDraftShape } from "./command-palette-mode.t
 import {
   buildCommandPaletteSessionItems,
   listCommandPaletteSessions,
+  searchPaletteWords,
   SESSION_SEARCH_SCOPE,
   type PaletteSessionListSource,
 } from "./command-palette-session-search.ts";
@@ -662,16 +663,16 @@ export class CommandPaletteState {
       }
     };
     let transcriptPending = true;
-    const transcriptSearch = searchVisibleSessionTranscripts({
-      client,
-      query: search,
-      listOptions: SESSION_SEARCH_SCOPE,
-      isCurrent,
-    })
-      .catch(() => null)
-      .finally(() => {
-        transcriptPending = false;
-      });
+    const messages = (query: string) =>
+      searchVisibleSessionTranscripts({
+        client,
+        query,
+        listOptions: SESSION_SEARCH_SCOPE,
+        isCurrent,
+      }).catch(() => null);
+    const transcriptSearch = messages(search).finally(() => {
+      transcriptPending = false;
+    });
     try {
       const reads = listCommandPaletteSessions(readSessionList, search);
       const result = await reads.live;
@@ -679,8 +680,7 @@ export class CommandPaletteState {
         return;
       }
       const visibleRows = result.sessions;
-      const visibleKeys = new Set(visibleRows.map((row) => row.key));
-      const live = { visibleRows, visibleKeys, search };
+      const live = { visibleRows, visibleKeys: new Set(visibleRows.map((row) => row.key)), search };
       const listed =
         transcriptPending && this.sessionItems.length === 0 && visibleRows.length > 0
           ? buildCommandPaletteSessionItems({ ...live, transcriptResult: null })
@@ -698,7 +698,37 @@ export class CommandPaletteState {
           activeSearchTiming = null;
         }
       }
-      const transcriptResult = await transcriptSearch;
+      let transcriptResult = await transcriptSearch;
+      let archivedRows: typeof visibleRows | undefined;
+      const buildItems = () =>
+        buildCommandPaletteSessionItems({
+          ...live,
+          transcriptResult,
+          activeId: this.activeId,
+          archivedRows,
+        });
+      void reads.archived.then((archived) => {
+        if (isCurrent() && archived?.sessions.length) {
+          archivedRows = archived.sessions;
+          this.sessionItems = buildItems();
+          this.changed();
+        }
+      });
+      if (
+        isCurrent() &&
+        !visibleRows.length &&
+        transcriptResult &&
+        !transcriptResult.results.length &&
+        !transcriptResult.indexing &&
+        !transcriptResult.truncated
+      ) {
+        const words = await searchPaletteWords(search, reads.titles, messages);
+        if (words) {
+          live.visibleRows = words.visibleRows;
+          live.visibleKeys = new Set(words.visibleRows.map((row) => row.key));
+          transcriptResult = words.transcriptResult;
+        }
+      }
       if (!isCurrent()) {
         return;
       }
@@ -713,18 +743,7 @@ export class CommandPaletteState {
       this.sessionItems =
         listed && !transcriptResult?.results.length && !transcriptResult?.sessions?.length
           ? listed
-          : buildCommandPaletteSessionItems({ ...live, transcriptResult, activeId: this.activeId });
-      void reads.archived.then((archived) => {
-        if (isCurrent() && archived?.sessions.length) {
-          this.sessionItems = buildCommandPaletteSessionItems({
-            ...live,
-            transcriptResult,
-            activeId: this.activeId,
-            archivedRows: archived.sessions,
-          });
-          this.changed();
-        }
-      });
+          : buildItems();
     } catch (error) {
       if (isCurrent()) {
         this.sessionSearchFailed = true;

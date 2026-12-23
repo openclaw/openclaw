@@ -186,7 +186,11 @@ export function prepareMessageGroupFrame(
   const waitingForPlacement =
     opts.queuedMessageAction?.id === pendingSend?.id &&
     opts.queuedMessageAction?.waitingForPlacement;
-  const sendStatus = pendingSend?.state === "sending" && !waitingForPlacement ? null : pendingSend;
+  const sendStatus =
+    (pendingSend?.state === "sending" || pendingSend?.state === "waiting-model") &&
+    !waitingForPlacement
+      ? null
+      : pendingSend;
 
   const inlineUserAvatar =
     normalizedRole === "user" &&

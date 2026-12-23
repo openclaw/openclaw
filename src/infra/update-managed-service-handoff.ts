@@ -1684,7 +1684,7 @@ export async function transferManagedServiceUpdateHandoff(
   child.unref();
   unrefHandoffPipe(child.stdin);
   unrefHandoffPipe(child.stdout);
-  child.channel?.unref();
+  child.channel?.unref?.();
   return true;
 }
 

@@ -331,7 +331,6 @@ extension OpenClawSnapshotUITests {
         let app = try XCTUnwrap(self.app)
         let input = self.chatMessageInput(in: app)
         XCTAssertTrue(input.waitForExistence(timeout: 8))
-        // The model and effort chips show while the draft is focused.
         let model = self.inlineModelChip(in: app)
         XCTAssertTrue(model.waitForExistence(timeout: 3))
         XCTAssertEqual(model.value as? String, "GPT-5.6")
@@ -345,6 +344,7 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(alternative.isEnabled)
         self.attachScreenshot(named: "accessibility-model-choice-visible")
         alternative.tap()
+        self.dismissModelPicker(in: app)
         self.waitForValue("Claude Opus 4.1", of: model)
         input.tap()
         input.typeText("Accessible draft")
@@ -356,7 +356,6 @@ extension OpenClawSnapshotUITests {
             app.buttons["chat-attachment-picker"],
             app.buttons["chat-composer-inline-permissions"],
             model,
-            app.buttons["chat-composer-inline-effort"],
             app.buttons["chat-dictation-control"],
             send,
         ]
@@ -388,7 +387,7 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(defaultMode.wait(for: \.isHittable, toEqual: true, timeout: 5))
     }
 
-    func testColdCatalogRevealsModelAndGaugeWithoutMovingControls() {
+    func testColdCatalogRevealsModelWithoutMovingControls() {
         let app = self.configuredApp(
             for: Self.chatScreenshotTarget,
             appearance: "dark",
@@ -410,7 +409,8 @@ extension OpenClawSnapshotUITests {
         XCTAssertFalse(gauge.exists, "Don't present provisional options ahead of their model")
         let frames = fixed.map(\.frame)
         self.waitForValue("GPT-5.6", of: model, timeout: 12)
-        XCTAssertTrue(gauge.isHittable)
+        XCTAssertTrue(model.isHittable)
+        XCTAssertFalse(gauge.exists)
         XCTAssertEqual(fixed.map(\.frame), frames)
     }
 
@@ -455,13 +455,13 @@ extension OpenClawSnapshotUITests {
         for (selectionID, provider, name, slug) in models {
             model.tap()
             self.pickerModelRow(selectionID, provider: provider, in: app).tap()
+            self.dismissModelPicker(in: app)
             self.waitForValue(name, of: model)
             self.attachScreenshot(named: "composer-\(appearance)-\(size)-\(slug)")
         }
         guard size == "default" else { return }
         model.tap()
         let routed = app.buttons["chat-model-picker-provider-clawrouter"]
-        if !routed.waitForExistence(timeout: 2) { self.expandModelPickerSheet(in: app) }
         XCTAssertTrue(routed.waitForExistence(timeout: 3))
         self.attachScreenshot(named: "picker-\(appearance)-root")
         routed.tap()
@@ -491,26 +491,23 @@ extension OpenClawSnapshotUITests {
         let keyboard = app.keyboards.firstMatch
         XCTAssertTrue(keyboard.waitForExistence(timeout: 3))
         let fixedFrames = fixed.map(\.frame)
-        let gaugeFrame = gauge.frame
         let inputFrame = input.frame
-        func checkRow(gaugeExpected: Bool) {
+        func checkRow() {
             XCTAssertEqual(input.frame, inputFrame)
             XCTAssertEqual(fixed.map(\.frame), fixedFrames)
-            XCTAssertEqual(gauge.exists, gaugeExpected)
-            if gaugeExpected {
-                XCTAssertTrue(gauge.isHittable)
-                XCTAssertEqual(gauge.frame, gaugeFrame)
-                self.assertMinimumTouchTarget(gauge)
-            }
+            XCTAssertFalse(gauge.exists)
+            XCTAssertTrue(model.isHittable)
+            self.assertMinimumTouchTarget(model)
+            self.assertNoHorizontalOverlap([fixed[0], fixed[1], model, mic, primary])
         }
         func pick(_ id: String, name: String) {
             model.tap()
             self.pickerModelRow("openai/\(id)", provider: "openai", in: app).tap()
+            self.dismissModelPicker(in: app)
             self.waitForValue(name, of: model)
         }
         pick("atlas-extended", name: "Atlas Extended Context Research Preview")
-        self.assertNoHorizontalOverlap([fixed[0], fixed[1], model, gauge, mic, primary])
-        checkRow(gaugeExpected: true)
+        checkRow()
         self.attachScreenshot(named: "composer-long-speed")
         // Type on the visible software keyboard; XCTest typeText can replace it with hardware input.
         XCTAssertTrue(keyboard.exists)
@@ -525,13 +522,13 @@ extension OpenClawSnapshotUITests {
         input.tap()
         XCTAssertTrue(keyboard.waitForExistence(timeout: 3))
         self.waitForValue("Atlas Extended Context Research Preview", of: model)
-        checkRow(gaugeExpected: true)
+        checkRow()
         // The far edge of the advertised 44 pt hit target must open Speed, not dictation.
-        gauge.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
-        XCTAssertTrue(app.descendants(matching: .any)["chat-effort-bar-speed"].waitForExistence(timeout: 3))
-        gauge.tap()
+        model.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        XCTAssertTrue(app.buttons["chat-model-picker-speed"].waitForExistence(timeout: 3))
+        self.dismissModelPicker(in: app)
         pick("nova-extended", name: "Nova Extended Context Research Preview")
-        checkRow(gaugeExpected: false)
+        checkRow()
         self.attachScreenshot(named: "composer-long-no-options")
     }
 

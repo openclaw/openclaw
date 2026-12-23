@@ -17,10 +17,12 @@ Attributes marked "optional" are missing when unknown. Content attributes appear
 - `openclaw.gateway.rpc.dispatch`, `openclaw.gateway.rpc.handler`, `openclaw.gateway.rpc.response`
   - `openclaw.gateway.rpc.method`, `openclaw.gateway.rpc.phase`, `openclaw.gateway.rpc.outcome`
   - Handler spans add `openclaw.gateway.rpc.admission_ms`. Dispatch spans add `openclaw.gateway.rpc.response`.
+  - `chat.history` handler spans add optional `openclaw.gateway.rpc.reply_type` (`page`, `delta`, `reset` or `error`) and `openclaw.gateway.rpc.reply_bytes`
   - The dispatch span covers the whole request and is the parent of its phase and SQLite spans.
 - `openclaw.diagnostic.phase`
   - `openclaw.phase` (for example `chat.send.persist`), optional `openclaw.phase.cpu_*`, and `openclaw.phase.detail.*`
   - `chat.send` phases carry `openclaw.phase.detail.stage`: `request`, `startup`, `steer` or `queued`. The last three belong to the run's trace.
+  - `session.history.wait_before`, `session.history.read` and `session.history.wait_after` split a traced history read into the wait for the worker, the worker's own time and the wait for the Gateway to pick up the result. `openclaw.phase.detail.read` is `rpc` (a page), `delta` (changes since the last read) or `transcript-binding` (the ownership check before an older page). `openclaw.phase.detail.outcome` is `ok`, `error` or `unanswered`; an unanswered read has only the `wait_before` span.
   - For `isolated-completion`, `openclaw.phase.detail.runtimeBeforeResultMs` counts time the caller spent waiting on runtime attempts. `runtimeDurationMs` also counts work after the caller stopped waiting. That extra time overlaps `settlementDurationMs`. Neither field measures provider latency alone.
   - `openclaw.phase.detail.intervalsTruncated=true` marks one total span for a phase that ran too many times to export each
   - `gateway.startup`: one per Gateway start, with `openclaw.phase.detail.restartKind` (`first_start`, `crash`, `update`, `config` or `manual`), `previousExit` and `restartReason` (same prefix). The Gateway log has the same facts in `gateway boot: kind=… previousExit=… reason=…`.

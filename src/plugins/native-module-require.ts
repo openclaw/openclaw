@@ -161,7 +161,20 @@ function installCapturedPluginModuleResolver(bun: BunPluginRuntime | undefined):
           const target = resolveCapturedPluginModule((owner) =>
             owner.prepare(request, importer, kind),
           );
-          return target ? { path: target, namespace: "file" } : undefined;
+          if (!target) {
+            return undefined;
+          }
+          if (!target.startsWith("file:")) {
+            return { path: target, namespace: "file" };
+          }
+          const url = new URL(target);
+          const filename = fileURLToPath(url);
+          if (/[?#]/u.test(filename)) {
+            throw new Error(
+              `Bun cannot resolve plugin module URL ${url.href} without confusing its filename with a query or fragment. Rename the file to remove "?" or "#".`,
+            );
+          }
+          return { path: `${filename}${url.search}${url.hash}`, namespace: "file" };
         });
       },
     });

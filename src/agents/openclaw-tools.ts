@@ -324,6 +324,7 @@ function* createOpenClawToolsSteps(
     requesterRunSessionKey: trimmedRunSessionKey,
     requesterAgentId: sessionAgentId,
     requesterOrigin: widgetDeliveryContext,
+    inputProvenance: options.inputProvenance ?? options.recordedInputProvenance,
     workspaceDir,
     sandbox,
   };
