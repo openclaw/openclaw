@@ -262,7 +262,7 @@ async function settleLostOrdinaryProcess(
     session,
     "stderr",
     record.mcpTask
-      ? `The Gateway restarted while OpenClaw was following the MCP job in background session ${record.id} (started ${startedAt}). OpenClaw has lost track of it: the MCP server may still be running it or may have finished it, and its result will not arrive in this conversation. Tell the user exactly that. Do not say that the job failed, stopped or was interrupted, and do not start it again unless they ask.\n`
+      ? `The Gateway restarted while OpenClaw was following the MCP job in background session ${record.id} (started ${startedAt}). OpenClaw has lost track of it, which does not mean that it failed, stopped or was interrupted: the MCP server may still be running it or may have finished it. Its result will not arrive in this conversation. It should be started again only if the user asks for that.\n`
       : stopped
         ? `This background command (started ${startedAt}) was stopped when the Gateway ${crashed ? "restarted unexpectedly" : "shut down"}, so its result will not arrive. If you still need it, check its output and side effects, then run it again.\n`
         : `The Gateway ${crashed ? "restarted unexpectedly" : "restarted"} while this background command (started ${startedAt}) was running. It may still be running, but its result will not wake this conversation. Check its output and side effects before running it again.\n`,

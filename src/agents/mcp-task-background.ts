@@ -37,6 +37,7 @@ import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
 import { isAcceptedTurnHandoff } from "./embedded-agent-runner/run/attempt-sessions-yield.js";
 import { projectMcpCallToolResult } from "./mcp-content.js";
 import { redactMcpDiagnosticError } from "./mcp-error.js";
+import { McpTaskLostError } from "./mcp-task.js";
 import { isAgentRunRestartAbortReason } from "./run-termination.js";
 import {
   getGatewayToolCallerIdentity,
@@ -47,10 +48,18 @@ const DEFAULT_FOREGROUND_MS = 10_000;
 
 type McpTaskResult = NonNullable<Awaited<ReturnType<McpTaskFollower>>>;
 
-function renderResult(result: McpTaskResult): string {
-  return projectMcpCallToolResult(result, {})
-    .content.map((block) => (block.type === "text" ? block.text : `[${block.type}]`))
-    .join("\n");
+async function renderResult(result: McpTaskResult): Promise<string> {
+  const blocks = projectMcpCallToolResult(result, {}).content.map(async (block) => {
+    if (block.type === "text") {
+      return block.text;
+    }
+    const { saveMediaBuffer } = await import("../media/store.js");
+    return await saveMediaBuffer(Buffer.from(block.data, "base64"), block.mimeType).then(
+      (saved) => `Image: ${saved.path}`,
+      () => "The job returned an image that OpenClaw could not save.",
+    );
+  });
+  return (await Promise.all(blocks)).join("\n");
 }
 
 export async function followMcpTaskInBackground(
@@ -133,7 +142,15 @@ export async function followMcpTaskInBackground(
   const onAccessLost = () => void session.adopted!.stop();
   operatorAuthority?.signal?.addEventListener("abort", onAccessLost, { once: true });
 
+  const leaveToRestartNotice = () => {
+    deleteSession(session.id);
+    settleExecSessionFinalization(session);
+  };
   const finish = async (outcome: ExecProcessOutcome) => {
+    if (!session.cancellationRequested && isAgentRunRestartAbortReason(requestSignal?.reason)) {
+      leaveToRestartNotice();
+      return;
+    }
     session.finalizing = true;
     await settleExecProcessExit({
       session,
@@ -169,7 +186,7 @@ export async function followMcpTaskInBackground(
           signal: stopController.signal,
           onStatus: (message) => appendOutput(session, "stdout", `${message}\n`),
         });
-        const text = renderResult(result);
+        const text = await renderResult(result);
         if (result.isError) {
           await finish(failure(text));
         } else {
@@ -198,9 +215,8 @@ export async function followMcpTaskInBackground(
               ),
             );
           }
-        } else if (isGatewayRestartDraining()) {
-          deleteSession(session.id);
-          settleExecSessionFinalization(session);
+        } else if (error instanceof McpTaskLostError && isGatewayRestartDraining()) {
+          leaveToRestartNotice();
         } else {
           await finish(failure(redactMcpDiagnosticError(error)));
         }
@@ -232,11 +248,8 @@ export async function followMcpTaskInBackground(
               ? "Its result starts a new turn in this conversation when it is ready. If only waiting remains, end this turn now."
               : EXEC_MANUAL_COLLECTION_FOLLOW_UP,
             "Do not call the tool again for the same result.",
-            defaults.processToolAvailabilityRef?.value !== false &&
-              `Use process poll, log or kill with that session to check on it or cancel it.`,
-          ]
-            .filter(Boolean)
-            .join(" "),
+            "Use process poll, log or kill with that session to check on it or cancel it.",
+          ].join(" "),
         },
       ],
     });

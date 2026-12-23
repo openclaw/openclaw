@@ -212,7 +212,6 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     currentMessagingTarget: attempt.currentMessagingTarget,
     currentThreadTs: attempt.currentThreadTs,
     accountId: attempt.agentAccountId,
-    processToolAvailabilityRef: { value: tools.some((tool) => tool.name === "process") },
     requestOwners: captureExecRequestProcessOwnership(attempt)(false).requestOwners,
   };
   const bundleMcpRuntime = bundleMcpAcquisition
@@ -241,7 +240,10 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
             }
           : {}),
         followTask:
-          attempt.oneShotCliRun || attempt.trigger === "cron" || participationCeiling
+          attempt.oneShotCliRun ||
+          attempt.trigger === "cron" ||
+          participationCeiling ||
+          !tools.some((tool) => tool.name === "process")
             ? undefined
             : async (...task) => {
                 const { followMcpTaskInBackground } = await import("../../mcp-task-background.js");

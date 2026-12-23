@@ -33,6 +33,8 @@ export const mcpTaskRequestSchemas = {
   "tasks/cancel": z.looseObject({}),
 } as const;
 
+export class McpTaskLostError extends Error {}
+
 export function carryMcpTaskHandle(message: JSONRPCMessage): JSONRPCMessage {
   if (!("result" in message) || message.result.resultType !== "task") {
     return message;
@@ -131,7 +133,7 @@ export function createFollowedMcpTask(params: {
             (error instanceof ProtocolError && error.code === -32602) ||
             monotonicNow() - unreachableSince >= UNREACHABLE_SERVER_GRACE_MS
           ) {
-            throw new Error(
+            throw new McpTaskLostError(
               `OpenClaw lost track of this MCP job, which may still be running on the server: ${redactMcpDiagnosticError(error)}`,
               { cause: error },
             );

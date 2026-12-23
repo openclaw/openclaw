@@ -844,7 +844,7 @@ function createServerMcpRuntime(
         undefined,
         toolDefinition,
       );
-      const { task: tasks } = await loadBundleMcpRuntimeModules();
+      const tasks = await import("./mcp-task.js");
       const handle = tasks.readMcpTaskHandle(result);
       if (!handle) {
         validateResult?.(result);

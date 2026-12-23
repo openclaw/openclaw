@@ -11,6 +11,8 @@ import { createAbortError as createNamedAbortError } from "../infra/abort-signal
 import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
 import { getDiagnosticSessionState } from "../logging/diagnostic-session-state.js";
 import type { ManagedRunStdin } from "../process/supervisor/types.js";
+import { markReplyOperationUserReplyAccepted } from "../sessions/reply-operation-accepted-reply.js";
+import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
 import type { SessionControllerWatchdogAttempt } from "../sessions/session-controller.watchdog.types.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { cancelBackgroundExecSession, isConfirmedRequestedStop } from "./bash-process-control.js";
@@ -22,6 +24,7 @@ import {
   deleteSession,
   getFinishedSession,
   getSession,
+  hasDeliveredExit,
   listFinishedSessions,
   listRunJobs,
   releaseRunJob,
@@ -73,6 +76,7 @@ export type ProcessToolDefaults = {
   agentId?: string;
   sessionStore?: string;
   sandboxContainerName?: string;
+  runId?: string;
 };
 
 const DEFAULT_LOG_TAIL_LINES = 200;
@@ -210,7 +214,7 @@ function finishedSessionText(finished: ProcessSession): string {
 
 export function collectFinishedProcess(
   finished: ProcessSession,
-  reader: Pick<ProcessToolDefaults, "agentId" | "sessionKey"> | undefined,
+  reader: Pick<ProcessToolDefaults, "agentId" | "sessionKey" | "runId"> | undefined,
   pollScope = currentPollScope(),
 ) {
   resetPollRetrySuggestion(finished.id);
@@ -234,7 +238,7 @@ export function collectFinishedProcess(
     details: finishedSessionDetails(finished.id, finished),
     acknowledge: () => {
       delivery.acknowledge();
-      acknowledgeNotifyOnExitFrom(finished, reader);
+      acknowledgeFinished(finished, reader);
     },
   };
 }
@@ -301,9 +305,23 @@ function processOutputResult(
   return session?.mcpTask ? attachInternalToolResultContentSource(result, "network") : result;
 }
 
+function acknowledgeFinished(
+  finished: ProcessSession,
+  reader: Pick<ProcessToolDefaults, "agentId" | "sessionKey" | "runId"> | undefined,
+): void {
+  const unreported = finished.mcpTask && !hasDeliveredExit(finished);
+  acknowledgeNotifyOnExitFrom(finished, reader);
+  if (unreported && hasDeliveredExit(finished) && reader?.runId) {
+    const operation = findSessionControllerOperationByRunId(reader.runId);
+    if (operation) {
+      markReplyOperationUserReplyAccepted(operation, "result-required");
+    }
+  }
+}
+
 function finishedProcessResult(
   finished: ProcessSession,
-  reader: Pick<ProcessToolDefaults, "agentId" | "sessionKey"> | undefined,
+  reader: Pick<ProcessToolDefaults, "agentId" | "sessionKey" | "runId"> | undefined,
   pollScope: object | undefined,
 ): AgentToolResult<unknown> {
   const { text, details, acknowledge } = collectFinishedProcess(finished, reader, pollScope);
@@ -639,7 +657,7 @@ export function createProcessTool(
           });
           return ended
             ? attachInternalToolResultAcknowledgement(result, () =>
-                acknowledgeNotifyOnExitFrom(record, defaults),
+                acknowledgeFinished(record, defaults),
               )
             : result;
         }
