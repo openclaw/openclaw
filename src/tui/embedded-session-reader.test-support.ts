@@ -3,7 +3,7 @@ import { createDeferred as deferred } from "../../test/helpers/promise.js";
 import { createEmbeddedCallGateway } from "../agents/tools/embedded-gateway-stub.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { EmbeddedTuiBackend } from "./embedded-backend.js";
-import { sendMainChat } from "./embedded-backend.test-helpers.js";
+import { sendMainChat, startBackend } from "./embedded-backend.test-helpers.js";
 
 export function createPreparedProjectionMethods(read: () => unknown) {
   return {
@@ -44,11 +44,6 @@ export function registerEmbeddedSessionReaderTests<Projection extends { dispose:
 }) {
   const unavailable = (pending: Promise<unknown>) =>
     expect(pending).rejects.toThrow("Embedded session projection is unavailable");
-  function startBackend() {
-    const backend = createBackend();
-    backend.start();
-    return backend;
-  }
   it("gates local turns and session reads on startup migration and publication", async () => {
     readConfig.mockReturnValue({});
     const nextConfig = { agents: { entries: { main: {} }, defaults: { model: "openai/next" } } };
@@ -60,7 +55,7 @@ export function registerEmbeddedSessionReaderTests<Projection extends { dispose:
     });
     const publication = deferred();
     publish.mockReturnValueOnce(publication.promise);
-    const backend = startBackend();
+    const backend = startBackend(createBackend());
     const sent = sendMainChat(backend, "hello", "run-waits-for-published-runtime");
     const listed = backend.listSessions({ agentId: "work" });
     try {
@@ -93,7 +88,7 @@ export function registerEmbeddedSessionReaderTests<Projection extends { dispose:
   });
 
   it("shares one resident projection between local lists and embedded session tools", async () => {
-    const backend = startBackend();
+    const backend = startBackend(createBackend());
     const opts = { agentId: "work", includeGlobal: true, search: "global" };
     try {
       await backend.listSessions(opts);
@@ -137,7 +132,7 @@ export function registerEmbeddedSessionReaderTests<Projection extends { dispose:
     } else {
       listSessions.mockImplementationOnce(wait);
     }
-    const backend = startBackend();
+    const backend = startBackend(createBackend());
     const rejected =
       stage === "metadata"
         ? unavailable(backend.describeSession({ sessionKey: "agent:work:notes" }))

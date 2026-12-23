@@ -356,6 +356,24 @@ describe("openclaw path CLI", () => {
   });
 
   describe("set", () => {
+    it.each(["null", "true", "FALSE"])(
+      "preserves the quoted sibling when editing the plain frontmatter key %s",
+      async (key) => {
+        const { workspaceDir, filePath } = fileFixture("note.md");
+        const before = `---\n${key}: old # keep\n"${key}": other\n---\nBody\n`;
+        writeFileSync(filePath, before);
+        const rt = createTestRuntime();
+        await pathSetCommand(
+          `oc://note.md/[frontmatter]/${key}`,
+          "new",
+          { cwd: workspaceDir, json: true },
+          rt,
+        );
+        expect(rt.exitCode, stderrText(rt)).toBe(0);
+        expect(readFileSync(filePath, "utf8")).toBe(before.replace("old", "new"));
+      },
+    );
+
     it("preserves an existing quoted frontmatter value when editing another field", async () => {
       const { workspaceDir, filePath } = fileFixture("AGENTS.md");
       const value = String.raw`C:\Tools\bin`;
@@ -574,6 +592,20 @@ describe("openclaw path CLI", () => {
           detail: "setOcPath requires a concrete path; use findOcPaths to enumerate matches first",
         },
       },
+      ...[
+        '"old\nkeep: yes',
+        '"old"  junk',
+        "# keep\n  old",
+        "# keep\n  &anchor",
+        "| # keep\n  old",
+      ].map((source) => ({
+        label: `unsafe YAML ${JSON.stringify(source)}`,
+        file: "note.md",
+        before: `---\nnull: ${source}\nother: yes\n---\nBody\n`,
+        path: "oc://note.md/[frontmatter]/null",
+        value: "new",
+        expected: { ok: false, reason: "unresolved" },
+      })),
       {
         label: "an existing quoted Markdown frontmatter key",
         file: "note.md",
@@ -628,6 +660,36 @@ describe("openclaw path CLI", () => {
     });
 
     describe.each(["\n", "\r\n"])("Markdown source preservation with %j", (ending) => {
+      it.each([
+        ["title:\n  # Keep this note\n  old", "title:\n  # Keep this note\n  new"],
+        ["title: # Keep this note\n  old", "title: # Keep this note\n  new"],
+        [
+          "title: # Keep this note\n  &shared\ncopy: *shared",
+          "title: # Keep this note\n  &shared new\ncopy: *shared",
+        ],
+        ["title: # Keep this note\n  !!str", "title: # Keep this note\n  new"],
+        [
+          "title: &shared\n  # Keep this note\n  old\ncopy: *shared",
+          "title: &shared\n  # Keep this note\n  new\ncopy: *shared",
+        ],
+        ["title: # Keep this note\n  !!int 42", "title: # Keep this note\n  new"],
+        ["title: # Keep this note\n- old", "title: # Keep this note\n  new"],
+      ])("keeps comments before a frontmatter value in %s", async (input, expected) => {
+        const { workspaceDir, filePath } = fileFixture("note.md");
+        const document = (field: string) =>
+          ["---", field, "keep: yes", "---", "Body"].join("\n").replaceAll("\n", ending);
+        writeFileSync(filePath, document(input));
+        const rt = createTestRuntime();
+        await pathSetCommand(
+          "oc://note.md/[frontmatter]/title",
+          "new",
+          { cwd: workspaceDir, json: true },
+          rt,
+        );
+        expect(rt.exitCode, stderrText(rt)).toBe(0);
+        expect(readFileSync(filePath, "utf8")).toBe(document(expected));
+      });
+
       const frontmatter =
         '\uFEFF---\n# Keep the authored metadata.\nname: &shared "example"\ncopy: *shared\nempty: &empty # Keep empty anchor.\nempty_copy: *empty\nvacant: # Keep empty value.\n\ndescription: |\n  First line.\n  Second line.\n# Keep the next-line comment.\nmetadata:\n  openclaw:\n    requires:\n      bins: [gh]\n---\n';
       const body = '\n# Title\n\n## Tools ##\n- command: old\n\n## Other\n* untouched: "quoted"';

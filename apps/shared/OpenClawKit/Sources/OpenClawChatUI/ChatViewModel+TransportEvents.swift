@@ -26,8 +26,8 @@ extension OpenClawChatViewModel {
             return nil
         }
         switch evt {
-        case .personalPinsChanged:
-            break // The Mac sidebar owner refreshes in handleSidebarEvent.
+        case .personalPinsChanged, .modelFavoritesChanged:
+            return self.handlePreferenceEvent(evt)
         case let .health(ok):
             self.handleTransportHealth(ok)
         case .tick:
@@ -67,60 +67,64 @@ extension OpenClawChatViewModel {
         case .presence, .sessionTyping, .sessionParticipantApproval, .sessionSuggestion:
             self.handlePeopleEvent(evt)
         case .routeChanged, .reconnected, .seqGap:
-            self.forgetActivityChildrenOnRouteChange(evt)
-            self.resetSessionPresence()
-            self.resetSessionParticipation()
-            self.resetSessionReactions()
-            self.invalidateSessionMetadataReadiness()
-            self.syncSessionReactions(refreshMetadata: true)
-            self.cancelHistoryInvalidationRefresh()
-            self.invalidateModelChoices()
-            self.sourcePreviewState.invalidate()
-            self.invalidateAgentCatalog(clear: true)
-            switch evt {
-            case .routeChanged, .reconnected:
-                #if os(iOS)
-                self.pendingRewind = nil
-                self.appliedRewindRevision = nil
-                #endif
-                self.messages = self.messages.map(\.retiringPrivateCommandDisplay)
-                self.resetSessionPullRequests()
-                self.questionAttentionOwnerID = UUID()
-                self.outboxRestoreEvidence.connectionHistoryFloor = self.lastIssuedHistoryRequestID
-                self.applyProgressCard(nil)
-                // A gap keeps its connection, so a settled run failure stays visible.
-                self.errorText = nil
-            default: break
-            }
-            // Apple transports publish replacement sockets through either event.
-            // Old known-absent state must not authorize legacy plans on the new Gateway.
-            self.progressCardStoreAvailable = nil
-            self.invalidateProgressCardTarget()
-            // A sequence gap also needs a fresh watch, but does not change the owner.
-            self.pullRequestWatch.key = nil
-            self.modelAvailabilityIsSessionScoped = false
-            self.invalidateComposerCapabilities()
-            self.swarmEnabled = false
-            self.resetSwarmProgress()
-            self.invalidateHistoryAfterTransportEvent(evt)
-            self.invalidateRunSnapshots()
-            if case .seqGap = evt {
-                self.gapReleasedRunIDs.formUnion(self.pendingRuns)
-            } else {
-                self.gapReleasedRunIDs.removeAll()
-            }
-            self.clearPendingRuns()
-            self.invalidateIncompleteLiveRunUsage()
-            self.clearStreamingActivity()
-            let context = self.beginHistoryRequest()
-            let recoveryID = UUID()
-            self.pendingTransportRecoveryID = recoveryID
-            return Task {
-                let history = await self.refreshHistoryAfterRun(historyRequest: context)
-                await self.finishTransportRecovery(recoveryID, session: context.session, history: history)
-            }
+            return self.handleTransportRecoveryEvent(evt)
         }
         return nil
+    }
+
+    private func handleTransportRecoveryEvent(_ evt: OpenClawChatTransportEvent) -> Task<Void, Never> {
+        self.forgetActivityChildrenOnRouteChange(evt)
+        self.resetSessionPresence()
+        self.resetSessionParticipation()
+        self.resetSessionReactions()
+        self.invalidateSessionMetadataReadiness()
+        self.syncSessionReactions(refreshMetadata: true)
+        self.cancelHistoryInvalidationRefresh()
+        self.invalidateModelChoices()
+        self.sourcePreviewState.invalidate()
+        self.invalidateAgentCatalog(clear: true)
+        switch evt {
+        case .routeChanged, .reconnected:
+            #if os(iOS)
+            self.pendingRewind = nil
+            self.appliedRewindRevision = nil
+            #endif
+            self.messages = self.messages.map(\.retiringPrivateCommandDisplay)
+            self.resetSessionPullRequests()
+            self.questionAttentionOwnerID = UUID()
+            self.outboxRestoreEvidence.connectionHistoryFloor = self.lastIssuedHistoryRequestID
+            self.applyProgressCard(nil)
+            // A gap keeps its connection, so a settled run failure stays visible.
+            self.errorText = nil
+        default: break
+        }
+        // Apple transports publish replacement sockets through either event.
+        // Old known-absent state must not authorize legacy plans on the new Gateway.
+        self.progressCardStoreAvailable = nil
+        self.invalidateProgressCardTarget()
+        // A sequence gap also needs a fresh watch, but does not change the owner.
+        self.pullRequestWatch.key = nil
+        self.modelAvailabilityIsSessionScoped = false
+        self.invalidateComposerCapabilities()
+        self.swarmEnabled = false
+        self.resetSwarmProgress()
+        self.invalidateHistoryAfterTransportEvent(evt)
+        self.invalidateRunSnapshots()
+        if case .seqGap = evt {
+            self.gapReleasedRunIDs.formUnion(self.pendingRuns)
+        } else {
+            self.gapReleasedRunIDs.removeAll()
+        }
+        self.clearPendingRuns()
+        self.invalidateIncompleteLiveRunUsage()
+        self.clearStreamingActivity()
+        let context = self.beginHistoryRequest()
+        let recoveryID = UUID()
+        self.pendingTransportRecoveryID = recoveryID
+        return Task {
+            let history = await self.refreshHistoryAfterRun(historyRequest: context)
+            await self.finishTransportRecovery(recoveryID, session: context.session, history: history)
+        }
     }
 
     private func handleTransportHealth(_ ok: Bool) {

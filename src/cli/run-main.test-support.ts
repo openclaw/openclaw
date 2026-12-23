@@ -112,6 +112,11 @@ const runTuiMock = vi.hoisted(() => vi.fn<(opts: unknown) => Promise<void>>(asyn
 const runTuiCliActionMock = vi.hoisted(() =>
   vi.fn<(target: string | undefined, opts: unknown) => Promise<void>>(async () => {}),
 );
+const inspectCliGatewayServiceInstallationMock = vi.hoisted(() =>
+  vi.fn<typeof import("./run-main-service-installation.js").inspectCliGatewayServiceInstallation>(
+    async () => undefined,
+  ),
+);
 const probeGatewayConfiguredModelMock = vi.hoisted(() =>
   vi.fn<typeof import("../commands/onboard-helpers.js").probeGatewayConfiguredModel>(
     async () => "configured",
@@ -390,7 +395,7 @@ vi.mock("../config/config.js", () => ({ readConfigFileSnapshot: readConfigFileSn
 // mock-isolation: Dispatcher fixtures replace native startup; real CLI tests cover admission.
 vi.mock("./run-main-service-installation.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./run-main-service-installation.js")>()),
-  inspectCliGatewayServiceInstallation: async () => undefined,
+  inspectCliGatewayServiceInstallation: inspectCliGatewayServiceInstallationMock,
 }));
 
 vi.mock("./database-engine-selection.js", async (importOriginal) => ({
@@ -518,6 +523,7 @@ export {
   runRemoteGatewayInferenceOnboardingMock,
   runTuiMock,
   runTuiCliActionMock,
+  inspectCliGatewayServiceInstallationMock,
   probeGatewayConfiguredModelMock,
   inspectGatewayTlsCertificateMock,
   resolveControlUiLinksMock,
@@ -584,6 +590,7 @@ export function installRunMainTestHooks(): void {
     tryOutputSetupOnboardConfigureHelpMock.mockResolvedValue(true);
     hasEnvHttpProxyAgentConfiguredMock.mockReturnValue(false);
     loadConfigMock.mockReturnValue({});
+    inspectCliGatewayServiceInstallationMock.mockReset().mockResolvedValue(undefined);
     startProxyMock.mockResolvedValue(null);
     stopProxyMock.mockResolvedValue(undefined);
     getProgramContextMock.mockReturnValue(null);
