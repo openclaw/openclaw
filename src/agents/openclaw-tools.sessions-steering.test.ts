@@ -1,4 +1,5 @@
 import path from "node:path";
+import { Value } from "typebox/value";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -35,9 +36,13 @@ import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js"
 import { waitForSessionParticipantRecording } from "../sessions/session-participant-recording.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
 import { createSessionConversationTestRegistry } from "../test-utils/session-conversation-registry.js";
+import { createSteeredCliMessageInjection } from "./cli-runner/execute-plugin.steered-transcript.js";
 import { steerActiveSessionWithOptionalDeliveryWait } from "./embedded-agent-runner/run/attempt-queue-message.js";
 import type { EmbeddedAgentQueueMessageOptions } from "./embedded-agent-runner/runs.js";
-import { testing as embeddedRunsTesting } from "./embedded-agent-runner/runs.test-support.js";
+import {
+  createEmbeddedRunHandle,
+  testing as embeddedRunsTesting,
+} from "./embedded-agent-runner/runs.test-support.js";
 import {
   activeRun,
   createSessionsSendTestCaller,
@@ -219,6 +224,67 @@ it("saves a correction sent as the owner under the busy worker's writer", async 
     steeredRunId: expect.any(String),
   });
   expect(userEntries(scope, dir)).toMatchObject([{ content: message }]);
+});
+
+it("tells the sender when a busy CLI worker has not read its correction yet", async () => {
+  const workerKey = "agent:leasing-ops:dashboard:worker";
+  const { dir, scope, testConfig } = await steeringFixture(workerKey);
+  const written = createDeferred();
+  const read = createDeferred();
+  await setSessionsSendTestActiveRun(
+    scope.sessionId,
+    {
+      ...createEmbeddedRunHandle(),
+      messageInjectionV2: createSteeredCliMessageInjection({
+        getInjection: () => ({
+          isAvailable: () => true,
+          queueMessage: async (_text, withCurrent, options) => {
+            await withCurrent(() => {});
+            options?.onInputWritten?.();
+            written.resolve();
+            await read.promise;
+          },
+        }),
+        signal: new AbortController().signal,
+        context: {
+          params: { runId: "busy-worker", cwd: dir, workspaceDir: dir },
+          backendResolved: { id: "claude-cli" },
+        },
+      }),
+    },
+    workerKey,
+    requesterKey,
+    testConfig,
+    scope.storePath,
+  );
+  const tool = sendTool(testConfig);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const send = withGatewayToolCallerIdentity(createSessionsSendTestCaller(requesterKey), () =>
+      tool.execute("unread-correction", {
+        mode: "steer",
+        sessionKey: workerKey,
+        message: "use the South warehouse",
+        timeoutSeconds: 0,
+      }),
+    );
+    await Promise.race([written.promise, send]);
+    await vi.advanceTimersByTimeAsync(30_000);
+    const { details } = await send;
+    expect(details).toMatchObject({
+      status: "accepted",
+      targetDisposition: "steered",
+      sessionKey: workerKey,
+      note: expect.stringContaining("not yet read"),
+    });
+    expect(Value.Check(tool.outputSchema!, details)).toBe(true);
+    expect(userEntries(scope, dir)).toHaveLength(0);
+  } finally {
+    vi.useRealTimers();
+    read.resolve();
+  }
+  await vi.waitFor(() => expect(userEntries(scope, dir)).toHaveLength(1));
+  expect(callGatewayMock.mock.calls.some(([request]) => request.method === "agent")).toBe(false);
 });
 
 it.each(["idle target", "missing", "different", "different account", "attach session"] as const)(
