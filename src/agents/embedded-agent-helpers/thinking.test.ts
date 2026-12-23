@@ -25,7 +25,8 @@ describe("pickFallbackThinkingLevel", () => {
       });
     expect(pick("off", "on")).toBe(expected);
     expect(pick("low", "on")).toBeUndefined();
-    expect(pick("low", "high")).toBe(expected ? undefined : "high");
+    // GLM 5.2 encodes low and high alike. Max is distinct on both scalar routes.
+    expect(pick("low", "max")).toBe(expected ? undefined : "max");
   });
 
   it("returns undefined for undefined message", () => {
