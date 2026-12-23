@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { canonicalizeBase64 } from "@openclaw/media-core/base64";
 import { expectDefined } from "@openclaw/normalization-core";
 import { RastermillUnavailableError } from "rastermill";
@@ -57,6 +58,24 @@ describe("tool image sanitizing", () => {
 
     beforeEach(() => {
       resizeToJpegMock.mockClear();
+    });
+
+    it("converts a small HEIC prompt image to JPEG and reuses it on HEIF replay", async () => {
+      const source = await readFile(
+        new URL("../gateway/fixtures/thumbnail-still.heic", import.meta.url),
+      );
+      const block = { ...imageBlock(source), mimeType: "image/heic" };
+      const jpeg = createTinyJpegBuffer();
+      resizeToJpegMock.mockResolvedValueOnce(jpeg);
+
+      const result = await sanitizeImageBlocks([block], "prompt:images", {
+        verifyDecodability: true,
+      });
+      const expected = { ...imageBlock(jpeg), mimeType: "image/jpeg" };
+      expect(result).toEqual({ images: [expected], dropped: 0 });
+      expect(resizeToJpegMock.mock.calls[0]?.[0].maxSide).toBeGreaterThanOrEqual(160);
+      expect(await replay({ ...block, mimeType: "image/heif" })).toEqual([expected]);
+      expect(resizeToJpegMock).toHaveBeenCalledOnce();
     });
 
     it("prepares unchanged image bytes once and revalidates edits", async () => {

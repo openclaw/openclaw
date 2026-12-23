@@ -212,9 +212,10 @@ export async function sanitizeContentBlocksImages(
       const mimeType = inferredMimeType ?? block.mimeType;
       const fileName = inferImageFileName({ block, label });
       const verifyDecodability = opts.verifyDecodability;
+      const requiresJpeg = /^image\/hei[cf](?:-sequence)?(?:\s*;|$)/i.test(mimeType);
       const resized = await (async (): Promise<{ base64: string; mimeType: string }> => {
         const cacheKey = verifyDecodability
-          ? `${(prepared.digest ??= createHash("sha256").update(canonicalData).digest("base64url"))}:${maxDimensionPx}:${maxBytes}`
+          ? `${(prepared.digest ??= createHash("sha256").update(canonicalData).digest("base64url"))}:${maxDimensionPx}:${maxBytes}:${requiresJpeg}`
           : undefined;
         const cached = cacheKey === undefined ? undefined : verifiedImageOutcomes.get(cacheKey);
         if (cached !== undefined) {
@@ -228,6 +229,7 @@ export async function sanitizeContentBlocksImages(
         const overDimensions =
           meta !== null && (meta.width > maxDimensionPx || meta.height > maxDimensionPx);
         if (
+          !requiresJpeg &&
           imageWithinLimits(buf, meta, maxDimensionPx, maxBytes, imageOps.MAX_IMAGE_INPUT_PIXELS)
         ) {
           if (cacheKey !== undefined && (await verifyImageDecodability(buf))) {
