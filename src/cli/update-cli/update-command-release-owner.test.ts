@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -745,7 +746,9 @@ type NodeSelectionCase = {
   version?: string;
   schema?: number;
   dryRun?: boolean;
-  locked?: boolean;
+  active?: "serving" | "pending";
+  packageSchema?: number;
+  lock?: () => string;
   kept: boolean;
   message?: RegExp;
 };
@@ -770,7 +773,65 @@ it.each<NodeSelectionCase>([
     kept: true,
     message: /openclaw update --tag 2026\.12\.21/u,
   },
-  { name: "a held activation lock", locked: true, kept: true, message: /^Warning: .*EEXIST/u },
+  {
+    name: "a first release activation beside the old package",
+    gateway: true,
+    active: "serving",
+    kept: false,
+    message: /From its next start it uses 2026\.12\.18/u,
+  },
+  {
+    name: "a release whose schema matches the node but not the old package",
+    gateway: true,
+    active: "serving",
+    packageSchema: 2,
+    kept: false,
+  },
+  {
+    name: "an already current package on the release route",
+    gateway: true,
+    outcome: { status: "skipped", reason: "already-current" },
+    kept: false,
+  },
+  {
+    name: "a prepared release that has not started",
+    gateway: true,
+    active: "pending",
+    kept: true,
+    message: /started with 2026\.12\.18, run openclaw update --tag 2026\.12\.18 /u,
+  },
+  {
+    name: "a prepared release with a different state schema",
+    gateway: true,
+    active: "pending",
+    schema: 2,
+    kept: true,
+    message: /openclaw update --tag 2026\.12\.21/u,
+  },
+  {
+    name: "a prepared release newer than the node",
+    gateway: true,
+    active: "pending",
+    version: "2026.12.17",
+    kept: true,
+  },
+  {
+    name: "a live activation lock",
+    lock: () => `${process.pid}:node`,
+    kept: true,
+    message: /^Warning: .*Another node update holds/u,
+  },
+  {
+    name: "an unwritten activation lock",
+    lock: () => "",
+    kept: true,
+    message: /^Warning: .*Another node update holds/u,
+  },
+  {
+    name: "a lock left by a dead process",
+    lock: () => `${spawnSync(process.execPath, ["-e", ""]).pid}:node`,
+    kept: false,
+  },
 ])("settles the version a node runs after $name", async (entry) => {
   const { outcome = { status: "succeeded" }, selectors = ["current.previous", "current"] } = entry;
   facts.gateway = entry.gateway ?? false;
@@ -781,8 +842,13 @@ it.each<NodeSelectionCase>([
     process.platform === "win32"
       ? path.join(runtime, "node_modules", "openclaw")
       : path.join(runtime, "lib", "node_modules", "openclaw");
+  const releaseRoot = path.join(resolvePrefix(), "releases", "selected", "openclaw");
+  if (entry.active === "serving") {
+    await converted();
+  }
   for (const [root, version, state] of [
-    [facts.root, "2026.12.18", 1],
+    [facts.root, entry.active ? "2026.12.16" : "2026.12.18", entry.packageSchema ?? 1],
+    ...(entry.active ? [[releaseRoot, "2026.12.18", 1] as const] : []),
     [selected, entry.version ?? "2026.12.21", entry.schema ?? 1],
   ] as const) {
     await packageAt(root);
@@ -795,10 +861,14 @@ it.each<NodeSelectionCase>([
     await fs.symlink(runtime, path.join(directory, name), "junction");
   }
   const lock = path.join(directory, "activation.lock");
-  if (entry.locked) {
-    await fs.writeFile(lock, `${process.pid}:node`);
+  if (entry.lock) {
+    await fs.writeFile(lock, entry.lock());
   }
   const finish = async () => {
+    if (entry.active === "pending") {
+      await unstartedTrial({ target: path.relative(resolvePrefix(), releaseRoot) });
+      return;
+    }
     finishUpdateRun(createUpdateRun({ trigger: "cli" }).runId, outcome);
   };
   (facts.gateway ? release : legacy).mockImplementationOnce(finish);
@@ -810,7 +880,7 @@ it.each<NodeSelectionCase>([
   expect(names.filter((name) => name.startsWith("current")).toSorted()).toEqual(
     entry.kept ? selectors.toSorted() : [],
   );
-  expect(names.includes("activation.lock")).toBe(entry.locked ?? false);
+  expect(names.includes("activation.lock")).toBe(Boolean(entry.lock));
   if (entry.message) {
     expect(error).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(entry.message));
   } else if (entry.kept) {
