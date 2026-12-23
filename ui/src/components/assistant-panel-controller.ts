@@ -5,9 +5,10 @@ import type { AssistantDockOwner } from "../app/assistant-dock.ts";
 import { chatInputOwnerForContext } from "../app/chat-input-owner.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { sessionParticipationBlocked } from "../app/operator-access.ts";
+import { t } from "../i18n/index.ts";
 import { listSelectableAgents } from "../lib/agents/display.ts";
 import type { ChatSelectionSource } from "../lib/chat/chat-types.ts";
-import { formatUiError } from "../lib/format-error.ts";
+import { formatUiError, UserFacingError } from "../lib/format-error.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { MIN_PAGE_WIDTH } from "../lib/right-dock-width.ts";
 import { readSessionMethodAccess } from "../lib/session-method-access.ts";
@@ -598,14 +599,12 @@ export function createAssistantPanel(
               const pane = primaryPane(sessionKey);
               await pane?.updateComplete;
               await pane?.composerRestored;
-              if (
-                !pane ||
-                context.gateway.snapshot.client !== client ||
-                primaryPane(sessionKey) !== pane
-              ) {
-                return;
-              }
+              const currentPane =
+                context.gateway.snapshot.client === client && primaryPane(sessionKey) === pane;
               if (plugin) {
+                if (!pane || !currentPane) {
+                  return;
+                }
                 destination = {
                   ...plugin,
                   returnToPage: () => context.replace(pageRouteId, origin),
@@ -615,12 +614,16 @@ export function createAssistantPanel(
                   pane.workContext = pageReference;
                   pane.workContextAttachment = plugin.params.context;
                 }
-              } else if (selection && pane.composerElement?.disabled === false) {
+              } else if (selection && !(
+                currentPane &&
+                pane?.composerElement?.disabled === false &&
                 pane.stageSelectionComment?.({
                   ...selection,
                   sessionKey: pageSessionKey,
                   comment: "",
-                });
+                })
+              )) {
+                throw new UserFacingError(t("chat.messages.homeQuoteFailed"));
               }
             })
             .catch((error: unknown) =>

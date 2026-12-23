@@ -587,6 +587,26 @@ suite.define(() => {
     });
   });
 
+  it("explains how to recover a quote when full-page Home cannot accept it", async () => {
+    await withPage(async ({ page, toolbar }) => {
+      await page.setViewportSize({ width: 820, height: 1090 });
+      const key = "agent:main:work-selection";
+      await installMockGateway(page, {
+        sessionKey: key,
+        sessions: [
+          { key, label: "Deploy review" },
+          { key: "agent:main:main", label: "Home", placement: { state: "failed" } },
+        ],
+        historyMessages: [{ role: "assistant", content: selectedText }],
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+      await selectText(selectedSource(page));
+      await button(toolbar, "Add to Home agent").click();
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main" });
+      await page.getByText("Couldn’t add the quote to Home", { exact: false }).waitFor();
+    });
+  });
+
   it("starts a new session from the launcher with the selected excerpt attached", async () => {
     await withPage(async ({ page, composer, toolbar }) => {
       const gateway = await openSelection(page);
