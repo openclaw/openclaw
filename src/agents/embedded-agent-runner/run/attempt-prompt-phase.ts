@@ -20,6 +20,7 @@ import { withSessionManagerAppend } from "../../sessions/session-manager-append-
 import { buildAssistantMessage } from "../../stream-message-shared.js";
 import { prepareGooglePromptCacheStreamFn } from "../google-prompt-cache.js";
 import { log } from "../logger.js";
+import { getProviderPromptState } from "../provider-prompt-state.js";
 import {
   persistToolResultProjections,
   persistSessionSystemPrompt,
@@ -698,6 +699,10 @@ export async function runEmbeddedAttemptPromptPhase(
       promptState.engineCompactionRequested = true;
     }
     setFailure(new RequestBoundaryCompactedSignal(), "precheck");
+  }
+  const { policyDenial } = getProviderPromptState(attempt.runId);
+  if (policyDenial) {
+    setFailure(policyDenial, "prompt");
   }
 
   return { promptStartedAt, transcriptLeafId };

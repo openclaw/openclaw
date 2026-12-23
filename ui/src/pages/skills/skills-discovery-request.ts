@@ -15,6 +15,15 @@ export function createSkillsDiscoveryRequest(data: SkillsState) {
   const [searchCompletion, setSearchCompletion] = createSignal<Promise<PageReadResult> | null>(
     null,
   );
+  let overview:
+    | {
+        client: GatewayBrowserClient;
+        agentRevision: number;
+        receivedAt: number;
+        results: NonNullable<SkillsState["clawhubSearchResults"]>;
+      }
+    | undefined;
+  let returning = false;
   let submit: (() => void) | undefined;
   const searchRequest = createPageRequest(() => {}, {
     task: async (
@@ -34,9 +43,15 @@ export function createSkillsDiscoveryRequest(data: SkillsState) {
         signal.throwIfAborted();
         submit = undefined;
       }
-      return { page: await searchClawHub(client, params, signal), cursor: params.cursor };
+      const agentRevision = data.skillsAgentRevision;
+      return { page: await searchClawHub(client, params, signal), params, client, agentRevision };
     },
-    onComplete: ({ page, cursor }) => {
+    onComplete: ({ page, params, client, agentRevision }) => {
+      returning = false;
+      const { cursor } = params;
+      if (!cursor && !params.category && !params.query?.trim()) {
+        overview = { client, agentRevision, receivedAt: performance.now(), results: page.results };
+      }
       data.clawhubSearchResults = cursor
         ? [...(data.clawhubSearchResults ?? []), ...page.results]
         : page.results;
@@ -46,7 +61,13 @@ export function createSkillsDiscoveryRequest(data: SkillsState) {
           : null,
       );
     },
-    onError: () => {},
+    onError: () => {
+      if (returning) {
+        data.clawhubSearchResults = null;
+        returning = false;
+        void setSearchCompletion(searchRequest.read);
+      }
+    },
   });
   const readClawHubSearch = createMemo(() => {
     const completion = searchCompletion();
@@ -58,6 +79,11 @@ export function createSkillsDiscoveryRequest(data: SkillsState) {
     });
   });
   function reset() {
+    overview = undefined;
+    if (returning) {
+      data.clawhubSearchResults = null;
+      returning = false;
+    }
     submit = undefined;
     searchRequest.reset();
     setSearchCompletion(null);
@@ -73,12 +99,24 @@ export function createSkillsDiscoveryRequest(data: SkillsState) {
         return;
       }
       if (!params.cursor) {
-        data.clawhubSearchResults = null;
+        const showOverview = !params.category && !params.query?.trim();
+        const previous = showOverview ? overview : undefined;
+        returning = Boolean(
+          previous &&
+          previous.client === client &&
+          previous.agentRevision === data.skillsAgentRevision &&
+          performance.now() - previous.receivedAt < 30_000 &&
+          previous.results.length,
+        );
+        data.clawhubSearchResults = returning && previous ? previous.results : null;
+        if (showOverview) {
+          overview = undefined;
+        }
         setNextPage(null);
       }
       submit = undefined;
       void searchRequest.run({ client, params, debounce });
-      void setSearchCompletion(searchRequest.read);
+      void setSearchCompletion(returning ? null : searchRequest.read);
     },
   };
 }

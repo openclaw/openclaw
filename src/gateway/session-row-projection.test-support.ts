@@ -302,6 +302,7 @@ export function createSessionRowProjectionFixture(params: {
     return sortSessionRows(selected, query.sortBy);
   };
   const projection: SessionRowProjection = {
+    configRefresh: false,
     readRestoredCompletion: () => undefined,
     readSidebarMoveAncestors: () =>
       readLinkedAncestorIds(
@@ -481,6 +482,7 @@ export function createSessionRowProjectionFixture(params: {
     needsMaterialization: false,
     membershipPublished: true,
     getPolicyConfig: () => cfg,
+    isConfirmedAbsent: () => false,
     exactSharingTarget(config, query) {
       return !disposed && config === cfg
         ? (projection.sharingTarget(query) ?? undefined)

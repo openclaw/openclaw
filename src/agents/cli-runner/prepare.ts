@@ -882,7 +882,7 @@ async function prepareCliRunContextWithinReadFence(
     hookFilteredProjectedTools,
     params.cliToolAvailability?.openClaw,
   );
-  params = withCliToolSearch(params, backendResolved.nativeToolSearch);
+  params = withCliToolSearch(params, backendResolved.nativeToolSearch, sessionAgentId);
   const projectedToolNames = projectedTools.map((tool) => tool.name);
   const projectedToolAuthorities = new Set(projectedTools.flatMap(toolPolicyNames));
   const hasFileWriteAuthority = (names: Iterable<string>) =>

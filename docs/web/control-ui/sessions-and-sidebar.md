@@ -52,7 +52,8 @@ button in **Pages**. To move or unpin a shortcut, drag it or use its right-click
 (touch and hold, or Shift+F10). A shortcut does not grant access.
 
 **Pinned sessions.** **Pin session** keeps a row in the **Pinned** section at the top of
-Sessions. Drag rows to reorder them. These pins are separate from rail shortcuts.
+Sessions. Drag rows to reorder them. These pins are separate from rail shortcuts. Deleting a
+session removes its pins and shortcuts for everyone.
 
 ### Session owner filter
 
@@ -180,9 +181,7 @@ appear in **Other**. Pins, custom groups, group conversations and CLI catalogs
 stay separate. **Project** groups by checkout, **Person** by owner, and **None**
 shows a flat list. **Home** opens the main session.
 
-In **Other**, even without its heading, **Show more** flags hidden activity and
-attention while connected. Saved **Coding** chats remain accessible offline
-after upgrading. Reconnect for more.
+Saved **Coding** chats remain accessible offline after upgrading. Reconnect for more.
 
 **Custom groups.** The **+** in a group header starts a session in that group. The group
 menu offers **New session defaults** (working directory and Local or Worktree),
