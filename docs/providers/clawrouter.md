@@ -116,7 +116,6 @@ it only after your administrator confirms support:
 | Choices        | Up to 255 alternatives                                                  |
 | Reasoning      | `auto` or omitted                                                       |
 | Key grant      | `openai/gpt-6-luna` with `llm.decisions` and the native Decisions route |
-| Endpoint       | `/v1/native/openai/v1/decisions`, upstream model `gpt-6-luna`           |
 
 Without the grant or route, decisions fail; chat is not used instead. For custom
 deployments, add the Luna row under `models.providers.clawrouter.models` with
@@ -190,19 +189,19 @@ OpenClaw sends the conversation identity in `x-clawrouter-session-id`; an explic
 from `A-Z`, `a-z`, digits, `. _ ~ : / + @ = -`. The header is attribution, not
 authorization.
 
-On Go Chat routes, `deepseek-v4-pro` maps xhigh/max to max effort and other levels to
-high. `deepseek-v4-flash` and `deepseek-v4.1-flash` map low to low, max to max, and
-other levels to high. Off/none disables thinking. Google/Gemini and WebSocket
-OpenCode transports are not supported.
+On Go Chat routes, `deepseek-v4-pro` has high and max effort. `deepseek-v4-flash` and
+`deepseek-v4.1-flash` have low, high, and max. `/think off` disables thinking.
+Google/Gemini and WebSocket OpenCode transports are not supported.
 
 ## Hosted web search
 
-On a Responses route, OpenClaw uses OpenAI's hosted `web_search` only when the catalog
-advertises both:
+OpenAI Responses and first-party Anthropic Messages routes can use the upstream provider's
+hosted `web_search`. The catalog for your key must advertise both:
 
-- `nativeCapabilities.version` `clawrouter.native-capabilities.v1` with `web_search`
-  in `nativeCapabilities.endpoints.responses.hostedTools`
-- on the `/v1/responses` offer, `hostedToolAdmission.version`
+- `nativeCapabilities.version` `clawrouter.native-capabilities.v1` with `web_search` in the
+  selected endpoint's `hostedTools` (`nativeCapabilities.endpoints.responses.hostedTools` or
+  `nativeCapabilities.endpoints.messages.hostedTools`)
+- on the eligible Responses offer or the native `/v1/native/anthropic/v1/messages` offer, `hostedToolAdmission.version`
   `clawrouter.hosted-tool-admission.v1` and `hostedToolAdmission.web_search`
   `admitted`
 
@@ -351,9 +350,8 @@ completions. See
 [model transport diagnostics](/gateway/logging#model-transport-diagnostics).
 
 To match OpenClaw events to ClawRouter's audit trail, use `X-Request-ID`, which carries
-the model call's `callId` (hashed above 128 characters). The plugin also sends
-`X-ClawRouter-Client`, `X-ClawRouter-Agent-Id`, and `X-ClawRouter-Session-Id`. Headers
-you configure win.
+the model call's `callId`. The plugin also sends
+`X-ClawRouter-Client`, `X-ClawRouter-Agent-Id`, and `X-ClawRouter-Session-Id`.
 
 ## Troubleshooting
 

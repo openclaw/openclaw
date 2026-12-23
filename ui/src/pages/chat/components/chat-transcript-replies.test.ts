@@ -504,6 +504,7 @@ it.each<ReplyContext>([
 ])(
   "keeps cached reply attribution from the full conversation when %s",
   async (_name, messages, strips, session) => {
+    vi.stubGlobal("scheduler", { yield: () => Promise.resolve() });
     const props = replyProps([...messages]);
     if (session) {
       props.transcriptMetadata = projectChatTranscriptMetadata({

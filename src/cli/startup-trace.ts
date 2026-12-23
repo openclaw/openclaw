@@ -115,10 +115,10 @@ export async function measureGatewayBootstrapStep<T>(
   run: () => T | Promise<T>,
   metrics?: () => Readonly<Record<string, number | string>>,
 ): Promise<T> {
+  const traceMode = process.env.OPENCLAW_GATEWAY_STARTUP_TRACE;
   const traceEnabled =
     isGatewayStartupTraceEnabled() ||
-    (process.env.OPENCLAW_GATEWAY_STARTUP_TRACE === "doctor-sections" &&
-      name.startsWith("doctor."));
+    (traceMode === "doctor-sections" && name.startsWith("doctor."));
   const progressEnabled =
     BOOTSTRAP_PROGRESS_PHASES.has(name) ||
     (isForegroundGatewayRunArgv(process.argv) &&
@@ -126,7 +126,7 @@ export async function measureGatewayBootstrapStep<T>(
         name.startsWith("cli.bootstrap.") ||
         name === "cli.command.config-ready" ||
         name === "cli.command.config-guard-import"));
-  if (!traceEnabled && !progressEnabled) {
+  if (!traceEnabled && (!progressEnabled || traceMode === "onboard")) {
     return await run();
   }
   const startedAt = performance.now();
@@ -163,7 +163,8 @@ export function createGatewayDispatchStartupTrace(
 ) {
   const gatewayInvocation = argv.slice(2).includes("gateway");
   const enabled = isTruthyEnvValue(process.env.OPENCLAW_GATEWAY_STARTUP_TRACE) && gatewayInvocation;
-  const progressEnabled = isForegroundGatewayRunArgv(argv);
+  const progressEnabled =
+    process.env.OPENCLAW_GATEWAY_STARTUP_TRACE !== "onboard" && isForegroundGatewayRunArgv(argv);
   const updateCanary = gatewayInvocation && supportsUpdateCanaryProgress(argv);
   const started = performance.now();
   if (source === "entry" && enabled) {

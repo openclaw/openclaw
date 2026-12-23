@@ -171,9 +171,10 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "src/shared/html-escape.ts":
     case "src/utils/message-channel-constants.ts":
     case "src/utils/string-readers.ts":
-    // Shared path helpers must stay neutral or settings pull in the chat bundle.
+    // Shared text helpers must stay neutral or settings pull in the chat bundle.
     case "ui/src/components/file-kind.ts":
     case "ui/src/lib/shortest-suffix-labels.ts":
+    case "ui/src/lib/text-direction.ts":
     case "ui/src/lib/reactive/application-native.ts":
     case "ui/src/lib/chat/follow-up-mode.ts":
     case "ui/src/lib/sessions/session-archive-reason.ts":
@@ -251,6 +252,9 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/lib/sessions/session-placement-recovery.ts":
     case "ui/src/components/cloud-profile-icon-data.ts":
     case "ui/src/components/solid/cloud-profile-icon.tsx":
+    case "ui/src/lib/platform-label.ts":
+    case "ui/src/lib/config/mcp-servers.ts":
+    case "ui/src/pages/chat/composer-capability-catalog.ts":
       return "route-controls-runtime";
     case "ui/src/components/solid/hub-page-header.tsx":
     case "ui/src/components/solid/settings-workspace.tsx":
@@ -400,6 +404,12 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/pages/skills/discovery-view.tsx":
     case "ui/src/pages/skills/skill-page-boundary.tsx":
       return "skills-page";
+    case "ui/src/lib/cron/human-owner.ts":
+    case "ui/src/lib/cron/job-definition.ts":
+    case "ui/src/lib/cron/jobs.ts":
+    case "ui/src/lib/cron/list-params.ts":
+    case "ui/src/lib/cron/state.ts":
+      return "cron-jobs";
     case "src/config/cron-limits.ts":
     case "src/cron/store/delivery-codec.ts":
     case "src/cron/stagger.ts":
@@ -432,6 +442,7 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/pages/cron/view.tsx":
     case "src/cron/run-link.ts":
       return "cron-page";
+    case "packages/plugin-package-contract/src/capabilities.ts":
     case "packages/gateway-protocol/src/clawhub-trust-error-details.ts":
     case "packages/gateway-protocol/src/capability-consent-error-details.ts":
     case "packages/gateway-protocol/src/install-policy-warning-error-details.ts":
@@ -534,7 +545,6 @@ export function createControlUiCodeSplitting(options: { includeBootGroups?: bool
                 modules.add("node_modules/@solidjs/signals/dist/prod/deferred.js");
                 modules.add("ui/src/lib/reactive/callback-owner.ts");
                 modules.add("ui/src/lib/reactive/visible-poll.ts");
-                modules.add("ui/src/lib/platform-label.ts");
                 modules.add("ui/src/lib/config/config-mutation-runner.ts");
                 modules.add("ui/src/lib/plugins/index.ts");
                 modules.add("ui/src/lib/scroll-behavior.ts");
@@ -546,8 +556,7 @@ export function createControlUiCodeSplitting(options: { includeBootGroups?: bool
                 modules.add("ui/src/i18n/locales/en-session-organization-shared.ts");
                 modules.add("ui/src/pages/chat/chat-outbox-retry.ts");
                 modules.add("ui/src/lib/chat/chat-selection-quote.ts");
-                modules.add("ui/src/pages/chat/composer-capability-catalog.ts");
-                modules.add("ui/src/lib/config/mcp-servers.ts");
+                modules.add("ui/src/lib/config-setting-id.ts");
                 modules.add("src/config/patch-replace-paths.ts");
                 modules.add("src/infra/plain-object.ts");
                 modules.add("src/infra/prototype-keys.ts");

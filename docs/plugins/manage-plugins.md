@@ -27,10 +27,10 @@ Open **Plugins** in the Control UI, or `/plugins` under the configured base path
 | `/settings/plugins`                                    | The searchable installed inventory. Its **Advanced** tab has the global loading policy, allow and deny lists, load paths, and capability slots |
 | `/settings/plugins/<plugin-id>`                        | One plugin's configuration, effective access, and **Lifecycle** actions (source, version, **Reload**, uninstall)                               |
 
-**Installed plugins** shows up to 12 plugins, starting with those that are enabled or need
-setup or attention. Choose **Show all** for the rest. If a catalog page fails to load,
-choose **Try again**. A package from another ClawHub registry appears under **Installed
-plugins** but does not mark a same-name catalog package as installed.
+Use `/plugins?category=web&capabilities=web-fetch` to find web plugins that can fetch pages. Separate capabilities with commas to require all of them, or select a capability chip to remove it. Unknown capabilities are ignored. Results normally continue as you scroll. When a scan pauses with more pages available, choose **Show more** to resume. If the first page times out before returning a cursor, choose **Try again**. If results are incomplete, retry a failed capability check or remove a filter the registry doesn’t support. A card notes when only the published release, not your installed copy, is verified to match.
+
+**Installed plugins** shows up to 12 plugins, starting with those that are enabled or
+need attention. Choose **Show all** for the rest.
 
 Bundled plugins need no install and cannot be removed. Some, such as Workboard, are
 disabled by default.
@@ -40,22 +40,17 @@ enable, disable, reload, install, and uninstall require `operator.admin`. Enabli
 adds it to a restrictive `plugins.allow` list if you have one. It does not override
 `plugins.deny`; remove that entry first.
 
-Actions wait for the running Gateway to apply the change, without a restart. If an install
-is saved but its runtime fails to start, fix the reported problem, then choose **Reload** or
-run `openclaw plugins reload <plugin-id>`. Do not reinstall.
+Changes apply without a Gateway restart. If an install is saved but the plugin fails to
+start, fix the reported problem, then choose **Reload** or run
+`openclaw plugins reload <plugin-id>`. Do not reinstall.
 
-**Reload** refreshes the backend plugin and keeps its enablement. It may ask you to review
-changed capabilities, and does not rebuild compiled bundled code; see
-[CLI reload](/cli/plugins#reload). **Reload plugin UI** refreshes only browser UI modules.
+**Reload** refreshes the backend plugin and may ask you to review changed capabilities.
+**Reload plugin UI** refreshes only browser UI modules. A reload waits up to 20 seconds
+for running plugin work. If the work does not finish, the reload fails and the previous
+version keeps running.
 
-A reload waits up to 20 seconds for in-flight plugin work. If the work does not finish, the
-reload fails and the previous version keeps running. If the replacement fails after services
-stop, the Gateway tries to restore the previous code and config. The error says when recovery
-could not complete. Recovery does not rewrite config files you edited.
-
-With externally managed or Nix config you can still reload, but not change config or
-installations. If a reload needs new capability consent, record it through the deployment
-owner first.
+With externally managed or Nix config you can reload, but not change config or
+installations.
 
 The Control UI cannot install from arbitrary npm, git, or local-path sources, or update
 packages. Use the CLI for those.
@@ -75,10 +70,9 @@ openclaw plugins list --json \
   | jq '.plugins[] | {id, enabled, format, source, dependencyStatus}'
 ```
 
-`plugins list` reads config, manifests, and the plugin registry. It does not prove that a
-running Gateway loaded the plugin. JSON output includes registry diagnostics and each
-plugin's `dependencyStatus` (whether declared `dependencies`/`optionalDependencies` resolve
-on disk). `plugins search` queries ClawHub and prints an install command for each result.
+`plugins list` does not prove that a running Gateway loaded the plugin. JSON output
+includes each plugin's `dependencyStatus` (whether its dependencies resolve on disk).
+`plugins search` queries ClawHub and prints an install command for each result.
 
 ## Enable and disable plugins
 
@@ -87,8 +81,8 @@ openclaw plugins enable <plugin-id>
 openclaw plugins disable <plugin-id>
 ```
 
-These change the plugin's config entry, not its installed files. Bundled model and speech
-providers and the bundled browser plugin are enabled by default; others need `enable`.
+Bundled model and speech providers and the bundled browser plugin are enabled by default;
+others need `enable`.
 
 ## Capability consent
 
@@ -97,9 +91,9 @@ version, artifact integrity, trust information, declared capabilities, dangerous
 configuration flags, and the operator grants for hooks, model access, and subagents.
 
 Bundled plugins and verified first-party plugins from OpenClaw's official catalog skip this
-review. Local copies, archives, git installs, custom ClawHub registries, and conflicting
-source records still need it, even when the plugin id or package name matches. Skipping the
-review does not grant OAuth access, operating-system permissions, or runtime tool approvals.
+review. Local copies, archives, git installs, and custom ClawHub registries still need it.
+Skipping the review does not grant OAuth access, operating-system permissions, or tool
+approvals.
 
 Interactive CLI commands, onboarding, and setup prompt when consent is needed.
 Noninteractive runs cannot approve new capabilities. Review the plugin, then pass the flag:
@@ -130,10 +124,9 @@ Linking does not grant trust for hook agent turns or Gateway scope elevation.
 
 ### Install from chat
 
-You can ask your agent to install a plugin from Telegram or another channel. The `openclaw`
-setup tool keeps source review and capability approval in that chat, and does not need the
-`/plugins` command. Accepting capabilities there does not grant conversation access, which is
-a separate config change.
+You can ask your agent to install a plugin from Telegram or another channel. Source review and
+capability approval happen in that chat. Accepting capabilities there does not grant
+conversation access, which is a separate config change.
 
 The optional `/plugins` chat commands also ask for consent. Review the reply, then rerun with
 the flag:
@@ -200,29 +193,23 @@ allow/deny lists, channel config, load paths, and the `memory` and `contextEngin
 | Plugin configuration saved in the Control UI, `openclaw config`, or `openclaw.json` | Automatically in the default `hybrid` reload mode. Some plugins declare that they need a restart; see [Config hot reload](/gateway/configuration/hot-reload) |
 | Source or manifest edits                                                            | After `openclaw plugins reload <plugin-id>`                                                                                                                  |
 
-Explicit actions also work with `gateway.reload.mode: "off"`. To check what a plugin
-registered:
+To check what a plugin registered:
 
 ```bash
 openclaw plugins inspect <plugin-id> --runtime --json
 ```
 
-`inspect --runtime` loads the plugin and shows its registered tools, hooks, services, Gateway
-methods, HTTP routes, and CLI commands. Plain `inspect` and `list` read only the manifest,
-config, and registry.
+Plain `inspect` and `list` read only the manifest, config, and registry.
 
 For API clients, `plugins.reload` takes `plugins: [{ pluginId }]` with one or more targets, and
-`plugins.refresh` refreshes the inventory. Both wait for the change to apply and return a
-generation receipt. See [Plugin management RPCs](/gateway/protocol).
+`plugins.refresh` refreshes the inventory. See [Plugin management RPCs](/gateway/protocol).
 
-Reloading external plugin code returns `restartRequired: false`. Reloading a loaded bundled
-plugin reports `restartRequired: true`: restart the Gateway to load updated bundled code, after
-rebuilding compiled output. Embedded code changes need a new executable. See
+To load updated code of a bundled plugin, rebuild it and restart the Gateway; the reload reports
+`restartRequired: true`. See
 [Development: reload edited bundled code](/cli/plugins/uninstall-and-update#development-reload-edited-bundled-code).
 
-Disabling a plugin removes its capabilities and attempts to stop its services. A successful
-change can include cleanup warnings, because cached modules or native libraries may remain until
-the Gateway exits. Restart the Gateway if those leftovers cause problems.
+Disabling a plugin removes its capabilities and stops its services. If the result includes cleanup
+warnings and leftovers cause problems, restart the Gateway.
 
 ## Manage plugins from an agent conversation
 
@@ -231,15 +218,13 @@ plugins. Install official IDs or ClawHub packages. Only ClawHub supports `versio
 for an installed package. Use the CLI for local, npm, Git, or archive installs.
 
 - After editing an installed local TypeScript plugin, use `reload` with its plugin ID. When the
-  current turn uses that plugin, use `reloadAndResume`: it ends the turn, reloads, then resumes the
-  same conversation. Do not repeat a change that already completed.
+  current turn uses that plugin, use `reloadAndResume`, which resumes the same conversation after
+  the reload.
 - The tool does not enable a workspace plugin (`<workspace>/.openclaw/extensions`) when
   [delegated changes](/gateway/permission-modes#delegated-setup-and-repair) are refused for a
-  `guarded`, `workspace`, or `read-only` mode or a restricted exec policy. `autoApproveChanges` and
-  sandboxed runs are unaffected. Run `openclaw plugins enable <plugin-id>` yourself.
-- If activation fails after an install is saved, inspect the result and retry activation instead of
-  reinstalling.
-- Results are limited in size. Narrow `list` with `query`, inspect one plugin, or use the Control UI.
+  `guarded`, `workspace`, or `read-only` mode or a restricted exec policy. Run
+  `openclaw plugins enable <plugin-id>` yourself.
+- If activation fails after an install is saved, retry activation instead of reinstalling.
 
 | Runtime                                                    | When changed tools become available                                                            |
 | ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
@@ -257,8 +242,7 @@ openclaw plugins update <plugin-id> --dry-run
 ```
 
 A plugin id reuses its tracked install spec, including dist-tags (`@beta`) and exact pins. For a
-multi-plugin package, any child id updates the whole package. Settings for removed or renamed
-children are cleaned up.
+multi-plugin package, any child id updates the whole package.
 
 If OpenClaw cannot identify one package owner, update and uninstall stop without changing anything.
 Run `openclaw plugins registry --refresh`, check `openclaw plugins doctor`, and use
@@ -281,6 +265,9 @@ registry's default release line:
 openclaw plugins update @scope/openclaw-plugin@beta
 openclaw plugins update @scope/openclaw-plugin
 ```
+
+An install or update that is killed partway can leave a hidden `.openclaw-install-stage-*` folder
+next to your plugins or hooks. A running Gateway removes it once it is more than 24 hours old.
 
 See [`openclaw plugins`](/cli/plugins#update) for fallback and pinning rules.
 

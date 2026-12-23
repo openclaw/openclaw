@@ -196,6 +196,40 @@ it.each([
 
 it.each([
   [
+    'Session "Garden notes": its worktree was removed and could not be restored.',
+    "Worktree snapshot is missing or invalid; restore the source repository snapshot before retrying. Send another message to retry, or start a new session.",
+  ],
+  [
+    "This session's worktree storage is temporarily unavailable.",
+    "Reconnect or mount the original storage, then retry. The registered checkout is retained.",
+  ],
+])("shows why a session worktree is unavailable: %s", async (title, description) => {
+  expect.hasAssertions();
+  vi.mocked(appendSessionTranscriptReport).mockImplementation(async (_target, report) => {
+    if (report.kind !== "custom") {
+      throw new Error("Expected a custom run-failure notice");
+    }
+    expect(report.selectReport(undefined)).toMatchObject({
+      content: `${title} ${description}`,
+      details: { presentation: { title, description } },
+    });
+    return { ok: true, value: undefined };
+  });
+
+  await recordGatewaySessionRunFailure({
+    target: {
+      agentId: "main",
+      storePath: "/synthetic/sessions.json",
+      sessionKey: "agent:main:worktree-failure",
+      sessionId: "worktree-failure",
+    },
+    runId: "failed-run",
+    error: new Error(`${title} ${description}`),
+  });
+});
+
+it.each([
+  [
     "degenerate_output",
     undefined,
     "⚠️ The model returned only blank output in a tool call, so OpenClaw stopped this reply. Earlier actions in this turn may have completed; ask it to continue, or choose another model.",
@@ -300,6 +334,74 @@ it.each([
     });
   },
 );
+
+it("keeps the Persistent chain failure and continuation action without provider data", async () => {
+  expect.hasAssertions();
+  vi.mocked(appendSessionTranscriptReport).mockImplementation(async (_target, report) => {
+    if (report.kind !== "custom") {
+      throw new Error("Expected a custom run-failure notice");
+    }
+    const saved = report.selectReport(undefined);
+    expect(saved?.content).toContain("Persistent lost the response chain");
+    expect(saved?.content).not.toContain("private");
+    expect(saved?.details).toMatchObject({
+      cause: { provider: "openai", code: "persistent_chain_lost" },
+      presentation: { title: "Persistent lost the response chain", recoveries: ["retry"] },
+    });
+    return { ok: true, value: undefined };
+  });
+  await recordGatewaySessionRunFailure({
+    target: {
+      agentId: "main",
+      storePath: "/synthetic/sessions.json",
+      sessionKey: "agent:main:interrupted",
+      sessionId: "interrupted",
+    },
+    runId: "failed-run",
+    error: "Opaque private diagnostic",
+    errorObservation: { provider: "openai", providerErrorCode: "persistent_chain_lost" },
+  });
+});
+
+it("saves a credential gateway's missing key with vault guidance and no Models action", async () => {
+  expect.hasAssertions();
+  const guidance =
+    "The credential gateway couldn't find credentials for this model provider. Add or reconnect the provider in your gateway or credential vault, then try again.";
+  vi.mocked(appendSessionTranscriptReport).mockImplementation(async (_target, report) => {
+    if (report.kind !== "custom") {
+      throw new Error("Expected a custom run-failure notice");
+    }
+    const saved = report.selectReport(undefined);
+    expect(saved?.content).toContain(guidance);
+    expect(saved?.details).toMatchObject({
+      cause: { provider: "anthropic", failoverReason: "auth", code: "gateway_credential_missing" },
+      presentation: {
+        title: "Credentials not found",
+        description: guidance,
+        recoveries: ["retry"],
+      },
+    });
+    return { ok: true, value: undefined };
+  });
+  for (const error of ["Opaque private diagnostic", guidance]) {
+    await recordGatewaySessionRunFailure({
+      target: {
+        agentId: "main",
+        storePath: "/synthetic/sessions.json",
+        sessionKey: "agent:main:missing-key",
+        sessionId: "missing-key",
+      },
+      runId: "failed-run",
+      error,
+      errorObservation: {
+        provider: "anthropic",
+        failoverReason: "auth",
+        providerErrorCode: "gateway_credential_missing",
+        httpStatus: 401,
+      },
+    });
+  }
+});
 
 it("keeps the update-required code and its instructions in the failure notice", async () => {
   expect.hasAssertions();

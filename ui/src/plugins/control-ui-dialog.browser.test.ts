@@ -5,7 +5,7 @@ import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
 import { afterModalHidden } from "../test-helpers/modal-dialog.ts";
 import { createControlUiComponents } from "./control-ui-components.ts";
 
-it("keeps plugin dialog content and cancellation policy across handle updates", async () => {
+function setup() {
   const gateway = createGateway(createTestGatewayClient(() => ({})));
   const context = createContext(gateway, createSessions("main", []));
   const lifetime = new AbortController();
@@ -21,6 +21,62 @@ it("keeps plugin dialog content and cancellation policy across handle updates", 
     signal: lifetime.signal,
     onError,
   });
+  return { components, container, onError };
+}
+
+it("browses a plugin item's files in order and returns focus to its dialog", async () => {
+  const { components, container: root } = setup();
+  const container = document.createElement("div");
+  const draft = container.appendChild(document.createElement("input"));
+  draft.autofocus = true;
+  const trigger = container.appendChild(document.createElement("button"));
+  const onCancel = vi.fn();
+  components.mountDialog(root, { label: "Item", content: container, onCancel });
+  await expect.poll(() => document.activeElement).toBe(draft);
+  const canvas = document.createElement("canvas");
+  const image = await fetch(canvas.toDataURL()).then((response) => response.blob());
+  const dispose = components.mountFilePreview!(container, {
+    files: [
+      { name: "notes.txt", contents: "# Notes" },
+      { name: "lake.png", image: new Blob([image]) },
+      { name: "dock.png", image },
+      { name: "damaged.png", image: new Blob(["unreadable"], { type: "image/png" }) },
+      { name: "trail.md", contents: "# Trail\n\n[Notes](notes.txt)" },
+    ],
+    index: 2,
+    returnFocusTarget: trigger,
+    onClose: () => dispose(),
+  });
+  const picture = () => container.querySelector<HTMLImageElement>("img")?.naturalWidth;
+  await expect.poll(picture).toBe(canvas.width);
+  const download = () => container.querySelector<HTMLButtonElement>(".download-image");
+  download()!.focus();
+  const status = () => container.querySelector(".preview-document [role=status]")?.textContent;
+  await userEvent.keyboard("{ArrowRight}");
+  await expect.poll(status).toBe("Preview unavailable");
+  expect(document.activeElement?.closest("openclaw-image-lightbox")).toBeTruthy();
+  await userEvent.keyboard("{ArrowRight}");
+  await expect.poll(() => container.querySelector("h1")?.textContent).toBe("Trail");
+  expect(container.querySelector("article p")?.textContent).toBe("Notes");
+  expect(container.querySelector("article a")).toBeNull();
+  const previous = container.querySelector<HTMLButtonElement>(".navigation.previous")!;
+  previous.focus();
+  await userEvent.keyboard("{ArrowRight}{Enter}");
+  await expect.poll(status).toBe("Preview unavailable");
+  expect(document.activeElement).toBe(previous);
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(picture).toBe(canvas.width);
+  await userEvent.keyboard("{ArrowLeft}");
+  await expect.poll(download).toBeNull();
+  await userEvent.keyboard("{ArrowLeft}");
+  await expect.poll(() => container.querySelector("pre")?.textContent).toBe("# Notes");
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(() => document.activeElement).toBe(trigger);
+  expect(onCancel).not.toHaveBeenCalled();
+});
+
+it("keeps plugin dialog content and cancellation policy across handle updates", async () => {
+  const { components, container, onError } = setup();
   const content = document.createElement("input");
   content.setAttribute("aria-label", "Draft");
   content.autofocus = true;

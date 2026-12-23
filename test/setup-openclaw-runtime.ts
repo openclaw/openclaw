@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, vi, type TestContext } from "vitest";
 import type {
   ChannelId,
   ChannelOutboundAdapter,
@@ -7,6 +7,7 @@ import type {
 import type { OpenClawConfig } from "../src/config/config.js";
 import type { OutboundSendDeps } from "../src/infra/outbound/deliver.js";
 import { createEmptyPluginRegistry } from "../src/plugins/registry-empty.js";
+import type { PluginRegistryGatewayOwner } from "../src/plugins/registry-types.js";
 import type { PluginRegistry } from "../src/plugins/registry.js";
 import { installSharedTestSetup } from "./setup.shared.js";
 
@@ -357,6 +358,20 @@ async function settlePluginCacheRetirements(): Promise<void> {
   }
 }
 
+async function readLiveGatewayRegistryOwner() {
+  const [{ getActivePluginRegistry }, { getPluginRegistryGatewayOwner }] = await Promise.all([
+    vi.importActual<typeof import("../src/plugins/runtime.js")>("../src/plugins/runtime.js"),
+    vi.importActual<typeof import("../src/plugins/registry-lifecycle.js")>(
+      "../src/plugins/registry-lifecycle.js",
+    ),
+  ]);
+  const registry = getActivePluginRegistry();
+  const owner = registry && getPluginRegistryGatewayOwner(registry);
+  return owner?.current() === registry ? owner : undefined;
+}
+
+const suiteRegistryOwners = new WeakMap<TestContext["task"], PluginRegistryGatewayOwner>();
+
 async function installDefaultPluginRegistry(): Promise<void> {
   const { clearActivePluginRegistry, resetPluginRuntimeStateForTest, setActivePluginRegistry } =
     await vi.importActual<typeof import("../src/plugins/runtime.js")>("../src/plugins/runtime.js");
@@ -373,7 +388,16 @@ beforeAll(async () => {
   await installDefaultPluginRegistry();
 });
 
-afterEach(async () => {
+beforeEach(async ({ task }) => {
+  const owner = await readLiveGatewayRegistryOwner();
+  if (owner) {
+    suiteRegistryOwners.set(task, owner);
+  }
+});
+
+afterEach(async ({ task }) => {
+  const suiteOwner = suiteRegistryOwners.get(task);
+  suiteRegistryOwners.delete(task);
   const {
     drainOpenClawAgentWriteQueuesForTest,
     clearSessionStoreCacheForTest,
@@ -394,7 +418,12 @@ afterEach(async () => {
   resetModelsJsonReadyCacheForTest();
   resetStickySessionFallbacksForTest();
   await resetPreparedModelRuntimeSnapshotsForTest();
-  await installDefaultPluginRegistry();
+  // A beforeAll Gateway owns its registry until shutdown; case-created or replaced owners still reset.
+  if (!suiteOwner || (await readLiveGatewayRegistryOwner()) !== suiteOwner) {
+    await installDefaultPluginRegistry();
+  } else {
+    await settlePluginCacheRetirements();
+  }
 });
 
 afterAll(async () => {

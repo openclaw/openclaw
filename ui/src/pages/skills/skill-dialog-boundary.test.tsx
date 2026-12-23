@@ -1,15 +1,13 @@
 /* @vitest-environment jsdom */
 import { createSignal, Show } from "solid-js";
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import * as recovery from "../../app/stale-chunk-reload.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { SkillDialogBoundary } from "./skill-dialog-boundary.tsx";
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ unstubGlobals: true });
 
 function failedDialog(error: Error, closeDisabled = false) {
   let failure: Error | undefined = error;

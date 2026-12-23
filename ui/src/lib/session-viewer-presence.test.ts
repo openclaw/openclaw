@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.ts";
 import type { GatewayBrowserClient, GatewayHelloOk } from "../api/gateway.ts";
+import { createConnectionBootstrapCoordinator } from "../app/connection-bootstrap.ts";
 import { pendingSetRequests, watchedGateway } from "./gateway-stores.test-support.ts";
 import { sessionViewerPresenceForGateway } from "./session-viewer-presence.ts";
 
@@ -74,6 +75,36 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.useRealTimers();
   Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+});
+
+it("delays the initial viewer set until the pending foreground reply finishes", async () => {
+  const { gateway, request, store, owner } = createGatewayHarness();
+  const client = gateway.snapshot.client!;
+  const coordinator = createConnectionBootstrapCoordinator();
+  let turn: string | undefined = "turn";
+  coordinator.setForegroundRoute("agent:main:main");
+  coordinator.setForegroundPane(owner, {
+    sessionKey: "agent:main:main",
+    client,
+    ready: true,
+    replyRunId: () => turn,
+  });
+  coordinator.prioritizeReconnect(client);
+  store.watch(owner, ["agent:main:main"]);
+  await flushSync();
+  expect(request).not.toHaveBeenCalled();
+  turn = undefined;
+  coordinator.reconcileReply(owner);
+  await flushSync();
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(request).toHaveBeenCalledWith(
+    SESSION_VIEWERS_SET_METHOD,
+    { sessionKeys: ["agent:main:main"] },
+    expect.anything(),
+  );
+  store.unwatch(owner);
+  coordinator.reset();
+  await flushSync();
 });
 
 it("retires lost acknowledgments and retries the final clear before detaching", async () => {

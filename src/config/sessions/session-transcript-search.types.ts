@@ -24,6 +24,7 @@ export type SessionTranscriptSearchParams = {
   sessionId?: string;
   sessionKeys?: string[];
   order?: "relevance" | "recent";
+  recentWindow?: boolean;
   storePath?: string;
   sessionKey?: string;
   filterCandidates?: boolean;

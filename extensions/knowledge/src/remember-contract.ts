@@ -4,7 +4,7 @@ import { ClaimInput, requestId, Receipt } from "./mutation-contract.js";
 
 export const REMEMBER_EXCERPT_MAX_BYTES = 16 * 1024;
 export const REMEMBER_ATTRIBUTION_MAX_CHARS = 1000;
-const REMEMBER_ITEMS_MAX = 20;
+export const REMEMBER_ITEMS_MAX = 20;
 
 const excerptGuidance =
   "Copy one continuous passage directly from the source, preserving capitalization.";
@@ -118,18 +118,43 @@ export const ConversationPlanInput = Type.Object(
   { additionalProperties: false },
 );
 export type ConversationPlanInput = Static<typeof ConversationPlanInput>;
-export const ConversationPlan = Type.Object(
+const PreviousCursors = Type.Optional(
+  Type.Array(
+    Type.Object({
+      sessionKey: Type.String(),
+      through: Type.Integer(),
+      recoverBoundary: Type.Optional(Type.Literal(true)),
+    }),
+  ),
+);
+export const ConversationInventory = Type.Object(
   {
-    pending: Type.Array(Type.String()),
-    previousCursors: Type.Optional(
-      Type.Array(
-        Type.Object({
-          sessionKey: Type.String(),
-          through: Type.Integer(),
-          recoverBoundary: Type.Optional(Type.Literal(true)),
-        }),
+    sources: Type.Array(
+      Type.Object(
+        {
+          ...ConversationPlanInput.properties.sources.items.properties,
+          createdAt: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
+        },
+        { additionalProperties: false },
       ),
     ),
+    offset: Type.Optional(Type.Integer({ minimum: 0 })),
+    batchLimit: Type.Integer({ minimum: 0, maximum: 200 }),
+    previousCursors: PreviousCursors,
+    outstanding: Type.Optional(
+      Type.Array(ConversationPlanInput.properties.sources.items.properties.sessionKey),
+    ),
+    unavailable: Type.Optional(Type.Integer({ minimum: 0 })),
+  },
+  { additionalProperties: false },
+);
+export const ConversationPlan = Type.Object(
+  {
+    remaining: Type.Optional(Type.Integer({ minimum: 0 })),
+    unavailable: Type.Optional(Type.Integer({ minimum: 0 })),
+    coveredCount: Type.Optional(Type.Integer({ minimum: 0 })),
+    pending: Type.Array(Type.String()),
+    previousCursors: PreviousCursors,
     covered: Type.Array(
       Type.Object({
         sessionKey: Type.String(),
@@ -183,12 +208,13 @@ export const conversationTools = {
   },
   finish_conversation: {
     kind: "action",
-    description: `Publish a fully read window's new excerpt-backed lessons and checkpoint together. Use an empty array if there are no new lessons. ${refreshInstruction} Never call for empty, missing, incomplete or failed history. A recovered receipt (alreadyPublished) adds zero claims or pages.`,
+    description: `Publish a fully read window's new excerpt-backed lessons and checkpoint together. Use an empty array if there are no new lessons. ${refreshInstruction} Never call for empty, missing, incomplete or failed history. A recovered receipt (alreadyPublished) adds no lessons. Count a new checkpoint write only when checkpointReceipt is present.`,
     input: FinishConversationInput,
     output: Type.Object(
       {
         ...Receipt.properties,
         alreadyPublished: Type.Optional(Type.Literal(true)),
+        checkpointReceipt: Type.Optional(Receipt),
         sessionKey: FinishConversationInput.properties.sessionKey,
         through: FinishConversationInput.properties.through,
       },

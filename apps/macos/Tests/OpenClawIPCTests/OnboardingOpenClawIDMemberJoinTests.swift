@@ -198,6 +198,45 @@ struct OnboardingOpenClawIDMemberJoinTests {
         #expect(store.pendingJoin() == pending)
     }
 
+    /// An owner's own claw, and a member the owner did or did not carry over during the upgrade.
+    @Test(arguments: [true, false], [true, false])
+    func `reconnecting goes straight to the claw that replaced this one`(listed: Bool, member: Bool) async throws {
+        let (defaults, suite) = try Self.defaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let effects = Effects()
+        let store = MacOpenClawIDDeviceStore(defaults: defaults, databaseURL: Self.database())
+        let device = MacOpenClawIDDevice(
+            hostname: "claw.example.test",
+            clawID: Self.clawID,
+            discoveryOrigin: Self.configuration.discoveryOrigin,
+            deviceEnrollmentID: UUID(),
+            nodeEnrollmentID: member ? nil : UUID(),
+            approvedWith: member ? .invite : .device,
+            memberRole: member ? "operator" : nil,
+            memberAccountID: member ? "acct_bob" : nil)
+        store.save(device)
+        store.reconnect.save(.init(
+            enrollmentID: device.deviceEnrollmentID, kind: .upgraded(successorClawID: "test-claw")))
+        var row = try MacOpenClawIDV2SessionTests.listing()
+        if member, case var .object(fields) = row {
+            fields["memberRole"] = .string("operator")
+            row = .object(fields)
+        }
+        let http = MemberDiscovery(account: member ? "acct_bob" : "test-owner", owned: listed ? [row] : [])
+        let service = Self.service(http: http, effects: effects, defaults: defaults)
+        #expect(try await service.start(.reconnect) == .signIn)
+        let step = try await service.perform(.signIn)
+        #expect(step == (listed
+                ? .requestV2(
+                    claw: device.hostname, member: member, reconnecting: member ? .chat : .chatAndTools)
+                : .problem(.notListed(claw: device.hostname, account: "bob@example.test", member: member))))
+        // Neither outcome looks for a v1 claw to fall back to.
+        #expect(await http.claws == 0)
+        #expect(effects.installed.isEmpty)
+        service.cancel()
+        #expect(MacOpenClawIDDeviceStore(defaults: defaults, databaseURL: Self.database()).load() == device)
+    }
+
     @Test func `an unanswered request expires only after admission is checked`() async throws {
         let (defaults, suite) = try Self.defaults()
         defer { defaults.removePersistentDomain(forName: suite) }
