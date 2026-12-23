@@ -43,18 +43,6 @@ function readCanReadAllGroupMessages(probe: unknown): boolean | undefined {
   return typeof value === "boolean" ? value : undefined;
 }
 
-// Telegram delivers every group message to admin bots, even with privacy mode on.
-function isAdminInEveryUnmentionedGroup(audit: unknown): boolean {
-  return (
-    isRecord(audit) &&
-    audit.hasWildcardUnmentionedGroups !== true &&
-    !asFiniteNumber(audit.unresolvedGroups) &&
-    Array.isArray(audit.groups) &&
-    audit.groups.length > 0 &&
-    audit.groups.every((group) => isRecord(group) && group.status === "administrator")
-  );
-}
-
 export function collectTelegramStatusIssues(
   accounts: ChannelAccountSnapshot[],
 ): ChannelStatusIssue[] {
@@ -116,21 +104,18 @@ export function collectTelegramStatusIssues(
         }
       }
 
-      if (
-        account.allowUnmentionedGroups === true &&
-        !isAdminInEveryUnmentionedGroup(account.audit)
-      ) {
+      if (account.allowUnmentionedGroups === true) {
         const canReadAllGroupMessages = readCanReadAllGroupMessages(account.probe);
         if (canReadAllGroupMessages === false) {
           addIssue(
             "config",
-            "Config allows group messages without a mention, but Telegram privacy mode is on for this bot. Telegram withholds most messages in groups where the bot is not an admin.",
+            "Config allows unmentioned group messages (requireMention=false), but Telegram privacy mode is on for this bot. Telegram withholds most messages in groups where the bot is not an admin.",
             "In BotFather run /setprivacy → Disable for this bot, or make it an admin in those groups. If messages still do not arrive, remove and re-add the bot.",
           );
         } else if (canReadAllGroupMessages === undefined) {
           addIssue(
             "config",
-            "Config allows group messages without a mention, but OpenClaw could not check whether Telegram privacy mode is on for this bot.",
+            "Config allows unmentioned group messages (requireMention=false), but OpenClaw could not check whether Telegram privacy mode is on for this bot.",
             `Run: ${formatCliCommand("openclaw channels status --probe")} to check. If privacy mode is on, disable it with /setprivacy in BotFather or make the bot a group admin.`,
           );
         }
@@ -143,7 +128,7 @@ export function collectTelegramStatusIssues(
       if (audit.hasWildcardUnmentionedGroups === true) {
         addIssue(
           "config",
-          'Telegram groups config uses "*" to allow messages without a mention; membership checking is not possible without explicit group IDs.',
+          'Telegram groups config uses "*" with requireMention=false; membership checking is not possible without explicit group IDs.',
           "Add explicit numeric group ids under channels.telegram.groups (or per-account groups) to enable checking.",
         );
       }
@@ -152,7 +137,7 @@ export function collectTelegramStatusIssues(
         addIssue(
           "config",
           `Some configured Telegram groups are not numeric IDs (unresolvedGroups=${unresolvedGroups}). Membership checks require numeric group IDs.`,
-          "Use numeric chat IDs (e.g. -100...) as keys in channels.telegram.groups for groups that allow messages without a mention.",
+          "Use numeric chat IDs (e.g. -100...) as keys in channels.telegram.groups for requireMention=false groups.",
         );
       }
       for (const group of Array.isArray(audit.groups) ? audit.groups : []) {

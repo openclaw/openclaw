@@ -66,36 +66,6 @@ it("collects unmentioned numeric group ids and flags wildcard", () => {
     groupIds: ["-1001"],
     unresolvedGroups: 1,
   });
-  expect(
-    collectTelegramUnmentionedGroupIds({
-      "-1001": { requireMention: true, topics: { "99": { requireMention: false } } },
-      "-1002": { requireMention: true, requireMentionInBotThreads: false },
-      "-1003": { topics: { "99": { requireMentionInBotThreads: false } } },
-      "-1004": { requireMention: true, topics: { "99": { requireMention: true } } },
-      "-1005": { topics: { "99": { requireMention: false, enabled: false } } },
-      "-1006": { enabled: false, topics: { "99": { requireMention: false } } },
-      "-1007": { topics: { "*": { enabled: false }, "99": { requireMention: false } } },
-      "-1008": {
-        topics: { "*": { enabled: false }, "99": { enabled: true, requireMention: false } },
-      },
-      "-1009": { topics: { "99": { requireMention: false, groupPolicy: "disabled" } } },
-      "-1010": { requireMention: false, groupPolicy: "disabled" },
-    }),
-  ).toEqual({
-    hasWildcardUnmentionedGroups: false,
-    groupIds: ["-1001", "-1002", "-1003", "-1008"],
-    unresolvedGroups: 0,
-  });
-  expect(
-    collectTelegramUnmentionedGroupIds(
-      {
-        "-1001": { topics: { "99": { requireMention: false } } },
-        "-1002": { topics: { "99": { requireMention: false, groupPolicy: "open" } } },
-        "-1003": { requireMention: false, groupPolicy: "allowlist" },
-      },
-      "disabled",
-    ).groupIds,
-  ).toEqual(["-1002", "-1003"]);
 });
 
 it("reports bot not in group when status is left", async () => {

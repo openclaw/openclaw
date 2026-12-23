@@ -94,9 +94,6 @@ describe("collectTelegramStatusIssues", () => {
     ok,
     bot: { canReadAllGroupMessages },
   });
-  const audit = (...statuses: string[]) => ({
-    groups: statuses.map((status, index) => ({ chatId: `-100${index}`, ok: true, status })),
-  });
   const privacyOn = /privacy mode is on for this bot/;
   const privacyUnknown = /could not check whether Telegram privacy mode is on/;
   it.each<[string, Partial<ChannelAccountSnapshot>, RegExp | undefined]>([
@@ -115,29 +112,6 @@ describe("collectTelegramStatusIssues", () => {
     ["privacy missing from the probe", { probe: probe(null) }, privacyUnknown],
     ["a failed probe", { probe: probe(false, false) }, privacyUnknown],
     ["no probe", {}, privacyUnknown],
-    [
-      "an admin bot in every group",
-      { probe: probe(false), audit: audit("administrator", "administrator") },
-      undefined,
-    ],
-    [
-      "an admin bot in only some groups",
-      { probe: probe(false), audit: audit("administrator", "member") },
-      privacyOn,
-    ],
-    [
-      "an admin bot with a wildcard group",
-      {
-        probe: probe(false),
-        audit: { ...audit("administrator"), hasWildcardUnmentionedGroups: true },
-      },
-      privacyOn,
-    ],
-    [
-      "an admin bot with an unresolved group",
-      { probe: probe(false), audit: { ...audit("administrator"), unresolvedGroups: 1 } },
-      privacyOn,
-    ],
   ])("gives the right privacy guidance for %s", (_name, snapshot, expected) => {
     const messages = collectIssues({ allowUnmentionedGroups: true, ...snapshot })
       .map((issue) => issue.message)

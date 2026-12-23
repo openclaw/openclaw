@@ -135,10 +135,6 @@ const scopedAccounts = telegramConfig({
   accounts: {
     ops: { botToken: "123:ops" },
     Work: { botToken: "123:work", groups: { "-100123": { requireMention: false } } },
-    topics: {
-      botToken: "123:topics",
-      groups: { "-100123": { requireMention: true, topics: { "99": { requireMention: false } } } },
-    },
   },
 });
 it.each([
@@ -148,7 +144,6 @@ it.each([
     { accountId: "ops", tokenSource: "config", token: "123:ops" },
   ],
   ["mixed-case group policy", "work", { allowUnmentionedGroups: true }],
-  ["topic mention policy", "topics", { allowUnmentionedGroups: true }],
   [
     "unknown account fallback denial",
     "unknown",
@@ -165,14 +160,6 @@ it.each([
     }
   }),
 );
-
-it("inspects channel groups inherited by a single account with empty groups", () => {
-  const cfg = telegramConfig({
-    groups: { "-100123": { topics: { "99": { requireMention: false } } } },
-    accounts: { default: { botToken: "123:default", groups: {} } },
-  });
-  expect(inspectTelegramAccount({ cfg, accountId: "default" }).allowUnmentionedGroups).toBe(true);
-});
 
 it.runIf(process.platform !== "win32")(
   "treats symlinked token files as configured_unavailable",

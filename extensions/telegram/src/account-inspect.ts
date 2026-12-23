@@ -17,7 +17,6 @@ import {
   resolveTelegramAccountFallback,
   type ResolvedTelegramAccount,
 } from "./accounts.js";
-import { collectTelegramUnmentionedGroupIds } from "./audit.js";
 import { readTelegramTokenFile } from "./token.js";
 
 type InspectedTelegramCredential = Pick<
@@ -196,10 +195,9 @@ export function inspectTelegramAccount(
   const ownerAccountId = account.token
     ? findTelegramTokenOwnerAccountId({ ...params, accountId: account.accountId })
     : null;
-  const unmentioned = collectTelegramUnmentionedGroupIds(
-    account.config.groups,
-    account.config.groupPolicy ?? params.cfg.channels?.defaults?.groupPolicy,
-  );
+  const groups =
+    resolveTelegramAccountConfig(params.cfg, account.accountId)?.groups ??
+    params.cfg.channels?.telegram?.groups;
   return {
     ...account,
     configured: account.configured && !ownerAccountId,
@@ -207,9 +205,8 @@ export function inspectTelegramAccount(
       ? formatDuplicateTelegramTokenReason({ accountId: account.accountId, ownerAccountId })
       : account.stateReason,
     mode: account.config.webhookUrl ? "webhook" : "polling",
-    allowUnmentionedGroups:
-      unmentioned.hasWildcardUnmentionedGroups ||
-      unmentioned.unresolvedGroups > 0 ||
-      unmentioned.groupIds.length > 0,
+    allowUnmentionedGroups: Object.values(groups ?? {}).some(
+      (group) => group?.requireMention === false,
+    ),
   };
 }

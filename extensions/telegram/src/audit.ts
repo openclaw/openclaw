@@ -1,46 +1,26 @@
-import type { GroupPolicy, TelegramGroupConfig } from "openclaw/plugin-sdk/config-contracts";
+import type { TelegramGroupConfig } from "openclaw/plugin-sdk/config-contracts";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type {
   AuditTelegramGroupMembershipParams,
   TelegramGroupMembershipAudit,
 } from "./audit.types.js";
 
-// Merges settings as message delivery does: account, group, "*" topic, then exact topic.
-function groupAllowsUnmentioned(
-  group: TelegramGroupConfig | undefined,
-  accountGroupPolicy: GroupPolicy | undefined,
-): boolean {
-  if (!group || group.enabled === false) {
-    return false;
-  }
-  const { topics = {}, ...groupSettings } = group;
-  const base = { groupPolicy: accountGroupPolicy, ...groupSettings };
-  const topicPolicies = Object.values(topics).map((topic) => ({
-    ...base,
-    ...topics["*"],
-    ...topic,
-  }));
-  return [base, ...topicPolicies].some(
-    (policy) =>
-      policy.enabled !== false &&
-      policy.groupPolicy !== "disabled" &&
-      (policy.requireMention === false || policy.requireMentionInBotThreads === false),
-  );
-}
-
 export function collectTelegramUnmentionedGroupIds(
   groups: Record<string, TelegramGroupConfig> | undefined,
-  accountGroupPolicy?: GroupPolicy,
 ) {
   const configuredGroups = groups && typeof groups === "object" ? groups : undefined;
-  const hasWildcardUnmentionedGroups = groupAllowsUnmentioned(
-    configuredGroups?.["*"],
-    accountGroupPolicy,
-  );
+  const hasWildcardUnmentionedGroups =
+    configuredGroups?.["*"]?.requireMention === false && configuredGroups?.["*"]?.enabled !== false;
   const groupIds: string[] = [];
   let unresolvedGroups = 0;
   for (const [key, value] of Object.entries(configuredGroups ?? {})) {
-    if (key === "*" || !groupAllowsUnmentioned(value, accountGroupPolicy)) {
+    if (
+      key === "*" ||
+      !value ||
+      typeof value !== "object" ||
+      value.enabled === false ||
+      value.requireMention !== false
+    ) {
       continue;
     }
     const id = normalizeOptionalString(key) ?? "";
