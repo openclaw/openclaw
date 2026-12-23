@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import {
   createPluginSetupWizardConfigure,
   createQueuedWizardPrompter,
@@ -5,6 +7,7 @@ import {
   runSetupWizardConfigure,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { DEFAULT_ACCOUNT_ID, type OpenClawConfig } from "openclaw/plugin-sdk/setup";
+import { resolvePreferredOpenClawTmpDir, tempWorkspaceSync } from "openclaw/plugin-sdk/temp-path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createRuntimeSpies } from "../../test-support/runtime-spies.js";
 import { setTelegramReadsAllGroupMessages } from "./bot-settings.js";
@@ -44,6 +47,7 @@ describe("Telegram setup", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.mocked(setTelegramReadsAllGroupMessages).mockClear();
+    vi.mocked(probeTelegram).mockReset();
   });
   it("checks each correction and keeps only the accepted bot", async () => {
     vi.mocked(probeTelegram)
@@ -129,6 +133,7 @@ describe("Telegram setup", () => {
   );
   it.each([
     { name: "removed", telegram: undefined },
+    { name: "deleted", telegram: { enabled: true, accounts: {} } },
     { name: "disabled", telegram: { enabled: false, botToken: "bot-secret" } },
     {
       name: "replaced by another account",
@@ -159,6 +164,57 @@ describe("Telegram setup", () => {
     await hook?.run({ cfg: { channels: { telegram } }, runtime: createRuntimeSpies() });
     expect(hook).toBeDefined();
     expect(setTelegramReadsAllGroupMessages).not.toHaveBeenCalled();
+  });
+  it("turns privacy mode back on when setup keeps a protected token", async () => {
+    const workspace = tempWorkspaceSync({
+      rootDir: resolvePreferredOpenClawTmpDir(),
+      prefix: "openclaw-telegram-setup-",
+    });
+    try {
+      const secrets = path.join(workspace.dir, "secrets.json");
+      fs.writeFileSync(secrets, JSON.stringify({ telegram: "stored-secret" }), { mode: 0o600 });
+      vi.mocked(probeTelegram).mockResolvedValueOnce({
+        ok: true,
+        elapsedMs: 1,
+        bot: { username: "my_bot", canReadAllGroupMessages: true },
+      });
+      const { prompter } = createQueuedWizardPrompter({});
+      let hook: PostWriteHook | undefined;
+      const { cfg } = await runSetupWizardConfigure({
+        configure: createPluginSetupWizardConfigure(telegramSetupPlugin),
+        cfg: {
+          secrets: { providers: { vault: { source: "file", path: secrets, mode: "json" } } },
+          channels: {
+            telegram: { botToken: { source: "file", provider: "vault", id: "/telegram" } },
+          },
+        },
+        prompter: { ...prompter, confirm: async ({ message }) => message.includes("Keep it?") },
+        options: {
+          secretInputMode: "plaintext" as const,
+          onPostWriteHook: (next) => {
+            hook = next;
+          },
+        },
+      });
+      await hook?.run({ cfg, runtime: createRuntimeSpies() });
+      expect(setTelegramReadsAllGroupMessages).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ token: "stored-secret", readAll: false }),
+      );
+    } finally {
+      workspace.cleanup();
+    }
+  });
+  it("does not check another bot when the selected token file is unavailable", async () => {
+    const { prompter } = createQueuedWizardPrompter({});
+    await runSetupWizardConfigure({
+      configure: createPluginSetupWizardConfigure(telegramSetupPlugin),
+      cfg: {
+        channels: { telegram: { tokenFile: "/missing/telegram-token", botToken: "other-secret" } },
+      },
+      prompter: { ...prompter, confirm: async ({ message }) => message.includes("Keep it?") },
+      options: { secretInputMode: "plaintext" as const, onPostWriteHook: vi.fn() },
+    });
+    expect(probeTelegram).not.toHaveBeenCalled();
   });
   it("allows offline setup with a connection warning", async () => {
     vi.mocked(probeTelegram).mockResolvedValueOnce({ ok: false, status: null, elapsedMs: 1 });
