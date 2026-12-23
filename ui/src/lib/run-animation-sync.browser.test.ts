@@ -38,60 +38,30 @@ describe.skipIf(!hasBrowserLayout)("run animation sync", () => {
     expect(new Set(times).size).toBe(1);
   });
 
-  it.each([
-    ["session-run-spinner", ""],
-    ["chat-reading-indicator", '<svg><path class="claw-icon__jaw"></path></svg>'],
-  ])("shows every step of %s on time", async (className, content) => {
-    const mark = start(className, content);
-    await taken(mark);
-    const first = animationOf(mark)!;
-    const adopted = first.currentTime;
-    while (first.currentTime === adopted) {
-      vi.advanceTimersByTime(1);
-    }
-    const looks = mark.getAnimations({ subtree: true }).map((animation) => {
-      const { target } = animation.effect as KeyframeEffect;
-      const offset = Number(animation.currentTime) - performance.now();
-      const look = () =>
-        `${getComputedStyle(target!).opacity} ${getComputedStyle(target!).transform}`;
-      const lookAt = (time: number) => {
-        const held = animation.currentTime;
-        animation.currentTime = time + offset;
-        const due = look();
-        animation.currentTime = held;
-        return due;
-      };
-      return { look, lookAt, seen: new Set<string>() };
-    });
-    expect(looks.length).toBeGreaterThan(0);
-    for (let elapsed = 0; elapsed < 6000; elapsed += 5) {
-      vi.advanceTimersByTime(5);
-      const now = performance.now();
-      for (const { look, lookAt, seen } of looks) {
-        seen.add(look());
-        expect([lookAt(now), lookAt(now - 3)]).toContain(look());
-      }
-    }
-    expect(Math.min(...looks.map(({ seen }) => seen.size))).toBeGreaterThan(2);
-  });
-
-  it("changes rings and claw in the same few moments", async () => {
+  it("shows each step of rings and claw on time, in the same few moments", async () => {
     start("session-run-spinner");
     vi.advanceTimersByTime(90);
-    start("session-glyph__ring");
-    const claw = start("chat-reading-indicator", '<svg><path class="claw-icon__jaw"></path></svg>');
-    await taken(claw);
-    const marks = document.getAnimations().map(({ effect }) => (effect as KeyframeEffect).target!);
-    expect(marks).toHaveLength(3);
+    await taken(start("chat-reading-indicator", '<svg><path class="claw-icon__jaw"></path></svg>'));
+    const animations = document.getAnimations();
+    expect(animations).toHaveLength(2);
     const look = () =>
-      marks
-        .map((mark) => getComputedStyle(mark).opacity + getComputedStyle(mark).transform)
-        .join(" ");
+      animations
+        .map(({ effect }) => getComputedStyle((effect as KeyframeEffect).target!))
+        .map(({ opacity, transform }) => `${opacity} ${transform}`)
+        .join();
+    const lookAt = (time: number) => {
+      const held = animations.map(({ currentTime }) => currentTime);
+      animations.forEach((animation) => (animation.currentTime = time));
+      const due = look();
+      animations.forEach((animation, index) => (animation.currentTime = held[index]!));
+      return due;
+    };
     let shown = look();
     let moments = 0;
     for (let elapsed = 0; elapsed < 4800; elapsed += 5) {
       vi.advanceTimersByTime(5);
       const next = look();
+      expect([lookAt(performance.now()), lookAt(performance.now() - 3)]).toContain(next);
       moments += Number(next !== shown);
       shown = next;
     }

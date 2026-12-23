@@ -11,7 +11,6 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 const look = (frame: ComputedKeyframe) =>
   JSON.stringify({ ...frame, offset: 0, computedOffset: 0, easing: "", composite: "" });
 
-/** When a loop of steps changes its look, in ms from the start of a round; none if it moves smoothly. */
 function changeTimes(effect: KeyframeEffect, duration: number): number[] {
   const frames = effect.getKeyframes();
   const changes = new Set<number>([0]);
@@ -36,7 +35,6 @@ function advance(): void {
   const now = performance.now();
   const visible: [CSSAnimation, SteppedLoop][] = [];
   let wait = HIDDEN_RECHECK_MS;
-  // Every read comes before the first write, so a round restyles the page once.
   for (const [animation, loop] of loops) {
     const target = (animation.effect as KeyframeEffect | null)?.target;
     if (animation.playState === "idle" || !target?.isConnected) {
@@ -54,11 +52,6 @@ function advance(): void {
   timer = loops.size > 0 ? setTimeout(advance, Math.ceil(wait) + PAST_CHANGE_MS) : undefined;
 }
 
-/**
- * Moves looping step animations with one timer, only when their look changes. A running CSS
- * animation wakes the browser on every display refresh, even between steps. All loops share one
- * clock, so loops with steps of equal length change together.
- */
 export function installRunAnimationSync(): void {
   listen(document, "animationstart", ({ target }) => {
     if (!(target instanceof Element)) {
