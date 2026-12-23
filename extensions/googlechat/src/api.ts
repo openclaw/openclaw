@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-contract";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
@@ -14,7 +15,8 @@ import { shouldSuppressGoogleChatManualExecApprovalFollowupText } from "./approv
 import { getGoogleChatAccessToken } from "./auth.js";
 import type { GoogleChatCardV2, GoogleChatSpace } from "./types.js";
 
-const CHAT_API_BASE = "https://chat.googleapis.com/v1";
+const CHAT_API_ORIGIN = "https://chat.googleapis.com";
+const CHAT_API_BASE = `${CHAT_API_ORIGIN}/v1`;
 const GOOGLECHAT_API_TIMEOUT_MS = 30_000;
 const GOOGLECHAT_MEDIA_TIMEOUT_GRACE_MS = 30_000;
 const GOOGLECHAT_MEDIA_MIN_BYTES_PER_SECOND = 256 * 1024;
@@ -36,6 +38,60 @@ export class GoogleChatApiError extends Error {
     super(message);
     this.name = "GoogleChatApiError";
   }
+}
+
+export type GoogleChatAttachment = {
+  attachmentDataRef: { attachmentUploadToken: string };
+};
+
+export async function uploadGoogleChatAttachment(params: {
+  account: ResolvedGoogleChatAccount;
+  space: string;
+  fileName: string;
+  contentType?: string;
+  buffer: Buffer;
+  assertDirectAdapterHandoff?: () => void;
+}): Promise<GoogleChatAttachment> {
+  if (!/^spaces\/[\w-]+$/u.test(params.space)) {
+    throw new Error("Google Chat attachment upload requires a valid space ID.");
+  }
+  const boundary = `openclaw-${randomUUID()}`;
+  const mimeType = params.contentType?.split(";", 1)[0]?.trim();
+  const contentType =
+    mimeType && /^[\w.+-]+\/[\w.+-]+$/u.test(mimeType) ? mimeType : "application/octet-stream";
+  const metadata = JSON.stringify({ filename: params.fileName });
+  const body = Buffer.concat([
+    Buffer.from(
+      `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n--${boundary}\r\nContent-Type: ${contentType}\r\n\r\n`,
+    ),
+    params.buffer,
+    Buffer.from(`\r\n--${boundary}--\r\n`),
+  ]);
+  const url = new URL(`${CHAT_API_ORIGIN}/upload/v1/${params.space}/attachments:upload`);
+  url.searchParams.set("uploadType", "multipart");
+  const result = await withGoogleChatResponse({
+    account: params.account,
+    url: url.toString(),
+    init: {
+      method: "POST",
+      body,
+      headers: { "Content-Type": `multipart/related; boundary=${boundary}` },
+    },
+    auditContext: "googlechat.api.upload",
+    timeoutMs: resolveGoogleChatMediaTimeoutMs(params.buffer.length),
+    assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
+    handleResponse: async (response) =>
+      await readProviderJsonResponse<{ attachmentDataRef?: { attachmentUploadToken?: string } }>(
+        response,
+        "Google Chat attachment upload failed",
+        { maxBytes: GOOGLECHAT_JSON_RESPONSE_MAX_BYTES },
+      ),
+  });
+  const token = result?.attachmentDataRef?.attachmentUploadToken;
+  if (!token) {
+    throw new Error("Google Chat attachment upload response did not include an upload token.");
+  }
+  return { attachmentDataRef: { attachmentUploadToken: token } };
 }
 
 function resolveGoogleChatMediaTimeoutMs(maxBytes: number): number {
@@ -185,13 +241,15 @@ export async function sendGoogleChatMessage(
     text?: string;
     thread?: string;
     cardsV2?: GoogleChatCardV2[];
+    attachments?: GoogleChatAttachment[];
   },
 ): Promise<{ messageName?: string; threadName?: string } | null> {
-  const { account, space, text, thread, cardsV2 } = params;
+  const { account, space, text, thread, cardsV2, attachments } = params;
   const usableThread = thread && isUsableGoogleChatThreadName(thread, space) ? thread : undefined;
   if (
     text &&
-    (!cardsV2 || cardsV2.length === 0) &&
+    !cardsV2?.length &&
+    !attachments?.length &&
     shouldSuppressGoogleChatManualExecApprovalFollowupText(text)
   ) {
     return null;
@@ -209,6 +267,7 @@ export async function sendGoogleChatMessage(
       body: JSON.stringify({
         text: text || undefined,
         cardsV2: cardsV2?.length ? cardsV2 : undefined,
+        attachment: attachments?.length ? attachments : undefined,
         thread: usableThread ? { name: usableThread } : undefined,
       }),
     },

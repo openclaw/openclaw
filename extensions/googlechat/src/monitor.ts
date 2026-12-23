@@ -26,7 +26,11 @@ import {
   updateGoogleChatMessage,
 } from "./api.js";
 import { maybeHandleGoogleChatApprovalCardClick } from "./approval-card-click.js";
-import { formatGoogleChatMediaText, formatGoogleChatTextChunks } from "./format.js";
+import {
+  formatGoogleChatMediaText,
+  formatGoogleChatTextChunks,
+  splitGoogleChatMediaUrls,
+} from "./format.js";
 import { applyGoogleChatInboundAccessPolicy } from "./monitor-access.js";
 import {
   createGoogleChatIngressMonitor,
@@ -386,14 +390,21 @@ async function processGoogleChatEvent(
           route: { agentId: route.agentId, sessionKey: route.sessionKey },
           ctxPayload,
           delivery: {
-            durable: (payload, info) => {
+            durable: async (payload, info) => {
               const normalizedPayload = normalizeGoogleChatReplyTarget({
                 payload,
                 sourceMessageName: message.name,
                 replyThreadName: effectiveReplyThreadName,
               });
-              if (info.kind !== "final" || Boolean(typingMessage)) {
+              const hasFiles =
+                splitGoogleChatMediaUrls(
+                  resolveSendableOutboundReplyParts(normalizedPayload).mediaUrls,
+                ).files.length > 0;
+              if (info.kind !== "final" || (typingMessage && !hasFiles)) {
                 return false;
+              }
+              if (hasFiles) {
+                await cleanupTypingMessage();
               }
               const threadId = normalizedPayload.replyToId?.trim() || undefined;
               if (!threadId) {

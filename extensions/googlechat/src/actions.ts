@@ -7,7 +7,8 @@ import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-co
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveGoogleChatAccount } from "./accounts.js";
 import { sendGoogleChatMessage } from "./api.js";
-import { formatGoogleChatMediaText } from "./format.js";
+import { formatGoogleChatMediaText, splitGoogleChatMediaUrls } from "./format.js";
+import { uploadGoogleChatOutboundMedia } from "./outbound-media.js";
 import { resolveGoogleChatOutboundSpace } from "./targets.js";
 
 const OUTBOUND_MEDIA_KEYS = ["media", "mediaUrl", "path", "filePath", "fileUrl"] as const;
@@ -30,54 +31,55 @@ export async function handleGoogleChatAction({
   params,
   cfg,
   accountId,
+  mediaAccess,
+  mediaLocalRoots,
+  mediaReadFile,
   assertDirectAdapterHandoff,
   onPlatformSendDispatch,
 }: ChannelMessageActionContext) {
-  if (action === "upload-file") {
-    throw new Error(
-      "Google Chat outbound attachments require user OAuth and are not supported by this service-account channel.",
-    );
+  if (action !== "send") {
+    throw new Error(`Action ${action} is not supported for provider googlechat.`);
   }
 
-  const mediaUrls = action === "send" ? readGoogleChatMediaUrls(params) : [];
-  const content =
-    action === "send"
-      ? formatGoogleChatMediaText(
-          readStringParam(params, "message", {
-            required: mediaUrls.length === 0,
-            allowEmpty: true,
-          }),
-          mediaUrls,
-        )
-      : "";
-
-  const account = resolveGoogleChatAccount({
-    cfg,
-    accountId,
-  });
+  const sources = readGoogleChatMediaUrls(params);
+  const { links, files } = splitGoogleChatMediaUrls(sources);
+  const fileName = readStringParam(params, "filename");
+  const text = formatGoogleChatMediaText(
+    readStringParam(params, "message", { required: sources.length === 0, allowEmpty: true }),
+    links,
+  );
+  const account = resolveGoogleChatAccount({ cfg, accountId });
   if (account.credentialSource === "none" || account.tokenStatus === "configured_unavailable") {
     throw new Error("Google Chat credentials are missing.");
   }
 
-  if (action === "send") {
-    const to = readStringParam(params, "to", { required: true });
-    const threadId = readStringParam(params, "threadId") ?? readStringParam(params, "replyTo");
-    const space = await resolveGoogleChatOutboundSpace({
-      account,
-      target: to,
-      assertDirectAdapterHandoff,
-    });
-
-    const sent = await sendGoogleChatMessage({
-      account,
-      space,
-      text: content,
-      thread: threadId,
-      assertDirectAdapterHandoff,
-      onPlatformSendDispatch,
-    });
-    return jsonResult({ ok: true, to: space, ...sent });
+  const to = readStringParam(params, "to", { required: true });
+  const thread = readStringParam(params, "threadId") ?? readStringParam(params, "replyTo");
+  const space = await resolveGoogleChatOutboundSpace({
+    account,
+    target: to,
+    assertDirectAdapterHandoff,
+  });
+  const upload = {
+    account,
+    space,
+    assertDirectAdapterHandoff,
+    mediaAccess,
+    mediaLocalRoots,
+    mediaReadFile,
+  };
+  const attachments = [];
+  for (const source of files) {
+    attachments.push(await uploadGoogleChatOutboundMedia({ ...upload, source, fileName }));
   }
-
-  throw new Error(`Action ${action} is not supported for provider googlechat.`);
+  const sent = await sendGoogleChatMessage({
+    account,
+    space,
+    text,
+    thread,
+    ...(attachments.length ? { attachments } : {}),
+    assertDirectAdapterHandoff,
+    onPlatformSendDispatch,
+  });
+  return jsonResult({ ok: true, to: space, ...sent });
 }

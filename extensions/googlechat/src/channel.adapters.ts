@@ -8,6 +8,7 @@ import { identityEntryAuthenticationClassifier } from "openclaw/plugin-sdk/chann
 import {
   createMessageReceiptFromOutboundResults,
   defineChannelMessageAdapter,
+  type ChannelMessageSendMediaContext,
   type ChannelMessageSendTextContext,
 } from "openclaw/plugin-sdk/channel-outbound";
 import {
@@ -33,6 +34,7 @@ import {
   formatGoogleChatMediaText,
   GOOGLE_CHAT_FORMAT_PROFILE,
   sanitizeGoogleChatText,
+  splitGoogleChatMediaUrls,
 } from "./format.js";
 import { resolveGoogleChatGroupRequireMention } from "./group-policy.js";
 import { googleChatIngressIdentity } from "./ingress-identity.js";
@@ -172,6 +174,83 @@ export const googlechatPairingTextAdapter = {
   },
 };
 
+async function sendGoogleChatOutbound({
+  cfg,
+  to,
+  text,
+  accountId,
+  replyToId,
+  threadId,
+  assertDirectAdapterHandoff,
+  onPlatformSendDispatch,
+  mediaUrl,
+  mediaAccess,
+  mediaLocalRoots,
+  mediaReadFile,
+}: Omit<ChannelMessageSendTextContext, "onDeliveryResult"> &
+  Partial<
+    Pick<
+      ChannelMessageSendMediaContext,
+      "mediaUrl" | "mediaAccess" | "mediaLocalRoots" | "mediaReadFile"
+    >
+  >) {
+  const account = resolveGoogleChatAccount({
+    cfg,
+    accountId,
+  });
+  const space = await resolveGoogleChatOutboundSpace({
+    account,
+    target: to,
+    assertDirectAdapterHandoff,
+  });
+  const thread =
+    typeof threadId === "number" ? String(threadId) : (threadId ?? replyToId ?? undefined);
+  const { sendGoogleChatMessage, uploadGoogleChatOutboundMedia } =
+    await loadGoogleChatChannelRuntime();
+  const { links, files } = splitGoogleChatMediaUrls(mediaUrl ? [mediaUrl] : []);
+  const source = files[0];
+  const attachment = source
+    ? await uploadGoogleChatOutboundMedia({
+        account,
+        space,
+        source,
+        mediaAccess,
+        mediaLocalRoots,
+        mediaReadFile,
+        assertDirectAdapterHandoff,
+      })
+    : undefined;
+  const result = await sendGoogleChatMessage({
+    account,
+    space,
+    text: links.length ? formatGoogleChatMediaText(text, links) : text,
+    ...(attachment ? { attachments: [attachment] } : {}),
+    thread,
+    assertDirectAdapterHandoff,
+    onPlatformSendDispatch,
+  });
+  const messageId = result?.messageName ?? "";
+  const receiptMessageId = messageId.trim();
+  return {
+    messageId,
+    chatId: space,
+    receipt: createMessageReceiptFromOutboundResults({
+      results: receiptMessageId
+        ? [
+            {
+              channel: "googlechat",
+              messageId: receiptMessageId,
+              chatId: space,
+              conversationId: space,
+            },
+          ]
+        : [],
+      threadId: result?.threadName ?? thread,
+      kind: attachment ? "media" : "text",
+    }),
+  };
+}
+
 export const googlechatOutboundAdapter = {
   base: {
     deliveryMode: "direct" as const,
@@ -185,7 +264,12 @@ export const googlechatOutboundAdapter = {
       }
       const reply = resolveSendableOutboundReplyParts(payload);
       const { mediaUrl: _mediaUrl, mediaUrls: _mediaUrls, ...rest } = payload;
-      return { ...rest, text: formatGoogleChatMediaText(reply.text, reply.mediaUrls) };
+      const { links, files } = splitGoogleChatMediaUrls(reply.mediaUrls);
+      return {
+        ...rest,
+        text: formatGoogleChatMediaText(reply.text, links),
+        ...(files.length ? { mediaUrls: files } : {}),
+      };
     },
     resolveTarget: ({ to }: { to?: string }) => {
       const normalized = normalizeGoogleChatTarget(to);
@@ -199,57 +283,8 @@ export const googlechatOutboundAdapter = {
   },
   attachedResults: {
     channel: "googlechat" as const,
-    sendText: async ({
-      cfg,
-      to,
-      text,
-      accountId,
-      replyToId,
-      threadId,
-      assertDirectAdapterHandoff,
-      onPlatformSendDispatch,
-    }: Omit<ChannelMessageSendTextContext, "onDeliveryResult">) => {
-      const account = resolveGoogleChatAccount({
-        cfg,
-        accountId,
-      });
-      const space = await resolveGoogleChatOutboundSpace({
-        account,
-        target: to,
-        assertDirectAdapterHandoff,
-      });
-      const thread =
-        typeof threadId === "number" ? String(threadId) : (threadId ?? replyToId ?? undefined);
-      const { sendGoogleChatMessage } = await loadGoogleChatChannelRuntime();
-      const result = await sendGoogleChatMessage({
-        account,
-        space,
-        text,
-        thread,
-        assertDirectAdapterHandoff,
-        onPlatformSendDispatch,
-      });
-      const messageId = result?.messageName ?? "";
-      const receiptMessageId = messageId.trim();
-      return {
-        messageId,
-        chatId: space,
-        receipt: createMessageReceiptFromOutboundResults({
-          results: receiptMessageId
-            ? [
-                {
-                  channel: "googlechat",
-                  messageId: receiptMessageId,
-                  chatId: space,
-                  conversationId: space,
-                },
-              ]
-            : [],
-          threadId: result?.threadName ?? thread,
-          kind: "text",
-        }),
-      };
-    },
+    sendText: sendGoogleChatOutbound,
+    sendMedia: sendGoogleChatOutbound,
   },
 };
 
@@ -265,5 +300,6 @@ export const googlechatMessageAdapter = defineChannelMessageAdapter({
   },
   send: {
     text: googlechatOutboundAdapter.attachedResults.sendText,
+    media: googlechatOutboundAdapter.attachedResults.sendMedia,
   },
 });

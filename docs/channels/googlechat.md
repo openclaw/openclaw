@@ -207,8 +207,15 @@ Notes:
 The plugin signs in as a service account, so features that need Google user authentication are not available:
 
 - Reactions. Remove old reaction settings with `openclaw doctor --fix`.
-- Uploading files. Local files cannot be sent; HTTP(S) attachments are sent as links.
 - Listing custom emoji.
+
+### Send files as the bot
+
+For a private Google Chat app, OpenClaw can attach local files to final replies or sends in spaces and DMs in the app's Workspace organization that don't allow external users. No user OAuth setup is needed. Files must be accessible to OpenClaw and accepted by [Google Chat's upload limits](https://developers.google.com/workspace/chat/api/reference/rest/v1/media/upload). Regular sends still display HTTP(S) media as links.
+
+```bash
+openclaw message send --channel googlechat --target spaces/AAAA --media ./report.pdf
+```
 
 Secrets reference details: [Secrets Management](/gateway/secrets).
 

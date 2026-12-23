@@ -42,6 +42,15 @@ export function sanitizeGoogleChatText(text: string): string {
   });
 }
 
+export function splitGoogleChatMediaUrls(mediaUrls: readonly string[]) {
+  const links: string[] = [];
+  const files: string[] = [];
+  for (const source of new Set(mediaUrls)) {
+    (/^https?:/iu.test(source) ? links : files).push(source);
+  }
+  return { links, files };
+}
+
 export function formatGoogleChatMediaText(
   text: string | undefined,
   mediaUrls: readonly string[],

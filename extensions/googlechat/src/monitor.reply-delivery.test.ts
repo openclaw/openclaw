@@ -195,6 +195,28 @@ describe("Google Chat reply delivery", () => {
     expectSent("retargeted reply", "spaces/AAA/threads/other");
   });
 
+  it("routes a final local attachment through durable delivery even with a typing message", async () => {
+    await harness.process(
+      { account, runtime: createRuntimeSpies(), core, config: {} },
+      async (delivery) => {
+        const durable = "durable" in delivery ? delivery.durable : undefined;
+        expect(typeof durable).toBe("function");
+        if (typeof durable !== "function") {
+          throw new Error("Expected Google Chat's durable delivery selector");
+        }
+        await expect(
+          durable({ mediaUrl: "/tmp/reply.pdf", replyToId: ROOT }, { kind: "final" }),
+        ).resolves.toEqual({
+          to: SPACE,
+          replyToId: ROOT,
+          threadId: ROOT,
+        });
+      },
+    );
+    expect(mocks.deleteGoogleChatMessage).toHaveBeenCalledExactlyOnceWith(typingTarget);
+    expect(mocks.updateGoogleChatMessage).not.toHaveBeenCalled();
+  });
+
   it.each([
     {
       payload: { mediaUrl: "/tmp/reply.png" },
