@@ -378,6 +378,24 @@ it.each([{ max_tokens: 256 }, { effort: "low", summary: "auto" }])(
   },
 );
 
+it("keeps configured replay messages intact across disabled and enabled requests", () => {
+  const retained = Object.freeze({ role: "assistant", reasoning_content: "keep" });
+  const plain = Object.freeze({ role: "assistant", content: "text" });
+  const messages = Object.freeze([retained, plain]);
+  const first = { messages };
+  normalizeReplay(first, { thinkingEnabled: false });
+  expect(first.messages[0]).not.toHaveProperty("reasoning_content");
+  expect(first.messages[1]).toBe(plain);
+  const next = { messages };
+  normalizeReplay(next, { thinkingEnabled: true });
+  expect(next.messages[0]).toBe(retained);
+  expect(next.messages[0]).toHaveProperty("reasoning_content", "keep");
+  expect(next.messages[1]).toHaveProperty("reasoning_content", "");
+  expect(plain).not.toHaveProperty("reasoning_content");
+  normalizeReplay(next, { thinkingEnabled: false });
+  expect(retained.reasoning_content).toBe("keep");
+});
+
 it("honors provider-owned tool-call replay selection", () => {
   const payload = {
     messages: [

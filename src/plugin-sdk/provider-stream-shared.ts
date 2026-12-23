@@ -573,14 +573,24 @@ export function normalizeOpenAICompatibleReasoningReplay(
   if (!Array.isArray(payload.messages)) {
     return;
   }
-  for (const message of payload.messages) {
+  // A payload hook may install the operator's message array by reference.
+  // Copy only the entries we edit so a later request can still replay them.
+  const messages: unknown[] = payload.messages;
+  let updated: unknown[] | undefined;
+  for (const [index, message] of messages.entries()) {
     if (!message || typeof message !== "object") {
       continue;
     }
     const record = message as Record<string, unknown>;
     if (!params.thinkingEnabled) {
-      if (!params.stripAssistantMessagesOnly || record.role === "assistant") {
-        delete record.reasoning_content;
+      if (
+        Object.hasOwn(record, "reasoning_content") &&
+        (!params.stripAssistantMessagesOnly || record.role === "assistant")
+      ) {
+        const copy = { ...record };
+        delete copy.reasoning_content;
+        updated ??= messages.slice();
+        updated[index] = copy;
       }
       continue;
     }
@@ -594,8 +604,12 @@ export function normalizeOpenAICompatibleReasoningReplay(
       !("reasoning_content" in record) ||
       (params.replaceNullReasoningContent && record.reasoning_content == null)
     ) {
-      record.reasoning_content = "";
+      updated ??= messages.slice();
+      updated[index] = { ...record, reasoning_content: "" };
     }
+  }
+  if (updated) {
+    payload.messages = updated;
   }
 }
 
