@@ -398,7 +398,8 @@ export function createRuntimeAgent(
                         : opts.senderIsOwner === true,
                     ...(memoryImport
                       ? {
-                          sessionId: randomUUID(),
+                          sessionId: memoryImport.requestId ?? randomUUID(),
+                          runId: randomUUID(),
                           operatorDirectRoot: true,
                           toolBindings: { knowledge_scribe: memoryImport.selection },
                         }

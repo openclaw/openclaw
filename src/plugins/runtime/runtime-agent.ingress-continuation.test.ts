@@ -31,8 +31,8 @@ describe("plugin runtime ingress admission", () => {
     agentCommandFromGatewayIngress.mockReset();
   });
 
-  it("keeps private memory imports in fresh runs owned by bundled Knowledge", async () => {
-    const run = (pluginId: string, sessionKey?: string) =>
+  it("keeps each private memory import in one conversation with fresh attempts", async () => {
+    const run = (pluginId: string, sessionKey?: string, requestId?: string) =>
       withPluginRuntimePluginScope({ pluginId, pluginOrigin: "bundled" }, () =>
         createRuntimeAgent().runCommandFromIngress(
           {
@@ -43,6 +43,7 @@ describe("plugin runtime ingress admission", () => {
             message: "Import notes",
             toolBindings: {
               knowledge_memory_import_progress: {
+                ...(requestId ? { requestId } : {}),
                 selection: { kind: "memory", sources: ["memory-md"] },
                 onResult: vi.fn(),
               },
@@ -66,10 +67,17 @@ describe("plugin runtime ingress admission", () => {
         operatorDirectRoot: true,
         senderIsOwner: true,
         sessionId: expect.any(String),
+        runId: expect.any(String),
       }),
       expect.anything(),
       undefined,
     );
+    const requestId = "00000000-0000-4000-8000-000000000001";
+    await run("knowledge", undefined, requestId);
+    await run("knowledge", undefined, requestId);
+    const attempts = agentCommandFromGatewayIngress.mock.calls.slice(1);
+    expect(attempts.map(([opts]) => opts.sessionId)).toEqual([requestId, requestId]);
+    expect(new Set(attempts.map(([opts]) => opts.runId)).size).toBe(2);
   });
 
   it("runs a bridge consult that arrives after its starting request ended", async () => {
