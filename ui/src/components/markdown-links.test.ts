@@ -176,6 +176,39 @@ describe("toSanitizedMarkdownHtml links", () => {
       }
     });
 
+    it("preserves complete literal CJK URL components", () => {
+      const cases = [
+        [repoUrl + "/blob/main/文档", repoUrl + "/blob/main/%E6%96%87%E6%A1%A3", "文档"],
+        [
+          "https://example.test/path/你好",
+          "https://example.test/path/%E4%BD%A0%E5%A5%BD",
+          "https://example.test/path/你好",
+        ],
+        [
+          repoUrl + "/blob/main/README.md#文档",
+          repoUrl + "/blob/main/README.md#%E6%96%87%E6%A1%A3",
+          "README.md",
+        ],
+        [
+          "https://example.test/path?q=你好",
+          "https://example.test/path?q=%E4%BD%A0%E5%A5%BD",
+          "https://example.test/path?q=你好",
+        ],
+        ["https://例子.测试", "https://xn--fsqu00a.xn--0zwm56d", "https://例子.测试"],
+      ] as const;
+      for (const renderer of [render, renderStreaming]) {
+        for (const linkFavicons of [false, true]) {
+          const fragment = renderer(cases.map(([input]) => input).join(" "), { linkFavicons });
+          const links = Array.from(fragment.querySelectorAll("a"));
+          expect(links.map((link) => link.getAttribute("href"))).toEqual(
+            cases.map(([, href]) => href),
+          );
+          expect(links.map((link) => link.textContent)).toEqual(cases.map(([, , label]) => label));
+          expect(fragment.textContent?.trim()).toBe(cases.map(([, , label]) => label).join(" "));
+        }
+      }
+    });
+
     it("emits an inert hostname-only placeholder for enabled web links", () => {
       const fragment = render("[Docs](https://docs.example.com/a?secret=1#fragment)", {
         linkFavicons: true,

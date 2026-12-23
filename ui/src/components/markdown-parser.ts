@@ -242,7 +242,7 @@ export function createMarkdownParser(
     while (end > 0 && CJK_CHARACTER_RE.test(match.raw[end - 1]!)) {
       end--;
     }
-    if (end > 0 && end < match.raw.length) {
+    if (end > 0 && end < match.raw.length && !/[/.?#=&]/.test(match.raw[end - 1]!)) {
       match.lastIndex -= match.raw.length - end;
       match.raw = match.raw.slice(0, end);
       match.text = match.raw;
