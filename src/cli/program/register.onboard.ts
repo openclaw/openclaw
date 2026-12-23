@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import { Option, type Command } from "commander";
 import { formatAuthChoiceChoicesForCli } from "../../commands/auth-choice-options.js";
@@ -20,6 +21,14 @@ const MODERN_ONBOARD_OPTION_KEYS = new Set([
   "nonInteractive",
   "json",
 ]);
+
+async function hasLegacyConfigAwaitingDoctor(env: NodeJS.ProcessEnv): Promise<boolean> {
+  const { resolveLegacyStateConfigPath, resolveLegacyStateDirMigrationCandidates } =
+    await import("../../infra/state-migrations.state-dir.js");
+  return resolveLegacyStateDirMigrationCandidates({ env }).some(({ source, target }) =>
+    [source, target].some((dir) => existsSync(resolveLegacyStateConfigPath(dir))),
+  );
+}
 
 async function validateRecommendationParentOptions(
   command: Command,
@@ -374,13 +383,17 @@ export function registerOnboardCommand(program: Command): void {
         }
         const { readConfigFileSnapshot } = await import("../../config/config.js");
         const snapshot = await readConfigFileSnapshot({ observe: false });
-        const pending = await shouldStartLocalOnboarding(snapshot);
+        // Doctor has to handle these settings first; this snapshot does not read them.
+        const awaitsMigration =
+          !snapshot.exists && (await hasLegacyConfigAwaitingDoctor(process.env));
+        const pending = !awaitsMigration && (await shouldStartLocalOnboarding(snapshot));
         if (opts.json) {
           const configured =
-            snapshot.exists &&
-            !isUnconfiguredConfigSource(
-              snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig,
-            );
+            awaitsMigration ||
+            (snapshot.exists &&
+              !isUnconfiguredConfigSource(
+                snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig,
+              ));
           writeRuntimeJson(defaultRuntime, { pending, configured });
         } else {
           defaultRuntime.log(
