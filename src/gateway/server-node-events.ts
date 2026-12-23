@@ -540,6 +540,7 @@ async function handlePreparedNodeEvent(
       const nodeAgentInput: NodeAgentCommandInput = {
         assertTurnAdmissionCurrent: opts?.assertAgentTurnCurrent,
         runId: sessionId,
+        checkpointTurnId: randomUUID(),
         ...agentContent,
         ...(transcriptMedia.length > 0 ||
         persistedTranscriptMedia.omission === "inline-image-save-failed"

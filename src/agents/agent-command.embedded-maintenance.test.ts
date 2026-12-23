@@ -14,7 +14,7 @@ import {
   requireCompactionStorePath as requireStorePath,
   COMPACTION_ERROR,
 } from "./agent-command.compaction.test-support.js";
-import { agentCommandFromIngress } from "./agent-command.js";
+import { agentCommandFromGatewayIngress, agentCommandFromIngress } from "./agent-command.js";
 import { runAgentAttempt } from "./command/attempt-execution.js";
 import * as embeddedAgent from "./embedded-agent.js";
 import { LiveSessionModelSwitchError } from "./live-model-switch-error.js";
@@ -34,8 +34,9 @@ describe("agentCommand embedded maintenance", () => {
   it.each([
     { label: "omitted run IDs", runIds: [undefined, undefined], distinct: 2 },
     {
-      label: "the session ID as run ID",
+      label: "a session-scoped run ID and their own turn IDs",
       runIds: [checkpointSessionId, checkpointSessionId],
+      turnIds: ["node-turn-1", "node-turn-2"],
       distinct: 2,
     },
     { label: "a replayed run ID", runIds: ["request", "request"], distinct: 1 },
@@ -87,14 +88,22 @@ describe("agentCommand embedded maintenance", () => {
       return makeResult({ sessionId, text: "answer", runner: "embedded" });
     });
     try {
-      for (const runId of scenario.runIds) {
-        await agentCommandFromIngress({
+      for (const [index, runId] of scenario.runIds.entries()) {
+        const opts = {
           message: "continue",
           sessionId,
           sessionKey,
           runId,
           allowModelOverride: false,
-        });
+        };
+        const checkpointTurnId = scenario.turnIds?.[index];
+        await (checkpointTurnId
+          ? agentCommandFromGatewayIngress(
+              { ...opts, checkpointTurnId },
+              { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
+              undefined,
+            )
+          : agentCommandFromIngress(opts));
       }
     } finally {
       setActivePluginRegistry(createEmptyPluginRegistry());

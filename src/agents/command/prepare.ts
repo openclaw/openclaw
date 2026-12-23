@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { parseStrictNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveSessionStableReplyMode } from "../../auto-reply/reply/session-stable-reply-mode.js";
@@ -465,6 +466,7 @@ export async function prepareAgentCommandExecution(
         guard: { assertHost: assertAcpPreparationCurrent },
       });
       const runId = opts.runId?.trim() || sessionId;
+      const checkpointTurnId = opts.checkpointTurnId ?? (opts.runId?.trim() || randomUUID());
       let promptMessage = message;
       if (!isRawModelRun && (message.includes("$") || message.trimStart().startsWith("/"))) {
         const {
@@ -576,6 +578,7 @@ export async function prepareAgentCommandExecution(
         ...(runtimeContext ? { commandRuntimeContext: runtimeContext } : {}),
         modelManifestContext,
         runId,
+        checkpointTurnId,
         isSubagentLane,
         acpManager,
         acpResolution,
