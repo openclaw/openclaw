@@ -54,6 +54,7 @@ import type { GatewayClient } from "./shared-types.js";
 
 export type GatewayChatUserTurnPersist = (options?: {
   contextFreeCommand?: true;
+  expectedSessionId?: string;
   sessionLifecyclePatch?: SessionTranscriptTurnLifecyclePatch;
 }) => ReturnType<UserTurnTranscriptRecorder["persistFallback"]>;
 
@@ -454,8 +455,18 @@ export function createGatewayChatUserTurnController(params: {
       "gateway.chat_send.persist_user_transcript",
       () =>
         contextFreeCommand
-          ? recorder.persistApproved({ sessionLifecyclePatch: options?.sessionLifecyclePatch })
-          : recorder.persistFallback({ sessionLifecyclePatch: options?.sessionLifecyclePatch }),
+          ? recorder.persistApproved({
+              ...(options?.expectedSessionId
+                ? { expectedSessionId: options.expectedSessionId }
+                : {}),
+              sessionLifecyclePatch: options?.sessionLifecyclePatch,
+            })
+          : recorder.persistFallback({
+              ...(options?.expectedSessionId
+                ? { expectedSessionId: options.expectedSessionId }
+                : {}),
+              sessionLifecyclePatch: options?.sessionLifecyclePatch,
+            }),
       {
         phase: "agent-turn",
         config: session.cfg,

@@ -763,6 +763,34 @@ describe("user turn transcript persistence", () => {
       });
     });
 
+    it("follows an admitted rotated session id only when the persist names it", async () => {
+      const target = makeTarget();
+      const successorSessionId = "admitted-compaction-successor";
+      await replaceSessionEntry(target, {
+        sessionId: target.sessionId,
+        lifecycleRevision: "admitted-revision",
+        updatedAt: 1,
+      });
+      await replaceSessionEntry(target, {
+        sessionId: successorSessionId,
+        lifecycleRevision: "admitted-revision",
+        updatedAt: 2,
+      });
+      const rebound = record(userInput("command in flight", "rebound:user"), target);
+      expect(await rebound.persistFallback()).toBeUndefined();
+
+      const recorder = record(userInput("/think ultra", "successor:user"), target);
+      const persisted = await recorder.persistFallback({
+        expectedSessionId: successorSessionId,
+      });
+
+      expect(persisted?.admission.sessionId).toBe(successorSessionId);
+      await expect(
+        readTranscriptMessages({ ...target, sessionId: successorSessionId }),
+      ).resolves.toEqual([expect.objectContaining({ role: "user", content: "/think ultra" })]);
+      await expect(readTranscriptMessages(target)).resolves.toEqual([]);
+    });
+
     it("preserves distinct text supplied with late-resolved media", async () => {
       const admittedInput = userInput("describe this", "chat-run-late-caption:user");
       const { dir, target, recorder, persistence, mediaInput } =

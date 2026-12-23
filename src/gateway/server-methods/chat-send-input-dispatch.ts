@@ -273,38 +273,52 @@ export async function handleChatSendWithStorage(
     } = userTurn;
     let needsSessionCreationBinding = !entry;
     let ownerSession: SessionEntry | undefined = admission.admittedSessionEntry;
-    const withUserTurnInputPublication = <T>(run: () => Promise<T>) =>
-      admission.withInputCommitPublication(run, (source, committedEntry) => {
-        committedInput = {
-          recorder: userTurnRecorder,
-          sessionId: committedEntry.sessionId,
-          lifecycleRevision: committedEntry.lifecycleRevision,
-        };
-        if (!entry) {
-          sessionMutationAuthorization?.recordCreatedSession?.({
-            agentId: session.agentId,
-            sessionKey,
-            storePath,
-            sessionId: admittedSessionId,
+    const withUserTurnInputPublication = <T>(
+      run: () => Promise<T>,
+      destinationSessionId?: string,
+    ) =>
+      admission.withInputCommitPublication(
+        run,
+        (source, committedEntry) => {
+          committedInput = {
+            recorder: userTurnRecorder,
+            sessionId: committedEntry.sessionId,
             lifecycleRevision: committedEntry.lifecycleRevision,
-            readSource: source,
-            entry: committedEntry,
-          });
-          ownerSession = committedEntry;
-          needsSessionCreationBinding = false;
-        }
-        assertAcceptedInputCurrent = pendingAdmission.assertAdmittedCurrent;
-        admission.bindAcceptedInputAuthority(pendingAdmission.assertAdmittedCurrent);
-      });
+          };
+          if (!entry) {
+            sessionMutationAuthorization?.recordCreatedSession?.({
+              agentId: session.agentId,
+              sessionKey,
+              storePath,
+              sessionId: admittedSessionId,
+              lifecycleRevision: committedEntry.lifecycleRevision,
+              readSource: source,
+              entry: committedEntry,
+            });
+            ownerSession = committedEntry;
+            needsSessionCreationBinding = false;
+          }
+          assertAcceptedInputCurrent = pendingAdmission.assertAdmittedCurrent;
+          admission.bindAcceptedInputAuthority(pendingAdmission.assertAdmittedCurrent);
+        },
+        destinationSessionId,
+      );
     const persistGatewayUserTurnTranscript = (
       ...args: Parameters<typeof persistUserTurnTranscript>
     ) =>
       withDiagnosticsTimelineObserver(diagnostics.observeSpan, () =>
-        withUserTurnInputPublication(() => persistUserTurnTranscript(...args)),
+        withUserTurnInputPublication(
+          () => persistUserTurnTranscript(...args),
+          args[0]?.expectedSessionId,
+        ),
       );
     const persistGatewayUserTurnTranscriptBestEffort = (
       ...args: Parameters<typeof userTurn.persistBestEffort>
-    ) => withUserTurnInputPublication(() => userTurn.persistBestEffort(...args));
+    ) =>
+      withUserTurnInputPublication(
+        () => userTurn.persistBestEffort(...args),
+        args[0]?.expectedSessionId,
+      );
     bindPreparedMediaRecorder(userTurnRecorder);
     phase?.mark("preparation");
     const preparedUserTurn = prepareChatSendUserTurn({

@@ -2,6 +2,7 @@ import type { HumanMention } from "../../../packages/gateway-protocol/src/index.
 import type { SessionManager } from "../../agents/sessions/session-manager.js";
 import { sanitizeTranscriptMessage } from "../../agents/transcript-sanitize.js";
 import { makeZeroUsageSnapshot } from "../../agents/usage.js";
+import { CommandTranscriptDestinationChangedError } from "../../config/sessions/command-transcript-destination-error.js";
 import {
   persistSessionTranscriptTurn,
   type SessionTranscriptTurnPersistOptions,
@@ -32,6 +33,7 @@ export type GatewayInjectedTranscriptAppendResult = {
   commandConflict?: true;
   skipped?: boolean;
   error?: string;
+  destinationChanged?: true;
 };
 
 export type GatewayInjectedTtsSupplementMarker = {
@@ -74,6 +76,7 @@ type InjectedTranscriptAppendOptions = Pick<
   label?: string;
   content?: Array<Record<string, unknown>>;
   idempotencyKey?: string;
+  eventId?: string;
   commandRunId?: string;
   stopReason?: "stop" | "aborted";
   abortMeta?: {
@@ -235,6 +238,7 @@ export async function appendInjectedAssistantMessageToTranscript(
                 preparation: { prepareMessage: async () => commandMessage ?? messageBody },
               }
             : { message: messageBody }),
+          ...(params.eventId ? { eventId: params.eventId } : {}),
           idempotencyLookup: "scan-assistant",
           ...(params.abortMeta
             ? {
@@ -274,6 +278,12 @@ export async function appendInjectedAssistantMessageToTranscript(
       ...(appended.appended ? {} : { replayed: true as const }),
     };
   } catch (err) {
-    return { ok: false, error: formatErrorMessage(err) };
+    return {
+      ok: false,
+      error: formatErrorMessage(err),
+      ...(err instanceof CommandTranscriptDestinationChangedError
+        ? { destinationChanged: true }
+        : {}),
+    };
   }
 }

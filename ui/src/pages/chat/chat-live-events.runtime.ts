@@ -23,6 +23,7 @@ import {
   readInjectedChatMessageId,
   type ChatEventPayload,
 } from "./chat-gateway.ts";
+import { setChatError } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { chatOutboxPaneBinding } from "./chat-outbox-owner.ts";
 import {
@@ -385,6 +386,19 @@ function applyPageGatewayEvent(
   if (event.event === "agent" || event.event === "session.tool") {
     // SAFETY: AgentEvent streams; the reducer checks session, sequence, and stream-specific data.
     const payload = event.payload as AgentEventPayload | undefined;
+    if (
+      event.event === "agent" &&
+      payload?.stream === "notice" &&
+      payload.data.phase === "command_history_not_saved" &&
+      typeof payload.data.message === "string" &&
+      typeof payload.sessionKey === "string"
+    ) {
+      if (uiConversationMatches(state, state.sessionKey, payload.sessionKey, payload.agentId)) {
+        setChatError(state, payload.data.message);
+        chatRunPresentation(state).publish();
+      }
+      return;
+    }
     if (
       payload?.stream === "notice" &&
       payload.data.phase === "chat_error" &&

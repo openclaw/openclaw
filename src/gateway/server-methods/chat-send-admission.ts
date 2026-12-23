@@ -43,6 +43,7 @@ import { beginAgentJob } from "../agent-turn/agent-job.js";
 import { createChatAbortSignalReason, registerChatAbortController } from "../chat-abort.js";
 import { captureIosCompletion } from "../notification-run-facts.js";
 import type { DedupeEntry } from "../server-shared.js";
+import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
 import { assertExpectedLeafActive } from "./chat-send-active-leaf.js";
 import {
   createAdmittedChatSendCleanup,
@@ -695,6 +696,15 @@ export async function admitChatSend(
     releaseCallerAuthority,
     releaseGatewayRootContinuation,
     logGateway: context.logGateway,
+    readCurrentSessionEntry: async () => {
+      const loaded = await loadGatewaySessionEntryReadOnlyInWorker({
+        cfg: context.getRuntimeConfig(),
+        key: sessionKey,
+        ...session.sessionLoadOptions,
+        projection: [],
+      });
+      return loaded.entry;
+    },
     terminal: {
       target: session.sessionTarget,
       storePath,
@@ -779,6 +789,8 @@ export async function admitChatSend(
       rejectSessionRoutingChanged,
       releaseSourceWorkAdmission: retainedWork.release,
       retainGatewayWorkAdmission: retainedWork.retain,
+      assertCommittedDestinationCurrent: retainedWork.assertCommittedDestinationCurrent,
+      resolveDeferredCommandInputSessionId: retainedWork.resolveDeferredCommandInputSessionId,
       recordFailureNotice: retainedWork.recordFailureNotice,
       withInputCommitPublication: retainedWork.withInputCommitPublication,
       acquireInputActor: () => retainedWork.acquireInputActor(),

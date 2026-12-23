@@ -727,6 +727,9 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
               requesterConnId: client?.connId,
               foldCommandBlocks: isInternalTextSlashCommandTurn || replyDispatchRun !== undefined,
               persistUserTurnTranscript: persistGatewayUserTurnTranscriptBestEffort,
+              retainDeferredCommandPersistence: retainGatewayWorkAdmission,
+              assertDeferredCommandDestination: admission.assertCommittedDestinationCurrent,
+              resolveDeferredCommandInputSessionId: admission.resolveDeferredCommandInputSessionId,
               suppressReplies: !replyDispatchRun && replyDispatch.hasAppendedWebchatAgentMedia(),
               runtimeOwnsTranscript:
                 replyDispatchResult?.assistantTranscript?.agentId === agentId &&

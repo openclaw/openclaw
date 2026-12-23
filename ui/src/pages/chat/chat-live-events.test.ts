@@ -428,6 +428,34 @@ it("keeps suppressed failures out of terminal history recovery", async () => {
   expect(request.mock.calls.filter(([method]) => method === "chat.history")).toHaveLength(0);
 });
 
+it("shows a command history notice without settling the active run", async () => {
+  const { handleChatLiveEvent } = await vi.importActual<
+    typeof import("./chat-live-events.runtime.ts")
+  >("./chat-live-events.runtime.ts");
+  const { state } = await harness();
+  state.chatRunId = "run-1";
+  const data = {
+    phase: "command_history_not_saved",
+    message: "Command history could not be saved.",
+  };
+  const receive = (sessionKey: string) =>
+    handleChatLiveEvent(
+      state,
+      {
+        type: "event",
+        event: "agent",
+        payload: { sessionKey, runId: "completed-command", seq: 0, ts: 1, stream: "notice", data },
+      },
+      () => true,
+    );
+  receive("agent:main:other");
+  expect(state.lastError).toBeNull();
+  receive(state.sessionKey);
+  expect(state.lastError).toBe(data.message);
+  expect(state.chatRunId).toBe("run-1");
+  expect(state.chatMessages).toEqual([]);
+});
+
 describe("terminal queued-turn ownership", () => {
   it.each([
     { state: "error", visible: 1 },

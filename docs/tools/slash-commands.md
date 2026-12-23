@@ -44,7 +44,9 @@ the session rule:
 Directives from unauthorized senders are treated as plain text. A mistyped mode such as `/queue backlog` returns
 an error.
 
-Command replies stay in the session history, and the model can see most of them. Login codes, pairing codes, and
+Command replies stay in the session history, and the model can see most of them. A directive such as `/think` takes
+effect immediately. If it arrives during a running turn, its reply enters history after the turn ends.
+Login codes, pairing codes, and
 sensitive `/config set` and `/debug set` values are redacted. `/btw` and `/side` are not recorded.
 
 ## Fork a conversation
