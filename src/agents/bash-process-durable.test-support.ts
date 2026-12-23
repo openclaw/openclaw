@@ -1066,8 +1066,12 @@ void it("delivers a result kept for the next start when the writer has room only
   });
 });
 
-for (const full of ["reads", "writer"] as const) {
-  void it(`ends a restored result three hours after its first refusal while a queue stays full, full=${full}`, async (t) => {
+for (const { full, reset } of [
+  { full: "reads", reset: false },
+  { full: "writer", reset: false },
+  { full: "writer", reset: true },
+]) {
+  void it(`ends a restored result three hours after its first refusal while a queue stays full, full=${full}, reset=${reset}`, async (t) => {
     await withResultOwedToNextStart(1, async ({ state, store, logPath, stop }) => {
       const file = path.join(state.stateDir, "deadline.log");
       setLoggerOverride({ level: "warn", file });
@@ -1112,13 +1116,30 @@ for (const full of ["reads", "writer"] as const) {
           await assert.rejects(fs.access(logPath), { code: "ENOENT" });
         }
         assert.deepEqual(await readRetiredOutputs(), []);
+        if (full === "writer") {
+          // Its record could not be closed in a full writer, so the next start still finds it.
+          assert.equal((await store.list())[0]?.notificationSettled, false);
+          const endedAt = (await store.list())[0]!.endedAt!;
+          if (reset) {
+            await stopSessionExecProcesses([sessionKey], () => {});
+          }
+          writeSessionEntry(
+            openOpenClawAgentDatabase({ agentId: "main", env: state.env }),
+            sessionKey,
+            // A chat that started over while the command was still running keeps getting its result.
+            {
+              sessionId,
+              sessionStartedAt: reset ? Date.now() : endedAt - 1,
+              updatedAt: Date.now(),
+            },
+          );
+        }
         await stop();
-        t.mock.restoreAll();
+        // The mocked clock stays, so that this start is later than the reset.
         await initializeDurableProcesses();
         await waitUntil(async () => (await store.list()).length === 0);
         await delay(1_000);
-        // Its record could not be closed in a full writer, so the next start delivers it, once.
-        assert.equal((await readRetiredOutputs()).length, full === "writer" ? 1 : 0);
+        assert.equal((await readRetiredOutputs()).length, full === "writer" && !reset ? 1 : 0);
         assert.deepEqual(await store.list(), []);
       } finally {
         t.mock.restoreAll();

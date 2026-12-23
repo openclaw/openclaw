@@ -109,6 +109,12 @@ export async function prepareAdoptedDurableProcessNotification(
       session.notifyOnExit = false;
       return;
     }
+    // A reset keeps the session ID and ends the chat's commands, so an older result is not for it.
+    if (session.endedAt !== undefined && session.endedAt < (entry.sessionStartedAt ?? 0)) {
+      logWarn(`exec: completion ${session.id} was not delivered (its chat was reset).`);
+      session.notifyOnExit = false;
+      return;
+    }
     if (
       session.resumesYieldedRun === undefined &&
       isSubagentEnvelopeSession(sessionKey, { entry }) &&
