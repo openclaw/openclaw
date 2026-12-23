@@ -35,6 +35,8 @@ const RUN_TIMEOUT_MS = 240_000;
 const SESSION_KEY = "agent:probe:live-progress-refresh";
 
 type History = {
+  hasMore?: boolean;
+  nextOffset?: number;
   messages: Record<string, unknown>[];
   inFlightRun?: { runId: string };
   sessionInfo: {
@@ -42,6 +44,23 @@ type History = {
     hasActiveRun?: boolean;
   };
 };
+
+// Tool polling can push both user turns out of the bounded chat.history tail.
+async function readSettledHistory(readPage: (offset: number) => Promise<History>) {
+  const newest = await readPage(0);
+  const messages = [...newest.messages];
+  let page = newest;
+  let offset = 0;
+  while (page.hasMore) {
+    if (page.nextOffset === undefined || page.nextOffset <= offset) {
+      throw new Error("Progress history did not advance");
+    }
+    offset = page.nextOffset;
+    page = await readPage(offset);
+    messages.unshift(...page.messages);
+  }
+  return { ...newest, messages };
+}
 
 describeLive("progress refresh through the live embedded runtime", () => {
   it(
@@ -227,8 +246,12 @@ describeLive("progress refresh through the live embedded runtime", () => {
           if (!parent || !refresher) {
             throw new Error("Missing paired progress clients");
           }
-          const readHistory = () =>
-            parent.request<History>("chat.history", { sessionKey: SESSION_KEY, limit: 100 });
+          const readHistory = (offset = 0) =>
+            parent.request<History>("chat.history", {
+              sessionKey: SESSION_KEY,
+              limit: 100,
+              offset,
+            });
           const seedStaleCard = async () => {
             const { card } = await parent.request<ProgressCardGetResult>("progressCard.put", {
               sessionKey: SESSION_KEY,
@@ -399,7 +422,7 @@ describeLive("progress refresh through the live embedded runtime", () => {
             }),
             "the active parent must publish the refreshed card revision itself",
           ).toBe(true);
-          const beforeIdle = await readHistory();
+          const beforeIdle = await readSettledHistory(readHistory);
           expect(beforeIdle.sessionInfo.agentRuntime?.id).toBe("openclaw");
           expect(beforeIdle.messages.filter((message) => message.role === "user")).toHaveLength(2);
           expect(JSON.stringify(beforeIdle.messages)).not.toContain(
@@ -412,7 +435,7 @@ describeLive("progress refresh through the live embedded runtime", () => {
           const idleEventIndex = events.length;
           const { accepted: idle } = await refresh();
           await waitRun(idle.runId);
-          const afterIdle = await readHistory();
+          const afterIdle = await readSettledHistory(readHistory);
           expect(afterIdle.messages).toEqual(beforeIdle.messages);
           expect(afterIdle.sessionInfo.hasActiveRun).toBe(false);
           expect(events.slice(idleEventIndex).filter((event) => event.event === "chat")).toEqual(
