@@ -129,6 +129,15 @@ function classifyProviderRefusal(
   params: { provider: string; model: string },
   result: EmbeddedAgentRunResult,
 ): ModelFallbackResultClassification {
+  if (isReplaySafeEmbeddedOpenAiCyberRefusal({ provider: params.provider, result })) {
+    return {
+      message: `${params.provider}/${params.model} was refused by OpenAI cyber policy`,
+      reason: "unknown",
+      code: EMBEDDED_CYBER_FAILOVER_TRIGGER_CODE,
+      preserveResultOnExhaustion: true,
+      preserveResultPriority: 100,
+    };
+  }
   const category = result.meta.agentMeta?.providerRefusal?.category;
   return {
     message: `${params.provider}/${params.model} was refused by the provider safety filter${category ? ` (category: ${category})` : ""}`,
@@ -212,17 +221,9 @@ function classifyResultUnderPolicy(
     isReplaySafeEmbeddedOpenAiCyberRefusal({
       provider: params.provider,
       result: params.result,
-    })
+    }) ||
+    (providerRefusals && isReplaySafeEmbeddedProviderRefusal(params.result))
   ) {
-    return {
-      message: `${params.provider}/${params.model} was refused by OpenAI cyber policy`,
-      reason: "unknown",
-      code: EMBEDDED_CYBER_FAILOVER_TRIGGER_CODE,
-      preserveResultOnExhaustion: true,
-      preserveResultPriority: 100,
-    };
-  }
-  if (providerRefusals && isReplaySafeEmbeddedProviderRefusal(params.result)) {
     return classifyProviderRefusal(params, params.result);
   }
   if (incompleteTurn && !fallbackSafeIncompleteTurn) {

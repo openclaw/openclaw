@@ -939,7 +939,7 @@ describe("recoverEmbeddedRunAttempt", () => {
     it.each<[string, TransportDropScenario]>([
       ["finished tools", {}],
       ["finished read-only tools and progress", { replaySafe: true, preToolText: "Checking." }],
-      ["an OpenAI cyber refusal with side effects", refusalOf("cyber", "openai")],
+      ["an OpenAI cyber refusal", { ...refusalOf("cyber", "openai"), replaySafe: true }],
       ["streamed progress text", { preToolText: "Checking now." }],
       ...settledEffectsOwingReply.map(([name, priorEffects]): [string, TransportDropScenario] => [
         name,
@@ -957,7 +957,6 @@ describe("recoverEmbeddedRunAttempt", () => {
       ...settledEffectsCoveringReply,
       ["the category ends the turn", refusalOf("reasoning_extraction")],
       ["no finished tools", { noTools: true }],
-      ["Access escalation still available", { ...refusalOf("cyber", "openai"), replaySafe: true }],
       ["this is the final fallback candidate", { isFinalFallbackAttempt: true }],
       ["no model fallback is configured", { fallbackConfigured: false }],
       ["the user stopped the run", { terminal: { kind: "aborted", source: "external" } }],

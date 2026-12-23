@@ -708,17 +708,10 @@ export async function recoverEmbeddedRunAttempt(input: {
     );
   }
   let keepPromptFailureOnModel = false;
-  const refusal = resolveProviderRefusal(recoveryAssistant);
-  const accessEscalationEligible =
-    currentAttemptReplaySafe &&
-    attempt.replayMetadata.replaySafe &&
-    refusal?.provider === "openai" &&
-    refusal.category === "cyber";
   const refusalHandoff =
     canFallback &&
     !promptError &&
-    !accessEscalationEligible &&
-    isFailoverProviderRefusal(refusal) &&
+    isFailoverProviderRefusal(resolveProviderRefusal(recoveryAssistant)) &&
     (await resolveReplyAfterFailedModelStep(attempt, params.resolveReplyDelivery)) === "owed";
   const modelHandoff =
     refusalHandoff ||
