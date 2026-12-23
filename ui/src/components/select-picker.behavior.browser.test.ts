@@ -598,6 +598,9 @@ describe("Picker", () => {
         groupBy: (option) => (option.value === "group" ? { id: "group", label: text } : undefined),
       });
       await p.open();
+      const input = await p.search("Reference");
+      const active = () => document.getElementById(input.getAttribute("aria-activedescendant")!);
+      await waitForSolid(() => expect(active()?.dataset.value).toBe(reference));
       expect((await p.search(query)).value).toBe(query);
       expect(p.rows().map((row) => row.dataset.value)).toEqual([
         "label",
@@ -605,6 +608,9 @@ describe("Picker", () => {
         "description",
         "group",
       ]);
+      await p.key("ArrowDown");
+      await p.key("ArrowDown");
+      await waitForSolid(() => expect(active()?.dataset.value).toBe("group"));
       p.rows()[1]!.click();
       expect(p.params.onChange).toHaveBeenCalledExactlyOnceWith(reference);
     },

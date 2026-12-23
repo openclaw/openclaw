@@ -57,7 +57,7 @@ flows. Faults:
 The limits sit between measurements taken before and after two fixes: prompt recovery
 from silent outages and retention of agent names across offline reloads and reconnects.
 They leave headroom for jitter. A visible connection status is either the shell status
-pill or the chat pane header status ("Saved conversation · Reconnecting…" during a
+pill or the chat pane header status ("Connecting" or "Reconnecting" during a
 warm boot). Restore → connected ends at the first Gateway
 handshake (`hello-ok`) on any WebSocket after the link returns, so a page that never
 noticed the outage cannot pass by still showing "connected".

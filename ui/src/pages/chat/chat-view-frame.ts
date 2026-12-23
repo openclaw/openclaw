@@ -10,6 +10,7 @@ import type {
 import type { ExecApprovalDecision, ExecApprovalRequest } from "../../app/exec-approval.ts";
 import { openCommandPaletteWithAttachments } from "../../components/command-palette-contract.ts";
 import type { ImageLightboxItem } from "../../components/image-lightbox.types.ts";
+import { t } from "../../i18n/index.ts";
 import type {
   ChatQueueItem,
   ChatSelectionAnnotation,
@@ -274,7 +275,11 @@ export function createChatViewFrame(
   }
   const runWorking = Boolean(placementStartup) || isChatRunWorking(props);
   const startupLabel = createMemo(() =>
-    chatStartupStatusLabel(props.startupStatus, placementStartup, props.environmentStartStatus),
+    props.startupStatus?.state === "status" &&
+    props.startupStatus.phase === "preparing_workspace" &&
+    props.selectedSession?.worktreeState?.startsWith("removed-")
+      ? t("chat.composer.workspaceRestoring")
+      : chatStartupStatusLabel(props.startupStatus, placementStartup, props.environmentStartStatus),
   );
   const retiredFailures = createMemo(() => projectChatFailureRetirements(props, queue));
   const threadProps: ChatThreadProps = merge(presentation ?? props, {

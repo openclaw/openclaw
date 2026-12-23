@@ -16,6 +16,7 @@ import { createMockGatewayService } from "../daemon/service.test-helpers.js";
 import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.js";
 import { readGatewayLockProcessStartTime } from "../infra/gateway-lock-process.js";
 import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
+import { traceStarts } from "../infra/git-worker-lifecycle.test-support.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import {
   getUpdateRunAsync,
@@ -166,11 +167,42 @@ describe("release preparation", () => {
     const base = await git(checkout, "rev-parse", "HEAD");
     await git(source, "commit", "--allow-empty", "-m", "upstream");
     const upstream = await git(source, "rev-parse", "HEAD");
+    const trace = path.join(root, "pin.trace");
+    vi.stubEnv("GIT_CONFIG_PARAMETERS", "'maintenance.auto=true'");
+    vi.stubEnv("GIT_TRACE2_EVENT", trace);
     await expect(pin(upstream)).resolves.toMatchObject({ sha: upstream });
     expect(await git(checkout, "merge-base", "main", upstream)).toBe(base);
 
     await expect(pin(sha)).resolves.toMatchObject({ sha });
     expect(await git(checkout, "rev-list", sha)).toBe(sha);
+    expect(await traceStarts(trace, "maintenance")).toHaveLength(0);
+  });
+
+  it("loads blobless release metadata without starting maintenance", async () => {
+    const { source } = await repository(false, ">=1", true);
+    const git = async (cwd: string, ...args: string[]) =>
+      (await exec("git", ["-C", cwd, ...args])).stdout.trim();
+    const checkout = path.join(root, "blobless");
+    await git(source, "config", "uploadpack.allowFilter", "true");
+    await git(root, "clone", "--no-local", "--filter=blob:none", source, checkout);
+    const manifestPath = path.join(source, "package.json");
+    const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+    manifest.version = "2026.11.22";
+    await fs.writeFile(manifestPath, JSON.stringify(manifest));
+    await fs.appendFile(path.join(source, "src/update/check-release.ts"), "\n");
+    await git(source, "commit", "-am", "upstream");
+    const sha = await git(source, "rev-parse", "HEAD");
+    const trace = path.join(root, "blobless.trace");
+    vi.stubEnv("GIT_CONFIG_PARAMETERS", "'maintenance.auto=true'");
+    vi.stubEnv("GIT_TRACE2_EVENT", trace);
+    await expect(resolveTarget({ kind: "git", channel: "dev", checkout })).resolves.toMatchObject({
+      sha,
+      version: "2026.11.22",
+    });
+    await expect(targets.gitTargetSupportsReleaseUpdates(checkout, sha, 30_000)).resolves.toBe(
+      true,
+    );
+    expect(await traceStarts(trace, "maintenance")).toHaveLength(0);
   });
 
   it("ignores Git column formatting when selecting release tags", async () => {
@@ -184,7 +216,9 @@ describe("release preparation", () => {
     const head = await git(checkout, "rev-parse", "HEAD");
     await git(checkout, "remote", "set-url", "origin", source);
     await git(checkout, "config", "column.tag", "always");
-    vi.stubEnv("GIT_CONFIG_PARAMETERS", "'column.tag=always'");
+    const trace = path.join(root, "tags.trace");
+    vi.stubEnv("GIT_TRACE2_EVENT", trace);
+    vi.stubEnv("GIT_CONFIG_PARAMETERS", "'column.tag=always' 'maintenance.auto=true'");
     vi.stubEnv("COLUMNS", "80");
     try {
       await expect(
@@ -198,6 +232,7 @@ describe("release preparation", () => {
           timeoutMs: 15_000,
         }),
       ).resolves.toMatchObject({ tag: "v2026.11.21", sha });
+      expect(await traceStarts(trace, "maintenance")).toHaveLength(0);
       await git(checkout, "config", "tag.sort", "openclaw-unknown-sort");
       await expect(resolveTarget({ kind: "git", channel: "stable", checkout })).rejects.toThrow(
         /git tag failed: .*openclaw-unknown-sort/su,
@@ -1309,6 +1344,7 @@ describe("package release conversion", () => {
 
   it.each([
     { releaseAware: true, runtime: "node", adopt: false, readOnly: false },
+    { releaseAware: true, runtime: "node", separateNpm: true },
     { releaseAware: false, runtime: "node", adopt: false, readOnly: false },
     { releaseAware: true, runtime: "bun", adopt: false, readOnly: false },
     { releaseAware: true, runtime: "node", adopt: true, readOnly: false, nodeOnly: true },
@@ -1320,7 +1356,7 @@ describe("package release conversion", () => {
     { releaseAware: true, runtime: "node", gitChannel: "beta" as const, restart: false },
     { releaseAware: false, runtime: "node", gitChannel: "stable" as const },
   ])(
-    "prepares a $runtime package with release support $releaseAware (npm adoption=$adopt, readOnly=$readOnly, build=$build, deferred node-only=$nodeOnly, Git channel=$gitChannel)",
+    "prepares a $runtime package with release support $releaseAware (npm adoption=$adopt, readOnly=$readOnly, build=$build, deferred node-only=$nodeOnly, Git channel=$gitChannel, separate npm=$separateNpm)",
     async ({
       releaseAware,
       runtime,
@@ -1330,6 +1366,7 @@ describe("package release conversion", () => {
       nodeOnly,
       gitChannel,
       restart,
+      separateNpm,
     }) => {
       vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
       const runningVersion = adopt ? "2026.11.20" : "2026.11.21";
@@ -1436,7 +1473,12 @@ console.log(JSON.stringify(command === 'check-release'
       }
       const archive = path.join(root, "candidate.tgz");
       await exec("tar", ["-czf", archive, "-C", path.dirname(packedRoot), "package"]);
-      await fs.symlink(requireNodeTool("npm"), path.join(bin, "npm"));
+      const npmBin = separateNpm ? path.join(root, "npm-bin") : bin;
+      if (separateNpm) {
+        await fs.mkdir(npmBin);
+        vi.stubEnv("PATH", `${npmBin}${path.delimiter}${process.env.PATH}`);
+      }
+      await fs.symlink(requireNodeTool("npm"), path.join(npmBin, "npm"));
       const runner =
         runtime === "bun"
           ? await executable(

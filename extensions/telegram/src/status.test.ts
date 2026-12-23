@@ -90,6 +90,55 @@ describe("collectTelegramStatusIssues", () => {
     }
   });
 
+  const probe = (canReadAllGroupMessages: boolean | null, ok = true) => ({
+    ok,
+    bot: { canReadAllGroupMessages },
+  });
+  const privacyOn = /but Telegram privacy mode is on for this bot/;
+  const privacyUnknown = /could not check whether Telegram privacy mode is on/;
+  it.each<[string, Partial<ChannelAccountSnapshot>, RegExp | undefined]>([
+    ["requireMention=false, privacy off", { probe: probe(true) }, undefined],
+    ["requireMention=false, privacy on", { probe: probe(false) }, privacyOn],
+    [
+      "requireMention=true, privacy off",
+      { allowUnmentionedGroups: false, probe: probe(true) },
+      undefined,
+    ],
+    [
+      "requireMention=true, privacy on",
+      { allowUnmentionedGroups: false, probe: probe(false) },
+      undefined,
+    ],
+    ["privacy missing from the probe", { probe: probe(null) }, privacyUnknown],
+    ["a failed probe", { probe: probe(false, false) }, privacyUnknown],
+    ["no probe", {}, privacyUnknown],
+  ])("gives the right privacy guidance for %s", (_name, snapshot, expected) => {
+    const messages = collectIssues({ allowUnmentionedGroups: true, ...snapshot })
+      .map((issue) => issue.message)
+      .filter((message) => message.includes("privacy mode"));
+    expect(messages).toEqual(expected ? [expect.stringMatching(expected)] : []);
+  });
+
+  it("checks privacy mode per account", () => {
+    const issues = collectTelegramStatusIssues([
+      {
+        accountId: "open",
+        enabled: true,
+        configured: true,
+        allowUnmentionedGroups: true,
+        probe: { ok: true, bot: { canReadAllGroupMessages: true } },
+      },
+      {
+        accountId: "private",
+        enabled: true,
+        configured: true,
+        allowUnmentionedGroups: true,
+        probe: { ok: true, bot: { canReadAllGroupMessages: false } },
+      },
+    ]);
+    expect(issues.map((issue) => issue.accountId)).toEqual(["private"]);
+  });
+
   it.each([
     ["polling", 3_600_000, 1_860_000, true],
     ["polling", 60_000, 7_200_000, false],

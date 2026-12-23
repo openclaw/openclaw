@@ -131,6 +131,7 @@ export async function listAllMcpTools(
   client: Client,
   timeoutMs: number,
   signal: AbortSignal,
+  runRequest: <T>(request: () => Promise<T>) => Promise<T> = (request) => request(),
 ): Promise<Tool[]> {
   return await collectMcpPaginatedItems({
     label: "MCP tool listing",
@@ -138,13 +139,15 @@ export async function listAllMcpTools(
     timeoutMs,
     signal,
     loadPage: async ({ cursor, requestTimeoutMs, signal: requestSignal }) => {
-      const page = await client.request(
-        { method: "tools/list", params: cursor === undefined ? undefined : { cursor } },
-        {
-          timeout: requestTimeoutMs,
-          maxTotalTimeout: requestTimeoutMs,
-          signal: requestSignal,
-        },
+      const page = await runRequest(() =>
+        client.request(
+          { method: "tools/list", params: cursor === undefined ? undefined : { cursor } },
+          {
+            timeout: requestTimeoutMs,
+            maxTotalTimeout: requestTimeoutMs,
+            signal: requestSignal,
+          },
+        ),
       );
       return { items: page.tools, nextCursor: page.nextCursor, serializedValue: page };
     },

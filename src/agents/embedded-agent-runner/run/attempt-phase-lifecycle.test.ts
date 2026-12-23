@@ -516,7 +516,7 @@ describe("embedded attempt phase lifecycle state", () => {
           expect.objectContaining({
             boundary: {
               admission: recorder.getAdmissionReceipt(),
-              terminal: expectedTerminalAnchor,
+              terminal: expect.objectContaining(expectedTerminalAnchor),
             },
             runtimeContext: {
               provider: "test",
@@ -539,6 +539,7 @@ describe("embedded attempt phase lifecycle state", () => {
         sessionKey: target.sessionKey,
         modelProviderId: "test",
         modelId: "model",
+        agentHarnessId: "openclaw",
         modelContextWindowTokens: 180_000,
         authProfileId: "profile-1",
         toolNames: ["read"],
@@ -664,7 +665,10 @@ describe("embedded attempt phase lifecycle state", () => {
       if (allowed) {
         expect(onContextEngineTurnCandidate).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({
-            boundary: { admission: recorder.getAdmissionReceipt(), terminal },
+            boundary: {
+              admission: recorder.getAdmissionReceipt(),
+              terminal: expect.objectContaining(terminal),
+            },
           }),
         );
       } else {

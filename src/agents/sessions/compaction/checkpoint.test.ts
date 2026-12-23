@@ -715,6 +715,11 @@ describe("checkpoint compaction", () => {
       { supportsTools: false },
       ["user", "assistant", "assistant", "toolResult", "user"],
     ],
+    [
+      "strict message keys",
+      { strictMessageKeys: true },
+      ["user", "assistant", "assistant", "toolResult", "user"],
+    ],
   ] as const)(
     "pairs a result recorded after a delivery message with its call for %s replay",
     async (_label, compat, roles) => {

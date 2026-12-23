@@ -738,8 +738,9 @@ covers creation times from three hours before the window through the current tim
 GitHub caps each filtered query at 1,000 results, so the resolver bisects ranges
 whose reported total exceeds that limit. Each smaller range is paged until a short
 page, and its distinct run count must cover the total reported on its first page.
-Ten full pages or fewer distinct runs than reported fail the pass before any
-status publication or matrix output, retaining the anchor for a complete retry.
+If the count falls short, the resolver warns and rereads only that range once
+from page one. If the new count still falls short or either read reaches ten
+full pages, the pass fails before publishing statuses or a review matrix.
 Inclusive range endpoints are separated by one second, and run IDs are deduplicated
 across pages and slices. A range shorter than ten minutes that still exceeds
 1,000 runs fails before status publication or matrix output, so the covered window
@@ -923,9 +924,12 @@ Maintain authors need no additional dependency approval when every dependency-se
 edit qualifies:
 
 - Version updates, removals, or reuse of existing direct entries in `dependencies`,
-  `devDependencies`, `optionalDependencies`, or `peerDependencies` in existing
-  manifests. Reuse may cross manifests and sections, including development to runtime,
-  when the same declared package and source exist at the PR merge base.
+  `devDependencies`, `optionalDependencies`, or `peerDependencies`. Reuse may cross
+  existing or newly added manifests and sections, including development to runtime,
+  when the same declared package and source exist at the PR merge base. New manifests
+  may set their initial `name`, `version`, and ordinary metadata such as `private`;
+  protected settings retain their approval requirements. Dependencies introduced
+  elsewhere in the same PR cannot establish prior trust.
   Workspace dependencies also qualify for reuse when the same package name and
   exact `workspace:` specifier already exist at the merge base. This covers
   bare `workspace:`, `workspace:*`, `workspace:^`, `workspace:~`, and workspace semver ranges;
@@ -933,6 +937,13 @@ edit qualifies:
   still require approval. Transitive entries alone do not qualify. Registry
   version updates must remain npm semver versions or ranges; npm aliases must
   retain their target package.
+- New npm registry dependencies in the controlled `@openclaw/*` scope, in any of
+  the four declaration sections above and in existing or qualifying new manifests.
+  Versions must be npm semver versions or ranges. For npm aliases, the target
+  package must belong to `@openclaw/*`; a scoped alias name pointing to a third-party
+  package does not qualify. This trusts the controlled scope without querying npm
+  ownership. Tags, Git URLs, local paths, workspace additions without verified reuse,
+  and source changes retain their approval requirements.
 - Version-only updates to existing `overrides` in `pnpm-workspace.yaml`. Selectors
   must remain unchanged, values must remain npm semver versions or ranges, and npm
   aliases must retain their target package. Override additions/removals and package
@@ -942,8 +953,10 @@ edit qualifies:
   Registrations must map to `.patch` files under `patches/`. Other workspace settings
   may change only through qualifying override version updates. Patch-only PRs qualify
   without a manifest version change.
-- Companion lockfile changes with declaration updates/removals, override version
-  updates, or patch changes.
+- Companion lockfile changes with qualifying dependency declarations, including
+  reuse in new manifests, new controlled-scope registry dependencies, override version
+  updates, or patch changes. A new manifest with only metadata does not exempt an
+  otherwise standalone lockfile.
   New transitive packages are permitted; individual lockfile edits are not verified
   against a regenerated graph.
 - Top-level release `version` changes in existing `package.json`,
@@ -954,10 +967,11 @@ Old and new release versions must satisfy the OpenClaw release-version parser,
 including alpha, beta, and correction forms; decreases and divergence are allowed.
 Unrelated source and unprotected metadata edits may coexist.
 
-Approval remains required for new packages, unverified reuse, source changes, tags,
-manifest additions/removals/renames, renamed or standalone lockfiles, and other
-workspace policy edits. Mixed PRs retain these requirements. Unsupported patch configuration
-also requires approval. Existing removal-only behavior and broader Admin/SecOps
+Approval remains required for new dependency packages outside `@openclaw/*`,
+unverified reuse, source changes, tags, nonqualifying new manifests, manifest
+removals/renames, renamed or standalone lockfiles, and other workspace policy edits.
+Mixed PRs retain these requirements. Unsupported patch configuration also requires
+approval. Existing removal-only behavior and broader Admin/SecOps
 author exemptions remain. Workflow and native merge admission share this classification
 against the PR merge base. External contributor patch changes still require Admin
 or SecOps approval. Maintainers can change third-party dependency code through
@@ -969,8 +983,9 @@ bypass the release-age cooldown, regardless of PR author. The exemptions live in
 `minimumReleaseAgeExclude` in `pnpm-workspace.yaml`. Other internally developed
 packages outside the controlled scope need a reviewed exact-name exemption after
 verifying OpenClaw project ownership and npm publishing control. A maintainer's
-unrelated packages do not qualify automatically. New packages still require
-approval. Existing third-party exemptions remain; other third-party dependencies,
+unrelated packages do not qualify automatically. Dependency approval follows the
+author and package rules above; release-age exemptions do not themselves waive it.
+Existing third-party exemptions remain; other third-party dependencies,
 including dependencies of internal packages, retain their cooldown.
 
 Automatic lockfile cleanup is best effort. If neither cleanup App can provide a

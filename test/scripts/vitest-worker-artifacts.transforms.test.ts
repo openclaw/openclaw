@@ -1,6 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { convertPathToPattern } from "tinyglobby";
 import { describe, expect } from "vitest";
+import { stripVitestAnsi } from "../../scripts/lib/vitest-unhandled-errors.mts";
 import { createVitestWorkerRun } from "../../scripts/lib/vitest-worker-run.mts";
 import { testRunnerFixtureEnv } from "./prepared-script-wrapper.test-support.js";
 import {
@@ -116,4 +119,64 @@ describe("fresh compiled subprocess invocation", { concurrent: false }, () => {
         },
       ),
   );
+
+  it("fails tests that reach a worker missing from the build", ({
+    workerArtifacts,
+    signal,
+    onTestFinished,
+  }) =>
+    inWorkerArtifactFixture(
+      { workerArtifacts, signal, onTestFinished },
+      async ({ directory, write, borrow }) => {
+        const declaration = path.join(
+          root,
+          "src/plugins/runtime-retention-entrypoint.test-support",
+        );
+        write("neutral.ts", `export * from ${JSON.stringify(`${declaration}.ts`)};`);
+        write(
+          "indirect.test.ts",
+          `import {expect,it} from 'vitest';
+import {pluginRuntimeRetentionEntrypoint} from './neutral.ts';
+it('indirect',()=>expect(pluginRuntimeRetentionEntrypoint).toBeDefined());`,
+        );
+        write(
+          "runtime-path.test.ts",
+          `import {expect,it} from 'vitest';
+it('runtime path',async()=>{
+  const target = [${JSON.stringify(declaration)},'ts'].join('.');
+  expect(await import(/* @vite-ignore */ target)).toBeDefined();
+});`,
+        );
+        const config = write(
+          "vitest.config.mts",
+          `import {sharedVitestConfig as shared} from ${JSON.stringify(pathToFileURL(path.join(root, "test/vitest/vitest.shared.config.ts")).href)};
+export default {plugins:shared.plugins,test:{environment:shared.test.environment,include:[${JSON.stringify(`${convertPathToPattern(directory)}/*.test.ts`)}]}};`,
+        );
+        const owner = workerArtifacts.createWorkerRun();
+        const compilerLaunch = createControlledWorkerCompiler(
+          directory,
+          testRunnerFixtureEnv(),
+        ).intercept(owner.descriptor.directory);
+        try {
+          const result = await borrow(owner, config).result;
+          const output = stripVitestAnsi(result.stdout + result.stderr);
+          expect(result.code, output).not.toBe(0);
+          expect(output).toMatch(/Test Files\s+2 failed \(2\)/u);
+          for (const file of ["indirect", "runtime-path"]) {
+            expect(output).toMatch(
+              new RegExp(
+                `FAIL .*${file}\\.test\\.ts.*\\n.*Compiled worker plugins/runtime-retention-entrypoint\\.test-support is missing from this build`,
+                "u",
+              ),
+            );
+          }
+        } finally {
+          try {
+            await owner.dispose();
+          } finally {
+            compilerLaunch.mockRestore();
+          }
+        }
+      },
+    ));
 });

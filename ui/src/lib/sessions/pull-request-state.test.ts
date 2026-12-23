@@ -3,7 +3,10 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
-import { interrupted as personalReview } from "../../pages/chat/chat-github-publication.test-support.ts";
+import {
+  interrupted as personalReview,
+  options as personalOptions,
+} from "../../pages/chat/chat-github-publication.test-support.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
@@ -494,6 +497,32 @@ it("recovers pending publication observation when the session event subscription
 });
 
 describe("shared publication event ownership", () => {
+  it("discovers an agent-prepared personal publication while My GitHub is selected", async () => {
+    let pendingPersonal: unknown = null;
+    const fixture = publicationHarness({
+      options: () => ({ ...personalOptions, pendingPersonal }),
+    });
+    const binding = fixture.attach();
+    const idle = await publicationSettled(binding);
+    idle.onSelect?.("personal");
+    expect(binding.view()?.selection?.source).toBe("personal");
+    pendingPersonal = personalReview;
+    fixture.emitEvent({
+      type: "event",
+      event: "sessions.changed",
+      payload: {
+        sessionKey: fixture.row("publication").key,
+        agentId: "main",
+        reason: "github-publication",
+      },
+    });
+    await vi.waitFor(() =>
+      expect(binding.view()?.result?.requestId).toBe(personalReview.result.requestId),
+    );
+    expect((await publicationSettled(binding)).result?.status).toBe("needs_confirmation");
+    expect(publicationCalls(fixture.request)).toHaveLength(0);
+  });
+
   it("coalesces publication hints into receipt reads without replaying writes", async () => {
     let stored: unknown = { result: acceptedResult, confirmation: null };
     const status = createDeferred<unknown>();

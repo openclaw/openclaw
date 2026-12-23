@@ -209,6 +209,7 @@ export function createGatewaySubagentRuntime(
       },
       {
         resolveGatewayContext,
+        ...(!scope?.client && scope?.pluginId ? { pluginRuntimeOwnerId: scope.pluginId } : {}),
         ...(!scope?.client && canTrustedOfficialPluginRequestScopes(scope ?? {})
           ? { operatorRoleActor: { kind: "system" as const } }
           : {}),
@@ -330,6 +331,7 @@ export function createGatewaySubagentRuntime(
                     prompt: params.message,
                     tools: [],
                     forkModel: "latest-turn",
+                    ...(pluginId === "advisor" ? { sideForkHistory: "recent" as const } : {}),
                     cfg,
                     agentId,
                     agentDir: resolveAgentDir(cfg, agentId),

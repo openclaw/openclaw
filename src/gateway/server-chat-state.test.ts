@@ -757,6 +757,7 @@ describe("assistant text projection", () => {
       " context\nVisible",
     ],
     ["media directive", "Opening\nMEDIA", ":./model.png\nVisible"],
+    ["speech after publication", "Opening", "[[tts:text]]Spoken only.[[/tts:text]]Done", "Done"],
     ["code literal", "`", "[[reply_to_current]]`", "`"],
     ["media URL", "Opening\nMEDIA:prose ./model.png ", "https://example.com/a.png\n"],
   ])("preserves prepared source for %s", (_name, prefix, suffix, expected = suffix) => {
@@ -1003,6 +1004,11 @@ describe("assistant text projection", () => {
   });
 
   it.each([
+    {
+      name: "speech-only block across updates",
+      frames: ["[[tt", "[[tts:text]]Spoken only.", "[[tts:text]]Spoken only.[[/tts:text]]Done"],
+      visible: ["", "", "Done"],
+    },
     {
       name: "closing backtick",
       frames: ["before `[[reply_to_current]]", `before ${directive} after`],

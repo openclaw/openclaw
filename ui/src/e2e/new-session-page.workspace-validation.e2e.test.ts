@@ -313,6 +313,9 @@ suite.define(() => {
   it("keeps worktree editing stable and resets the accepted name", async () => {
     await suite.withPage(DESKTOP_CONTEXT, async ({ page }) => {
       const sessionKey = "agent:main:picker-inputs";
+      const branchPrefix =
+        "science/optics/calibration/annual-catalog/archive/observatory-reference-runway-";
+      const listedBranches = [branchPrefix + "amber", branchPrefix + "violet"];
       const gateway = await openNewPage(
         page,
         {
@@ -322,6 +325,7 @@ suite.define(() => {
             branches: [
               { kind: "local", name: "main" },
               { kind: "local", name: "release/next" },
+              ...listedBranches.map((name) => ({ kind: "local", name })),
               ...Array.from({ length: 198 }, (_, index) => ({
                 kind: index < 98 ? "local" : "remote",
                 name: (index < 98 ? "release/" : "origin/release/") + index,
@@ -338,6 +342,33 @@ suite.define(() => {
 
       const baseRef = checkoutBaseRefInput(checkout);
       const reads = await requestCount(gateway, "worktrees.branches");
+      await baseRef.fill("optics");
+      const branches = checkout.getByRole("option");
+      await expect.poll(() => branches.allTextContents()).toEqual(listedBranches);
+      for (const [index, name] of listedBranches.entries()) {
+        const row = checkout.getByRole("option", { name, exact: true });
+        expect(await row.locator("[title]").getAttribute("title")).toBe(name);
+        expect(
+          await row.evaluate((element) => {
+            const [head, tail] = element.querySelector("[title]")!.children;
+            const start = head!.getBoundingClientRect();
+            const end = tail!.getBoundingClientRect();
+            return {
+              clipped: head!.scrollWidth > Math.ceil(start.width),
+              oneLine: start.top === end.top && start.height === end.height,
+              end: end.right <= element.getBoundingClientRect().right && tail!.textContent,
+            };
+          }),
+        ).toEqual({ clipped: true, oneLine: true, end: ["runway-amber", "unway-violet"][index] });
+      }
+      await baseRef.press("ArrowDown");
+      await baseRef.press("ArrowDown");
+      await expectAttribute(branches.nth(1), "aria-selected", "true");
+      await baseRef.press("Enter");
+      await expectInput(baseRef, branchPrefix + "violet");
+      await expectFocus(baseRef);
+      await expectRequests(gateway, "sessions.create", 0);
+
       await baseRef.fill("release");
       await expect.poll(() => checkout.locator("[data-worktree-suggestion]").count()).toBe(8);
       await checkout.locator('[data-worktree-suggestion="release/next"]').click();

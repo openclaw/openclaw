@@ -38,6 +38,7 @@ import {
   filterSessionEntries,
   addAgentActivity,
   resolveIndexedSessionListProfile,
+  sessionListSearchRowIdentity,
   type SessionEntrySelection,
   type SessionListFilterParams,
   type SessionListFilteredEntries,
@@ -501,6 +502,13 @@ function buildSessionsListResult(
 
 const sentinel = (key: string) => key === "global" || key === "unknown";
 
+// Retained selections outlive the request that creates them. A getter made inside
+// prepareSessionRowSelection would share that call's closure context, and with it the request's
+// prepared options, page and rows.
+function readResidentRowContext(projection: SessionRowProjection) {
+  return () => projection.state.rowContext;
+}
+
 export function prepareSessionRowSelection(
   projection: SessionRowProjection,
   opts: SessionsListParams,
@@ -512,6 +520,7 @@ export function prepareSessionRowSelection(
     candidateSessionIdsOrKeys?: ReadonlySet<string>;
     candidateKeys?: ReadonlySet<string>;
     ignoreSharedPins?: boolean;
+    modelSearchMayMatch?: (search: string) => boolean;
   },
 ) {
   const { cfg, modelCatalog, scope, rowContext: residentContext } = projection.state;
@@ -581,7 +590,7 @@ export function prepareSessionRowSelection(
       cfg,
       selectedScope,
       activeOnly,
-      () => projection.state.rowContext,
+      readResidentRowContext(projection),
     );
     for (const row of rows!) {
       selection.add(selectionRow(row)!);
@@ -635,7 +644,8 @@ export function prepareSessionRowSelection(
         prepared?.metadataPrepared === true,
         (runtimeResolution ??= createSessionRuntimeResolution(cfg)),
       ),
-    modelSearchMayMatch: (search: string) => projection.modelSearchMayMatch(search),
+    modelSearchMayMatch:
+      prepared?.modelSearchMayMatch ?? ((search: string) => projection.modelSearchMayMatch(search)),
   };
 }
 
@@ -679,8 +689,10 @@ export function prepareProjectedSessionList(params: {
   metadataPrepared?: boolean;
   searchIdentities?: Awaited<ReturnType<typeof prepareSessionSearchIdentityNames>>;
   personalPins?: ReadonlyMap<string, number> | null;
+  deviceFilter?: SessionListFilterParams["deviceFilter"];
   visibility?: WeakMap<object, boolean>;
   pageOnly?: boolean;
+  modelSearchMayMatch?: (search: string) => boolean;
 }) {
   const { projection, opts, key: exactKey, context, client, now } = params;
   if (params.searchIdentities && params.searchIdentities.cfg !== projection.state.cfg) {
@@ -712,6 +724,7 @@ export function prepareProjectedSessionList(params: {
     metadataPrepared: params.metadataPrepared,
     ordered: true,
     ignoreSharedPins,
+    modelSearchMayMatch: params.modelSearchMayMatch,
     candidateSessionIdsOrKeys: opts.activeOnly
       ? presentation.workingCandidateSessionIdsOrKeys()
       : undefined,
@@ -727,6 +740,7 @@ export function prepareProjectedSessionList(params: {
     ignoreSharedPins || personalPins === undefined || (opts.sortBy ?? "updatedAt") !== "updatedAt";
   const filters: SessionListFilterParams = {
     ...prepared,
+    deviceFilter: params.deviceFilter,
     entries:
       ignoreSharedPins && personalPinRank && personalPins?.size
         ? function* (archived) {
@@ -846,12 +860,7 @@ export function prepareProjectedSessionList(params: {
       projectSessionOwnerRunningCounts(
         selection,
         projection,
-        {
-          rowContext: presentation.rowContext,
-          executionCandidates: projectRun?.candidateSessionIdsOrKeys,
-          active: presentation.active,
-          canReadLinkedEntry: presentation.canReadLinkedEntry,
-        },
+        presentation,
         prepared.getTarget,
         now,
         opts.activeOnly,
@@ -874,13 +883,21 @@ export async function listProjectedSessions(params: {
   const search = opts.search?.trim();
   const pageOnly =
     Boolean(search) && !params.acceptsSerializedJson && sessionToolListPages.has(opts);
-  const metadataOnly = !search && opts.hasBoard === undefined;
+  const archiveTitles =
+    Boolean(search) &&
+    projection.configRefresh &&
+    opts.archived === true &&
+    opts.searchTitlesOnly === true &&
+    opts.hasBoard === undefined &&
+    !opts.boardFace;
+  const metadataOnly = archiveTitles || (!search && opts.hasBoard === undefined);
   const selectionPreparation = {
     metadataOnly,
+    prepareArchivedFacts: archiveTitles,
     includeCatalog: true,
     scope:
       metadataOnly &&
-      opts.rowMode === "sidebar" &&
+      (opts.rowMode === "sidebar" || archiveTitles) &&
       (opts.agentId || opts.configuredAgentsOnly) &&
       !opts.includeOwnerSessionCounts &&
       !opts.activeOnly &&
@@ -888,7 +905,7 @@ export async function listProjectedSessions(params: {
         ? { agentId: opts.agentId, configuredAgentsOnly: opts.configuredAgentsOnly }
         : undefined,
   };
-  return projection.withSelectionPreparation(async () => {
+  return projection.withSelectionPreparation(async (deviceFilter) => {
     const dirtyRowCount = projection.dirtyRowCount;
     const materializedBefore = projection.materializedCount;
     diagnostics?.mark("materialize");
@@ -917,7 +934,19 @@ export async function listProjectedSessions(params: {
       try {
         diagnostics?.mark("storeLoad");
         const now = Date.now();
+        // One vocabulary decision per term per synchronous pass, shared by the identity check and
+        // every partition walk; a resumed pass asks the projection again.
+        const modelSearchMatches = new Map<string, boolean>();
+        const modelSearchMayMatch = (term: string) => {
+          let match = modelSearchMatches.get(term);
+          if (match === undefined) {
+            match = projection.modelSearchMayMatch(term);
+            modelSearchMatches.set(term, match);
+          }
+          return match;
+        };
         const list = prepareProjectedSessionList({
+          deviceFilter,
           projection,
           opts,
           key: exactKey,
@@ -928,6 +957,7 @@ export async function listProjectedSessions(params: {
           personalPins: params.personalPins,
           metadataPrepared: true,
           pageOnly,
+          modelSearchMayMatch,
         });
         const { presentation, prepared, filters, ownerRunningCounts } = list;
         diagnostics?.mark("filterSetup");
@@ -944,7 +974,7 @@ export async function listProjectedSessions(params: {
             }),
           );
         const selection =
-          exactKey === undefined && !pageOnly
+          exactKey === undefined && !pageOnly && !deviceFilter
             ? presentation.select(
                 opts,
                 select,
@@ -952,7 +982,19 @@ export async function listProjectedSessions(params: {
                 opts.involvingProfileId && hasStableActivityFacets(filters)
                   ? filters.profileIndex?.activityFacetRevision
                   : undefined,
-                prepared.readPartitions !== undefined,
+                prepared.readPartitions !== undefined &&
+                  (!opts.search || (archiveTitles && projection.configRefresh)),
+                // A search whose matches depend only on rows and matched agent names reuses the
+                // cached per-partition selection. Narrowed reads (label, key, candidates) have no
+                // retained partitions and keep the lazy per-row walk.
+                prepared.readPartitions
+                  ? () =>
+                      sessionListSearchRowIdentity(
+                        opts,
+                        searchIdentities?.names,
+                        modelSearchMayMatch,
+                      )
+                  : undefined,
               )
             : select();
         return {
@@ -1131,5 +1173,5 @@ export async function listProjectedSessions(params: {
         await yieldSessionListWork();
       }
     }
-  });
+  }, opts.environmentId);
 }

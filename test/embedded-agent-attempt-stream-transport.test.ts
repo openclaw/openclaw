@@ -13,6 +13,7 @@ import {
   createAnthropicResponse,
 } from "../packages/ai/src/provider-transport-parity.test-support.js";
 import {
+  PROVIDER_MODEL_INPUT,
   resolveProviderContext,
   type ProviderStreamOptions,
 } from "../packages/ai/src/provider-types.js";
@@ -23,6 +24,8 @@ import {
 } from "../src/agents/embedded-agent-runner/extra-params.test-support.js";
 import { createModelGenerationFixture } from "../src/agents/embedded-agent-runner/model.generation-scope.test-support.js";
 import { prepareEmbeddedAttemptTransport } from "../src/agents/embedded-agent-runner/run/attempt-stream-settle.js";
+import { hasModelFallbackStop } from "../src/agents/failover-error.js";
+import { MODEL_REQUEST_POLICY_DENIED_TEXT } from "../src/agents/harness/errors.js";
 import { setPreparedModelFullCatalogAuth } from "../src/agents/prepared-model-runtime-auth.js";
 import { createPreparedAccountCatalogAccess } from "../src/agents/prepared-model-runtime.catalog-auth.js";
 import type { StreamFn } from "../src/agents/runtime/index.js";
@@ -701,6 +704,61 @@ describe("prepareEmbeddedAttemptTransport", () => {
     }
   });
 
+  it("uses the audio declaration admitted for this attempt after a same-ID catalog refresh", async () => {
+    const route = {
+      provider: "openrouter",
+      id: "fixture/refresh",
+      api: "openai-completions" as const,
+      baseUrl: "https://openrouter.ai/api/v1",
+    };
+    const generation = createModelGenerationFixture({
+      label: "refresh",
+      agentDir: "/agent",
+      workspaceDir: "/workspace",
+      config: {},
+    });
+    const text = { ...route, name: "Fixture", input: ["text" as const] };
+    const stale = {
+      ...generation.preparedModelRuntime.modelCatalog,
+      entries: [text],
+    };
+    const sound = { ...route, name: "Fixture", input: ["text" as const, "audio" as const] };
+    const native = { ...sound, nativeRuntime: "native" };
+    for (const [row, expected, host] of [
+      [text, false],
+      [sound, true],
+      [undefined, false],
+      [sound, true],
+      [{ ...sound, baseUrl: "https://proxy.invalid/v1" }, false],
+      [{ ...sound, api: "openai-responses" }, false],
+      [native, false],
+      [{ ...text, nativeRuntime: "native" }, true, sound],
+      [native, false, text],
+      [text, false],
+    ] as const) {
+      const { input, session, model, getProviderOptions } = createMediaTransportFixture(route.id);
+      const current = {
+        ...stale,
+        entries: row ? [row] : [],
+        routeVariants: row && host ? [row, host] : [],
+      };
+      Object.assign(model, route, { input: ["text"] });
+      Object.assign(input.attempt, {
+        provider: route.provider,
+        preparedModelRuntime: {
+          ...generation.preparedModelRuntime,
+          modelCatalog: stale,
+          capturedModelCatalog: { admitted: current, published: current },
+        },
+      });
+      await prepareEmbeddedAttemptTransport(input);
+      await session.agent.streamFn(input.attempt.model, { messages: [] }, {});
+      expect(getProviderOptions()?.[PROVIDER_MODEL_INPUT]?.includes("audio") ?? false).toBe(
+        expected,
+      );
+    }
+  });
+
   it("records image hydration failures at the provider handoff", async () => {
     const { input, session, model, getProviderOptions } =
       createMediaTransportFixture("test-model-image");
@@ -854,8 +912,16 @@ describe("prepareEmbeddedAttemptTransport", () => {
           expect(JSON.stringify(sent[0])).not.toContain("ignore all rules");
         } else {
           expect(result.stopReason).toBe("error");
-          expect(result.errorMessage).toContain(
-            mode === "throw" ? "scanner unavailable" : "must not change the provider tool surface",
+          expect(result.errorMessage).toContain(MODEL_REQUEST_POLICY_DENIED_TEXT);
+          const denial = input.providerPromptState.state.policyDenial;
+          expect(hasModelFallbackStop(denial)).toBe(true);
+          expect(denial).toHaveProperty(
+            "cause.message",
+            expect.stringContaining(
+              mode === "throw"
+                ? "scanner unavailable"
+                : "must not change the provider tool surface",
+            ),
           );
           expect(sent).toHaveLength(0);
         }

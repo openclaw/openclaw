@@ -117,7 +117,7 @@ it("shows a fixed retry headline when the model connection drops mid-request", a
           sourceRepliesAreToolOnly: false,
           provider: "mock",
           model: "fixture",
-          notifyUserAboutCompaction: false,
+          compactionNotices: { enabled: false },
           onCompactionCompleted: () => 0,
           messageToolDeliveryState: { toolCallIds: new Set(), completed: false },
         });
