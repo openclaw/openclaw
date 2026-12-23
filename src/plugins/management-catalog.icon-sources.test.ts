@@ -158,10 +158,13 @@ it("uses the installed file without repeating an already prepared iconless looku
   if (cold?.kind !== "clawhub" || !cold.legacyRelease) {
     throw new Error("Missing legacy lookup");
   }
-  const fetch = vi.spyOn(client, "fetchClawHubJson").mockResolvedValue({
-    package: { name: packageName, family: "bundle-plugin" },
-    version: { version, sha256hash: integrity },
-  });
+  const fetch = vi
+    .spyOn(client, "fetchClawHubJson")
+    .mockResolvedValueOnce({ items: [{ version }], nextCursor: null })
+    .mockResolvedValue({
+      package: { name: packageName, family: "bundle-plugin" },
+      version: { version, sha256hash: integrity },
+    });
   await prepareInstalledClawHubRelease(cold.legacyRelease);
   const publisher = { kind: "clawhub", baseUrl, packageName, publisherOnly: true };
   expect(await sources(legacy)).toEqual([
@@ -169,5 +172,5 @@ it("uses the installed file without repeating an already prepared iconless looku
     publisher,
   ]);
   expect(await sources(legacy, { file: false })).toEqual([publisher]);
-  expect(fetch).toHaveBeenCalledOnce();
+  expect(fetch).toHaveBeenCalledTimes(2);
 });

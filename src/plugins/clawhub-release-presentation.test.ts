@@ -208,22 +208,24 @@ it("follows version cursors past newer native releases and validates the histori
   };
   const read = vi.spyOn(client, "fetchClawHubJson").mockImplementation(async ({ path, search }) => {
     if (path?.endsWith("/versions")) {
-      return { items: [{ version: "1.2.5", createdAt: 1 }], nextCursor: null };
-    }
-    const v = search?.version;
-    if (!v) {
+      if (search?.cursor === "older") {
+        return {
+          items: [
+            { version: "1.2.5", createdAt: 1 },
+            { version: "1.2.3", createdAt: 0 },
+          ],
+          nextCursor: null,
+        };
+      }
       return {
-        package: { ...pkg, family: "code-plugin" },
-        version: { version: "3.0.0" },
-        versions: {
-          items: Array.from({ length: 10 }, (_, i) => ({
-            version: `2.0.${i}`,
-            createdAt: Date.parse("2026-02-01"),
-          })),
-          nextCursor: "older",
-        },
+        items: Array.from({ length: 10 }, (_, i) => ({
+          version: `2.0.${i}`,
+          createdAt: Date.parse("2026-02-01"),
+        })),
+        nextCursor: "older",
       };
     }
+    const v = path?.split("/").at(-1);
     return {
       package: pkg,
       version: {
@@ -261,8 +263,14 @@ it("ignores a later publication of identical bytes before accepting historical p
     integrity: sha256hash,
     pinned: false,
   };
-  const read = vi.spyOn(client, "fetchClawHubJson").mockImplementation(async ({ search }) => {
-    const candidateVersion = search?.version ?? "2.0.0";
+  const read = vi.spyOn(client, "fetchClawHubJson").mockImplementation(async ({ path }) => {
+    if (path?.endsWith("/versions")) {
+      return {
+        items: [{ version: "1.2.3" }, { version: "2.0.0" }, { version: "1.2.5" }],
+        nextCursor: null,
+      };
+    }
+    const candidateVersion = path?.split("/").at(-1);
     const createdAt = Date.parse(candidateVersion === "1.2.5" ? "2026-01-01" : "2026-01-03");
     return {
       package: pkg,
@@ -289,3 +297,58 @@ it("ignores a later publication of identical bytes before accepting historical p
     read.mockRestore();
   }
 });
+
+it.each(["ambiguous", "pinned", "oversized-readme"])(
+  "requires one proven release without a README preview: %s",
+  async (scenario) => {
+    const digest = "a".repeat(64);
+    const basePath = "/api/v1/packages/%40partner%2Fmaps";
+    const lookup = {
+      baseUrl: registry,
+      packageName,
+      version: scenario === "pinned" ? "1.2.5" : "1.2.3",
+      pinned: scenario === "pinned",
+      installedAt: "2026-01-05T00:00:00Z",
+      integrity: digest,
+    };
+    const read = vi
+      .spyOn(client, "fetchClawHubJson")
+      .mockImplementation(async ({ path, search }) => {
+        if (path === `${basePath}/detail` && scenario !== "ambiguous") {
+          throw new Error("413 README too large");
+        }
+        const items = [
+          { version: "1.2.5", createdAt: 3 },
+          { version: "1.2.3", createdAt: 1 },
+        ];
+        if (path === `${basePath}/versions`) {
+          return { items, nextCursor: null };
+        }
+        const selected = search?.version ?? path?.split("/").at(-1);
+        return {
+          package: pkg,
+          version: {
+            version: selected,
+            createdAt: 2,
+            sha256hash:
+              scenario === "oversized-readme" && selected === "1.2.3" ? "b".repeat(64) : digest,
+            pluginManifestSummary: { presentation: { displayName: `Name ${selected}` } },
+          },
+          versions: { items },
+        };
+      });
+    try {
+      const result = await recoverInstalledClawHubRelease(lookup);
+      if (scenario === "ambiguous") {
+        expect(result).toBeUndefined();
+      } else {
+        expect(result).toMatchObject({ packageName, version: "1.2.5", displayName: "Name 1.2.5" });
+      }
+      expect(
+        read.mock.calls.every(([params]) => params.skipAuth && !params.path?.endsWith("/detail")),
+      ).toBe(true);
+    } finally {
+      read.mockRestore();
+    }
+  },
+);

@@ -80,7 +80,7 @@ beforeEach(() => {
     "fetch",
     vi.fn((input: Parameters<typeof fetch>[0], init?: RequestInit) => {
       const url = new URL(input instanceof Request ? input.url : input);
-      if (url.href === metadataUrl || url.href === `${metadataUrl}/detail?version=1.0.0`) {
+      if (url.href === metadataUrl || url.href === `${metadataUrl}/versions/1.0.0`) {
         return mocks.fetchMetadata(input, init);
       }
       if (url.origin === `http://127.0.0.1:${port}`) {
@@ -100,6 +100,17 @@ async function request(method = "GET", etag?: string | null) {
   });
   await response.arrayBuffer();
   return response;
+}
+
+function expectPublicVersionAndPublisher() {
+  expect(
+    mocks.fetchMetadata.mock.calls.map(([input]) =>
+      input instanceof Request ? input.url : String(input),
+    ),
+  ).toEqual([`${metadataUrl}/versions/1.0.0`, metadataUrl]);
+  for (const [, options] of mocks.fetchMetadata.mock.calls) {
+    expect(new Headers(options?.headers).has("Authorization")).toBe(false);
+  }
 }
 
 function expectPublicMetadataRequest(expectedUrl = metadataUrl) {
@@ -209,7 +220,7 @@ describe("ClawHub branding through the public icon route", () => {
               },
             ],
       );
-      mocks.fetchMetadata.mockResolvedValue(
+      mocks.fetchMetadata.mockImplementation(async () =>
         Response.json({
           package: {
             name: packageName,
@@ -227,7 +238,7 @@ describe("ClawHub branding through the public icon route", () => {
       );
       expect((await request()).status).toBe(200);
       if (expected === "publisher") {
-        expectPublicMetadataRequest(`${metadataUrl}/detail?version=1.0.0`);
+        expectPublicVersionAndPublisher();
       } else {
         expect(mocks.fetchMetadata).not.toHaveBeenCalled();
       }
@@ -251,7 +262,7 @@ describe("ClawHub branding through the public icon route", () => {
         },
       },
     ]);
-    mocks.fetchMetadata.mockResolvedValue(
+    mocks.fetchMetadata.mockImplementation(async () =>
       Response.json({
         package: { name: packageName, family: "bundle-plugin", latestVersion: "1.0.0" },
         owner: { image: publisherUrl },
@@ -278,7 +289,7 @@ describe("ClawHub branding through the public icon route", () => {
         },
       },
     ]);
-    mocks.fetchMetadata.mockResolvedValue(
+    mocks.fetchMetadata.mockImplementation(async () =>
       Response.json({
         package: {
           name: packageName,
@@ -295,7 +306,7 @@ describe("ClawHub branding through the public icon route", () => {
       }),
     );
     expect((await request()).status).toBe(200);
-    expectPublicMetadataRequest(`${metadataUrl}/detail?version=1.0.0`);
+    expectPublicVersionAndPublisher();
     expect(mocks.readRemoteMediaBuffer.mock.calls.map(([params]) => params.url)).toEqual([
       packageUrl,
     ]);
@@ -331,7 +342,11 @@ describe("ClawHub branding through the public icon route", () => {
       );
       const response = await request();
       expect(response.status).toBe(status);
-      expectPublicMetadataRequest(`${metadataUrl}/detail?version=1.0.0`);
+      if (status === 200) {
+        expectPublicVersionAndPublisher();
+      } else {
+        expectPublicMetadataRequest(`${metadataUrl}/versions/1.0.0`);
+      }
       expect(mocks.readRemoteMediaBuffer.mock.calls.map(([params]) => params.url)).toEqual(
         status === 200 ? [packageUrl] : [],
       );

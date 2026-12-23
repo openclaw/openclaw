@@ -231,16 +231,27 @@ describe("managed plugin inspection", () => {
               : [],
         },
       });
+      const history = {
+        items:
+          scenario === "historical"
+            ? [{ version: "2.0.0" }, { version: published }, { version: "1.2.3" }]
+            : [{ version: published }],
+        nextCursor: null,
+      };
       const request = vi
         .spyOn(clawhubClient, "fetchClawHubJson")
-        .mockImplementation(async (params) =>
-          response(params.search?.version ?? (scenario === "historical" ? "2.0.0" : published)),
+        .mockImplementation(async ({ path }) =>
+          path?.endsWith("/versions")
+            ? history
+            : response(path?.includes("/versions/") ? (path.split("/").at(-1) ?? "") : published),
         );
       const inspect = () => inspectManagedPlugin({ config: {}, env: {}, pluginId: id });
       const cold = await inspect();
       expect(cold.overview?.recommendedPrompts).toEqual(localPrompts);
       expect(
-        request.mock.calls.filter(([params]) => params.path?.endsWith("/detail")),
+        request.mock.calls.filter(
+          ([params]) => params.path?.includes("/versions") || params.path?.endsWith("/detail"),
+        ),
       ).toHaveLength(0);
       const list = await listManagedPlugins({
         config: {},
@@ -257,7 +268,9 @@ describe("managed plugin inspection", () => {
       expect(list.plugins[0]?.recommendedPrompts).toEqual(localPrompts);
       expect(list.plugins[0]?.clawhubRelease).toBeUndefined();
       expect(cold.plugin.clawhubRelease).toBeUndefined();
-      expect(request.mock.calls.every(([params]) => !params.search?.version)).toBe(true);
+      expect(request.mock.calls.every(([params]) => !params.path?.includes("/versions"))).toBe(
+        true,
+      );
       const prepare = () =>
         listManagedPlugins({
           config: {},
@@ -291,29 +304,32 @@ describe("managed plugin inspection", () => {
       };
       expect(result.plugin.clawhubRelease).toEqual(verified);
       expect(refreshed.plugins[0]?.clawhubRelease).toEqual(verified);
-      expect(request).toHaveBeenLastCalledWith(
+      expect(request).toHaveBeenCalledWith(
         expect.objectContaining({
           baseUrl,
-          path: "/api/v1/packages/%40partner%2Fmaps/detail",
-          ...(scenario === "pinned" || scenario === "same"
-            ? { search: { version: published } }
-            : {}),
+          path: `/api/v1/packages/%40partner%2Fmaps/versions/${published}`,
           skipAuth: true,
         }),
       );
-      request.mockResolvedValue({
-        ...response(published),
-        version: {
-          ...response(published).version,
-          sha256hash: scenario === "npm-pack" ? digest : "b".repeat(64),
-          artifact: { kind: "npm-pack", sha256: "b".repeat(64) },
-        },
-      });
+      request.mockImplementation(async ({ path }) =>
+        path?.endsWith("/versions")
+          ? history
+          : {
+              ...response(published),
+              version: {
+                ...response(published).version,
+                sha256hash: scenario === "npm-pack" ? digest : "b".repeat(64),
+                artifact: { kind: "npm-pack", sha256: "b".repeat(64) },
+              },
+            },
+      );
       clearManagedPluginCatalogCache();
       await prepare();
       expect((await inspect()).overview?.recommendedPrompts).toEqual(localPrompts);
       expect((await inspect()).plugin.clawhubRelease).toBeUndefined();
-      request.mockResolvedValue(response("2.0.0"));
+      request.mockImplementation(async ({ path }) =>
+        path?.endsWith("/versions") ? history : response("2.0.0"),
+      );
       clearManagedPluginCatalogCache();
       await prepare();
       expect((await inspect()).overview?.recommendedPrompts).toEqual(localPrompts);
