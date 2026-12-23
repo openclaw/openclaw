@@ -40,6 +40,7 @@ import type * as AdmittedModule from "./update-command-admitted.js";
 import type * as ConfigModule from "./update-command-config.js";
 import type * as EngineModule from "./update-command-database-engine.js";
 import type * as ImmutableModule from "./update-command-immutable.js";
+import type * as InitializationRunModule from "./update-command-initialization-run.js";
 import type * as InitializationModule from "./update-command-initialization.js";
 import type * as RunModule from "./update-command-run.js";
 import { admitUpdateCommandRun } from "./update-command-run.js";
@@ -150,6 +151,11 @@ vi.mock("./update-command-initialization.js", async (original) => ({
   ...(await original<typeof InitializationModule>()),
   updateStateNeedsInitialization: async () => false,
 }));
+vi.mock("./update-command-initialization-run.js", async (original) => ({
+  ...(await original<typeof InitializationRunModule>()),
+  initializeAndRunUpdate: async (opts: unknown, prepared: { nodeOnlyTrial?: Trial }) =>
+    legacy(opts, prepared),
+}));
 vi.mock("./update-command-admitted.js", async (original) => ({
   ...(await original<typeof AdmittedModule>()),
   runAdmittedUpdate: legacy,
@@ -174,6 +180,8 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.restoreAllMocks();
   await home.restore();
+  vi.unstubAllEnvs();
+  process.exitCode = undefined;
 });
 const options = () => ({ run: { runId: "routing-test", env: process.env } });
 function saveForegroundNodeTarget() {
@@ -195,6 +203,81 @@ async function converted(relativeSlot = "openclaw") {
   await fs.mkdir(path.dirname(slot), { recursive: true });
   await fs.symlink(selected, slot, "junction");
 }
+
+it.each([
+  { name: "explicit release switch", channel: "stable", keep: false },
+  { name: "explicit node-only switch", tag: "1.0.0", nodeOnly: true, keep: false },
+  { name: "plain update", keep: true },
+  { name: "automatic file target", tag: "file:/installed", automatic: true, keep: true },
+  { name: "dry run", channel: "stable", dryRun: true, keep: true },
+  { name: "internal rerun", channel: "stable", internal: true, keep: true },
+  { name: "declined downgrade", channel: "stable", declined: true, keep: true },
+  { name: "failed update", channel: "stable", failed: true, keep: true },
+  { name: "unremovable selector", channel: "stable", blocked: true, keep: true },
+])(
+  "preserves the requested node selection after $name",
+  async ({
+    channel,
+    tag,
+    nodeOnly,
+    automatic,
+    dryRun,
+    internal,
+    declined,
+    failed,
+    blocked,
+    keep,
+  }) => {
+    facts.gateway = !nodeOnly;
+    facts.node = Boolean(nodeOnly);
+    const runtime = path.join(home.home, ".openclaw", "node-runtime");
+    const retained = path.join(runtime, "releases", "beta");
+    await fs.mkdir(retained, { recursive: true });
+    for (const name of ["current.previous", "current"]) {
+      const selector = path.join(runtime, name);
+      if (blocked && name === "current.previous") {
+        await fs.mkdir(selector);
+        await fs.writeFile(path.join(selector, "preserved"), "data");
+      } else {
+        await fs.symlink(retained, selector, process.platform === "win32" ? "junction" : "dir");
+      }
+    }
+    vi.stubEnv("OPENCLAW_UPDATE_AUTO_TARGET", automatic ? "1" : undefined);
+    const warning = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+    (nodeOnly || dryRun ? legacy : release).mockImplementationOnce(async () => {
+      expect(process.env.OPENCLAW_UPDATE_AUTO_TARGET).toBeUndefined();
+      if (declined) {
+        return defaultRuntime.exit(0);
+      }
+      process.exitCode = failed ? 1 : 0;
+    });
+    const updating = updateCommand({ channel, tag, dryRun, ...(internal ? options() : {}) });
+    if (declined) {
+      await expect(updating).rejects.toMatchObject({ name: "ExitError", code: 0 });
+    } else {
+      await updating;
+      expect(process.exitCode).toBe(failed ? 1 : 0);
+    }
+    for (const name of ["current.previous", "current"]) {
+      const selected = fs.lstat(path.join(runtime, name));
+      if (keep) {
+        await expect(selected).resolves.toBeDefined();
+      } else {
+        await expect(selected).rejects.toMatchObject({ code: "ENOENT" });
+      }
+    }
+    expect((await fs.stat(retained)).isDirectory()).toBe(true);
+    if (blocked) {
+      expect(warning).toHaveBeenCalledWith(
+        expect.stringMatching(/^Warning:.*previous version.*retry/s),
+      );
+      expect(await fs.readFile(path.join(runtime, "current.previous", "preserved"), "utf8")).toBe(
+        "data",
+      );
+    }
+    expect(release.mock.lastCall?.[0].operatorEnv?.OPENCLAW_UPDATE_AUTO_TARGET).toBeUndefined();
+  },
+);
 
 it("refuses --tag main on a converted package installation", async () => {
   await converted();

@@ -2,9 +2,8 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
-import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import * as terminal from "../cli/terminal-interactivity.js";
 import type * as UpdateCliShared from "../cli/update-cli/shared.js";
 import * as prompts from "../commands/configure.shared.js";
@@ -18,7 +17,6 @@ import { createUpdateRunRecordFixture } from "../infra/update-run-record.test-su
 import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
 import * as stateDatabaseCache from "../state/openclaw-state-db-cache.js";
-import { createNodeEvalArgs, resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { createTempHomeEnv, type TempHomeEnv } from "../test-utils/temp-home.js";
 import { splitShellArgs } from "../utils/shell-argv.js";
 import { VERSION } from "../version.js";
@@ -723,48 +721,13 @@ it.each(
         "lost-observation",
         "consent-failed",
       ] as const
-    ).map((outcome) => ({
-      storedChannel,
-      outcome,
-      selectionLocked: storedChannel === "stable" && outcome === "succeeded",
-    })),
+    ).map((outcome) => ({ storedChannel, outcome })),
   ),
 )(
-  "persists the correct channel after $outcome (previous=$storedChannel, nodeLocked=$selectionLocked)",
-  async ({ storedChannel, outcome, selectionLocked }) => {
+  "persists the correct channel after $outcome (previous=$storedChannel)",
+  async ({ storedChannel, outcome }) => {
     install.kind = "package";
     await fs.rm(path.join(root, ".git"), { recursive: true });
-    const runtime = path.join(home.home, ".openclaw", "node-runtime");
-    const retained = path.join(runtime, "releases", "2026.12.2-beta.1");
-    await fs.mkdir(retained, { recursive: true });
-    if (selectionLocked) {
-      const holder = spawn(resolveTestNodeExecPath(), [
-        ...createNodeEvalArgs(
-          `import { claimNodeHostRuntimeActivation } from ${JSON.stringify(new URL("../../node-host-launcher.mjs", import.meta.url).href)};
-const release = claimNodeHostRuntimeActivation(process.argv[1]);
-process.stdin.on("end", release).resume();
-process.stdout.write("ready");`,
-        ),
-        runtime,
-      ]);
-      const closed = once(holder, "close");
-      onTestFinished(async () => {
-        holder.stdin.end();
-        await closed;
-      });
-      await awaitGateBeforeSettlement(
-        once(holder.stdout, "data"),
-        closed,
-        "The node activation lock holder exited before acquiring its lock.",
-      );
-    }
-    for (const name of ["current", "current.previous"]) {
-      await fs.symlink(
-        retained,
-        path.join(runtime, name),
-        process.platform === "win32" ? "junction" : "dir",
-      );
-    }
     const configPath = path.join(home.home, "openclaw.json");
     vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
     await fs.writeFile(
@@ -821,18 +784,6 @@ process.stdout.write("ready");`,
     } else {
       await update;
     }
-    if (outcome === "succeeded") {
-      expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
-        expect.objectContaining({ status: "succeeded" }),
-      );
-      expect(process.exitCode).toBe(0);
-      if (selectionLocked) {
-        expect(defaultRuntime.error).toHaveBeenCalledWith(
-          expect.stringMatching(/^Warning:.*previous version.*retry/s),
-        );
-        expect((await fs.stat(path.join(runtime, "activation.lock"))).isFile()).toBe(true);
-      }
-    }
     if (outcome === "local-failed") {
       expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -849,14 +800,6 @@ process.stdout.write("ready");`,
       ...(restore ? storedChannel && { channel: storedChannel } : { channel: "beta" }),
       checkOnStart: false,
     });
-    for (const name of ["current", "current.previous"]) {
-      if (outcome === "succeeded" && !selectionLocked) {
-        await expect(fs.lstat(path.join(runtime, name))).rejects.toMatchObject({ code: "ENOENT" });
-      } else {
-        expect(await fs.realpath(path.join(runtime, name))).toBe(await fs.realpath(retained));
-      }
-    }
-    expect((await fs.stat(retained)).isDirectory()).toBe(true);
   },
 );
 
@@ -1152,18 +1095,20 @@ it.each([
     packageTarget.version = "2000.1.1";
     confirmDowngrade.mockResolvedValueOnce(decision);
     const json = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
-    await runReleaseUpdateCli({
+    const updating = runReleaseUpdateCli({
       json: true,
       restart: false,
       runningRoot: "/tmp/openclaw-package",
       channel: "beta",
       yes,
     });
-    expect(process.exitCode).toBe(code);
     if (yes) {
+      await updating;
+      expect(process.exitCode).toBe(code);
       expect(confirmDowngrade).not.toHaveBeenCalled();
       expect(prepared).toHaveLength(1);
     } else {
+      await expect(updating).rejects.toMatchObject({ name: "ExitError", code });
       expect(createRun).not.toHaveBeenCalled();
       expect(mutateConfig).not.toHaveBeenCalled();
       expect(prepared).toEqual([]);
@@ -1233,7 +1178,7 @@ it.each([
     await fs.mkdir(path.join(resident, "dist"));
     await fs.writeFile(
       path.join(resident, "dist", "entry.js"),
-      `import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(receipt)}, JSON.stringify(process.argv.slice(2))); if (process.argv.includes("--json")) console.log(JSON.stringify({status:"running",runId:"fixture",phase:"activating"}));`,
+      `import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(receipt)}, JSON.stringify({args:process.argv.slice(2),automatic:process.env.OPENCLAW_UPDATE_AUTO_TARGET})); if (process.argv.includes("--json")) console.log(JSON.stringify({status:"running",runId:"fixture",phase:"activating"}));`,
     );
     const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
     const failedBuild = "failedBuild" in scenario ? scenario.failedBuild : undefined;
@@ -1276,11 +1221,9 @@ it.each([
         timeoutMs: 10_000,
       });
       expect(forwarded.code, forwarded.stderr).toBe(0);
-      expect(JSON.parse(await fs.readFile(receipt, "utf8"))).toEqual([
-        "update",
-        "--tag",
-        `file:${frontend}`,
-      ]);
+      expect(JSON.parse(await fs.readFile(receipt, "utf8"))).toEqual({
+        args: ["update", "--tag", `file:${frontend}`],
+      });
       return;
     }
     if (action) {
@@ -1298,7 +1241,9 @@ it.each([
         return;
       }
     } else {
-      await runReleaseUpdateCli({ json: false, restart: true, runningRoot: frontend });
+      await expect(
+        runReleaseUpdateCli({ json: false, restart: true, runningRoot: frontend }),
+      ).rejects.toMatchObject({ name: "ExitError", code: 0 });
     }
     if (pending) {
       await expect(fs.stat(receipt)).rejects.toMatchObject({ code: "ENOENT" });
@@ -1307,7 +1252,8 @@ it.each([
       });
       return;
     }
-    const args: string[] = JSON.parse(await fs.readFile(receipt, "utf8"));
+    const { args, automatic } = JSON.parse(await fs.readFile(receipt, "utf8"));
+    expect(automatic).toBe(target ? "1" : undefined);
     expect(args).toEqual([
       "update",
       ...(target ? ["--tag", `file:${frontend}`] : []),

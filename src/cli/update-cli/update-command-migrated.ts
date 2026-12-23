@@ -31,7 +31,6 @@ import { runUtf8CommandBuffersWithTimeout } from "../../process/exec-runner.js";
 import { runUtf8CommandWithTimeout } from "../../process/exec.js";
 import type { OpenClawSchemaVersions } from "../../state/openclaw-schema-versions.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
-import { reconcileNodeRuntimeSelection } from "../../update/node-runtime-selection.js";
 import { CLI_NAME } from "../cli-name.js";
 import { resolveNodeRunner } from "./shared.js";
 import {
@@ -298,7 +297,6 @@ export async function continueMigratedUpdateInFreshProcess(
       ...handoff,
       params: {
         ...serializable,
-        deferNodeRuntimeSelection: true,
         opts: {
           ...serializableOptions,
           timeout: handoff.timeout.serialized,
@@ -357,10 +355,9 @@ export async function continueMigratedUpdateInFreshProcess(
     } catch (cause) {
       throw new Error(`${unconfirmed}: the worker exited without a readable result.`, { cause });
     }
-    const terminalRunConfirmed = response.terminalRunId === run.runId;
     if (
       (executorFence && response.executorDelegation !== "pid-start-v1") ||
-      (!terminalRunConfirmed &&
+      (response.terminalRunId !== run.runId &&
         !(
           run.completionOwner === "gateway-restart" &&
           run.gatewayRestartRequired === true &&
@@ -414,15 +411,6 @@ export async function continueMigratedUpdateInFreshProcess(
     );
     if (cleanupFailure) {
       throw cleanupFailure;
-    }
-    if (
-      response.exitCode === 0 &&
-      response.result.status === "ok" &&
-      terminalRunConfirmed &&
-      !isUpdateGatewayReadinessPending(response.result)
-    ) {
-      assertCurrent();
-      reconcileNodeRuntimeSelection(params.opts, params.ownedManagedUpdateEnv ?? run.env);
     }
     return { ...finalization, preparedFailure };
   } catch (error) {

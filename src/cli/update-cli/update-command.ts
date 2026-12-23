@@ -1,4 +1,8 @@
+import { rmSync } from "node:fs";
+import path from "node:path";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
+import { resolveStateDir } from "../../config/paths.js";
+import { formatErrorMessage } from "../../infra/errors.js";
 import { prepareGitReleaseLayout } from "../../infra/git-release-paths.js";
 import type { PackageActivationRuntime } from "../../infra/package-update-activation-runtime.types.js";
 import { tryProcessCwd } from "../../infra/safe-cwd.js";
@@ -54,7 +58,22 @@ export async function updateCommand(
   inputOpts: UpdateCommandOptions,
   executorOptions?: UpdateCommandExecutorOptions,
 ): Promise<void> {
-  return await withSystemPackageOwnershipRun(() =>
+  const automaticTarget = process.env.OPENCLAW_UPDATE_AUTO_TARGET === "1";
+  delete process.env.OPENCLAW_UPDATE_AUTO_TARGET;
+  const nodeRuntime =
+    !automaticTarget &&
+    !inputOpts.dryRun &&
+    !inputOpts.run &&
+    !inputOpts.recovery &&
+    !inputOpts.sourceUpdate &&
+    !executorOptions &&
+    !process.env[UPDATE_RUN_ID_ENV] &&
+    process.env.OPENCLAW_UPDATE_RUN_HANDOFF !== "1" &&
+    process.env.OPENCLAW_UPDATE_POST_CORE !== "1" &&
+    (inputOpts.channel || inputOpts.tag || inputOpts.sha)
+      ? path.join(resolveStateDir(), "node-runtime")
+      : undefined;
+  await withSystemPackageOwnershipRun(() =>
     withDeferredDebugProxyCapture(async () => {
       const { tryRunImmutableUpdateCommand } = await import("./update-command-immutable.js");
       if (await tryRunImmutableUpdateCommand(inputOpts)) {
@@ -71,6 +90,17 @@ export async function updateCommand(
       );
     }),
   );
+  if (nodeRuntime && !process.exitCode) {
+    try {
+      for (const name of ["current.previous", "current"]) {
+        rmSync(path.join(nodeRuntime, name), { force: true });
+      }
+    } catch (error) {
+      defaultRuntime.error(
+        `Warning: OpenClaw update completed, but the node may still start its previous version. Resolve this error and retry the same update: ${formatErrorMessage(error)}`,
+      );
+    }
+  }
 }
 
 async function updateCommandWithRuntime(

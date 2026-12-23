@@ -40,14 +40,17 @@ To opt out, set this on the node machine:
 `update.checkOnStart: false` and `OPENCLAW_NO_AUTO_UPDATE=1` also turn node updates off.
 `update.auto.enabled` controls only the Gateway.
 
-Turning automatic updates off keeps the version the node already selected. To switch
-back to stable or choose a version, run `openclaw update --channel stable` or
-`openclaw update --tag <version>` on the node machine, then restart the node. After
-compatibility checks, a successful explicit update makes the next node start use that
-version, even if the package was already current. If a warning says the saved node
-version could not be reset, the update itself completed but the node may still start
-its previous version. Resolve the reported issue and retry the version switch before
-restarting the node.
+Turning automatic updates off or running a plain `openclaw update` keeps the node
+version already selected. To switch it, run `openclaw update --channel stable` or
+`openclaw update --tag <version>` with the node’s state directory selected, then
+restart the node. A successful explicit switch resets the saved node version even
+when the installed package was already current. When upgrading from an older
+OpenClaw version, you may need to run the switch once more.
+
+With `--no-restart`, the saved node version resets once the update is prepared;
+until activation, a restarted node uses the currently installed version. If a warning
+says the node may still start its previous version, the update itself completed.
+Resolve the reported issue and repeat the switch before restarting the node.
 
 ### Update a node now
 

@@ -18,7 +18,6 @@ import { defaultRuntime } from "../../runtime.js";
 import { createNullWriter } from "../../shared/null-writer.js";
 import { classifyUpdateOutcome } from "../../shared/update-outcome-classification.js";
 import { isVerifiedUpdateRollback } from "../../shared/update-outcome.js";
-import { reconcileNodeRuntimeSelection } from "../../update/node-runtime-selection.js";
 import { waitForGatewayHealthyListener } from "../daemon-cli/restart-health-external.js";
 import { DEFAULT_RESTART_HEALTH_DELAY_MS } from "../daemon-cli/restart-health.constants.js";
 import { commitVerifiedUpdatePluginCohort } from "./update-command-cohort.js";
@@ -396,22 +395,6 @@ async function finishSettledUpdate(
       params,
       captured.interruptedResult(finalResult),
     );
-    if (
-      !rolledBack &&
-      !restoreFailure &&
-      !params.deferredMaintenance &&
-      !params.deferNodeRuntimeSelection &&
-      params.opts.run?.gatewayRestartRequired !== true &&
-      !isUpdateGatewayReadinessPending(pendingResult) &&
-      (pendingResult.status === "ok" ||
-        (pendingResult.status === "skipped" && pendingResult.reason === "already-current"))
-    ) {
-      assertCurrent();
-      reconcileNodeRuntimeSelection(
-        params.opts,
-        params.ownedManagedUpdateEnv ?? params.opts.run?.env,
-      );
-    }
     terminalRecord = deferredTerminal
       ? await captureUpdateCommandTerminalRecord(params, pendingResult, assertCurrent)
       : undefined;

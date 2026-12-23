@@ -1,11 +1,9 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { Command } from "commander";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as temporaryState from "../../infra/tmp-openclaw-dir.js";
 import { createRetainedUpdateRecovery } from "../../infra/update-retained-recovery.test-support.js";
@@ -18,7 +16,6 @@ import {
 import { loadUpdateRecovery } from "../../infra/update-run-recovery.js";
 import { defaultRuntime } from "../../runtime.js";
 import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db.js";
-import { createNodeEvalArgs, resolveTestNodeExecPath } from "../../test-utils/node-process.js";
 import { registerMaintenanceCommands } from "../program/register.maintenance.js";
 import { registerCurrentCoreServiceReceiptTests } from "./update-command-current-core-service-receipt.test-support.js";
 import {
@@ -212,108 +209,6 @@ describe("successful update finalization ordering", () => {
     mocks,
   });
   registerServiceInstallationConvergenceTests(() => tempDirs.make("update-install-drift-"), mocks);
-
-  it.each([
-    { name: "already-current channel switch", channel: "stable", current: true, keep: false },
-    { name: "exact version update", tag: "2026.4.24", current: false, keep: false },
-    { name: "update without an explicit target", current: true, keep: true },
-    { name: "failed explicit update", channel: "stable", failed: true, keep: true },
-    { name: "parent-owned finalization", channel: "stable", deferred: true, keep: true },
-    { name: "Gateway-owned restart", channel: "stable", restartPending: true, keep: true },
-    { name: "busy activation lock", channel: "stable", locked: true, keep: true },
-  ])(
-    "reconciles node selection after $name",
-    async ({ channel, tag, current, failed, deferred, restartPending, locked, keep }) => {
-      const stateDir = tempDirs.make("node-update-selection-");
-      const runtime = path.join(stateDir, "node-runtime");
-      const retained = path.join(runtime, "releases", "2026.4.25-beta.1");
-      await fs.mkdir(retained, { recursive: true });
-      if (locked) {
-        const holder = spawn(resolveTestNodeExecPath(), [
-          ...createNodeEvalArgs(
-            `import { claimNodeHostRuntimeActivation } from ${JSON.stringify(new URL("../../../node-host-launcher.mjs", import.meta.url).href)};
-const release = claimNodeHostRuntimeActivation(process.argv[1]);
-process.stdin.on("end", release).resume();
-process.stdout.write("ready");`,
-          ),
-          runtime,
-        ]);
-        const closed = once(holder, "close");
-        onTestFinished(async () => {
-          holder.stdin.end();
-          await closed;
-        });
-        await awaitGateBeforeSettlement(
-          once(holder.stdout, "data"),
-          closed,
-          "The node activation lock holder exited before acquiring its lock.",
-        );
-      }
-      for (const name of ["current", "current.previous"]) {
-        await fs.symlink(
-          retained,
-          path.join(runtime, name),
-          process.platform === "win32" ? "junction" : "dir",
-        );
-      }
-      const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
-      const run = restartPending
-        ? {
-            runId: createUpdateRun({ trigger: "cli" }, { env }).runId,
-            env,
-            completionOwner: "gateway-restart" as const,
-            gatewayRestartRequired: true as const,
-          }
-        : undefined;
-      const result = {
-        status: failed ? ("error" as const) : current ? ("skipped" as const) : ("ok" as const),
-        reason: failed ? "database-schema-preflight" : current ? "already-current" : undefined,
-        mode: "npm" as const,
-        root: stateDir,
-        steps: [],
-        durationMs: 0,
-      };
-      const finishing = finishSuccessfulPackageSwitch(
-        { packageRoot: stateDir, restartEnvironment: env },
-        {
-          opts: { channel, tag, json: true, run },
-          requestedChannel: channel ? "stable" : null,
-          coreAlreadyCurrent: current,
-          deferNodeRuntimeSelection: deferred ? true : undefined,
-          result,
-          shouldRestart: false,
-        },
-      );
-      if (failed) {
-        await expect(finishing).rejects.toMatchObject({
-          result: { status: "error", reason: "database-schema-preflight" },
-        });
-      } else {
-        await finishing;
-      }
-      for (const name of ["current", "current.previous"]) {
-        if (keep) {
-          expect(await fs.realpath(path.join(runtime, name))).toBe(await fs.realpath(retained));
-        } else {
-          await expect(fs.lstat(path.join(runtime, name))).rejects.toMatchObject({
-            code: "ENOENT",
-          });
-        }
-      }
-      expect((await fs.stat(retained)).isDirectory()).toBe(true);
-      if (locked) {
-        expect(mocks.printResult.mock.lastCall?.[0]).toMatchObject({ status: "ok" });
-        expect(defaultRuntime.error).toHaveBeenCalledWith(
-          expect.stringMatching(/^Warning:.*previous version.*retry/s),
-        );
-        expect((await fs.stat(path.join(runtime, "activation.lock"))).isFile()).toBe(true);
-      } else {
-        await expect(fs.lstat(path.join(runtime, "activation.lock"))).rejects.toMatchObject({
-          code: "ENOENT",
-        });
-      }
-    },
-  );
 
   it("refuses same-schema finalization after requester revocation", async () => {
     const { run } = ownLedger();

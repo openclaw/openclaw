@@ -50,7 +50,6 @@ import {
   UnverifiedForegroundUpdateOwnerError,
 } from "./installation-identity.js";
 import { TRIAL_BUDGET_MS } from "./launcher.js";
-import { reconcileNodeRuntimeSelection } from "./node-runtime-selection.js";
 import { PREPARE_DEADLINE_MS, prepareUpdate, writeUpdateChannel } from "./run.js";
 import { readTrial, readUpdateLock, resolvePrefix } from "./store.js";
 import { localGitCommit, resolveTarget, resolveTargetKind } from "./target.js";
@@ -258,6 +257,7 @@ async function delegateInstalledPackageUpdate(
   const preparationJson = Boolean(action && opts.json);
   await releaseOpenClawStateDatabaseCustody();
   const result = await runCommandWithTimeout(argv, {
+    env: installedTarget ? { OPENCLAW_UPDATE_AUTO_TARGET: "1" } : undefined,
     timeoutMs: opts.timeoutMs ?? RUN_DEADLINE_MS,
     stdinFileDescriptor: process.stdin.fd,
     outputCapture: preparationJson ? { stdout: "head", stderr: "discard" } : "discard",
@@ -296,7 +296,7 @@ export async function tryRunSystemServicePackageUpdate(
 export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<void> {
   const startedAt = Date.now();
   if (!opts.firstDevSwitch && (await delegateInstalledPackageUpdate(opts))) {
-    return;
+    return defaultRuntime.exit(process.exitCode ?? 0);
   }
   const deadline: ReleaseUpdateDeadline = {
     at: startedAt + (opts.timeoutMs ?? RUN_DEADLINE_MS),
@@ -353,8 +353,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
               "Downgrade confirmation required.\nDowngrading can break configuration. Re-run in a TTY to confirm.",
             );
           }
-          process.exitCode = decision === "cancelled" ? 0 : 1;
-          return;
+          return defaultRuntime.exit(decision === "cancelled" ? 0 : 1);
         }
       }
     }
@@ -453,12 +452,6 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   } catch (error) {
     recordCliGatewayRunFailure(error, request?.runId);
     throw error;
-  }
-  if (
-    record?.status === "succeeded" ||
-    (record?.status === "skipped" && record.reason === "already-current")
-  ) {
-    reconcileNodeRuntimeSelection(opts);
   }
   if (opts.json) {
     defaultRuntime.writeJson(record ?? { status: "unknown", runId: request?.runId });
