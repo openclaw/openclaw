@@ -1,5 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { Show, createMemo, lazy } from "solid-js";
+import { retryControlUiImport } from "../../../app/stale-chunk-reload.ts";
 import { isInlineImageSource } from "../../../lib/chat/message-extract.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { imageTitle } from "./chat-image-presentation.ts";
@@ -18,9 +19,10 @@ import { readImageOriginalBlob } from "./chat-message-image-open.ts";
 import { isLocalAssistantAttachmentSource } from "./chat-message-local-media.ts";
 import type { ImageBlock, ImageRenderOptions } from "./chat-message-media.ts";
 
-const ChatImageActions = lazy(() => import("./chat-image-actions.tsx"), {
-  export: "ChatImageActions",
-});
+const ChatImageActions = lazy(
+  () => retryControlUiImport(() => import("./chat-image-actions.tsx")),
+  { export: "ChatImageActions" },
+);
 
 export type ImagePresentation = {
   image: ImageBlock;
@@ -152,7 +154,7 @@ export function ImageFrame(props: {
         </span>
       </Show>
       <Show when={!pending() && hasFileActions()}>
-        <ChatLazyBoundary hideError={compact()}>
+        <ChatLazyBoundary hideError>
           <ChatImageActions
             disabled={props.options.mediaReadAllowed === false}
             title={title()}

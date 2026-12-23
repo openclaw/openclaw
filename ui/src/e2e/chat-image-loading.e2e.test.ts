@@ -151,16 +151,23 @@ suite.define(() => {
     },
   );
   it.each([
-    { colorScheme: "light", reducedMotion: "no-preference" },
-    { colorScheme: "dark", reducedMotion: "no-preference" },
-    { colorScheme: "dark", reducedMotion: "reduce" },
+    { colorScheme: "light", reducedMotion: "no-preference", blockActions: false },
+    { colorScheme: "dark", reducedMotion: "no-preference", blockActions: true },
+    { colorScheme: "dark", reducedMotion: "reduce", blockActions: false },
   ] as const)(
     "keeps the themed shimmer and cached image stable ($colorScheme, $reducedMotion)",
-    async ({ colorScheme, reducedMotion }) => {
+    async ({ colorScheme, reducedMotion, blockActions }) => {
       await suite.withPage(
         { colorScheme, reducedMotion, viewport: { width: 1280, height: 900 } },
         async ({ page }) => {
           const ready = createDeferred();
+          let actionsBlocked = false;
+          if (blockActions) {
+            await page.route("**/assets/chat-image-actions-*.js", async (route) => {
+              await route.abort("connectionreset");
+              actionsBlocked = true;
+            });
+          }
           let imageRequests = 0;
           const source = "/api/chat/media/outgoing/agent%3Amain%3Amain/shimmer-proof/full";
           await page.route("**/api/chat/media/outgoing/**", async (route) => {
@@ -234,6 +241,9 @@ suite.define(() => {
             const image = frame.locator("img");
             await image.waitFor({ state: "visible" });
             await image.evaluate((element) => (element as HTMLImageElement).decode());
+            if (blockActions) {
+              await expect.poll(() => actionsBlocked).toBe(true);
+            }
             await waitForChatScrollIdle(page);
             expect(await frame.boundingBox()).toEqual(before);
             expect(await surface.boundingBox()).toEqual(imageBefore);
