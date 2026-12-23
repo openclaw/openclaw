@@ -110,6 +110,7 @@ it.each([true, false])(
       "middle question",
       { waitForReply: true, onNativeInputCommitted },
       () => {},
+      "source-bound",
     );
     assert(queued?.reply);
     if (!early) {
@@ -157,6 +158,7 @@ it.each(["source", "execution"] as const)(
       "middle question",
       { waitForReply: true, abortSignal: source.signal },
       () => {},
+      "source-bound",
     );
     assert(queued?.reply);
     const rejected = expect(queued.reply).rejects.toThrow(
@@ -178,10 +180,13 @@ it("rejects missing native identity without changing generic steering acceptance
     "middle question",
     { waitForReply: true },
     () => {},
+    "source-bound",
   );
   assert(queued?.reply);
   await expect(queued.reply).rejects.toThrow("did not provide native identity");
-  expect(await fixture.injection.queueMessage("ordinary input", {}, () => {})).toBeUndefined();
+  expect(
+    await fixture.injection.queueMessage("ordinary input", {}, () => {}, "source-bound"),
+  ).toBeUndefined();
   fixture.execution.abort();
 });
 
@@ -194,6 +199,7 @@ it("does not borrow an uncorrelated or failed result before execution ends", asy
     "middle question",
     { waitForReply: true },
     () => {},
+    "source-bound",
   );
   assert(queued?.reply);
   fixture.complete({ user_message_uuid: undefined, user_message_uuids: undefined });
@@ -212,6 +218,7 @@ it("accepts singular identity on a terminal result without consuming the origina
     "middle question",
     { waitForReply: true },
     () => {},
+    "source-bound",
   );
   assert(queued?.reply);
   fixture.complete({

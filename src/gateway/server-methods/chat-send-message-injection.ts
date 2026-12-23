@@ -70,7 +70,6 @@ import { buildTimeoutAbortSignal } from "../../utils/fetch-timeout.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
 import { captureAgentJobSession, setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
 import type { ChatImageContent } from "../chat-attachments.js";
-import { prepareTalkAgentConsultTranscript } from "../talk/agent-consult-transcript.js";
 import { broadcastChatError, broadcastChatFinal } from "./chat-broadcast.js";
 import type { ChatSendDiagnostics } from "./chat-send-diagnostics.js";
 import { buildChatSendReplyInjectionText } from "./chat-send-reply-context.js";
@@ -736,15 +735,13 @@ export async function finalizeAcceptedChatSendMessageInjection(params: {
         terminalEntry: params.sourceRef,
         ...(replyText
           ? {
-              message: prepareTalkAgentConsultTranscript(
-                {
-                  role: "assistant",
-                  content: [{ type: "text", text: replyText }],
-                  timestamp: Date.now(),
-                  stopReason: "stop",
-                },
-                replyText,
-              ),
+              suppressDisplay: true as const,
+              message: {
+                role: "assistant",
+                content: [{ type: "text", text: replyText }],
+                timestamp: Date.now(),
+                stopReason: "stop",
+              },
             }
           : {}),
       });

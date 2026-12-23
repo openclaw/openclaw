@@ -1,3 +1,4 @@
+import { createDeferredCore } from "../../shared/deferred.js";
 import type { CliNativeCompletedReply } from "../cli-output-contracts.js";
 
 type NativeInput = { cliSessionId: string; externalId: string };
@@ -19,12 +20,8 @@ export function createCliSteeredReplies(prepareText: (text: string) => string) {
       let identity: NativeInput | undefined;
       const earlyResults: CliNativeCompletedReply[] = [];
       let settled = false;
-      let resolve!: (text: string) => void;
-      let reject!: (error: Error) => void;
-      const reply = new Promise<string>((resolveReply, rejectReply) => {
-        resolve = resolveReply;
-        reject = rejectReply;
-      });
+      const completion = createDeferredCore<string>();
+      const reply = completion.promise;
       void reply.catch(() => {});
       const cleanup = () => {
         observers.delete(observe);
@@ -38,7 +35,7 @@ export function createCliSteeredReplies(prepareText: (text: string) => string) {
         }
         settled = true;
         cleanup();
-        reject(error);
+        completion.reject(error);
       };
       const abortExecution = () =>
         fail(new Error("CLI execution ended before a correlated steered reply was available."));
@@ -63,7 +60,7 @@ export function createCliSteeredReplies(prepareText: (text: string) => string) {
         }
         settled = true;
         cleanup();
-        resolve(result.text);
+        completion.resolve(result.text);
       };
       observers.add(observe);
       executionSignal.addEventListener("abort", abortExecution, { once: true });

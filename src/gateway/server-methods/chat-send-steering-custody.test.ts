@@ -54,6 +54,7 @@ import {
   type SessionControllerMailboxClaim,
 } from "../../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
+import { getRpcSourceForGateway } from "../../sessions/session-controller.rpc-sources.js";
 import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../../state/user-profiles.js";
 import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../talk/agent-consult-tool.js";
@@ -83,9 +84,20 @@ describe("steering input custody", () => {
     const operation = expectDefined(fixture.activeRun, "original reply operation");
     const reply = createDeferred<string>();
     const accepted = createDeferred();
+    const fallback = createDeferred();
+    const failure = createDeferred<never>();
+    void failure.promise.catch(() => {});
     const spokenFinal = createDeferred<Record<string, unknown>>();
     const typedFinal = createDeferred<Record<string, unknown>>();
     const finals: string[] = [];
+    const dispatch = expectDefined(
+      dispatchInboundMessageMock.getMockImplementation(),
+      "fallback dispatcher",
+    );
+    dispatchInboundMessageMock.mockImplementation(async (params) => {
+      fallback.resolve();
+      return dispatch(params);
+    });
     const fingerprint = "steered-voice-tools";
     bindSteeringTools(operation, fingerprint);
     operation.setPhase("running");
@@ -100,14 +112,23 @@ describe("steering input custody", () => {
         isAvailable: () => true,
         queueMessage: async (_text, options, assertCurrent) => {
           assertCurrent();
-          await options?.userTurnTranscriptRecorder?.persistApproved();
+          options?.onQueueAccepted?.(true);
           accepted.resolve();
           return options?.waitForReply ? { reply: reply.promise } : undefined;
         },
       },
     });
     vi.mocked(fixture.context.broadcast).mockImplementation((event, payload) => {
-      if (event !== "chat" || !isRecord(payload) || payload.state !== "final") {
+      if (event !== "chat" || !isRecord(payload)) {
+        return;
+      }
+      if (
+        (payload.runId === "spoken-question" || payload.runId === "typed-question") &&
+        (payload.state === "error" || payload.state === "aborted")
+      ) {
+        failure.reject(new Error(String(payload.errorMessage ?? payload.state)));
+      }
+      if (payload.state !== "final") {
         return;
       }
       if (payload.runId === "spoken-question") {
@@ -127,20 +148,56 @@ describe("steering input custody", () => {
           sourceTool: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
         },
       };
-      await fixture.send(undefined, undefined, talkParams, (request) =>
+      const ack = await fixture.send(undefined, undefined, talkParams, (request) =>
         handleTrustedInternalChatSend(request),
       );
-      await withinTest(accepted.promise, signal);
+      expect(ack).toHaveBeenCalledWith(
+        true,
+        expect.objectContaining({ runId: "spoken-question", status: "started" }),
+        undefined,
+        expect.anything(),
+      );
+      await withinTest(
+        Promise.race([
+          accepted.promise,
+          failure.promise,
+          fallback.promise.then(() => {
+            throw new Error("The voice request used fallback dispatch instead of active steering.");
+          }),
+        ]),
+        signal,
+      );
+      const source = getRpcSourceForGateway(
+        talkParams.idempotencyKey,
+        fixture.context.resolveGatewayContext,
+      );
+      const sourceSettled = source?.input.settlement.promise ?? Promise.resolve();
       reply.resolve("The requested number is forty-two.");
-      expect(await withinTest(spokenFinal.promise, signal)).toMatchObject({
-        message: { content: [{ type: "text", text: "The requested number is forty-two." }] },
+      expect(
+        await withinTest(
+          Promise.race([
+            spokenFinal.promise,
+            failure.promise,
+            sourceSettled.then(() => {
+              throw new Error("The voice source settled without publishing its final frame.");
+            }),
+          ]),
+          signal,
+        ),
+      ).toMatchObject({
+        message: {
+          content: [{ type: "text", text: "The requested number is forty-two." }],
+          openclawDisplayContent: [],
+        },
       });
       expect(operation.result).toBeNull();
       await fixture.send(undefined, undefined, {
         ...fixture.params,
         idempotencyKey: "typed-question",
       });
-      expect(await withinTest(typedFinal.promise, signal)).not.toHaveProperty("message");
+      expect(
+        (await withinTest(Promise.race([typedFinal.promise, failure.promise]), signal)).message,
+      ).toBeUndefined();
       expect(operation.result).toBeNull();
       expect(finals).toEqual(["spoken-question", "typed-question"]);
     } finally {

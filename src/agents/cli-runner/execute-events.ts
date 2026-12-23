@@ -1,5 +1,6 @@
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ObservedToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
+import { prepareCliReplyPayload } from "../../auto-reply/reply/cli-reply-payload.js";
 import { stripMixedSilentReplyTokens } from "../../auto-reply/reply/mixed-silent-reply-tokens.js";
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../../auto-reply/tokens.js";
 import { projectAgentToolActivity } from "../../infra/agent-activity-events.js";
@@ -32,6 +33,7 @@ import type {
   CliToolUseStartDelta,
 } from "../cli-output-contracts.js";
 import { isClaudeForegroundAgentToolName } from "../cli-output-records.js";
+import { sanitizeUserFacingText } from "../embedded-agent-helpers/sanitize-user-facing-text.js";
 import type { ToolSummaryTrace } from "../embedded-agent-runner/types.js";
 import { extractToolErrorMessage, prepareToolResult } from "../embedded-agent-tool-results.js";
 import { runAgentHarnessAfterToolCallHook } from "../harness/hook-helpers.js";
@@ -590,7 +592,11 @@ export function createCliEventHandlers(params: {
     );
   };
   const steeredReplies = createCliSteeredReplies((text) =>
-    params.toolTracking.shouldSuppressAssistantOutput() ? "" : prepareCompletedReplyText(text),
+    params.toolTracking.shouldSuppressAssistantOutput()
+      ? ""
+      : sanitizeUserFacingText(prepareCliReplyPayload(prepareCompletedReplyText(text)).text ?? "", {
+          streaming: true,
+        }),
   );
   const emitCliCompletedReply = (text: string, assistantMessageIndex: number) => {
     if (params.toolTracking.shouldSuppressAssistantOutput()) {

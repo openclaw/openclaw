@@ -101,6 +101,7 @@ type ChatBroadcastParams = {
   agentId?: string;
   notificationRun?: NotificationRunFacts;
   privateDisplay?: { connId: string; message: Record<string, unknown>; deltaText?: string };
+  suppressDisplay?: true;
 };
 
 function broadcastChatPayload(
@@ -129,8 +130,15 @@ type ChatTerminalBroadcastParams = ChatBroadcastParams & {
 
 type ChatFrame = ChatTerminal | { state: "delta"; text: string };
 
-function projectTerminalMessage(state: string, message: Record<string, unknown> | undefined) {
+function projectTerminalMessage(
+  state: string,
+  message: Record<string, unknown> | undefined,
+  suppressDisplay?: true,
+) {
   const projected = projectChatDisplayMessage(message);
+  if (projected && suppressDisplay) {
+    return { ...projected, [ASSISTANT_DISPLAY_CONTENT_FIELD]: [] };
+  }
   return state === "aborted" && projected && message && ASSISTANT_DISPLAY_CONTENT_FIELD in message
     ? { ...projected, [ASSISTANT_DISPLAY_CONTENT_FIELD]: projected.content }
     : projected;
@@ -161,7 +169,7 @@ function broadcastChatFrame(
       : params.state !== "error"
         ? {
             state: params.state,
-            message: projectTerminalMessage(params.state, params.message),
+            message: projectTerminalMessage(params.state, params.message, params.suppressDisplay),
             ...(params.stopReason ? { stopReason: params.stopReason } : {}),
           }
         : {
