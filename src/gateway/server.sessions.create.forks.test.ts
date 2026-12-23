@@ -35,7 +35,6 @@ import {
   requireNonEmptyString,
 } from "./server.sessions.create.test-support.js";
 import { gatewayConnect } from "./server/client-fixtures.test-support.js";
-import { gatewayConnect } from "./server/client-fixtures.test-support.js";
 import type { GatewaySessionCommitResult } from "./session-create-service.types.js";
 import { agentDiscoveryMock, testState, writeSessionStore } from "./test-helpers.js";
 import { createClaudeCliRegistrationFixture } from "./test-helpers.plugin-registry.js";
@@ -841,7 +840,7 @@ test("sessions.create keeps explicit fork settings and validates the inherited m
     { key: existingTargetKey, parentSessionKey: wideParentKey, contextWindow: "1m" },
     {
       client: {
-        connect: gatewayConnect(["operator.admin"], { id: "openclaw-cli", mode: "cli" }),
+        connect: gatewayConnect(["operator.admin"]),
       },
     },
   );
