@@ -25,10 +25,17 @@ struct ChatMentionPick: Equatable, Sendable {
             let end = start + pick.token.utf16.count
             let mention = OpenClawChatHumanMention(profileId: pick.profileID, start: start, end: end)
             guard ChatHumanMentions.isValid(mention, in: units, after: previousEnd),
-                  units[start..<end].elementsEqual(pick.token.utf16) else { return nil }
+                  units[start..<end].elementsEqual(pick.token.utf16),
+                  !self.continuesName(units[end...]) else { return nil }
             previousEnd = end
             return mention
         }
+    }
+
+    /// ui/src/lib/chat/human-mentions.ts `updateHumanMentions`: "@Sam" edited into "@Samson" names nobody.
+    private static func continuesName(_ rest: ArraySlice<UInt16>) -> Bool {
+        guard let next = String(decoding: rest.prefix(2), as: UTF16.self).unicodeScalars.first else { return false }
+        return CharacterSet.alphanumerics.contains(next) || next == "_" || next == "-"
     }
 }
 

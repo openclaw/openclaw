@@ -176,6 +176,9 @@ extension UITextView {
         let mentions = ChatMentionPick.mentions(in: draft.text, picks: draft.picks)
         guard mentions.count != draft.picks.count else { return draft }
         let starts = Set(mentions.map(\.start))
+        let picks = draft.picks.filter { starts.contains($0.start) }
+        // Replacing text now would end an input method's composition; its commit reports again.
+        guard self.markedTextRange == nil else { return (draft.text, picks) }
         var removedUnits = 0
         var selection = self.selectedRange
         for pick in draft.picks {
@@ -194,7 +197,7 @@ extension UITextView {
             }
         }
         self.selectedRange = selection
-        return (draft.text, draft.picks.filter { starts.contains($0.start) })
+        return (draft.text, picks)
     }
 }
 

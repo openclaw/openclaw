@@ -86,6 +86,20 @@ struct ChatMentionPickerTests {
         #expect(field.selectedRange == NSRange(location: 3, length: 0))
     }
 
+    @Test @MainActor func `typing onto the end of a name removes only that chip`() {
+        let field = ChatComposerTextViewIOSFactory.makeConfiguredTextView()
+        let first = ChatMentionPick(profileID: "one", name: "Sam", start: 4)
+        let second = ChatMentionPick(profileID: "two", name: "Sam", start: 9)
+        field.applyDraftText("ask @Sam @Sam", picks: [first, second])
+        field.selectedRange = NSRange(location: 5, length: 0)
+        field.insertText("son")
+        let draft = field.validatedMentionDraft()
+        #expect(draft.text == "ask @Samson @Sam")
+        #expect(draft.picks == [second.shifted(by: 3)])
+        #expect(field.textStorage.string == "ask @Samson \u{FFFC}")
+        #expect(field.selectedRange == NSRange(location: 11, length: 0))
+    }
+
     @Test @MainActor func `plain history has no recipients and cancelling restores the pick`() {
         let model = OpenClawChatViewModel(
             sessionKey: "agent:main:notes", transport: LocalFixtureChatTransport(fixture: .appScreenshots))
