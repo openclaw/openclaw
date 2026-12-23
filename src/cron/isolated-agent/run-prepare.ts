@@ -690,9 +690,8 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
             workspaceDir,
             cwd: selectedWorkspace.cwd,
             workspaceLease,
-            commandBody: selectedWorkspace.notice
-              ? `${selectedWorkspace.notice}\n\n${commandBody}`
-              : commandBody,
+            commandBody,
+            workspaceNotice: selectedWorkspace.notice,
             inputProvenance:
               agentPayload && !isExternalHook
                 ? ({
