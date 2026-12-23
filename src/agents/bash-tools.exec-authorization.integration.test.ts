@@ -372,6 +372,22 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     },
   );
 
+  it("keeps the Gateway work limit ahead of inline review", async () => {
+    const exec = createExecTool({
+      host: "gateway",
+      mode: "full",
+      strictInlineEval: true,
+      nonInteractiveApproval: true,
+      cwd: root,
+    });
+    await expect(
+      exec.execute("limit", {
+        command: `node -p 17; bash -c 'bash -c "command bash -c true"'`,
+      }),
+    ).rejects.toThrow("command explanation work limit");
+    expect(boundary.spawn).not.toHaveBeenCalled();
+  });
+
   it.each([
     "RANDOM=2 && node -e 0",
     "HOME=${missing:-$(node -e 0)}; true",
@@ -385,6 +401,8 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     "x=local; f() { :; }; export -f f; f() { node -e 0; }; bash -c f",
     'x=f; f() { node -e 0; }; export -f "$x"; bash -c f',
     "x=local; f() { node -e 0; }; export -f f; if false; then export -nf f; fi; bash -c f",
+    "x=local; f() { node -p 17; }; export -f f; exec bash -c f",
+    'x=local; set -e; readonly y=1; trap "node -p 17" EXIT; unset y; trap - EXIT',
     'x=local; trap "node -p 17" EXIT; exit 0; trap - EXIT',
     "x=local; f() { node -p 17; }; export -f f; command bash -c f",
     "x=local; f() { node -e 0; }; trap f EXIT",
@@ -471,6 +489,9 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     "f() { node -e 0; }; export -f f; bash -c true",
     'flag=-f; true() { node -e 0; }; export "$flag" true; export -nf true; bash -c true',
     'f() { node -e 0; }; trap f EXIT; for i in "${1:-ok}"; do :; done; trap - EXIT',
+    "x=local; true() { node -p 17; }; export -f true; exec -c bash -c true",
+    'x=local; set -e; y=1; trap "node -p 17" EXIT; unset y; trap - EXIT',
+    'x=local; set -e; readonly y=1; trap "node -p 17" EXIT; set +e; unset y; trap - EXIT',
     'x=local; trap "node -p 17" EXIT; trap - EXIT',
     "x=local; f() { node -p 17; }; export -f f; command bash -c true",
     "f() { node -e 0; }; trap f EXIT; trap - EXIT",

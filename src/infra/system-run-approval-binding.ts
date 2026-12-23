@@ -303,9 +303,16 @@ const SHELL_CWD_MUTATORS = new Set(["cd", "chdir", "popd", "pushd"]);
 const SHELL_BUILTIN_DISPATCHERS = new Set(["builtin", "command"]);
 
 function bindingCommand(segment: ExecCommandSegment): BindingCommand {
-  return segment.shellBinding === "program" && segment.resolution?.effectiveArgv
-    ? { argv: segment.resolution.effectiveArgv }
-    : segment;
+  const argv = segment.resolution?.effectiveArgv;
+  if (segment.shellBinding !== "program" || !argv) {
+    return segment;
+  }
+  const offset = segment.argv.length - argv.length;
+  return {
+    argv,
+    firstExpansion:
+      segment.firstExpansion === undefined ? undefined : segment.firstExpansion - offset,
+  };
 }
 
 async function resolveCompoundLoginPayload(

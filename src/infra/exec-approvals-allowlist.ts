@@ -6,7 +6,6 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { isInterpreterLikeAllowlistPattern } from "./command-analysis/inline-eval.js";
 import { detectInlineEvalArgv } from "./command-analysis/risks.js";
-import { explainShellCommand } from "./command-explainer/extract.js";
 import {
   isDispatchWrapperExecutable,
   resolveDispatchWrapperTrustPlan,
@@ -31,7 +30,6 @@ import {
 import type { AllowAlwaysPattern, ExecAllowlistEntry } from "./exec-approvals.types.js";
 import {
   canUseReusableWrapperPayloadCandidates,
-  commandSegmentFromStep,
   resolveShellScriptPath,
   isPathScopedExecutableToken,
   planShellAuthorization,
@@ -75,26 +73,6 @@ import { analyzeWindowsShellCommand } from "./windows-shell-command.js";
 
 function hasShellLineContinuation(command: string): boolean {
   return /\\(?:\r\n|\n|\r)/.test(command);
-}
-
-async function explainShellPolicySegments(params: {
-  command: string;
-  shellArgv?: readonly string[];
-  cwd?: string;
-  env?: NodeJS.ProcessEnv;
-  platform?: string | null;
-}): Promise<ExecCommandSegment[]> {
-  try {
-    const explanation = await explainShellCommand(params.command, params);
-    const steps = [...explanation.topLevelCommands, ...explanation.nestedCommands];
-    const segments: ExecCommandSegment[] = [];
-    for (const step of steps) {
-      segments.push(await commandSegmentFromStep(step, params));
-    }
-    return segments;
-  } catch {
-    return [];
-  }
 }
 
 export function resolveSafeBins(entries?: readonly string[] | null): Set<string> {
@@ -1184,7 +1162,7 @@ export async function evaluateShellAllowlistWithAuthorization(
       analysisOk: false,
       uncertainCwd: true,
       ...emptyExecAllowlistEvaluation(),
-      segments: await explainShellPolicySegments({ ...params }),
+      segments: Array.isArray(authorizationPlan.inspection) ? authorizationPlan.inspection : [],
       authorizationPlan,
     };
   }

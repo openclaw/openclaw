@@ -389,7 +389,12 @@ async function evaluateSystemRunPolicyPhase(
   const strictInlineEval =
     agentExec?.strictInlineEval === true || cfg.tools?.exec?.strictInlineEval === true;
   const inspectionSegments = segmentsForInspection(segments);
-  const inlineEvalHit = strictInlineEval ? detectInlineEvalInSegments(segments) : null;
+  const plan = allowlistEvaluation.authorizationPlan;
+  const inlineEvalHit = !strictInlineEval
+    ? null
+    : plan && !plan.ok && plan.inspection === "work-limit"
+      ? "a shell command exceeding the inspection limit"
+      : detectInlineEvalInSegments(segments);
   const isWindows = process.platform === "win32";
   const cmdDetectionArgv = resolveShellWrapperTransportArgv(parsed.argv) ?? parsed.argv;
   const cmdBase = normalizeLowercaseStringOrEmpty(
@@ -436,7 +441,7 @@ async function evaluateSystemRunPolicyPhase(
   if (strictInlineEvalRequiresApproval) {
     return parsed.deny(
       `SYSTEM_RUN_DENIED: approval required (` +
-        `${describeInterpreterInlineEval(inlineEvalHit)} requires explicit approval in strictInlineEval mode)`,
+        `${typeof inlineEvalHit === "string" ? inlineEvalHit : describeInterpreterInlineEval(inlineEvalHit)} requires explicit approval in strictInlineEval mode)`,
     );
   }
 

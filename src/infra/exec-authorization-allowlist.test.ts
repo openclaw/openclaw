@@ -159,6 +159,24 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     expect((await evaluate("sed -f ./rules input", options)).allowlistSatisfied).toBe(false);
   });
 
+  it.each([
+    ["setopt ALLEXPORT", false],
+    ["setopt nounset all_export", false],
+    ["unsetopt noallexport", false],
+    ["setopt ALLEXPORT; unsetopt ALLEXPORT", true],
+    ["setopt ALLEXPORT; setopt NO_ALL_EXPORT", true],
+  ] as const)("checks Zsh child startup after %s", async (options, allowed) => {
+    const cwd = makeExecApprovalsTempDir();
+    const zsh = makeExecutable(cwd, "zsh");
+    const result = await evaluate(`zsh -fc '${options}; BASH_ENV=./startup; /bin/bash -c true'`, {
+      cwd,
+      env: makePathEnv(cwd),
+      autoAllowSkills: true,
+      skillBins: [{ name: "zsh", resolvedPath: zsh }],
+    });
+    expect(result.allowlistSatisfied).toBe(allowed);
+  });
+
   it("matches and saves only fixed script names after a local assignment", async () => {
     const cwd = makeExecApprovalsTempDir();
     const env = makePathEnv(cwd);

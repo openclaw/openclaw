@@ -264,7 +264,7 @@ export function resolveCommandBuiltinTargetIndex(argv: string[], from: number): 
   return null;
 }
 
-function resolveOptionCarrierArgv(argv: string[]): string[] | null {
+export function resolveOptionCarrier(argv: string[]) {
   const executable = normalizeExecutableToken(argv[0] ?? "");
   const profile: readonly [ReadonlySet<string>, ReadonlySet<string>, ReadonlySet<string>?] | null =
     executable === "sudo"
@@ -278,12 +278,15 @@ function resolveOptionCarrierArgv(argv: string[]): string[] | null {
     return null;
   }
   const [standaloneOptions, optionsWithValue, nonExecutingOptions] = profile;
+  let clearsEnvironment = false;
   for (let index = 1; index < argv.length; index += 1) {
     const token = argv[index] ?? "";
     if (token === "--" || !token.startsWith("-")) {
       const commandArgv = argv.slice(token === "--" ? index + 1 : index);
       if (executable !== "sudo") {
-        return executable === "exec" || commandArgv.length > 0 ? commandArgv : null;
+        return executable === "exec" || commandArgv.length > 0
+          ? { argv: commandArgv, clearsEnvironment }
+          : null;
       }
       let assignmentIndex = 0;
       while (
@@ -292,7 +295,9 @@ function resolveOptionCarrierArgv(argv: string[]): string[] | null {
       ) {
         assignmentIndex += 1;
       }
-      return assignmentIndex < commandArgv.length ? commandArgv.slice(assignmentIndex) : null;
+      return assignmentIndex < commandArgv.length
+        ? { argv: commandArgv.slice(assignmentIndex), clearsEnvironment }
+        : null;
     }
     const option = parseCarrierOptionToken(
       token,
@@ -303,6 +308,7 @@ function resolveOptionCarrierArgv(argv: string[]): string[] | null {
     if (!option) {
       return null;
     }
+    clearsEnvironment ||= executable === "exec" && option.some((entry) => entry.name === "-c");
     if (option.some((entry) => optionsWithValue.has(entry.name) && !entry.hasInlineValue)) {
       index += 1;
     }
@@ -323,7 +329,7 @@ export function resolveCarrierCommandArgv(argv: string[]): string[] | null {
     case "sudo":
     case "doas":
     case "exec":
-      return resolveOptionCarrierArgv(argv);
+      return resolveOptionCarrier(argv)?.argv ?? null;
     default:
       return null;
   }

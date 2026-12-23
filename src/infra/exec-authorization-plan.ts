@@ -3,7 +3,10 @@ import path from "node:path";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { resolveProgramFile } from "./command-analysis/inline-eval.js";
 import { detectInlineEvalInSegments } from "./command-analysis/risks.js";
-import { explainShellCommand } from "./command-explainer/extract.js";
+import {
+  CommandExplanationWorkLimitError,
+  explainShellCommand,
+} from "./command-explainer/extract.js";
 import type {
   CommandExplanation,
   CommandOperator,
@@ -86,6 +89,7 @@ export type ExecAuthorizationPlan =
       dialect: ExecAuthorizationDialect;
       originalCommand: string;
       reason: string;
+      inspection?: ExecCommandSegment[] | "work-limit";
       groups: [];
       operators: [];
     };
@@ -156,7 +160,7 @@ export async function resolveShellScriptPath(
   return path.resolve(base, token);
 }
 
-export async function commandSegmentFromStep(
+async function commandSegmentFromStep(
   step: CommandStep,
   context: PlanningContext,
 ): Promise<ExecCommandSegment> {
@@ -272,6 +276,7 @@ export async function commandSegmentFromStep(
     segment.shellBinding = "program";
   }
   if (assignment) {
+    const verifiedDispatch = chain || segment.shellBinding === "program";
     if (assignment.path && !chain?.every(([program]) => program?.startsWith("/"))) {
       segment.shellBinding = "changed-path";
     } else if (
@@ -281,13 +286,10 @@ export async function commandSegmentFromStep(
         (shell === "zsh"
           ? !(argv[1] === "-f" && argv[2] && !/^[+-]/u.test(argv[2]))
           : hasPosixLoginStartupBeforeScript(argv))) ||
-      (!chain &&
-        !(
-          assignment.kind === "inert" &&
-          (segment.shellBinding === "program" || isLoginShell(step.argv))
-        )) ||
+      (!verifiedDispatch &&
+        !(assignment.kind === "inert" && expansion < 0 && isLoginShell(step.argv))) ||
       (step.pipeInput && shellWrapperExecutable) ||
-      (expansion !== -1 && (assignment.kind !== "inert" || !chain))
+      (expansion !== -1 && assignment.kind !== "inert")
     ) {
       segment.shellBinding = "unverified";
     } else if (expansion > 0) {
@@ -683,12 +685,14 @@ function unanalyzablePlan(params: {
   dialect: ExecAuthorizationDialect;
   command: string;
   reason: string;
+  inspection?: ExecCommandSegment[] | "work-limit";
 }): ExecAuthorizationPlan {
   return {
     ok: false,
     dialect: params.dialect,
     originalCommand: params.command,
     reason: params.reason,
+    inspection: params.inspection,
     groups: [],
     operators: [],
   };
@@ -699,6 +703,34 @@ async function planFromExplanation(params: {
   explanation: CommandExplanation;
   context: PlanningContext;
 }): Promise<ExecAuthorizationPlan> {
+  const blockingRisk = hasBlockingRisk(params.explanation);
+  const [topLevelStep] = params.explanation.topLevelCommands;
+  const canFallBackToExactWrapper =
+    params.explanation.topLevelCommands.length === 1 &&
+    Boolean(
+      topLevelStep &&
+      shellWrapperRiskForStep(topLevelStep, params.explanation.risks) &&
+      !params.explanation.shapes.includes("top-level-special-assignment") &&
+      !findUnanalyzableRisk(params.explanation, topLevelStep),
+    );
+  if (!params.explanation.ok || !topLevelStep || (blockingRisk && !canFallBackToExactWrapper)) {
+    const inspection: ExecCommandSegment[] = [];
+    for (const step of [
+      ...params.explanation.topLevelCommands,
+      ...params.explanation.nestedCommands,
+    ]) {
+      inspection.push(await commandSegmentFromStep(step, params.context));
+    }
+    return unanalyzablePlan({
+      dialect: "posix-shell",
+      command: params.command,
+      reason:
+        blockingRisk ??
+        (params.explanation.ok ? "no commands to authorize" : "unable to parse command"),
+      inspection,
+    });
+  }
+
   const topLevelSteps: CommandStepWithSegment[] = [];
   const wrappers = new Map<string, { root: ExecCommandSegment; parent: ExecCommandSegment }>();
   for (const step of params.explanation.topLevelCommands) {
@@ -740,24 +772,6 @@ async function planFromExplanation(params: {
       }
     }
   }
-  const blockingRisk = hasBlockingRisk(params.explanation);
-  const topLevelStep = topLevelSteps[0]?.step;
-  const canFallBackToExactWrapper =
-    topLevelSteps.length === 1 &&
-    Boolean(
-      topLevelStep &&
-      shellWrapperRiskForStep(topLevelStep, params.explanation.risks) &&
-      !params.explanation.shapes.includes("top-level-special-assignment") &&
-      !findUnanalyzableRisk(params.explanation, topLevelStep),
-    );
-  if (!params.explanation.ok || (blockingRisk && !canFallBackToExactWrapper)) {
-    return unanalyzablePlan({
-      dialect: "posix-shell",
-      command: params.command,
-      reason: blockingRisk ?? "unable to parse command",
-    });
-  }
-
   const payloadPlan = await wrapperPayloadPlan({
     context: params.context,
     allowNestedPayload: !blockingRisk,
@@ -777,13 +791,6 @@ async function planFromExplanation(params: {
       transport: { kind: "direct" },
       risks: params.explanation.risks,
     });
-  if (groups.length === 0) {
-    return unanalyzablePlan({
-      dialect: "posix-shell",
-      command: params.command,
-      reason: "no commands to authorize",
-    });
-  }
   return {
     ok: true,
     dialect: "posix-shell",
@@ -820,6 +827,7 @@ export async function planShellAuthorization(params: {
       dialect: "posix-shell",
       command: params.command,
       reason: error instanceof Error ? error.message : "unable to parse command",
+      inspection: error instanceof CommandExplanationWorkLimitError ? "work-limit" : undefined,
     });
   }
 }

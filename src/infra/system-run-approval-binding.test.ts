@@ -412,6 +412,8 @@ describe("mutable file operand binding", () => {
     ["gawk", "-p -f ./rules.awk input.txt", "rules.awk"],
     ["gawk", "-pe -f ./rules.awk input.txt", "rules.awk"],
     ["gawk", "-f './[ab].awk' input.txt", "[ab].awk"],
+    ["sed", "-f ./rules.sed -- *.txt", "rules.sed", "x=local; command "],
+    ["sed", "-f ./rules.sed -- *.txt", "rules.sed", "x=local; exec "],
     ["sed", "-f ./rules.sed -- *.txt", "rules.sed", "x=local; /usr/bin/env "],
     ["sed", "-f ./rules.sed -- *.txt", "rules.sed", "x=local; "],
     ["python3", "-W ' ignore ' task.py", "task.py"],

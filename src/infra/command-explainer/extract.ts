@@ -6,7 +6,11 @@ import {
   detectInlineEvalArgv,
   detectShellWrapperThroughCarrierArgv,
 } from "../command-analysis/risks.js";
-import { resolveCommandBuiltinTargetIndex, SOURCE_EXECUTABLES } from "../command-carriers.js";
+import {
+  resolveCommandBuiltinTargetIndex,
+  resolveOptionCarrier,
+  SOURCE_EXECUTABLES,
+} from "../command-carriers.js";
 import { normalizeExecutableToken } from "../exec-wrapper-resolution.js";
 import {
   isDangerousHostInheritedEnvVarName,
@@ -94,7 +98,11 @@ type ShellAttributes = ShellOptions & {
 type FunctionAction =
   | { expansionFailure: "required" | "nounset" }
   | {
-      update: (shell: ShellAttributes, conditional: boolean, locals?: FunctionLocals) => void;
+      update: (
+        shell: ShellAttributes,
+        conditional: boolean,
+        locals?: FunctionLocals,
+      ) => void | boolean;
       builtin?: string;
       conditional: boolean;
     }
@@ -496,7 +504,7 @@ function recordDeclaration(
     }
     const effect = assignmentEffect(name, owner);
     const type = previous?.type === "reference" ? previous.type : (attribute ?? previous?.type);
-    if (!effect && !type && !isArray) {
+    if (!effect && !type && !isArray && !readOnly) {
       continue;
     }
     const wasExported = previous?.exported ?? inheritedExport(name, state);
@@ -516,6 +524,7 @@ function recordDeclaration(
       }
     }
     const written = token.includes("=");
+    const immutable = readOnly || previous?.readOnly;
     if (type) {
       const evaluates =
         type === "integer"
@@ -524,11 +533,11 @@ function recordDeclaration(
       if (wrapper && (effect || (written && evaluates) || (type === "reference" && enabled))) {
         wrapper.assignment = "opaque";
       }
-      variables.set(name, { ...previous, type, array: isArray });
+      variables.set(name, { ...previous, type, array: isArray, readOnly: immutable });
       continue;
     }
     if (!effect) {
-      variables.set(name, { array: true });
+      variables.set(name, { array: isArray, readOnly: immutable });
       continue;
     }
     const exported = enabled ?? (wasExported || (written && shell.autoExport));
@@ -540,7 +549,7 @@ function recordDeclaration(
       array: isArray,
       exported: exported || (conditional && wasExported),
       written: written || previous?.written,
-      readOnly: readOnly || previous?.readOnly,
+      readOnly: immutable,
     });
   }
 }
@@ -599,6 +608,22 @@ function shoptSetArguments(args: string[]) {
     );
 }
 
+function zshSetArguments(args: string[], set: boolean) {
+  return args.flatMap((arg) => {
+    if (/^[+-]/u.test(arg)) {
+      return arg === "--" || arg === "-o"
+        ? []
+        : [(arg.startsWith("-") === set ? "-" : "+") + arg.slice(1)];
+    }
+    const option = arg.replaceAll("_", "").toLowerCase();
+    if (option === "unset") {
+      return [set ? "+o" : "-o", "nounset"];
+    }
+    const negative = option.startsWith("no") && option !== "nounset";
+    return [set !== negative ? "-o" : "+o", negative ? option.slice(2) : option];
+  });
+}
+
 function hasDynamicOption(parsed: CommandArgv, index: number, shell?: string) {
   const first = parsed.dynamicArguments[0];
   if (!first || first.node.type === "variable_assignment") {
@@ -606,7 +631,7 @@ function hasDynamicOption(parsed: CommandArgv, index: number, shell?: string) {
   }
   const dynamic = parsed.arguments.indexOf(first);
   const builtin = parsed.argv[index];
-  if (builtin === "shopt") {
+  if (builtin === "shopt" || builtin === "setopt" || builtin === "unsetopt") {
     return dynamic >= index;
   }
   for (let i = index; i < dynamic;) {
@@ -680,11 +705,13 @@ function recordStandaloneAssignment(
   const parentType = node.parent?.type;
   const wrapper = state.outerWrapper;
   if (parentType === "command" || parentType === "declaration_command") {
-    if (parentType === "command" && wrapper && state.assignmentContext) {
+    if (parentType === "command" && wrapper) {
       calls.push({
         conditional,
         update() {
-          wrapper.assignment = "opaque";
+          if (state.assignmentContext || output.assignmentScopes.has(state.parentCommandId)) {
+            wrapper.assignment = "opaque";
+          }
         },
       });
     }
@@ -905,7 +932,12 @@ function payloadBaseFromArguments(
   return null;
 }
 
-type WrapperPayload = { command: string; shellArgv: readonly string[]; spanBase: SpanBase };
+type WrapperPayload = {
+  command: string;
+  shellArgv: readonly string[];
+  spanBase: SpanBase;
+  clearsEnvironment?: boolean;
+};
 
 function recordCommandRisks(
   parsed: CommandArgv,
@@ -937,7 +969,9 @@ function recordCommandRisks(
     });
   }
 
-  const shellArgv = target ? argv.slice(target) : argv;
+  const invocation = target ? argv.slice(target) : argv;
+  const exec = invocation[0] === "exec" ? resolveOptionCarrier(invocation) : null;
+  const shellArgv = exec?.argv ?? invocation;
   const shellWrapper = extractShellWrapperCommand(shellArgv);
   const shellWrapperPayload = shellWrapper.command ?? extractShellWrapperInlineCommand(shellArgv);
   let wrapperPayload: WrapperPayload | null = null;
@@ -954,6 +988,7 @@ function recordCommandRisks(
         wrapperPayload = {
           command: shellWrapperPayload,
           shellArgv: transportArgv,
+          clearsEnvironment: exec?.clearsEnvironment,
           spanBase,
         };
       }
@@ -1067,15 +1102,19 @@ function visitNode(
     node.namedChildren.every((child) => child.type === "variable_name" || child.text === "-v")
   ) {
     for (const child of node.namedChildren) {
-      if (child.type === "variable_name" && isHostExecutionEnvVarName(child.text)) {
+      if (child.type === "variable_name") {
         const name = child.text;
         calls.push({
           conditional,
           builtin: "unset",
           update(shell, uncertain) {
-            if (!uncertain && !variableState(shell, name)?.readOnly) {
+            if (variableState(shell, name)?.readOnly) {
+              return true;
+            }
+            if (!uncertain && isHostExecutionEnvVarName(name)) {
               shell.variables.set(name, { exported: false });
             }
+            return false;
           },
         });
       }
@@ -1136,6 +1175,7 @@ function visitNode(
           index = next;
         }
         const builtin = step.argv[index];
+        const shellName = normalizeExecutableToken(state.shellArgv[0] ?? "");
         if (
           builtin === "export" ||
           builtin === "declare" ||
@@ -1151,16 +1191,20 @@ function visitNode(
               recordDeclaration(step.argv, index, risks, shell, uncertain, locals, state, output);
             },
           });
-        } else if (builtin === "set" || builtin === "shopt") {
-          const dynamicOption = hasDynamicOption(
-            parsed,
-            index,
-            normalizeExecutableToken(state.shellArgv[0] ?? ""),
-          );
+        } else if (
+          builtin === "set" ||
+          builtin === "shopt" ||
+          (shellName === "zsh" && (builtin === "setopt" || builtin === "unsetopt"))
+        ) {
+          const dynamicOption = hasDynamicOption(parsed, index, shellName);
           const args = step.argv.slice(index + 1);
           const options = [
             state.shellArgv[0] ?? "",
-            ...(builtin === "set" ? args : shoptSetArguments(args)),
+            ...(builtin === "set"
+              ? args
+              : builtin === "shopt"
+                ? shoptSetArguments(args)
+                : zshSetArguments(args, builtin === "setopt")),
           ];
           calls.push({
             conditional,
@@ -1238,7 +1282,8 @@ function visitNode(
                 body: actions,
                 options: {
                   ...resolvePosixShellOptions(wrapperPayload.shellArgv),
-                  importsFunctions: child === "bash" || child === "sh",
+                  importsFunctions:
+                    !wrapperPayload.clearsEnvironment && (child === "bash" || child === "sh"),
                 },
               });
             }
@@ -1381,8 +1426,15 @@ function applyShellActions(
     const conditional = frame.conditional || Boolean(action.conditional);
     if ("update" in action) {
       const shadowed = action.builtin !== undefined && definitions.has(action.builtin);
-      action.update(scope, conditional || shadowed, (frame.enclosing ?? frame).locals);
+      const failed = action.update(
+        scope,
+        conditional || shadowed,
+        (frame.enclosing ?? frame).locals,
+      );
       inspected.clear();
+      if (failed && scope.errexit && scope.traps.has("EXIT")) {
+        inspectTrap(scope, scope.traps.get("EXIT"), loop);
+      }
     } else if ("step" in action) {
       if (action.step && variableState(scope, "AWKPATH")?.exported) {
         action.step.changedAwkPath = true;
