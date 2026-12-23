@@ -493,6 +493,7 @@ async function readMatchingActivityPages(options: {
 
 export function createSessionsHistoryTool(opts?: {
   historyAfter?: (key: string) => number | undefined;
+  recoveryExhausted?: (key: string, offset: number) => void;
   recoverBoundary?: (key: string, offset: number) => boolean;
   agentSessionKey?: string;
   sessionReadScopeKey?: string;
@@ -805,13 +806,25 @@ export function createSessionsHistoryTool(opts?: {
               ...(olderCursor ? { olderCursor } : {}),
               ...(page.newerCursor ? { newerCursor: page.newerCursor } : {}),
             };
+            const historyResult = () => {
+              if (
+                payload.contentTruncated &&
+                conversationOnly &&
+                pageLimit === 1 &&
+                maxChars === 64_000 &&
+                pageOffset !== undefined
+              ) {
+                opts?.recoveryExhausted?.(displayKey, pageOffset);
+              }
+              return jsonResult(payload);
+            };
             const bytes = measureHistoryPayload(payload, view === "files");
             const pendingBytes = pending ? jsonUtf8Bytes(pending.pendingInputs) : 0;
             if (
               bytes <= SESSIONS_HISTORY_MAX_BYTES &&
               pendingBytes <= SESSIONS_HISTORY_PENDING_MAX_BYTES
             ) {
-              return jsonResult(payload);
+              return historyResult();
             }
             if (pageLimit !== 1 && (raw.length || pendingBytes)) {
               const estimate =
@@ -860,7 +873,7 @@ export function createSessionsHistoryTool(opts?: {
             payload.messages = placeholders;
             payload.contentTruncated = payload.truncated = payload.droppedMessages = true;
             if (measureHistoryPayload(payload) <= SESSIONS_HISTORY_MAX_BYTES) {
-              return jsonResult(payload);
+              return historyResult();
             }
             for (const placeholder of placeholders) {
               if (placeholder["__openclaw"]) {
@@ -868,7 +881,7 @@ export function createSessionsHistoryTool(opts?: {
               }
             }
             return measureHistoryPayload(payload) <= SESSIONS_HISTORY_MAX_BYTES
-              ? jsonResult(payload)
+              ? historyResult()
               : jsonResult({
                   status: "error",
                   error: "Session history metadata exceeds the 80 KiB result limit.",

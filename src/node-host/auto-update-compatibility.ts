@@ -27,8 +27,7 @@ import {
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 
-const MANUAL_UPDATE_GUIDANCE =
-  "Update OpenClaw manually with openclaw update, then restart the node.";
+const MANUAL_UPDATE_GUIDANCE = "Stop the node, run openclaw update, then start the node again.";
 
 export function assertNodeRuntimeSchemaVersions(
   schemaVersions: OpenClawSchemaVersions | undefined,
@@ -88,7 +87,7 @@ async function assertLocalAgentSessionsReadable(
     // Version 0 is a new, empty database, which every release can open.
     if (userVersion > 0 && userVersion < supportedVersion) {
       throw new Error(
-        `Node auto-update deferred: this node shares sessions from ${databasePath}, which the release cannot read until OpenClaw on this machine is updated. Run openclaw update.`,
+        `Node auto-update deferred: this node shares sessions from ${databasePath}, which the release cannot read until OpenClaw on this machine is updated. ${MANUAL_UPDATE_GUIDANCE}`,
       );
     }
   }

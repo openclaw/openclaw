@@ -12,10 +12,13 @@ import {
   type LivePreviewDeliveryResult,
 } from "openclaw/plugin-sdk/channel-outbound";
 import {
+  collectErrorGraphCandidates,
   formatErrorMessage,
   PlatformMessageNotDispatchedError,
 } from "openclaw/plugin-sdk/error-runtime";
+import { resolveLegacyInteractiveTextFallback } from "openclaw/plugin-sdk/interactive-runtime";
 import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-runtime";
+import { getGlobalHookRunner } from "openclaw/plugin-sdk/plugin-runtime";
 import {
   copyReplyPayloadMetadata,
   hasReplyPayloadFinalDeliveryCapture,
@@ -30,6 +33,7 @@ import {
 } from "./bot-message-dispatch-draft.js";
 import {
   applyQuoteReplyTarget,
+  normalizePreparedDeliveryPayload,
   projectPayloadForDelivery,
   usesNativeTelegramQuote,
 } from "./bot-message-dispatch-payload.js";
@@ -49,6 +53,7 @@ import {
   deliverStructuredReplies,
   emitTelegramMessageSentHooks,
 } from "./bot/delivery.js";
+import { describeFailedMedia } from "./bot/delivery.replies.js";
 import { resolveTelegramReplyId } from "./bot/helpers.js";
 import type { TelegramInlineButtons } from "./button-types.js";
 import { failPromptContextSequence, mergeTelegramPartialDeliveryError } from "./chunk-delivery.js";
@@ -67,6 +72,7 @@ import {
   type TelegramSendPayloadOptions,
 } from "./lane-delivery-text-deliverer.js";
 import { isTelegramClientRejection, isTelegramRateLimitError } from "./network-errors.js";
+import { MediaRejectedError } from "./outbound-media-batches.js";
 import { recordOutboundMessageForPromptContext } from "./outbound-message-context.js";
 import {
   createTelegramPromptContextProjectionSequence,
@@ -280,6 +286,39 @@ export async function sendPayload(
       }),
     });
     if (durable.status === "failed") {
+      const rejection = collectErrorGraphCandidates(durable.error, (error) => [error.cause]).find(
+        (error) => error instanceof MediaRejectedError,
+      );
+      const partial = isChannelPartialDeliveryError(durable.error) ? durable.error : undefined;
+      if (rejection && (partial || !getGlobalHookRunner()?.hasHooks("message_sending"))) {
+        rejection.rejected.forEach(({ mediaUrl }) => sourceTurn.failedMediaUrls.add(mediaUrl));
+        const source: ReplyPayload = partial
+          ? {}
+          : normalizePreparedDeliveryPayload({ ...turn, richMessages: false }, effectivePayload);
+        const labels = rejection.rejected.map(({ label }) => label);
+        const text = describeFailedMedia(resolveLegacyInteractiveTextFallback(source), labels);
+        try {
+          const notice = await deliverStructuredReplies({
+            ...createDeliveryBaseOptions(turn),
+            replyToMode: partial ? "off" : effectiveReplyToMode,
+            replies: [{ ...source, text, mediaUrl: undefined, mediaUrls: undefined }],
+            silent,
+            onPlatformSendDispatch: options?.onPlatformSendDispatch,
+            assertPlatformSendAuthorized: options?.assertPlatformSendAuthorized,
+            ...(options?.textMode ? { textMode: options.textMode } : {}),
+          });
+          if (partial || notice.delivered) {
+            await projectionSequence.fail();
+            turn.deliveryState.markDelivered();
+            return partial?.deliveryResult ?? { receipt: notice.receipt, visibleReplySent: true };
+          }
+        } catch (error) {
+          logVerbose(`telegram media notice failed: ${formatErrorMessage(error)}`);
+          if (!partial && isChannelPartialDeliveryError(error)) {
+            return await failPromptContextSequence(projectionSequence, error);
+          }
+        }
+      }
       sourceTurn.finalDeliveryError = durable.error;
       if (durable.retainedForRecovery === true && isTelegramRateLimitError(durable.error)) {
         sourceTurn.finalHandoff = "delivery-queue";

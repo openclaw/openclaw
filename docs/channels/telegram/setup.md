@@ -105,6 +105,8 @@ openclaw pairing approve telegram <CODE>
 
     Setup asks this only when it can reach Telegram, and changes the bot after your configuration is saved. Run it again and answer **No** to turn privacy mode back on.
 
+    You can also ask your agent, if you own the Gateway. It proposes the change, and OpenClaw asks you to approve it, naming the bot and what it will be able to read. It asks every time, even with Full access.
+
     With privacy mode on, a plain `@<bot_username>` message may not reach the bot. Commands addressed to it, such as `/status@<bot_username>`, and replies to its messages do.
 
     You do not need to restart the Gateway after changing privacy mode. If group messages still do not arrive, remove and re-add the bot in that group.

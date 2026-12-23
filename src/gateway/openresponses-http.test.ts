@@ -38,6 +38,7 @@ import {
 } from "./http-stream.test-support.js";
 import * as httpUtils from "./http-utils.js";
 import type { ResponseResource } from "./open-responses.schema.js";
+import { OPENAI_COMPATIBLE_SSE_KEEPALIVE_INTERVAL_MS } from "./openai-compatible-http.js";
 import { registerOpenResponsesHttpAdmissionTests } from "./openresponses-http.admission.test-support.js";
 import { registerOpenResponsesContinuationTests } from "./openresponses-http.continuation.test-support.js";
 import { browserProxyAuth } from "./server.auth.test-helpers.js";
@@ -1491,6 +1492,65 @@ describe("OpenResponses HTTP API (e2e)", () => {
       });
     },
   );
+
+  it("keeps a silent streaming response alive with SSE comments until it settles", async ({
+    signal,
+  }) => {
+    const idleRootCount = getActiveGatewayRootWorkCount();
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const entered = createDeferred();
+    const release = createDeferred();
+    agentCommandMock.mockClear();
+    agentCommandMock.mockImplementationOnce(async () => {
+      entered.resolve();
+      await release.promise;
+      return { payloads: [{ text: "done" }] } as never;
+    });
+    const received: string[] = [];
+    const ended = createDeferred();
+    const clientReq = http.request({
+      hostname: "127.0.0.1",
+      port: enabledPort,
+      path: "/v1/responses",
+      method: "POST",
+      headers: { "content-type": "application/json", "x-openclaw-scopes": "operator.write" },
+      signal,
+    });
+    const closed = createDeferred();
+    clientReq.once("close", () => closed.resolve());
+    clientReq.on("error", ended.reject);
+    clientReq.on("response", (res) => {
+      res.setEncoding("utf8");
+      res.on("data", (chunk: string) => received.push(chunk));
+      res.on("error", ended.reject);
+      res.on("end", () => ended.resolve());
+    });
+    void ended.promise.catch(() => {});
+    try {
+      clientReq.end(JSON.stringify({ stream: true, model: "openclaw", input: "hi" }));
+      await Promise.race([entered.promise, ended.promise]);
+      expect(received.join("")).not.toContain(": keepalive");
+      expect(vi.getTimerCount()).toBe(1);
+
+      vi.advanceTimersByTime(OPENAI_COMPATIBLE_SSE_KEEPALIVE_INTERVAL_MS);
+      await vi.waitFor(() => expect(received.join("")).toContain(": keepalive\n\n"));
+
+      release.resolve();
+      await ended.promise;
+      const text = received.join("");
+      expect(parseSseEvents(text).some((event) => event.event === "response.completed")).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      release.resolve();
+      clientReq.destroy();
+      vi.useRealTimers();
+      await closed.promise;
+      await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(idleRootCount), {
+        timeout: 5_000,
+        interval: 50,
+      });
+    }
+  });
 
   it("releases stream observation when its client disconnects during session authorization", async () => {
     const idleRootCount = getActiveGatewayRootWorkCount();
