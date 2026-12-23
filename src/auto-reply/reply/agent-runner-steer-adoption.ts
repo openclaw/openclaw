@@ -21,7 +21,10 @@ import {
   type ReplyOperation,
 } from "../../sessions/session-controller.js";
 import { markSessionControllerInputQueuedBehindStuckRun } from "../../sessions/session-controller.mailbox-source.js";
-import { canInjectReplyMessageTarget } from "../../sessions/session-controller.message-injection.js";
+import {
+  canInjectReplyMessageTarget,
+  waitForReplyMessageInjectionReply,
+} from "../../sessions/session-controller.message-injection.js";
 import {
   hasReplySteeringRequesterMismatch,
   prepareReplyMessageJoin,
@@ -33,6 +36,7 @@ import {
   waitForReplyOperationBackend,
 } from "../../sessions/session-controller.state.js";
 import { supersedeReplyPlanFollowup } from "../../sessions/session-controller.stop-runtime.js";
+import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../talk/agent-consult-tool.js";
 import { AGENT_INPUT_UNCONFIRMED_MESSAGE } from "../../talk/agent-run-control-shared.js";
 import { isExplicitCommandTurn, resolveCommandTurnContext } from "../command-turn-context.js";
 import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.js";
@@ -142,6 +146,9 @@ export async function runActiveReplySteer(
   const isInboundUserMessage =
     followupRun.currentInboundEventKind !== "room_event" &&
     (!followupRun.run.inputProvenance || followupRun.run.inputProvenance.kind === "external_user");
+  const waitForReply =
+    followupRun.run.inputProvenance?.kind === "internal_system" &&
+    followupRun.run.inputProvenance.sourceTool === REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME;
   const inputChannel = followupRun.originatingChannel ?? followupRun.run.messageProvider;
   const activeReplyOperation = params.providedReplyOperation;
   const activeReplyKey = activeReplyOperation?.key;
@@ -429,6 +436,7 @@ export async function runActiveReplySteer(
       steeringMode: "all",
       steeringTiming: followupRun.controllerInput?.steer?.timing,
       isInboundUserMessage,
+      ...(waitForReply ? { waitForReply: true as const } : {}),
       allowPendingUserInputAnswer: steeringAuthority.allowPendingUserInputAnswer,
       terminalReplyExpectation: followupRun.run.terminalReplyExpectation,
       toolAuthorityFingerprint: steeringAuthority.toolAuthorityFingerprint,
@@ -524,6 +532,17 @@ export async function runActiveReplySteer(
       startIfIdle: typingSignals.shouldStartImmediately,
     });
     await touchActiveSessionEntry();
+    if (waitForReply && finalization.outcome.reply) {
+      const signals = [resolveFollowupAbortSignal(followupRun), params.opts?.abortSignal].filter(
+        (signal) => signal !== undefined,
+      );
+      const text = await waitForReplyMessageInjectionReply(
+        finalization.outcome.reply,
+        injectionTarget,
+        signals.length > 0 ? AbortSignal.any(signals) : undefined,
+      );
+      return markReplyPayloadForSourceSuppressionDelivery({ text });
+    }
     return "handled";
   } finally {
     try {

@@ -81,6 +81,7 @@ describe("steering input custody", () => {
     signal,
   }) => {
     await using fixture = await createBrowserFollowupFixture({ preserveContent: true });
+    fixture.params.queueMode = "steer";
     const operation = expectDefined(fixture.activeRun, "original reply operation");
     const reply = createDeferred<string>();
     const accepted = createDeferred();
@@ -126,7 +127,11 @@ describe("steering input custody", () => {
         (payload.runId === "spoken-question" || payload.runId === "typed-question") &&
         (payload.state === "error" || payload.state === "aborted")
       ) {
-        failure.reject(new Error(String(payload.errorMessage ?? payload.state)));
+        failure.reject(
+          new Error(
+            typeof payload.errorMessage === "string" ? payload.errorMessage : payload.state,
+          ),
+        );
       }
       if (payload.state !== "final") {
         return;

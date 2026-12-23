@@ -7,7 +7,7 @@ export function createCliSteeredReplies(prepareText: (text: string) => string) {
   const observers = new Set<(result: CliNativeCompletedReply) => void>();
 
   return {
-    observe(result: CliNativeCompletedReply) {
+    observe: (result: CliNativeCompletedReply) => {
       if (observers.size === 0) {
         return;
       }

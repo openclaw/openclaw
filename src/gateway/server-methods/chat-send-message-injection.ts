@@ -32,7 +32,6 @@ import type { SessionEntry } from "../../config/sessions.js";
 import { updateSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { QueueConfig } from "../../config/types.messages.js";
 import { logVerbose } from "../../globals.js";
-import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { isDiagnosticsEnabled } from "../../infra/diagnostic-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { logMessageProcessed, logMessageReceived } from "../../logging/diagnostic.js";
@@ -41,10 +40,7 @@ import { hasStagedMediaFacts } from "../../media/media-facts.js";
 import { finalizeRuntimePromptImages } from "../../media/runtime-prompt-image-provenance.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
-import {
-  replyMessageInjectionTargetOwner,
-  type SessionControllerInput,
-} from "../../sessions/session-controller.contracts.js";
+import type { SessionControllerInput } from "../../sessions/session-controller.contracts.js";
 import { captureReplySessionExecutionSelection } from "../../sessions/session-controller.execution-selection.js";
 import {
   finalizeReplyMessageInjectionAttempt,
@@ -52,6 +48,7 @@ import {
   type ReplyMessageInjectionAttempt,
   type ReplyMessageInjectionTarget,
 } from "../../sessions/session-controller.js";
+import { waitForReplyMessageInjectionReply } from "../../sessions/session-controller.message-injection.js";
 import { prepareReplyMessageContinuation } from "../../sessions/session-controller.message-join.js";
 import {
   getRpcSourceIdentity,
@@ -105,20 +102,7 @@ async function waitForSteeredTalkReply(
     logTimeout: false,
   });
   try {
-    const text = await racePromiseWithAbortSignal(
-      Promise.race([
-        reply,
-        target[replyMessageInjectionTargetOwner].ownerSettlement.then(() => {
-          throw new Error("The agent finished before returning an answer to this voice request.");
-        }),
-      ]),
-      deadline.signal,
-    );
-    deadline.signal?.throwIfAborted();
-    if (!text.trim()) {
-      throw new Error("No answer was returned for this voice request.");
-    }
-    return text;
+    return await waitForReplyMessageInjectionReply(reply, target, deadline.signal);
   } finally {
     deadline.cleanup();
   }
