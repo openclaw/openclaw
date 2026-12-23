@@ -1,4 +1,5 @@
 import { describeOpenAiCompatibleVideo } from "openclaw/plugin-sdk/media-understanding";
+import { findNormalizedProviderValue } from "openclaw/plugin-sdk/model-ref-parse";
 import type {
   ProviderCatalogContext,
   ProviderDefaultThinkingPolicyContext,
@@ -10,7 +11,6 @@ import {
   type SingleProviderPluginApiKeyAuthOptions,
 } from "openclaw/plugin-sdk/provider-entry";
 import { createProviderConnectionPresetAppliers } from "openclaw/plugin-sdk/provider-onboard";
-import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { classifyQwenFailoverReason } from "./failover.js";
 import {
   isQwen38ModelId,
@@ -87,22 +87,6 @@ const qwenTokenPlanPresetAppliers = createProviderConnectionPresetAppliers<[stri
   },
 });
 
-function resolveConfiguredQwenBaseUrl(
-  config: { models?: { providers?: Record<string, { baseUrl?: string } | undefined> } } | undefined,
-  providerIds: readonly string[],
-): string | undefined {
-  for (const [providerId, provider] of Object.entries(config?.models?.providers ?? {})) {
-    if (!providerIds.includes(normalizeLowercaseStringOrEmpty(providerId))) {
-      continue;
-    }
-    const baseUrl = provider?.baseUrl?.trim();
-    if (baseUrl) {
-      return baseUrl;
-    }
-  }
-  return undefined;
-}
-
 async function resolveQwenCatalog(
   ctx: ProviderCatalogContext,
   providerId: typeof PROVIDER_ID | typeof QWEN_TOKEN_PLAN_PROVIDER_ID,
@@ -111,10 +95,12 @@ async function resolveQwenCatalog(
   if (!auth.apiKey) {
     return null;
   }
-  const baseUrl = resolveConfiguredQwenBaseUrl(
-    ctx.config,
-    providerId === PROVIDER_ID ? [PROVIDER_ID, LEGACY_PROVIDER_ID] : [providerId],
-  );
+  const providers = ctx.config.models?.providers;
+  const baseUrl =
+    findNormalizedProviderValue(providers, providerId)?.baseUrl?.trim() ||
+    (providerId === PROVIDER_ID
+      ? findNormalizedProviderValue(providers, LEGACY_PROVIDER_ID)?.baseUrl?.trim()
+      : undefined);
   const buildProvider = providerId === PROVIDER_ID ? buildQwenProvider : buildQwenTokenPlanProvider;
   return await buildOpenAICompatibleLiveProviderCatalog({
     discoveryMode: "strict",

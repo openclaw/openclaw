@@ -428,6 +428,37 @@ describe("google-interactions provider", () => {
     },
   );
 
+  it.each([
+    [401, "no_service", "gateway_credential_missing"],
+    [403, "not_in_session", "gateway_provider_not_in_session"],
+    [401, "authentication_error", "401"],
+    [503, "no_service", "503"],
+  ] as const)("projects a verbose message-only response (%i, %s)", async (status, error, code) => {
+    const fetchMock = mockError(status, () => ({
+      details: "setup instructions ".repeat(250),
+      error,
+    }));
+    const result = await interactionResult("synthetic-token");
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(result.stopReason).toBe("error");
+    expect(result.errorBody).toBeUndefined();
+    expect(result.errorMessage).toContain("[truncated]");
+    expect(result.errorMessage).not.toContain(error);
+    expect(result.errorCode).toBe(code);
+  });
+
+  it("leaves a fully redacted message-only response opaque", async () => {
+    mockError(401, () => ({
+      api_key: "synthetic-private-canary",
+      details: "setup instructions ".repeat(250),
+      error: "no_service",
+    }));
+    const result = await interactionResult("synthetic-token");
+    expect(result.errorCode).toBe("401");
+    expect(result.errorMessage).toContain("[Malformed diagnostic JSON redacted]");
+    expect(JSON.stringify(result)).not.toContain("synthetic-private-canary");
+  });
+
   it("preserves failed response status, body and Retry-After for host cooldown", async () => {
     vi.stubGlobal(
       "fetch",

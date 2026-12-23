@@ -5,11 +5,6 @@ description: Plan and run pre-release OpenClaw plugin validation across bundled 
 
 # OpenClaw Pre-Release Plugin Testing
 
-Use this skill when the user asks for plugin release confidence, plugin lifecycle
-sweeps, package-artifact plugin proof, or "what else should we test before
-release?" It complements `openclaw-testing`; use that skill too when choosing
-the cheapest safe runner or debugging a failing lane.
-
 ## Goal
 
 Prove the plugin system as a product surface, not just as source tests:
@@ -34,7 +29,7 @@ pnpm changed:lanes --json
 ```
 
 Follow [`openclaw-testing`](../openclaw-testing/SKILL.md) for dependency
-ownership and the choice of local or remote proof.
+ownership, runner selection and failed checks.
 
 ## Runner Choice
 

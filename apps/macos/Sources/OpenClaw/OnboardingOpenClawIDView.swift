@@ -139,10 +139,13 @@ struct OnboardingOpenClawIDContent: View {
             if let unavailableReason {
                 Text(unavailableReason).font(.callout).foregroundStyle(.secondary)
             }
-        case let .requestV2(claw, member):
-            self.heading(
-                "Connect to \(claw)",
-                subtitle: "Use chat and the dashboard without running tools on this Mac.")
+        case let .requestV2(claw, member, reconnecting):
+            let subtitle = switch reconnecting {
+            case nil: "Use chat and the dashboard without running tools on this Mac."
+            case .chat: "Approve this Mac to use chat and the dashboard again."
+            case .chatAndTools: "Approve this Mac first. You can turn tools back on next."
+            }
+            self.heading(reconnecting == nil ? "Connect to \(claw)" : "Reconnect to \(claw)", subtitle: subtitle)
             if member {
                 self.choice(
                     "Use another of my devices",
@@ -157,13 +160,17 @@ struct OnboardingOpenClawIDContent: View {
             } else {
                 self.choice(
                     "Request access",
-                    detail: "Compare a code in the Control UI on the Gateway or a device that already has access.",
+                    detail: reconnecting == nil
+                        ? "Compare a code in the Control UI on the Gateway or a device that already has access."
+                        : "Compare a code on your claw or a device that’s already connected.",
                     icon: "laptopcomputer.and.iphone",
                     action: .approveFromDevice)
             }
             self.choice(
                 "Use your recovery kit",
-                detail: "Choose the kit you saved for \(claw). It stays on this Mac.",
+                detail: reconnecting == nil
+                    ? "Choose the kit you saved for \(claw). It stays on this Mac."
+                    : "Choose the new kit you saved for \(claw) when it was upgraded. It stays on this Mac.",
                 icon: "key",
                 action: .useRecoveryKit)
             Button("Choose another claw") { self.action(.back) }.buttonStyle(.link)
@@ -525,6 +532,27 @@ struct OnboardingOpenClawIDContent: View {
                 detail: "OpenClaw ID didn’t confirm your account. Try again.",
                 icon: "person.crop.circle.badge.exclamationmark")
             Button("Sign in again") { self.action(.signIn) }.buttonStyle(.borderedProminent)
+        case let .notListed(claw, account, true):
+            self.problemHeading(
+                "You need a new invite",
+                detail: """
+                \(account) isn’t a member of \(claw) since its upgrade. Ask the owner for a new invite, \
+                then paste it here.
+                """,
+                icon: "envelope.open")
+            Button("Paste invite link") { self.action(.pasteInvite) }.buttonStyle(.borderedProminent)
+            Button("Use a different account") { self.action(.switchAccount) }.buttonStyle(.link)
+        case let .notListed(claw, account, false):
+            self.problemHeading(
+                "This account doesn’t own \(claw)",
+                detail: "You’re signed in as \(account). Use the OpenClaw ID account that owns the claw.",
+                icon: "person.crop.circle.badge.questionmark")
+            Button("Use a different account") { self.action(.switchAccount) }.buttonStyle(.borderedProminent)
+        case let .updateRequired(claw):
+            let issue = MacOpenClawIDConnectionIssue.updateRequired(claw: claw)
+            self.problemHeading(issue.title, detail: issue.message, icon: "arrow.down.circle")
+            Button(issue.label(.update)) { MacOpenClawIDIssueActions.perform(.update) }
+                .buttonStyle(.borderedProminent)
         }
     }
 

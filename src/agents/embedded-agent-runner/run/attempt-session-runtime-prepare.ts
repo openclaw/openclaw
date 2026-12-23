@@ -181,9 +181,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
       (tool.name === "sessions_send" || tool.name === "sessions_create") &&
       "properties" in tool.parameters &&
       isRecord(tool.parameters.properties) &&
-      (tool.name === "sessions_send"
-        ? Object.hasOwn(tool.parameters.properties, "revisionOf")
-        : !Object.hasOwn(tool.parameters.properties, "user")),
+      !Object.hasOwn(tool.parameters.properties, "user"),
   );
   const promptRouteKey = buildSystemPromptRouteKey({
     provider: attempt.provider,
@@ -488,6 +486,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
               sessionAgentId,
               toolSearchCatalogRef,
               toolSearchConfig,
+              toolSearchEnabledOverride: toolBase.toolSearchEnabledOverride,
               toolSearchProfileDefaults,
               toolSearchRuntimeConfig,
               uncompactedEffectiveTools,
