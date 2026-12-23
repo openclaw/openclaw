@@ -34,6 +34,10 @@ import { MemoryImport } from "./view.tsx";
 registerRouteSubtitlesEnglish();
 
 const SESSION_BACKFILL_BATCH_DAYS = 14;
+const collectionKey = (item: { id: string; details?: Record<string, unknown> }) =>
+  typeof item.details?.collectionId === "string" && item.details.collectionId.trim()
+    ? item.details.collectionId
+    : item.id;
 const MEMORY_IMPORT_DOCS_URL = "https://docs.openclaw.ai/install/migrating";
 
 function showMemoryWriteError(
@@ -146,6 +150,7 @@ export function MemoryImportPage() {
     scopeKey: number;
     plan: MigrationsMemoryPlanResult;
   } | null = null;
+  const excludedCollections = new Map<string, Set<string>>();
   const read = <K extends keyof typeof state>(key: K) => {
     source.revision();
     return state[key];
@@ -172,7 +177,8 @@ export function MemoryImportPage() {
             .filter(
               (item) =>
                 item.status === "planned" &&
-                (state.selectedByProvider[provider.providerId]?.includes(item.id) ?? true),
+                (state.selectedByProvider[provider.providerId]?.includes(item.id) ??
+                  !excludedCollections.get(provider.providerId)?.has(collectionKey(item))),
             )
             .map((item) => item.id),
         ]),
@@ -231,6 +237,7 @@ export function MemoryImportPage() {
         });
       }
       if (targetChanged || accessLost) {
+        excludedCollections.clear();
         resetBackfillState();
       }
       if (identityChanged || accessLost) {
@@ -335,6 +342,14 @@ export function MemoryImportPage() {
   }
 
   function toggleCollection(providerId: string, itemIds: readonly string[], selected: boolean) {
+    const provider = plan()?.providers.find((p) => p.providerId === providerId);
+    const item = provider?.items.find((c) => c.id === itemIds[0]);
+    if (!item) {
+      return;
+    }
+    const excluded = excludedCollections.get(providerId) ?? new Set<string>();
+    excluded[selected ? "delete" : "add"](collectionKey(item));
+    excludedCollections.set(providerId, excluded);
     const next = new Set(state.selectedByProvider[providerId] ?? []);
     for (const itemId of itemIds) {
       if (selected) {
@@ -750,7 +765,6 @@ export function MemoryImportPage() {
           onSelectAgent={destination.select}
           onReplaceExisting={(enabled) => {
             state.replaceExisting = enabled;
-            resetMutationState();
             syncPlan();
           }}
           onRefresh={() => void refresh()}

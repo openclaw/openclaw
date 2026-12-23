@@ -569,6 +569,36 @@ describe("MemoryImportPage", () => {
     expect(page.textContent).not.toContain("/tmp/openclaw-research");
   });
 
+  it("keeps excluded collections unchecked across overwrite replans", async () => {
+    const p = { collectionId: "p", collectionLabel: "Personal", relativePath: "p.md" };
+    const request = vi.fn(async (method: string, q: { agentId?: string; overwrite?: boolean }) => {
+      const plan = createPlan(q.agentId);
+      const { items } = plan.providers[0]!;
+      const [b] = items;
+      const s = q.overwrite ? "planned" : "conflict";
+      items.push({ ...b!, id: "c:old", status: s }, { ...b!, id: "p:a", details: p });
+      items.push({ ...b!, id: "p:old", status: s, details: p });
+      return method === "migrations.memory.apply" ? createApplyResult() : plan;
+    });
+    const context = createContext(request);
+    context.agents.state.agentsList = agentRoster("research", "writer");
+    const page = await mountPage(context);
+    const boxes = () => page.querySelectorAll<HTMLInputElement>(".memory-import__collection input");
+    const checked = () => [...boxes()].map((el) => el.checked);
+    await waitForMemoryImport(() => expect(checked()).toEqual([true, true]));
+    boxes()[1]!.click();
+    page.querySelector<HTMLInputElement>("input[role='switch']")!.click();
+    await waitForMemoryImport(() => expect(checked()).toEqual([true, false]));
+    await openImportConfirmation(page);
+    findButton(page, "import-confirm")?.click();
+    await waitForMemoryImport(() => expect(request).toHaveBeenCalledTimes(4));
+    const apply = request.mock.calls[2]?.[1];
+    expect(apply).toMatchObject({ overwrite: true, itemIds: ["memory:codex:MEMORY.md", "c:old"] });
+    context.agentSelection.state.selectedId = "writer";
+    context.notify();
+    await waitForMemoryImport(() => expect(checked()).toEqual([true, true]));
+  });
+
   it.each(["account", "recovery"] as const)(
     "retires protected plans and drafts when the same client's %s identity changes",
     async (identity) => {
