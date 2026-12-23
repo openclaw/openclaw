@@ -757,7 +757,13 @@ export class CommandPaletteState {
         !this.sessionSearchIndexing
       ) {
         const archived = await reads.archived;
-        if (isCurrent() && archived && !archived.sessions.length && !this.sessionItems.length) {
+        if (!isCurrent()) {
+          return;
+        }
+        if (!archived) {
+          this.sessionSearchError = "words";
+          searchOutcome = "error";
+        } else if (!archived.sessions.length && !this.sessionItems.length) {
           findingRelated = true;
           const related = await readLatest("related", () =>
             searchVisibleSessionTranscripts({

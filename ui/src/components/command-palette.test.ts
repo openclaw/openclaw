@@ -566,10 +566,16 @@ describe("CommandPalette search", () => {
         return { results: [], sessions: [], truncated: true, relatedChatsAvailable: true };
       },
     });
-    context.sessions.list = async (options) =>
-      options?.search === "dripping tap" && !options.archivedFilter
+    context.sessions.list = async (options) => {
+      if (options?.search === "missing archive" && options.archivedFilter) {
+        throw new Error("Archive unavailable");
+      }
+      return options?.search === "dripping tap" && !options.archivedFilter
         ? exact
         : { ...exact, count: 0, sessions: [] };
+    };
+    await searchPalette(palette, "missing archive");
+    expect(palette.textContent).toContain("OpenClaw couldn’t finish the search.");
     await searchPalette(palette, "missing model");
     expect(palette.textContent).toContain("Related chats are unavailable right now.");
     expect(palette.textContent).toContain("No matching messages in recent history.");

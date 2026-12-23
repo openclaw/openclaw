@@ -404,11 +404,11 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
             };
           };
           return {
-            search: (input) =>
+            search: async (input) =>
               runWithCurrentPluginScope(() =>
                 embeddings.search({ ...input, ...admission(input.signal) }),
               ),
-            embed: (text, options) =>
+            embed: async (text, options) =>
               runWithCurrentPluginScope(() => embeddings.embed(text, admission(options?.signal))),
           } satisfies NonNullable<PluginRuntime["embeddings"]>;
         }

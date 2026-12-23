@@ -303,7 +303,9 @@ describe("createLazyPluginRuntime namespace proxies", () => {
     expect(signal?.aborted).toBe(false);
     markPluginRegistryRetired(builder.registry);
     expect(signal?.aborted).toBe(true);
-    expect(() => capability.embed("Another question")).toThrow("runtime is no longer active");
+    await expect(capability.embed("Another question")).rejects.toThrow(
+      "runtime is no longer active",
+    );
     expect(() =>
       (facade.valueOf() as PluginRuntime["media"]).loadWebMedia("https://example.test/b.png"),
     ).toThrow("runtime is no longer active");
