@@ -239,9 +239,9 @@ it("needs the admin to confirm an OpenClaw ID it can't match to them", async ({ 
   }
 });
 
-it("tells another account that it can't finish an interrupted setup", async ({ state }) => {
+it("finishes an interrupted setup only with the account that started it", async ({ state }) => {
   publishStatus = 503;
-  const { service, call, signIn, prepare } = await start(state.stateDir);
+  const { service, profile, call, signIn, prepare } = await start(state.stateDir);
   try {
     const commit = await prepare(await signIn());
     expect((await call(commit)).ok).toBe(false);
@@ -257,6 +257,17 @@ it("tells another account that it can't finish an interrupted setup", async ({ s
     expect(await call({ ...resume, idToken: await signIn() })).toMatchObject({
       ok: false,
       code: "setup_account_mismatch",
+    });
+    await linkCanonicalOpenClawIdUserProfile({
+      profileId: profile.id,
+      accountId: sub,
+      email: null,
+    });
+    sub = "account-pat";
+    publishStatus = 201;
+    expect(await call({ ...resume, idToken: await signIn() })).toMatchObject({
+      ok: true,
+      payload: { published: true },
     });
   } finally {
     await service.stop();

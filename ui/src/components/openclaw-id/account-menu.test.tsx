@@ -850,7 +850,9 @@ describe("approved OpenClaw ID account menu", () => {
         protocol: { active: null, offered: "v2" },
         ...overrides,
       });
-    expect(menu(v2({})).text).toContain("ssh -N -L 18789:127.0.0.1:18789 user@gateway-host");
+    expect(menu(v2({})).text).toContain(
+      "sign in as an admin through Tailscale or another personal sign-in, or open OpenClaw on the computer that runs this claw.",
+    );
     await signIn(status());
     expect(menu(v2({ accountSignIn: "device" })).text).toContain(
       "Only an admin can turn on remote access for this claw.",
@@ -863,7 +865,6 @@ describe("approved OpenClaw ID account menu", () => {
     expect(member.text).toContain("Only an admin can turn on remote access for this claw.");
     const unconfigured = menu(v2({ channel: "local_operator", status: { state: "unconfigured" } }));
     expect(unconfigured.text).toContain("Remote access is not set up for this claw");
-    expect(unconfigured.text).not.toContain("ssh");
   });
 
   it("offers Turn on remote access to an admin on a personal sign-in, not to other people", async () => {

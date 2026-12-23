@@ -203,7 +203,8 @@ async function linkRunnerProfile(
 
 /**
  * The held sign-in this admin obtained through this Gateway. An account that neither a profile link
- * nor a verified email ties to them can become the owner only after they confirm it by ID.
+ * nor a verified email ties to them can become the owner only after they confirm it by ID. Resuming
+ * needs neither check: the saved setup already fixes the owner, and only that account can finish it.
  */
 async function verifySetupAccount(
   opts: GatewayRequestHandlerOptions,
@@ -218,12 +219,14 @@ async function verifySetupAccount(
   if (held.owner !== setup.profileId) {
     return { ok: false, code: "not_admin", detail: "this connection changed" };
   }
+  if (action === "setup_resume") {
+    return held.account;
+  }
   const existing = await existingProfileLink(held.owner, held.account.sub);
   if (existing && existing !== "linked") {
     throw new OpenClawIdSetupError(existing);
   }
   if (
-    action !== "setup_resume" &&
     !existing &&
     !matchesConnectionEmail(opts.client, held.account) &&
     params.ownerAccountId !== held.account.sub
@@ -279,7 +282,7 @@ async function handleSetup(
           return;
         }
         assertAccount = () => {
-          if (!linksUnchanged()) {
+          if (action !== "setup_resume" && !linksUnchanged()) {
             throw new OpenClawIdSetupError("profile_links_changed");
           }
         };

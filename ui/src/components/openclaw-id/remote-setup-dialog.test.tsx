@@ -1152,15 +1152,9 @@ it.each([
   ["profile_linked", "Your profile already uses a different OpenClaw ID. Sign in with that one."],
   ["linked_elsewhere", "This OpenClaw ID belongs to someone else on this Gateway."],
 ])("asks for the right account on %s without suggesting an unlink", async (code, message) => {
-  const { request } = open(pendingSetup, pendingSetup);
-  const respond = request.getMockImplementation()!;
-  request.mockImplementation(async (method, params) => {
-    if (params.action === "setup_resume") {
-      throw { code: "INVALID_REQUEST", details: { code } };
-    }
-    return respond(method, params);
-  });
-  await click("Sign in with OpenClaw ID");
+  const request = await readyToSwitch(upgrade("available"));
+  request.mockRejectedValueOnce({ code: "INVALID_REQUEST", details: { code } });
+  await click("Switch remote access");
   await shows(message);
   expect(document.body.textContent).not.toContain("Unlink");
 });
@@ -1176,16 +1170,13 @@ it("says a profile changed when the Gateway refuses to save setup", async () => 
   await shows("A profile on this Gateway changed during setup, so nothing was saved.");
 });
 
-it("keeps the saved kit when a profile changes while setup resumes", async () => {
-  const { request } = open(pendingSetup, pendingSetup);
-  const respond = request.getMockImplementation()!;
-  request.mockImplementation(async (method, params) => {
-    if (params.action === "setup_resume") {
-      throw { code: "INVALID_REQUEST", details: { code: "profile_links_changed" } };
-    }
-    return respond(method, params);
+it("keeps the saved kit when a profile changes after setup is saved", async () => {
+  const request = await readyToSwitch(pendingSetup);
+  request.mockRejectedValueOnce({
+    code: "INVALID_REQUEST",
+    details: { code: "profile_links_changed" },
   });
-  await click("Sign in with OpenClaw ID");
+  await click("Switch remote access");
   await shows("Your kit is saved. Sign in again to finish setting up this address.");
   expect(document.body.textContent).not.toContain("nothing was saved");
 });
