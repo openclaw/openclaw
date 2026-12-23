@@ -83,10 +83,16 @@ export async function createServiceChildRelayAdapter(
       ? { ...input, retainNativeCustody: true, releaseOnRootExit: undefined }
       : input;
   using preparation = prepareServiceChildRelay(params);
-  const { useWindowsJobAnchor, useLinuxSubreaper, retainNativeCustody, controlFd, lineageFd } =
-    preparation;
+  const {
+    useWindowsJobAnchor,
+    useLinuxSubreaper,
+    retainNativeCustody,
+    ownsDescendants,
+    directAnchor,
+    controlFd,
+    lineageFd,
+  } = preparation;
 
-  const ownsDescendants = preparation.directAnchor || retainNativeCustody;
   if (commandOptions && params.retainNativeCustody && !retainNativeCustody) {
     throw new Error(
       "The job did not start because this build cannot track every process it launches. " +
@@ -156,7 +162,7 @@ export async function createServiceChildRelayAdapter(
   const canCancel = () => (commandOptions ? isRunning() : state === "active");
   const outputEnded = () => stdoutRelay.ended && stderrRelay.ended;
   let commandPid: number | undefined;
-  let anchorPid = preparation.directAnchor ? child.pid : undefined;
+  let anchorPid = ownsDescendants ? child.pid : undefined;
   let outboundSequence = 0;
   let inboundSequence = 0;
   let rootResult: { code: number | null; signal: NodeJS.Signals | null } | undefined;
@@ -369,7 +375,7 @@ export async function createServiceChildRelayAdapter(
     startedAt: () => cleanupDeadline.startedAt!,
     canKillOwner: () => {
       try {
-        return preparation.directAnchor || anchorGone();
+        return directAnchor || anchorGone();
       } catch {
         return false;
       }
@@ -531,7 +537,7 @@ export async function createServiceChildRelayAdapter(
         return;
       }
       commandPid = message.commandPid;
-      anchorPid ??= message.anchorPid;
+      anchorPid = directAnchor ? child.pid : message.anchorPid;
       state = "active";
       startup.resolve();
     } else if (message.type === "root-result") {

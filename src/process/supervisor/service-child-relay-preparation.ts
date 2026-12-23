@@ -245,13 +245,13 @@ export function prepareServiceChildRelay(params: ServiceChildRelayParams) {
     const parentLineageFds = useWindowsJobAnchor
       ? []
       : getInheritedProcessLineageFds().map((fd) => reserveStdioEntry(stdio, fd));
-    const directAnchor =
+    const ownsDescendants =
       useNativeProcessOwner &&
-      !retainNativeCustody &&
       (useLinuxSubreaper ||
         (process.platform === "darwin" &&
           getSpawnBrokerAdmission() === "mcp" &&
           parentLineageFds.length === 0));
+    const directAnchor = ownsDescendants && !retainNativeCustody;
     reserveStdioEntry(stdio, "ipc");
     return {
       releaseOnRootExit:
@@ -261,6 +261,7 @@ export function prepareServiceChildRelay(params: ServiceChildRelayParams) {
         parentLineageFds.length === 0,
       useWindowsJobAnchor,
       directAnchor,
+      ownsDescendants,
       useLinuxSubreaper,
       retainNativeCustody,
       nativeProcessOwner: useNativeProcessOwner ? nativeProcessOwner : undefined,
@@ -284,11 +285,10 @@ export function prepareServiceChildRelay(params: ServiceChildRelayParams) {
               useWindowsJobAnchor ? "serviceChildWindowsJobAnchor" : "serviceChildRelay",
             ),
         env: params.ownedWorker ? params.env : process.env,
-        ...(directAnchor ? { nativeProcessOwner } : {}),
+        ...(ownsDescendants ? { nativeProcessOwner } : {}),
         detached:
           useWindowsJobAnchor ||
-          directAnchor ||
-          retainNativeCustody ||
+          ownsDescendants ||
           params.ownedWorker === true ||
           parentLineageFds.length > 0,
         stdio,
