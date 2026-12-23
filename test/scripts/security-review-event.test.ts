@@ -774,19 +774,20 @@ describe("scheduled reconciliation", () => {
         ),
       );
     }
+    const shiftedPage = Array.from({ length: 100 }, (_, index) => {
+      const id = index === 0 ? 1600 : 802 + index;
+      return completed({ id, run_number: id });
+    });
     const result = scheduled(
       {
         ...responses,
-        [secondSlice]: [
-          runListing([completed({ id: 1600, run_number: 1600 })], 701),
-          responses[secondSlice]!,
-        ],
+        [secondSlice]: [runListing(shiftedPage, 700), responses[secondSlice]!],
       },
       { include: [completionEntry(42, head, 1500, 1, 1500)] },
     );
     const listingPaths = Object.keys(responses);
-    listingPaths.splice(listingPaths.indexOf(secondSlice), 0, secondSlice);
-    expect(result.listingRequests).toEqual(listingPaths.map(get));
+    const retryPaths = listingPaths.slice(listingPaths.indexOf(secondSlice));
+    expect(result.listingRequests).toEqual([...listingPaths, ...retryPaths].map(get));
   });
 
   it.each<[number, number[], boolean, number]>([
