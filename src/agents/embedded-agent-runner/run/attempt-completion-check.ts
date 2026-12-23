@@ -54,7 +54,7 @@ export function prepareAttemptCompletionCheck(
     );
   }
   const observer = state.conversationScribe;
-  const scribe = scribeCheck ? observer : undefined;
+  const scribe = scribeCheck || observer?.batch ? observer : undefined;
   const fileChanges = resolveUncheckedFileChanges(attempt);
   if (!observer && !fileChanges) {
     return undefined;

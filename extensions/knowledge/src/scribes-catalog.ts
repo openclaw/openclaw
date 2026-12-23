@@ -661,7 +661,18 @@ export function checkRunMessage(
       return { state: "outdated", current: generate(options), options };
     }
   }
-  const current = wordingParts(id, CURRENT_WORDING);
+  const named = choices.find((options) =>
+    workSettings(scribeSetup(id, "ongoing", options), { access: CURRENT_WORDING.access }).every(
+      (line) => message.includes(`- ${line}`),
+    ),
+  );
+  const target = named ?? scheduled ?? defaultOptions(id);
+  const current = wordingParts(
+    id,
+    id === "conversations" && !("since" in target && target.since === "all")
+      ? EARLIER_WORDINGS.at(-1)!
+      : CURRENT_WORDING,
+  );
   const replaced = EARLIER_WORDINGS.some((wording) =>
     wordingParts(id, wording).some(
       (text, part) =>
@@ -671,12 +682,6 @@ export function checkRunMessage(
         !message.includes(current[part]!),
     ),
   );
-  const named = choices.find((options) =>
-    workSettings(scribeSetup(id, "ongoing", options), { access: CURRENT_WORDING.access }).every(
-      (line) => message.includes(`- ${line}`),
-    ),
-  );
-  const target = named ?? scheduled ?? defaultOptions(id);
   const missingAmount =
     message.includes(current[1]!) &&
     !message.includes(`- ${EACH_RUN}`) &&

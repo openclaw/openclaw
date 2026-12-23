@@ -115,6 +115,9 @@ export class ConversationScribeWork {
           this.inventory()?.sources.length
       ) {
         this.remaining = data.remaining;
+        for (const key of this.incompleteHistory) {
+          this.pending.delete(key);
+        }
       }
       for (const key of data.pending) {
         if (typeof key === "string" && !this.pending.has(key)) {
@@ -361,7 +364,14 @@ export function createConversationScribeToolBindings(
       getWork()?.recoverBoundary(key, offset),
     knowledge_conversation_history_after: (key: string) => getWork()?.historyAfter(key),
     knowledge_conversation_inventory: () => getWork()?.inventory(),
-    knowledge_conversation_compact: () => Boolean(getWork()?.batch),
+    knowledge_conversation_compact: (details: unknown) => {
+      const work = getWork();
+      if (!work?.batch) {
+        return false;
+      }
+      work.observe("sessions_list", { details }, false);
+      return true;
+    },
     knowledge_plan_conversations: (key: string, updatedAt: number) =>
       getWork()?.isListedAt(key, updatedAt) ?? true,
     knowledge_finish_conversation: (key: string, through: number) =>
