@@ -209,15 +209,19 @@ extension ChatViewModelOutboxTests {
     }
 
     @Test @MainActor func `text typed before the draft loads survives a switch away and back`() async throws {
-        let (store, _, databaseDirectory) = try makeOutboxStore()
+        let (store, databases, databaseDirectory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }
         await saveDraftThroughComposer("stored draft", in: store)
 
+        let earlierWrite = DeleteGate()
+        databases.composerDraftWrites.append { await earlierWrite.wait() }
         let vm = await composerDraftModel(store)
         defer { vm.detachTransport() }
+        #expect(vm.input.isEmpty)
         vm.input = "typed before load"
         vm.switchSession(to: "agent:main:other")
         #expect(vm.input.isEmpty)
+        await earlierWrite.open()
         await settleComposerDraft(vm)
         vm.switchSession(to: "main")
         await settleComposerDraft(vm)
