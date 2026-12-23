@@ -506,9 +506,9 @@ function runCleanup(
     : resetCommand(runtime, { ...options, scope: "full" });
 }
 
-it.skipIf(process.platform === "win32")(
-  "keeps the install-cli.sh launcher and private Node installation through full reset",
-  async () => {
+it.skipIf(process.platform === "win32").each(["reset", "state", "all"] as const)(
+  "handles the install-cli.sh launcher and private Node installation through %s cleanup",
+  async (scope) => {
     const state = await makeState();
     const runtime = "tools/node-v24.24.0";
     const pkg = `${runtime}/lib/node_modules/openclaw`;
@@ -519,11 +519,17 @@ it.skipIf(process.platform === "win32")(
     await fs.symlink(state.statePath(runtime), state.statePath("tools/node"));
     const other = await state.writeText("tools/other", "remove");
 
-    await runCleanup(false, quietRuntime());
+    await runCleanup(scope !== "reset", quietRuntime(), scope === "all");
 
-    expect(await fs.readFile(launcher, "utf8")).toBe("launcher");
-    expect(await fs.readFile(state.statePath("tools/node/bin/node"), "utf8")).toBe("node");
-    expect(await fs.readFile(entry, "utf8")).toBe("cli");
+    if (scope === "all") {
+      for (const target of [launcher, state.statePath("tools/node"), state.statePath(runtime)]) {
+        await expect(fs.lstat(target)).rejects.toMatchObject({ code: "ENOENT" });
+      }
+    } else {
+      expect(await fs.readFile(launcher, "utf8")).toBe("launcher");
+      expect(await fs.readFile(state.statePath("tools/node/bin/node"), "utf8")).toBe("node");
+      expect(await fs.readFile(entry, "utf8")).toBe("cli");
+    }
     await expect(fs.stat(other)).rejects.toMatchObject({ code: "ENOENT" });
   },
 );
