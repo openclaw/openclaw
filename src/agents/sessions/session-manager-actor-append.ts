@@ -9,6 +9,7 @@ import type {
 } from "../../config/sessions/session-actor-contract.js";
 import { SqliteTranscriptMutationConflictError } from "../../config/sessions/session-mutation-conflict-error.js";
 import { SessionTranscriptWriterClaimReboundError } from "../../config/sessions/session-transcript-writer-claim-error.js";
+import { sr01BindAppend, sr01HostEnabled } from "../../infra/sqlite-append-witness.js";
 import {
   hasSqliteWorkerOutcomeUnknown,
   SqliteWorkerError,
@@ -65,6 +66,7 @@ export async function appendSessionManagerActor(input: {
   if (toolUsage) {
     append.toolUsage = toolUsage;
   }
+  let observed: ReturnType<typeof sr01BindAppend>;
   let captured: CommittedAppend | undefined;
   let outcome: SessionActorOutcome<AppendValue>;
   try {
@@ -82,11 +84,21 @@ export async function appendSessionManagerActor(input: {
       },
     };
     const command = { commandId: randomUUID(), phaseId: "session-manager.append", append };
+    if (input.toolResult && sr01HostEnabled() && append.kind === "metadata") {
+      observed = sr01BindAppend(
+        append.input.scope.sessionId,
+        append.input.event,
+        input.message,
+        command.commandId,
+        append.input.message?.messageJson,
+      );
+    }
     outcome = input.toolResult
       ? await actor.appendToolResult(command, authority, observer)
       : await actor.appendTranscriptEvent(command, authority, observer);
   } catch (cause) {
     if (!captured) {
+      observed?.("threw-before-confirmation");
       if (hasSqliteWorkerOutcomeUnknown(cause)) {
         const error =
           cause instanceof Error
@@ -103,11 +115,13 @@ export async function appendSessionManagerActor(input: {
     return finish(captured, new Error("Session actor reply contradicted its captured commit"));
   }
   if (outcome.kind === "unknown") {
+    observed?.("unknown");
     const error = wrapSqliteWorkerError(outcome.error.message, "outcome-unknown", outcome.error);
     recordModelFallbackStop(error);
     throw error;
   }
   if (outcome.kind === "rolled-back" || outcome.kind === "stale-version") {
+    observed?.(outcome.kind);
     if (outcome.error.name === "SessionTranscriptWriterClaimReboundError") {
       throw new SessionTranscriptWriterClaimReboundError();
     }
@@ -125,6 +139,7 @@ export async function appendSessionManagerActor(input: {
   function finish(committedOutcome: CommittedAppend, cause?: unknown) {
     const committed = committedOutcome.receipt.transcript.append;
     if (!committed) {
+      observed?.("unknown");
       const error = new SqliteWorkerError(
         "Session actor omitted its committed append snapshot",
         "outcome-unknown",
@@ -133,12 +148,14 @@ export async function appendSessionManagerActor(input: {
       throw error;
     }
     let failure = cause;
+    let publicationFailed = false;
     if (committed.toolUsageGeneration !== undefined) {
       recorder?.committed(committed.toolUsageGeneration);
     }
     try {
       admission.publish(committed.value.pendingInputReceipt);
     } catch (error) {
+      publicationFailed = true;
       failure =
         failure === undefined
           ? error
@@ -146,6 +163,13 @@ export async function appendSessionManagerActor(input: {
               cause: failure,
             });
     }
+    observed?.(
+      publicationFailed
+        ? "committed-with-publication-failure"
+        : failure === undefined
+          ? "committed"
+          : "committed-with-failure",
+    );
     return {
       committed,
       ...(failure !== undefined

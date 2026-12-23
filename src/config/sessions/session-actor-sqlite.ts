@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
+import { sr01HostEnabled, sr01Reconcile } from "../../infra/sqlite-append-witness.js";
 import type { SqliteWorkerStore } from "../../infra/sqlite-worker-contract.js";
 import {
   hasSqliteWorkerOutcomeUnknown,
@@ -346,6 +347,7 @@ export function createSqliteSessionActorExecutor(
               );
             };
             let result: Outcome;
+            let publicationFailed = false;
             if (native) {
               const settled = await native.retained.settled;
               const witness = native.admission.committed?.facts;
@@ -444,6 +446,7 @@ export function createSqliteSessionActorExecutor(
                     observer?.committed(committed);
                   }
                 } catch (error) {
+                  publicationFailed = true;
                   result = preserveFailure(error);
                 }
               } else if (
@@ -467,6 +470,19 @@ export function createSqliteSessionActorExecutor(
                   settled.kind !== "completed" ? settled.error : undefined,
                 );
               }
+              if (sr01HostEnabled()) {
+                sr01Reconcile(
+                  captured.commandId,
+                  name,
+                  reply.ok ? reply.value.kind : "threw",
+                  settled.kind,
+                  publicationFailed
+                    ? "committed-with-publication-failure"
+                    : result.kind === "committed" && result.failure
+                      ? "committed-with-failure"
+                      : result.kind,
+                );
+              }
             } else if (!reply.ok) {
               result = {
                 kind: "rolled-back",
@@ -476,6 +492,15 @@ export function createSqliteSessionActorExecutor(
               result = reply.value;
             } else {
               result = unconfirmed("Actor command omitted native settlement");
+            }
+            if (!native && sr01HostEnabled()) {
+              sr01Reconcile(
+                captured.commandId,
+                name,
+                reply.ok ? reply.value.kind : "threw",
+                "unobserved",
+                result.kind,
+              );
             }
             if (result.kind !== "committed") {
               conversation?.settle(undefined, result.kind === "unknown");

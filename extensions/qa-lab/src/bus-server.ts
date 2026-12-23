@@ -14,6 +14,12 @@ import {
 import { sendHttpRequestRejection } from "openclaw/plugin-sdk/webhook-request-guards";
 import { z } from "zod";
 import type { QaBusState } from "./bus-state.js";
+import { beginServerPost } from "./storage-original-http.js";
+import {
+  createStorageReplyHold,
+  type StorageReplyHold,
+  type StorageReplyPlan,
+} from "./storage-reply-hold.js";
 
 const QA_HTTP_JSON_MAX_BODY_BYTES = 1024 * 1024;
 const QA_HTTP_MEDIA_JSON_MAX_BODY_BYTES = 16 * 1024 * 1024;
@@ -70,6 +76,16 @@ function qaBusRequest<T>(schema: z.ZodType<T>, handle: (state: QaBusState, input
   return (state: QaBusState, body: unknown) => handle(state, schema.parse(body));
 }
 
+const outboundSchema = z
+  .object({
+    ...qaBusMessageOptionalFields,
+    to: z.string(),
+    senderId: z.string().optional(),
+    text: z.string(),
+    isError: z.boolean().optional(),
+  })
+  .passthrough();
+
 const qaBusRequests: Partial<Record<string, (state: QaBusState, body: unknown) => unknown>> = {
   "/v1/inbound/message": qaBusRequest(
     z
@@ -83,18 +99,6 @@ const qaBusRequests: Partial<Record<string, (state: QaBusState, body: unknown) =
       })
       .passthrough(),
     (state, input) => ({ message: state.addInboundMessage(input) }),
-  ),
-  "/v1/outbound/message": qaBusRequest(
-    z
-      .object({
-        ...qaBusMessageOptionalFields,
-        to: z.string(),
-        senderId: z.string().optional(),
-        text: z.string(),
-        isError: z.boolean().optional(),
-      })
-      .passthrough(),
-    (state, input) => ({ message: state.addOutboundMessage(input) }),
   ),
   "/v1/actions/thread-create": qaBusRequest(
     z
@@ -345,6 +349,7 @@ export async function handleQaBusRequest(params: {
   req: IncomingMessage;
   res: ServerResponse;
   state: QaBusState;
+  storageReply?: StorageReplyHold;
 }): Promise<boolean> {
   const method = params.req.method ?? "GET";
   const url = new URL(params.req.url ?? "/", "http://127.0.0.1");
@@ -381,7 +386,41 @@ export async function handleQaBusRequest(params: {
       return true;
     }
     switch (url.pathname) {
+      case "/v1/outbound/message": {
+        const input = outboundSchema.parse(body);
+        const hold = params.storageReply?.matches(input) ? params.storageReply : undefined;
+        const http = beginServerPost(params.req, params.res, hold?.onOriginalPost);
+        let cursor: number | undefined;
+        const message = params.state.addOutboundMessage(
+          input,
+          hold
+            ? (value) => {
+                cursor = value;
+              }
+            : undefined,
+        );
+        if (hold) {
+          if (cursor === undefined) {
+            throw new Error("Missing receiver publication cursor");
+          }
+          const decision = await hold.hold(message.id, cursor, params.res);
+          if (decision.kind !== "released") {
+            http?.invalidate();
+            if (!params.res.destroyed) {
+              writeError(params.res, 503, `Storage reply unqualified: ${decision.reason}`);
+            }
+            return true;
+          }
+          if (http) {
+            http.write(message, hold, cursor);
+            return true;
+          }
+        }
+        writeJson(params.res, 200, { message });
+        return true;
+      }
       case "/v1/reset":
+        params.storageReply?.stop("reset");
         params.state.reset();
         writeJson(params.res, 200, { ok: true });
         return true;
@@ -427,11 +466,18 @@ export async function handleQaBusRequest(params: {
   }
 }
 
-export async function startQaBusServer(params: { state: QaBusState; port?: number }) {
+export async function startQaBusServer(params: {
+  state: QaBusState;
+  port?: number;
+  storageReply?: StorageReplyPlan;
+}) {
   const { state } = params;
+  const storageReply = params.storageReply
+    ? createStorageReplyHold(params.storageReply)
+    : undefined;
   const server = createServer((req, res) => {
     dispatchQaHttpRequest(res, async () => {
-      const handled = await handleQaBusRequest({ req, res, state });
+      const handled = await handleQaBusRequest({ req, res, state, storageReply });
       if (!handled) {
         writeError(res, 404, "not found");
       }
@@ -446,7 +492,9 @@ export async function startQaBusServer(params: { state: QaBusState; port?: numbe
     server,
     port: address.port,
     baseUrl: `http://127.0.0.1:${address.port}`,
+    ...(storageReply ? { storageReply: storageReply.controller } : {}),
     async stop() {
+      storageReply?.stop("teardown");
       await closeQaHttpServer(server, params.state);
     },
   };

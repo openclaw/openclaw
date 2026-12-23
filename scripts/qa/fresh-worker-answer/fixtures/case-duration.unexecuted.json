@@ -1,0 +1,118 @@
+{
+  "status": "UNEXECUTED",
+  "scope": "One verbose-case row per example. Append caseTitleSuffix verbatim to the baseline row. Other receipts are complete, bound to this invocation, and noncontradictory. expectedSelectorExit is an expectation, not an observed result.",
+  "baseline": {
+    "ownerStderr": "[test] passed 1 Vitest shard in 1.23s",
+    "row": "✓ src/worker/worker.fresh-owner-settled-answer.test.ts > observes a fresh owner's durable answer only after the original execution settled",
+    "expectedFile": "src/worker/worker.fresh-owner-settled-answer.test.ts",
+    "expectedTitle": "observes a fresh owner's durable answer only after the original execution settled",
+    "caseCountsFromVerbose": {
+      "src/worker/worker.fresh-owner-settled-answer.test.ts": {
+        "passed": 1,
+        "failed": 0,
+        "skipped": 0
+      }
+    },
+    "summary": [
+      "Test Files 1 passed (1)",
+      "Tests 1 passed (1)"
+    ]
+  },
+  "cases": [
+    {
+      "name": "no duration",
+      "caseTitleSuffix": "",
+      "expectedSelectorExit": 0
+    },
+    {
+      "name": "zero milliseconds",
+      "caseTitleSuffix": " 0ms",
+      "expectedSelectorExit": 0
+    },
+    {
+      "name": "one millisecond",
+      "caseTitleSuffix": " 1ms",
+      "expectedSelectorExit": 0
+    },
+    {
+      "name": "integer milliseconds",
+      "caseTitleSuffix": " 12ms",
+      "expectedSelectorExit": 0
+    },
+    {
+      "name": "case milliseconds above the owner-summary crossover",
+      "caseTitleSuffix": " 1001ms",
+      "expectedSelectorExit": 0
+    },
+    {
+      "name": "seconds remain literal",
+      "caseTitleSuffix": " 1.23s",
+      "expectedSelectorExit": null
+    },
+    {
+      "name": "space before unit",
+      "caseTitleSuffix": " 12 ms",
+      "expectedSelectorExit": null
+    },
+    {
+      "name": "fractional milliseconds",
+      "caseTitleSuffix": " 12.5ms",
+      "expectedSelectorExit": null
+    },
+    {
+      "name": "decimal zero milliseconds",
+      "caseTitleSuffix": " 12.0ms",
+      "expectedSelectorExit": null
+    },
+    {
+      "name": "noncanonical leading zero",
+      "caseTitleSuffix": " 012ms",
+      "expectedSelectorExit": null
+    },
+    {
+      "name": "two zeros",
+      "caseTitleSuffix": " 00ms",
+      "expectedSelectorExit": null
+    },
+    {
+      "name": "two spaces before duration",
+      "caseTitleSuffix": "  12ms",
+      "expectedSelectorExit": null
+    },
+    {
+      "name": "tab before duration",
+      "caseTitleSuffix": "\t12ms",
+      "expectedSelectorExit": null
+    },
+    {
+      "name": "nonbreaking space before duration",
+      "caseTitleSuffix": " 12ms",
+      "expectedSelectorExit": null
+    },
+    {
+      "name": "non-ASCII digits",
+      "caseTitleSuffix": " ١٢ms",
+      "expectedSelectorExit": null
+    },
+    {
+      "name": "signed integer",
+      "caseTitleSuffix": " +12ms",
+      "expectedSelectorExit": null
+    },
+    {
+      "name": "missing delimiter",
+      "caseTitleSuffix": "12ms",
+      "expectedSelectorExit": null
+    },
+    {
+      "name": "trailing text",
+      "caseTitleSuffix": " 12ms extra",
+      "expectedSelectorExit": null
+    },
+    {
+      "name": "different title before a valid duration",
+      "caseTitleSuffix": " extra 12ms",
+      "expectedSelectorExit": null
+    }
+  ]
+}

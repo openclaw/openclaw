@@ -34,6 +34,7 @@ import {
   sqliteStringSetEntriesFragments,
   sqliteStringSetFragments,
 } from "./sql-query-compiler.js";
+import { sr01Insert, sr01Native } from "./sqlite-append-witness.js";
 import { stageSqliteTransactionState } from "./sqlite-post-commit.js";
 import { captureSqliteReaderOwner, retainSqliteReader } from "./sqlite-reader-lifecycle.js";
 
@@ -171,19 +172,50 @@ function executeCompiledSqliteQuerySync<Row>(
       if (SelectQueryNode.is(compiledQuery.query) || statement.columns().length > 0) {
         if (supportsRepreparedAll) {
           // SAFETY: the compiled Kysely query defines the native result row shape.
-          return { rows: statement.all(...parameters) as Row[] };
+          const end =
+            sr01Insert(db) &&
+            InsertQueryNode.is(compiledQuery.query) &&
+            compiledQuery.query.into?.table.identifier.name === "transcript_events"
+              ? sr01Native(db, "insert-all")
+              : undefined;
+          try {
+            const rows = statement.all(...parameters) as Row[];
+            end?.(true);
+            return { rows };
+          } catch (error) {
+            end?.(false, error);
+            throw error;
+          }
         }
-        const iterator = statement.iterate(...parameters);
+        const traced =
+          sr01Insert(db) &&
+          InsertQueryNode.is(compiledQuery.query) &&
+          compiledQuery.query.into?.table.identifier.name === "transcript_events";
+        const opening = traced ? sr01Native(db, "insert-iterate") : undefined;
+        let iterator: ReturnType<typeof statement.iterate>;
+        try {
+          iterator = statement.iterate(...parameters);
+        } catch (error) {
+          opening?.(false, error);
+          throw error;
+        }
+        opening?.(true);
         const reader = retainSqliteReader(db, "kysely eager query");
         let failed = false;
         let failure: unknown;
         const rows: Row[] = [];
+        let advance = traced ? sr01Native(db, "insert-advance") : undefined;
         try {
           for (const row of iterator) {
+            advance?.(true);
+            advance = undefined;
             reader.progress();
             rows.push(row as Row);
+            advance = traced ? sr01Native(db, "insert-advance") : undefined;
           }
+          advance?.(true);
         } catch (error) {
+          advance?.(false, error);
           failed = true;
           failure = error;
         }
@@ -196,8 +228,18 @@ function executeCompiledSqliteQuerySync<Row>(
 
       statement.setReadBigInts(true);
       let outcome: ReturnType<typeof statement.run>;
+      const end =
+        sr01Insert(db) &&
+        InsertQueryNode.is(compiledQuery.query) &&
+        compiledQuery.query.into?.table.identifier.name === "transcript_events"
+          ? sr01Native(db, "insert-run")
+          : undefined;
       try {
         outcome = statement.run(...parameters);
+        end?.(true);
+      } catch (error) {
+        end?.(false, error);
+        throw error;
       } finally {
         statement.setReadBigInts(false);
       }

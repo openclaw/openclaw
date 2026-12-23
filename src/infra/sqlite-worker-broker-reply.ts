@@ -22,6 +22,15 @@ import { resolveIdentityPathViaExistingAncestor } from "./path-existence.js";
 import { createPostgresPoolEndpoints, postgresPoolTransferList } from "./postgres-sync/pool.js";
 import { readProcessTimeMs } from "./process-clock.js";
 import {
+  sr01Offer,
+  srAnswerOffer,
+  srAnswerNotEntered,
+  srAnswerCheckTerminal,
+  srAnswerSlotLost,
+  srAnswerAfterStop,
+  type SR01Answers,
+} from "./sqlite-append-witness.js";
+import {
   captureSqliteDatabaseAdmissions,
   createSqliteDatabaseAdmissionCursor,
   prepareSqliteDatabaseAdmissionAsync,
@@ -64,6 +73,8 @@ import {
   type SqliteWorkerTransferHandle,
 } from "./sqlite-worker-transfer.js";
 import { ownedWorkerBytes } from "./worker-transfer-bytes.js";
+
+const healthyDispatch = new WeakMap<Job, SR01Answers>();
 
 export async function dispatchSqliteWorkerJob(
   slot: Slot,
@@ -286,13 +297,33 @@ export async function dispatchSqliteWorkerJob(
     if (request.timing) {
       request.timing.posted = readProcessTimeMs();
     }
-    slot.worker.postMessage(request, [
+    const sr01Capture =
+      request.type === "execute" || request.type === "execute-start" ? sr01Offer() : undefined;
+    const transferList = [
       ...postgresPoolTransferList(request.postgresPool),
       ...(request.operationAdmission ? [request.operationAdmission] : []),
       ...("input" in request ? [request.input.buffer] : []),
       ...new Set(Object.values(request.transferredInput ?? {}).map((value) => value.buffer)),
       ...(request.type === "open" && request.preparation ? [request.preparation.buffer] : []),
-    ]);
+    ];
+    const sr01Answers =
+      request.type === "execute" || request.type === "execute-start"
+        ? srAnswerOffer(request.actor, request.id)
+        : undefined;
+    if (sr01Answers?.credit) healthyDispatch.set(job, sr01Answers);
+    try {
+      slot.worker.postMessage(
+        sr01Capture || sr01Answers
+          ? { ...request, ...(sr01Capture && { sr01Capture }), ...(sr01Answers && { sr01Answers }) }
+          : request,
+        transferList,
+      );
+    } catch (error) {
+      // Synchronous rejection of this native post (not a later timeout or slot failure).
+      srAnswerNotEntered(sr01Answers, request.actor, request.id);
+      if (sr01Answers?.credit) srAnswerCheckTerminal(sr01Answers, request.actor, request.id);
+      throw error;
+    }
     if (request.postgresPool) {
       slot.postgresPoolSent = true;
     }
@@ -353,6 +384,11 @@ export function receiveSqliteWorkerReply(
     settlement?: SqliteWorkerOperationSettlement,
     afterFinish?: () => void,
   ) => {
+    const offer = healthyDispatch.get(job);
+    // Intermediate transfer frames do not finish the logical job. The exact terminal
+    // reply verifies the ticket's retirement; the reply itself never supplies a decrement.
+    if (offer && srAnswerCheckTerminal(offer, job.request.actor, job.request.id))
+      healthyDispatch.delete(job);
     const pending = owner.finish(job, error, value, settlement);
     const release = () => {
       if (slot.current === job) {
@@ -583,6 +619,8 @@ export function failSqliteWorkerSlot(
     resume(slot.failed);
   }
   const current = slot.current;
+  const offer = current && healthyDispatch.get(current);
+  if (offer) srAnswerSlotLost(offer);
   current?.custody.retire();
   slot.current = undefined;
   if (current) {
@@ -595,6 +633,10 @@ export function failSqliteWorkerSlot(
   const queued = slot.queue.splice(0);
   const retirement = retire();
   const finishFailed = (retired: boolean, cleanupError?: unknown) => {
+    if (current && offer) {
+      if (retired) srAnswerAfterStop(offer, current.request.actor, current.request.id);
+      healthyDispatch.delete(current);
+    }
     if (current && completed) {
       process.emitWarning(
         new Error("SQLite worker operation completed before native cleanup failed", {

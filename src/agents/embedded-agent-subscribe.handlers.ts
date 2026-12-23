@@ -3,6 +3,7 @@ import {
   type AgentAssistantSourceReceipt,
   bindAgentAssistantSource,
 } from "../infra/agent-events.js";
+import { sr01HostEnabled, sr01ToolReturn } from "../infra/sqlite-append-witness.js";
 import { resolveAssistantReplySource } from "./embedded-agent-reply-source.js";
 import {
   handleAgentEnd,
@@ -67,6 +68,12 @@ export function createEmbeddedAgentSessionEventHandler(ctx: EmbeddedAgentSubscri
   };
 
   return (evt: AgentSessionEvent) => {
+    if (evt.type === "message_end" && evt.message.role === "toolResult" && sr01HostEnabled()) {
+      sr01ToolReturn(evt.message, () => ({
+        session: ctx.params.session.sessionId,
+        run: ctx.params.runId,
+      }));
+    }
     const widgetPreview =
       evt.type === "message_update" &&
       evt.message.role === "assistant" &&

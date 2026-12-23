@@ -1,5 +1,6 @@
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { srAnswerActive, srAnswerNativeStart } from "./sqlite-append-witness.js";
 import { isSqliteLockError, sqlitePrimaryResultCode } from "./sqlite-error-diagnostics.js";
 import { discardSqliteTransactionState } from "./sqlite-post-commit.js";
 import { classifySqliteMutation } from "./sqlite-schema-mutation.js";
@@ -230,12 +231,27 @@ export function observeSqliteNativeOperations(
       observed.finish(succeeded, false, noEffect);
     }
   };
-  database.exec = (sql) =>
-    execute(
-      () => native.DatabaseSync.prototype.exec.call(database, sql),
-      classifySqliteMutation(sql, "batch"),
+  database.exec = (sql) => {
+    const mutation = classifySqliteMutation(sql, "batch");
+    return execute(
+      () => {
+        // No new wrapper on the connection. Bracket the original native call, NOT stepped()/finish().
+        if (!mutation.control || !srAnswerActive())
+          return native.DatabaseSync.prototype.exec.call(database, sql);
+        const end = srAnswerNativeStart(database, sql, true);
+        try {
+          const value = native.DatabaseSync.prototype.exec.call(database, sql);
+          end?.(true);
+          return value;
+        } catch (error) {
+          end?.(false);
+          throw error;
+        }
+      },
+      mutation,
       "exec",
     );
+  };
   database.prepare = (...prepareArgs) => {
     const statement = native.DatabaseSync.prototype.prepare.call(database, ...prepareArgs);
     let mutation: SqliteNativeMutation | undefined;

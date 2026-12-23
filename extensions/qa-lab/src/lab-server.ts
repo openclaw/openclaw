@@ -66,6 +66,7 @@ import {
 import { readQaBootstrapScenarioCatalog } from "./scenario-catalog.js";
 import { readQaScorecardTaxonomyReport } from "./scorecard-taxonomy.js";
 import { runQaSelfCheckAgainstState, type QaSelfCheckResult } from "./self-check.js";
+import { createStorageReplyHold } from "./storage-reply-hold.js";
 import {
   readQaSuiteFailedOrSkippedScenarioCountFromFile,
   resolveQaReportOnlyOptionalScenarioNames,
@@ -192,6 +193,12 @@ async function startQaGatewayLoop(params: { baseUrl: string }) {
 export async function startQaLabServer(
   params?: QaLabServerStartParams,
 ): Promise<QaLabServerHandle> {
+  if (params?.storageReply && !["127.0.0.1", "::1"].includes(params.host ?? "127.0.0.1")) {
+    throw new Error("Storage reply fixture requires a loopback QA bus");
+  }
+  const storageReply = params?.storageReply
+    ? createStorageReplyHold(params.storageReply)
+    : undefined;
   const repoRoot = path.resolve(params?.repoRoot ?? process.cwd());
   const captureSettings = resolveDebugProxySettings();
   const capture = createQaCaptureLifecycle();
@@ -390,7 +397,7 @@ export async function startQaLabServer(
         ["/v1/reset", "/api/reset", "/api/scenario/self-check", "/api/scenario/suite"].includes(
           url.pathname,
         );
-      if (!controlsRun && (await handleQaBusRequest({ req, res, state }))) {
+      if (!controlsRun && (await handleQaBusRequest({ req, res, state, storageReply }))) {
         return;
       }
       try {
@@ -589,6 +596,7 @@ export async function startQaLabServer(
           req.method === "POST" &&
           (url.pathname === "/api/reset" || url.pathname === "/v1/reset")
         ) {
+          storageReply?.stop("reset");
           state.reset();
           if (url.pathname === "/api/reset") {
             latestReport = null;
@@ -667,6 +675,7 @@ export async function startQaLabServer(
             );
             return;
           }
+          storageReply?.stop("reset");
           state.reset();
           latestReport = null;
           const startedAt = new Date().toISOString();
@@ -810,6 +819,7 @@ export async function startQaLabServer(
 
   const stopLabServerResources = async (): Promise<Error | undefined> => {
     stopping = true;
+    storageReply?.stop("teardown");
     runnerModelCatalogAbort?.abort();
     await runnerModelCatalogPromise?.catch(() => undefined);
     await activeRun?.catch(() => undefined);
@@ -875,6 +885,7 @@ export async function startQaLabServer(
     });
 
     const lab = {
+      ...(storageReply ? { storageReply: storageReply.controller } : {}),
       baseUrl: publicBaseUrl,
       listenUrl,
       state,

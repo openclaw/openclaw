@@ -124,6 +124,8 @@ export type SqliteWorkerStore<Operations extends SqliteWorkerOperations> = {
 };
 
 export type SqliteWorkerRequest = {
+  sr01Capture?: import("./sqlite-append-witness.js").SR01Bus;
+  sr01Answers?: import("./sqlite-append-witness.js").SR01Answers;
   id: number;
   actor: number;
   postgresPool?: PostgresPoolEndpoints;

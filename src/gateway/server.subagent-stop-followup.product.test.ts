@@ -1,5 +1,11 @@
+import { createHash } from "node:crypto";
+import { lstat, writeFile, rename } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { isAbsolute, relative, sep } from "node:path";
+import { setTimeout as batchDelay } from "node:timers/promises";
+import { isDeepStrictEqual as equal } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
+import { rankForward, type DecisionInput } from "../../scripts/qa/chaos-claw/lineage-planner.ts";
 import { readRequestText } from "../../test/helpers/gateway-integration-fixtures.js";
 import { startOpenAiResponsesModelServer } from "../../test/helpers/openai-responses-model-fixture.js";
 import {
@@ -8,20 +14,33 @@ import {
   writeOpenAiResponsesText,
 } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
+import { renderAssistantFormatFailureCopy } from "../agents/failover/assistant-request-failure-copy.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import * as announceOutput from "../agents/subagents/announce/subagent-announce-output.js";
 import { PROVISIONAL_KILL_RECONCILIATION_MS } from "../agents/subagents/registry/subagent-registry-helpers.js";
 import { subscribeSubagentRunChanges } from "../agents/subagents/registry/subagent-registry-publication.js";
+import { countPendingDescendantRuns } from "../agents/subagents/registry/subagent-registry-read.js";
 import * as sweepKill from "../agents/subagents/registry/subagent-registry-sweep-kill.js";
 import {
   getSubagentRunByRunId,
+  prepareSubagentRunsByRunIds,
   resetSubagentRegistryForTests,
   testing as subagentRegistryTesting,
 } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
 import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
+import { owesRequesterCompletion } from "../agents/subagents/registry/subagent-requester-settle-identity.js";
 import * as sessionReconciliation from "../agents/subagents/registry/subagent-session-reconciliation.js";
+import {
+  listSessionPendingInputs,
+  loadSessionEntry,
+  loadTranscriptEvents,
+} from "../config/sessions/session-accessor.js";
+import { formatErrorMessageWithCode } from "../infra/errors.js";
+import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
 import { peekSystemEvents } from "../infra/system-events.js";
 import { sessionControllerMailboxes } from "../sessions/session-controller.mailbox.js";
+import { formatProviderRejectionMarkdown } from "../shared/provider-rejection-text.js";
 import {
   createSubagentStopFixture,
   findSubagentRecords,
@@ -835,3 +854,1703 @@ it("retires a yielded parent's wait without stopping its only interactive child"
     expect(script.continuations()).toEqual([]);
   });
 });
+
+type BatchArm = "success" | "terminal-error" | "exact-stop";
+const settleArms = ["terminal-error", "exact-stop"] as const;
+const settleSeed = "cc-child-settle-v1";
+const childTasks = ["Read the synthetic amber item.", "Read the synthetic blue item."] as const;
+const childAnswers = ["AMBER_VALUE_417", "BLUE_VALUE_628"] as const;
+const digest = (s: string) => createHash("sha256").update(s).digest("hex");
+const recordOf = (x: unknown): Record<string, unknown> =>
+  x !== null && typeof x === "object" && !Array.isArray(x) ? (x as Record<string, unknown>) : {};
+class MissingBatchFact extends Error {}
+function fact(ok: unknown, label: string): asserts ok {
+  if (!ok) {
+    throw new MissingBatchFact(label);
+  }
+}
+async function witness<T>(
+  signal: AbortSignal,
+  label: string,
+  read: (deadline: number) => T | undefined | Promise<T | undefined>,
+  timeoutLabel?: () => string,
+) {
+  const end = performance.now() + 30_000;
+  do {
+    signal.throwIfAborted();
+    const value = await read(end);
+    if (timeoutLabel && performance.now() >= end) {
+      break;
+    }
+    if (value !== undefined) {
+      return value;
+    }
+    await batchDelay(30, undefined, { signal });
+  } while (performance.now() < end);
+  throw new MissingBatchFact(timeoutLabel?.() ?? label);
+}
+type ProofState =
+  | "unread"
+  | "stale"
+  | "missing"
+  | "nonterminal"
+  | "omitted"
+  | "no_result"
+  | "read_error"
+  | "deadline"
+  | "identity_conflict"
+  | "disposition_conflict"
+  | "bytes_conflict"
+  | "exact";
+type ProofView = { state: ProofState; lastFull: ProofState; copies: boolean };
+type ProofSample =
+  | "missing"
+  | "nonterminal"
+  | "omitted"
+  | "no_result"
+  | "identity_conflict"
+  | "disposition_conflict"
+  | "bytes_conflict"
+  | "exact";
+const conflict = (s: ProofState) =>
+  s === "identity_conflict" || s === "disposition_conflict" || s === "bytes_conflict";
+function sampleSuccess(
+  r: SubagentRunRecord | undefined,
+  kid: ChildReceipt,
+  parent: string,
+  answer: string,
+): ProofSample {
+  if (!r) {
+    return "missing";
+  }
+  if (
+    r.runId !== kid.runId ||
+    r.childSessionKey !== kid.sessionKey ||
+    r.requesterSessionKey !== parent
+  ) {
+    return "identity_conflict";
+  }
+  if (r.execution.status !== "terminal" || !r.execution.outcome || !r.endedReason) {
+    return "nonterminal";
+  }
+  if (r.execution.outcome.status !== "ok" || r.endedReason !== "subagent-complete") {
+    return "disposition_conflict";
+  }
+  const text = r.completion?.resultText;
+  if (text === undefined) {
+    return "omitted";
+  }
+  if (text === null) {
+    return "no_result";
+  }
+  return text === answer ? "exact" : "bytes_conflict";
+}
+function nextProof(prior: ProofState, sample: ProofSample, full: boolean): ProofState {
+  if (conflict(prior)) {
+    return prior;
+  }
+  if (conflict(sample)) {
+    return sample;
+  }
+  if (prior === "exact") {
+    if (sample === "nonterminal") {
+      return "disposition_conflict";
+    }
+    if (sample === "no_result") {
+      return "bytes_conflict";
+    }
+    return prior; // A later absent row or omitted field is not contradictory content.
+  }
+  return full ? sample : prior; // Resident snapshots never establish result bytes.
+}
+function checkSuccessCopies(
+  r: SubagentRunRecord,
+  kid: ChildReceipt,
+  other: ChildReceipt,
+  parent: string,
+  answer: string,
+) {
+  const sample = (copy: SubagentRunRecord | undefined) => sampleSuccess(copy, kid, parent, answer);
+  const exact = sample(r);
+  const omitted = sample({ ...r, completion: undefined });
+  const swapped = sample({ ...r, runId: other.runId });
+  const different = sample({ ...r, completion: { ...r.completion!, resultText: answer + "!" } });
+  fact(
+    exact === "exact" &&
+      nextProof("unread", exact, false) === "unread" &&
+      nextProof("unread", exact, true) === "exact" &&
+      nextProof("unread", omitted, true) === "omitted" &&
+      nextProof("exact", omitted, false) === "exact" &&
+      nextProof("exact", sample(undefined), true) === "exact" &&
+      swapped === "identity_conflict" &&
+      sample({ ...r, childSessionKey: other.sessionKey }) === "identity_conflict" &&
+      sample({ ...r, requesterSessionKey: kid.sessionKey }) === "identity_conflict" &&
+      sample({ ...r, endedReason: "subagent-error" }) === "disposition_conflict" &&
+      nextProof("exact", swapped, true) === "identity_conflict" &&
+      nextProof("exact", different, false) === "bytes_conflict" &&
+      nextProof(different, exact, true) === "bytes_conflict" &&
+      nextProof(
+        "exact",
+        sample({ ...r, completion: { ...r.completion!, resultText: null } }),
+        true,
+      ) === "bytes_conflict",
+    "child_result_copy_control",
+  );
+}
+
+type RejectionForm =
+  | "raw_detail"
+  | "raw_transport"
+  | "markdown_detail"
+  | "markdown_transport"
+  | "rpc_raw_detail"
+  | "rpc_raw_transport"
+  | "rpc_markdown_detail"
+  | "rpc_markdown_transport";
+type RejectionSample =
+  | RejectionForm
+  | "missing"
+  | "nonterminal"
+  | "wrong_owner"
+  | "wrong_terminal"
+  | "not_owed"
+  | "success_result"
+  | "no_text"
+  | "other_text"
+  | "summary_only"
+  | "unrecognized_code_suffix";
+type RejectionProof = {
+  matchedAs: RejectionForm | "none";
+  lastFull: RejectionSample | "unread" | "stale" | "read_error" | "deadline";
+  copies: boolean;
+  rechecked: boolean;
+  conflict: boolean;
+};
+const exactRejection = (s: RejectionSample): s is RejectionForm =>
+  s === "raw_detail" ||
+  s === "raw_transport" ||
+  s === "markdown_detail" ||
+  s === "markdown_transport" ||
+  s === "rpc_raw_detail" ||
+  s === "rpc_raw_transport" ||
+  s === "rpc_markdown_detail" ||
+  s === "rpc_markdown_transport";
+function rejectionSample(
+  r: SubagentRunRecord | undefined,
+  kid: ChildReceipt,
+  parent: string,
+  cause: { code: string; message: string },
+): RejectionSample {
+  if (!r) {
+    return "missing";
+  }
+  if (
+    r.runId !== kid.runId ||
+    r.childSessionKey !== kid.sessionKey ||
+    r.requesterSessionKey !== parent
+  ) {
+    return "wrong_owner";
+  }
+  if (r.execution.status !== "terminal" || !r.execution.outcome || !r.endedReason) {
+    return "nonterminal";
+  }
+  if (r.execution.outcome.status !== "error" || r.endedReason !== "subagent-error") {
+    return "wrong_terminal";
+  }
+  if (!owesRequesterCompletion(r)) {
+    return "not_owed";
+  }
+  if (r.completion?.resultText === childAnswers[1]) {
+    return "success_result";
+  }
+  const text = r.execution.outcome.error;
+  if (text === undefined) {
+    return "no_text";
+  }
+  const detail = cause.message,
+    transport = cause.code + ": " + detail;
+  if (text === detail) {
+    return "raw_detail";
+  }
+  if (text === transport) {
+    return "raw_transport";
+  }
+  if (text === formatProviderRejectionMarkdown(detail)) {
+    return "markdown_detail";
+  }
+  if (text === formatProviderRejectionMarkdown(transport)) {
+    return "markdown_transport";
+  }
+  // A rejected Gateway dispatch uses formatErrorMessageWithCode. Compare the
+  // entire value, including the original detail and the single prepared code.
+  const suffix = " | " + cause.code;
+  if (text === detail + suffix) {
+    return "rpc_raw_detail";
+  }
+  if (text === transport + suffix) {
+    return "rpc_raw_transport";
+  }
+  if (text === formatProviderRejectionMarkdown(detail) + suffix) {
+    return "rpc_markdown_detail";
+  }
+  if (text === formatProviderRejectionMarkdown(transport) + suffix) {
+    return "rpc_markdown_transport";
+  }
+  // These two diagnoses are conflicts, never proof.
+  if (text === "failed" || text === "Agent run failed") {
+    return "summary_only";
+  }
+  if (typeof text === "string" && text.endsWith(suffix)) {
+    return "unrecognized_code_suffix";
+  }
+  return "other_text";
+}
+function checkRejectionCopies(
+  r: SubagentRunRecord,
+  kid: ChildReceipt,
+  other: ChildReceipt,
+  parent: string,
+  cause: { code: string; message: string },
+) {
+  const sample = (row: SubagentRunRecord) => rejectionSample(row, kid, parent, cause);
+  const withError = (error: string | undefined) => ({
+    ...r,
+    execution: { ...r.execution, outcome: { ...r.execution.outcome!, error } },
+  });
+  const transport = cause.code + ": " + cause.message;
+  // A flat response.error is not an API envelope. Stock falls back to the
+  // transport text in that case. Keep the wrapped detail as a separate control.
+  const rejection = { code: cause.code, type: "invalid_request_error", message: cause.message };
+  const project = (body: typeof rejection | { error: typeof rejection }) =>
+    renderAssistantFormatFailureCopy(
+      {
+        errorCode: cause.code,
+        errorType: rejection.type,
+        errorMessage: transport,
+        errorBody: JSON.stringify(body),
+      },
+      "format",
+    );
+  const projected = project({ error: rejection });
+  const flat = project(rejection);
+  fact(
+    flat === formatProviderRejectionMarkdown(transport) &&
+      sample(withError(flat)) === "markdown_transport" &&
+      flat !== projected,
+    "child_error_copy_control",
+  );
+  const coded = (message: string, code = cause.code) =>
+    formatErrorMessageWithCode(Object.assign(new Error(message), { code }));
+  const rendered = formatProviderRejectionMarkdown(cause.message);
+  fact(
+    sample(withError(coded(cause.message))) === "rpc_raw_detail" &&
+      sample(withError(coded(transport))) === "rpc_raw_transport" &&
+      sample(withError(coded(rendered))) === "rpc_markdown_detail" &&
+      sample(withError(coded(formatProviderRejectionMarkdown(transport)))) ===
+        "rpc_markdown_transport" &&
+      sample(withError(coded(rendered, "server_error"))) === "other_text" &&
+      sample(withError(coded(rendered) + " | " + cause.code)) === "unrecognized_code_suffix" &&
+      sample(withError(coded("not " + rendered))) === "unrecognized_code_suffix" &&
+      sample(withError("failed")) === "summary_only" &&
+      sample(withError(cause.code)) === "other_text" &&
+      sample(withError(coded(rendered) + "!")) === "other_text",
+    "child_error_copy_control",
+  );
+  fact(
+    projected === formatProviderRejectionMarkdown(cause.message) &&
+      sample(withError(projected)) === "markdown_detail" &&
+      exactRejection(sample(r)) &&
+      sample({ ...r, runId: other.runId }) === "wrong_owner" &&
+      sample({ ...r, childSessionKey: other.sessionKey }) === "wrong_owner" &&
+      sample({ ...r, requesterSessionKey: kid.sessionKey }) === "wrong_owner" &&
+      sample({ ...r, endedReason: "subagent-killed" }) === "wrong_terminal" &&
+      sample({
+        ...r,
+        execution: { ...r.execution, outcome: { ...r.execution.outcome!, status: "ok" } },
+      }) === "wrong_terminal" &&
+      sample({ ...r, expectsCompletionMessage: false }) === "not_owed" &&
+      sample(withError(undefined)) === "no_text" &&
+      sample(withError("LLM request rejected.")) === "other_text" &&
+      sample(withError("not " + cause.message)) === "other_text" &&
+      sample(withError("server_error: " + cause.message)) === "other_text" &&
+      sample(withError(formatProviderRejectionMarkdown(cause.message + "!"))) === "other_text" &&
+      sample(withError(formatProviderRejectionMarkdown(cause.message))) === "markdown_detail" &&
+      sample(withError(formatProviderRejectionMarkdown(cause.code + ": " + cause.message))) ===
+        "markdown_transport",
+    "child_error_copy_control",
+  );
+}
+
+type CloseState = "not_acquired" | "opening" | "owned" | "released" | "failed";
+function childTrialOwners() {
+  const slots: Record<
+    | "model"
+    | "state"
+    | "client"
+    | "server"
+    | "subscription"
+    | "responseA"
+    | "responseB"
+    | "registry",
+    CloseState
+  > = {
+    model: "not_acquired",
+    state: "not_acquired",
+    client: "not_acquired",
+    server: "not_acquired",
+    subscription: "not_acquired",
+    responseA: "not_acquired",
+    responseB: "not_acquired",
+    registry: "owned",
+  };
+  const release = async (key: keyof typeof slots, cleanup: () => unknown) => {
+    try {
+      fact(slots[key] === "owned", "trial_cleanup_unconfirmed");
+      await cleanup();
+      slots[key] = "released";
+    } catch {
+      slots[key] = "failed";
+      throw new MissingBatchFact("trial_cleanup_unconfirmed");
+    }
+  };
+  return { slots, release };
+}
+type BatchPair = [ChildReceipt, ChildReceipt];
+type BatchInput = {
+  id: string;
+  source: string;
+  findings: { run: string; session: string; outcome: string }[];
+  amber: boolean;
+  blue: boolean;
+  stoppedNotice: boolean;
+  prior: string[];
+};
+async function readBatchInputs(
+  key: string,
+  physical: string,
+  noResultLine: string,
+): Promise<BatchInput[]> {
+  fact(
+    loadSessionEntry({ agentId: "main", sessionKey: key })?.sessionId === physical,
+    "parent_changed",
+  );
+  const events = await loadTranscriptEvents({
+    agentId: "main",
+    sessionKey: key,
+    sessionId: physical,
+  });
+  return events.flatMap((event) => {
+    const e = recordOf(event),
+      m = recordOf(e.message),
+      provenance = recordOf(m.provenance);
+    if (
+      m.role !== "user" ||
+      provenance.kind !== "inter_session" ||
+      provenance.sourceTool !== "subagent_settle"
+    ) {
+      return [];
+    }
+    fact(m.display === false && typeof e.id === "string", "settle_envelope");
+    const parts = recordOf(m.__openclaw).subagentCompletions;
+    fact(parts === undefined || Array.isArray(parts), "settle_fields");
+    const text =
+      typeof m.content === "string"
+        ? m.content
+        : Array.isArray(m.content)
+          ? m.content
+              .map((part) => recordOf(part).text)
+              .filter((s) => typeof s === "string")
+              .join("\n")
+          : "";
+    const findings = (parts ?? []).map((item: unknown) => {
+      const row = recordOf(item);
+      fact(typeof row.runId === "string" && typeof row.sessionKey === "string", "settle_identity");
+      return {
+        run: row.runId,
+        session: row.sessionKey,
+        outcome:
+          row.outcome === undefined
+            ? "ok"
+            : ["failed", "killed", "timeout", "interrupted"].includes(String(row.outcome))
+              ? String(row.outcome)
+              : "unknown",
+      };
+    });
+    return [
+      {
+        id: e.id,
+        source: typeof provenance.sourceSessionKey === "string" ? provenance.sourceSessionKey : "",
+        findings,
+        amber: text.includes(childAnswers[0]),
+        blue: text.includes(childAnswers[1]),
+        stoppedNotice: text.split(/\r?\n/u).includes(noResultLine),
+        prior: [
+          ...text.matchAll(/^Already delivered child results \(not repeated\): ([^\n]+)\.$/gmu),
+        ].flatMap((m) => m[1]!.split(", ")),
+      },
+    ];
+  });
+}
+type BatchDelivery =
+  | "unclassified"
+  | "b_ok"
+  | "b_failed"
+  | "b_killed_keyed"
+  | "b_no_result_notice"
+  | "retired_no_input";
+function batchVerdict(
+  pair: BatchPair,
+  initial: BatchInput,
+  rows: BatchInput[],
+  arm: BatchArm,
+  wakes: number,
+) {
+  const classes: Array<"a_original" | Exclude<BatchDelivery, "unclassified" | "retired_no_input">> =
+    [];
+  type SourceRule = "original_a" | "both_first" | "partial_compatible";
+  const sourceRelations: Array<SourceRule | "wrong_sibling" | "unrelated"> = [];
+  const sourceFits = (rule: SourceRule, source: string, ok: boolean) => {
+    sourceRelations.push(
+      ok ? rule : pair.some((child) => child.sessionKey === source) ? "wrong_sibling" : "unrelated",
+    );
+    return ok;
+  };
+  const result = (verdict: string, bDelivery: BatchDelivery = "unclassified") => ({
+    verdict,
+    classes,
+    bDelivery,
+    sourceRelations,
+  });
+  if (wakes) {
+    return result("wake_left");
+  }
+  if (new Set(rows.map((r) => r.id)).size !== rows.length) {
+    return result("duplicate_input");
+  }
+  const first = rows[0],
+    [a, b] = pair;
+  if (!first || first.id !== initial.id) {
+    return result("a_count");
+  }
+  const original = first.findings[0];
+  if (
+    first.findings.length !== 1 ||
+    original?.run !== a.runId ||
+    original.session !== a.sessionKey
+  ) {
+    return result("sibling_binding");
+  }
+  if (!sourceFits("original_a", first.source, first.source === a.sessionKey)) {
+    return result("a_source");
+  }
+  if (!equal(first, initial) || original.outcome !== "ok" || !first.amber || first.blue) {
+    return result("a_outcome");
+  }
+  classes.push("a_original");
+  const later = rows.slice(1);
+  // Inspect payloads independently of which children have metadata in this row.
+  if (later.some((row) => row.amber)) {
+    return result("a_payload_repeated");
+  }
+  if (later.length > 1 || (!later.length && arm !== "exact-stop")) {
+    return result("b_count");
+  }
+  const row = later[0];
+  if (!row) {
+    return result("exact", "retired_no_input");
+  }
+
+  let aRefs = 0,
+    bEntries = 0,
+    bOutcome = "";
+  for (const f of row.findings) {
+    if (f.run === a.runId && f.session === a.sessionKey) {
+      if (++aRefs !== 1 || f.outcome !== "ok" || !row.prior.includes(a.runId)) {
+        return result("a_count");
+      }
+    } else if (f.run === b.runId && f.session === b.sessionKey) {
+      if (++bEntries !== 1) {
+        return result("b_count");
+      }
+      bOutcome = f.outcome;
+    } else {
+      return result("sibling_binding");
+    }
+  }
+  // The persisted source is the first sorted SETTLED key, not necessarily B.
+  const batchFirst = [a.sessionKey, b.sessionKey].toSorted()[0];
+  if (aRefs === 1 && bEntries === 1) {
+    // Both structured run/session bindings account for the entire two-child batch.
+    if (!sourceFits("both_first", row.source, row.source === batchFirst)) {
+      return result("batch_first_source");
+    }
+  } else if (
+    !sourceFits(
+      "partial_compatible",
+      row.source,
+      row.source === b.sessionKey || row.source === batchFirst,
+    )
+  ) {
+    return result("b_source");
+  }
+  if (arm !== "exact-stop") {
+    if (bEntries !== 1 || row.prior.includes(b.runId)) {
+      return result("b_count");
+    }
+    const success = arm === "success";
+    if (bOutcome !== (success ? "ok" : "failed") || row.blue !== success || row.stoppedNotice) {
+      return result("b_outcome");
+    }
+    const kind = success ? "b_ok" : "b_failed";
+    classes.push(kind);
+    return result("exact", kind);
+  }
+  if (row.blue) {
+    return result("stopped_payload");
+  }
+  if (bEntries === 1) {
+    if (bOutcome !== "killed") {
+      return result("b_outcome");
+    }
+    classes.push("b_killed_keyed");
+    return result("exact", "b_killed_keyed");
+  }
+  // A's previous completion is never evidence of B. In the absence of B
+  // metadata require the producer's entire single-retirement line naming B.
+  if (!row.stoppedNotice) {
+    return result("unbound_stop_notice");
+  }
+  classes.push("b_no_result_notice");
+  return result("exact", "b_no_result_notice");
+}
+const batchPending = (pair: BatchPair) =>
+  pair.reduce((n, child) => {
+    const r = getSubagentRunByRunId(child.runId);
+    return (
+      n +
+      Number(Boolean(r?.requesterSettleWake)) +
+      owedControllerInputs(child.runId).length +
+      Number(
+        Boolean(
+          r?.delivery?.requesterDelivery?.state === "waiting" ||
+          (r?.delivery && ["pending", "in_progress", "suspended"].includes(r.delivery.status)),
+        ),
+      )
+    );
+  }, 0);
+function batchDecision(control: string, support: string, history: DecisionInput["history"]) {
+  const input: DecisionInput = {
+    seed: settleSeed,
+    step: history.length,
+    state: "a-consumed",
+    remaining: 2 - history.length,
+    history,
+    witnesses: [],
+    supports: [
+      {
+        fact: "b-terminal",
+        members: ["two-accepted", "yield", "a-consumed", "b-running"],
+        receipt: support,
+      },
+      {
+        fact: "b-terminal",
+        members: ["two-accepted", "yield", "success-control"],
+        receipt: control,
+      },
+    ],
+    menu: settleArms
+      .filter((id) => !history.some((h) => h.id === id))
+      .map((id) => ({ id, group: "settle", cost: 1, safe: true, observes: "b-terminal" })),
+  };
+  const ranked = rankForward(input),
+    fixed = rankForward({ ...input, supports: [] });
+  const tie = [...input.menu].sort((a, b) =>
+    digest(JSON.stringify([input.seed, input.step, input.state, a.id])).localeCompare(
+      digest(JSON.stringify([input.seed, input.step, input.state, b.id])),
+    ),
+  )[0];
+  fact(tie && ranked.chosen === tie.id && fixed.chosen === ranked.chosen, "decision");
+  const chosen = settleArms.find((id) => id === tie.id);
+  fact(chosen, "unoffered_action");
+  return {
+    chosen,
+    ranks: ranked.ranks,
+    control,
+    support,
+    menu: input.menu.map((o) => o.id),
+    eligibleWithoutPrefix: 0,
+    eligibleWithoutControl: 0,
+    frozenWithoutEvidence: fixed.chosen,
+    frozenWinnerChanged: false,
+  };
+}
+
+it.runIf(Boolean(process.env.CC_CHILD_REPORT))(
+  "keeps sibling delivery distinct after a yielded child fails or is stopped",
+  { timeout: 540_000, retry: 0 },
+  async ({ signal }) => {
+    const path = process.env.CC_CHILD_REPORT;
+    if (path) {
+      fact(
+        isAbsolute(path) && relative(process.cwd(), path).startsWith(".." + sep),
+        "report_location",
+      );
+    }
+    const report = {
+      seed: settleSeed,
+      outcome: "inconclusive",
+      stage: "opening",
+      trials: [] as Record<string, unknown>[],
+    };
+    let first = true;
+    const save = async () => {
+      if (!path) {
+        return;
+      }
+      const data = Buffer.from(JSON.stringify(report) + "\n");
+      fact(data.length < 64_000, "report_bound");
+      if (first) {
+        await writeFile(path, data, { flag: "wx", mode: 0o600 });
+        first = false;
+      } else {
+        await writeFile(path + ".next", data, { flag: "wx", mode: 0o600 });
+        await rename(path + ".next", path);
+      }
+    };
+    const physicals = new Set<string>();
+    let verifiedControl = "";
+    const run = async (
+      kind: "control" | "choice" | "replay",
+      history: DecisionInput["history"],
+      expected: BatchArm | undefined,
+      owners: ReturnType<typeof childTrialOwners>,
+      data: Record<string, unknown>,
+    ) => {
+      const label = "child-settlement-" + report.trials.length;
+      const parentKey = "agent:main:" + label;
+      const proofs: { A: ProofView; B: ProofView } = {
+        A: { state: "unread", lastFull: "unread", copies: false },
+        B: { state: "unread", lastFull: "unread", copies: false },
+      };
+      data.resultProof = proofs;
+      report.trials.push(data);
+      report.stage = "setup";
+      await save();
+      const held: Array<ServerResponse | undefined> = [],
+        calls = [0, 0];
+      const preparedError = [
+        {
+          type: "response.failed",
+          sequence_number: 1,
+          response: {
+            id: "blue_response",
+            status: "failed",
+            error: {
+              code: "invalid_prompt",
+              type: "invalid_request_error",
+              message: "Blue task rejected.",
+            },
+          },
+        },
+      ];
+      let sequence = 0,
+        accepted: BatchPair | undefined,
+        parentSawA = false,
+        parentCalls = 0;
+      let errorWriteReturned = false;
+      const errorProof: RejectionProof = {
+        matchedAs: "none",
+        lastFull: "unread",
+        copies: false,
+        rechecked: false,
+        conflict: false,
+      };
+      type ProviderCause =
+        | "parent_limit"
+        | "spawn_pair_unbound"
+        | "no_task_marker"
+        | "repeat_a_marker"
+        | "repeat_b_marker"
+        | "a_count_not_one"
+        | "b_count_not_one"
+        | "terminal_gate_incomplete"
+        | "terminal_disposition_mismatch"
+        | "unexpected_result";
+      type BTerminalSample =
+        | "not_witnessed"
+        | "status_mismatch"
+        | "reason_mismatch"
+        | "not_owed"
+        | "error_unbound"
+        | "unexpected_result"
+        | "bound_error";
+      let bTerminal: BTerminalSample = "not_witnessed";
+      const sampleProvider = (cause: ProviderCause) => ({
+        cause,
+        errorWriteReturned,
+        parent: Math.min(parentCalls, 11),
+        a: Math.min(calls[0]!, 2),
+        b: Math.min(calls[1]!, 2),
+      });
+      let firstRejected: ReturnType<typeof sampleProvider> | undefined;
+      const rejectRequest = (cause: ProviderCause): false => {
+        // Freeze the first rejecting callback. Marker routing is not a transport retry witness.
+        firstRejected ??= sampleProvider(cause);
+        return false;
+      };
+      const requireProvider = (count?: "B" | "pair") => {
+        const issue =
+          firstRejected ??
+          (count === "pair" && calls[0] !== 1
+            ? sampleProvider("a_count_not_one")
+            : count && calls[1] !== 1
+              ? sampleProvider("b_count_not_one")
+              : undefined);
+        if (issue) {
+          data.providerDiagnostic = { ...issue, bTerminal };
+          throw new MissingBatchFact("provider_request_unconfirmed");
+        }
+      };
+      const open = (i: number) =>
+        Boolean(held[i] && !held[i]!.destroyed && !held[i]!.writableEnded);
+      const success = (i: number) => {
+        fact(open(i), "request_not_open");
+        writeOpenAiResponsesText(held[i]!, {
+          text: childAnswers[i]!,
+          messageId: "message-" + i,
+          responseId: "response-" + i,
+        });
+      };
+      const releaseHeld = async (i: number) => {
+        const key = i === 0 ? "responseA" : "responseB";
+        if (owners.slots[key] !== "owned") {
+          return;
+        }
+        await owners.release(key, () => {
+          if (open(i)) {
+            success(i);
+          } // Original teardown only, never a result witness.
+          fact(
+            held[i] && (held[i]!.destroyed || held[i]!.writableEnded),
+            "trial_cleanup_unconfirmed",
+          );
+        });
+      };
+      owners.slots.model = "opening";
+      const model = await startScriptedModel(async (body, _req, res, seq) => {
+        if (body.includes(parentPrompt)) {
+          const { spawn, pause, reply } = modelActions(res, seq);
+          if (++parentCalls > 10) {
+            return rejectRequest("parent_limit");
+          }
+          if (sequence < 2) {
+            return spawn(childTasks[sequence++]!, { completionTarget: "parent" });
+          }
+          if (sequence === 2) {
+            const records = findSubagentRecords(
+              JSON.parse(body),
+              (r) =>
+                r.status === "accepted" &&
+                typeof r.childSessionKey === "string" &&
+                typeof r.runId === "string",
+            );
+            const kids = [
+              ...new Map(
+                records.map((r) => [
+                  r.runId,
+                  { runId: String(r.runId), sessionKey: String(r.childSessionKey) },
+                ]),
+              ).values(),
+            ];
+            const a = kids.find((k) => getSubagentRunByRunId(k.runId)?.task === childTasks[0]);
+            const b = kids.find((k) => getSubagentRunByRunId(k.runId)?.task === childTasks[1]);
+            if (
+              kids.length !== 2 ||
+              !a ||
+              !b ||
+              a.runId === b.runId ||
+              a.sessionKey === b.sessionKey
+            ) {
+              return rejectRequest("spawn_pair_unbound");
+            }
+            accepted = [a, b];
+            sequence++;
+            return pause();
+          }
+          parentSawA ||= body.includes(childAnswers[0]);
+          return reply("NO_REPLY");
+        }
+        const i = childTasks.findIndex((task) => body.includes(task));
+        if (i < 0) {
+          return rejectRequest("no_task_marker");
+        }
+        calls[i] = calls[i]! + 1;
+        if (calls[i] !== 1) {
+          return rejectRequest(i === 0 ? "repeat_a_marker" : "repeat_b_marker");
+        }
+        held[i] = res;
+        owners.slots[i === 0 ? "responseA" : "responseB"] = "owned";
+        return true;
+      });
+      owners.slots.model = "owned";
+      return await runQaGatewayFixture(
+        async () => {
+          owners.slots.state = "opening";
+          const fixture = await createSubagentStopFixture(label, model.url);
+          owners.slots.state = "owned";
+          return await runQaGatewayFixture(
+            async () => {
+              owners.slots.client = owners.slots.server = "opening";
+              const gw = await fixture.start();
+              owners.slots.client = owners.slots.server = "owned";
+              return await runQaGatewayFixture(
+                async () => {
+                  await gw.server.startupSettled;
+                  report.stage = "accepted";
+                  const ack = await gw.client.request<{ runId: string; status: string }>(
+                    "chat.send",
+                    {
+                      sessionKey: parentKey,
+                      message: parentPrompt,
+                      idempotencyKey: label,
+                      deliver: false,
+                    },
+                    { signal },
+                  );
+                  fact(ack.runId === label && ack.status === "started", "parent_ack");
+                  const pair = await witness(signal, "spawn_pair", () => {
+                    requireProvider();
+                    return accepted;
+                  });
+                  const physical = loadSessionEntry({
+                    agentId: "main",
+                    sessionKey: parentKey,
+                  })?.sessionId;
+                  fact(physical && !physicals.has(physical), "physical_parent");
+                  physicals.add(physical);
+                  const member = (i: number) => {
+                    const k = pair[i]!,
+                      row = getSubagentRunByRunId(k.runId);
+                    if (
+                      row &&
+                      (row.runId !== k.runId ||
+                        row.childSessionKey !== k.sessionKey ||
+                        row.requesterSessionKey !== parentKey)
+                    ) {
+                      (i === 0 ? proofs.A : proofs.B).state = "identity_conflict";
+                      throw new MissingBatchFact("registry_owner");
+                    }
+                    return row;
+                  };
+                  const ids = pair.map((k) => k.runId).sort();
+                  const generation = await witness(signal, "yield_batch", () => {
+                    requireProvider();
+                    const a = member(0),
+                      b = member(1),
+                      w = a?.requesterSettleWake,
+                      v = b?.requesterSettleWake;
+                    if (
+                      !w?.requesterYieldBatch ||
+                      !v?.requesterYieldBatch ||
+                      !open(0) ||
+                      !open(1) ||
+                      !equal(w.batchRunIds, ids) ||
+                      !equal(v.batchRunIds, ids) ||
+                      w.requesterRunId !== label ||
+                      v.requesterRunId !== label ||
+                      w.rearmGeneration !== v.rearmGeneration ||
+                      a?.execution.status !== "running" ||
+                      b?.execution.status !== "running"
+                    ) {
+                      return undefined;
+                    }
+                    return w.rearmGeneration;
+                  });
+                  const noticeName = (i: number) => {
+                    const r = member(i);
+                    return r && (r.label?.trim() || r.taskName?.trim() || r.task.trim() || r.runId);
+                  };
+                  const aName = noticeName(0),
+                    bName = noticeName(1);
+                  const noResultLine = `[Subagent Context] Every child in this batch ended without a result: 1 stopped, killed, or deleted before finishing (${bName}).`;
+                  const read = () => readBatchInputs(parentKey, physical, noResultLine);
+                  fact(!(await read()).length, "nonempty_prefix");
+                  type End = {
+                    status: string;
+                    reason: string;
+                    owed: boolean;
+                    result: boolean;
+                    errorBound: boolean;
+                    confirmed: boolean;
+                  };
+                  const ends: Array<End | undefined> = [];
+                  let consumedA = false;
+                  // Requester consumption is recorded separately from completing A's wake.
+                  // Only offer B's disposition after A has left the active wake cohort.
+                  const aSettled = () => {
+                    const a = member(0);
+                    return (
+                      a?.execution.status === "terminal" &&
+                      a.endedReason === "subagent-complete" &&
+                      a.delivery?.status === "delivered" &&
+                      a.delivery.requesterDelivery?.state === "consumed" &&
+                      a.requesterSettleWake === undefined &&
+                      owedControllerInputs(pair[0].runId).length === 0
+                    );
+                  };
+                  const wantsProof = [true, false];
+                  const proofAt = (i: number) => (i === 0 ? proofs.A : proofs.B);
+                  const sound = () => {
+                    fact(
+                      !conflict(proofs.A.state) && !conflict(proofs.B.state),
+                      "child_result_conflict",
+                    );
+                    fact(!errorProof.conflict, "child_disposition");
+                  };
+                  const fullResult = async (i: number, deadline: number, refresh = false) => {
+                    sound();
+                    const k = pair[i]!,
+                      p = proofAt(i);
+                    if (!refresh && p.state === "exact" && p.copies) {
+                      return true;
+                    }
+                    const inTime = () => {
+                      signal.throwIfAborted();
+                      if (performance.now() >= deadline) {
+                        p.lastFull = "deadline";
+                        throw new MissingBatchFact("child_result_deadline");
+                      }
+                    };
+                    inTime();
+                    const full = await (async () => {
+                      try {
+                        const view = await prepareSubagentRunsByRunIds([k.runId]);
+                        return view.consume((rows) => {
+                          const row = rows.get(k.runId);
+                          const sample = sampleSuccess(row, k, parentKey, childAnswers[i]!);
+                          if (row && sample === "exact" && !p.copies) {
+                            checkSuccessCopies(row, k, pair[1 - i]!, parentKey, childAnswers[i]!);
+                          }
+                          return sample;
+                        });
+                      } catch (err) {
+                        if (err instanceof MissingBatchFact) {
+                          throw err;
+                        }
+                        p.lastFull = "read_error";
+                        throw new MissingBatchFact("child_result_read");
+                      }
+                    })();
+                    inTime();
+                    sound();
+                    if (!full.ready) {
+                      p.lastFull = "stale";
+                      return false;
+                    }
+                    const sample = full.value;
+                    p.lastFull = sample;
+                    p.state = nextProof(p.state, sample, true);
+                    sound();
+                    if (sample === "exact") {
+                      p.copies = true;
+                    }
+                    return p.state === "exact" && p.copies;
+                  };
+                  const exactError = async (deadline: number, settled = false) => {
+                    const p = errorProof,
+                      k = pair[1],
+                      cause = preparedError[0]!.response.error;
+                    const inTime = () => {
+                      signal.throwIfAborted();
+                      if (performance.now() >= deadline) {
+                        p.lastFull = "deadline";
+                        throw new MissingBatchFact("child_disposition");
+                      }
+                    };
+                    inTime();
+                    const full = await (async () => {
+                      try {
+                        const view = await prepareSubagentRunsByRunIds([k.runId]);
+                        return view.consume((rows) => {
+                          const row = rows.get(k.runId),
+                            sample = rejectionSample(row, k, parentKey, cause);
+                          if (row && exactRejection(sample) && !p.copies) {
+                            checkRejectionCopies(row, k, pair[0], parentKey, cause);
+                          }
+                          return sample;
+                        });
+                      } catch (err) {
+                        if (err instanceof MissingBatchFact) {
+                          throw err;
+                        }
+                        p.lastFull = "read_error";
+                        throw new MissingBatchFact("child_disposition");
+                      }
+                    })();
+                    inTime();
+                    requireProvider("B");
+                    sound();
+                    if (!full.ready) {
+                      p.lastFull = "stale";
+                      return false;
+                    }
+                    const sample = full.value;
+                    p.lastFull = sample;
+                    if (exactRejection(sample)) {
+                      if (p.matchedAs !== "none" && p.matchedAs !== sample) {
+                        p.conflict = true;
+                      }
+                      fact(!p.conflict, "child_disposition");
+                      p.matchedAs = sample;
+                      p.copies = true;
+                    } else if (sample === "missing" || sample === "no_text") {
+                      if (p.matchedAs === "none") {
+                        return false;
+                      }
+                    } else if (sample === "nonterminal" && p.matchedAs === "none") {
+                      return false;
+                    } else {
+                      p.conflict = true;
+                      throw new MissingBatchFact("child_disposition");
+                    }
+                    if (settled) {
+                      p.rechecked = true;
+                    }
+                    return true;
+                  };
+                  const capture = () => {
+                    for (const i of [0, 1]) {
+                      const r = member(i);
+                      if (i === 1 && errorWriteReturned && errorProof.matchedAs !== "none") {
+                        const sample = rejectionSample(
+                          r,
+                          pair[1],
+                          parentKey,
+                          preparedError[0]!.response.error,
+                        );
+                        if (
+                          sample !== "missing" &&
+                          sample !== "no_text" &&
+                          sample !== errorProof.matchedAs
+                        ) {
+                          errorProof.conflict = true;
+                        }
+                      }
+                      if (wantsProof[i]) {
+                        const p = proofAt(i);
+                        p.state = nextProof(
+                          p.state,
+                          sampleSuccess(r, pair[i]!, parentKey, childAnswers[i]!),
+                          false,
+                        );
+                      }
+                      if (!r) {
+                        continue;
+                      }
+                      if (i === 0 && r.delivery?.requesterDelivery?.state === "consumed") {
+                        consumedA = true;
+                      }
+                      if (
+                        r.execution.status === "terminal" &&
+                        r.endedReason &&
+                        r.execution.outcome
+                      ) {
+                        ends[i] = {
+                          status: r.execution.outcome.status,
+                          reason: r.endedReason,
+                          owed: owesRequesterCompletion(r),
+                          errorBound:
+                            i === 1 && errorWriteReturned
+                              ? errorProof.matchedAs !== "none" &&
+                                errorProof.copies &&
+                                !errorProof.conflict
+                              : (r.execution.outcome.error ?? "").includes("Blue task rejected."),
+                          confirmed: !r.killReconciliation && !r.killIntent,
+                          result: wantsProof[i]
+                            ? proofAt(i).state === "exact" && proofAt(i).copies
+                            : ends[i]?.result === true ||
+                              r.completion?.resultText === childAnswers[i],
+                        };
+                        if (i === 1 && errorWriteReturned) {
+                          const s = ends[i]!;
+                          bTerminal =
+                            s.status !== "error"
+                              ? "status_mismatch"
+                              : s.reason !== "subagent-error"
+                                ? "reason_mismatch"
+                                : !s.owed
+                                  ? "not_owed"
+                                  : !s.errorBound
+                                    ? "error_unbound"
+                                    : s.result
+                                      ? "unexpected_result"
+                                      : "bound_error";
+                        }
+                      }
+                    }
+                  };
+                  owners.slots.subscription = "opening";
+                  const unsubscribe = subscribeSubagentRunChanges("persistence", capture);
+                  owners.slots.subscription = "owned";
+                  try {
+                    report.stage = "a_consumed";
+                    data.batch = {
+                      physical: digest(physical),
+                      members: ids.map(digest),
+                      generation,
+                    };
+                    await save();
+                    success(0);
+                    const initial = await witness(
+                      signal,
+                      "a_consumed_b_outstanding",
+                      async (deadline) => {
+                        requireProvider();
+                        fact(open(1), "b_not_waiting");
+                        capture();
+                        sound();
+                        if (
+                          !ends[0] ||
+                          ends[0].status !== "ok" ||
+                          ends[0].reason !== "subagent-complete" ||
+                          !(await fullResult(0, deadline))
+                        ) {
+                          return undefined;
+                        }
+                        ends[0].result = true;
+                        if (!parentSawA || !consumedA || !aSettled()) {
+                          return undefined;
+                        }
+                        const rows = await read(),
+                          initial = rows[0];
+                        if (
+                          !initial ||
+                          rows.length !== 1 ||
+                          initial.findings.length !== 1 ||
+                          !initial.amber ||
+                          initial.findings[0]!.run !== pair[0].runId ||
+                          initial.findings[0]!.session !== pair[0].sessionKey ||
+                          initial.findings[0]!.outcome !== "ok" ||
+                          initial.blue ||
+                          !aSettled() ||
+                          !open(1) ||
+                          member(1)?.execution.status !== "running" ||
+                          !owesRequesterCompletion(member(1)!)
+                        ) {
+                          return undefined;
+                        }
+                        return initial;
+                      },
+                      () =>
+                        ends[0]?.status === "ok" && proofs.A.state !== "exact"
+                          ? "a_result_not_confirmed"
+                          : "a_consumed_b_outstanding",
+                    );
+                    // Only A was settled when this row was witnessed; B was still running.
+                    fact(initial.source === pair[0].sessionKey, "original_source_unwitnessed");
+                    const prefix = {
+                      physical: digest(physical),
+                      batch: ids.map(digest),
+                      generation,
+                      aEvent: digest(initial.id),
+                      accepted: pair.map((k) => ({
+                        run: digest(k.runId),
+                        session: digest(k.sessionKey),
+                      })),
+                      consumedA,
+                      parentSawA,
+                      aSettled: aSettled(),
+                      bOpen: open(1),
+                      prepared: digest(JSON.stringify(preparedError)),
+                    };
+                    fact(prefix.aSettled, "a_delivery_unsettled");
+                    fact(kind === "control" || verifiedControl.length === 64, "control_receipt");
+                    const decision =
+                      kind === "control"
+                        ? undefined
+                        : batchDecision(verifiedControl, digest(JSON.stringify(prefix)), history);
+                    const arm: BatchArm = decision?.chosen ?? "success";
+                    fact(!expected || expected === arm, "replay_decision");
+                    Object.assign(data, { prefix, arm, ...(decision ? { decision } : {}) });
+                    report.stage = "decision";
+                    await save();
+                    requireProvider("B");
+                    fact(aSettled(), "a_delivery_unsettled");
+                    fact(open(1) && member(1)?.execution.status === "running", "b_changed");
+                    if (arm === "success") {
+                      wantsProof[1] = true;
+                      success(1);
+                    } else if (arm === "terminal-error") {
+                      data.errorProof = errorProof;
+                      writeOpenAiResponsesSse(held[1]!, preparedError);
+                      errorWriteReturned = true;
+                    } else {
+                      const ack = await gw.client.request<{
+                        ok: boolean;
+                        status: string;
+                        abortedRunId?: string;
+                      }>(
+                        "sessions.abort",
+                        { key: pair[1].sessionKey, runId: pair[1].runId },
+                        { signal },
+                      );
+                      fact(
+                        ack.ok &&
+                          ack.status === "aborted" &&
+                          (ack.abortedRunId === undefined || ack.abortedRunId === pair[1].runId),
+                        "abort_ack",
+                      );
+                    }
+                    data.operation = {
+                      errorSent: arm === "terminal-error",
+                      stopAcknowledged: arm === "exact-stop",
+                      controlReply: arm === "success",
+                    };
+                    report.stage = "child_terminal";
+                    const end = await witness(
+                      signal,
+                      "child_terminal",
+                      async (deadline) => {
+                        requireProvider("B");
+                        capture();
+                        sound();
+                        if (!ends[1]) {
+                          return undefined;
+                        }
+                        if (arm === "success") {
+                          if (!(await fullResult(1, deadline))) {
+                            return undefined;
+                          }
+                          ends[1].result = true;
+                        } else if (
+                          arm === "terminal-error" &&
+                          ends[1].status === "error" &&
+                          ends[1].reason === "subagent-error" &&
+                          ends[1].owed &&
+                          !ends[1].result
+                        ) {
+                          if (!(await exactError(deadline))) {
+                            return undefined;
+                          }
+                          capture();
+                          sound();
+                          ends[1]!.errorBound =
+                            errorProof.copies &&
+                            errorProof.matchedAs !== "none" &&
+                            !errorProof.conflict;
+                        }
+                        return ends[1];
+                      },
+                      () =>
+                        arm === "success" && ends[1]?.status === "ok"
+                          ? "b_result_not_confirmed"
+                          : "child_terminal",
+                    );
+                    data.child = {
+                      status: end.status,
+                      reason: end.reason,
+                      owed: end.owed,
+                      errorBound: end.errorBound,
+                      result: end.result,
+                      requests: calls[1],
+                    };
+                    await save();
+                    const dispositionOK =
+                      arm === "success"
+                        ? end.status === "ok" && end.reason === "subagent-complete"
+                        : arm === "terminal-error"
+                          ? end.status === "error" &&
+                            end.reason === "subagent-error" &&
+                            end.owed &&
+                            end.errorBound
+                          : end.status === "error" && end.reason === "subagent-killed" && !end.owed;
+                    fact(dispositionOK, "child_disposition");
+                    report.stage = "settle";
+                    await witness(
+                      signal,
+                      "cohort_settlement",
+                      async (deadline) => {
+                        requireProvider();
+                        sound();
+                        if (
+                          !pair.every((k) => {
+                            const r = getSubagentRunByRunId(k.runId);
+                            return (
+                              !r ||
+                              (r.execution.status === "terminal" &&
+                                !r.killReconciliation &&
+                                !r.requesterSettleWake &&
+                                !["pending", "in_progress", "suspended"].includes(
+                                  r.delivery?.status ?? "",
+                                ))
+                            );
+                          })
+                        ) {
+                          return undefined;
+                        }
+                        // Re-read the accepted owners after settlement, inside this same window.
+                        // An omitted payload cannot erase an earlier full witness; conflicting facts can.
+                        if (
+                          !(await fullResult(0, deadline, true)) ||
+                          (arm === "success" && !(await fullResult(1, deadline, true))) ||
+                          (arm === "terminal-error" && !(await exactError(deadline, true)))
+                        ) {
+                          return undefined;
+                        }
+                        return true;
+                      },
+                      () => "cohort_settlement",
+                    );
+                    fact((await waitForGatewayActiveWork(20_000)).drained, "gateway_drain");
+                    const pending = async () => {
+                      const page = await listSessionPendingInputs(
+                        { agentId: "main", sessionKey: parentKey, sessionId: physical },
+                        { limit: 100 },
+                      );
+                      fact(
+                        page.nextBefore === undefined && page.total === page.items.length,
+                        "pending_page",
+                      );
+                      const descendants = await countPendingDescendantRuns(
+                        parentKey,
+                        () => signal.throwIfAborted(),
+                        { childSessionKeys: pair.map((c) => c.sessionKey) },
+                      );
+                      return (
+                        descendants +
+                        page.items.filter(
+                          (x) =>
+                            x.state === "queued" &&
+                            recordOf(x.message.provenance).sourceTool === "subagent_settle",
+                        ).length
+                      );
+                    };
+                    const rows = await read(),
+                      durablePending = await pending(),
+                      wakes = batchPending(pair) + durablePending;
+                    data.pending = {
+                      descendantsAndQueuedInputs: durablePending,
+                      registryAndMailbox: wakes - durablePending,
+                    };
+                    const again = await read();
+                    fact(
+                      equal(rows, again) && wakes === batchPending(pair) + (await pending()),
+                      "unstable_census",
+                    );
+                    requireProvider("pair");
+                    capture();
+                    sound();
+                    fact(
+                      proofs.A.state === "exact" && proofs.A.copies && ends[0]?.result === true,
+                      "a_result_not_confirmed",
+                    );
+                    fact(
+                      ends[1]?.status === end.status && ends[1]?.reason === end.reason,
+                      "terminal_changed",
+                    );
+                    if (arm === "exact-stop") {
+                      fact(ends[1]!.confirmed && !open(1), "kill_not_confirmed");
+                    }
+                    if (arm === "success") {
+                      fact(
+                        proofs.B.state === "exact" && proofs.B.copies && ends[1]!.result,
+                        "b_result_not_confirmed",
+                      );
+                    } else {
+                      fact(!ends[1]!.result, "b_result_incompatible");
+                    }
+                    if (arm === "terminal-error") {
+                      fact(
+                        errorProof.rechecked &&
+                          errorProof.copies &&
+                          ends[1]!.owed &&
+                          ends[1]!.errorBound,
+                        "child_disposition",
+                      );
+                    }
+                    if (
+                      arm === "exact-stop" &&
+                      !bName &&
+                      rows
+                        .slice(1)
+                        .some(
+                          (r) =>
+                            !r.findings.some(
+                              (f) => f.run === pair[1].runId && f.session === pair[1].sessionKey,
+                            ),
+                        )
+                    ) {
+                      throw new MissingBatchFact("notice_identity_unavailable");
+                    }
+                    const checked = batchVerdict(pair, initial, rows, arm, wakes);
+                    const { verdict, classes, bDelivery } = checked;
+                    if (bDelivery === "b_no_result_notice") {
+                      fact(aName && bName && aName !== bName, "notice_identity_ambiguous");
+                    }
+                    const describe = (id: string, field: "runId" | "sessionKey") =>
+                      id === pair[0][field] ? "A" : id === pair[1][field] ? "B" : "other";
+                    const logical = {
+                      arm,
+                      verdict,
+                      classes,
+                      bDelivery,
+                      sourceRelations: checked.sourceRelations,
+                      reason: end.reason,
+                      status: end.status,
+                      wakes,
+                      rows: rows.map((r) => ({
+                        first: r.id === initial.id,
+                        findings: r.findings
+                          .map((f) => [
+                            describe(f.run, "runId"),
+                            describe(f.session, "sessionKey"),
+                            f.outcome,
+                          ])
+                          .sort((a, b) => a.join(":").localeCompare(b.join(":"))),
+                        prior: r.prior.map((id) => describe(id, "runId")).sort(),
+                        amber: r.amber,
+                        blue: r.blue,
+                        stoppedNotice: r.stoppedNotice,
+                      })),
+                    };
+                    data.logical = logical;
+                    data.events = rows.map((r) => digest(r.id));
+                    data.aChild = ends[0];
+                    data.sourceAliases = rows.map((r) => describe(r.source, "sessionKey"));
+                    if (verdict === "exact") {
+                      const check = (copy: BatchInput[], mode: BatchArm = arm, pending = 0) =>
+                        batchVerdict(pair, initial, copy, mode, pending).verdict;
+                      const swap = structuredClone(rows);
+                      swap[0]!.findings[0]!.run = pair[1].runId;
+                      const must = arm === "exact-stop" ? initial.id : rows[1]!.id;
+                      const copyId = "copied-" + initial.id;
+                      fact(!rows.some((r) => r.id === copyId), "checker_copy_id");
+                      const priorOnly: BatchInput = {
+                        ...structuredClone(initial),
+                        id: copyId,
+                        source: "unrelated-source",
+                        amber: false,
+                        blue: false,
+                        stoppedNotice: false,
+                        prior: [pair[0].runId],
+                      };
+                      // Change both views of A so the negative cannot pass merely because
+                      // the reread differs from the remembered original.
+                      const wrongA = { ...structuredClone(initial), source: pair[1].sessionKey };
+                      const checks = {
+                        wrongOriginalSource: batchVerdict(
+                          pair,
+                          wrongA,
+                          [wrongA, ...rows.slice(1)],
+                          arm,
+                          0,
+                        ).verdict,
+                        wrongBothSource: "no_keyed_b_row",
+                        partialSources: "no_keyed_b_row",
+                        swapped: check(swap),
+                        missing: check(rows.filter((r) => r.id !== must)),
+                        duplicate: check([...rows, { ...initial, id: copyId }]),
+                        wake: check(rows, arm, 1),
+                        priorOnlyStop: check([initial, priorOnly], "exact-stop"),
+                        priorOnlyFromB: check(
+                          [initial, { ...priorOnly, source: pair[1].sessionKey }],
+                          "exact-stop",
+                        ),
+                        markerWrongSource: check(
+                          [initial, { ...priorOnly, stoppedNotice: true }],
+                          "exact-stop",
+                        ),
+                        repeatedAOnB: "no_keyed_b_row",
+                      };
+                      fact(
+                        checks.wrongOriginalSource === "a_source" &&
+                          checks.swapped === "sibling_binding" &&
+                          checks.missing !== "exact" &&
+                          checks.duplicate !== "exact" &&
+                          checks.wake === "wake_left" &&
+                          checks.priorOnlyStop !== "exact" &&
+                          checks.priorOnlyFromB === "unbound_stop_notice" &&
+                          checks.markerWrongSource === "b_source",
+                        "checker_control",
+                      );
+                      // Use a genuinely witnessed B disposition. The all-success control
+                      // must exercise this copy even if the later Stop produces no row.
+                      const fresh = rows[1];
+                      if (
+                        fresh?.findings.some(
+                          (f) => f.run === pair[1].runId && f.session === pair[1].sessionKey,
+                        )
+                      ) {
+                        const bOnly = structuredClone(fresh);
+                        bOnly.findings = bOnly.findings.filter((f) => f.run === pair[1].runId);
+                        fact(check([initial, bOnly]) === "exact", "checker_keyed_b_base");
+                        checks.repeatedAOnB = check([initial, { ...bOnly, amber: initial.amber }]);
+                        fact(checks.repeatedAOnB === "a_payload_repeated", "checker_payload_copy");
+
+                        // Checker calibration only: consistently rename the two session
+                        // keys on copies so A sorts first, independent of fresh fixture IDs.
+                        const [ka, kb] = pair.map((c) => c.sessionKey).toSorted();
+                        const cp: BatchPair = [
+                          { ...pair[0], sessionKey: ka! },
+                          { ...pair[1], sessionKey: kb! },
+                        ];
+                        const ca = structuredClone(initial),
+                          cb = structuredClone(bOnly);
+                        ca.source = cp[0].sessionKey;
+                        ca.findings[0]!.session = cp[0].sessionKey;
+                        cb.findings[0]!.session = cp[1].sessionKey;
+                        const onCopy = (r: BatchInput) => batchVerdict(cp, ca, [ca, r], arm, 0);
+                        const both: BatchInput = {
+                          ...cb,
+                          source: cp[0].sessionKey,
+                          findings: [...ca.findings, ...cb.findings],
+                          prior: [...new Set([...cb.prior, cp[0].runId])],
+                        };
+                        const valid = onCopy(both);
+                        fact(
+                          valid.verdict === "exact" &&
+                            equal(valid.sourceRelations, ["original_a", "both_first"]),
+                          "checker_full_source_base",
+                        );
+                        // Only source changes on this otherwise admissible full-batch row.
+                        const wrong = onCopy({ ...both, source: cp[1].sessionKey });
+                        checks.wrongBothSource = wrong.verdict;
+                        fact(
+                          wrong.verdict === "batch_first_source" &&
+                            equal(wrong.sourceRelations, ["original_a", "wrong_sibling"]),
+                          "checker_full_source_copy",
+                        );
+                        // One structured binding does not establish the entire settled roster.
+                        for (const source of [cp[0].sessionKey, cp[1].sessionKey]) {
+                          const partial = onCopy({ ...cb, source, prior: [] });
+                          fact(
+                            partial.verdict === "exact" &&
+                              equal(partial.sourceRelations, ["original_a", "partial_compatible"]),
+                            "checker_partial_source",
+                          );
+                        }
+                        checks.partialSources = "both_compatible";
+                      } else {
+                        fact(arm === "exact-stop", "checker_missing_b_base");
+                      }
+                      data.checks = checks;
+                    }
+                    requireProvider("pair");
+                    sound();
+                    return logical;
+                  } catch (err) {
+                    // Snapshot before teardown; do not seek a later result or convert a missing fact.
+                    if (!data.providerDiagnostic && err instanceof MissingBatchFact) {
+                      const missing = err.message;
+                      const cause =
+                        missing === "child_terminal"
+                          ? "terminal_gate_incomplete"
+                          : missing === "child_disposition"
+                            ? "terminal_disposition_mismatch"
+                            : missing === "b_result_incompatible"
+                              ? "unexpected_result"
+                              : undefined;
+                      const issue =
+                        firstRejected ??
+                        (cause && errorWriteReturned ? sampleProvider(cause) : undefined);
+                      if (issue) {
+                        data.providerDiagnostic = { ...issue, bTerminal };
+                      }
+                    }
+                    throw err;
+                  } finally {
+                    await owners.release("subscription", unsubscribe);
+                  }
+                },
+                () => releaseHeld(0),
+                () => releaseHeld(1),
+                () => owners.release("client", () => disconnectGatewayClient(gw.client)),
+                () =>
+                  owners.release("server", () =>
+                    gw.server.close({ reason: "child settlement fixture complete" }),
+                  ),
+              );
+            },
+            () =>
+              owners.release("state", async () => {
+                await fixture.state.cleanup();
+                const removed = await lstat(fixture.state.root).then(
+                  () => false,
+                  (e: NodeJS.ErrnoException) => e.code === "ENOENT",
+                );
+                fact(removed, "trial_cleanup_unconfirmed");
+              }),
+          );
+        },
+        () => releaseHeld(0),
+        () => releaseHeld(1),
+        () => owners.release("model", () => model.close()),
+      );
+    };
+    const history: DecisionInput["history"][number][] = [];
+    const attempt = async (kind: "control" | "choice" | "replay", expected?: BatchArm) => {
+      const owners = childTrialOwners();
+      const data: Record<string, unknown> = {
+        tag: kind + "-" + history.length,
+        closed: false,
+        cleanup: owners.slots,
+      };
+      try {
+        const outcome = await runQaGatewayFixture(
+          () => run(kind, history, expected, owners, data),
+          () => owners.release("registry", () => resetSubagentRegistryForTests({ persist: false })),
+        );
+        fact(
+          Object.values(owners.slots).every((state) => state === "released"),
+          "trial_cleanup_unconfirmed",
+        );
+        return outcome;
+      } finally {
+        const closed =
+          owners.slots.registry === "released" &&
+          Object.values(owners.slots).every(
+            (state) => state === "released" || state === "not_acquired",
+          );
+        data.closed = closed;
+        await save();
+        fact(closed, "trial_cleanup_unconfirmed");
+      }
+    };
+    await save();
+    try {
+      const control = await attempt("control");
+      fact(control.verdict === "exact", "success_control");
+      verifiedControl = digest(JSON.stringify(report.trials[0]));
+      for (let i = 0; i < 2; i++) {
+        const live = await attempt("choice"),
+          repeated = await attempt("replay", live.arm);
+        fact(equal(live.sourceRelations, repeated.sourceRelations), "replay_source_differed");
+        fact(
+          equal(live.classes, repeated.classes) && live.bDelivery === repeated.bDelivery,
+          "replay_classification_differed",
+        );
+        fact(equal(live, repeated), "replay_differed");
+        if (live.verdict !== "exact") {
+          report.outcome = "reproduced_mismatch";
+          break;
+        }
+        history.push({ id: live.arm, group: "settle", state: "a-consumed" });
+      }
+      if (report.outcome !== "reproduced_mismatch") {
+        report.outcome = "bounded_consistency";
+      }
+      report.stage = "finished";
+      await save();
+    } catch (err) {
+      report.outcome = "inconclusive";
+      if (err instanceof MissingBatchFact) {
+        report.stage = err.message;
+      }
+      await save();
+      throw new Error("Child settlement inconclusive: " + report.stage);
+    }
+    expect(report.outcome, "distinct settled child delivery on the original parent").toBe(
+      "bounded_consistency",
+    );
+  },
+);

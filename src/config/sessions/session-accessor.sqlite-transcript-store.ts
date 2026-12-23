@@ -12,6 +12,7 @@ import {
 import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { applyTranscriptEventUsageInTransaction } from "../../infra/session-cost-usage-write-through.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
+import { sr01Row, sr01Scoped } from "../../infra/sqlite-append-witness.js";
 import {
   sqliteSessionIdWriteScope,
   withoutSqliteDatabaseWriteScope,
@@ -267,10 +268,17 @@ export function appendTranscriptEventInTransaction(
             ...row,
             eventId: actor?.transcript.complete ? undefined : identity?.eventId,
           };
-          accepted =
-            insertWithIdentity && identity
-              ? insertWithIdentity(input, identity)
-              : insertEvent(input);
+          const leaveRow = sr01Scoped()
+            ? sr01Row(database.db, scope.sessionId, identity?.eventId)
+            : undefined;
+          try {
+            accepted =
+              insertWithIdentity && identity
+                ? insertWithIdentity(input, identity)
+                : insertEvent(input);
+          } finally {
+            leaveRow?.();
+          }
           if (!accepted) {
             return;
           }

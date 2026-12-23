@@ -1,5 +1,5 @@
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import {
   getQaBusState,
   injectQaBusInboundMessage,
@@ -8,6 +8,7 @@ import {
   type QaBusMessage,
 } from "../extensions/qa-channel/api.js";
 import { createQaBusState, startQaBusServer } from "../extensions/qa-lab/api.js";
+import { captureAgent } from "../packages/agent-core/src/agent-loop.test-support.js";
 import { createMessageTool } from "../src/agents/tools/message-tool-execution.js";
 import { buildThreadingToolContext } from "../src/auto-reply/reply/agent-runner-utils.js";
 import { resolveReplyToMode } from "../src/auto-reply/reply/reply-threading.js";
@@ -44,17 +45,19 @@ async function withQaMessageTool(
     trusted?: boolean;
     sourceReplyOnly?: boolean;
     accountId?: string;
+    storageReply?: Parameters<typeof startQaBusServer>[0]["storageReply"];
   },
   exercise: (fixture: {
     tool: ReturnType<typeof createMessageTool>;
     inbound: QaBusMessage;
     busState: ReturnType<typeof createQaBusState>;
     baseUrl: string;
+    storageReply: Awaited<ReturnType<typeof startQaBusServer>>["storageReply"];
   }) => Promise<void>,
 ) {
   await withOpenClawTestState({ prefix: "message-tool-qa-target-" }, async (state) => {
     const busState = createQaBusState();
-    const bus = await startQaBusServer({ state: busState });
+    const bus = await startQaBusServer({ state: busState, storageReply: source.storageReply });
     const controller = new AbortController();
     let capability: string | undefined;
     vi.spyOn(bootstrapRegistry, "getBootstrapChannelPlugin").mockImplementation((id) => {
@@ -122,7 +125,13 @@ async function withQaMessageTool(
               sourceReplyDeliveryMode: "message_tool_only",
               workspaceDir: state.workspaceDir,
             });
-            await exercise({ tool, inbound, busState, baseUrl: bus.baseUrl });
+            await exercise({
+              tool,
+              inbound,
+              busState,
+              baseUrl: bus.baseUrl,
+              storageReply: bus.storageReply,
+            });
           } catch (error) {
             dispatchError = toErrorObject(error, "QA message-tool dispatch failed");
           } finally {
@@ -160,6 +169,80 @@ async function withQaMessageTool(
 }
 
 describe("QA message-tool current conversation delivery", () => {
+  it("joins the receiver-created message to the original message tool call only after release", async () => {
+    const invocationId = "storage-join";
+    const actionNonce = "storage-join-N";
+    const toolCallId = "storage-join-T";
+    await withQaMessageTool(
+      {
+        kind: "direct",
+        storageReply: {
+          scenarioId: "control-ui-btrfs-metadata-return",
+          providerMode: "mock-openai",
+          invocationId,
+          actionNonce,
+        },
+      },
+      async ({ tool, storageReply, busState }) => {
+        assert(storageReply);
+        const call = {
+          type: "toolCall" as const,
+          id: toolCallId,
+          name: "message",
+          arguments: {
+            action: "send",
+            channel: "qa-channel",
+            target: storageReply.destination,
+            message: actionNonce,
+          },
+        };
+        const { agent, events } = captureAgent([tool], {}, [
+          [call],
+          [{ type: "text", text: "done" }],
+        ]);
+        const turn = agent.prompt("Send the synthetic action once.");
+        try {
+          const accepted = await Promise.race([storageReply.accepted, turn.then(() => undefined)]);
+          assert(accepted);
+          expect(accepted).not.toHaveProperty("toolCallId");
+          expect(events.filter((event) => event.type === "tool_execution_start")).toMatchObject([
+            { toolCallId, toolName: "message", args: call.arguments },
+          ]);
+          expect(events.some((event) => event.type === "tool_execution_end")).toBe(false);
+          expect(
+            storageReply.release(accepted, {
+              kind: "activation-stop-filler",
+              invocationId,
+              actionNonce,
+              ref: "fixture-controller-activation",
+            }),
+          ).toBe(true);
+          await turn;
+          const results = events.filter(
+            (event) => event.type === "message_end" && event.message.role === "toolResult",
+          );
+          expect(results).toMatchObject([
+            {
+              message: {
+                role: "toolResult",
+                toolName: "message",
+                toolCallId,
+                isError: false,
+                details: { message: { id: accepted.messageId, text: actionNonce } },
+              },
+            },
+          ]);
+          expect(
+            busState.getSnapshot().events.filter((event) => event.kind === "outbound-message"),
+          ).toMatchObject([{ cursor: accepted.cursor, message: { id: accepted.messageId } }]);
+        } finally {
+          storageReply.abort();
+          await turn;
+        }
+      },
+    );
+  });
+
   it.each(conversationTargets)("replies in the implicit $kind conversation", async ({ kind }) => {
     await withQaMessageTool({ kind }, async ({ tool, inbound, baseUrl }) => {
       await tool.execute("qa-send", { action: "send", message: nonce, final: true });

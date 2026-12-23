@@ -1,6 +1,7 @@
 import type { QaBusState } from "./bus-state.js";
 import type { QaReportCheck } from "./report.js";
 import type { QaSelfCheckResult } from "./self-check.js";
+import type { StorageReplyHold, StorageReplyPlan } from "./storage-reply-hold.js";
 
 export type QaLabLatestReport = {
   outputPath: string;
@@ -37,6 +38,7 @@ export type QaLabScenarioRun = {
 };
 
 export type QaLabServerStartParams = {
+  storageReply?: StorageReplyPlan;
   repoRoot?: string;
   host?: string;
   port?: number;
@@ -54,6 +56,7 @@ export type QaLabServerStartParams = {
 };
 
 export type QaLabServerHandle = {
+  storageReply?: StorageReplyHold["controller"];
   baseUrl: string;
   listenUrl: string;
   state: QaBusState;

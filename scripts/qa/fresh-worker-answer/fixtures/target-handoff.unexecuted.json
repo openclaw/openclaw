@@ -1,0 +1,146 @@
+{
+  "status": "UNEXECUTED",
+  "scope": "Static definitions only; each mutation is relative to an independently authenticated, otherwise admissible disposable off-Team job. They do not authorize running a fixture or provisioning any target.",
+  "cases": [
+    {
+      "id": "no release",
+      "change": "Only a local path, environment flag, hostname or invocation string is supplied; protected release.json is absent.",
+      "expected": "blocked/inconclusive (2), no preparation, image or workload dispatch"
+    },
+    {
+      "id": "not dispatcher-owned",
+      "change": "release.json, placement.json, ticket, bootstrap, or any protected ancestor is job-owned, symlinked or job-writable.",
+      "expected": "blocked/inconclusive (2), no preparation, image or workload dispatch"
+    },
+    {
+      "id": "writable record",
+      "change": "A handoff record has writable mode bits, even if its JSON and digest match.",
+      "expected": "blocked/inconclusive (2), no preparation, image or workload dispatch"
+    },
+    {
+      "id": "stale boot or job",
+      "change": "Boot ID, namespace, cgroup digest, live job leader PID/start tick or verified allocation IDs do not match.",
+      "expected": "blocked/inconclusive (2), no preparation, image or workload dispatch"
+    },
+    {
+      "id": "remapped root",
+      "change": "UID/GID map is not the initial mapping; matching numeric owner IDs do not establish trust.",
+      "expected": "blocked/inconclusive (2), no preparation, image or workload dispatch"
+    },
+    {
+      "id": "privileged receiver",
+      "change": "Receiver has nonzero capabilities or a supplementary privileged group.",
+      "expected": "blocked/inconclusive (2), no preparation, image or workload dispatch"
+    },
+    {
+      "id": "release window",
+      "change": "Time is before issue, at/after expiry, or the window exceeds the script cap.",
+      "expected": "blocked/inconclusive (2), no preparation, image or workload dispatch"
+    },
+    {
+      "id": "substituted placement",
+      "change": "Release references another placement digest or target/job ID.",
+      "expected": "blocked/inconclusive (2), no preparation, image or workload dispatch"
+    },
+    {
+      "id": "unreleased entry",
+      "change": "Unknown handoff key such as argv, command, shell, alternate selector or URL is supplied.",
+      "expected": "blocked/inconclusive (2), no preparation, image or workload dispatch"
+    },
+    {
+      "id": "unreleased bytes",
+      "change": "A bootstrap/helper hash, source, plan, lockfile, pnpm or immutable image pin differs.",
+      "expected": "blocked/inconclusive (2), no preparation, image or workload dispatch"
+    },
+    {
+      "id": "unreleased index",
+      "change": "Raw Git index or exact staged file set disagrees with the independently approved candidate.",
+      "expected": "blocked/inconclusive (2), no preparation, image or workload dispatch"
+    },
+    {
+      "id": "wrong tooling or candidate",
+      "change": "Noncanonical root, overlapping checkouts, missing candidate, replaced root inode, or pre-existing dependency/build location.",
+      "expected": "blocked/inconclusive (2), no preparation, image or workload dispatch"
+    },
+    {
+      "id": "foreign or stale output",
+      "change": "Wrong released suite root/inode, wrong occurrence layout, stale files, foreign owner or symlink in scenario output.",
+      "expected": "blocked/inconclusive (2), no preparation, image or workload dispatch"
+    },
+    {
+      "id": "wrong ticket",
+      "change": "Ticket is regular file, symlink, writable FIFO, foreign device/inode, empty, truncated or contains different bytes.",
+      "expected": "blocked/inconclusive (2), no preparation, image or workload dispatch"
+    },
+    {
+      "id": "concurrent reuse",
+      "change": "Two qualifying consumers race for the same single FIFO frame; at most the winner may progress. The loser cannot infer success.",
+      "expected": "blocked/inconclusive (2), no preparation, image or workload dispatch"
+    },
+    {
+      "id": "consumed release",
+      "change": "A new producer tries to reuse the consumed ticket with a fresh directory. The issuer does not refill it.",
+      "expected": "blocked/inconclusive (2), no preparation, image or workload dispatch"
+    },
+    {
+      "id": "lost holder",
+      "change": "The dispatcher's keeper FD is lost before consumption. An empty new pipe instance is not a release.",
+      "expected": "blocked/inconclusive (2), no preparation, image or workload dispatch"
+    },
+    {
+      "id": "revocation",
+      "change": "Root owner removes a protected record after prep, or the release expires in flight.",
+      "expected": "No next phase. Controlled stop and bounded owned cleanup only; cannot qualify."
+    },
+    {
+      "id": "orphaned phase",
+      "change": "Direct phase process exits zero but adopted descendants remain or joins are uncertain.",
+      "expected": "Retain actual waits and residual custody. Do not advance to the test."
+    },
+    {
+      "id": "phase status",
+      "change": "Prep/image wait yields a signal, timeout, unknown status or nonzero.",
+      "expected": "Retain actual status, phase evidence and stop reason. No successful phase receipt."
+    },
+    {
+      "id": "phase receipt identity",
+      "change": "An evidence digest, release/job ID, phase name, attempt count or time window differs.",
+      "expected": "Do not dispatch next operation; inconclusive."
+    },
+    {
+      "id": "incomplete capture",
+      "change": "Observed and retained stdout or stderr do not have their required independent byte/hash bindings.",
+      "expected": "No fabricated selector or verifier success; no product PASS."
+    },
+    {
+      "id": "wrong final target",
+      "change": "Final container name differs, existence results conflict, or one final query times out.",
+      "expected": "Absence unproved; never declare clean PASS."
+    },
+    {
+      "id": "bad return channel",
+      "change": "Coordinator exited 0 but frame is missing, oversized, truncated, or from stdout rather than private fd 3.",
+      "expected": "Preserve actual wait, return inconclusive (2)."
+    },
+    {
+      "id": "stale terminal",
+      "change": "Terminal digest, PID, release hash, job, target, invocation or output directory disagrees with the same process frame.",
+      "expected": "Inconclusive (2); do not use previous artifacts."
+    },
+    {
+      "id": "exit disagreement",
+      "change": "Bound terminal says 0, but actual coordinator wait is 1, 2 or a signal.",
+      "expected": "Retain wait/signal separately; mismatched verdict is inconclusive."
+    },
+    {
+      "id": "oracle alone",
+      "change": "Verifier returned 0 but source, named-test, isolation or cleanup gate is missing.",
+      "expected": "Never product PASS."
+    },
+    {
+      "id": "bound failure",
+      "change": "Trusted process wait and terminal show a bound contradiction or observed assertion failure (1).",
+      "expected": "Producer failure (1), not a blocked/success rewrite."
+    }
+  ]
+}

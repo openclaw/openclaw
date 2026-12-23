@@ -5,6 +5,11 @@ import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-
 import { shellCallResultKey } from "../config/sessions/transcript-shell-receipt.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { bindAgentAssistantSource, readAgentAssistantSource } from "../infra/agent-events.js";
+import {
+  sr01HostEnabled,
+  sr01ReturnContinuation,
+  sr01WithoutReturn,
+} from "../infra/sqlite-append-witness.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import type {
   PluginHookBeforeMessageWriteEvent,
@@ -87,6 +92,7 @@ type MessageWriteContext = {
 type AppendMessageOptions = Parameters<SessionManager["appendMessage"]>[1];
 type AppendReceipt = Awaited<ReturnType<SessionManager["appendMessageWithTranscriptAnchorAsync"]>>;
 type AppendRequest = {
+  returnOccurrence?: ReturnType<typeof sr01ReturnContinuation>;
   message: AgentMessage;
   options?: AppendMessageOptions;
 };
@@ -212,6 +218,12 @@ export function installSessionToolResultGuard(
               ...(beforeFreshMessageCommit ? { beforeFreshMessageCommit } : {}),
             }
           : request.options;
+      if (sr01HostEnabled()) {
+        const write = () => append(request.message as never, appendOptions);
+        return request.returnOccurrence
+          ? request.returnOccurrence(write)
+          : sr01WithoutReturn(write);
+      }
       return append(request.message as never, appendOptions);
     });
   const runSync = <T>(operation: GuardOperation<T>): T => {
@@ -299,6 +311,7 @@ export function installSessionToolResultGuard(
     context: MessageWriteContext,
     options?: AppendMessageOptions,
     acknowledgementSource: AgentMessage = message,
+    returnOccurrence?: ReturnType<typeof sr01ReturnContinuation>,
   ): GuardOperation<{
     anchor?: TranscriptEntryAnchor;
     appended: boolean;
@@ -312,7 +325,9 @@ export function installSessionToolResultGuard(
     const runOwnedMessage = attachSessionTranscriptRunId(message, context.runId);
     const parentEntryId = sessionManager.getLeafId();
     const originalTarget = sessionManager.getSessionTarget();
-    const result = yield { append: { message: runOwnedMessage, options } };
+    const result = yield {
+      append: { message: runOwnedMessage, options, ...(returnOccurrence && { returnOccurrence }) },
+    };
     if (!("receipt" in result)) {
       throw new Error("A guarded append step received no append receipt.");
     }
@@ -505,6 +520,10 @@ export function installSessionToolResultGuard(
     callerOptions?: AppendMessageOptions,
   ): GuardOperation<string | undefined> {
     const callerInvalidatesCache = callerOptions?.invalidateSerializedPrefixCache === true;
+    const returnOccurrence =
+      message.role === "toolResult" && sr01HostEnabled()
+        ? sr01ReturnContinuation(message, context.runId)
+        : undefined;
     if (
       (message.role === "assistant" || message.role === "toolResult") &&
       !Object.isFrozen(message)
@@ -558,6 +577,7 @@ export function installSessionToolResultGuard(
             persisted.changed,
         },
         message,
+        returnOccurrence,
       )).entryId;
     }
 

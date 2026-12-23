@@ -5,7 +5,10 @@ import type { BrowserContextOptions, Page } from "playwright";
 import { createQaLiveLaneGateway } from "./live-transports/shared/live-gateway.runtime.ts";
 
 type GatewayOwner = ReturnType<typeof createQaLiveLaneGateway>;
-type GatewayOverrides = Pick<Parameters<GatewayOwner["start"]>[0], "command" | "mutateConfig">;
+type GatewayOverrides = Pick<
+  Parameters<GatewayOwner["start"]>[0],
+  "command" | "mutateConfig" | "storageHttp" | "storageWriter"
+>;
 const captureUiProof = process.env.OPENCLAW_CAPTURE_UI_PROOF === "1";
 
 export function startControlUiGateway(

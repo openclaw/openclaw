@@ -1,0 +1,17 @@
+{
+  "schema": "FWA02/1",
+  "pin": "e033ae5c1b813ddfb172e321def784129d4bc927",
+  "session": "fault-session",
+  "env": "fault-environment",
+  "A": {
+    "run": "fault-run",
+    "turn": "settled-A-turn",
+    "answer": "FWA02 answer A"
+  },
+  "B": {
+    "run": "fresh-answer-B",
+    "turn": "fault-turn:1",
+    "answer": "FWA02 answer B"
+  },
+  "bDescriptorTurn": "fault-turn"
+}

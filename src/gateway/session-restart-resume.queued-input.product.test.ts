@@ -224,3 +224,24 @@ it.for([false, true])(
       );
     }),
 );
+
+it.runIf(Boolean(process.env.CC_QUEUE_REPORT))(
+  "preserves accepted followup input identity and FIFO across a selected graceful restart",
+  { timeout: 300_000, retry: 0 },
+  async ({ signal }) => {
+    const { queueCleanCase } = await import("./session-restart-resume.queue-pair.test-support.js");
+    await queueCleanCase(signal);
+  },
+);
+
+it.runIf(Boolean(process.env.CC_SURFACE_REPORT))(
+  "replans from witnessed payload routes before inspecting reply queue and child identities",
+  { timeout: 90_000, retry: 0 },
+  async ({ signal }) => {
+    const path = process.env.CC_SURFACE_REPORT;
+    if (!path) throw new Error("Missing study destination");
+    const { inspectSurfaces } =
+      await import("../../scripts/qa/chaos-claw/surface-study.test-support.js");
+    await inspectSurfaces(signal, path);
+  },
+);

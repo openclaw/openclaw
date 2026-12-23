@@ -275,3 +275,17 @@ it.each([["ui/src/**/prefix" + cliPatterns.nonBrowserTestBasenamePattern, "ui/sr
     );
   },
 );
+
+it("excludes the settled-owner workload from ordinary selection and admits just its released file", async () => {
+  const { default: released } =
+    await import("../../scripts/qa/fresh-worker-answer/vitest.config.ts");
+  const { createInfraVitestConfig } = await import("./vitest.infra.config.ts");
+  const file = cli.settledOwnerSelector;
+  expect(cli.isSharedVitestExcludedPath(file)).toBe(true);
+  const ordinary = createInfraVitestConfig().test;
+  expect(ordinary?.exclude?.some((pattern) => cli.matchesVitestGlob(file, pattern))).toBe(true);
+  const { include, exclude } = released.test!;
+  expect(
+    globSync(include!, { cwd: path.resolve(import.meta.dirname, "../.."), ignore: exclude }),
+  ).toEqual([file]);
+});

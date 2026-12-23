@@ -135,11 +135,12 @@ export function createChatFixture(
       };
       await launch();
     },
-    async restart(channels?: OpenClawConfig["channels"]) {
+    async restart(channels?: OpenClawConfig["channels"], observeBeforeClose?: () => void) {
       if (!gateway) {
         throw new Error("chat fixture has not started");
       }
       await disconnectGatewayClient(gateway.client);
+      observeBeforeClose?.();
       await gateway.server.close({ reason: "prompt-prefix restart proof" });
       const [lifecycleRuntime, { prepareGatewayRestartIteration }] = await Promise.all([
         import("../cli/gateway-cli/lifecycle.runtime.js"),

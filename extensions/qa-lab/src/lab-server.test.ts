@@ -117,6 +117,33 @@ async function startStoppableLab(params?: QaLabServerStartParams) {
   return lab;
 }
 
+it("retires the mounted fixture's held ACK on reset without erasing its receipt", async () => {
+  const lab = await startLab({
+    storageReply: {
+      scenarioId: "control-ui-btrfs-metadata-return",
+      providerMode: "mock-openai",
+      invocationId: "mounted-window",
+      actionNonce: "mounted-N",
+    },
+  });
+  const hold = lab.storageReply!;
+  const pending = postLabJson(lab.baseUrl, "/v1/outbound/message", {
+    to: hold.destination,
+    accountId: "default",
+    text: "mounted-N",
+  });
+  const receipt = await hold.accepted;
+  expect(receipt?.messageId).toBeTruthy();
+  const reset = await postLabJson(lab.baseUrl, "/api/reset", {});
+  expect(reset.status).toBe(200);
+  const response = await pending;
+  expect(response.status).toBe(503);
+  expect(hold.observation()).toEqual({
+    acceptance: receipt,
+    decision: { kind: "unqualified", reason: "reset" },
+  });
+});
+
 function postBaselineSuite(baseUrl: string, overrides?: Partial<QaLabRunSelection>) {
   return postLabJson(baseUrl, "/api/scenario/suite", {
     channelDriver: "crabline",

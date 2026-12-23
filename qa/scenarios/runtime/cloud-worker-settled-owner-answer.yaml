@@ -1,0 +1,31 @@
+title: Chaos Claw — a settled worker hands off to a fresh owner
+
+scenario:
+  id: cloud-worker-settled-owner-answer
+  surface: gateway
+  category: gateway.session-apis
+  objective: Check that a newly admitted worker's answer survives manual reclaim after the previous execution physically settles, with and without service replacement on the same open database.
+  successCriteria:
+    - Both serial arms join A's physical execution and read its successful keyed terminal before changing ownership.
+    - The control keeps its service. The replacement arm replaces the service on the same open database and reads A's unchanged terminal after readiness.
+    - Before B starts, its answer is absent. After legitimate admission and descriptor completion, independent reads find B's literal answer exactly once in its inference terminal and once on the active transcript branch.
+  docsRefs:
+    - docs/help/testing/qa-runners.md
+    - docs/gateway/cloud-workers/session-lifecycle.md
+  codeRefs:
+    - src/worker/worker.fresh-owner-settled-answer.test.ts
+    - src/worker/worker.runtime.ts
+    - scripts/qa/fresh-worker-answer/run-scenario.ts
+    - scripts/qa/fresh-worker-answer/vitest.config.ts
+  execution:
+    kind: script
+    config:
+      requiredProviderMode: mock-openai
+    path: scripts/qa/fresh-worker-answer/run-scenario.ts
+    args:
+      - --repo-root
+      - ${repoRoot}
+      - --artifact-base
+      - ${outputDir}
+    timeoutMs: 2400000
+    summary: Requires externally verified disposable off-Team placement and an explicit one-run release. Checks one isolated settled-owner Vitest selector and its post-exit receipts. Without an admitted target it reports blocked; there is no local fallback.

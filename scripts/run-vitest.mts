@@ -1246,6 +1246,20 @@ export async function runVitest(
           return { ...result, signal: handle.getForwardedSignal() ?? result.signal };
         },
       );
+      if (
+        relativeConfig === "scripts/qa/fresh-worker-answer/vitest.config.ts" &&
+        invocations.length === 1
+      ) {
+        console.error(
+          "[vitest:direct-wait] " +
+            JSON.stringify({
+              config: relativeConfig,
+              files: collectVitestFileFilters(guardedVitestArgs),
+              code,
+              signal: signal ?? null,
+            }),
+        );
+      }
       interrupted ??= signal ?? undefined;
       const exitCode = code ?? VITEST_INFRASTRUCTURE_EXIT_CODE;
       if (interrupted || (exitCode !== 0 && exitCode !== 1)) {

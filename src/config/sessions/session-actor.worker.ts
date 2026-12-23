@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { sqlPublicationAnchor } from "../../infra/sql-connection.js";
+import { srAnswerActive, srAnswerFresh } from "../../infra/sqlite-append-witness.js";
 import {
   readSqliteDatabasePendingScopedWriteToken,
   readSqliteDatabaseScopedWriteToken,
@@ -23,6 +24,7 @@ import {
   type SessionRowChange,
 } from "../../sessions/session-row-changes.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
+import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import type { AgentWorkerOperationContext } from "../../state/openclaw-agent-operation-context.js";
 import { readStagedConversationPublications } from "./session-accessor.sqlite-conversation-publication.js";
 import type { SessionEntryReplacementPublication } from "./session-accessor.sqlite-entry-cache.types.js";
@@ -574,11 +576,17 @@ export function createSessionActorWorker(
               entryMetadata: captureSessionEntryMetadataReceipts(changes.changes),
               applied,
             });
+            const witness = srAnswerActive()
+              ? srAnswerFresh(opened.db, accepted.receipt, () =>
+                  readOpenClawAgentDatabaseIdentity(opened),
+                )
+              : undefined;
             if (
               !stageSqliteTransactionState(sqlPublicationAnchor(opened.db), {
                 commit() {
                   committed = true;
                   residents.rememberCommitted(state);
+                  witness?.();
                 },
                 invalidate() {
                   residents.drop(target.sessionKey);

@@ -15,6 +15,15 @@ import {
   type PostgresSqlConnection,
 } from "./sql-connection.js";
 import {
+  sr01Native,
+  sr01Outer,
+  sr01Recovery,
+  sr01Scoped,
+  srAnswerActive,
+  srAnswerCommitStep,
+  srAnswerOuter,
+} from "./sqlite-append-witness.js";
+import {
   readSqliteBusyTimeout,
   runWithSqliteBusyTimeout,
   shouldReportSqliteLockFailure,
@@ -208,7 +217,23 @@ function execTimedTransactionStep(params: {
         if (beginAdmission) {
           beginImmediateTransaction(params.db, beginAdmission);
         } else {
-          params.db.exec(params.sql);
+          const end =
+            params.step === "commit" && sr01Scoped()
+              ? sr01Native(params.db, "commit", params.diagnostics.transactionId)
+              : undefined;
+          const endAnswer =
+            params.step === "commit" && srAnswerActive()
+              ? srAnswerCommitStep(params.db, params.diagnostics.transactionId)
+              : undefined;
+          try {
+            params.db.exec(params.sql);
+          } catch (error) {
+            end?.(false, error);
+            throw error;
+          } finally {
+            endAnswer?.();
+          }
+          end?.(true);
         }
       },
       params.step === "begin" ? "sqlite-begin" : "sqlite-commit",
@@ -271,12 +296,18 @@ function abortImmediateTransaction(
     return;
   }
   if (!commitStarted && db.isOpen && !db.isTransaction) {
+    if (sr01Scoped()) sr01Recovery(db, "auto-rollback");
     discardSqliteTransactionState(db, error, "rolled-back");
     return;
   }
+  const end = sr01Scoped() ? sr01Native(db, "rollback") : undefined;
   try {
     db.exec("ROLLBACK");
-  } catch {
+    end?.(true);
+    if (sr01Scoped()) sr01Recovery(db, "rollback");
+  } catch (rollbackError) {
+    end?.(false, rollbackError);
+    if (sr01Scoped()) sr01Recovery(db, "unknown");
     discardUnsafeConnection(db, error);
   }
 }
@@ -395,6 +426,12 @@ function settleSqliteTransactionSync<T>(
   const operationLabel = options?.operationLabel || captureSqliteReaderOwner()?.operation;
   const hydration = operationLabel?.startsWith("sessions.transcript-hydration.") === true;
   let statementTiming: ReturnType<ReturnType<typeof startSqliteStatementTiming>> | undefined;
+  const leaveAnswer = srAnswerActive()
+    ? srAnswerOuter(db, diagnostics.transactionId, operationLabel, reservedSourceFence)
+    : undefined;
+  const leaveWitness = sr01Scoped()
+    ? sr01Outer(db, diagnostics.transactionId, operationLabel)
+    : undefined;
   try {
     const stopStatementTiming =
       operationLabel && attributesSqliteStatements(operationLabel)
@@ -420,6 +457,8 @@ function settleSqliteTransactionSync<T>(
     assertTransactionUsable(db);
     throw error;
   } finally {
+    leaveWitness?.();
+    leaveAnswer?.();
     if (writerSlot) {
       Atomics.compareExchange(writerSlot, 1, threadId + 1, 0);
     }
