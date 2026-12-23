@@ -6,11 +6,6 @@ import type {
 } from "../agents/isolated-completion.adapter.test-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
-import type { InternalDiagnosticEventInterest } from "../infra/diagnostic-event-listener-presence.js";
-import {
-  onTrustedInternalDiagnosticEvent as subscribeTrustedDiagnostics,
-  type PublicDiagnosticEventPayload,
-} from "../infra/diagnostic-events.js";
 import type { PluginRuntime } from "../plugins/runtime/types.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 
@@ -353,15 +348,7 @@ export {
 export { capturePluginRegistration } from "../plugins/captured-registration.js";
 export { clearHealthChecksForTest } from "../flows/health-check-registry.js";
 export { runProviderCatalog } from "../plugins/provider-discovery.js";
-export function onTrustedInternalDiagnosticEvent(
-  listener: Parameters<typeof subscribeTrustedDiagnostics>[0],
-  filter?: InternalDiagnosticEventInterest<PublicDiagnosticEventPayload["type"]>,
-  options?: Readonly<{ includePrivateData?: boolean }>,
-): () => void {
-  return subscribeTrustedDiagnostics(listener, filter, {
-    includePrivateData: options?.includePrivateData,
-  });
-}
+export { onTrustedInternalDiagnosticEvent } from "../infra/diagnostic-events.js";
 export {
   buildProviderPluginMethodChoice,
   resolveProviderModelPickerEntries,

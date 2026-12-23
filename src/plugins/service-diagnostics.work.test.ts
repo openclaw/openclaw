@@ -164,17 +164,18 @@ it("samples audit health only for interested callbacks during the exporter lease
       "onAuditHealth",
     );
     expect(hasInternalDiagnosticEventInterest("audit.health")).toBe(false);
+    expectTypeOf(onTestDiagnosticEvent).toMatchTypeOf<typeof diagnostics.onEvent>();
+    expectTypeOf(diagnostics.onEvent).toMatchTypeOf<typeof onTestDiagnosticEvent>();
+    expectTypeOf<Parameters<typeof diagnostics.onEvent>[1]>().toEqualTypeOf<
+      Parameters<typeof onTestDiagnosticEvent>[1]
+    >();
     diagnostics.onEvent(legacy);
-    diagnostics.onEvent(() => {}, { exclude: ["audit.health"] }, { onAuditHealth: excluded });
+    diagnostics.onEvent(excluded, { exclude: ["log.record"] });
     expect(hasInternalDiagnosticEventInterest("audit.health")).toBe(false);
     emitAuditHealthSample();
     expect(readGauges).not.toHaveBeenCalled();
 
-    diagnostics.onEvent(
-      ordinary,
-      { include: ["audit.health", "log.record"] },
-      { onAuditHealth: audit },
-    );
+    diagnostics.onEvent(ordinary, { include: ["log.record"] }, { onAuditHealth: audit });
     expect(hasInternalDiagnosticEventInterest("audit.health")).toBe(true);
     emitAuditHealthSample();
     emitTrustedDiagnosticEvent({ type: "log.record", level: "INFO", message: "synthetic" });

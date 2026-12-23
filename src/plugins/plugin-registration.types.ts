@@ -392,7 +392,7 @@ export type OpenClawPluginServiceContext = {
       ) => void,
     ) => () => void;
     emit: (event: DiagnosticEventInput, privateData?: DiagnosticEventPrivateData) => void;
-    onEvent: typeof import("../infra/diagnostic-events.js").onTrustedInternalDiagnosticEvent;
+    onEvent: typeof import("../infra/diagnostic-events.js").registerDiagnosticExporterListener;
     registerTracePropagationBridge?: (
       bridge: DiagnosticTracePropagationBridgeContract<
         PublicDiagnosticEventPayload,

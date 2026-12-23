@@ -8,6 +8,7 @@ import {
   onDiagnosticEvent,
   onInternalDiagnosticEvent,
   onTrustedInternalDiagnosticEvent,
+  registerDiagnosticExporterListener,
   setDiagnosticsEnabledForProcess,
   waitForDiagnosticEventsDrained,
   type DiagnosticEventPayload,
@@ -95,9 +96,9 @@ it("samples quiet audit buffers on heartbeat without public events or early pers
   const { clock, scheduler, events: publicEvents } = heartbeatFixture();
   const events: DiagnosticEventPayload[] = [];
   cleanups.push(
-    onTrustedInternalDiagnosticEvent(
+    registerDiagnosticExporterListener(
       () => {},
-      { include: ["audit.health"] },
+      { include: [] },
       { includePrivateData: false, onAuditHealth: (event) => events.push(event) },
     ),
   );

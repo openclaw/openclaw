@@ -1426,7 +1426,17 @@ export function onInternalDiagnosticEvent(
 
 export function onTrustedInternalDiagnosticEvent(
   listener: TrustedDiagnosticEventListener,
-  filter?: InternalDiagnosticEventInterest<DiagnosticEventPayload["type"]>,
+  filter?: InternalDiagnosticEventInterest<PublicDiagnosticEventPayload["type"]>,
+  options?: Readonly<{ includePrivateData?: boolean }>,
+): () => void {
+  return registerDiagnosticExporterListener(listener, filter, {
+    includePrivateData: options?.includePrivateData,
+  });
+}
+
+export function registerDiagnosticExporterListener(
+  listener: TrustedDiagnosticEventListener,
+  filter?: InternalDiagnosticEventInterest<PublicDiagnosticEventPayload["type"]>,
   options?: TrustedDiagnosticEventListenerOptions,
 ): () => void {
   const state = diagnosticEventsState;
@@ -1434,6 +1444,8 @@ export function onTrustedInternalDiagnosticEvent(
     typeof options?.onAuditHealth === "function" ? options.onAuditHealth : undefined;
   return registerDiagnosticEventListener(state, state.trustedListeners, listener, {
     ...filter,
+    include:
+      onAuditHealth && filter?.include ? [...filter.include, "audit.health"] : filter?.include,
     exclude: onAuditHealth ? filter?.exclude : [...(filter?.exclude ?? []), "audit.health"],
     includePrivateData: options?.includePrivateData,
     onAuditHealth,

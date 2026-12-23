@@ -255,7 +255,7 @@ test.each([
     onTestFinished(() => peer.lease.revoke());
     peer.diagnostics.onEvent(
       () => {},
-      { include: ["audit.health"] },
+      { include: [] },
       { onAuditHealth: (event) => auditSamples.push(event.rows.accepted) },
     );
     emitInternalDiagnosticEventForTest(auditHealthSample(6));
