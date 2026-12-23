@@ -1,6 +1,7 @@
 import { copyFileSync, existsSync, renameSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
+import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import { tableHasColumn } from "./openclaw-state-db-schema-helpers.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -227,7 +228,9 @@ it("reads and writes older v42 databases whose user_profile_identities lacks ver
   const raw = new DatabaseSync(options.path);
   try {
     raw.exec("ALTER TABLE user_profile_identities DROP COLUMN verified_email_json");
-    expect(raw.prepare("PRAGMA user_version").get()).toEqual({ user_version: 42 });
+    expect(raw.prepare("PRAGMA user_version").get()).toEqual({
+      user_version: OPENCLAW_STATE_SCHEMA_VERSION,
+    });
     expect(tableHasColumn(raw, "user_profile_identities", "verified_email_json")).toBe(false);
   } finally {
     raw.close();

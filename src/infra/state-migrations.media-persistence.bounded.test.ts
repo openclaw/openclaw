@@ -152,8 +152,35 @@ function readState(file: string) {
   };
 }
 
-it("canonicalizes legacy entry state in a backed-up pass after a precommitted version-only migration", async () => {
+/** Version, schema and every row of every ordinary table, plus SQLite's own integrity verdict. */
+function readWholeDatabase(file: string) {
+  using db = openNodeSqliteDatabase(file, { readOnly: true });
+  const tables = db
+    .prepare(
+      "SELECT name FROM pragma_table_list WHERE schema = 'main' AND type = 'table' ORDER BY name",
+    )
+    .all()
+    .map(({ name }) => String(name));
+  return {
+    version: db.prepare("PRAGMA user_version").get()?.user_version,
+    integrity: db.prepare("PRAGMA integrity_check").all(),
+    schema: db.prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY 1, 2").all(),
+    rows: Object.fromEntries(
+      tables.map((name) => [
+        name,
+        db
+          .prepare(`SELECT * FROM "${name}"`)
+          .all()
+          .map((row) => JSON.stringify(row))
+          .toSorted(),
+      ]),
+    ),
+  };
+}
+
+it("canonicalizes legacy entry state in a backed-up pass after a deferred full-file version migration", async () => {
   const { stateDir, env, pathname } = retainedDatabase(26);
+  const original = readWholeDatabase(pathname);
   const target = { agentId: "main", path: pathname };
   const preparedDiscovery = prepareAgentDatabaseMigrationDiscovery({
     env,
@@ -184,12 +211,12 @@ it("canonicalizes legacy entry state in a backed-up pass after a precommitted ve
     return { prepared, execution };
   });
 
-  expect(result.prepared.versionMigrations).toEqual([
-    expect.objectContaining({ kind: "agent", path: pathname, foundVersion: 26 }),
-  ]);
+  // Agent schema 50 declares no backup scope, so prepare commits no version step: it writes a
+  // full-file backup and media persistence runs the deferred migration.
+  expect(result.prepared.versionMigrations).toBeUndefined();
   expect(result.execution.receipts.map((receipt) => [receipt.id, receipt.outcome])).toEqual([
     ["session-entry-state-preparation", "skipped"],
-    ["media-persistence", "skipped"],
+    ["media-persistence", "completed"],
     ["session-entry-state", "completed"],
   ]);
   expect(result.execution.sources.flatMap((source) => source.warnings)).toEqual([]);
@@ -200,7 +227,7 @@ it("canonicalizes legacy entry state in a backed-up pass after a precommitted ve
         name.startsWith(`${path.basename(pathname)}.pre-startup-migration-`) &&
         name.endsWith(".bak"),
     );
-  expect(entryBackups).toHaveLength(2);
+  expect(entryBackups).toHaveLength(1);
   const backupVersions: number[] = [];
   for (const backupName of entryBackups) {
     using backup = openNodeSqliteDatabase(path.join(path.dirname(pathname), backupName), {
@@ -211,7 +238,16 @@ it("canonicalizes legacy entry state in a backed-up pass after a precommitted ve
       legacyEntry,
     );
   }
-  expect(backupVersions.toSorted((a, b) => a - b)).toEqual([26, OPENCLAW_AGENT_SCHEMA_VERSION]);
+  expect(backupVersions).toEqual([26]);
+  const backupPath = path.join(path.dirname(pathname), entryBackups[0]!);
+  expect(readWholeDatabase(backupPath)).toEqual(original);
+  // A full-file restore is the file itself: on its own, the backup opens as the exact predecessor.
+  const restoredPath = path.join(
+    makeTempDir(tempDirs, "media-bounded-restore-"),
+    "restored.sqlite",
+  );
+  fs.copyFileSync(backupPath, restoredPath);
+  expect(readWholeDatabase(restoredPath)).toEqual(original);
   using database = openNodeSqliteDatabase(pathname, { readOnly: true });
   const row = (sql: string) => database.prepare(sql).get();
   expect(row("PRAGMA user_version")?.user_version).toBe(OPENCLAW_AGENT_SCHEMA_VERSION);

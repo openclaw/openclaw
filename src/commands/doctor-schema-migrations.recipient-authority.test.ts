@@ -1,13 +1,14 @@
 // Continuation (karmaterminal): agent schema 49 is recipient authority on top of upstream's 48.
-// Doctor's version phase must take upstream's 37-45 stores to 46 inside the declared backup scope,
-// re-run as a no-op, and restore the exact predecessor. Stores below 43 are staged before optional
-// pending-input first use: upstream's 43 scope names that AUTOINCREMENT table, so a present one
-// takes a full image instead (#200533).
+// Agent schema 50 declares no backup scope (full-file recovery contract), so Doctor's prepare writes
+// a full-file backup and leaves the version step to the deferred migration activation also runs.
+// Together they must take upstream's 37-45 stores to the current schema, re-run as a no-op, and
+// restore the exact predecessor from that backup.
 import fs, { readFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
-import { inspectScopedMigrationSnapshot } from "../infra/sqlite-migration-scoped-snapshot.js";
+import { prepareAgentDatabaseMigrationDiscovery } from "../infra/state-migrations.media-persistence-targets.js";
+import { migrateLegacyMediaPersistence } from "../infra/state-migrations.media-persistence.js";
 import { withoutAgentActiveEventFacts } from "../state/openclaw-agent-active-event-facts-schema.js";
 import { withoutAgentColdNavigation } from "../state/openclaw-agent-cold-navigation-schema.js";
 import { withoutAgentCreationOperations } from "../state/openclaw-agent-creation-operations-schema.js";
@@ -21,9 +22,7 @@ import { withoutAgentToolUsage } from "../state/openclaw-agent-tool-usage-schema
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { resolveSchemaMigrationBackupTables } from "../state/schema-migration-backup-scope.js";
-import { assertSqliteMigrationScopePreserved } from "../state/sqlite-migration-scope.test-support.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { restoreDoctorMigrationBackup } from "./doctor-migration-backup-restore.js";
 import { prepareDoctorDatabaseMigrations } from "./doctor-schema-migrations.js";
 import { withMaintenance } from "./doctor-schema-migrations.test-support.js";
 
@@ -100,8 +99,28 @@ function readStore(database: DatabaseSync) {
   };
 }
 
+/** Every row of every ordinary table, so a backup is compared whole and not by the tables we name. */
+function readAllRows(database: DatabaseSync) {
+  const tables = database
+    .prepare(
+      "SELECT name FROM pragma_table_list WHERE schema = 'main' AND type = 'table' ORDER BY name",
+    )
+    .all()
+    .map(({ name }) => String(name));
+  return Object.fromEntries(
+    tables.map((name) => [
+      name,
+      database
+        .prepare(`SELECT * FROM "${name}"`)
+        .all()
+        .map((row) => JSON.stringify(row))
+        .toSorted(),
+    ]),
+  );
+}
+
 it.each([37, 38, 39, 40, 41, 42, 43, 44, 45])(
-  "takes upstream's schema-%i agent store to 46 through Doctor, re-runs as a no-op, and restores it",
+  "takes upstream's schema-%i agent store to the current schema through Doctor, re-runs as a no-op, and restores it",
   async (version) => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const stateDatabase = openOpenClawStateDatabase({ env: state.env });
@@ -111,6 +130,7 @@ it.each([37, 38, 39, 40, 41, 42, 43, 44, 45])(
       const pathname = state.statePath("agents", "main", "agent", "openclaw-agent.sqlite");
       using database = stageAgentDatabase(pathname, version);
       const original = readStore(database);
+      const originalRows = readAllRows(database);
       const migration = {
         kind: "agent" as const,
         agentId: "main",
@@ -118,22 +138,31 @@ it.each([37, 38, 39, 40, 41, 42, 43, 44, 45])(
         foundVersion: version,
         supportedVersion: OPENCLAW_AGENT_SCHEMA_VERSION,
       };
-      const tables = resolveSchemaMigrationBackupTables(migration)!;
-      expect(tables).toContain("session_recipient_authority");
+      expect(resolveSchemaMigrationBackupTables(migration)).toBeUndefined();
 
       await withMaintenance(async () => {
-        await assertSqliteMigrationScopePreserved(database, tables, async () => {
-          const result = await prepareDoctorDatabaseMigrations({
-            env: state.env,
-            pendingMigrations: [migration],
-            pendingDatabasePaths: [pathname],
-            databasePaths: [pathname],
-            agentDatabaseTargets: [
-              { agentId: "main", path: pathname, realPath: pathname, source: "disk" },
-            ],
-          });
-          expect(result.warnings).toEqual([]);
+        const preparedDiscovery = prepareAgentDatabaseMigrationDiscovery({
+          env: state.env,
+          configuredAgentDatabaseTargets: [{ agentId: "main", path: pathname }],
         });
+        const prepared = await prepareDoctorDatabaseMigrations({
+          env: state.env,
+          pendingMigrations: [migration],
+          pendingDatabasePaths: [pathname],
+          databasePaths: [pathname],
+          agentDatabaseTargets: [
+            { agentId: "main", path: pathname, realPath: pathname, source: "disk" },
+          ],
+        });
+        expect(prepared.warnings).toEqual([]);
+        // Nothing is migrated before the full-file backup exists.
+        expect(readStore(database)).toEqual(original);
+        preparedDiscovery.versionMigrations = prepared.versionMigrations;
+        const migratedStep = await migrateLegacyMediaPersistence({
+          env: state.env,
+          preparedDiscovery,
+        });
+        expect(migratedStep.warnings).toEqual([]);
       });
       await closeOpenClawAgentDatabasesAsync();
 
@@ -150,33 +179,53 @@ it.each([37, 38, 39, 40, 41, 42, 43, 44, 45])(
         OPENCLAW_STATE_SCHEMA_VERSION,
       );
 
-      // Re-running the schema owner on the migrated store changes nothing.
-      await withAgentDatabaseMaintenanceLease({ env: state.env }, async () => {
-        ensureOpenClawAgentDatabaseSchema(database, {
-          agentId: "main",
-          path: pathname,
-          env: state.env,
+      const rerunSchemaOwner = () =>
+        withAgentDatabaseMaintenanceLease({ env: state.env }, async () => {
+          ensureOpenClawAgentDatabaseSchema(database, {
+            agentId: "main",
+            path: pathname,
+            env: state.env,
+          });
         });
-        ensureOpenClawAgentDatabaseSchema(database, {
-          agentId: "main",
-          path: pathname,
-          env: state.env,
-        });
-      });
-      expect(readStore(database)).toEqual(migrated);
+      // The first admission adds only upstream's optional additive index (#222451).
+      await rerunSchemaOwner();
+      const settled = readStore(database);
+      expect({
+        ...settled,
+        schema: settled.schema.filter(
+          ({ name }) => name !== "idx_agent_session_nodes_optional_references",
+        ),
+      }).toEqual(migrated);
+      // Re-running the schema owner on the settled store changes nothing.
+      await rerunSchemaOwner();
+      expect(readStore(database)).toEqual(settled);
 
-      // The declared-scope backup restores the predecessor exactly, without the authority table.
-      const archive = fs
+      // The full-file backup is the exact predecessor, without the authority table.
+      const backups = fs
         .readdirSync(path.dirname(pathname))
-        .find((name) => name.endsWith(".scoped.bak"));
-      expect(archive).toBeDefined();
-      const backupPath = path.join(path.dirname(pathname), archive!);
-      expect(inspectScopedMigrationSnapshot(backupPath).tables.map((table) => table.name)).toEqual(
-        tables,
-      );
-      await restoreDoctorMigrationBackup({ sourcePath: pathname, backupPath, env: state.env });
+        .filter((name) => name.includes(".pre-startup-migration-"));
+      expect(backups).toEqual([
+        expect.stringMatching(/\.pre-startup-migration-[a-f0-9-]{36}\.bak$/u),
+      ]);
+      const backupPath = path.join(path.dirname(pathname), backups[0]!);
+      {
+        using backup = new DatabaseSync(backupPath, { readOnly: true });
+        expect(readStore(backup)).toEqual(original);
+        expect(readAllRows(backup)).toEqual(originalRows);
+      }
+
+      // The restore command takes scoped backups only, so a full-file restore is the file itself:
+      // with every handle closed it replaces the store, and nothing of the migrated one remains.
+      database.close();
+      for (const suffix of ["", "-wal", "-shm"]) {
+        fs.rmSync(`${pathname}${suffix}`, { force: true });
+      }
+      fs.copyFileSync(backupPath, pathname);
       using restored = new DatabaseSync(pathname, { readOnly: true });
       expect(readStore(restored)).toEqual(original);
+      expect(readAllRows(restored)).toEqual(originalRows);
+      expect(restored.prepare("PRAGMA integrity_check").all()).toEqual([{ integrity_check: "ok" }]);
+      expect(restored.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
     });
   },
 );
