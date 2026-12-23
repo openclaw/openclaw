@@ -1,4 +1,4 @@
-import type { TalkVoiceChangeEvent } from "@openclaw/gateway-protocol";
+import type { TalkConfigResult, TalkVoiceChangeEvent } from "@openclaw/gateway-protocol";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import { loadSettings, patchSettings } from "../../../app/settings.ts";
 import { t } from "../../../i18n/index.ts";
@@ -131,6 +131,28 @@ export async function switchRealtimeTalkCamera(state: ChatRealtimeState) {
       });
     }
   }
+}
+
+export function resolveSplitTalkOptions(
+  result: TalkConfigResult | undefined,
+  sendMessage: SplitTalkOptions["sendMessage"] | undefined,
+  playback: GatewaySpeechPlayback,
+  maxTextLength: number | undefined,
+): SplitTalkOptions | undefined {
+  const talk = result?.config?.talk;
+  if (talk?.realtime?.mode !== "stt-tts") {
+    return undefined;
+  }
+  if (!sendMessage) {
+    throw new Error(t("chat.voice.replyFailed"));
+  }
+  return {
+    silenceTimeoutMs: talk.silenceTimeoutMs ?? 900,
+    speechMethod: talk.provider || talk.resolved?.provider ? "talk.speak" : "tts.speak",
+    sendMessage,
+    playback,
+    maxTextLength,
+  };
 }
 
 type RealtimeTalkStart = {

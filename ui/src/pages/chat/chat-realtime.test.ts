@@ -833,6 +833,7 @@ it.each(["stop", "route", "disconnect", "superseded", "replacement"] as const)(
         superseded?.();
       }
       loaded.resolve({
+        resolveSplitTalkOptions: vi.fn(),
         startChatRealtimeSession,
         setRealtimeTalkCameraEnabled: vi.fn(),
         switchRealtimeTalkCamera: vi.fn(),
