@@ -179,6 +179,7 @@ export function restoreChatEditorDraft(
 }
 
 function beginChatBranchChange(state: ChatState, isCurrent: () => boolean) {
+  state.chatInputRecall?.pending?.controller.abort();
   const changes = (chatHistoryRequests(state).branchChanges ??= new Set());
   const ready = Promise.withResolvers<boolean>();
   const change = { isCurrent, ready: ready.promise };

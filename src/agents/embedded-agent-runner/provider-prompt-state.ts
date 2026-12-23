@@ -110,7 +110,8 @@ export function readSettledTurnRequest(attempt: {
   return prepared &&
     isToolChoiceCacheNeutral(attempt.model.api) &&
     prepared.model.provider === attempt.model.provider &&
-    prepared.model.id === attempt.model.id
+    (prepared.model.wireModelId ?? prepared.model.id) ===
+      (attempt.model.wireModelId ?? attempt.model.id)
     ? prepared.body
     : undefined;
 }
@@ -309,7 +310,7 @@ async function recordProviderPrompt(params: {
   const scope = stableStringify({
     provider: params.model.provider,
     api: params.model.api,
-    model: params.model.id,
+    model: params.model.wireModelId ?? params.model.id,
     baseUrl: params.model.baseUrl,
     effectiveContextTokenBudget: params.effectiveContextTokenBudget,
   });
