@@ -1,7 +1,7 @@
 import { listChatRunningSessions } from "../../agents/bash-process-registry.js";
-import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
+import { isSubagentSessionKey, parseAgentSessionKey } from "../../sessions/session-key-utils.js";
+import { isSubagentSessionRow } from "../../shared/session-list-visibility.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
-import { captureMemoryExactSessionReader } from "./session-accessor.memory-exact-read.js";
 import { patchSessionEntryCore } from "./session-accessor.sqlite-entry.js";
 import type { SessionEntrySummary } from "./session-accessor.types.js";
 import { listSessionChildEntriesReadOnly } from "./session-entry-children-read.js";
@@ -10,7 +10,6 @@ import {
   readSessionEntrySummariesInWorker,
   withSessionStoreReaderInWorker,
 } from "./session-entry-read-runtime.js";
-import { archiveParentKey, isSubagent } from "./session-idle-archive.js";
 import { resolveSessionMaintenancePreserveKeys } from "./store-maintenance-preserve-snapshot.js";
 import { prepareSessionMaintenancePreservation } from "./store-maintenance-preserve.js";
 import { shouldPreserveMaintenanceEntry } from "./store-maintenance.js";
@@ -26,30 +25,18 @@ const ARCHIVE_PAGE_SIZE = 32;
 type ArchiveScope = SessionStoreTarget & { env?: NodeJS.ProcessEnv; signal?: AbortSignal };
 type ArchiveChild = SessionEntrySummary & { parentKey: string };
 
-export function shouldPreserveArchiveChild(
-  preservation: Awaited<ReturnType<typeof prepareSessionMaintenancePreservation>> | undefined,
-  agentId: string,
-  sessionKey: string,
-  current: SessionEntry,
-) {
-  const snapshot = preservation?.refreshCandidates([sessionKey]);
+function isSubagent(sessionKey: string, entry: SessionEntry): boolean {
   return (
-    current.pinnedAt !== undefined ||
-    current.pluginOwnerId !== undefined ||
-    current.delivery?.kind === "external" ||
-    snapshot?.archivingDeferred === true ||
-    listChatRunningSessions({ agentId, sessionKey }).length > 0 ||
-    shouldPreserveMaintenanceEntry({
-      key: sessionKey,
-      entry: current,
-      preserveKeys: snapshot
-        ? resolveSessionMaintenancePreserveKeys({
-            snapshot,
-            store: { [sessionKey]: current },
-          })
-        : undefined,
-    })
+    entry.createdIndependently !== true &&
+    (isSubagentSessionKey(sessionKey) ||
+      (entry.createdVia === "spawn" &&
+        Boolean(entry.completionOwnerSessionKey) &&
+        isSubagentSessionRow(sessionKey, entry)))
   );
+}
+
+function archiveParentKey(sessionKey: string, entry: SessionEntry): string | undefined {
+  return isSubagent(sessionKey, entry) ? (entry.spawnedBy ?? entry.parentSessionKey) : undefined;
 }
 
 async function archiveSubagentEntries(scope: ArchiveScope, children: readonly ArchiveChild[]) {
@@ -65,8 +52,24 @@ async function archiveSubagentEntries(scope: ArchiveScope, children: readonly Ar
     for (const { sessionKey, entry, parentKey } of children) {
       scope.signal?.throwIfAborted();
       const target = { ...scope, sessionKey };
-      const isProtected = (current: SessionEntry) =>
-        shouldPreserveArchiveChild(preservation, scope.agentId, sessionKey, current);
+      const isProtected = (current: SessionEntry) => {
+        const snapshot = preservation.refreshCandidates([sessionKey]);
+        return (
+          current.pinnedAt !== undefined ||
+          current.pluginOwnerId !== undefined ||
+          current.delivery?.kind === "external" ||
+          snapshot.archivingDeferred === true ||
+          listChatRunningSessions(target).length > 0 ||
+          shouldPreserveMaintenanceEntry({
+            key: sessionKey,
+            entry: current,
+            preserveKeys: resolveSessionMaintenancePreserveKeys({
+              snapshot,
+              store: { [sessionKey]: current },
+            }),
+          })
+        );
+      };
       let candidate: SessionEntry | undefined;
       const archivedAt = Date.now();
       try {
@@ -111,64 +114,22 @@ async function archiveSubagentEntries(scope: ArchiveScope, children: readonly Ar
   return archived;
 }
 
-export function createArchiveDiscovery(cfg: OpenClawConfig, roots: readonly string[]) {
-  let stores: ReturnType<typeof resolveAllAgentSessionStoreTargetsAsync> | undefined;
-  const pages = new Map<SessionStoreTarget, Map<number, Promise<SessionEntrySummary[]>>>();
-  return {
-    stores: () => (stores ??= resolveAllAgentSessionStoreTargetsAsync(cfg)),
-    children(store: SessionStoreTarget, parents: readonly string[]) {
-      const read = (keys: readonly string[]) =>
-        listSessionChildEntriesReadOnly({ ...store, sessionKey: "", projection: "list" }, keys);
-      const index = parents.length === 1 ? roots.indexOf(parents[0]!) : -1;
-      if (index < 0) {
-        return read(parents);
-      }
-      const offset = index - (index % ARCHIVE_PAGE_SIZE);
-      let byOffset = pages.get(store);
-      if (!byOffset) {
-        byOffset = new Map();
-        pages.set(store, byOffset);
-      }
-      let page = byOffset.get(offset);
-      if (!page) {
-        page = read(roots.slice(offset, offset + ARCHIVE_PAGE_SIZE));
-        byOffset.set(offset, page);
-      }
-      return page;
-    },
-  };
-}
-
-export async function visitArchiveDescendants(params: {
+export async function archiveSubagentDescendants(params: {
   cfg: OpenClawConfig;
   root: { agentId: string; sessionKey: string };
-  discovery?: ReturnType<typeof createArchiveDiscovery>;
-  memoryStorePath?: string;
-  visit: (store: SessionStoreTarget, children: readonly ArchiveChild[]) => Promise<void>;
 }): Promise<void> {
-  const { cfg, root, discovery, memoryStorePath } = params;
-  const memory = memoryStorePath
-    ? captureMemoryExactSessionReader({ ...root, storePath: memoryStorePath })
-    : undefined;
-  if (memoryStorePath && !memory) {
-    throw new Error("Incognito session owner unavailable");
-  }
-  const stores = memoryStorePath
-    ? [{ agentId: root.agentId, storePath: memoryStorePath }]
-    : await (discovery?.stores() ?? resolveAllAgentSessionStoreTargetsAsync(cfg));
+  const { cfg, root } = params;
+  const stores = await resolveAllAgentSessionStoreTargetsAsync(cfg);
   const pending = [root.sessionKey];
   const seen = new Set(pending);
   for (let offset = 0; offset < pending.length;) {
     const parents = pending.slice(offset, offset + ARCHIVE_PAGE_SIZE);
     offset += parents.length;
     for (const store of stores) {
-      const children = memory
-        ? memory.children(parents, "list")
-        : await (discovery?.children(store, parents) ??
-            listSessionChildEntriesReadOnly(
-              { ...store, sessionKey: "", projection: "list" },
-              parents,
-            ));
+      const children = await listSessionChildEntriesReadOnly(
+        { ...store, sessionKey: "", projection: "list" },
+        parents,
+      );
       const active: ArchiveChild[] = [];
       for (const child of children) {
         const { sessionKey, entry } = child;
@@ -183,27 +144,15 @@ export async function visitArchiveDescendants(params: {
         }
         seen.add(sessionKey);
         pending.push(sessionKey);
-        if (entry.archivedAt === undefined || discovery) {
+        if (entry.archivedAt === undefined) {
           active.push({ ...child, parentKey });
         }
       }
       for (let start = 0; start < active.length; start += ARCHIVE_PAGE_SIZE) {
-        await params.visit(store, active.slice(start, start + ARCHIVE_PAGE_SIZE));
+        await archiveSubagentEntries(store, active.slice(start, start + ARCHIVE_PAGE_SIZE));
       }
     }
   }
-}
-
-export async function archiveSubagentDescendants(params: {
-  cfg: OpenClawConfig;
-  root: { agentId: string; sessionKey: string };
-}): Promise<void> {
-  await visitArchiveDescendants({
-    ...params,
-    visit: async (store, children) => {
-      await archiveSubagentEntries(store, children);
-    },
-  });
 }
 
 export async function reconcileSubagentArchivePage(params: {

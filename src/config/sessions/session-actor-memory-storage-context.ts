@@ -12,10 +12,7 @@ export type SessionActorMemoryStorageContext = {
   agentId: string;
   path: string;
   get(sessionKey: string): SessionActorMemoryState | undefined;
-  entries(selection?: {
-    keys?: ReadonlySet<string>;
-    parents?: readonly string[];
-  }): IterableIterator<[string, SessionActorMemoryState]>;
+  entries(): IterableIterator<[string, SessionActorMemoryState]>;
   edit(sessionKey: string): SessionActorMemoryState;
   remove(sessionKey: string): void;
   admit: SessionActorPhaseBackend["admit"];

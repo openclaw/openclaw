@@ -40,30 +40,12 @@ export async function runSessionPatchGroups(
         (target.fullPatch.requireIdle || target.fullPatch.expectedSidebarAncestors !== undefined),
     )
   ) {
-    const pending = new Set(
-      ready.toSorted(
-        (a, b) =>
-          (b.fullPatch.expectedSidebarAncestors?.length ?? 0) -
-          (a.fullPatch.expectedSidebarAncestors?.length ?? 0),
-      ),
-    );
-    const settle = async (target: PreparedPatchTarget): Promise<void> => {
-      pending.delete(target);
-      const family = target.archivePreparation?.drain.idleArchive?.targets;
-      if (family && family.length > 1) {
-        for (const child of pending) {
-          if (
-            child.targetAgentId === target.targetAgentId &&
-            family.some((member) => member.sessionKey === child.canonicalKey)
-          ) {
-            await settle(child);
-          }
-        }
-      }
+    for (const target of ready.toSorted(
+      (a, b) =>
+        (b.fullPatch.expectedSidebarAncestors?.length ?? 0) -
+        (a.fullPatch.expectedSidebarAncestors?.length ?? 0),
+    )) {
       await apply([target]);
-    };
-    for (const target of pending) {
-      await settle(target);
     }
     return;
   }

@@ -67,21 +67,16 @@ it("settles deepest tree targets before parents across interleaved stores", asyn
   expect(calls).toEqual([[2], [1], [0]]);
 });
 
-it("settles a targeted helper before its guarded parent even when only the parent has sidebar ancestors", async () => {
-  const parent = target(0, "main", 1);
-  const helper = target(1, "main");
-  parent.fullPatch.requireIdle = helper.fullPatch.requireIdle = true;
-  parent.archivePreparation!.drain.idleArchive = {
-    targets: [parent, helper].map(({ canonicalKey, index }) => ({
-      sessionKey: canonicalKey,
-      sessionId: String(index),
-    })),
-  };
-  const order: number[] = [];
-  await runSessionPatchGroups([parent, helper], async (group) => {
-    order.push(...group.map((item) => item.index));
+it("isolates guarded archives in the same store", async () => {
+  const targets = [target(0, "main"), target(1, "main")];
+  for (const item of targets) {
+    item.fullPatch.requireIdle = true;
+  }
+  const groups: number[][] = [];
+  await runSessionPatchGroups(targets, async (group) => {
+    groups.push(group.map((item) => item.index));
   });
-  expect(order).toEqual([1, 0]);
+  expect(groups).toEqual([[0], [1]]);
 });
 
 it("keeps ordinary patches grouped by physical store and omits undrained archive targets", async () => {

@@ -45,20 +45,11 @@ export type MemorySessionActorOwner = MemoryOwnerOptions &
       selection?: { currentOnly?: boolean; orderBy?: "updatedAt" },
     ): { sessionKey: string; entry: InternalSessionEntry } | undefined;
     listSessions(authority: SessionActorAuthority): SessionActorHotState[];
-    listChildEntries(
-      parents: Iterable<string>,
-      authority: SessionActorAuthority,
-      projection?: SessionEntryProjection,
-    ): { sessionKey: string; entry: InternalSessionEntry }[];
     listSessionEntries(
       authority: SessionActorAuthority,
       projection?: SessionEntryProjection,
       keySelection?: SessionEntryKeySelection,
     ): { sessionKey: string; entry: InternalSessionEntry }[];
-    acquireProjectionActor(
-      preferredKey: string,
-      lifetime: SessionActorLifetime,
-    ): Promise<SessionActor | undefined>;
     acquireExisting(
       sessionKey: string,
       lifetime: SessionActorLifetime,

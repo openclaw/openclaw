@@ -6,7 +6,6 @@ import { sqliteSessionEntriesEqual } from "./session-accessor.sqlite-entry-equal
 import {
   prepareExactSessionEntryRowReads,
   readSessionChildEntriesInDatabase,
-  readExactSessionEntryRow,
   type ResolvedSessionEntryRow,
 } from "./session-accessor.sqlite-entry-read.js";
 import { captureSessionEntrySnapshot } from "./session-accessor.sqlite-entry-snapshot.js";
@@ -97,13 +96,13 @@ export function commitSessionEntryReplacementsInDatabase(
     }
   }
   for (const replacement of input.replacements) {
-    if (replacement.idleArchive) {
+    const guard = replacement.idleArchive;
+    if (guard) {
       assertIdleArchive(
-        replacement.idleArchive,
-        (key) =>
-          (transactionRows.get(key) ?? readExactSessionEntryRow(database, key, "full"))?.entry,
-        (key, id) => hasQueuedArchiveInput(database, key, id),
-        (keys) => readSessionChildEntriesInDatabase(database, keys, "list"),
+        guard,
+        transactionRows.get(guard.sessionKey)?.entry,
+        hasQueuedArchiveInput(database, guard.sessionKey, guard.sessionId),
+        readSessionChildEntriesInDatabase(database, [guard.sessionKey], "list"),
       );
     }
   }

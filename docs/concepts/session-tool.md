@@ -295,7 +295,7 @@ To patch several sessions, pass 1–100 `targets` instead of `sessionKey`:
 
 Some targets can succeed while others fail. `succeeded` and `failed` list their positions
 in `targets`, and `errors` explains each failure. A single self-archive or snooze waits until the run ends.
-With `requireIdle: true`, self-archive is refused instead.
+With `requireIdle: true`, self-archive is refused instead. Use this guard for ordinary, finished chats. It refuses Incognito, ACP and helper sessions, chats with linked helpers (even archived ones), and chats whose idle state cannot be verified. Leave a refused chat open rather than retrying without the guard.
 
 ## Sessions versus conversations
 

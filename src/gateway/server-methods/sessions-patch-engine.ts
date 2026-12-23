@@ -16,11 +16,8 @@ import type { SqliteLifecycleTargetSnapshot } from "../../config/sessions/sessio
 import type { SessionEntryCanonicalReplacement } from "../../config/sessions/session-accessor.sqlite-replacement-projection.js";
 import { SessionLabelOwnerIndex } from "../../config/sessions/session-entry-selection.js";
 import { IDLE_ARCHIVE_BUSY } from "../../config/sessions/session-idle-archive.js";
-import { shouldPreserveArchiveChild } from "../../config/sessions/session-subagent-archive.js";
-import { prepareSessionMaintenancePreservation } from "../../config/sessions/store-maintenance-preserve.js";
 import { resolveMissingAgentHarnessSessionError } from "../../sessions/agent-harness-session-key.js";
 import { runSessionMutation } from "../../sessions/session-controller.lifecycle.js";
-import { isIncognitoSessionKey } from "../../shared/incognito-session-key.js";
 import type { UserModelAccountSelection } from "../model-account-authority.js";
 import { authorizeGatewaySessionCreation, resolveCreatorSandbox } from "../operator-role-policy.js";
 import { ADMIN_SCOPE } from "../operator-scopes.js";
@@ -283,20 +280,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
             await patchGroups.runSessionPatchGroups(activePrepared, async (group) => {
               const first = group[0]!;
               const idle = first.archivePreparation?.drain.idleArchive;
-              if (
-                first.fullPatch.archived === true &&
-                first.fullPatch.requireIdle &&
-                (!idle ||
-                  idle.targets[0]?.sessionKey !== first.canonicalKey ||
-                  (idle.targets.length > 1 &&
-                    discovery.value.some(
-                      ({ resolved }, index) =>
-                        index !== first.index &&
-                        resolved?.agentId === first.targetAgentId &&
-                        !outcomes[index]?.ok &&
-                        idle.targets.some((child) => child.sessionKey === resolved.canonicalKey),
-                    )))
-              ) {
+              if (first.fullPatch.requireIdle && idle?.sessionKey !== first.canonicalKey) {
                 outcomes[first.index] = {
                   ok: false,
                   error: unexpectedPatchError(first.key, new Error(IDLE_ARCHIVE_BUSY)),
@@ -318,27 +302,12 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                   selection.release?.();
                 }
               };
-              let preservation:
-                | Awaited<ReturnType<typeof prepareSessionMaintenancePreservation>>
-                | undefined;
               try {
                 const selectedSessionKeys = group.flatMap((target) => [
                   target.key,
                   target.canonicalKey,
                   ...target.initialTarget.storeKeys,
                 ]);
-                const helpers = idle?.targets.slice(1) ?? [];
-                const memory =
-                  first.initialEntry?.incognito || isIncognitoSessionKey(first.canonicalKey);
-                preservation =
-                  helpers.length && !memory
-                    ? await prepareSessionMaintenancePreservation(first.storePath, {
-                        env: storage?.env,
-                      })
-                    : undefined;
-                for (const helper of helpers) {
-                  selectedSessionKeys.push(helper.sessionKey);
-                }
                 const archiveTransitions = new Map<number, ArchiveTransition>();
                 const afterLifecycleCommit: Array<() => void> = [];
                 const originalGuards = group.map(({ index }) =>
@@ -692,40 +661,6 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                       });
                     }
                   }
-                  const archivedAt = replacements[0]?.entry.archivedAt;
-                  const snapshot = preservation;
-                  if (
-                    helpers.length > 0 &&
-                    archivedAt !== undefined &&
-                    first.initialEntry?.archivedAt === undefined
-                  ) {
-                    for (const { sessionKey } of helpers) {
-                      const current = workingStore[sessionKey];
-                      if (!current || current.archivedAt !== undefined) {
-                        continue;
-                      }
-                      const preserve = () =>
-                        shouldPreserveArchiveChild(
-                          snapshot,
-                          first.targetAgentId,
-                          sessionKey,
-                          current,
-                        );
-                      if (preserve()) {
-                        continue;
-                      }
-                      commitGuards.add(() =>
-                        preserve()
-                          ? unexpectedPatchError(first.key, new Error(IDLE_ARCHIVE_BUSY))
-                          : undefined,
-                      );
-                      replacements.push({
-                        sessionKey,
-                        previousSessionKeys: [],
-                        entry: { ...current, archivedAt },
-                      });
-                    }
-                  }
                   return {
                     replacements,
                     archiveReceipts,
@@ -791,7 +726,6 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                   };
                 }
               } finally {
-                preservation?.dispose();
                 releaseRuntimeSelections();
                 groupTiming?.finish();
               }

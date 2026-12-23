@@ -57,7 +57,6 @@ export type SessionActorMemoryEntryReads = {
 };
 
 type SessionActorMemoryEntryReplacement = {
-  idleArchive?: import("./session-idle-archive.js").IdleArchiveGuard;
   sessionKey: string;
   expected: SessionEntry | undefined;
   entry: SessionEntry | undefined;

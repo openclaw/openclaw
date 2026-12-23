@@ -55,7 +55,6 @@ import {
 } from "./session-entry-snapshot-values.js";
 import type { SessionSourcePredicate } from "./session-source-authority.js";
 import { prepareSessionStoreCandidatesInWorker } from "./session-transcript-worker-resources.js";
-import type { InternalSessionEntry } from "./types.js";
 
 function errorFacts(error: unknown) {
   return error instanceof Error
@@ -73,46 +72,6 @@ export function createMemorySessionActorOwner(
   });
   let conversations = createSessionActorMemoryConversations();
   const sessions = new Map<string, SessionActorMemoryRecord>();
-  const children = new Map<string, Set<string>>();
-  const childKeys = (parents: Iterable<string>) => {
-    const keys = new Set<string>();
-    for (const parent of parents) {
-      for (const key of children.get(parent) ?? []) {
-        keys.add(key);
-      }
-    }
-    return keys;
-  };
-  const updateChildKeys = (
-    key: string,
-    before?: InternalSessionEntry,
-    after?: InternalSessionEntry,
-  ) => {
-    if (
-      before?.parentSessionKey === after?.parentSessionKey &&
-      before?.spawnedBy === after?.spawnedBy
-    ) {
-      return;
-    }
-    for (const parent of [before?.parentSessionKey, before?.spawnedBy]) {
-      if (!parent) {
-        continue;
-      }
-      const links = children.get(parent);
-      links?.delete(key);
-      if (links?.size === 0) {
-        children.delete(parent);
-      }
-    }
-    for (const parent of [after?.parentSessionKey, after?.spawnedBy]) {
-      if (!parent) {
-        continue;
-      }
-      const links = children.get(parent) ?? new Set<string>();
-      links.add(key);
-      children.set(parent, links);
-    }
-  };
   let nextSearchOrder = 0;
   const prepareInstall = (
     state: import("./session-actor-memory-state.js").SessionActorMemoryState,
@@ -202,8 +161,6 @@ export function createMemorySessionActorOwner(
               acquire: (requestedKey, acquiredLifetime = lifetime) =>
                 factory.acquire({ database: identity, sessionKey: requestedKey }, acquiredLifetime),
               prepareInstall,
-              childKeys,
-              updateChildKeys,
               conversations: () => conversations,
               installConversations: (value) => {
                 conversations = value;
@@ -304,7 +261,6 @@ export function createMemorySessionActorOwner(
                     after: working.hot,
                     applied,
                   });
-                  updateChildKeys(sessionKey, before.hot.entry, working.hot.entry);
                   session.state = working;
                   conversations = changedConversations;
                   try {
@@ -409,8 +365,6 @@ export function createMemorySessionActorOwner(
             },
           ),
         prepareInstall,
-        childKeys,
-        updateChildKeys,
         conversations: () => conversations,
         installConversations: (value) => {
           conversations = value;
@@ -478,15 +432,6 @@ export function createMemorySessionActorOwner(
     listSessions(authority: SessionActorAuthority) {
       return [...sessions.keys()].flatMap((key) => readSession(key, authority) ?? []);
     },
-    listChildEntries(parents, authority, projection) {
-      assertOpen();
-      return [...childKeys(parents)].flatMap((sessionKey) => {
-        const entry = readSession(sessionKey, authority)?.entry;
-        return entry
-          ? [{ sessionKey, entry: attachSessionEntrySnapshots(entry, {}, projection) }]
-          : [];
-      });
-    },
     listSessionEntries(
       authority: SessionActorAuthority,
       projection?: SessionEntryProjection,
@@ -513,13 +458,6 @@ export function createMemorySessionActorOwner(
         ];
       });
     },
-    acquireProjectionActor(preferredKey, lifetime) {
-      assertOpen();
-      const sessionKey = sessions.has(preferredKey) ? preferredKey : sessions.keys().next().value;
-      return sessionKey
-        ? factory.acquire({ database: identity, sessionKey }, lifetime)
-        : Promise.resolve(undefined);
-    },
     acquireExisting(
       sessionKey: string,
       lifetime: SessionActorLifetime,
@@ -533,7 +471,6 @@ export function createMemorySessionActorOwner(
     closeSession(sessionKey: string) {
       const session = sessions.get(sessionKey);
       if (session) {
-        updateChildKeys(sessionKey, session.state.hot.entry);
         session.closed = true;
       }
       sessions.delete(sessionKey);
@@ -545,7 +482,6 @@ export function createMemorySessionActorOwner(
     },
     close() {
       closed = true;
-      children.clear();
       sessions.clear();
       conversations = createSessionActorMemoryConversations();
     },

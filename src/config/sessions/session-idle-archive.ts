@@ -1,87 +1,60 @@
-import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
-import { isSubagentSessionRow } from "../../shared/session-list-visibility.js";
+import { isAcpSessionKey, isSubagentSessionKey } from "../../sessions/session-key-utils.js";
+import { isIncognitoSessionKey } from "../../shared/incognito-session-key.js";
 import { isCompletedRestartResumeSelection } from "./session-restart-resume-scope.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
-export function isSubagent(sessionKey: string, entry: SessionEntry): boolean {
-  return (
-    entry.createdIndependently !== true &&
-    (isSubagentSessionKey(sessionKey) ||
-      (entry.createdVia === "spawn" &&
-        Boolean(entry.completionOwnerSessionKey) &&
-        isSubagentSessionRow(sessionKey, entry)))
-  );
-}
-
-export function archiveParentKey(sessionKey: string, entry: SessionEntry): string | undefined {
-  return isSubagent(sessionKey, entry) ? (entry.spawnedBy ?? entry.parentSessionKey) : undefined;
-}
-
 export const IDLE_ARCHIVE_BUSY =
-  "Session or hidden helper is busy or changed. Wait for work to finish before archiving.";
+  "Cannot verify this chat is idle. Leave it open and retry after work finishes.";
 
-export type IdleArchiveTarget = {
+export type IdleArchiveGuard = {
   sessionKey: string;
   sessionId: string;
   lifecycleRevision?: string;
+  restartScope?: string;
 };
-export type IdleArchiveGuard = { targets: IdleArchiveTarget[]; restartScope?: string };
+
+export function isArchiveHelper(key: string, entry: SessionEntry): boolean {
+  return Boolean(
+    isAcpSessionKey(key) ||
+    entry.acp ||
+    (entry.createdIndependently !== true &&
+      (isSubagentSessionKey(key) ||
+        entry.createdVia === "spawn" ||
+        entry.completionOwnerSessionKey)),
+  );
+}
+
+export function isSimpleArchiveTarget(key: string, entry: SessionEntry): boolean {
+  return !entry.incognito && !isIncognitoSessionKey(key) && !isArchiveHelper(key, entry);
+}
 
 export function assertIdleArchive(
   guard: IdleArchiveGuard,
-  read: (key: string) => SessionEntry | undefined,
-  queued: (key: string, id: string) => boolean,
-  children: (keys: string[]) => Iterable<{ sessionKey: string; entry: SessionEntry }>,
+  entry: SessionEntry | undefined,
+  queued: boolean,
+  children: Iterable<{ sessionKey: string; entry: SessionEntry }>,
 ) {
-  const expected = new Map(guard.targets.map((t) => [t.sessionKey, t]));
-  const root = guard.targets[0];
-  if (!root) {
+  const marker = entry?.resumeAfterRestart;
+  if (
+    !entry ||
+    !isSimpleArchiveTarget(guard.sessionKey, entry) ||
+    entry.sessionId !== guard.sessionId ||
+    entry.lifecycleRevision !== guard.lifecycleRevision ||
+    (marker &&
+      marker.scope === guard.restartScope &&
+      !isCompletedRestartResumeSelection(entry, marker)) ||
+    ((entry.mainRestartRecovery || (entry.lifecycleRunId && entry.status === undefined)) &&
+      (marker ? marker.scope : entry.lifecycleRestartScope) === guard.restartScope) ||
+    entry.pendingFinalDelivery?.deliveries?.some(
+      (delivery) => delivery.state === "prepared" || delivery.state === "queued",
+    ) ||
+    queued
+  ) {
     throw new Error(IDLE_ARCHIVE_BUSY);
   }
-  const seen = new Set<string>();
-  const pending = [root.sessionKey];
-  while (pending.length) {
-    const parents = pending.splice(0, 32);
-    for (const key of parents) {
-      seen.add(key);
-      const target = expected.get(key);
-      if (!target) {
-        continue;
-      }
-      const entry = read(key);
-      if (!entry) {
-        throw new Error(IDLE_ARCHIVE_BUSY);
-      }
-      const marker = entry.resumeAfterRestart;
-      if (
-        entry.sessionId !== target.sessionId ||
-        entry.lifecycleRevision !== target.lifecycleRevision ||
-        (marker &&
-          marker.scope === guard.restartScope &&
-          !isCompletedRestartResumeSelection(entry, marker)) ||
-        ((entry.mainRestartRecovery || (entry.lifecycleRunId && entry.status === undefined)) &&
-          (marker ? marker.scope : entry.lifecycleRestartScope) === guard.restartScope) ||
-        entry.pendingFinalDelivery?.deliveries?.some(
-          (delivery) => delivery.state === "prepared" || delivery.state === "queued",
-        ) ||
-        queued(key, entry.sessionId)
-      ) {
-        throw new Error(IDLE_ARCHIVE_BUSY);
-      }
-      expected.delete(key);
+  for (const child of children) {
+    if (isArchiveHelper(child.sessionKey, child.entry)) {
+      throw new Error(IDLE_ARCHIVE_BUSY);
     }
-    for (const { sessionKey, entry } of children(parents)) {
-      const parent = archiveParentKey(sessionKey, entry);
-      if (parent && parents.includes(parent) && !seen.has(sessionKey)) {
-        if (entry.archivedAt === undefined && !expected.has(sessionKey)) {
-          throw new Error(IDLE_ARCHIVE_BUSY);
-        }
-        seen.add(sessionKey);
-        pending.push(sessionKey);
-      }
-    }
-  }
-  if (expected.size) {
-    throw new Error(IDLE_ARCHIVE_BUSY);
   }
 }

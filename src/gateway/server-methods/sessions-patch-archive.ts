@@ -16,13 +16,10 @@ import {
   captureSessionEntryMetadataRead,
   captureSessionEntrySourceAssertion,
 } from "../../config/sessions/session-entry-source-authority.js";
-import { archiveParentKey } from "../../config/sessions/session-idle-archive.js";
-import { createArchiveDiscovery } from "../../config/sessions/session-subagent-archive.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { resolveMissingAgentHarnessSessionError } from "../../sessions/agent-harness-session-key.js";
 import { restoreSessionWorktree } from "../../sessions/session-worktree-lifecycle.js";
-import { isIncognitoSessionKey } from "../../shared/incognito-session-key.js";
 import type { UserModelAccountSelection } from "../model-account-authority.js";
 import { ModelAccountConnectAuthorityError } from "../model-account-connect-errors.js";
 import { resolvePluginSessionOwnershipError } from "../session-plugin-ownership.js";
@@ -75,26 +72,12 @@ export async function prepareSessionPatchArchives(
     loadCatalog: (agentId: string) => Promise<ModelCatalogSnapshot>;
   },
 ) {
-  const discovery = createArchiveDiscovery(
-    params.cfg,
-    params.targets
-      .filter(
-        (target) =>
-          target.fullPatch.requireIdle &&
-          !isIncognitoSessionKey(target.canonicalKey) &&
-          target.initialEntry &&
-          !target.initialEntry.incognito &&
-          !archiveParentKey(target.canonicalKey, target.initialEntry),
-      )
-      .map((target) => target.canonicalKey),
-  );
   await Promise.all(
     params.targets
       .filter((target) => target.fullPatch.archived === true)
       .map(async (target) => {
         try {
           const result = await prepareSessionPatchArchive({
-            discovery,
             cfg: params.cfg,
             context: params.context,
             personalModelSelection: params.personalModelSelection,
@@ -153,7 +136,6 @@ function archiveTargetChanged(params: {
 }
 
 type SessionPatchArchiveParams = {
-  discovery: ReturnType<typeof createArchiveDiscovery>;
   assertDrainStartAllowed?: () => void;
   commitGuard: () => ErrorShape | undefined;
   cfg: OpenClawConfig;
@@ -383,7 +365,6 @@ async function prepareSessionPatchArchiveFromSource(
       ? prepareIdleSessionArchive
       : prepareSessionLifecycleDrain;
     const drain = await prepare({
-      discovery: params.discovery,
       action: "archive",
       authorize: assertCurrent,
       onPrepared: params.assertDrainStartAllowed,
@@ -543,10 +524,7 @@ export async function prepareSessionPatchArchiveTransition(params: {
 }> {
   const placementTarget = {
     context: params.context,
-    sessionId:
-      params.preparation?.drain.idleArchive && params.entry.incognito
-        ? undefined
-        : params.entry.sessionId,
+    sessionId: params.entry.sessionId,
   };
   const placement = await prepareSessionWorkerPlacementArchiveCheckAsync(placementTarget);
   let assertWorktreeMutationAllowed: (() => void) | undefined;

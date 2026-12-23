@@ -329,20 +329,21 @@ export function hasArchiveBlockingSubagentWork({
   if (!entry) {
     return false;
   }
-  const pending = (run: SubagentRunRecord) =>
+  const blocksArchive = (run: SubagentRunRecord) =>
+    isRetainedUnendedSubagentRun(run) ||
     (run.lateExecCompletion && !run.lateExecCompletion.settled) ||
     (owesRequesterCompletion(run) &&
       (hasPendingRequesterDelivery(run) ||
         run.delivery?.status === "pending" ||
         run.delivery?.status === "in_progress"));
   for (const run of getSubagentRunsForChildSession(sessionKey, agentId)) {
-    if (matchesSubagentChildSessionIdentity(run, entry) && pending(run)) {
+    if (matchesSubagentChildSessionIdentity(run, entry) && blocksArchive(run)) {
       return true;
     }
   }
   return getSubagentRunsForRequesterSession(sessionKey).some(
     (run) =>
-      (isRetainedUnendedSubagentRun(run) || pending(run)) &&
+      blocksArchive(run) &&
       resolveRecordedRequester(run) === agentId &&
       run.completionRequesterSessionId !== undefined &&
       matchesSessionGeneration(

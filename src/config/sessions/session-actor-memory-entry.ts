@@ -22,7 +22,6 @@ import {
   attachSessionEntrySnapshots,
   type SessionEntryProjection,
 } from "./session-entry-snapshot-values.js";
-import { assertIdleArchive } from "./session-idle-archive.js";
 import { SqliteSessionMutationConflictError } from "./session-mutation-conflict-error.js";
 import { buildSessionResetBoundaryEvent } from "./session-reset-boundary-event.js";
 import { planSessionEntryMaintenance } from "./store-maintenance-plan.js";
@@ -80,36 +79,32 @@ export function readSessionActorMemoryEntryQuery(
       return undefined;
     case "session.entries.read": {
       const selected = query.input.sessionKeys && new Set(query.input.sessionKeys);
-      const exact =
-        selected && !query.input.includeSessionWindowOwner && !query.input.includeLabelOwners;
-      return [...context.entries(exact ? { keys: selected } : undefined)].flatMap(
-        ([sessionKey, state]) => {
-          if (
-            !state.hot.entry ||
-            (query.input.keySelection &&
-              !matchesSessionEntryKey(sessionKey, query.input.keySelection))
-          ) {
-            return [];
-          }
-          if (
-            selected &&
-            !selected.has(sessionKey) &&
-            !(
-              query.input.includeSessionWindowOwner &&
-              (state.hot.entry.sessionId === query.input.includeSessionWindowOwner ||
-                state.historicalWindows.has(query.input.includeSessionWindowOwner))
-            ) &&
-            !(
-              query.input.includeLabelOwners &&
-              state.hot.entry.label === query.input.includeLabelOwners
-            )
-          ) {
-            return [];
-          }
-          context.get(sessionKey);
-          return [{ sessionKey, entry: projectEntry(state.hot.entry, query.input.projection) }];
-        },
-      );
+      return [...context.entries()].flatMap(([sessionKey, state]) => {
+        if (
+          !state.hot.entry ||
+          (query.input.keySelection &&
+            !matchesSessionEntryKey(sessionKey, query.input.keySelection))
+        ) {
+          return [];
+        }
+        if (
+          selected &&
+          !selected.has(sessionKey) &&
+          !(
+            query.input.includeSessionWindowOwner &&
+            (state.hot.entry.sessionId === query.input.includeSessionWindowOwner ||
+              state.historicalWindows.has(query.input.includeSessionWindowOwner))
+          ) &&
+          !(
+            query.input.includeLabelOwners &&
+            state.hot.entry.label === query.input.includeLabelOwners
+          )
+        ) {
+          return [];
+        }
+        context.get(sessionKey);
+        return [{ sessionKey, entry: projectEntry(state.hot.entry, query.input.projection) }];
+      });
     }
   }
   throw new Error("Unknown memory entry query");
@@ -196,24 +191,6 @@ export function executeSessionActorMemoryEntryCommand(
       replacement.expected,
       command.type,
     );
-    if (replacement.idleArchive) {
-      assertIdleArchive(
-        replacement.idleArchive,
-        (key) => context.get(key)?.hot.entry,
-        (key, id) =>
-          [...(context.get(key)?.pendingInputs.values() ?? [])].some(
-            (row) =>
-              row.session_id === id &&
-              row.session_key === key &&
-              row.state === "queued" &&
-              row.consumed_event_id === null,
-          ),
-        (parents) =>
-          [...context.entries({ parents })].flatMap(([key, slot]) =>
-            slot.hot.entry ? [{ sessionKey: key, entry: slot.hot.entry }] : [],
-          ),
-      );
-    }
     if (!replacement.entry) {
       context.remove(replacement.sessionKey);
       return undefined;

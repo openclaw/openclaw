@@ -155,7 +155,6 @@ async function applyMemorySessionEntryReplacementProjection<T, TReplacement>(
       {
         sessionKey: replacement.sessionKey,
         expected: prepared.get(replacement.sessionKey),
-        idleArchive: replacement.idleArchive,
         entry: replacement.entry,
         label:
           params.labelClaim?.sessionKey === replacement.sessionKey
@@ -270,10 +269,14 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
       );
     }
     const owner = captured.owner;
-    const actor = await owner?.acquireProjectionActor(target.sessionKey, {
-      assertCurrent: () => captured.authority.assertCurrent(),
-      assertReadable: () => captured.authority.assertCurrent(),
-    });
+    const sessionKey = owner?.listSessionEntries(captured.authority, "list")[0]?.sessionKey;
+    const actor =
+      owner && sessionKey
+        ? await owner.acquireExisting(sessionKey, {
+            assertCurrent: () => captured.authority.assertCurrent(),
+            assertReadable: () => captured.authority.assertCurrent(),
+          })
+        : undefined;
     try {
       return await applyMemorySessionEntryReplacementProjection(
         actor ? { ...captured, actor } : undefined,

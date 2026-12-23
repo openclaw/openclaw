@@ -127,7 +127,10 @@ const SessionsToolSchema = Type.Object(
       Type.Boolean({ description: "True archives without deleting; false restores the session." }),
     ),
     requireIdle: Type.Optional(
-      Type.Boolean({ description: "With archived: true, refuse rather than stop active work." }),
+      Type.Boolean({
+        description:
+          "With archived: true, only archive idle ordinary chats without linked helpers. Leave refused chats open.",
+      }),
     ),
     snoozedUntil: Type.Optional({
       ...SessionsPatchMutationSchema.properties.snoozedUntil,

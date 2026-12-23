@@ -12,17 +12,18 @@ import { hasPendingGeneratedMediaTaskForSessionKey } from "../../agents/media-ge
 import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import { hasPendingFollowupQueueWork } from "../../auto-reply/reply/queue/state.js";
 import { hasBatchedSessionEvent } from "../../auto-reply/reply/session-event-batch.js";
-import { memorySessionActorRegistry } from "../../config/sessions/session-actor-memory-registry.js";
+import { listSessionChildEntriesReadOnly } from "../../config/sessions/session-entry-children-read.js";
 import {
-  archiveParentKey,
+  isArchiveHelper,
+  isSimpleArchiveTarget,
   IDLE_ARCHIVE_BUSY,
   type IdleArchiveGuard,
 } from "../../config/sessions/session-idle-archive.js";
 import { resolveRestartResumeScope } from "../../config/sessions/session-restart-resume-scope.js";
-import {
-  type createArchiveDiscovery,
-  visitArchiveDescendants,
-} from "../../config/sessions/session-subagent-archive.js";
+import { captureSessionStoreTargetInventory } from "../../config/sessions/session-store-target-routing.js";
+import { prepareSessionStoreTargetInventoryRead } from "../../config/sessions/session-store-target-runtime.js";
+import { prepareSessionStoreCandidatesInWorker } from "../../config/sessions/session-transcript-worker-resources.js";
+import { listConfiguredSessionStoreAgentIds } from "../../config/sessions/targets-configured-agents.js";
 import {
   captureSessionTarget,
   closeSessionControllerAdmission,
@@ -34,14 +35,8 @@ import {
   SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
 } from "../../sessions/session-controller.lifecycle.js";
 import { waitForReplyOperationOwnerSettlement } from "../../sessions/session-controller.settlement.js";
-import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
-import { isIncognitoSessionKey } from "../../shared/incognito-session-key.js";
 import { settlesWithin } from "../../shared/settle-within.js";
 import { listAgentDatabaseAdmissionRefusals } from "../../state/agent-database-admission.js";
-import {
-  isIncognitoOpenClawAgentSqlitePath,
-  resolveExplicitIncognitoAgentSqliteTarget,
-} from "../../state/openclaw-agent-db.paths.js";
 import {
   findChatAbortDrainBlocker,
   waitForChatAbortControllerRemoval,
@@ -73,7 +68,6 @@ import type { ChatAbortSessionSnapshot } from "./chat-aborted-partial.js";
 import type { GatewayRequestContext } from "./types.js";
 
 type SessionLifecycleParams = {
-  discovery?: ReturnType<typeof createArchiveDiscovery>;
   action: "archive" | "delete";
   authorize?: () => void;
   beforeCancel?: () => void | Promise<void>;
@@ -193,134 +187,17 @@ export async function prepareIdleSessionArchive(
   if (!params.session?.ok || !params.sessionId) {
     throw new Error(IDLE_ARCHIVE_BUSY);
   }
-  const { cfg, entry } = params.session.value;
-  const { sessionKey, sessionId, agentId } = params;
-  const guard: IdleArchiveGuard = {
-    targets: [{ sessionKey, sessionId, lifecycleRevision: entry?.lifecycleRevision }],
-    restartScope: resolveRestartResumeScope(),
-  };
-  const memory = entry?.incognito === true || isIncognitoSessionKey(sessionKey);
-  const privateRoot = memory
-    ? resolveExplicitIncognitoAgentSqliteTarget(params.storePath, { agentId })
-    : undefined;
-  const family = new Set([sessionKey]);
-  const crossStore = () =>
-    new SessionLifecycleDrainError(
+  const { cfg, entry, readSource } = params.session.value;
+  const { context, sessionId, sessionKeys, sessionKey, agentId, storePath } = params;
+  if (!entry || !isSimpleArchiveTarget(sessionKey, entry)) {
+    throw new SessionLifecycleDrainError(
       errorShape(
         ErrorCodes.UNAVAILABLE,
-        "Cannot verify helpers in another store, including archived helpers that could be restored. Skip this chat and leave it open; ordinary archive can stop work.",
-        { retryable: false },
+        "Guarded archive requires an ordinary chat, not an Incognito, ACP or helper session.",
       ),
     );
-  const assertComplete = () => {
-    if (memory) {
-      if (!privateRoot) {
-        throw crossStore();
-      }
-      for (const owner of memorySessionActorRegistry.list()) {
-        if (
-          owner.path === params.storePath ||
-          !isIncognitoOpenClawAgentSqlitePath(owner.path, {
-            agentId: owner.agentId,
-            env: privateRoot.env,
-          })
-        ) {
-          continue;
-        }
-        const linked = owner
-          .listChildEntries(
-            family,
-            { assertCurrent: owner.assertCurrent, authorize: owner.assertCurrent },
-            "list",
-          )
-          .some((child) => family.has(archiveParentKey(child.sessionKey, child.entry) ?? ""));
-        if (linked) {
-          throw crossStore();
-        }
-      }
-      return;
-    }
-    if (listAgentDatabaseAdmissionRefusals().length) {
-      throw new SessionLifecycleDrainError(
-        errorShape(
-          ErrorCodes.UNAVAILABLE,
-          "Cannot verify idle helpers while a session store is unavailable. Retry after recovery.",
-          { retryable: true },
-        ),
-      );
-    }
-  };
-  assertComplete();
-  const physical = params.session.value.readSource?.path ?? params.storePath;
-  const checks = [await prepareIdleCheck(params, physical, memory)];
-  await visitArchiveDescendants({
-    cfg,
-    root: { agentId, sessionKey },
-    discovery: params.discovery,
-    memoryStorePath: memory ? params.storePath : undefined,
-    visit: async (store, children) => {
-      params.authorize?.();
-      if (
-        store.storePath !== params.storePath ||
-        children.some(
-          (child) => (parseAgentSessionKey(child.sessionKey)?.agentId ?? store.agentId) !== agentId,
-        )
-      ) {
-        throw crossStore();
-      }
-      for (const { sessionKey: key, entry: child } of children) {
-        if (memory) {
-          family.add(key);
-        }
-        if (child.archivedAt !== undefined) {
-          continue;
-        }
-        guard.targets.push({
-          sessionKey: key,
-          sessionId: child.sessionId,
-          lifecycleRevision: child.lifecycleRevision,
-        });
-        checks.push(
-          await prepareIdleCheck(
-            {
-              ...params,
-              sessionKey: key,
-              sessionId: child.sessionId,
-              sessionKeys: [key],
-              lifecycleIdentities: [key, child.sessionId],
-              session: {
-                ok: true,
-                value: {
-                  cfg,
-                  entry: child,
-                  agentId,
-                  storePath: store.storePath,
-                  canonicalKey: key,
-                },
-              },
-            },
-            physical,
-            memory,
-          ),
-        );
-      }
-    },
-  });
-  params.authorize?.();
-  assertComplete();
-  params.onPrepared?.();
-  return {
-    idleArchive: guard,
-    hasAuthoritativeWork: () => {
-      assertComplete();
-      return checks.some((check) => check());
-    },
-    handoffToMutation() {},
-    release() {},
-  };
-}
-
-async function prepareIdleCheck(params: SessionLifecycleParams, physical: string, memory: boolean) {
+  }
+  const physical = readSource?.path ?? storePath;
   const {
     buildSubagentSessionListReadIndex,
     hasLiveRequesterChildWait,
@@ -329,12 +206,10 @@ async function prepareIdleCheck(params: SessionLifecycleParams, physical: string
   } = await import("../../agents/subagents/registry/subagent-registry-read.js");
   const { prepareSubagentSessionListReadCache } =
     await import("../../agents/subagents/registry/subagent-registry-state.js");
-  const { context, sessionId, sessionKeys, agentId, storePath } = params;
-  const placement = memory
-    ? undefined
-    : (
-        await Promise.all([readLifecyclePlacement(params), prepareSubagentSessionListReadCache()])
-      )[0].placement;
+  const [{ placement }] = await Promise.all([
+    readLifecyclePlacement(params),
+    prepareSubagentSessionListReadCache(),
+  ]);
   const goalTarget = captureSessionTarget({
     agentId,
     sessionKey: params.sessionKey,
@@ -360,11 +235,9 @@ async function prepareIdleCheck(params: SessionLifecycleParams, physical: string
     );
   }
   const hasHelperWork = () => {
-    const index = memory
-      ? undefined
-      : buildSubagentSessionListReadIndex(Date.now(), sessionKeys, undefined, agentId);
+    const index = buildSubagentSessionListReadIndex(Date.now(), sessionKeys, undefined, agentId);
     return sessionKeys.some((key) => {
-      const own = index?.latestRunsByChildSessionKey.get(key);
+      const own = index.latestRunsByChildSessionKey.get(key);
       const target = {
         agentId,
         storePath,
@@ -384,9 +257,9 @@ async function prepareIdleCheck(params: SessionLifecycleParams, physical: string
           }),
         ) ||
         own?.pauseReason === "sessions_yield" ||
-        (index?.countActiveDescendantRuns(key) ?? 0) > 0 ||
+        (index.countActiveDescendantRuns(key) ?? 0) > 0 ||
         index
-          ?.listDescendantRunsForRequester(key)
+          .listDescendantRunsForRequester(key)
           .some((run) => run.pauseReason === "sessions_yield")
       );
     });
@@ -394,9 +267,6 @@ async function prepareIdleCheck(params: SessionLifecycleParams, physical: string
   const scopes = sessionId ? [...sessionKeys, sessionId] : sessionKeys;
   const worker = getWorkerInferenceSessionControl(context.workerEnvironmentService);
   const hasPlacementWork = () => {
-    if (memory || !sessionId) {
-      return false;
-    }
     const current = context.workerSessionPlacementService?.getMany([sessionId]).get(sessionId);
     return Boolean(
       current?.turnClaim ||
@@ -408,6 +278,7 @@ async function prepareIdleCheck(params: SessionLifecycleParams, physical: string
     );
   };
   const hasAuthoritativeWork = () =>
+    listAgentDatabaseAdmissionRefusals().length > 0 ||
     isSessionControllerWorkActive(storePath, params.lifecycleIdentities, agentId) ||
     hasSessionControllerQueuedWork(storePath, params.lifecycleIdentities, agentId) ||
     hasGatewaySessionAbortOwner(params) ||
@@ -446,7 +317,60 @@ async function prepareIdleCheck(params: SessionLifecycleParams, physical: string
       ),
     );
   }
-  return hasAuthoritativeWork;
+  const { inventory } = await prepareSessionStoreCandidatesInWorker({
+    inventory: true,
+    ...captureSessionStoreTargetInventory(
+      cfg,
+      listConfiguredSessionStoreAgentIds(cfg),
+      undefined,
+      "recovery",
+      "read",
+    ),
+  });
+  if (!inventory) {
+    throw new Error(IDLE_ARCHIVE_BUSY);
+  }
+  const stores = await prepareSessionStoreTargetInventoryRead(inventory).withRead(
+    async ({ agents }) =>
+      agents.flatMap(({ result }) => {
+        if (result.available) {
+          return result.targets;
+        }
+        if (result.reason === "database-missing") {
+          return [];
+        }
+        throw new Error(IDLE_ARCHIVE_BUSY);
+      }),
+    params.authorize,
+  );
+  for (const store of stores) {
+    params.authorize?.();
+    const children = await listSessionChildEntriesReadOnly(
+      { ...store, sessionKey: "", projection: "list" },
+      [sessionKey],
+    );
+    if (children.some((child) => isArchiveHelper(child.sessionKey, child.entry))) {
+      throw new SessionLifecycleDrainError(
+        errorShape(
+          ErrorCodes.UNAVAILABLE,
+          "This chat has a linked helper. Leave it open; guarded archive cannot verify the helper is finished.",
+        ),
+      );
+    }
+  }
+  params.authorize?.();
+  params.onPrepared?.();
+  return {
+    idleArchive: {
+      sessionKey,
+      sessionId,
+      lifecycleRevision: entry.lifecycleRevision,
+      restartScope: resolveRestartResumeScope(),
+    },
+    hasAuthoritativeWork,
+    handoffToMutation() {},
+    release() {},
+  };
 }
 
 export async function prepareSessionLifecycleDrain(
