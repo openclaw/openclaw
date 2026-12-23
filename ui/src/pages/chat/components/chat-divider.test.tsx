@@ -1,5 +1,9 @@
 import { expect, it, vi } from "vitest";
+import { GatewayBrowserClient } from "../../../api/gateway.ts";
+import { SessionLinkTitler } from "../../../components/session-link-titling.ts";
+import { gatewayHelloForMethods } from "../../../test-helpers/gateway-methods.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
+import { createInitializationContext } from "../chat-application-context.test-support.ts";
 import { projectChatSystemNotice } from "../chat-system-notice.ts";
 import { loadNoticeContent } from "../system-notice-kinds.ts";
 import { ChatNotice } from "./chat-notice-view.tsx";
@@ -140,6 +144,55 @@ it.each(["queued", "cancelled", "history"] as const)(
     expect(items).toEqual([]);
   },
 );
+
+it("names the worker in a restart notice without changing the agent-facing message", async () => {
+  await loadNoticeContent.preload();
+  const sessionKey = "agent:main:subagent:worker";
+  const runId = "unread-run";
+  const content = `OpenClaw did not deliver a message this chat sent to ${sessionKey} (runId ${runId}), because the Gateway restarted before it ran. Send it again if it is still needed.`;
+  const message = {
+    role: "custom",
+    customType: "openclaw.system-note",
+    content,
+    display: true,
+    timestamp: 1,
+  };
+  const [item] = projectChatSystemNotice({ kind: "message", key: "withdrawal", message });
+  if (item?.kind !== "notice") {
+    throw new Error("Expected withdrawal notice");
+  }
+  const view = mountSolid(() => <ChatNotice item={item} />);
+  await vi.waitFor(() =>
+    expect(view.container.querySelector("a.markdown-session-link")).not.toBeNull(),
+  );
+  const link = view.container.querySelector<HTMLAnchorElement>("a.markdown-session-link")!;
+  const titler = new SessionLinkTitler();
+  const client = new GatewayBrowserClient({ url: "ws://example.test" });
+  titler.client = client;
+  titler.context = createInitializationContext(client);
+  titler.context.gateway.snapshot.hello = gatewayHelloForMethods(["controlUi.sessionPreview"]);
+  const request = vi.spyOn(client, "request").mockResolvedValue({
+    status: "ok",
+    sessionKey,
+    agentId: "main",
+    title: "Review the launch checklist",
+  });
+  const release = titler.register(link, document.createElement("span"));
+  try {
+    await titler.decorate(link);
+    expect(request).toHaveBeenCalledWith("controlUi.sessionPreview", { sessionKey });
+    expect(link.dataset.sessionKey).toBe(sessionKey);
+    expect(link.textContent).toBe("Review the launch checklist");
+    expect(view.container.textContent).not.toContain(sessionKey);
+    expect(view.container.textContent).not.toContain(runId);
+    expect(view.container.textContent).toContain("Send it again if it is still needed.");
+    expect(message.content).toBe(content);
+  } finally {
+    release();
+    titler.disconnect();
+    request.mockRestore();
+  }
+});
 
 it("retains actionable update outcomes rather than collapsing them", async () => {
   await loadNoticeContent.preload();

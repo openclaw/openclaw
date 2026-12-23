@@ -2,13 +2,14 @@ import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalo
 import type { JSX } from "@solidjs/web";
 import { createMemo, Errored, For, lazy, Loading, Match, Show, Switch } from "solid-js";
 import type { ModelCatalogEntry } from "../../../api/types.ts";
+import { createMarkdownRef } from "../../../components/markdown-dom-ref.ts";
+import { toSanitizedMarkdownHtml } from "../../../components/markdown.ts";
 import {
   formatRawProviderLabel,
   modelMakerIconHint,
   providerDisplayLabel,
 } from "../../../components/provider-icon-data.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
-import { MarkdownHtml } from "../../../components/solid/markdown-html.tsx";
 import { ProviderBrandIcon } from "../../../components/solid/provider-icon.tsx";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import type { ChatItem } from "../../../lib/chat/chat-types.ts";
@@ -123,13 +124,17 @@ export function ChatDivider(props: { item: Extract<ChatItem, { kind: "divider" }
 }
 
 function NoticeBody(props: { text: string }) {
+  const markdown = createMarkdownRef(() => ({
+    content: toSanitizedMarkdownHtml(props.text, {
+      codeBlockChrome: "none",
+      sessionLinks: true,
+    }),
+  }));
   return (
-    <MarkdownHtml
-      ref={elementRef(registerChatSearchTextBlock)}
+    <div
+      ref={[markdown, elementRef(registerChatSearchTextBlock)]}
       class="chat-text chat-notice__body"
       dir={detectTextDirection(props.text)}
-      markdown={props.text}
-      options={{ codeBlockChrome: "none" }}
     />
   );
 }
