@@ -89,17 +89,19 @@ beforeEach(() => {
   mocks.markReady.mockReset().mockResolvedValue(undefined);
 });
 
-it.skipIf(!nativeDirectoryAccess).each(["root", "nested"] as const)(
+it.skipIf(!nativeDirectoryAccess).each(["root", "nested", "empty root"] as const)(
   "preserves group-write and setgid access through shared %s workspace repair",
   async (directory) => {
     using owner = acquireSandboxGatewayOwner(state.root);
     const rootDir = path.join(state.root, "sandboxes");
     const workspaceDir = path.join(rootDir, "shared-a4d26868");
-    const sourceDir = directory === "root" ? rootDir : path.join(rootDir, "team");
-    const targetDir = directory === "root" ? workspaceDir : path.join(workspaceDir, "team");
+    const sourceDir = directory === "nested" ? path.join(rootDir, "team") : rootDir;
+    const targetDir = directory === "nested" ? path.join(workspaceDir, "team") : workspaceDir;
     await fs.mkdir(sourceDir, { recursive: true });
     await fs.chmod(sourceDir, 0o2770);
-    await fs.writeFile(path.join(sourceDir, "notes.txt"), "shared work");
+    if (directory !== "empty root") {
+      await fs.writeFile(path.join(sourceDir, "notes.txt"), "shared work");
+    }
     const original = await fs.stat(sourceDir);
     await expect(
       runSharedSandboxWorkspaceRepair({
@@ -107,7 +109,9 @@ it.skipIf(!nativeDirectoryAccess).each(["root", "nested"] as const)(
         assertCurrent: owner.assertCurrent,
       }),
     ).resolves.toMatchObject({ pending: false, repaired: 1, warnings: [] });
-    expect(await fs.readFile(path.join(targetDir, "notes.txt"), "utf8")).toBe("shared work");
+    if (directory !== "empty root") {
+      expect(await fs.readFile(path.join(targetDir, "notes.txt"), "utf8")).toBe("shared work");
+    }
     const prepared = await fs.stat(targetDir);
     expect({ uid: prepared.uid, gid: prepared.gid, mode: prepared.mode & 0o7777 }).toEqual({
       uid: original.uid,

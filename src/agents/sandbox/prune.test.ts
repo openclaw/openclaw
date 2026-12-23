@@ -8,6 +8,7 @@ import { withEnvAsync } from "../../test-utils/env.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
 import type { SandboxRegistryEntry } from "./registry.js";
 import { acquireSandboxGatewayOwner } from "./registry.test-support.js";
+import type { SharedWorkspaceRuntime } from "./shared-workspace-migration.types.js";
 import { captureSandboxStateOwner } from "./state-owner.js";
 
 let maybePruneSandboxes: typeof import("./prune.js").maybePruneSandboxes;
@@ -302,6 +303,48 @@ describe("maybePruneSandboxes", () => {
       );
     },
   );
+
+  it("prunes disjoint legacy runtimes while one shared root remains blocked", async () => {
+    const expired = entry("legacy-disjoint-expired", "main", { workspaceLayoutVersion: undefined });
+    const idle = entry("legacy-disjoint-idle", "main", {
+      workspaceLayoutVersion: undefined,
+      lastUsedAtMs: Date.now() - 20 * 60 * 1000,
+    });
+    const uncertain = entry("legacy-uncertain", "main", { workspaceLayoutVersion: undefined });
+    const browser = { ...browserEntry(), workspaceLayoutVersion: undefined };
+    registryMocks.readRegistry.mockResolvedValue({ entries: [expired, idle, uncertain] });
+    registryMocks.readBrowserRegistry.mockResolvedValue({ entries: [browser] });
+    const layout = await import("./workspace-layout.js");
+    const repair = vi.spyOn(layout, "runSharedSandboxWorkspaceRepair").mockResolvedValue({
+      pending: true,
+      repaired: 0,
+      warnings: [],
+      registryMayHaveChanged: false,
+      pendingRoots: ["/unavailable-shared-root"],
+    });
+    const admit = vi.fn(async ({ entry: candidate }: SharedWorkspaceRuntime) => {
+      if (candidate.containerName === uncertain.containerName) {
+        throw new Error("original engine unavailable");
+      }
+    });
+    const prepare = vi
+      .spyOn(layout, "createSharedSandboxWorkspacePruneAdmission")
+      .mockReturnValue(admit);
+    try {
+      await maybePruneSandboxes(pruneConfig);
+    } finally {
+      prepare.mockRestore();
+      repair.mockRestore();
+    }
+    expect(
+      backendMocks.removeRuntime.mock.calls.map(([params]) => params.entry.containerName),
+    ).toEqual([expired.containerName, browser.containerName]);
+    expect(backendMocks.stopRuntime.mock.calls.map(([runtime]) => runtime.containerName)).toEqual([
+      idle.containerName,
+    ]);
+    expect(registryMocks.removeRegistryEntry).not.toHaveBeenCalledWith(uncertain.containerName);
+    expect(admit).toHaveBeenCalledWith({ kind: "browser", entry: browser });
+  });
 
   it.each(["pending", "failed"])(
     "retains unverified legacy private runtimes when workspace repair is %s",

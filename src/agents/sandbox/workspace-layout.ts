@@ -36,9 +36,10 @@ import {
   createManagedSandboxWorkspaceDirectory,
   createSharedWorkspaceMigrationInventory,
 } from "./shared-workspace-migration.js";
+import type { SharedWorkspaceRuntime } from "./shared-workspace-migration.types.js";
 import { captureSharedWorkspaceProgress } from "./shared-workspace-progress.js";
 import { markRetainedSharedWorkspaceReplaced } from "./shared-workspace-retirement.js";
-import { resolveSandboxWorkspaceLayoutPaths } from "./shared.js";
+import { resolveSandboxAgentId, resolveSandboxWorkspaceLayoutPaths } from "./shared.js";
 import { captureSandboxStateOwner } from "./state-owner.js";
 import type { SandboxConfig } from "./types.js";
 
@@ -333,6 +334,7 @@ export async function runSharedSandboxWorkspaceRepair(params: {
   repaired: number;
   warnings: string[];
   registryMayHaveChanged: boolean;
+  pendingRoots?: string[];
 }> {
   const context = captureOpenClawStateWorkerContext();
   const deadline = params.cursor ? AbortSignal.timeout(30_000) : undefined;
@@ -388,6 +390,7 @@ export async function runSharedSandboxWorkspaceRepair(params: {
       )
     : 0;
   const inventory = createSharedWorkspaceMigrationInventory();
+  const pendingRoots = new Set(repairs.map(({ rootDir }) => rootDir));
   const warnings: string[] = [];
   let repaired = 0;
   let registryMayHaveChanged = false;
@@ -431,6 +434,7 @@ export async function runSharedSandboxWorkspaceRepair(params: {
         signal,
       });
       await completeReplacement();
+      pendingRoots.delete(repair.rootDir);
       repaired++;
       completed = true;
     } catch (error) {
@@ -452,6 +456,35 @@ export async function runSharedSandboxWorkspaceRepair(params: {
     repaired,
     warnings,
     registryMayHaveChanged,
+    ...(pendingRoots.size > 0 ? { pendingRoots: [...pendingRoots] } : {}),
+  };
+}
+
+export function createSharedSandboxWorkspacePruneAdmission(params: {
+  config: OpenClawConfig;
+  roots: string[];
+  guard?: WorkspaceStateGuard;
+  assertCurrent: () => void;
+}) {
+  const inventory = createSharedWorkspaceMigrationInventory();
+  return async (runtime: SharedWorkspaceRuntime) => {
+    const cfg = resolveSandboxConfigForAgent(
+      params.config,
+      resolveSandboxAgentId(runtime.entry.sessionKey),
+    );
+    for (const rootDir of params.roots) {
+      await assertLegacySharedWorkspaceRetired(
+        {
+          ...sharedWorkspaceRepair(cfg, rootDir),
+          config: params.config,
+          scopeKey: "shared",
+          onlyRuntime: runtime,
+          guard: params.guard,
+          assertCurrent: params.assertCurrent,
+        },
+        inventory,
+      );
+    }
   };
 }
 

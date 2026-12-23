@@ -221,6 +221,7 @@ export async function assertLegacySharedWorkspaceRetired(
     assertCurrent: () => void;
     guard?: WorkspaceStateGuard;
     signal?: AbortSignal;
+    onlyRuntime?: SharedWorkspaceRuntime;
   },
   inventory = createSharedWorkspaceMigrationInventory(),
 ): Promise<void> {
@@ -234,14 +235,23 @@ export async function assertLegacySharedWorkspaceRetired(
     ownerWorkspaceDir === undefined
       ? undefined
       : resolveSandboxHostPathViaExistingAncestor(ownerWorkspaceDir);
-  const pending = await readSharedWorkspaceMigrations();
-  const retained = await readSharedWorkspaceMigrations(undefined, true);
-  const [containers, browsers] = await Promise.all([readRegistry(), readBrowserRegistry()]);
+  const selectedRuntime = params.onlyRuntime;
+  const isSelectedMigration = (migration: SharedWorkspaceMigration) =>
+    !selectedRuntime ||
+    (migration.kind === selectedRuntime.kind &&
+      migration.containerName === selectedRuntime.entry.containerName &&
+      migration.createdAtMs === selectedRuntime.entry.createdAtMs);
+  const pending = (await readSharedWorkspaceMigrations()).filter(isSelectedMigration);
+  const retained = (await readSharedWorkspaceMigrations(undefined, true)).filter(
+    isSelectedMigration,
+  );
+  const registered: SharedWorkspaceRuntime[] = selectedRuntime
+    ? [selectedRuntime]
+    : await Promise.all([readRegistry(), readBrowserRegistry()]).then(([containers, browsers]) => [
+        ...containers.entries.map((entry) => ({ kind: "container" as const, entry })),
+        ...browsers.entries.map((entry) => ({ kind: "browser" as const, entry })),
+      ]);
   params.assertCurrent();
-  const registered = [
-    ...containers.entries.map((entry) => ({ kind: "container" as const, entry })),
-    ...browsers.entries.map((entry) => ({ kind: "browser" as const, entry })),
-  ];
   const engines = new Map<
     string,
     {
@@ -397,8 +407,10 @@ export async function assertLegacySharedWorkspaceRetired(
     selected.configured ||= configured;
     return selected;
   };
-  for (const backend of configuredBackends) {
-    await addEngine(backend, await currentTarget(backend), true);
+  if (!params.onlyRuntime) {
+    for (const backend of configuredBackends) {
+      await addEngine(backend, await currentTarget(backend), true);
+    }
   }
   for (const runtime of registered) {
     if (runtime.entry.workspaceLayoutVersion === 1) {
@@ -419,7 +431,7 @@ export async function assertLegacySharedWorkspaceRetired(
       (runtime.kind === "container" ? runtime.entry.backendTarget : undefined);
     try {
       if (!recordedTarget && !configuredBackends.has(backend)) {
-        if (relevant(runtime, receipt)) {
+        if (selectedRuntime || relevant(runtime, receipt)) {
           throw new Error("The original container engine is not recorded.");
         }
         continue;
@@ -436,7 +448,7 @@ export async function assertLegacySharedWorkspaceRetired(
       selected.owners.set(runtime.entry.containerName, runtime);
     } catch (cause) {
       params.signal?.throwIfAborted();
-      if (relevant(runtime, receipt)) {
+      if (params.onlyRuntime || relevant(runtime, receipt)) {
         throw recoveryError(runtime, cause);
       }
     }
@@ -513,11 +525,17 @@ export async function assertLegacySharedWorkspaceRetired(
       { runtime: SharedWorkspaceRuntime; migration: SharedWorkspaceMigration }
     >();
     let listed: Awaited<ReturnType<typeof inventory.list>>;
+    let selectedInspectionIds: string[] | undefined;
     try {
       listed = await inventory.list(engine, probeSignal());
+      if (selectedRuntime) {
+        selectedInspectionIds = listed.filter(({ cutover }) => !cutover).map(({ id }) => id);
+        listed = listed.filter(({ name }) => name === selectedRuntime.entry.containerName);
+      }
     } catch (cause) {
       params.signal?.throwIfAborted();
       if (
+        params.onlyRuntime ||
         configured ||
         [...owners.values()].some((runtime) => relevant(runtime, recordedMigrations.get(runtime)))
       ) {
@@ -547,7 +565,7 @@ export async function assertLegacySharedWorkspaceRetired(
         });
         const byId = new Map<string, SharedWorkspaceMigration>();
         const byRuntime = new Map<string, SharedWorkspaceMigration>();
-        for (const entry of [...currentPending, ...currentRetained]) {
+        for (const entry of [...currentPending, ...currentRetained].filter(isSelectedMigration)) {
           if (
             entry.engineId === engine.id &&
             entry.engineStore === store &&
@@ -632,7 +650,7 @@ export async function assertLegacySharedWorkspaceRetired(
           assertCurrent: params.assertCurrent,
           signal: params.signal,
         });
-      } else if (relevant(runtime)) {
+      } else if (selectedRuntime || relevant(runtime)) {
         throw recoveryError(
           runtime,
           new Error("The original runtime is absent from the configured engine."),
@@ -646,9 +664,11 @@ export async function assertLegacySharedWorkspaceRetired(
       }
     }
     params.assertCurrent();
-    const legacyIds = listed
-      .filter(({ id, cutover }) => !cutover && !inventory.isRetired(engine, id))
-      .map(({ id }) => id);
+    const legacyIds =
+      selectedInspectionIds ??
+      listed
+        .filter(({ id, cutover }) => !cutover && !inventory.isRetired(engine, id))
+        .map(({ id }) => id);
     const states = await inventory.inspect(engine, target, store, legacyIds, params.signal);
     params.assertCurrent();
     for (const { id, name, cutover } of listed) {
@@ -671,7 +691,7 @@ export async function assertLegacySharedWorkspaceRetired(
         (state.sessionKey !== runtime.entry.sessionKey ||
           (runtime.entry.configHash && state.configHash !== runtime.entry.configHash))
       ) {
-        if (relevant(runtime, recorded)) {
+        if (selectedRuntime || relevant(runtime, recorded)) {
           throw recoveryError(
             runtime,
             new Error("The runtime does not match its registered owner."),

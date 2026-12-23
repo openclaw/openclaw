@@ -143,6 +143,15 @@ export async function migrateSharedWorkspaceFiles(params: {
     context.admission.assertCurrent();
   };
   assertCurrent();
+  const rootExisted = await fs.lstat(params.rootDir).then(
+    () => true,
+    (error: unknown) => {
+      if (hasErrnoCode(error, "ENOENT")) {
+        return false;
+      }
+      throw error;
+    },
+  );
   await runWorkspaceFilesystemOperation({ kind: "mkdir", dir: params.rootDir }, params.guard);
   assertCurrent();
   const source = await root(params.rootDir, {
@@ -432,6 +441,9 @@ export async function migrateSharedWorkspaceFiles(params: {
           }
         }
         assertCurrent();
+        if (!accessPrepared && rootExisted && !retainedRoot) {
+          await prepareDestination();
+        }
         if (!accessPrepared) {
           await source.mkdir(destinationRelative);
         }

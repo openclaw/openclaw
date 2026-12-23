@@ -38,6 +38,7 @@ import { createSharedWorkspaceMigration } from "./shared-workspace-retirement.js
 import { buildSandboxContainerName, resolveSandboxWorkspaceLayoutPaths } from "./shared.js";
 import {
   admitSandboxWorkspaceLayout,
+  createSharedSandboxWorkspacePruneAdmission,
   inspectSharedSandboxWorkspaceRepair,
   runSharedSandboxWorkspaceRepair,
 } from "./workspace-layout.js";
@@ -872,6 +873,39 @@ async function registerLegacy(
     await recordRecovery(options.recoveryRoot);
   }
 }
+
+it.each([false, true])(
+  "admits pruning on the original engine while an unrelated engine is unavailable (overlap: %s)",
+  async (overlap) => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    const privateWorkspace = path.join(root, "workspace-" + "c".repeat(32));
+    await fs.mkdir(privateWorkspace);
+    await registerLegacy("agent:private:main", "docker", false, {
+      workspaceDir: privateWorkspace,
+    });
+    mounts[0]!.Source = overlap ? root : privateWorkspace;
+    config.agents!.defaults!.sandbox!.backend = "podman";
+    const execute = vi.mocked(execContainer).getMockImplementation()!;
+    vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+      if (engine.id === "podman") {
+        throw new Error("unrelated engine unavailable");
+      }
+      return await execute(engine, args, options);
+    });
+    const [entry] = (await readRegistry()).entries;
+    const admit = createSharedSandboxWorkspacePruneAdmission({
+      config,
+      roots: [root],
+      assertCurrent: owner.assertCurrent,
+    });
+    await admit({ kind: "container", entry: entry! });
+    expect(legacyExists).toBe(!overlap);
+    expect(vi.mocked(retainSharedWorkspaceRuntime)).toHaveBeenCalledTimes(overlap ? 1 : 0);
+    expect(vi.mocked(execContainer).mock.calls.every(([engine]) => engine.id === "docker")).toBe(
+      true,
+    );
+  },
+);
 
 it("retires an unmarked read-only root regardless of its historical scope name", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
