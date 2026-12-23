@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import {
@@ -16,6 +16,8 @@ import { makeCapabilities } from "./components/chat-composer-menu.test-support.t
 import { SessionRailComposer } from "./components/chat-session-rail-composer.tsx";
 import "../../styles/base.css";
 import "../../styles/chat/composer.css";
+
+beforeAll(() => import("./components/chat-attachment-preview-strip.tsx"));
 
 let viewport: { width: number; height: number };
 beforeEach(() => {
