@@ -241,6 +241,7 @@ const catalog = {
     },
     permissions: {},
     voice: {
+      remoteEnded: "The remote Talk session ended.",
       asking: "Asking the agent…",
       replyFailed: "The voice reply was interrupted. Start Talk again to retry.",
       replyTimedOut: "Talk stopped waiting for the reply. Check Chat for a response.",

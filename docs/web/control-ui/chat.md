@@ -57,17 +57,17 @@ Choose **Settings → Appearance → Chat → Send shortcut** to control desktop
 
 Type `/` to open the command menu. `/help` lists **Available commands**.
 
-| Command                           | Effect                                                                                                                                                  |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/steer <message>`                | Guides the current reply. An idle session starts a normal turn. See [Steer](/tools/steer).                                                              |
-| `/redirect <message>`             | Restarts the reply with a new message.                                                                                                                  |
-| `/followup <message>`             | Requests a separate turn, for example when a shared chat rejects a steer.                                                                               |
-| `/clear`                          | Clears the conversation.                                                                                                                                |
-| `/new`                            | Creates and opens a fresh dashboard session. With `session.dmScope: "main"` and the agent's main session as parent, it resets the main session instead. |
-| `/reset`                          | Resets the current session in place.                                                                                                                    |
-| `/stop`                           | Stops the current run (see [Stop and abort](#stop-and-abort)).                                                                                          |
-| `/btw`, `/side`                   | Opens [Side chat](#side-chat); add a question to send it there.                                                                                         |
-| `/subagents list\|info\|log <id>` | Inspects child runs. See [Sub-agent slash command](/tools/subagents/slash-command).                                                                     |
+| Command                           | Effect                                                                                                                                                        |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/steer <message>`                | Guides the current reply. An idle session starts a normal turn. See [Steer](/tools/steer).                                                                    |
+| `/redirect <message>`             | Restarts the reply with a new message.                                                                                                                        |
+| `/followup <message>`             | Requests a separate turn, for example when a shared chat rejects a steer.                                                                                     |
+| `/clear`                          | Clears the conversation.                                                                                                                                      |
+| `/new`                            | Normally opens a separate chat, even from the main session. If you confirm **Reset conversation?**, the current conversation resets and your dashboard stays. |
+| `/reset`                          | Resets the current session in place.                                                                                                                          |
+| `/stop`                           | Stops the current run (see [Stop and abort](#stop-and-abort)).                                                                                                |
+| `/btw`, `/side`                   | Opens [Side chat](#side-chat); add a question to send it there.                                                                                               |
+| `/subagents list\|info\|log <id>` | Inspects child runs. See [Sub-agent slash command](/tools/subagents/slash-command).                                                                           |
 
 ### Attachments and media
 
@@ -137,10 +137,9 @@ The model and thinking pickers change this session only. A change during a reply
 
 ### Context breakdown
 
-The ring beside the model picker shows how full the context is, tokens used by the latest
-run, and your plan quota or estimated cost. Select **View context** for a breakdown by
-messages, workspace memory, tool schemas, skills, and system prompt. The sizes are
-estimates.
+The ring beside the model picker shows context usage, latest-run tokens, and plan quota
+or estimated cost. Viewers with breakdown access also see **View context**, with estimates
+for messages, workspace memory, tool schemas, skills, and the system prompt.
 
 **Compact** frees space by summarizing older messages. It keeps your draft. You need
 permission, and no run can be active.
@@ -547,7 +546,7 @@ YouTube cards work regardless of `gateway.controlUi.allowExternalEmbedUrls`. Wit
 ### Follow-ups while the agent is working
 
 - **Queue** waits until the reply ends.
-- **Steer** gives the agent your message after its current step.
+- **Steer** gives the agent your message after its current step. The message shows **Steering…** until it enters the conversation.
 
 Choose the default in **Settings → Appearance → Chat → Follow-ups while the agent is
 working**. You can steer, edit, or reorder queued messages above the composer. With a **Can
