@@ -15,11 +15,12 @@ struct SessionNavigationDeepLink: Equatable {
               key.utf8.count <= 512,
               key == key.trimmingCharacters(in: .whitespacesAndNewlines),
               key.rangeOfCharacter(from: .controlCharacters) == nil,
-              let owner = key.range(of: #"\Aagent:[a-z0-9][a-z0-9_-]{0,63}:"#,
-                                    options: .regularExpression)
+              let owner = key.range(
+                  of: #"\Aagent:[a-z0-9][a-z0-9_-]{0,63}:"#,
+                  options: .regularExpression)
         else { return nil }
         let segments = key[owner.upperBound...].split(separator: ":", omittingEmptySubsequences: false)
-        guard !segments.isEmpty, segments.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." })
+        guard !segments.isEmpty, segments.allSatisfy({ !$0.isEmpty })
         else { return nil }
         self.sessionKey = key
     }
