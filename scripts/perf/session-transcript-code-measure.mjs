@@ -26,11 +26,6 @@ const { values } = parseArgs({
     "payload-bytes": { type: "string", default: "0" },
     iterations: { type: "string", default: "0" },
     warmup: { type: "string", default: "20" },
-    "search-query": { type: "string", default: "Synthetic" },
-    "search-text": { type: "string", default: "" },
-    "search-interactive": { type: "boolean", default: false },
-    "search-miss": { type: "boolean", default: false },
-    "allow-missing-allocation": { type: "boolean", default: false },
   },
 });
 assert(values.output, "--output is required");
@@ -196,7 +191,7 @@ const createEvents = (scope) => [
     timestamp,
   },
   ...Array.from({ length: messageCount }, (_, index) => {
-    const text = `Synthetic ${index}: ` + "x".repeat(payloadBytes) + values["search-text"];
+    const text = `Synthetic ${index}: ` + "x".repeat(payloadBytes);
     const turn = Math.floor(index / 4);
     const messages = [
       { role: "user", content: text, timestamp: index },
@@ -339,14 +334,7 @@ const requests = scopes.map((scope) => {
     "transcript-search": {
       kind: "transcript-search",
       database,
-      params: {
-        ...target,
-        query: values["search-query"],
-        limit: 128,
-        ...(values["search-interactive"]
-          ? { match: "prefix", recentWindow: true, includeMatchLines: true }
-          : { order: "recent" }),
-      },
+      params: { ...target, query: "Synthetic", limit: 128, order: "recent" },
     },
   };
 });
@@ -378,10 +366,6 @@ const report = {
     sessions: sessionCount,
     messages: messageCount,
     payloadBytes,
-    searchQuery: values["search-query"],
-    searchText: values["search-text"],
-    searchInteractive: values["search-interactive"],
-    searchMiss: values["search-miss"],
     compressedRows,
     sha256: fixtureHash.digest("hex"),
   },
@@ -426,7 +410,6 @@ for (let sample = 0; sample < samples; sample++) {
             ).href,
             prewarmHistory,
             captureGc: iterations > 0,
-            allowMissingAllocation: values["allow-missing-allocation"],
             gcDetails: values["gc-details"]
               ? path.join(output, `${sample}-${prewarmHistory}-${kind}-${side}-gc.json`)
               : undefined,
@@ -549,11 +532,7 @@ for (let sample = 0; sample < samples; sample++) {
               assert.equal(reply.hotTranscripts, sessionCount);
               assert.equal(reply.coldTranscripts, 0);
             } else if (kind === "transcript-search") {
-              assert.equal(
-                reply.result.hits.length === 0,
-                values["search-miss"],
-                "Search result must match the fixture expectation",
-              );
+              assert(reply.result.hits.length > 0, "Search fixture must produce indexed hits");
               assert(reply.result.hits.every((hit) => hit.sessionId === scope.sessionId));
             } else if (kind === "prewarm") {
               assert.deepEqual(reply, { kind: "prewarm" });
@@ -594,33 +573,22 @@ for (let sample = 0; sample < samples; sample++) {
             }
             const before = await diagnostic("begin");
             const lastReplies = new Map();
-            const latencies = [];
             const measuredStarted = performance.now();
             for (let index = 0; index < iterations; index++) {
               const sessionIndex = index % sessionCount;
-              const requestStarted = performance.now();
               lastReplies.set(sessionIndex, await requestTask(sessionIndex));
-              latencies.push(performance.now() - requestStarted);
             }
             const elapsedMs = performance.now() - measuredStarted;
             measured = await diagnostic("end");
             for (const [sessionIndex, reply] of lastReplies) {
               verifyReply(reply, sessionIndex);
             }
-            const sortedLatencies = latencies.toSorted((a, b) => a - b);
             measured = {
               ...measured,
-              latencyMs: {
-                min: sortedLatencies[0],
-                p50: sortedLatencies[Math.ceil(iterations * 0.5) - 1],
-                p95: sortedLatencies[Math.ceil(iterations * 0.95) - 1],
-                max: sortedLatencies.at(-1),
-              },
               elapsedMs,
               iterations,
               cpuUsPerTask: (measured.cpuMs * 1000) / iterations,
-              allocatedBytesPerTask:
-                measured.allocatedBytes === null ? null : measured.allocatedBytes / iterations,
+              allocatedBytesPerTask: measured.allocatedBytes / iterations,
               reclaimedBytes: measured.gcReclaimedBytes,
               beforeMemory: before.memory,
             };
