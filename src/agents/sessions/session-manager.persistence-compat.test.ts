@@ -51,6 +51,44 @@ function row(type: string, id: string, parent: string | null, fields: Record<str
 }
 
 describe("SessionManager persistence compatibility", () => {
+  it("reopens a pre-hosted Claude plugin fetch call and result with their original identity", async () => {
+    const { scope, read } = createScope("retired-fetch-tool");
+    await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    const writer = await SessionManager.openAsync(scope);
+    const question = makeUserMessage("Read this page", 1);
+    const name = "openclaw_web_fetch";
+    const call = {
+      ...buildAssistantMessage(""),
+      provider: "anthropic",
+      api: "anthropic-messages" as const,
+      stopReason: "toolUse" as const,
+      content: [
+        {
+          type: "toolCall" as const,
+          name,
+          id: "toolu_old",
+          arguments: { url: "https://example.org/" },
+        },
+      ],
+    };
+    const result = {
+      role: "toolResult" as const,
+      toolCallId: "toolu_old",
+      toolName: name,
+      content: text("Plugin result"),
+      isError: false,
+      timestamp: 3,
+    };
+    for (const message of [question, call, result]) {
+      await writer.appendMessageAsync(message);
+    }
+    const rows = (await read()).flatMap((entry) =>
+      isRecord(entry) && entry.type === "message" ? [entry.message] : [],
+    );
+    expect(rows).toEqual([question, call, result]);
+    const reopened = await SessionManager.openAsync(scope);
+    expect(reopened.buildSessionContext().messages).toEqual([question, call, result]);
+  });
   it("persists canonical delivery facts and keeps the live assistant bytes identical", async () => {
     const { open, read } = createScope("directive-session");
     const manager = open();

@@ -1,4 +1,5 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { getActiveManagedProxyLoopbackMode } from "../infra/net/proxy/active-proxy-state.js";
 
 export {
   rejectsClaudeAssistantPrefill,
@@ -21,6 +22,7 @@ export { resolveClaudeThinkingProfile } from "../plugins/provider-claude-thinkin
 export function allowsAnthropicHostedWebFetch(config?: OpenClawConfig): boolean {
   const fetch = config?.tools?.web?.fetch;
   return (
+    getActiveManagedProxyLoopbackMode() === undefined &&
     fetch?.enabled !== false &&
     !fetch?.provider?.trim() &&
     fetch?.maxChars === undefined &&

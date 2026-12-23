@@ -82,6 +82,7 @@ blocks also keep fetch local so OpenClaw can check redirects. Custom request hea
 user agent, or a trusted environment proxy keep fetch local; those settings are not sent to Anthropic.
 Explicit character limits (`maxChars` or `maxCharsCap`) stay local: a token budget cannot enforce a character ceiling.
 Explicit redirect, download-size, timeout, cache, or extraction settings also keep fetch local, as does a tool already named `openclaw_web_fetch`.
+When the Gateway’s [managed outbound proxy](/security/network-proxy) is active, the Gateway fetches the page so the proxy can enforce its destination policy. A prior call or result from a plugin named `openclaw_web_fetch` also reserves that name while it remains in replayed history.
 If a before-call hook or trusted
 tool policy covers `web_fetch`, fetch stays local so the hook can veto the URL or request approval.
 Set `tools.web.fetch.enabled: false`

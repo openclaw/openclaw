@@ -73,6 +73,11 @@ describe("Anthropic hosted web tools", () => {
     expect(resolveNativeWebFetch({ ...direct, ...override })).toBe(false);
   });
 
+  it("keeps fetch on the Gateway when managed destination filtering is active", () => {
+    vi.stubEnv("OPENCLAW_PROXY_ACTIVE", "1");
+    expect(resolveNativeWebFetch(direct)).toBe(false);
+  });
+
   it("uses the same environment fallback as the transport", () => {
     vi.stubEnv("ANTHROPIC_BASE_URL", "https://proxy.example/v1");
     expect(resolveNativeWebSearch(direct)).toBe(false);

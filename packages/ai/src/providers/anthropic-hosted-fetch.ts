@@ -15,6 +15,17 @@ export function canProjectAnthropicHostedFetch(
   );
 }
 
+export function hasReplayedFetchAlias(messages: Context["messages"]): boolean {
+  return messages.some(
+    (message) =>
+      (message.role === "assistant" &&
+        message.content.some(
+          (block) => block.type === "toolCall" && block.name === ANTHROPIC_CLIENT_FETCH_NAME,
+        )) ||
+      (message.role === "toolResult" && message.toolName === ANTHROPIC_CLIENT_FETCH_NAME),
+  );
+}
+
 const hostedFetch = Symbol.for("openclaw.anthropicHostedFetch");
 type HostedFetchContext = Context & { [hostedFetch]?: WebFetchTool20250910 };
 

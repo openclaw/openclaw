@@ -418,6 +418,15 @@ const admitted = { web_search: "admitted", web_fetch: "admitted" };
 const bothTools = ["web_search", "web_fetch"];
 it.each([
   ["both admitted", bothTools, admitted, true, true],
+  [
+    "alternate native path",
+    bothTools,
+    admitted,
+    false,
+    false,
+    "anthropic",
+    "/alternate/v1/messages",
+  ],
   ["only search declared", ["web_search"], admitted, true, false],
   ["only fetch declared", ["web_fetch"], admitted, false, true],
   ["only search admitted", bothTools, { web_search: "admitted" }, true, false],
@@ -442,8 +451,14 @@ it.each([
     searchExpected,
     fetchExpected,
     upstreamProvider?: string,
+    routePath?: string,
   ) => {
     const body = hostedCatalog(hostedTools, admission, upstreamProvider);
+    if (routePath) {
+      const row = body.providers[0];
+      row.routes[0].path = routePath;
+      row.offers[0].route = row.nativeBaseUrl + routePath;
+    }
     await fixture(
       async ({ prepare }) => {
         const { provider, id: modelId, api, baseUrl, params: modelParams } = await prepare();

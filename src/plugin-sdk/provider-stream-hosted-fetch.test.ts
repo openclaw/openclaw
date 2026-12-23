@@ -14,6 +14,7 @@ import {
 } from "../../packages/ai/src/transports/anthropic-transport-stream.test-support.js";
 import { createOpenClawCodingToolsInternalAsync } from "../agents/agent-tools.async.js";
 import { wrapStreamFnSanitizeMalformedToolCalls } from "../agents/embedded-agent-runner/run/attempt-tool-call-replay-sanitization.js";
+import { buildAgentSystemPrompt } from "../agents/system-prompt.js";
 import { sanitizeTranscriptMessage } from "../agents/transcript-sanitize.js";
 import { createCodexNativeWebSearchWrapper } from "../llm/providers/stream-wrappers/openai.js";
 import {
@@ -125,6 +126,34 @@ it.each([false, true])(
       { role: "assistant" },
     ]);
     expect(request().messages[1].content).toMatchObject([{ type: "tool_use", name: alias.name }]);
+    if (installed) {
+      const resumed = new Agent({
+        initialState: {
+          model,
+          messages: structuredClone(agent.state.messages),
+          tools: [{ ...local, label: "Fetch", execute: fetch }],
+          systemPrompt: buildAgentSystemPrompt({
+            workspaceDir: "/fixture",
+            toolNames: [local.name],
+            hostedWebFetch: true,
+          }),
+        },
+        getApiKey: () => "fixture",
+        streamFn: wrapStreamFnSanitizeMalformedToolCalls(transport, new Set([local.name])),
+      });
+      await resumed.prompt("Continue after the plugin was removed");
+      expect(request().tools).toMatchObject([{ name: local.name, description: local.description }]);
+      expect(request().messages[1].content).toMatchObject([
+        { type: "tool_use", name: pluginTool.name },
+      ]);
+      expect(request().messages[2].content).toMatchObject([
+        { type: "tool_result", tool_use_id: "toolu_local" },
+      ]);
+      expect(JSON.stringify(request().system)).not.toContain(ANTHROPIC_HOSTED_FETCH_GUIDANCE);
+      expect(JSON.stringify(request().system)).toContain(
+        "Use OpenClaw's `web_fetch` for localhost",
+      );
+    }
     hosted = false;
     await agent.prompt("Follow up");
     expect(request().tools).toMatchObject(expectedLocalTools);

@@ -1,6 +1,7 @@
 import {
   ANTHROPIC_HOSTED_FETCH_TYPE,
   canProjectAnthropicHostedFetch,
+  hasReplayedFetchAlias,
   restorePausedSearchReplay,
   withAnthropicHostedFetch,
 } from "@openclaw/ai/internal/anthropic";
@@ -28,6 +29,7 @@ import {
 import { hasGatewayToolPolicyGate } from "../agents/execution-authority.js";
 import { supportsModelTools } from "../agents/model-tool-support.js";
 import type { StreamFn } from "../agents/runtime/index.js";
+import { localFetchToolingPrompt } from "../agents/system-prompt-tool-list.js";
 import type { ThinkLevel } from "../auto-reply/thinking.js";
 import {
   sanitizeGoogleThinkingPayload,
@@ -298,9 +300,20 @@ export function createAnthropicHostedWebFetchWrapper(
       !supportsModelTools(model) ||
       !canProjectAnthropicHostedFetch(context.tools) ||
       !shouldPatch({ model, context, options }) ||
-      hasGatewayToolPolicyGate("web_fetch")
+      hasGatewayToolPolicyGate("web_fetch") ||
+      hasReplayedFetchAlias(context.messages)
     ) {
-      return underlying(model, context, options);
+      const systemPrompt = localFetchToolingPrompt(
+        context.systemPrompt,
+        context.tools?.some((tool) => tool.name === "web_fetch") === true,
+      );
+      return underlying(
+        model,
+        systemPrompt === context.systemPrompt
+          ? context
+          : { ...context, systemPrompt, preparedSystemPrompt: undefined },
+        options,
+      );
     }
     options?.openclawCodeModeAllowedHostedToolTypes?.add(ANTHROPIC_HOSTED_FETCH_TYPE);
     return underlying(model, withAnthropicHostedFetch(context), options);
