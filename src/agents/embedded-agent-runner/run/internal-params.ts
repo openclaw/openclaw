@@ -70,6 +70,7 @@ export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
   joinObservation?: ReplyMessageJoinObservation;
   resolvedModelSelection?: ResolvedRunEntryModelSelection;
   preparedModelProfile?: PreparedCandidateModelProfile;
+  requestedThinkLevel?: RunEmbeddedAgentParams["thinkLevel"];
   preparedTtsPreferences?: PreparedTtsPreferences;
   resolveReplyDeliveryFacts?: ReplyDeliveryFactsObserver;
   onAttemptStart?: () => void;

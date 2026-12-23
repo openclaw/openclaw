@@ -552,6 +552,7 @@ export function createCronPromptExecutor(
           provider: providerOverride,
           agentHarnessRuntimeOverride: sessionRuntimeOverride,
           modelThinkingCapability: plan.modelThinkingCapability,
+          requestedThinkLevel: plan.requestedThinkLevel,
           requestedRouteResolution: "resolved",
           modelFallbacksOverride: runOptions.modelFallbacksOverride,
           resolvedModelSelection: runOptions.resolvedModelSelection,

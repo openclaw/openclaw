@@ -43,10 +43,9 @@ import {
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { readSessionInputProfileId } from "../../sessions/session-participant-input.js";
 import {
-  formatThinkingLevels,
   isThinkingLevelSupported,
   normalizeThinkLevel,
-  resolveThinkingSelectionForModel,
+  prepareThinkingPolicy,
 } from "../thinking.js";
 import { removeDirectiveSpan } from "./directive-parsing.js";
 import type { PreparedReplyRunContext } from "./get-reply-run-context.js";
@@ -309,26 +308,25 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
       );
     }
   }
-  const resolveCurrentThinkingSelection = () =>
-    resolveThinkingSelectionForModel({
+  const resolvePolicy = () =>
+    prepareThinkingPolicy({
       provider,
       model,
-      level: resolvedThinkLevel,
       catalog: thinkingCatalog,
       agentRuntime: thinkingRuntime,
     });
-  let thinkingSelection = resolveCurrentThinkingSelection();
+  let policy = resolvePolicy();
   const shouldHydrateThinkingCatalog =
-    !thinkingSelection.supported ||
+    !policy.supports(resolvedThinkLevel) ||
     (resolvedThinkLevel !== "off" &&
       !hasResolvedThinkingCatalogEntry({ catalog: thinkingCatalog, provider, model }));
   if (shouldHydrateThinkingCatalog) {
     thinkingCatalog = await traceRunPhase("reply.resolve_thinking_catalog", () =>
       modelState.resolveThinkingCatalog({ provider, model }),
     );
-    thinkingSelection = resolveCurrentThinkingSelection();
+    policy = resolvePolicy();
   }
-  if (!thinkingSelection.supported) {
+  if (!policy.supports(resolvedThinkLevel)) {
     const explicitThink =
       (directives.hasThinkDirective && directives.thinkLevel !== undefined) ||
       explicitThinkingLevelOverride !== undefined;
@@ -346,14 +344,10 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
             catalog: thinkingCatalog,
             resolveThinkingCatalog: modelState.resolveThinkingCatalog,
           });
-      if (!fallback || !isThinkingLevelSupported({ ...fallback, level: resolvedThinkLevel })) {
-        const active = fallback ?? {
-          provider,
-          model,
-          catalog: thinkingCatalog,
-          agentRuntime: thinkingRuntime,
-        };
-        const text = `Thinking level "${resolvedThinkLevel}" is not supported for ${active.provider}/${active.model}. Use one of: ${formatThinkingLevels(active.provider, active.model, ", ", active.catalog, active.agentRuntime)}.`;
+      const activePolicy = fallback ? prepareThinkingPolicy(fallback) : policy;
+      if (!activePolicy.supports(resolvedThinkLevel)) {
+        const active = fallback ?? { provider, model };
+        const text = `Thinking level "${resolvedThinkLevel}" is not supported for ${active.provider}/${active.model}. Use one of: ${activePolicy.labels().join(", ")}.`;
         opts?.internalEventExecution?.onFailed?.(text);
         return finishReplyPreparation(typing, () => ({ text }));
       }
@@ -361,7 +355,7 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
   }
 
   if (opts?.normalizeThinkingLevelOverride && explicitThinkingLevelOverride !== undefined) {
-    resolvedThinkLevel = thinkingSelection.level;
+    resolvedThinkLevel = policy.select(resolvedThinkLevel).level;
   }
 
   const providedReplyOperation = opts?.replyOperation;
