@@ -348,10 +348,11 @@ export function resolveManagedCompletionsOutput(
       ? {
           outputClamp: {
             contextWindow: budget.usable,
-            minimumTokens: Math.max(
-              lowerOverride ? override : 0,
-              minimumCompletionsOutput(modelMaxTokens, hasTools && supportsModelTools(model)),
+            minimumTokens: minimumCompletionsOutput(
+              modelMaxTokens,
+              hasTools && supportsModelTools(model),
             ),
+            ...(lowerOverride ? { fixedTokens: override } : {}),
           },
         }
       : {}),

@@ -1565,6 +1565,46 @@ describe("warm text compaction at the request boundary", () => {
     },
   );
 
+  it("lets a warm request hook lower the transport's preliminary limit", async () => {
+    const f = await fixture({
+      resolveOutputTokens: () => ({ contextWindow: 26_000, maxTokens: 6_000 }),
+    });
+    const compact = vi.spyOn(f.session, agentSessionRunWarmCompaction).mockResolvedValue(undefined);
+    const onPayload = vi.fn((payload: unknown) => ({ ...(payload as object), max_tokens: 512 }));
+    await f.prepareRequest(22_000, { maxTokens: 512, onPayload });
+    const warm = expectDefined(compact.mock.calls[0]?.[0], "warm summary");
+    replies = ["summary"];
+    await warm(CHECKPOINT_INSTRUCTION_MARKER, new AbortController().signal);
+    expect(onPayload).toHaveBeenCalledOnce();
+    expect(requests[0]?.max_tokens).toBe(512);
+  });
+
+  it("includes hosted declarations in the measured baseline for a rebuilt summary", async () => {
+    const active = { ...model, contextWindow: 8_192 };
+    const history = SessionManager.inMemory();
+    const additionalInput = {
+      tools: [{ type: "web_search", allowed_domains: ["example.test".repeat(480)] }],
+    };
+    const tokens = Math.ceil(estimateJsonPayloadTokenPressure(additionalInput) * SAFETY_MARGIN);
+    await history.appendMessageAsync({ role: "user", content: "remember copper", timestamp: 1 });
+    await history.appendMessageAsync(
+      createAssistant(active, "earlier answer", "stop", tokens + 128),
+    );
+    await history.appendMessageAsync({ role: "user", content: "latest request", timestamp: 3 });
+    const f = await fixture({
+      model: active,
+      history,
+      projectedHistory: true,
+      resolveOutputTokens: () => ({ maxTokens: 512, additionalInput }),
+    });
+    replies = ["summary"];
+    await expect(f.prepareRequest(8_193)).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    expect(requests.map(isSummaryRequest)).toEqual([true]);
+    expect(JSON.stringify(requests[0]?.messages)).toContain("remember copper");
+  });
+
   it("can keep the warm prefix when the encoder fits the output after measuring input", async () => {
     const history = SessionManager.inMemory();
     await history.appendMessageAsync({ role: "user", content: "remember copper", timestamp: 1 });
@@ -1629,19 +1669,21 @@ describe("warm text compaction at the request boundary", () => {
   );
 
   it.each([
-    [6_000, 6_000, false],
-    [10_000, 512, false],
-    [10_000, 10_000, true],
+    [6_000, 6_000, false, 10_000, 10_000],
+    [10_000, 512, false, 10_000, 10_000],
+    [10_000, 10_000, true, 10_000, 10_000],
+    [8_000, 512, false, 8_000, 16_000],
   ] as const)(
     "uses a fixed output override when choosing cold summary input (cap %i, override %i, final hook %s)",
-    async (maxTokens, override, finalHook) => {
+    async (maxTokens, override, finalHook, contextWindow, contextTokens) => {
       const active: Model<"openai-completions"> = {
         ...model,
         api: "openai-completions",
         provider: "vllm",
         id: "local",
         baseUrl: "http://localhost:8000/v1",
-        contextWindow: 10_000,
+        contextWindow,
+        contextTokens,
         maxTokens,
         compat: { maxTokensField: "max_tokens" },
       };
@@ -1666,7 +1708,7 @@ describe("warm text compaction at the request boundary", () => {
       const f = await fixture({
         model: active,
         history,
-        contextTokenBudget: 10_000,
+        contextTokenBudget: contextWindow,
         projectedHistory: true,
         resolveOutputTokens: wrapped.resolveOutputTokens,
       });
@@ -1700,7 +1742,9 @@ describe("warm text compaction at the request boundary", () => {
         }
         const input = JSON.stringify([sent.messages, sent.tools]);
         expect(input).toContain("last request");
-        expect(Math.ceil(input.length / 4) + sentLimit).toBeLessThanOrEqual(9_999);
+        expect(Math.ceil(input.length / 4) + sentLimit).toBeLessThanOrEqual(
+          Math.min(contextWindow, contextTokens - 1),
+        );
       } finally {
         resetGlobalHookRunner();
       }

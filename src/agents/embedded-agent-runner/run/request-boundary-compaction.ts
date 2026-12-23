@@ -553,10 +553,11 @@ export function createRequestBoundaryCompaction(params: {
     const summaryOptions = isToolChoiceCacheNeutral(model.api)
       ? { ...requestOptions, toolChoice: "none" as const }
       : requestOptions;
-    const summaryOutputTokens =
-      (!mutable && transport.outputClamp?.contextWindow === window
-        ? requiredReplyTokens(window, transport)
-        : undefined) ?? Math.max(maxOutputTokens, transportOutputTokens ?? 0);
+    const summaryOutputTokens = mutable
+      ? maxOutputTokens
+      : transport.outputClamp
+        ? (requiredReplyTokens(window, transport) ?? maxOutputTokens)
+        : Math.max(maxOutputTokens, transportOutputTokens ?? 0);
     const compactionError = await compact(
       historyGuard.shouldCompact || overWindow || params.projectedHistory
         ? undefined

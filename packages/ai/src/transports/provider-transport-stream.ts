@@ -71,7 +71,11 @@ type OutputOptions = Pick<
   extraBody?: Readonly<Record<string, unknown>>;
 };
 /** Only this window is enforced by the encoder. A wrapper may require a smaller one. */
-export type TransportOutputClamp = Readonly<{ contextWindow: number; minimumTokens: number }>;
+export type TransportOutputClamp = Readonly<{
+  contextWindow: number;
+  minimumTokens: number;
+  fixedTokens?: number;
+}>;
 type OutputLimit =
   | number
   | {

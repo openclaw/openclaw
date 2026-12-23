@@ -557,7 +557,7 @@ describe("applyExtraParamsToAgent", () => {
       expect(await wrapped.resolveOutputTokens?.(proxy, {})).toEqual({
         maxTokens: before,
         contextWindow: 7_999,
-        outputClamp: { contextWindow: 7_999, minimumTokens: after },
+        outputClamp: { contextWindow: 7_999, minimumTokens: 16, fixedTokens: after },
       });
     }
   });

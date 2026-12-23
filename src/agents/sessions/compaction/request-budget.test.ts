@@ -97,6 +97,16 @@ describe("createCompactionRequestBudget", () => {
     expect(reserve(9_999, 512)).toBe(512);
     expect(reserve(9_999)).toBeUndefined();
     expect(reserve(8_000, 6_000)).toBe(6_000);
+    const fixed = (contextWindow: number) =>
+      createCompactionRequestBudget({
+        contextWindow,
+        replyTokens: 8_000,
+        reserveTokens: 512,
+        outputClamp: { ...outputClamp, fixedTokens: 512 },
+      }).replyTokens;
+    expect(fixed(9_999)).toBe(1_250);
+    expect(fixed(9_899)).toBe(1_150);
+    expect(fixed(8_000)).toBe(512);
   });
 
   it.each([

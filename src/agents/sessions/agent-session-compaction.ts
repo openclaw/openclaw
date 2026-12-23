@@ -522,6 +522,9 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         measuredResponse.api === model.api
           ? usageTokens /
             (fixedTokens +
+              // The measured prompt already included the route's hosted tools.
+              // Otherwise the scale charges them again on the rebuilt request.
+              (options.transport?.additionalInputTokens ?? 0) +
               estimateCompactionHistoryTokens(sessionMessages.slice(0, lastUsageIndex + 1)))
           : 1;
       const reserveTokens =

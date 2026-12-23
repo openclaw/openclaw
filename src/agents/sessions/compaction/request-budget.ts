@@ -36,11 +36,17 @@ export function requiredReplyTokens(
   window: number,
   { replyTokens, outputClamp }: Pick<CompactionTransportBudget, "replyTokens" | "outputClamp">,
 ) {
-  // A smaller serving window is invisible to the encoder's clamp. In that case
-  // the retry still needs room for the full reply, even on a managed proxy.
-  return replyTokens !== undefined && outputClamp?.contextWindow === window
-    ? Math.min(replyTokens, outputClamp.minimumTokens)
-    : replyTokens;
+  if (!outputClamp || replyTokens === undefined) {
+    return replyTokens;
+  }
+  const minimum = Math.min(replyTokens, outputClamp.minimumTokens);
+  // A fixed override reaches the wire even if a smaller serving window is
+  // invisible to the encoder. Its extra headroom counts only toward its floor.
+  if (outputClamp.fixedTokens !== undefined) {
+    const headroom = Math.max(0, outputClamp.contextWindow - window);
+    return Math.max(outputClamp.fixedTokens, minimum - headroom);
+  }
+  return outputClamp.contextWindow === window ? minimum : replyTokens;
 }
 
 export function createCompactionRequestBudget(
