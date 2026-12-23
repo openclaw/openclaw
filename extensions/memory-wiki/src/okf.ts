@@ -20,7 +20,6 @@ import {
   extractHumanNotesBlock,
   HUMAN_START_MARKER,
   HUMAN_END_MARKER,
-  OKF_FRONTMATTER_PATTERN,
   preserveHumanNotesBlock,
   parseWikiMarkdown,
   renderWikiMarkdown,
@@ -82,43 +81,6 @@ function createOkfBundleKey(params: {
     params.bundleName;
   const hash = createHash("sha1").update(params.bundlePath).digest("hex").slice(0, OKF_HASH_CHARS);
   return `${slugifyWikiSegment(label)}-${hash}`;
-}
-
-async function resolvePersistedOkfBundleKey(params: {
-  vaultRoot: string;
-  bundleKey: string;
-  fallbackBundleKey: string;
-}): Promise<string> {
-  if (params.bundleKey === params.fallbackBundleKey) {
-    return params.bundleKey;
-  }
-  const vault = await fsRoot(params.vaultRoot);
-  const entries = await walkMemoryWikiDirectory(params.vaultRoot, "concepts", {
-    maxDepth: 0,
-    entryFilter: (entry) => (entry.kind === "directory" ? "skip-subtree" : "include"),
-    onDirectoryError: "skip-and-report",
-  });
-  let hasFallback = false;
-  for (const entry of entries) {
-    const entryName = path.basename(entry.relativePath);
-    if (entry.kind !== "file" || !entryName.endsWith(".md") || entryName === "index.md") {
-      continue;
-    }
-    let persistedKey: unknown;
-    try {
-      const raw = await readExistingWikiPageUtf8(vault, `concepts/${entryName}`, () => "");
-      persistedKey = asNullableRecord(parseWikiMarkdown(raw, "okf").frontmatter.okf)?.bundleKey;
-    } catch {
-      continue;
-    }
-    if (persistedKey === params.bundleKey) {
-      return params.bundleKey;
-    }
-    if (persistedKey === params.fallbackBundleKey) {
-      hasFallback = true;
-    }
-  }
-  return hasFallback ? params.fallbackBundleKey : params.bundleKey;
 }
 
 function createOkfPageIdentity(
@@ -302,7 +264,7 @@ function rewriteOkfMarkdownLinks(params: {
 
 function normalizeOkfRenderedPageForComparison(content: string): string {
   const withoutRelated = content.replace(OKF_RELATED_SECTION_PATTERN, "\n");
-  const frontmatterMatch = withoutRelated.match(OKF_FRONTMATTER_PATTERN);
+  const frontmatterMatch = withoutRelated.match(/^---\n([\s\S]*?)\n---\n?/);
   if (!frontmatterMatch) {
     return withoutRelated.trimEnd();
   }
@@ -460,23 +422,11 @@ export async function importMemoryWikiOkfBundle(params: {
   const bundleName = path.basename(bundlePath);
   const rootFrontmatter = parseOkfMarkdown(rootIndexContent ?? "", "index.md").frontmatter;
   const okfVersion = normalizeOptionalString(rootFrontmatter.okf_version);
-  const preferredBundleKey = createOkfBundleKey({
+  const bundleKey = createOkfBundleKey({
     rootFrontmatter,
     bundleName,
     bundlePath,
   });
-  await fs.mkdir(path.join(params.config.vault.path, "concepts"), { recursive: true });
-  const bundleKey = rootIndexContent?.startsWith("\uFEFF")
-    ? await resolvePersistedOkfBundleKey({
-        vaultRoot: params.config.vault.path,
-        bundleKey: preferredBundleKey,
-        fallbackBundleKey: createOkfBundleKey({
-          rootFrontmatter: {},
-          bundleName,
-          bundlePath,
-        }),
-      })
-    : preferredBundleKey;
   const pages = concepts.map((concept) =>
     Object.assign({}, concept, createOkfPageIdentity(bundleKey, concept.conceptId)),
   );
@@ -485,6 +435,7 @@ export async function importMemoryWikiOkfBundle(params: {
   const pagePaths: string[] = [];
   let updatedCount = 0;
 
+  await fs.mkdir(path.join(params.config.vault.path, "concepts"), { recursive: true });
   for (const concept of pages.toSorted((left, right) =>
     left.conceptId.localeCompare(right.conceptId),
   )) {

@@ -394,81 +394,44 @@ describe("importMemoryWikiOkfBundle", () => {
     await expect(read(pagePath)).resolves.toContain("Updated body.");
   });
 
-  it("imports UTF-8 BOM OKF index and concept frontmatter without duplicating pages", async () => {
-    const { bundlePath, config, run, page, read } = await createImport("bom-okf");
-    const indexPath = path.join(bundlePath, "index.md");
-    const index = '---\nid: sales-okf\nokf_version: "0.1"\n---\n# Sales\n';
-    await fs.writeFile(indexPath, index);
-    await writeConcept(path.join(bundlePath, "tables", "customers.md"), "Customers", "Rows.\n");
-    const first = await run();
-    const existing = page(first.pagePaths);
-    await fs.writeFile(existing, "\uFEFF" + (await read(existing)));
-    await fs.writeFile(indexPath, `\uFEFF${index.replace(/\n/g, "\r\n")}`);
-    await fs.writeFile(
-      path.join(bundlePath, "tables", "orders.md"),
-      "\uFEFF---\r\ntype: BigQuery Table\r\ntitle: Orders\r\n---\r\n# Orders\r\n",
-    );
-    const second = await run(Date.UTC(2026, 5, 12, 11));
-    expect(second).toMatchObject({
-      okfVersion: "0.1",
-      importedCount: 2,
-      updatedCount: 0,
-      skippedCount: 0,
-      warnings: [],
-    });
-    expect(second.pagePaths).toContain(first.pagePaths[0]);
-    const files = await fs.readdir(path.join(config.vault.path, "concepts"));
-    expect(files.filter((f) => f !== "index.md")).toHaveLength(2);
-  });
-
-  it("preserves persisted fallback OKF page identity and Notes after BOM index upgrade", async () => {
-    const { bundlePath, config, run, page, read, write } = await createImport("upgrade-bom-okf");
+  it("keeps existing OKF pages stable when a BOM index is added", async () => {
+    const { bundlePath, config, run, page, read, write } = await createImport("bom-okf");
     await write("tables/customers.md", "Rows v1.\n");
-    const preUpgrade = await run();
-    const pagePath = page(preUpgrade.pagePaths);
-    const originalRaw = await read(pagePath);
-    const { frontmatter: beforeFm } = parseWikiMarkdown(originalRaw);
-    const emptyBlock = "<!-- openclaw:human:start -->\n<!-- openclaw:human:end -->";
-    await fs.writeFile(
-      pagePath,
-      originalRaw.replace(
-        emptyBlock,
-        "<!-- openclaw:human:start -->\nKeep upgrade note.\n<!-- openclaw:human:end -->",
-      ),
-    );
+    const first = await run();
+    const file = page(first.pagePaths);
+    const original = await read(file);
+    const { id, sourceIds, okf } = parseWikiMarkdown(original).frontmatter;
+    const end = "<!-- openclaw:human:end -->";
+    await fs.writeFile(file, original.replace(end, "Keep this note.\n" + end));
+    const before = await fs.readFile(file);
     await fs.writeFile(
       path.join(bundlePath, "index.md"),
-      '\uFEFF---\nid: sales-okf\nokf_version: "0.1"\n---\n# Sales\n',
+      '\uFEFF---\r\nid: sales-okf\r\nokf_version: "0.1"\r\n---\r\n# Sales\r\n',
     );
-    await write("tables/customers.md", "Rows v2.\n");
 
-    const firstUpgraded = await run(Date.UTC(2026, 5, 12, 11));
-    const secondUpgraded = await run(Date.UTC(2026, 5, 12, 12));
-
-    expect(firstUpgraded).toMatchObject({
-      okfVersion: "0.1",
-      importedCount: 1,
-      updatedCount: 1,
-      removedCount: 0,
-      pagePaths: preUpgrade.pagePaths,
-    });
-    expect(secondUpgraded).toMatchObject({
-      okfVersion: "0.1",
+    const unchanged = {
+      pagePaths: first.pagePaths,
       importedCount: 1,
       updatedCount: 0,
       removedCount: 0,
-      pagePaths: preUpgrade.pagePaths,
-    });
-    const afterRaw = await read(pagePath);
-    expect(afterRaw).toContain("Rows v2.");
-    expect(afterRaw).toContain("Keep upgrade note.");
-    expect(parseWikiMarkdown(afterRaw).frontmatter).toMatchObject({
-      id: beforeFm.id,
-      sourceIds: beforeFm.sourceIds,
-      okf: expect.objectContaining({
-        bundleKey: (beforeFm.okf as { bundleKey: string }).bundleKey,
-      }),
-    });
+      skippedCount: 0,
+      warnings: [],
+    };
+    const repeat = await run(Date.UTC(2026, 5, 12, 11));
+    expect(repeat).toMatchObject(unchanged);
+    expect(repeat.okfVersion).toBeUndefined();
+    await expect(fs.readFile(file)).resolves.toEqual(before);
+
+    await write("tables/customers.md", "Rows v2.\n");
+    const changed = await run(Date.UTC(2026, 5, 12, 12));
+    expect(changed).toMatchObject({ ...unchanged, updatedCount: 1 });
+    expect(changed.okfVersion).toBeUndefined();
+    const updated = await read(file);
+    expect(parseWikiMarkdown(updated).frontmatter).toMatchObject({ id, sourceIds, okf });
+    expect(updated).toContain("Rows v2.");
+    expect(updated).toContain("Keep this note.");
+    await expect(run(Date.UTC(2026, 5, 12, 13))).resolves.toMatchObject(unchanged);
+    await expect(read(file)).resolves.toBe(updated);
     const files = await fs.readdir(path.join(config.vault.path, "concepts"));
     expect(files.filter((f) => f !== "index.md")).toHaveLength(1);
   });
