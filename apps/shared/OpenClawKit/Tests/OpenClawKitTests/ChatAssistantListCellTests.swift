@@ -1,5 +1,9 @@
 import Foundation
+import SwiftUI
 import Testing
+#if os(iOS)
+import UIKit
+#endif
 @testable import OpenClawChatUI
 
 struct ChatAssistantListCellTests {
@@ -33,4 +37,249 @@ struct ChatAssistantListCellTests {
         #expect(!cells[0].joinsAbove && cells[0].joinsBelow)
         #expect(cells[1].joinsAbove && !cells[1].joinsBelow)
     }
+
+    @Test func `each numbered list item stays in order across cells`() {
+        let pages = ChatReplySlice.split([0, 0, 35, 0, 0])
+        let list = pages.filter { $0.blocks.contains(2) }
+        #expect(list.count > 1)
+        #expect(list.flatMap { Array($0.items ?? 0..<0) } == Array(0..<35))
+        #expect(pages.filter { $0.items == nil }.flatMap { Array($0.blocks) } == [0, 1, 3, 4])
+        #expect(ChatReplySlice.split([]).isEmpty)
+        #expect(ChatReplySlice.split([0, 2, 0]).count == 1)
+    }
+
+    #if os(iOS)
+    @MainActor
+    @Test func `the first answer to a participant keeps its attribution and original together`() throws {
+        func sender(_ name: String) throws -> OpenClawChatMessage {
+            let json = """
+            {"role":"user","content":"Hello","__openclaw":{"senderIdentity":{"type":"profile","id":"\(name)"},\
+            "senderName":"\(name)"}}
+            """
+            return try JSONDecoder().decode(OpenClawChatMessage.self, from: Data(json.utf8))
+        }
+        let first = try sender("Alex")
+        let prompt = try sender("Sam")
+        let text = (1...25).map { "Paragraph \($0)" }.joined(separator: "\n\n")
+        let answer = testChatText(role: "assistant", text: text, at: 1, runID: "one", phase: "final_answer")
+        let next = testChatText(role: "assistant", text: text, at: 2, runID: "two", phase: "final_answer")
+        let rows = [first, prompt, answer, next].map(ChatTranscriptRow.message)
+        let lines = ChatReplyAttribution.lines(in: rows)
+        #expect(lines[answer.presentationID] == ChatReplyLine(name: "Sam", targetID: prompt.presentationID))
+        let groups = ChatAssistantRunGroup.build(rows, liveRunID: nil, hasLiveContent: false, searchActive: false)
+        let cells = ChatAssistantListCell.paginate(
+            ChatAssistantListCell.cells(groups[...]), cache: ChatCompletedMarkdownCache(), replyLines: lines)
+        let original = try #require(cells.first { $0.id == .row(answer.id) })
+        #expect(original.page == nil)
+        #expect(cells.contains { $0.id == .row(next.id) && $0.page != nil })
+    }
+
+    @MainActor
+    @Test func `an answer that becomes a video card never gets a raw text page`() {
+        let paragraphs = (1...25).map { "Paragraph \($0)" }
+        let text = (paragraphs + [#"[embed url="https://youtu.be/AbCdEfGhI_1" /]"#]).joined(separator: "\n\n")
+        let answer = testChatText(role: "assistant", text: text, at: 1, runID: "one", phase: "final_answer")
+        let group = ChatAssistantRunGroup(id: .run("one", UUID(), 0), runID: "one", parts: [.row(.message(answer))])
+        let rows = ChatAssistantListCell.cells([group][...])
+        let cells = ChatAssistantListCell.paginate(rows, cache: ChatCompletedMarkdownCache())
+        #expect(cells.map(\.id) == rows.map(\.id))
+        #expect(cells.first?.page == nil)
+        #expect(answer.presentingYouTubeEmbeds(restoredFromCache: false).content.compactMap(\.preview).count == 1)
+        #expect(answer.presentingYouTubeEmbeds(restoredFromCache: true).content == answer.content)
+    }
+
+    @MainActor
+    @Test func `paragraph pages keep the formatted text and references defined later`() throws {
+        let paragraphs = (1...24).map { "**Part \($0)**: résumé" }
+        let text = (["[Read this][docs]"] + paragraphs + ["[docs]: https://example.com"]).joined(separator: "\n\n")
+        let answer = testChatText(role: "assistant", text: text, at: 1, runID: "one", phase: "final_answer")
+        let pages = try #require(ChatReplyPage.pages(answer, cache: ChatCompletedMarkdownCache()))
+        #expect(pages.count == 3)
+        let parts = try pages.map { page -> AttributedString in
+            let block = try #require(page.snapshot.blocks[page.range].first)
+            guard case let .prose(prose) = block else {
+                Issue.record("Expected paragraphs")
+                return AttributedString()
+            }
+            return prose.attributed
+        }
+        let link = try #require(parts[0].range(of: "Read this"))
+        #expect(parts[0][link].link == URL(string: "https://example.com"))
+        let bold = try #require(parts[1].range(of: "Part 1"))
+        #expect(parts[1][bold].inlinePresentationIntent?.contains(.stronglyEmphasized) == true)
+        let expected = ["Read this"] + (1...24).map { "Part \($0): résumé" }
+        #expect(parts.map { String($0.characters) }.joined(separator: "\n\n") == expected.joined(separator: "\n\n"))
+    }
+
+    @MainActor
+    @Test func `settling an answer leaves previously split rows in place`() {
+        let text = (1...14).map { "Paragraph \($0)" }.joined(separator: "\n\n")
+        let answer = testChatText(role: "assistant", text: text, at: 1, runID: "one", phase: "final_answer")
+        let group = ChatAssistantRunGroup(
+            id: .run("one", UUID(), 0), runID: "one", parts: [.row(.message(answer))])
+        let old = ChatAssistantListCell.cells([group][...])
+        let cache = ChatCompletedMarkdownCache()
+        let previous = ChatAssistantListCell.paginate(old, cache: cache)
+        #expect(previous.count == 2)
+        let settled = ChatAssistantListCell.paginate(previous, cache: cache)
+        #expect(settled.map(\.id) == previous.map(\.id))
+        #expect(settled.map(\.position) == previous.map(\.position))
+    }
+
+    @MainActor
+    @Test func `only the streamed reply stays intact while the conversation is open`() {
+        let text = (1...24).map { "Paragraph \($0)" }.joined(separator: "\n\n")
+        let groups = ["older", "reading"].map { run in
+            let answer = testChatText(role: "assistant", text: text, at: 1, runID: run, phase: "final_answer")
+            return ChatAssistantRunGroup(id: .run(run, UUID(), 0), runID: run, parts: [.row(.message(answer))])
+        }
+        let rows = ChatAssistantListCell.cells(groups[...])
+        let cache = ChatCompletedMarkdownCache()
+        let visible = ChatAssistantListCell.paginate(rows, cache: cache, keeping: "reading")
+        #expect(visible.filter { $0.group.runID == "reading" }.map(\.id) == [rows[1].id])
+        #expect(visible.last?.page == nil)
+        #expect(visible.filter { $0.group.runID == "older" }.count == 2)
+        let reopened = ChatAssistantListCell.paginate(rows, cache: cache)
+        #expect(reopened.filter { $0.group.runID == "reading" }.count == 2)
+    }
+
+    @MainActor
+    @Test func `one message keeps its id and one footer when split into cells`() throws {
+        let text = (1...40).map { "## Heading \($0)\n\nParagraph \($0)" }.joined(separator: "\n\n")
+        let answer = testChatText(role: "assistant", text: text, at: 1, runID: "run", phase: "final_answer")
+        let group = ChatAssistantRunGroup(
+            id: .run("run", UUID(), 0), runID: "run", parts: [.row(.message(answer))])
+        let cells = ChatAssistantListCell.cells([group][...])
+        let pages = ChatAssistantListCell.paginate(cells, cache: ChatCompletedMarkdownCache())
+        #expect(pages.count > 1)
+        #expect(pages.first?.id == cells.first?.id)
+        #expect(Set(pages.map(\.id)).count == pages.count)
+        #expect(pages.map(\.position) == Array(pages.indices))
+        #expect(pages.filter { $0.page?.first == true }.count == 1)
+        #expect(pages.filter { $0.page?.last == true }.count == 1)
+        let snapshot = try #require(pages.first?.page?.snapshot)
+        #expect(pages.compactMap(\.page).flatMap { Array($0.range) } == Array(snapshot.blocks.indices))
+    }
+
+    @MainActor
+    @Test func `a reply with sections you can expand keeps one cell as newer answers arrive`() {
+        let stops = (1...6).map { "## Stop \($0)\n\nWalk to stop \($0)." }.joined(separator: "\n\n")
+        let code = (1...10).map { "let stop\($0) = \($0)" }.joined(separator: "\n")
+        let replies = [
+            stops + "\n\n<details>\n<summary>Directions</summary>\n\nTurn left at the river.\n\n</details>",
+            stops + "\n\n```swift\n\(code)\n```",
+        ]
+        for text in replies {
+            let reply = testChatText(role: "assistant", text: text, at: 1, runID: "reply", phase: "final_answer")
+            let newer = (2...4).map {
+                testChatText(role: "assistant", text: "Answer \($0)", at: Double($0), runID: "r\($0)", phase: "final_answer")
+            }
+            let cache = ChatCompletedMarkdownCache()
+            func replyCells(_ messages: [OpenClawChatMessage]) -> [ChatAssistantListCell] {
+                let groups = ChatAssistantRunGroup.build(
+                    ChatTranscriptRow.build(from: messages),
+                    liveRunID: nil,
+                    hasLiveContent: false,
+                    searchActive: false)
+                return ChatAssistantListCell.paginate(ChatAssistantListCell.cells(groups[...]), cache: cache)
+                    .filter { if case let .row(.message(message)) = $0.part { message.id == reply.id } else { false } }
+            }
+            let opened = replyCells([reply])
+            let later = replyCells([reply] + newer)
+            #expect(opened.map(\.id) == [.row(reply.id)])
+            #expect(opened.allSatisfy { $0.page == nil })
+            #expect(later.map(\.id) == opened.map(\.id))
+        }
+    }
+
+    @MainActor
+    @Test func `a reply that names its source stays in one cell below that source`() throws {
+        let text = (1...25).map { "Paragraph \($0)" }.joined(separator: "\n\n")
+        func reply(_ source: [String: Any]) throws -> OpenClawChatMessage {
+            var object: [String: Any] = [
+                "role": "assistant",
+                "content": [["type": "text", "text": text]],
+                "phase": "final_answer",
+                "__openclaw": ["runId": "run"],
+            ]
+            object.merge(source) { $1 }
+            return try JSONDecoder().decode(
+                OpenClawChatMessage.self,
+                from: JSONSerialization.data(withJSONObject: object))
+        }
+        func cells(_ message: OpenClawChatMessage) -> [ChatAssistantListCell] {
+            let groups = ChatAssistantRunGroup.build(
+                ChatTranscriptRow.build(from: [message]),
+                liveRunID: nil,
+                hasLiveContent: false,
+                searchActive: false)
+            return ChatAssistantListCell.paginate(
+                ChatAssistantListCell.cells(groups[...]),
+                cache: ChatCompletedMarkdownCache())
+        }
+        let key = "agent:main:cron:daily:run:today"
+        let sender = ["sessionKey": key, "label": "Morning digest"]
+        let scheduled = try reply([
+            "senderSession": sender,
+            "provenance": [
+                "kind": "internal_system", "sourceTool": "cron", "jobId": "daily", "runId": "today",
+                "sourceSessionKey": key,
+            ],
+        ])
+        let direct = try reply(["openclawAutomation": ["kind": "cron", "jobId": "daily", "runId": "today"]])
+        let otherChat = try reply(["senderSession": sender])
+        for message in [scheduled, direct, otherChat] {
+            #expect(!message.isForwardedTurnBoundary)
+            #expect(cells(message).map(\.id) == [.row(message.id)])
+            #expect(cells(message).allSatisfy { $0.page == nil })
+        }
+        #expect(try cells(reply([:])).compactMap(\.page).count == 3)
+    }
+
+    @MainActor
+    @Test func `a split reply shows its time beside its first line`() throws {
+        let text = (1...25).map { "Paragraph \($0)" }.joined(separator: "\n\n")
+        let answer = testChatText(role: "assistant", text: text, at: 1, runID: "one", phase: "final_answer")
+        let pages = try #require(ChatReplyPage.pages(answer, cache: ChatCompletedMarkdownCache()))
+        try #require(pages.count == 3)
+        let sent = 1_767_225_600_000.0
+        let time = try #require(ChatMessageClock(timestamp: sent)?.time)
+        func times(_ root: some View) -> [String] {
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 2400))
+            defer { window.isHidden = true }
+            window.rootViewController = UIHostingController(rootView: root)
+            window.makeKeyAndVisible()
+            window.rootViewController?.view.layoutIfNeeded()
+            func collect(_ view: UIView) -> [String] {
+                ((view as? ChatClockAnchor.Baseline)?.clock.map { [$0.time] } ?? []) + view.subviews.flatMap(collect)
+            }
+            return collect(window)
+        }
+        func bubble(_ page: ChatReplyPage?) -> some View {
+            ChatMessageBubble(
+                message: answer,
+                metadata: ChatMessageMetadata(timestamp: sent, model: nil),
+                style: .standard,
+                markdownVariant: .standard,
+                displayOptions: [],
+                showsAssistantAvatar: false,
+                contextWindowTokens: nil,
+                userMessageExpanded: false,
+                onToggleUserMessageExpanded: {},
+                inlineWidgetScope: ChatInlineWidgetScope(
+                    modelID: ObjectIdentifier(Self.self),
+                    sessionTarget: OpenClawChatSessionTarget(sessionKey: "main", agentID: nil),
+                    sessionGeneration: 0),
+                mediaPlaybackAllowed: { false })
+                .environment(\.openClawReplyPage, page)
+        }
+        func page(_ index: Int) -> some View {
+            ChatReplyPageView(page: pages[index], message: answer, timestamp: sent, variant: .standard) { EmptyView() }
+        }
+        #expect(times(bubble(nil)) == [time])
+        #expect(times(page(0)) == [time])
+        #expect(times(page(1)).isEmpty)
+        #expect(times(bubble(pages[2])).isEmpty)
+    }
+    #endif
 }

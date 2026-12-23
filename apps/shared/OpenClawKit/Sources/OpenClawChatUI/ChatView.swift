@@ -901,7 +901,10 @@ extension OpenClawChatView {
             model: self.viewModel,
             liveRunID: runs.count == 1 ? runs.first : nil,
             hasLive: self.viewModel.hasBlockingRunActivity || self.hasVisibleStreamingAssistantText,
-            search: self.isSearchPresented)
+            search: self.isSearchPresented,
+            markdown: self.canPageReplies ? self.completedMarkdown : nil,
+            replyLines: transcript.replyLines,
+            hasLiveText: self.hasVisibleStreamingAssistantText)
         let spacing = ChatRowSpacing(cells, peers: inputs.peers)
         let questions = Dictionary(grouping: self.viewModel.visibleQuestionCards) { $0.answerAnchor(in: cells) }
         let queueContinues = ChatUserSendPresentation.queuedContinuations(in: cells, viewModel: self.viewModel)
@@ -957,6 +960,12 @@ extension OpenClawChatView {
     }
 
     #if os(iOS)
+    private var canPageReplies: Bool {
+        !self.isSearchPresented && !self.hasSideContext && !self.usesInlineProgressCard &&
+            self.visibleEmptyAssistantIntro == nil && self.viewModel.visibleQuestionCards.isEmpty &&
+            self.viewModel.transcriptSubagentWait == nil
+    }
+
     private func transcriptListCell(
         _ cell: ChatAssistantListCell,
         spacing: ChatRowSpacing,
@@ -964,14 +973,14 @@ extension OpenClawChatView {
         inputs: ChatRowPassInputs) -> some View
     {
         let key = ChatReadingRowKey(cell)
-        let bottom = spacing.bottom(cell)
+        let bottom = cell.page?.last == false ? 0 : spacing.bottom(cell)
         let working = cell.id == .live && self.showsWorkingIndicator
         return Group {
-            if cell.group.runID != nil {
+            if cell.group.runID != nil || cell.page != nil {
                 ChatAssistantRunFrame(
                     showsAssistantAvatar: self.showsAssistantAvatars,
-                    joinsAbove: cell.joinsAbove,
-                    joinsBelow: cell.joinsBelow)
+                    joinsAbove: cell.joinsAbove || cell.page?.first == false,
+                    joinsBelow: cell.joinsBelow || cell.page?.last == false)
                 {
                     self.listCellContent(cell, transcript: transcript, inputs: inputs)
                         .background(ChatReadingContentMarker())
@@ -981,14 +990,21 @@ extension OpenClawChatView {
                     .background(ChatReadingContentMarker())
             }
         }
-        .padding(.top, spacing.top(cell))
+        .environment(\.openClawReplyPage, cell.page)
+        .padding(.top, cell.page?.first == false ? 0 : spacing.top(cell))
         .padding(.bottom, bottom - (working ? ChatTypingIndicatorBubble.inspectionPadding : 0))
         .background(ChatReadingRowMarker(
             key: key,
             owner: self.scroll.readingPosition,
             isLiveAnswer: cell.id == .live,
             listID: cell.id))
-        .environment(\.openClawReadingAnswerRun, key.answerRun)
+        .environment(\.openClawReadingAnswerRun, cell.page == nil ? key.answerRun : cell.group.runID)
+    }
+
+    func replyPage(_ page: ChatReplyPage, message: OpenClawChatMessage, timestamp: Double?) -> some View {
+        ChatReplyPageView(page: page, message: message, timestamp: timestamp, variant: self.markdownVariant) {
+            ChatDeferredContent { self.messageMenuActions(for: message) }
+        }
     }
     #endif
 
