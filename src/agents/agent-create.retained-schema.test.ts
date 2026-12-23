@@ -166,7 +166,6 @@ it.each(["recovery-hold", "retained-deletion"] as const)(
     }
     expect(await fs.readFile(pathname)).not.toEqual(original);
     expect(await readAgentDeletionRecoveryHoldsInWorker()).toEqual([]);
-    // Continuation (karmaterminal): agent v50 declares no backup scope, so its backup is full-file.
     expect(
       (await fs.readdir(path.dirname(pathname))).filter((name) =>
         name.includes(".pre-startup-migration-"),
