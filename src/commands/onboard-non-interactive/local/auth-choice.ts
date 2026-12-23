@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { ApiKeyCredential } from "../../../agents/auth-profiles/types.js";
 import { formatCliCommand } from "../../../cli/command-format.js";
 import { quoteCliArg } from "../../../cli/quote-cli-arg.js";
@@ -239,7 +240,12 @@ export async function applyNonInteractiveAuthChoice(params: {
           `Custom provider ID "${resolvedProviderId.providerIdRenamedFrom}" already exists for a different base URL. Using "${result.providerId}".`,
         );
       }
-      if (customApiKeyInput !== undefined && resolvedCustomApiKey?.source !== "profile") {
+      const existingApiKey = baseConfig.models?.providers?.[result.providerId]?.apiKey;
+      if (
+        customApiKeyInput !== undefined &&
+        resolvedCustomApiKey?.source !== "profile" &&
+        !isDeepStrictEqual(customApiKeyInput, existingApiKey)
+      ) {
         const { isSetupCredentialReplacement, saveSetupCredential } =
           await import("../../../system-agent/setup-inference-credentials.js");
         if (
@@ -260,7 +266,7 @@ export async function applyNonInteractiveAuthChoice(params: {
             modelRef: `${result.providerId}/${result.modelId}`,
           });
           return reject(
-            `Replacement credential saved but inactive. Your connection is unchanged. Test and activate it with:\n${formatCliCommand(`openclaw models auth activate ${quoteCliArg(saved.profile.profileId)} --agent ${quoteCliArg(params.target.agentId)}`)}`,
+            `Replacement credential saved but inactive. Your connection is unchanged. If the Gateway is running, stop it first and start it again afterward, even if activation fails. Test and activate the credential with:\n${formatCliCommand(`openclaw models auth activate ${quoteCliArg(saved.profile.profileId)} --agent ${quoteCliArg(params.target.agentId)}`)}`,
           );
         }
       }

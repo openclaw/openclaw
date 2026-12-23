@@ -49,6 +49,20 @@ function selectSetupModelId(discovery: Extract<LlamaServerDiscoveryResult, { kin
   return selectPreferredLocalModelId(ids) ?? ids[0];
 }
 
+function selectManualSetupModelId(
+  discovery: Extract<LlamaServerDiscoveryResult, { kind: "success" }>,
+  server: LlamaServerIdentity,
+) {
+  const modelId = selectSetupModelId(discovery);
+  if (!modelId && setupChatModels(discovery).some((model) => model.failed)) {
+    const label = server.id === LLAMA_CPP_SERVER.id ? "llama-server" : server.label;
+    throw new Error(
+      `${label} reported a model load failure at ${discovery.endpoint.origin}. Check the server logs, then retry setup.`,
+    );
+  }
+  return modelId;
+}
+
 function describeDiscoveryFailure(
   result: Exclude<LlamaServerDiscoveryResult, { kind: "success" }>,
   server: LlamaServerIdentity,
@@ -196,6 +210,7 @@ function buildExistingProviderConfig(
   params: {
     config: OpenClawConfig;
     discovery: Extract<LlamaServerDiscoveryResult, { kind: "success" }>;
+    modelId: string;
     resetEndpoint: boolean;
     persistence: AuthPersistence<unknown>;
   },
@@ -226,7 +241,14 @@ function buildExistingProviderConfig(
       providerId: server.id,
       api: "openai-completions",
       baseUrl,
-      catalogModels: params.discovery.models.map(({ config }) => config),
+      catalogModels: setupChatModels(params.discovery).flatMap(({ config }) => {
+        if (config.inference?.chatEvidence !== "unlikely") {
+          return [config];
+        }
+        // A manual choice can opt into an uncertain row without enrolling siblings.
+        const { inference: _inference, ...selected } = config;
+        return config.id === params.modelId ? [selected] : [];
+      }),
     },
   );
   return normalizeLlamaServerProviderConfig(
@@ -599,6 +621,7 @@ export async function runLlamaServerSetup(
       ({ discovery, modelId } = guided);
     }
   }
+  modelId ??= selectManualSetupModelId(discovery, server);
   if (!modelId) {
     throw new Error(
       `No ${serverName} text models were found at ${discovery.endpoint.origin}.` +
@@ -692,7 +715,7 @@ async function validateNonInteractiveDiscovery(
     throw new Error(describeDiscoveryFailure(discovery, server));
   }
   const requestedModelId = normalizeOptionalSecretInput(ctx.opts.customModelId);
-  const modelId = requestedModelId ?? selectSetupModelId(discovery);
+  const modelId = requestedModelId ?? selectManualSetupModelId(discovery, server);
   if (!modelId || !setupChatModels(discovery).some((model) => model.config.id === modelId)) {
     const available = setupChatModels(discovery)
       .map((model) => model.config.id)

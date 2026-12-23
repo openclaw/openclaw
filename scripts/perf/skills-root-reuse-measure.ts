@@ -9,7 +9,7 @@ import { mock } from "node:test";
 import { setImmediate as yieldTurn } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startConnectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -189,11 +189,7 @@ try {
     const profiler = values.allocations ? new inspector.Session() : undefined;
     profiler?.connect();
     if (profiler) {
-      await profiler.post("HeapProfiler.startSampling", {
-        samplingInterval: 16384,
-        includeObjectsCollectedByMajorGC: true,
-        includeObjectsCollectedByMinorGC: true,
-      });
+      await startConnectedHeapSampling(profiler, 16384);
     }
     const cpuStart = process.cpuUsage();
     const start = performance.now();

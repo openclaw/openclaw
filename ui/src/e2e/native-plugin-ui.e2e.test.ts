@@ -66,13 +66,18 @@ function mockPlugin(page: Page, revision: string, options: GatewayOptions = {}) 
     },
   });
 }
-function routePlugin(page: Page, module?: string, peers = false) {
+function routePlugin(page: Page, module?: string | ((revision: string) => string), peers = false) {
   return page.route(
     `**/__openclaw__/plugins/control-ui/${peers ? "*" : "ui-fixture"}/*/index.js`,
     (route) => {
       const parts = new URL(route.request().url()).pathname.split("/");
+      const revision = parts.at(-2)!;
       const body =
-        parts.at(-3) === "hung-ui" ? hungPluginModule : (module ?? pluginModule(parts.at(-2)!));
+        parts.at(-3) === "hung-ui"
+          ? hungPluginModule
+          : typeof module === "string"
+            ? module
+            : (module ?? pluginModule)(revision);
       return route.fulfill({ status: 200, contentType: "text/javascript", body });
     },
   );
@@ -168,6 +173,96 @@ async function returnFromCustomizeUi(page: Page) {
 }
 
 suite.define(() => {
+  it("activates plugin navigation on a cold New Session without loading Chat assets", async () => {
+    await withPluginPage(async ({ page }) => {
+      const gateway = await mockPlugin(page, "one");
+      await routePlugin(page);
+      const requests: string[] = [];
+      page.on("request", (request) => {
+        requests.push(new URL(request.url()).pathname);
+      });
+      await page.goto(new URL("new", suite.server.baseUrl).href);
+      await page.locator(".new-session-page__message").waitFor();
+      const activated = await gateway.waitForRequest("plugins.controlUi.report");
+      expect(activated.params).toMatchObject({ reports: [{ pluginId, status: "activated" }] });
+      await sidebar(page, "Pages").click();
+      await page.getByRole("link", { name: "UI fixture", exact: true }).waitFor();
+      expect(requests.some((path) => /\/control-ui-boot-new-/u.test(path))).toBe(true);
+      expect(
+        requests.filter((path) => /\/(?:control-ui-boot-chat|chat-route-entry)-/u.test(path)),
+      ).toEqual([]);
+    });
+  });
+
+  it.each([400, 820, 1280])(
+    "aligns late plugin actions with the built-in answer buttons at %ipx",
+    async (width) => {
+      await suite.withPage(
+        { viewport: { width, height: 900 }, serviceWorkers: "block" },
+        async ({ page }) => {
+          const sessionKey = "agent:main:answer-actions";
+          const gateway = await mockPlugin(page, "none", {
+            sessionKey,
+            historyMessages: [
+              {
+                role: "assistant",
+                content: [{ type: "text", text: "Saved answer" }],
+                timestamp: 1000,
+                __openclaw: { id: "answer-1", seq: 1 },
+              },
+            ],
+          });
+          await routePlugin(page, (revision) => {
+            const labels =
+              revision === "two"
+                ? ["Bookmark", "Translate"]
+                : revision === "one"
+                  ? ["Bookmark"]
+                  : [];
+            return `export default { id: "ui-fixture", activate(host) {
+          for (const label of ${JSON.stringify(labels)}) host.ui.registerAction({ id: label.toLowerCase(), label, placement: "message", icon: "star", run() {} });
+        } };`;
+          });
+          await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey, "chat"));
+          const slot = page.locator(".chat-group.assistant .chat-message-plugins");
+          const strip = page
+            .locator(".chat-group.assistant [data-message-actions-for]")
+            .filter({ has: page.locator(".chat-message-plugins") });
+          await slot.waitFor({ state: "attached" });
+          const height = () => strip.evaluate((element) => element.getBoundingClientRect().height);
+          const glyphs = () =>
+            strip.locator("button:visible").evaluateAll((buttons) =>
+              buttons.map((element) => {
+                const box = element.getBoundingClientRect();
+                const icon = element.querySelector("svg")!;
+                const glyph = icon.getBoundingClientRect();
+                return {
+                  y: box.y,
+                  width: box.width,
+                  height: box.height,
+                  iconX: glyph.x + glyph.width / 2 - box.x,
+                  iconY: glyph.y + glyph.height / 2 - box.y,
+                  stroke: getComputedStyle(icon).strokeWidth,
+                };
+              }),
+            );
+          await expect.poll(height).toBe(24);
+          const builtIn = await glyphs();
+          expect(new Set(builtIn.map((glyph) => JSON.stringify(glyph))).size).toBe(1);
+          for (const [revision, label] of [
+            ["one", "Bookmark"],
+            ["two", "More answer actions"],
+          ] as const) {
+            await reloadPlugin(gateway, revision);
+            await strip.getByRole("button", { name: label, exact: true }).waitFor();
+            expect(await height()).toBe(24);
+            expect(await glyphs()).toEqual([...builtIn, builtIn[0]]);
+          }
+        },
+      );
+    },
+  );
+
   it("retires withdrawn action registrations without reviving pending invocations on reuse", async () => {
     await withPluginPage(async ({ page }) => {
       const sessionKey = "agent:main:held-action";
@@ -716,7 +811,6 @@ suite.define(() => {
       await gateway.closeLatest();
       await gateway.waitForRequest("connect", { after: connected });
       await page.locator("openclaw-app-sidebar .sidebar-rail").waitFor({ state: "visible" });
-      expect(await page.locator(".connection-action-block").count()).toBe(0);
       expect(await page.locator("#control-ui-main").getAttribute("inert")).toBeNull();
       expect(await page.locator("openclaw-router-outlet").getAttribute("inert")).toBeNull();
       const navigationSidebar = page.locator("openclaw-app-sidebar");

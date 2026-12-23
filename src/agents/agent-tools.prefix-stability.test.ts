@@ -12,11 +12,17 @@ import { ensureOutboundSessionEntry } from "../infra/outbound/outbound-session.j
 import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { setPluginToolMeta } from "../plugins/tool-metadata.js";
 import { inspectOpenDictionaryToolSchemas } from "../plugins/tool-schema-diagnostics.js";
+import { toolGrantNames } from "../shared/tool-grant.js";
 import type { SkillLibraryAuthoringCapability } from "../skills/library/authoring.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { createSessionConversationTestRegistry } from "../test-utils/session-conversation-registry.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
+import {
+  decideSessionExecutionGrant,
+  readPolicyPermissionCeiling,
+} from "./admitted-run-context.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
+import { narrowToolsAllowToSenderCeiling } from "./agent-command-execution-identity.js";
 import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
 import { createOpenClawCodingTools, createOpenClawCodingToolsInternal } from "./agent-tools.js";
 import { isCodeModeControlTool } from "./code-mode-control-tools.js";
@@ -27,6 +33,7 @@ import {
 } from "./code-mode.js";
 import { prepareConversationCapabilityProfile } from "./conversation-capability-profile.js";
 import { applyFinalEffectiveToolPolicy } from "./embedded-agent-runner/effective-tool-policy.js";
+import { gateEmbeddedAttemptToolsAllow } from "./embedded-agent-runner/run/attempt-tools-allow-gate.js";
 import {
   participationDisablesCodeMode,
   selectSessionToolPolicyDigest,
@@ -44,6 +51,7 @@ import { createAgentHarnessToolSurfaceRuntimeCore } from "./harness/tool-surface
 import { createOpenClawTools } from "./openclaw-tools.js";
 import { participationAllowsTool, type ParticipationCeiling } from "./participation-ceiling.js";
 import { prepareParticipationTestRun } from "./participation-ceiling.test-support.js";
+import { prepareRunSessionPermissionPolicy } from "./session-permission-policy.js";
 import type { SessionEntry } from "./sessions/session-manager-types.js";
 import { createStableSkillAuthoring } from "./stable-skill-authoring.js";
 import { buildAgentSystemPromptParts } from "./system-prompt.js";
@@ -140,9 +148,15 @@ async function webchatSession(clientKind: "browser" | "cli" | "acp" = "browser")
 }
 
 it.each(["browser", "cli", "acp"] as const)(
-  "keeps the %s WebChat catalog across wakes and recovery",
+  "pins the %s WebChat prefix and updates callable tools across wakes and recovery",
   async (clientKind) => {
     const { sessionKey, operator, wake, update, callerContext } = await webchatSession(clientKind);
+    const sessionId = "webchat-code-mode-" + clientKind;
+    const lease = retainEmbeddedSessionPromptState(sessionId);
+    onTestFinished(() => {
+      lease[Symbol.dispose]();
+      clearEmbeddedSessionPromptStates([sessionId]);
+    });
     const render = (options: ToolOptions) => {
       const tools = createOpenClawCodingTools(options);
       const catalogRef = createToolSearchCatalogRef();
@@ -152,11 +166,25 @@ it.each(["browser", "cli", "acp"] as const)(
         ...ctx,
         tools: [...createCodeModeTools(ctx), ...tools],
       });
+      const directory = buildCodeModeCatalogPrompt(ctx, catalogRef.current?.entries ?? []);
+      // A wake loses operator authority. Check the prefix sent to the model
+      // separately from the current callable directory carried in history.
+      const prompt = prepareSessionSystemPrompt({
+        state: lease.state,
+        routeKey: "anthropic/claude-test/anthropic-messages",
+        entries: [],
+        systemPrompt: directory,
+      });
+      prompt.commit();
       return {
-        names: tools.map((tool) => tool.name),
-        definitions: surface(tools),
-        compacted: surface(compacted.tools),
-        prompt: buildCodeModeCatalogPrompt(ctx, catalogRef.current?.entries ?? []),
+        directory,
+        change: prompt.update?.content,
+        prefix: {
+          names: tools.map((tool) => tool.name),
+          definitions: surface(tools),
+          compacted: surface(compacted.tools),
+          prompt: prompt.systemPrompt,
+        },
       };
     };
     const operatorAuthority = createTestOperatorAuthority({
@@ -168,12 +196,12 @@ it.each(["browser", "cli", "acp"] as const)(
       { agentId: "main", sessionKey, operatorAuthority },
       () => render(operator),
     );
-    expect(expected.names).toContain("message");
-    expect(expected.names).toContain("sessions_create");
+    expect(expected.prefix.names).toContain("message");
+    expect(expected.prefix.names).toContain("sessions_create");
     const listed = createOpenClawCodingTools(operator);
     const available = (name: string) =>
       isAgentToolExecutionAvailable(listed.find((tool) => tool.name === name)!);
-    expect(expected.names).toEqual(expect.arrayContaining(["ask_user", "screen"]));
+    expect(expected.prefix.names).toEqual(expect.arrayContaining(["ask_user", "screen"]));
     expect(available("ask_user")).toBe(clientKind !== "acp");
     expect(available("screen")).toBe(clientKind === "browser");
     await update({
@@ -182,17 +210,32 @@ it.each(["browser", "cli", "acp"] as const)(
       InputProvenance: wake.inputProvenance,
     });
     const wakeSurface = render(wake);
-    expect(wakeSurface).toEqual(expected);
+    expect(wakeSurface.prefix).toEqual(expected.prefix);
+    expect(expected.directory).toContain("- nodes: paired Gateway nodes");
+    expect(wakeSurface.directory).not.toContain("- nodes: paired Gateway nodes");
+    expect(expected.change).toBeUndefined();
+    expect(wakeSurface.change).toContain("System prompt update.");
+    expect(wakeSurface.change).not.toContain("- nodes: paired Gateway nodes");
     await update({
       ...callerContext,
       GatewayClientCaps: [],
       InputProvenance: { kind: "internal_system", sourceTool: "main_session_restart_recovery" },
     });
-    expect(render({ ...wake, inputProvenance: undefined, trigger: "event" })).toEqual(expected);
+    const recovery = render({ ...wake, inputProvenance: undefined, trigger: "event" });
+    expect(recovery.prefix).toEqual(expected.prefix);
+    expect(recovery.directory).toEqual(wakeSurface.directory);
+    expect(recovery.change).toBeUndefined();
+    const restored = await withGatewayToolCallerIdentity(
+      { agentId: "main", sessionKey, operatorAuthority },
+      () => render(operator),
+    );
+    expect(restored.prefix).toEqual(expected.prefix);
+    expect(restored.directory).toEqual(expected.directory);
+    expect(restored.change).toContain("- nodes: paired Gateway nodes");
 
     await update({ ...callerContext, GatewayClientCaps: [] });
     const refreshed = createOpenClawCodingTools({ ...operator, clientCaps: [] });
-    expect(refreshed.map((tool) => tool.name)).toEqual(expected.names);
+    expect(refreshed.map((tool) => tool.name)).toEqual(expected.prefix.names);
     expect(isAgentToolExecutionAvailable(refreshed.find((tool) => tool.name === "screen")!)).toBe(
       false,
     );
@@ -769,6 +812,96 @@ it("lists one tool set for a run allowlist and a per-sender deny, and refuses th
     { gated: true },
   );
 });
+
+async function senderCeilingTools(
+  operator: ToolOptions,
+  root: string,
+  sender?: "read-only" | "guarded" | "workspace",
+) {
+  const executionGrant = decideSessionExecutionGrant({
+    permissionMode: "full",
+    senderPermissionMode: sender,
+  });
+  const toolsAllow =
+    executionGrant.permissionCeiling === "read-only"
+      ? toolGrantNames(narrowToolsAllowToSenderCeiling(undefined))
+      : undefined;
+  const tools = createOpenClawCodingTools({
+    ...operator,
+    workspaceDir: root,
+    runtimeToolAllowlist: toolsAllow,
+    sessionPermissionPolicy: await prepareRunSessionPermissionPolicy({
+      root,
+      mode: "full",
+      permissionCeiling: readPolicyPermissionCeiling({ executionGrant }),
+      agentId: "main",
+      sandboxAvailable: false,
+    }),
+  });
+  return toolsAllow ? gateEmbeddedAttemptToolsAllow(tools, toolsAllow) : tools;
+}
+
+async function deniedText(run: Promise<{ details?: unknown }>) {
+  return await run.then(
+    (result) => JSON.stringify(result.details),
+    (error: unknown) => String(error),
+  );
+}
+
+it("keeps the tool list for a request from a read-only session and holds it to reads in its root", async () => {
+  const { operator } = await webchatSession();
+  const root = await fs.realpath(sessionDirs.make());
+  const outside = path.join(await fs.realpath(sessionDirs.make()), "outside.txt");
+  await fs.writeFile(path.join(root, "notes.txt"), "inside\n");
+  await fs.writeFile(outside, "outside\n");
+  const normal = await senderCeilingTools(operator, root);
+  const narrowed = await senderCeilingTools(operator, root, "read-only");
+  expect(surface(narrowed)).toEqual(surface(normal));
+  const exec = narrowed.find((tool) => tool.name === "exec")!;
+  expect(isAgentToolExecutionAvailable(exec)).toBe(false);
+  expect((await exec.execute("exec", { command: "true" })).details).toMatchObject({ gated: true });
+  expect(isAgentToolExecutionAvailable(narrowed.find((tool) => tool.name === "write")!)).toBe(
+    false,
+  );
+  expect(isAgentToolExecutionAvailable(normal.find((tool) => tool.name === "exec")!)).toBe(true);
+  const read = narrowed.find((tool) => tool.name === "read")!;
+  expect(
+    JSON.stringify(await read.execute("inside", { path: path.join(root, "notes.txt") })),
+  ).toContain("inside");
+  expect(await deniedText(read.execute("outside", { path: outside }))).toMatch(/escapes/i);
+  expect(
+    JSON.stringify(
+      await normal.find((tool) => tool.name === "read")!.execute("outside", { path: outside }),
+    ),
+  ).toContain("outside");
+  expect(decideSessionExecutionGrant({}).permissionCeiling).toBeUndefined();
+});
+
+it.each(["workspace", "guarded"] as const)(
+  "keeps the tool list for a request from a %s session and holds writes to its root",
+  async (sender) => {
+    const { operator } = await webchatSession();
+    const root = await fs.realpath(sessionDirs.make());
+    const outside = path.join(await fs.realpath(sessionDirs.make()), "outside.txt");
+    const normal = await senderCeilingTools(operator, root);
+    const narrowed = await senderCeilingTools(operator, root, sender);
+    expect(surface(narrowed)).toEqual(surface(normal));
+    const write = narrowed.find((tool) => tool.name === "write")!;
+    await write.execute("inside", { path: path.join(root, "README.md"), content: "edited\n" });
+    await expect(fs.readFile(path.join(root, "README.md"), "utf8")).resolves.toBe("edited\n");
+    expect(await deniedText(write.execute("outside", { path: outside, content: "x" }))).toMatch(
+      /escapes/i,
+    );
+    await expect(fs.access(outside)).rejects.toThrow();
+    await normal
+      .find((tool) => tool.name === "write")!
+      .execute("outside", {
+        path: outside,
+        content: "x",
+      });
+    await expect(fs.readFile(outside, "utf8")).resolves.toBe("x");
+  },
+);
 
 it("lists one MCP tool set for a per-sender deny, and refuses the denied sender's call", async () => {
   const { sessionKey, sessionConfig, operator } = await webchatSession();

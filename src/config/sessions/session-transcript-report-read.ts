@@ -1,7 +1,8 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { jsonExtractText } from "../../infra/database-engine/json-values.js";
+import { jsonExtractText, jsonValid } from "../../infra/database-engine/json-values.js";
 import {
   createSqliteQueryCache,
+  iterateSqliteQuerySync,
   prepareSqliteQueryIterator,
   prepareSqliteQueryTakeFirstSync,
 } from "../../infra/kysely-sync.js";
@@ -22,6 +23,98 @@ import { TranscriptReportNavigation } from "./session-transcript-report-policy.j
 import { transcriptEventJsonSql } from "./transcript-payload.js";
 
 type CustomTranscriptSelection = { type: string; candidates: Set<number> };
+
+function readReportCandidates(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  sessionId: string,
+  includeTail: boolean,
+) {
+  // Compressed facts need validation even when the requested report is absent.
+  // Skip only valid, plain messages with a stored final type.
+  const db = getSessionKysely(database.db);
+  const rows = iterateSqliteQuerySync(
+    database.db,
+    db
+      .selectFrom("transcript_events")
+      .select(["seq", "event_json"])
+      .select((eb) =>
+        jsonExtractText(database.db, eb.ref("navigation_json"), "report").as("report_json"),
+      )
+      .where("session_id", "=", sessionId)
+      .where((eb) => {
+        const required = eb.or([
+          eb("event_json", "is", null),
+          eb("navigation_last_type", "is", null),
+          eb("navigation_last_type", "!=", "message"),
+          eb(jsonValid(database.db, eb.ref("event_json")), "=", 0),
+        ]);
+        if (!includeTail) {
+          return required;
+        }
+        const last = db
+          .selectFrom("transcript_events")
+          .select((tail) =>
+            tail
+              .case()
+              .when("navigation_last_type", "=", "message")
+              .then(tail.ref("seq"))
+              .end()
+              .as("last_message_seq"),
+          )
+          .where("session_id", "=", sessionId)
+          .orderBy("seq", "desc")
+          .limit(1);
+        return eb("seq", "<=", last).and(required.or("seq", "=", last));
+      })
+      .orderBy("seq", includeTail ? "desc" : "asc"),
+  );
+  return readReportFacts(rows, undefined, includeTail);
+}
+
+export function readUnconditionalReportParent(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  sessionId: string,
+): string | undefined {
+  if (isPostgresSqlConnection(database.db)) {
+    return undefined;
+  }
+  let parent: string | undefined;
+  for (const { facts } of readReportCandidates(database, sessionId, true)) {
+    if (parent !== undefined) {
+      continue;
+    }
+    if (facts.kind === "link") {
+      parent = facts.id;
+    } else if (facts.kind === "canonical" && facts.entry.type === "message") {
+      parent = facts.entry.id;
+    } else {
+      return undefined;
+    }
+  }
+  return parent;
+}
+
+export function canRuleOutTranscriptReport(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  sessionId: string,
+  customTypes: readonly string[],
+): boolean {
+  if (isPostgresSqlConnection(database.db)) {
+    return false;
+  }
+  let scanned = false;
+  for (const { facts } of readReportCandidates(database, sessionId, false)) {
+    scanned = true;
+    if (
+      facts.kind === "canonical" &&
+      facts.entry.type === "custom_message" &&
+      customTypes.includes(facts.entry.customType)
+    ) {
+      return false;
+    }
+  }
+  return scanned;
+}
 
 export function readTranscriptReportNavigation(
   database: Pick<OpenClawAgentDatabase, "db">,
@@ -66,14 +159,27 @@ export function readTranscriptReportNavigation(
   return buildTranscriptReportNavigation(rows, customSelection);
 }
 
+type ReportPayloadRow = {
+  seq: number;
+  event_json: string | null;
+  report_json?: string | null;
+  report_and_navigation_json?: string | null;
+};
+
 export function buildTranscriptReportNavigation(
-  rows: Iterable<{
-    seq: number;
-    event_json: string | null;
-    report_json?: string | null;
-    report_and_navigation_json?: string | null;
-  }>,
+  rows: Iterable<ReportPayloadRow>,
   customSelection?: CustomTranscriptSelection,
+) {
+  return new TranscriptReportNavigation(
+    readReportFacts(rows, customSelection),
+    customSelection ? "custom-branch" : "report",
+  );
+}
+
+function* readReportFacts(
+  rows: Iterable<ReportPayloadRow>,
+  customSelection?: CustomTranscriptSelection,
+  newestFirst = false,
 ) {
   function compressedFacts(report: unknown): SessionTranscriptReportFacts {
     const facts = decodeSessionTranscriptReportFacts(report);
@@ -84,45 +190,38 @@ export function buildTranscriptReportNavigation(
   }
   let hasRows = false;
   let header: ReturnType<typeof findSessionTranscriptHeader>;
-  const navigation = new TranscriptReportNavigation(
-    (function* () {
-      for (const row of rows) {
-        hasRows = true;
-        const event: unknown = row.event_json === null ? undefined : JSON.parse(row.event_json);
-        if (row.event_json !== null && !header) {
-          header = findSessionTranscriptHeader([event]);
-          if (header) {
-            assertCurrentSessionTranscriptHeader(header);
-          }
-        }
-        let facts: SessionTranscriptReportFacts;
-        let identity = event;
-        if (row.event_json !== null) {
-          facts = projectSessionTranscriptReportFacts(event);
-        } else if (row.report_and_navigation_json != null) {
-          const [report, hint]: [unknown, unknown?] = JSON.parse(row.report_and_navigation_json);
-          // A legacy string-valued report was returned as unquoted text by json_extract.
-          facts = compressedFacts(typeof report === "string" ? JSON.parse(report) : report);
-          identity = hint;
-        } else {
-          facts = compressedFacts(
-            row.report_json == null ? undefined : JSON.parse(row.report_json),
-          );
-        }
-        if (customSelection && facts.kind === "canonical" && facts.entry.type === "custom") {
-          const type = asOptionalRecord(identity)?.customType;
-          if (typeof type !== "string" || type === customSelection.type) {
-            customSelection.candidates.add(row.seq);
-          }
-        }
-        yield { seq: row.seq, facts };
+  for (const row of rows) {
+    hasRows = true;
+    const event: unknown = row.event_json === null ? undefined : JSON.parse(row.event_json);
+    if (row.event_json !== null && (!header || newestFirst)) {
+      header = findSessionTranscriptHeader([event]) ?? header;
+      if (header && !newestFirst) {
+        assertCurrentSessionTranscriptHeader(header);
       }
-    })(),
-  );
+    }
+    let facts: SessionTranscriptReportFacts;
+    let identity = event;
+    if (row.event_json !== null) {
+      facts = projectSessionTranscriptReportFacts(event);
+    } else if (row.report_and_navigation_json != null) {
+      const [report, hint]: [unknown, unknown?] = JSON.parse(row.report_and_navigation_json);
+      // A legacy string-valued report was returned as unquoted text by json_extract.
+      facts = compressedFacts(typeof report === "string" ? JSON.parse(report) : report);
+      identity = hint;
+    } else {
+      facts = compressedFacts(row.report_json == null ? undefined : JSON.parse(row.report_json));
+    }
+    if (customSelection && facts.kind === "canonical" && facts.entry.type === "custom") {
+      const type = asOptionalRecord(identity)?.customType;
+      if (typeof type !== "string" || type === customSelection.type) {
+        customSelection.candidates.add(row.seq);
+      }
+    }
+    yield { seq: row.seq, facts, event };
+  }
   if (hasRows) {
     assertCurrentSessionTranscriptHeader(header);
   }
-  return navigation;
 }
 
 const getReportEventReader = createSqliteQueryCache((db: EngineConnection) =>

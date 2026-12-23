@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import * as processRuntime from "openclaw/plugin-sdk/process-runtime";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it, vi } from "vitest";
 import type { CodexAppServerRuntimeIdentity } from "./client.js";
 import type { CodexAppServerStartOptions as StartOptions } from "./config.js";
+import { resolveManagedCodexAppServerStartOptions } from "./managed-binary.js";
 import {
   captureCodexAppServerRuntimeArtifactBeforeStart as captureArtifact,
   finalizeCodexAppServerRuntimeArtifact as finalizeArtifact,
@@ -85,6 +87,7 @@ const makeRoot = () => tempDirs.make("openclaw-codex-artifact-");
 const propertyRestores: (() => void)[] = [];
 afterEach(() => {
   propertyRestores.splice(0).forEach((restore) => restore());
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -167,6 +170,20 @@ it.runIf(process.platform === "darwin" || process.platform === "linux").each([
   });
   const { binding } = await captureBinding(options);
   await expectMutationInvalidates(binding, native, "native-v2");
+});
+
+it.runIf(supportsPosix)("binds the standalone launcher to the selected host Node", async () => {
+  const root = makeRoot();
+  const { binDir } = await createNpmLauncherFixture(root);
+  const node = path.join(binDir, "node");
+  vi.stubGlobal("__openclawStandaloneRootUrl", "file:///runtime/");
+  vi.spyOn(processRuntime, "resolveNodeRuntimeExecutableAsync").mockResolvedValue(node);
+  const options = await resolveManagedCodexAppServerStartOptions(
+    startOptions("codex", { commandSource: "managed" }),
+    { pluginRoot: root, preferInstalled: false },
+  );
+  const { binding } = await captureBinding(options);
+  await expectMutationInvalidates(binding, node, "node-v2");
 });
 
 it.runIf(supportsPosix)("binds Bun without Node on the managed child PATH", async () => {

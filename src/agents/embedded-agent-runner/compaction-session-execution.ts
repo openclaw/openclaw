@@ -1,5 +1,6 @@
 import { isOpenAIResponsesApi } from "@openclaw/ai/transports";
 import { floorPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
+import { prepareThinkingPolicy } from "../../auto-reply/thinking.js";
 import { formatSqliteSessionFileMarker } from "../../config/sessions/legacy-sqlite-marker.js";
 import { captureOwnedTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
 import type { ContextEngineSessionTarget } from "../../context-engine/types.js";
@@ -24,6 +25,7 @@ import {
   agentSessionSetContextReplacementHook,
 } from "../sessions/agent-session-compaction.js";
 import type { AgentSession } from "../sessions/agent-session.js";
+import { CheckpointSummaryError } from "../sessions/compaction/checkpoint.js";
 import { estimateTokens } from "../sessions/compaction/compaction.js";
 import { getModelRegistryRuntime } from "../sessions/model-registry-runtime.js";
 import { DefaultResourceLoader } from "../sessions/resource-loader.js";
@@ -55,7 +57,7 @@ import { readCompactionAccountingRecorder } from "./run/compaction-accounting-br
 import { resolveEmbeddedSessionContextLimits } from "./run/session-context-limits.js";
 import { readSessionSentTools } from "./session-prompt-state.js";
 import { collectRegisteredToolNames, toSessionToolAllowlist } from "./tool-name-allowlist.js";
-import { mapThinkingLevel, mapThinkingLevelForProvider } from "./utils.js";
+import { prepareEmbeddedThinking } from "./utils.js";
 import { flushPendingToolResultsAfterIdle } from "./wait-for-idle-before-flush.js";
 
 export async function executePreparedCompactionSession(runtime: PreparedCompactionRuntime) {
@@ -85,6 +87,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
     sessionAgentId,
   } = runtime;
   let thinkLevel = runtime.thinkLevel;
+  let retryPolicy: ReturnType<typeof prepareThinkingPolicy> | undefined;
   let compactionSessionManager: unknown = null;
 
   try {
@@ -130,7 +133,12 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
       workspaceDir: effectiveWorkspace,
       apiRegistry: getModelRegistryRuntime(modelRegistry).apiRegistry,
     });
-    const initialSystemPromptText = await buildSystemPromptText();
+    // Rebuilding a replaced prompt would reintroduce excluded workspace files.
+    const initialSystemPromptText =
+      accountingRecorder?.readOverflowSystemPrompt?.(
+        effectiveModel,
+        runtime.apiKeyInfo.profileId,
+      ) ?? (await buildSystemPromptText());
     const sessionManager = guardSessionManager(
       memoryTranscript?.sessionManager ??
         (await SessionManager.openAsync(
@@ -177,29 +185,31 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
       extensionFactories,
     });
     await resourceLoader.reload();
-    const createCustomTools = () =>
-      toToolDefinitions(
-        // A fallback can select a tool-free model before the transcript records a model change.
-        // Restore the prior prefix only when this model can accept its tool schemas.
-        supportsModelTools(effectiveModel)
-          ? (readSessionSentTools(sessionManager[sessionManagerReadTranscriptBranch]()) ??
-              effectiveTools)
-          : [],
-        {
-          agentId: sessionAgentId,
-          config: params.config,
-          cwd: effectiveCwd,
-          sessionKey: sandboxSessionKey,
-          sessionId: params.sessionId,
-          runId: params.runId,
-          channelId: params.currentChannelId,
-        },
-        undefined,
-      );
-    const customTools = createCustomTools();
+    // A failed primary can persist a prefix before the fallback records a model change.
+    const sentTools = supportsModelTools(effectiveModel)
+      ? readSessionSentTools(sessionManager[sessionManagerReadTranscriptBranch](), {
+          provider,
+          modelId,
+          model: effectiveModel,
+        })
+      : [];
+    const customTools = toToolDefinitions(
+      sentTools ?? effectiveTools,
+      {
+        agentId: sessionAgentId,
+        config: params.config,
+        cwd: effectiveCwd,
+        sessionKey: sandboxSessionKey,
+        sessionId: params.sessionId,
+        runId: params.runId,
+        channelId: params.currentChannelId,
+      },
+      undefined,
+    );
 
     while (true) {
-      attemptedThinking.add(thinkLevel);
+      const thinking = prepareEmbeddedThinking(thinkLevel, effectiveModel);
+      attemptedThinking.add(thinking.providerThinkingLevel ?? "off");
       const systemPromptText = initialSystemPromptText;
       const sessionToolAllowlist = toSessionToolAllowlist(collectRegisteredToolNames(customTools));
       let session: AgentSession | undefined;
@@ -218,7 +228,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
           cwd: effectiveCwd,
           modelRegistry,
           model: effectiveModel,
-          thinkingLevel: mapThinkingLevel(mapThinkingLevelForProvider(thinkLevel, effectiveModel)),
+          thinkingLevel: thinking.agentCoreThinkingLevel,
           tools: sessionToolAllowlist,
           customTools,
           sessionManager,
@@ -237,6 +247,11 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
             }),
           assertActive,
         );
+        // Keep registered tools available to recovery hooks. A cold summary with
+        // no matching prefix must not spend its history budget on the deferred registry.
+        if (sentTools === undefined) {
+          session.setActiveToolsByName([]);
+        }
         session.setBaseSystemPrompt(systemPromptText.trim());
         const {
           session: streamSession,
@@ -425,10 +440,32 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
       } catch (err) {
         const failure = resolveCompactionFailure({ error: err, abortSignal: params.abortSignal });
         assertActive();
-        const fallbackThinking = pickFallbackThinkingLevel({
-          message: formatErrorMessage(failure.error),
-          attempted: attemptedThinking,
-        });
+        const requests =
+          failure.error instanceof CheckpointSummaryError
+            ? failure.error.requestFailures
+            : [{ message: formatErrorMessage(failure.error) }];
+        let fallbackThinking: ReturnType<typeof pickFallbackThinkingLevel>;
+        const policy = () =>
+          (retryPolicy ??= prepareThinkingPolicy({
+            provider: effectiveModel.provider,
+            model: effectiveModel.id,
+            catalogResolver: () => effectiveModel,
+            agentRuntime: runtime.preparedHarnessRuntime,
+          }));
+        for (const request of requests) {
+          fallbackThinking = pickFallbackThinkingLevel({
+            ...request,
+            model: effectiveModel,
+            attempted: attemptedThinking,
+            canRetry: (level) => policy().canRetry(level),
+            get retryOnLevel() {
+              return policy().retryOnLevel;
+            },
+          });
+          if (fallbackThinking) {
+            break;
+          }
+        }
         if (fallbackThinking) {
           log.warn(
             `[compaction] request rejected for ${provider}/${modelId}; retrying with ${fallbackThinking}`,

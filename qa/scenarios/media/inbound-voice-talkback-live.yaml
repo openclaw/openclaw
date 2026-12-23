@@ -24,7 +24,7 @@ scenario:
     - OpenAI transcription supplies the spoken instruction to the live model.
     - The live model produces exactly one visible reply containing only the requested marker.
   docsRefs:
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
     - docs/concepts/qa-e2e-automation.md
     - docs/providers/openai.md
   codeRefs:

@@ -43,6 +43,7 @@ import {
   resolveMainSessionCronDeliveryContext,
 } from "./timer-execution-timeout.js";
 import { preparesCronSessionEvents, runsCronMainSessionRoute } from "./timer-session-route.js";
+import { resolveDeferredNoticePickupForRun } from "./wake.js";
 
 export async function executeJobCore(
   state: CronServiceState,
@@ -193,9 +194,19 @@ export async function executeJobCore(
       if (target?.agentId && target.sessionKey) {
         const { runningAtMs } = job.state;
         const marker = options?.activeJobMarker;
-        settleSavedNotices = await state.deps.restoreDeferredSessionEvents?.(job, () => {
-          hasNoticeOverflow = true;
-        });
+        const resolvePickup = resolveDeferredNoticePickupForRun(state, job);
+        settleSavedNotices = await state.deps.restoreDeferredSessionEvents?.(
+          job,
+          () => {
+            hasNoticeOverflow = true;
+          },
+          resolvePickup
+            ? (notBeforeRunAtMs, noticeId) =>
+                marker?.deferredNoticeIds?.has(noticeId)
+                  ? undefined
+                  : resolvePickup(notBeforeRunAtMs)
+            : undefined,
+        );
         const { prepareAutomationSystemEvents } = await import("../../infra/system-events.js");
         sessionPreparation = {
           agentId: target.agentId,
@@ -328,6 +339,7 @@ export async function executeJobCore(
       const stateChanged = Object.hasOwn(evaluation, "state");
       triggerEval = {
         fired: evaluation.fire,
+        checks: evaluation.checks,
         stateChanged,
         ...(stateChanged ? { state: evaluation.state } : {}),
       };
@@ -495,6 +507,7 @@ async function executeMainSessionCronJob(
     deliveryAttemptFence: options?.deliveryAttemptFence ?? null,
     onExecutionStarted: options?.onExecutionStarted,
     onExecutionPhase: options?.onExecutionPhase,
+    onPotentialSideEffects: options?.onPotentialSideEffects,
     onLaneWait: options?.onLaneWait,
     providerRunSlot: options?.providerRunSlot,
     executionIdentity: options?.executionIdentity,
@@ -604,15 +617,23 @@ async function executeDetachedCronJob(
     admissionSource: resolveCronRunAdmissionSource(job),
     message: job.payload.message,
     abortSignal,
+    onSessionAbort: options?.onSessionAbort,
     onExecutionStarted: options?.onExecutionStarted,
     onExecutionPhase: options?.onExecutionPhase,
+    onPotentialSideEffects: options?.onPotentialSideEffects,
     onLaneWait: options?.onLaneWait,
     providerRunSlot: options?.providerRunSlot,
     executionIdentity: options?.executionIdentity,
   });
 
   if (abortSignal?.aborted) {
-    return interrupted();
+    return {
+      ...interrupted(),
+      usage: res.usage,
+      hadPotentialSideEffects: res.hadPotentialSideEffects,
+      sessionId: res.sessionId,
+      sessionKey: res.sessionKey,
+    };
   }
 
   return {
@@ -620,6 +641,7 @@ async function executeDetachedCronJob(
     error: res.error,
     errorClassification: res.errorClassification,
     executionStarted: res.executionStarted,
+    hadPotentialSideEffects: res.hadPotentialSideEffects,
     terminalAuthRecovery: res.terminalAuthRecovery,
     admissionDeferred: res.admissionDeferred,
     admissionDeferredReason: res.admissionDeferredReason,
@@ -630,6 +652,7 @@ async function executeDetachedCronJob(
     nextCheck: res.nextCheck,
     summary: res.summary,
     result: res.result,
+    checks: res.checks,
     delivered: res.delivered,
     deliveryAttempted: res.deliveryAttempted,
     delivery: res.delivery,

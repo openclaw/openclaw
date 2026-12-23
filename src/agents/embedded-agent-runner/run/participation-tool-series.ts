@@ -10,6 +10,7 @@ import {
 import type { ParticipationCeiling } from "../../participation-ceiling.js";
 import type { ToolSearchConfig } from "../../tool-search-protocol.js";
 import type { AgentToolSurfacePlanParams } from "../../tool-surface-plan.js";
+import { getInProcessGatewayToolContext } from "../../tools/in-process-gateway.js";
 import { resolveSessionToolPolicyDigest } from "../session-tool-checkpoint.js";
 
 type ParticipationCodeModeAttempt = {
@@ -22,6 +23,30 @@ type ParticipationCodeModeAttempt = {
   toolBindings?: Readonly<Record<string, unknown>>;
 };
 
+type ParticipantCodeModeBlocker =
+  | { reason: "node_executor" }
+  | { reason: "quickjs_unavailable"; detail: string };
+
+export function participantCodeModeBlocker(
+  config: OpenClawConfig | undefined,
+  agentId: string,
+  model?: { provider: string; modelId: string },
+): ParticipantCodeModeBlocker | undefined {
+  const { executor } = resolveCodeModeConfig(config, agentId, model);
+  if (executor !== "quickjs") {
+    return { reason: "node_executor" };
+  }
+  try {
+    resolvePluginCodeModeExecutor(executor, config);
+    return undefined;
+  } catch (error) {
+    return {
+      reason: "quickjs_unavailable",
+      detail: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
 export function participationDisablesCodeMode(
   attempt: ParticipationCodeModeAttempt & { participationCeiling?: ParticipationCeiling },
   agentId: string,
@@ -29,19 +54,12 @@ export function participationDisablesCodeMode(
   if (!attempt.participationCeiling) {
     return false;
   }
-  const { executor } = resolveCodeModeConfig(attempt.config, agentId, {
-    provider: attempt.provider,
-    modelId: attempt.modelId,
-  });
-  if (executor !== "quickjs") {
-    return true;
-  }
-  try {
-    resolvePluginCodeModeExecutor(executor, attempt.config);
-    return false;
-  } catch {
-    return true;
-  }
+  return (
+    participantCodeModeBlocker(attempt.config, agentId, {
+      provider: attempt.provider,
+      modelId: attempt.modelId,
+    }) !== undefined
+  );
 }
 
 export function selectSessionToolPolicyDigest(
@@ -83,9 +101,19 @@ export function selectSessionToolPolicyDigest(
     }
   }
   const limits = prepared?.toolSearchControlsEnabled
-    ? { toolSearchDefaultLimit: prepared.toolSearchConfig.searchDefaultLimit }
+    ? {
+        toolSearchDefaultLimit: prepared.toolSearchConfig.searchDefaultLimit,
+        // Two presentations can advertise the same limits but expose different schemas.
+        // Authored selectors are already in the policy. Keep ordinary pin bytes stable.
+        ...(config?.tools?.toolSearch === undefined && prepared.toolSearchConfig.include
+          ? { toolSearchInclude: prepared.toolSearchConfig.include }
+          : {}),
+      }
     : budget && { codeModeExecBudget: budget };
-  const shared = resolveSessionToolPolicyDigest(config, agentId, toolBindings, undefined, limits);
+  const orchestrator = getInProcessGatewayToolContext()?.startupRequiredAgentId === agentId;
+  const digest = (ceiling?: ParticipationCeiling) =>
+    resolveSessionToolPolicyDigest(config, agentId, toolBindings, ceiling, limits, orchestrator);
+  const shared = digest();
   if (!participationCeiling) {
     return shared;
   }
@@ -95,11 +123,5 @@ export function selectSessionToolPolicyDigest(
   if (!ownerOnlyCodeMode && hasPin(shared)) {
     return shared;
   }
-  return resolveSessionToolPolicyDigest(
-    config,
-    agentId,
-    toolBindings,
-    participationCeiling,
-    limits,
-  );
+  return digest(participationCeiling);
 }

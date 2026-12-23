@@ -40,9 +40,9 @@ Each review is an extra model call on the session's model. With the default
 `everyToolCalls: 0`, that is about one per `everyMinutes` of a task. A review
 cancelled because its run ended is retried when work resumes, so a task whose
 runs are all very short can start several reviews in a row. Turning on `everyToolCalls` adds a second trigger, so reviews can run sooner
-and more often. A review that misses the provider cache
-processes the whole conversation again, which on a long session can be hundreds
-of thousands of tokens.
+and more often. When the embedded model cannot fit the chat, Advisor reviews
+recent work. If even the recent context is too large, Advisor waits for the
+source chat to compact, reset, or move to a different point in its history before trying again.
 
 Turn Advisor on or off with the **Enable** or **Disable** button in
 **Settings → Plugins → Advisor**, and set the options below on its **Settings**
@@ -91,15 +91,22 @@ Behavior and limits:
 - A due review waits until every running tool call has its result, so the fork
   never sees a missing or synthetic tool outcome. A stalled call delays the
   review rather than forcing it.
-- Each conversation has at most one review in flight. The run ending, a new user
-  message, session reset, plugin disable, or service stop cancels it.
+- Advisor reviews one conversation at a time. If another review is in progress,
+  Advisor skips the due review. Later eligible activity can trigger a review.
+  The run ending, a new user message, session reset, plugin disable, or service
+  stop cancels its review.
 - Reviews use the session's model, context and credentials. The fork cannot run
   tools or send replies. Corrections are labeled as advice the agent must check
   before acting.
 - Advisor needs conversation access and prompt injection permission through
   `plugins.entries.advisor.hooks`, which trusted plugins have by default.
+- Tool-free Codex reviews use a tool-disabled child runtime, including under
+  restricted tool policies. Native execution environments, hooks and MCP servers
+  are disabled in the child before inference, without changing the parent’s tools
+  or permissions. Managed settings that prevent tool isolation still refuse
+  the review. Tool-capable side questions keep their existing policy checks.
 - When Codex refuses the tool-free fork, Gateway warning logs record
-  `advisor: review skipped` with `tool_policy` (native tools restricted),
+  `advisor: review skipped` with `tool_policy` (tool isolation unavailable),
   `sandbox` (OpenClaw sandboxing active), or `exec_host_node` (execution assigned
   to a paired node). No review ran. Inspect the session's effective policy;
   Advisor does not change it or switch runtimes or credentials. These skips are

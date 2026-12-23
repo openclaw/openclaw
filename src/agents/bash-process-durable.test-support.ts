@@ -17,7 +17,11 @@ import { listSessionPendingInputs } from "../config/sessions/session-pending-inp
 import { GatewayConnectionWork } from "../gateway/server-connection-work.js";
 import { prepareGatewayRunShutdown } from "../gateway/server-run-shutdown.js";
 import { withExecRequestTurn } from "../infra/exec-request-context.js";
-import { enqueueSystemEvent, peekSystemEventEntries } from "../infra/system-events.js";
+import {
+  consumeSelectedSystemEventEntries,
+  enqueueSystemEvent,
+  peekSystemEventEntries,
+} from "../infra/system-events.js";
 import {
   resetGatewayWorkAdmission,
   tryBeginGatewaySuspendAdmission,
@@ -45,7 +49,10 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { createDurableProcessStore } from "./bash-durable-process-store.js";
-import { stopSessionExecProcesses } from "./bash-process-control.js";
+import {
+  captureExecRequestCancellation,
+  stopSessionExecProcesses,
+} from "./bash-process-control.js";
 import { prepareAdoptedDurableProcessNotification } from "./bash-process-durable-notify.js";
 import {
   disposeDurableProcesses,
@@ -151,7 +158,7 @@ else if (args.includes('show')) {
   if (!value) { console.log('LoadState=not-found'); process.exitCode = 4; }
   else console.log('LoadState=loaded\\nActiveState=active\\nSubState=' +
     (value.state === 'running' ? 'running' : 'exited') + '\\nMainPID=' +
-    (value.state === 'running' ? '4321' : '0') + '\\nExecMainCode=1\\nExecMainStatus=' +
+    (value.state === 'running' ? process.ppid : '0') + '\\nExecMainCode=1\\nExecMainStatus=' +
     (value.exitCode || 0) + '\\nResult=' + (value.exitCode ? 'exit-code' : 'success'));
 } else process.exitCode = 1;
 `;
@@ -271,6 +278,54 @@ async function launch(
   assert.ok(result.details?.status === "running", JSON.stringify(result));
   assert.ok(result.details.sessionId);
   return { id: result.details.sessionId, content: result.content };
+}
+
+for (const [exitTick, expectedReads] of [
+  [2, 2],
+  [43, 5],
+] as const) {
+  void it(`notices a durable exit without a PID at tick ${exitTick} with ${expectedReads} status reads`, async (t) => {
+    await scenario(async (state) => {
+      let now = Math.floor(performance.now());
+      t.mock.method(performance, "now", () => now);
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      await initializeDurableProcesses();
+      const { id } = await launch(state, true);
+      const session = getSession(id)!;
+      let exited = false;
+      const read = t.mock.method(systemdDurableSupervisor, "read", async () =>
+        exited
+          ? ({
+              state: "exited",
+              exitCode: 0,
+              exitSignal: null,
+              reason: "exit",
+              result: "success",
+            } as const)
+          : ({ state: "running" } as const),
+      );
+      try {
+        for (let tick = 1; tick <= exitTick; tick++) {
+          exited = tick === exitTick;
+          now += 250;
+          t.mock.timers.tick(250);
+          await session.durable!.drain();
+          await nextTurn();
+        }
+        assert.equal(read.mock.callCount(), expectedReads);
+        await waitForExecSession(session);
+        assert.equal(session.exitCode, 0);
+        const wakes = peekSystemEventEntries(sessionKey).filter(
+          (event) => event.contextKey === `exec:${processSessionInstanceId(session)}`,
+        );
+        assert.equal(wakes.length, 1);
+        consumeSelectedSystemEventEntries(sessionKey, wakes);
+      } finally {
+        t.mock.timers.reset();
+        t.mock.restoreAll();
+      }
+    });
+  });
 }
 
 void it("observes durable completion outside the initiating request context", async (t) => {
@@ -491,6 +546,12 @@ void it("re-adopts persisted work with scoped list/log/poll/kill and restart adm
     assert.equal(adopted.independentService, true);
     assert.equal(hasExitWake(adopted), true);
     const chat = { agentId: "main", sessionKey };
+    const stop = captureExecRequestCancellation({ ...chat, sessionId });
+    stop.cancel();
+    await stop.settle();
+    assert.equal(hasExecYieldWake(chat), false, "Stop must retire the restored service wake");
+    assert.equal((await store.list())[0]?.notificationSettled, true);
+    assert.equal(getSession(id), adopted);
     await markProcessAwaitedByYield(adopted, "restored-wait");
     assert.equal(hasExecYieldWake(chat), true);
     await Promise.all(retireExecYieldWake("restored-wait", sessionKey, chat.agentId));
@@ -609,15 +670,18 @@ void it("reports a restored follow-up exit without calling a polled result unrea
   });
 });
 
-void it("keeps a running durable process removed across restart", async () => {
+void it("keeps a stopped and cleared durable process gone across restart", async () => {
   await scenario(async (state) => {
     await initializeDurableProcesses();
     const { id } = await launch(state, false);
     const session = getSession(id)!;
     const tool = createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey });
-    const removed = await tool.execute("remove", { action: "remove", sessionId: id });
-    assert.partialDeepStrictEqual(removed.details, { cancellationRequested: true });
+    const stopped = await tool.execute("kill", { action: "kill", sessionId: id });
+    assert.partialDeepStrictEqual(stopped.details, { cancellationRequested: true });
     await waitForExecSession(session);
+    const cleared = await tool.execute("clear", { action: "clear", sessionId: id });
+    assert.deepEqual(cleared.details, { status: "completed" });
+    await session.durable!.finalize();
     await disposeDurableProcesses();
     resetProcessRegistryForTests();
     await initializeDurableProcesses();
@@ -790,15 +854,17 @@ void it("reports each wake-armed ordinary command a restart lost, once, with wha
         return getSession(result.details.sessionId!)!;
       };
       const store = createDurableProcessStore();
-      const stop = async (session: ProcessSession, action: "kill" | "remove") => {
-        const tool = createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey });
-        const result = await tool.execute(action, { action, sessionId: session.id });
+      const tool = createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey });
+      const stop = async (session: ProcessSession) => {
+        const result = await tool.execute("kill", { action: "kill", sessionId: session.id });
         assert.partialDeepStrictEqual(result.details, { cancellationRequested: true });
         await waitForExecSession(session);
       };
       await initializeDurableProcesses();
       await waitForExecSession(await ordinary("sleep 0.2; printf finished"));
-      await stop(await ordinary("sleep 30"), "remove");
+      const cleared = await ordinary("sleep 30");
+      await stop(cleared);
+      await tool.execute("clear", { action: "clear", sessionId: cleared.id });
       const crashed = await ordinary("sleep 30");
       await delay(5);
       const stopped = await ordinary("sleep 30");
@@ -830,8 +896,8 @@ void it("reports each wake-armed ordinary command a restart lost, once, with wha
       const sandboxed = unobserved("sandboxed-waiter", sessionKey, "sandbox-container");
       unobserved("incognito-waiter", "agent:main:dashboard:incognito-waiter");
       setExitWakeRecorder(undefined);
-      await stop(crashed, "kill");
-      await stop(stopped, "kill");
+      await stop(crashed);
+      await stop(stopped);
       await disposeDurableProcesses();
       assert.partialDeepStrictEqual(
         (await store.list()).toSorted((a, b) => a.startedAt - b.startedAt),
@@ -903,7 +969,6 @@ void it("reports each wake-armed ordinary command a restart lost, once, with wha
         await disposeDurableProcesses();
         assert.equal(hasExecYieldWake({ agentId: "main", sessionKey }), false);
         assert.deepEqual(await store.list(), []);
-        const { consumeSelectedSystemEventEntries } = await import("../infra/system-events.js");
         consumeSelectedSystemEventEntries(sessionKey, peekSystemEventEntries(sessionKey));
       } finally {
         suspended!.release("fixture complete");

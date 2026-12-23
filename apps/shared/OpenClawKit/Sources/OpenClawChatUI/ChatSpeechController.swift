@@ -140,6 +140,7 @@ public final class OpenClawChatSpeechController: ChatMediaPlaybackOwner {
         self.activeMessageID == messageID
     }
 
+    // periphery:ignore - Shipped two-argument API, including method references; keep until a breaking OpenClawKit window.
     /// Starts speaking the message, or stops if it is already active.
     public func toggle(messageID: UUID, text: String) {
         self.toggle(messageID: messageID, text: text, playbackAllowed: { true })

@@ -35,11 +35,9 @@ describe("authored docs section links", () => {
         token.type === "heading_open" &&
         target.tokens[index + 1]?.content === "Windows and Linux (experimental, direct SDK)",
     );
-    expect(heading).toBeDefined();
     const headingIds = [heading?.attrGet("id"), heading?.meta?.anchorAlias].filter(
       (id): id is string => typeof id === "string",
     );
-    expect(headingIds).not.toHaveLength(0);
     expect(headingIds).toContain(resolveDocsFragment(links[0].split("#")[1], new Set(target.ids)));
   });
 

@@ -176,6 +176,14 @@ public enum OpenClawChatTypography {
     }
 
     #if os(iOS)
+    static var mentionUIFont: UIFont {
+        let body = self.bodyUIFont
+        let descriptor = body.fontDescriptor.addingAttributes([
+            kCTFontVariationAttribute as UIFontDescriptor.AttributeName: [NSNumber(value: 2_003_265_652): 600],
+        ])
+        return UIFont(descriptor: descriptor, size: body.pointSize)
+    }
+
     static var bodyUIFont: UIFont {
         let base = UIFont(name: self.bodyPostScriptName, size: self.bodySize) ??
             UIFont.systemFont(ofSize: self.bodySize)
@@ -239,6 +247,14 @@ public enum OpenClawChatTypography {
 
     static var settingsFootnote: Font {
         settings(size: 13, weight: 400, relativeTo: .footnote)
+    }
+
+    static var settingsBodyEmphasized: Font {
+        settings(size: 17, weight: 500, relativeTo: .body)
+    }
+
+    static var settingsControl: Font {
+        settings(size: 15, weight: 500, relativeTo: .subheadline)
     }
 
     static var settingsSectionHeader: Font {

@@ -21,7 +21,7 @@ import {
   closeOpenClawAgentDatabasesAsync,
 } from "../../src/state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseAsync } from "../../src/state/openclaw-state-db.js";
-import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startConnectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -234,11 +234,7 @@ inspector.connect();
 async function measure(arm: "base" | "candidate", label: string, allocations = false) {
   global.gc!();
   if (allocations) {
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startConnectedHeapSampling(inspector, 4096);
   }
   const cpu = process.threadCpuUsage();
   const start = performance.now();

@@ -167,13 +167,6 @@ function createFleet(
     fs.writeFileSync(pathname, "synthetic file identity; native admission is mocked");
   }
   let revision = 0;
-  const opened = createDeferredCore();
-  let openCount = 0;
-  mocks.opened.mockImplementation(() => {
-    if (++openCount === agentIds.length) {
-      opened.resolve();
-    }
-  });
   mocks.journal.mockResolvedValue("absent");
   mocks.refreshModels.mockResolvedValue(undefined);
   mocks.retireModels.mockResolvedValue(undefined);
@@ -212,7 +205,6 @@ function createFleet(
     });
   return {
     env,
-    opened: opened.promise,
     hold,
     inspect,
     changeAgentDatabase: (agentId: string, change: "agent removal" | "database move") => {

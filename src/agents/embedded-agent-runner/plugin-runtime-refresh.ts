@@ -28,6 +28,7 @@ import {
 } from "./run/attempt-delivery-state.js";
 import type { normalizeEmbeddedRunAttempt } from "./run/attempt-normalization.js";
 import type { RunEmbeddedAgentParamsWithSessionFile } from "./run/internal-params.js";
+import { createProviderRetryState } from "./run/retry-budget.js";
 import {
   normalizeEmbeddedRunAttemptResult,
   resolveSuccessfulToolNames,
@@ -178,6 +179,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
       closeGeneration();
       return refresh.run(run);
     },
+    providerRetries: createProviderRetryState(),
     get supersededRuntimeRetries() {
       return supersededRuntimeRetries;
     },

@@ -30,6 +30,7 @@ import {
   bindGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
 } from "../plugins/runtime/gateway-request-scope.js";
+import type { ToolGrant } from "../shared/tool-grant.js";
 import type { CronCompletionDeliveryFence } from "./delivery-attempt-fence.js";
 import { bindDashboardDiscordRead } from "./discord-read-account.js";
 import { resolveScheduledSenderBit } from "./execution-context-registry.js";
@@ -52,7 +53,7 @@ export function prepareCronRunAdmission(params: {
   jobId: string;
   deliveryAttemptFence: CronCompletionDeliveryFence | null;
   channelRequester?: CronAuthenticatedChannelRequester;
-  toolsAllow?: string[];
+  toolsAllow?: ToolGrant;
   scheduledToolPolicy?: ScheduledToolPolicyContext;
   executionIdentity?: CronExecutionIdentityAdmission;
   ingressBoundary?: "cron.isolated-agent" | "cron.session-agent" | "cron.script";
@@ -140,12 +141,15 @@ export function prepareCronRunAdmission(params: {
           ? {
               scheduled: {
                 policy: scheduledToolPolicy,
-                discordReadAccountFor: bindDashboardDiscordRead(
-                  params.cfg,
-                  params.agentId,
-                  scheduledToolPolicy,
-                  params.operatorAuthority?.recoverySnapshot?.sourceIngress === "control-ui",
-                ),
+                discordReadAccountFor:
+                  params.channelRequester || params.operatorAuthority?.participationCeiling
+                    ? undefined
+                    : bindDashboardDiscordRead(
+                        params.cfg,
+                        params.agentId,
+                        scheduledToolPolicy,
+                        params.operatorAuthority?.recoverySnapshot?.sourceIngress === "control-ui",
+                      ),
                 assertCurrent: assertRunCurrent,
                 assertSourceCurrent: assertRunCurrent,
                 ...(params.channelRequester ? { channelRequester: params.channelRequester } : {}),

@@ -37,6 +37,24 @@ describe("Signal formatting", () => {
     ["[example.com](https://www.example.com)", "example.com"],
     ["[EXAMPLE.COM](https://example.com)", "EXAMPLE.COM"],
     ["[example.com/page](https://example.com/page)", "example.com/page"],
+    ["[example.com/docs](https://example.com/docs/)", "example.com/docs"],
+    ["[example.com/?](https://example.com/?)", "example.com/?"],
+    [
+      "[example.com/?prefix=reports](https://example.com/?prefix=reports/)",
+      "example.com/?prefix=reports (https://example.com/?prefix=reports/)",
+    ],
+    [
+      "[example.com/?prefix=reports/](https://example.com/?prefix=reports/)",
+      "example.com/?prefix=reports/",
+    ],
+    [
+      "[example.com/#docs](https://example.com/#docs/)",
+      "example.com/#docs (https://example.com/#docs/)",
+    ],
+    [
+      "[example.com/#docs/](https://example.com/#docs)",
+      "example.com/#docs/ (https://example.com/#docs)",
+    ],
     ["[HTTPS://EXAMPLE.COM/Report](https://example.com/Report)", "HTTPS://EXAMPLE.COM/Report"],
     ["[WWW.EXAMPLE.COM/Report](https://example.com/Report)", "WWW.EXAMPLE.COM/Report"],
     ["[USER@EXAMPLE.COM](mailto:user@example.com)", "USER@EXAMPLE.COM"],

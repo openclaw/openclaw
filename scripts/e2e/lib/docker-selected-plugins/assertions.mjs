@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -93,18 +94,23 @@ for (const pluginId of ["clickclack", "slack", "whatsapp"]) {
   );
 }
 
+const onnxSelected =
+  process.env.OPENCLAW_DOCKER_SELECTED_PLUGINS?.split(/[\s,]+/u).includes("onnx");
 const declaredDependencies = {
   clickclack: ["zod"],
   slack: ["@slack/bolt", "@slack/web-api"],
   msteams: ["@microsoft/teams.apps"],
   whatsapp: ["audio-decode", "baileys"],
+  ...(onnxSelected ? { onnx: ["onnxruntime-node"] } : {}),
 };
 for (const [pluginId, dependencies] of Object.entries(declaredDependencies)) {
   const packageJson = readJson(`/app/dist/extensions/${pluginId}/package.json`);
+  const declared =
+    pluginId === "onnx" ? packageJson.optionalDependencies : packageJson.dependencies;
   const require = createRequire(`/app/dist/extensions/${pluginId}/package.json`);
   for (const dependency of dependencies) {
     assert(
-      typeof packageJson.dependencies?.[dependency] === "string",
+      typeof declared?.[dependency] === "string",
       `${pluginId} package metadata omitted ${dependency}`,
     );
     assertFile(require.resolve(dependency));
@@ -118,5 +124,41 @@ assertAbsent("/app/node_modules/@aws-sdk/client-bedrock");
 assertAbsent("/app/dist/extensions/signal");
 assertAbsent("/app/extensions/signal");
 assertAbsent("/home/node/.cache/ms-playwright");
+
+if (onnxSelected) {
+  assertFile("/app/dist/extensions/onnx/openclaw.plugin.json");
+} else {
+  assertAbsent("/app/dist/extensions/onnx");
+  assertAbsent("/app/extensions/onnx");
+}
+
+const onnxPackages = fs.globSync([
+  "/app/node_modules/onnxruntime-node/package.json",
+  "/app/node_modules/.pnpm/onnxruntime-node@*/node_modules/onnxruntime-node/package.json",
+]);
+if (!onnxSelected && onnxPackages.length) {
+  const args = [
+    "query",
+    "#onnxruntime-node:not(:extraneous)",
+    "--offline",
+    "--ignore-scripts",
+    "--omit=dev",
+  ];
+  const unowned = new Set(onnxPackages.map((file) => fs.realpathSync(path.dirname(file))));
+  const modules = fs.globSync("/app/dist/extensions/*/node_modules");
+  for (const cwd of ["/app/", ...modules.map((dir) => path.dirname(dir))]) {
+    const shared = JSON.parse(execFileSync("npm", args, { cwd, encoding: "utf8" }));
+    for (const pkg of shared) {
+      unowned.delete(pkg.realpath);
+    }
+    if (unowned.size === 0) {
+      break;
+    }
+  }
+  assert(
+    unowned.size === 0,
+    `unexpected onnxruntime-node without a runtime owner: ${[...unowned].join(", ")}`,
+  );
+}
 
 console.log(`Selected-plugin runtime proof passed (${process.arch})`);

@@ -252,8 +252,9 @@ process.kill(process.pid, "SIGKILL");
       const result = spawnSync(
         process.execPath,
         [
-          "--import",
-          fileURLToPath(new URL("../../scripts/tsx.mjs", import.meta.url)),
+          ...(process.versions.bun
+            ? []
+            : ["--import", fileURLToPath(new URL("../../scripts/tsx.mjs", import.meta.url))]),
           binding.nodeOption,
           child,
         ],

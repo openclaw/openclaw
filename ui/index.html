@@ -56,8 +56,8 @@
         }
         document.addEventListener("load", activateBootStyles, true);
         document.addEventListener("error", activateBootStyles, true);
-        var bootBase =
-          document.documentElement.getAttribute("data-openclaw-control-ui-base-path") || "";
+        var root = document.documentElement;
+        var bootBase = root.getAttribute("data-openclaw-control-ui-base-path") || "";
         var bootPath = location.pathname.slice(bootBase.length) || "/";
         var bootRoute = /^\/new\/?$/.test(bootPath)
           ? "new"
@@ -71,14 +71,14 @@
                     !new URLSearchParams(location.search).has("catalog")
                   ? "chat"
                   : "other";
-        document.documentElement.setAttribute("data-openclaw-boot-route", bootRoute);
-        document.documentElement.toggleAttribute("data-openclaw-boot-chat", bootRoute === "chat");
+        root.setAttribute("data-openclaw-boot-route", bootRoute);
+        root.toggleAttribute("data-openclaw-boot-chat", bootRoute === "chat");
         var nativeHost = window.__OPENCLAW_NATIVE_EMBED__;
         var nativeIOS =
           nativeHost &&
           nativeHost.platform === "ios" &&
           (nativeHost.formFactor === "phone" || nativeHost.formFactor === "pad");
-        if (nativeIOS) document.documentElement.classList.add("openclaw-native-ios");
+        if (nativeIOS) root.classList.add("openclaw-native-ios");
         var THEMES = {
           claw: 1,
           knot: 1,
@@ -92,7 +92,6 @@
           rose: 1,
           miami: 1,
         };
-        var MODES = { system: 1, light: 1, dark: 1 };
         var LEGACY = {
           dark: "claw:dark",
           light: "claw:light",
@@ -101,82 +100,92 @@
           clawdash: "dash:light",
           system: "claw:system",
         };
-        var s;
+        var s, settingsKey;
         try {
-          var keys = Object.keys(localStorage);
-          var raw;
-          for (var i = 0; i < keys.length; i++) {
-            if (keys[i].indexOf("openclaw.control.settings.v1") === 0) {
-              raw = localStorage.getItem(keys[i]);
-              if (raw) break;
-            }
+          var bootScope = location.origin.replace("http", "ws") + bootBase;
+          var selected = localStorage.getItem("openclaw.control.currentGateway.v1:" + bootScope);
+          function readSettings(scope) {
+            settingsKey = "openclaw.control.settings.v1:" + scope;
+            return JSON.parse(localStorage.getItem(settingsKey));
           }
-          s = raw ? JSON.parse(raw) : null;
-          var bootScope =
-            (location.protocol === "https:" ? "wss:" : "ws:") + "//" + location.host + bootBase;
+          if (selected) {
+            var target = new URL(selected, location.href);
+            s = readSettings(target.origin + target.pathname.replace(/\/+$/, ""));
+          }
+          if (!s) s = readSettings(bootScope);
           if (
             bootRoute === "chat" &&
             localStorage.getItem("openclaw.control.bootRecord.v1:" + bootScope)
           ) {
-            document.documentElement.setAttribute("data-openclaw-warm-frame", "holding");
+            root.setAttribute("data-openclaw-warm-frame", "holding");
             var warmDeadline = performance.now() + 450;
             function expireWarmFrame() {
-              if (document.documentElement.getAttribute("data-openclaw-warm-frame") !== "holding")
-                return;
+              if (root.getAttribute("data-openclaw-warm-frame") !== "holding") return;
               if (performance.now() >= warmDeadline)
-                document.documentElement.setAttribute("data-openclaw-warm-frame", "fallback");
+                root.setAttribute("data-openclaw-warm-frame", "fallback");
               else requestAnimationFrame(expireWarmFrame);
             }
             requestAnimationFrame(expireWarmFrame);
           }
           if (s && typeof s.navWidth === "number" && s.navWidth >= 240 && s.navWidth <= 400) {
-            document.documentElement.style.setProperty(
-              "--openclaw-boot-nav-width",
-              s.navWidth + "px",
-            );
+            root.style.setProperty("--openclaw-boot-nav-width", s.navWidth + "px");
           }
           if (s && s.chatSendShortcut === "modifier-enter") {
-            document.documentElement.setAttribute("data-openclaw-boot-send-shortcut", "modifier");
+            root.setAttribute("data-openclaw-boot-send-shortcut", "modifier");
           }
         } catch (e) {
           if (!nativeIOS) return;
         }
         try {
-          var t = nativeIOS ? "claw" : s && s.theme;
-          var m = nativeIOS ? "system" : s && s.themeMode;
-          if (typeof t !== "string") t = "";
-          if (typeof m !== "string") m = "";
-          var legacy = LEGACY[t];
-          var theme = THEMES[t] ? t : legacy ? legacy.split(":")[0] : "claw";
-          var mode = MODES[m] ? m : legacy ? legacy.split(":")[1] : "system";
-          if (mode === "system") {
-            mode = window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+          var t = nativeIOS ? "claw" : s?.theme;
+          var legacy = LEGACY[t]?.split(":");
+          var theme = Object.hasOwn(THEMES, t) ? t : legacy?.[0] || "claw";
+          var mode = nativeIOS ? "system" : s?.themeMode || legacy?.[1];
+          if (mode !== "light" && mode !== "dark") {
+            mode = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
           }
           var family = theme === "knot" ? "openknot" : theme;
-          var resolved = theme === "claw" ? mode : family + (mode === "light" ? "-light" : "");
-          if (theme !== "claw" || nativeIOS) {
-            var buildId = document.documentElement.getAttribute(
-              "data-openclaw-control-ui-build-id",
-            );
-            var version = buildId ? "?v=" + encodeURIComponent(buildId.slice(-64)) : "";
-            var paletteName = nativeIOS ? "native-ios" : theme;
-            var palette = document.createElement("link");
-            palette.rel = "stylesheet";
+          root.dataset.theme =
+            theme === "claw" ? mode : family + (mode === "light" ? "-light" : "");
+          root.dataset.themeMode = root.dataset.themeResolved = mode;
+          var custom = t === "custom" || t?.includes("/");
+          if (custom || theme !== "claw" || nativeIOS) {
+            var palette = document.createElement(custom ? "script" : "link");
             palette.setAttribute("blocking", "render");
-            palette.id = "openclaw-theme-palette-" + paletteName;
             palette.onerror = function () {
               palette.remove();
             };
-            palette.href = bootBase + "/themes/" + paletteName + ".css" + version;
+            if (custom) {
+              palette.id = "openclaw-boot-theme";
+              palette.dataset.base = bootBase;
+              palette.themeKey = settingsKey;
+              palette.settings = s;
+              palette.src = bootBase + "/theme-boot.js";
+            } else {
+              var buildId = root.dataset.openclawControlUiBuildId;
+              var version = buildId ? "?v=" + encodeURIComponent(buildId.slice(-64)) : "";
+              var paletteName = nativeIOS ? "native-ios" : theme;
+              palette.rel = "stylesheet";
+              palette.id = "openclaw-theme-palette-" + paletteName;
+              palette.href = bootBase + "/themes/" + paletteName + ".css" + version;
+            }
             document.head.appendChild(palette);
           }
-          document.documentElement.setAttribute("data-theme", resolved);
-          document.documentElement.setAttribute("data-theme-mode", mode);
-          document.documentElement.setAttribute("data-theme-resolved", mode);
         } catch (e) {}
       })();
     </script>
     <style>
+      #openclaw-style-error {
+        position: fixed;
+        inset: 0 0 auto;
+        z-index: 2147483647;
+        padding: 12px;
+        text-align: center;
+        background: #1f2937;
+        color: #fff;
+        font: 14px system-ui;
+      }
+
       html,
       body {
         min-height: 100%;
@@ -190,6 +199,12 @@
       html[data-theme-mode="light"] {
         background: #f4f4f4;
         color-scheme: light;
+      }
+
+      html[data-theme^="custom"] {
+        --chat-composer-surface: var(--popover);
+        --sidebar-rail-surface: var(--bg);
+        background: var(--bg);
       }
 
       html[data-theme="openknot"] {
@@ -279,7 +294,7 @@
         color-scheme: inherit;
       }
 
-      html[data-openclaw-warm-frame="holding"],
+      html[data-openclaw-warm-frame="holding"]:not([data-theme-id]),
       html[data-openclaw-warm-frame="holding"] body {
         background: transparent !important;
       }
@@ -1473,36 +1488,33 @@
         <!-- control-ui-status-sidebar-brand -->
         <g id="openclaw-wordmark-letters">
           <path
-            d="M385 -10Q219 -10 122.0 84.0Q25 178 25.0 335.0Q25 492 122.0 586.0Q219 680 385 680Q554 680 651.5 586.5Q749 493 749.0 335.0Q749 177 651.5 83.5Q554 -10 385 -10ZM229.0 179.0Q274 134 385.0 134.0Q496 134 542.5 179.0Q589 224 589.0 335.0Q589 446 542.5 491.0Q496 536 385.0 536.0Q274 536 229.0 491.0Q184 446 184.0 335.0Q184 224 229.0 179.0Z"
-            transform="translate(0.0000 0.0000) scale(0.108000 -0.108000)"
+            d="M385 -10Q219 -10 122 84Q25 178 25 335Q25 492 122 586Q219 680 385 680Q554 680 651.5 586.5Q749 493 749 335Q749 177 651.5 83.5Q554 -10 385 -10ZM229 179Q274 134 385 134Q496 134 542.5 179Q589 224 589 335Q589 446 542.5 491Q496 536 385 536Q274 536 229 491Q184 446 184 335Q184 224 229 179Z"
+            transform="translate(0 0) scale(0.108 -0.108)"
           />
           <path
-            d="M190 -170H40V501H179V364H189Q217 511 389 511Q503 511 566.0 441.0Q629 371 629.0 250.0Q629 129 567.5 59.5Q506 -10 394 -10Q309 -10 259.5 28.5Q210 67 197 135H190ZM190 243Q190 181 226.5 154.0Q263 127 336 127Q410 127 443.5 155.0Q477 183 477.0 250.0Q477 317 443.5 345.0Q410 373 337 373Q262 373 226.0 344.5Q190 316 190 251Z"
-            transform="translate(85.7520 0.0000) scale(0.108000 -0.108000)"
+            d="M190 -170H40V501H179V364H189Q217 511 389 511Q503 511 566 441Q629 371 629 250Q629 129 567.5 59.5Q506 -10 394 -10Q309 -10 259.5 28.5Q210 67 197 135H190ZM190 243Q190 181 226.5 154Q263 127 336 127Q410 127 443.5 155Q477 183 477 250Q477 317 443.5 345Q410 373 337 373Q262 373 226 344.5Q190 316 190 251Z"
+            transform="translate(85.752 0) scale(0.108 -0.108)"
           />
           <path
-            d="M306 -10Q176 -10 100.5 55.5Q25 121 25 250Q25 369 101.5 440.0Q178 511 303.0 511.0Q428 511 502.0 447.5Q576 384 576 268Q576 254 572 220H164Q167 161 198.0 135.5Q229 110 301 110Q366 110 393.5 126.5Q421 143 421 176V186H571V175Q571 93 498.0 41.5Q425 -10 306 -10ZM166 299H432Q429 349 397.5 371.5Q366 394 300.0 394.0Q234 394 202.5 371.0Q171 348 166 299Z"
-            transform="translate(158.2200 0.0000) scale(0.108000 -0.108000)"
+            d="M306 -10Q176 -10 100.5 55.5Q25 121 25 250Q25 369 101.5 440Q178 511 303 511Q428 511 502 447.5Q576 384 576 268Q576 254 572 220H164Q167 161 198 135.5Q229 110 301 110Q366 110 393.5 126.5Q421 143 421 176V186H571V175Q571 93 498 41.5Q425 -10 306 -10ZM166 299H432Q429 349 397.5 371.5Q366 394 300 394Q234 394 202.5 371Q171 348 166 299Z"
+            transform="translate(158.22 0) scale(0.108 -0.108)"
           />
           <path
-            d="M190 0H40V501H179V347H188Q199 417 249.5 464.0Q300 511 392 511Q491 511 542.5 455.5Q594 400 594 312V0H444V262Q444 323 415.5 349.5Q387 376 319 376Q249 376 219.5 347.0Q190 318 190 253Z"
-            transform="translate(225.1800 0.0000) scale(0.108000 -0.108000)"
+            d="M190 0H40V501H179V347H188Q199 417 249.5 464Q300 511 392 511Q491 511 542.5 455.5Q594 400 594 312V0H444V262Q444 323 415.5 349.5Q387 376 319 376Q249 376 219.5 347Q190 318 190 253Z"
+            transform="translate(225.18 0) scale(0.108 -0.108)"
           />
           <path
-            d="M383 -10Q218 -10 121.5 84.0Q25 178 25.0 335.0Q25 492 121.5 586.0Q218 680 383 680Q540 680 632.5 606.5Q725 533 725 406V391H558V406Q558 473 517.0 504.5Q476 536 386 536Q275 536 229.5 491.0Q184 446 184.0 335.0Q184 224 229.5 179.0Q275 134 386 134Q476 134 517.0 165.5Q558 197 558 264V279H725V264Q725 137 632.5 63.5Q540 -10 383 -10Z"
-            transform="translate(295.3800 0.0000) scale(0.108000 -0.108000)"
+            d="M383 -10Q218 -10 121.5 84Q25 178 25 335Q25 492 121.5 586Q218 680 383 680Q540 680 632.5 606.5Q725 533 725 406V391H558V406Q558 473 517 504.5Q476 536 386 536Q275 536 229.5 491Q184 446 184 335Q184 224 229.5 179Q275 134 386 134Q476 134 517 165.5Q558 197 558 264V279H725V264Q725 137 632.5 63.5Q540 -10 383 -10Z"
+            transform="translate(295.38 0) scale(0.108 -0.108)"
           />
+          <path d="M190 0H40V670H190Z" transform="translate(378.54 0) scale(0.108 -0.108)" />
           <path
-            d="M190 0H40V670H190Z"
-            transform="translate(378.5400 0.0000) scale(0.108000 -0.108000)"
-          />
-          <path
-            d="M194 -10Q113 -10 67.0 25.5Q21 61 21 124Q21 238 183 255L398 277V296Q398 344 374.0 361.5Q350 379 289 379Q231 379 206.5 361.5Q182 344 182 302V298H31V301Q31 395 104.0 453.0Q177 511 300 511Q422 511 484.0 453.0Q546 395 546 294V0H406V115H398Q380 56 328.0 23.0Q276 -10 194 -10ZM172 134Q172 96 237 96Q316 96 355.5 117.5Q395 139 398 191L224 171Q172 167 172 134Z"
-            transform="translate(405.4320 0.0000) scale(0.108000 -0.108000)"
+            d="M194 -10Q113 -10 67 25.5Q21 61 21 124Q21 238 183 255L398 277V296Q398 344 374 361.5Q350 379 289 379Q231 379 206.5 361.5Q182 344 182 302V298H31V301Q31 395 104 453Q177 511 300 511Q422 511 484 453Q546 395 546 294V0H406V115H398Q380 56 328 23Q276 -10 194 -10ZM172 134Q172 96 237 96Q316 96 355.5 117.5Q395 139 398 191L224 171Q172 167 172 134Z"
+            transform="translate(405.432 0) scale(0.108 -0.108)"
           />
           <path
             d="M324 0H137L0 501H155L214 272L235 116H245L285 287L361 501H554L629 287L669 116H679L701 272L759 501H912L770 0H583L497 241L460 379H449L411 241Z"
-            transform="translate(470.4480 0.0000) scale(0.108000 -0.108000)"
+            transform="translate(470.448 0) scale(0.108 -0.108)"
           />
         </g>
       </defs>
@@ -1683,7 +1695,7 @@
             <a
               id="openclaw-mount-help"
               class="mount-fallback__help"
-              href="https://docs.openclaw.ai/web/control-ui#blank-control-ui-page"
+              href="https://docs.openclaw.ai/web/control-ui/connect-and-pair#blank-control-ui-page"
               target="_blank"
               rel="noopener noreferrer"
               ><svg

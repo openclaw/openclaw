@@ -1,10 +1,14 @@
 import { resolveIntegerOption } from "@openclaw/normalization-core/number-coercion";
 import { sql } from "kysely";
-import { jsonArrayElements } from "../../infra/database-engine/json-values.js";
+import {
+  jsonArrayElements,
+  jsonObjectFieldsForScan,
+} from "../../infra/database-engine/json-values.js";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
 } from "../../infra/kysely-sync.js";
+import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import {
   readRecentSessionTranscriptMessageEventsFromProjection,
   readSessionTranscriptBoundedMessageTailPageFromProjection,
@@ -12,10 +16,10 @@ import {
 } from "./session-accessor.sqlite-active-events-read.js";
 import { withCurrentProjectionSnapshot } from "./session-accessor.sqlite-active-projection.js";
 import type {
-  SessionTranscriptVisibleMessageDeltaLimits,
   SessionTranscriptVisibleMessageDeltaResult,
   SessionTranscriptReadScope,
   TranscriptEvent,
+  VisibleMessageDeltaReadOptions,
 } from "./session-accessor.sqlite-contract.js";
 import {
   getActiveTranscriptKysely,
@@ -119,7 +123,7 @@ type VisibleDeltaRange = { kept: number[]; start: number };
 
 export function readSessionTranscriptVisibleMessageDeltaCore(
   scope: SessionTranscriptReadScope,
-  limits: SessionTranscriptVisibleMessageDeltaLimits = {},
+  limits: VisibleMessageDeltaReadOptions = {},
   options?: Parameters<typeof withCurrentProjectionSnapshot>[2],
 ): SessionTranscriptVisibleMessageDeltaResult {
   const { maxMessages, maxBytes, start } = normalizeVisibleDeltaLimits(limits);
@@ -197,6 +201,7 @@ export function readSessionTranscriptVisibleMessageDeltaCore(
         return reset(range.reason);
       }
       return readVisibleDeltaPage(projection, current, range, {
+        projection: limits.projection,
         endExclusive:
           transcriptFence?.beforeActiveMessagePosition ?? projection.state.activeMessageCount,
         maxBytes,
@@ -253,7 +258,12 @@ function readVisibleDeltaPage(
   projection: CurrentTranscriptProjection,
   cursor: VisibleMessageCursor,
   range: VisibleDeltaRange,
-  bounds: { endExclusive: number; maxBytes: number; maxMessages: number },
+  bounds: {
+    endExclusive: number;
+    maxBytes: number;
+    maxMessages: number;
+    projection?: VisibleMessageDeltaReadOptions["projection"];
+  },
 ): VisibleDeltaPage {
   const metadata = readVisibleDeltaMetadata(projection, range, bounds);
   let serializedBytes = 0;
@@ -281,6 +291,7 @@ function readVisibleDeltaPage(
           keptSelected.length === 0
             ? { start: range.start, endExclusive: lastMessagePosition + 1 }
             : { positions: selected.map((row) => row.message_position) },
+          bounds.projection,
         );
   const requiredBytes =
     selectedCount === 0 && metadata[0] ? metadata[0].serialized_bytes : undefined;
@@ -328,12 +339,34 @@ function readVisibleDeltaMetadata(
 function readVisibleDeltaPayload(
   projection: CurrentTranscriptProjection,
   selection: MessageRangeSelection,
+  purpose: VisibleMessageDeltaReadOptions["projection"],
 ): VisibleDeltaPage["events"] {
+  const rows = selectMessageRows(projection.database, projection.resolved.sessionId, selection);
+  const selected =
+    purpose === "touched-files" && !isPostgresSqlConnection(projection.database.db)
+      ? rows.where((eb) => {
+          const compressedToolResult = eb.and([
+            eb("event.event_json", "is", null),
+            eb("event.event_zstd", "is not", null),
+            eb("event.navigation_type", "=", "message"),
+            eb("event.navigation_valid", "=", 1),
+            eb("event.message_role", "=", "toolResult"),
+          ]);
+          const roles = jsonObjectFieldsForScan(
+            projection.database.db,
+            eb.fn.coalesce("event.navigation_json", eb.val("{}")),
+            { navigation: { message: { role: true } } },
+          );
+          return eb(
+            eb.case().when(compressedToolResult).then(roles).else("").end(),
+            "!=",
+            JSON.stringify({ navigation: { message: { role: "toolResult" } } }),
+          );
+        })
+      : rows;
   return executeSqliteQuerySync(
     projection.database.db,
-    selectMessagePayload(
-      selectMessageRows(projection.database, projection.resolved.sessionId, selection),
-    )
+    selectMessagePayload(selected)
       .leftJoin("session_transcript_active_events as parent_active", (join) =>
         join
           .onRef("parent_active.session_id", "=", "active.session_id")
@@ -355,7 +388,7 @@ function readVisibleDeltaPayload(
 
 export function readRecentSessionTranscriptMessageEvents(
   scope: SessionTranscriptReadScope,
-  options: { maxBytes: number; maxLines: number; maxMessages: number },
+  options: Parameters<typeof readRecentSessionTranscriptMessageEventsFromProjection>[1],
 ): SessionTranscriptMessageEventPage {
   return withCurrentProjectionSnapshot(scope, (projection) =>
     readRecentSessionTranscriptMessageEventsFromProjection(projection, options),

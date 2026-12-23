@@ -442,6 +442,13 @@ export function createPluginDoctorStateMigrationContext(params: {
     context.channelIngressQueues = buildChannelIngressQueueAccess(params.channelIngress);
   }
   if (params.trustedForDurableStores) {
+    const mutation = params.repairAuthority ?? params.channelIngress?.mutation;
+    if (mutation) {
+      context.runAgentWorker = async (agentId, operation) => {
+        const { runDoctorAgentWorker } = await import("./doctor-agent-worker.js");
+        await runDoctorAgentWorker(env, agentId, operation, () => mutation.assertCurrent());
+      };
+    }
     context.inspectCronJobs = async () => {
       params.repairAuthority?.assertCurrent();
       const { inspectCronJobsForDoctor } = await import("../commands/doctor/cron/store-repair.js");

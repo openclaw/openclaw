@@ -1,5 +1,7 @@
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import YAML from "yaml";
 import {
   createTransitiveManifestRiskReport,
   fetchNpmManifest,
@@ -110,6 +112,38 @@ describe("transitive-manifest-risk-report", () => {
       "`exact-package@2.0.0`: published 2026-05-11T23:00:00Z; workspace exclusion `exact-package@2.0.0`",
     );
   });
+
+  it("exempts controlled packages while retaining cooldowns for third-party and similarly named packages", async () => {
+    const workspace: { minimumReleaseAge: number; minimumReleaseAgeExclude: string[] } = YAML.parse(
+      readFileSync(new URL("../../pnpm-workspace.yaml", import.meta.url), "utf8"),
+    );
+    const internal = [
+      "@clawdbot/lobster",
+      "@openclaw/example",
+      "acpx",
+      "clawpdf",
+      "libopus-wasm",
+      "openclaw",
+      "rastermill",
+    ];
+    const external = ["@clawdbot/other", "acpx-other", "zod"];
+    const report = await createTransitiveManifestRiskReport({
+      packageVersions: [...internal, ...external].map((packageName) => ({
+        packageName,
+        version: "1.0.0",
+      })),
+      now,
+      minimumReleaseAgeMinutes: workspace.minimumReleaseAge,
+      minimumReleaseAgeExclude: workspace.minimumReleaseAgeExclude,
+      manifestLoader: async () => ({ publishedAt, manifest: {} }),
+    });
+
+    expect(report.workspaceExcludedFindings.map(({ packageName }) => packageName)).toEqual(
+      internal.toSorted(),
+    );
+    expect(report.findings.map(({ packageName }) => packageName)).toEqual(external.toSorted());
+  });
+
   it("fetches full npm packuments for the requested manifest version", async () => {
     const versionManifest = {
       dependencies: { exact: "1.2.3" },

@@ -12,6 +12,8 @@ import {
   InvalidDeliveryReceiptError,
   parseHandleEpoch,
   PipelineError,
+  ProtocolError,
+  signReceipt,
   type AuditStore,
   type GuardAdapter,
   type ReplayStore,
@@ -67,6 +69,10 @@ function rejectOutcome(outcome: ReefOutboundFailure, peer: string, id: string): 
       );
     case "unapproved":
       throw new ReefOutboundRejectedError(`Reef peer @${peer} is not approved with current keys`);
+    case "review-expired":
+      throw new ReefOutboundRejectedError(
+        "This approval no longer applies. Send the message again for a new review.",
+      );
     case "peer-changed":
       throw new ReefPeerTrustChangedError(peer);
     case "duplicate":
@@ -186,7 +192,6 @@ export class ReefMessageFlow {
     const common = {
       peer,
       peerKey,
-      deliveryKey: `${peerKey}:${id}`,
       audit: {
         head: 2,
         migration: 3,
@@ -203,6 +208,7 @@ export class ReefMessageFlow {
           input: {
             ...common,
             id,
+            resumeReview: context.messageId === undefined,
             from,
             body,
             senderSigningKeyLength,
@@ -237,7 +243,7 @@ export class ReefMessageFlow {
       ) {
         try {
           envelope = seal({
-            id,
+            id: prepared.binding.id,
             from,
             to: prepared.binding.to,
             body,
@@ -263,11 +269,13 @@ export class ReefMessageFlow {
         },
         {
           writeStores: envelope
-            ? [1, 2, 4]
+            ? prepared.afterApproval
+              ? [1, 2, 4, 5]
+              : [1, 2, 4]
             : !prepared.afterApproval && verdict.decision === "review"
               ? [2, 4, 5]
               : [2, 4],
-          watchStores: [0, 5],
+          watchStores: [0],
         },
       );
       recording.assertCurrent();
@@ -275,7 +283,7 @@ export class ReefMessageFlow {
         throw compositionFailure.error;
       }
       if (recording.value.kind !== "recorded") {
-        return rejectOutcome(recording.value, peer, id);
+        return rejectOutcome(recording.value, peer, prepared.binding.id);
       }
       if (!envelope) {
         throw new Error("Reef outbound state recorded without a sealed envelope");
@@ -287,7 +295,7 @@ export class ReefMessageFlow {
         recording.assertCurrent();
       });
       signal?.throwIfAborted();
-      return id;
+      return envelope.id;
     } finally {
       this.pendingOutbound.delete(pendingKey);
     }
@@ -514,7 +522,30 @@ export class ReefMessageFlow {
           "Reef replay state is at capacity; entry parked for retry",
         );
       }
-      throw error;
+      if (!isUndeliverable(error, envelope.ts)) {
+        throw error;
+      }
+      // Bounce mail that can never open so the sender learns and later mail keeps flowing.
+      const envelopeHash = sha256Hex(canonicalBytes(envelope));
+      const entry = await this.options.audit.appendEvent("inbox_undeliverable", {
+        id: envelope.id,
+        peer: relayPeer,
+        code: error.code,
+        envelopeHash,
+      });
+      const receipt = signReceipt(
+        {
+          id: envelope.id,
+          bodyHash: envelopeHash,
+          auditHead: entry.entryHash,
+          status: "rejected",
+          category: "undeliverable",
+        },
+        recipientSigningSecretKey,
+      );
+      await this.options.audit.appendEvent("receipt", { id: envelope.id, receipt });
+      await this.options.transport.acknowledge(relayPeer, envelope.id, receipt);
+      return;
     }
     if (!result.body || (await this.options.delivered.status(envelope.id)) === "delivered") {
       await this.options.transport.acknowledge(relayPeer, envelope.id, result.receipt);
@@ -578,6 +609,24 @@ function isParkedInboundPipelineError(error: PipelineError): boolean {
     error.verdict?.decision === "deny" &&
     error.verdict.category === "guard_failure"
   );
+}
+
+// Retrying cannot open these. Future-dated mail (clock skew) and replay races stay retryable.
+function isUndeliverable(error: unknown, ts: number): error is ProtocolError {
+  if (!(error instanceof ProtocolError)) {
+    return false;
+  }
+  switch (error.code) {
+    case "bad_signature":
+    case "wrong_recipient":
+    case "too_large":
+    case "malformed":
+      return true;
+    case "expired":
+      return ts * 1000 < Date.now();
+    default:
+      return false;
+  }
 }
 
 function isPluginStateCapacityError(error: unknown): boolean {

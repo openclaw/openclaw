@@ -5,6 +5,7 @@ import path from "node:path";
 import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { Type } from "typebox";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { parse as parseYaml } from "yaml";
 import { publicPluginSdkSubpaths } from "../../scripts/lib/plugin-sdk-entries.mjs";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { defineToolPlugin, getToolPluginMetadata } from "../plugin-sdk/tool-plugin.js";
@@ -719,7 +720,10 @@ describe("plugin authoring commands", () => {
     await expect(runPluginsInitCommand("Invalid_ID", opts)).rejects.toThrow("Feature plugin ids");
     expect(fs.existsSync(projectDir)).toBe(false);
     await runPluginsInitCommand("valid-feature", opts);
-    expect(readJson(projectDir, "openclaw.plugin.json").id).toBe("valid-feature");
+    expect(readJson(projectDir, "openclaw.plugin.json")).toMatchObject({
+      id: "valid-feature",
+      reload: { turnHandover: true },
+    });
   });
 
   it("finishes init with an absolute directory after the launch directory is removed", async () => {
@@ -732,6 +736,7 @@ describe("plugin authoring commands", () => {
 
     await runPluginsInitCommand("@acme/demo", { directory: projectDir });
     expect(readJson(projectDir, "package.json").name).toBe("@acme/openclaw-plugin-demo");
+    expect(readJson(projectDir, "openclaw.plugin.json").reload).toEqual({ turnHandover: true });
     expect(log).toHaveBeenCalledWith(`Created ${projectDir}`);
   });
 
@@ -780,6 +785,7 @@ describe("plugin authoring commands", () => {
       name: "Plugin Init Test",
       version: "0.1.0",
       providers: ["acme-plugin-init-test"],
+      reload: { turnHandover: true },
       setup: {
         providers: [{ id: "acme-plugin-init-test", envVars: ["ACME_PLUGIN_INIT_TEST_API_KEY"] }],
       },
@@ -803,15 +809,67 @@ describe("plugin authoring commands", () => {
     expect(readme).toContain("npm exec clawhub -- login");
     expect(readme).toContain("npm exec clawhub -- package publish .");
     expect(readme).toContain("npm exec clawhub -- package trusted-publisher set");
-
-    const workflow = readText(projectDir, ".github/workflows/clawhub-publish.yml");
-    expect(workflow).not.toContain("release:");
-    expect(workflow).not.toContain("secrets: inherit");
-    expect(workflow).toContain("workflow_dispatch:");
-    expect(workflow).toContain(
-      "openclaw/clawhub/.github/workflows/package-publish.yml@9d49df109d4ad3dc8a6ecf05d26b39f46d294721",
-    );
   });
+
+  it.each(["tool", "provider", "feature"])(
+    "prepares %s for ClawHub validation and publishing",
+    async (type) => {
+      const projectDir = path.join(tempDirs.make("openclaw-init-"), "demo");
+      const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+      await runPluginsInitCommand("demo", { directory: projectDir, type });
+      expect(log).toHaveBeenCalledTimes(1);
+      const pkg = readJson(projectDir, "package.json");
+      expect(pkg.files).toContain("assets/icon.png");
+      expect(pkg.devDependencies.clawhub).toBeTruthy();
+      expect(pkg.scripts.validate).toContain(
+        "clawhub package validate . --out .clawhub-validation",
+      );
+      if (type === "tool") {
+        expect(pkg.scripts.validate).toContain("npm run plugin:validate");
+        expect(pkg.scripts["plugin:validate"]).toContain(
+          "openclaw plugins validate --entry ./dist/index.js",
+        );
+      } else if (type === "feature") {
+        expect(pkg.scripts.validate).toContain("npm run build && openclaw plugins validate --json");
+        expect(readText(projectDir, "src/styles.d.ts")).toContain('declare module "*.css"');
+      }
+      const readme = readText(projectDir, "README.md");
+      for (const text of [
+        "assets/icon.png",
+        "512 KiB",
+        "npm run validate",
+        "npm pack",
+        "tar -tf",
+      ]) {
+        expect(readme).toContain(text);
+      }
+      const workflow = parseYaml(readText(projectDir, ".github/workflows/clawhub-publish.yml"));
+      expect(Object.keys(workflow.on)).toEqual(["workflow_dispatch"]);
+      expect(workflow.on.workflow_dispatch.inputs.dry_run).toMatchObject({
+        type: "boolean",
+        default: true,
+      });
+      const { pack, publish } = workflow.jobs;
+      expect(pack.permissions).toEqual({ contents: "read" });
+      expect(pack.steps).toContainEqual(expect.objectContaining({ run: "npm run build" }));
+      expect(pack.steps.at(-1).with.path).toBe("${{ runner.temp }}/plugin-package/*.tgz");
+      expect(pack.steps.at(-1).with.name).toBe("plugin-package");
+      expect(publish.uses).toMatch(
+        /^openclaw\/clawhub\/\.github\/workflows\/package-publish\.yml@[0-9a-f]{40}$/u,
+      );
+      expect(publish.needs).toBe("pack");
+      expect(publish.permissions).toEqual({
+        actions: "read",
+        contents: "read",
+        "id-token": "write",
+      });
+      expect(publish.secrets).toBeUndefined();
+      expect(publish.with).toEqual({
+        dry_run: "${{ inputs.dry_run }}",
+        package_artifact_name: pack.steps.at(-1).with.name,
+      });
+    },
+  );
 
   it.each([
     {

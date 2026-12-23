@@ -47,6 +47,7 @@ vi.mock("./providers/shared/guarded-json-api.js", async (importOriginal) => ({
   guardedJsonApiRequest: mocks.carrierRequest,
 }));
 
+// mock-isolation: Runtime wiring tests must not open the call store or start real call timers.
 vi.mock("./manager.js", () => ({
   CallManager: class {
     initialize = mocks.managerInitialize;
@@ -495,6 +496,7 @@ describe("createVoiceCallRuntime lifecycle", () => {
     expect(consultParams).toMatchObject({
       agentId: "support",
       sessionKey: "agent:support:voice:15550009999",
+      toolPolicyCeilingSessionKey: "agent:main:discord:channel:general",
       messageProvider: "voice",
       lane: "voice",
       senderIsOwner: false,
@@ -532,19 +534,139 @@ describe("createVoiceCallRuntime lifecycle", () => {
     );
   });
 
+  it("reuses the routed agent's pinned session across inbound realtime calls", async () => {
+    const sessionKey = "agent:support:phone-desk";
+    const sessionId = "phone-desk-session";
+    const runAgentTurn = answeringAgent("Answer.");
+    const config = createRealtimeConfig(
+      { inboundConsultSessionKey: sessionKey },
+      {
+        agentId: "main",
+        sessionScope: "per-call",
+        numbers: { "+15550009999": { agentId: "support" } },
+      },
+    );
+    const handler = await startConsult(
+      config,
+      createConsultRuntime(runAgentTurn, { [sessionKey]: { sessionId, updatedAt: 1 } }),
+      { agents: { entries: { main: {}, support: {} } } },
+    );
+
+    for (const callId of ["call-1", "call-2"]) {
+      setConsultCall({
+        callId,
+        agentId: "support",
+        sessionKey: `agent:support:voice:call:${callId}`,
+      });
+      await expect(handler({ question: "What's next?" }, callId, {})).resolves.toEqual({
+        text: "Answer.",
+      });
+    }
+
+    expect(
+      runAgentTurn.mock.calls.map(([params]) => [
+        params.agentId,
+        params.sessionKey,
+        params.sessionId,
+      ]),
+    ).toEqual([
+      ["support", sessionKey, sessionId],
+      ["support", sessionKey, sessionId],
+    ]);
+    expect(mocks.resolveRealtimeFastContextConsult).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: "missing", key: "agent:main:phone-desk", archived: false },
+    { label: "archived", key: "agent:main:phone-desk", archived: true },
+    { label: "cross-agent", key: "agent:other:phone-desk", archived: false },
+  ])(
+    "does not dispatch or create for a $label inbound consult pin",
+    async ({ label, key, archived }) => {
+      setConsultCall();
+      const runAgentTurn = answeringAgent("Do not dispatch.");
+      const sessionStore = archived
+        ? { [key]: { sessionId: "old-session", updatedAt: 1, archivedAt: 1 } }
+        : {};
+      const agentRuntime = createConsultRuntime(runAgentTurn, sessionStore);
+      const handler = await startConsult(
+        createRealtimeConfig({ inboundConsultSessionKey: key }),
+        agentRuntime,
+      );
+      const consult = handler({ question: "What's next?" }, "call-1", {});
+      if (archived) {
+        await expect(consult).rejects.toThrow("is archived");
+      } else {
+        await expect(consult).resolves.toEqual({
+          error:
+            label === "missing"
+              ? "The configured inbound consult session no longer exists."
+              : "The configured inbound consult session is not eligible.",
+        });
+      }
+      expect(mocks.resolveRealtimeFastContextConsult).not.toHaveBeenCalled();
+      expect(runAgentTurn).not.toHaveBeenCalled();
+      expect(agentRuntime.session.prepareSessionEntryPatch).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not recreate a pinned session deleted before the consult starts", async () => {
+    setConsultCall();
+    const runAgentTurn = answeringAgent("Do not dispatch.");
+    const agentRuntime = createConsultRuntime(runAgentTurn);
+    agentRuntime.session.getSessionEntryAsync.mockResolvedValueOnce({
+      sessionId: "deleted-session",
+      updatedAt: 1,
+    });
+    const handler = await startConsult(
+      createRealtimeConfig({ inboundConsultSessionKey: "agent:main:phone-desk" }),
+      agentRuntime,
+    );
+
+    await expect(handler({ question: "What's next?" }, "call-1", {})).rejects.toThrow(
+      "was deleted while starting work",
+    );
+    expect(agentRuntime.session.prepareSessionEntryPatch).not.toHaveBeenCalled();
+    expect(runAgentTurn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { direction: "inbound", metadata: { callbackOfCallId: "prior-call" } },
+    { direction: "outbound", metadata: {} },
+  ])("ignores the inbound consult pin for $direction callbacks or outbound calls", async (call) => {
+    const inheritedKey = "agent:main:voice:existing";
+    setConsultCall({ ...call, sessionKey: inheritedKey });
+    const runAgentTurn = answeringAgent("Answer.");
+    const handler = await startConsult(
+      createRealtimeConfig({ inboundConsultSessionKey: "agent:main:missing" }),
+      createConsultRuntime(runAgentTurn),
+    );
+    await expect(handler({ question: "What's next?" }, "call-1", {})).resolves.toEqual({
+      text: "Answer.",
+    });
+    expect(consultParamsFrom(runAgentTurn).sessionKey).toBe(inheritedKey);
+  });
+
   it.each([
     { direction: "inbound", senderId: "+15550001234" },
     { direction: "outbound", senderId: "+15550009999" },
-  ])("runs a $direction consult as the remote party's turn", async ({ direction, senderId }) => {
+  ])("keeps the $direction number on a guest turn", async ({ direction, senderId }) => {
     const runAgentTurn = answeringAgent("Answer.");
     setConsultCall({ direction });
 
-    const handler = await startConsult(createRealtimeConfig(), createConsultRuntime(runAgentTurn));
+    const handler = await startConsult(
+      createRealtimeConfig({ toolPolicy: "owner" }, { inboundPolicy: "open" }),
+      createConsultRuntime(runAgentTurn),
+      { commands: { ownerAllowFrom: [senderId] } },
+    );
 
     await expect(handler({ question: "Who is this?" }, "call-1", {})).resolves.toEqual({
       text: "Answer.",
     });
-    expect(consultParamsFrom(runAgentTurn).runContext).toMatchObject({ senderId });
+    expect(consultParamsFrom(runAgentTurn)).toMatchObject({
+      runContext: { senderId },
+      senderIsOwner: false,
+    });
   });
 
   it("applies an explicit responseModel as the consult turn's model override", async () => {

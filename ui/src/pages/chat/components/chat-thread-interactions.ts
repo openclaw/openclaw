@@ -41,7 +41,11 @@ import { resetChatThreadState } from "../chat-thread.ts";
 import type { ChatTranscriptMetadata } from "../chat-transcript-metadata.ts";
 import type { ChatTypingActorView, ChatTypingOverflow } from "../chat-typing-presence.ts";
 import type { RealtimeTalkConversationEntry } from "../talk/conversation-state.ts";
-import type { CompactionStatus, RunOutputUsage } from "../tool-stream-contract.ts";
+import type {
+  ChatContextHandoff,
+  CompactionStatus,
+  RunOutputUsage,
+} from "../tool-stream-contract.ts";
 import type { createAsyncQuestionPresentation } from "./chat-async-question.ts";
 import type { ChatCommentPinsHandle } from "./chat-comment-pins.tsx";
 import { resolveChatContextCopy, usesNativeContextMenu } from "./chat-context-copy.ts";
@@ -164,6 +168,7 @@ export type ChatThreadProps = Omit<
     toolMessages: unknown[];
     toolMessageSource?: ChatToolMessageSource;
     guardianNotices?: ChatGuardianNotice[];
+    contextHandoff?: ChatContextHandoff | null;
     historyState?: ChatState;
     streamSegments: ChatStreamSegment[];
     reasoning?: import("../tool-stream-contract.ts").ChatReasoning | null;
@@ -182,6 +187,7 @@ export type ChatThreadProps = Omit<
     persistCommentary?: boolean;
     runWorking?: boolean;
     runFinalizing?: boolean;
+    runFinishing?: boolean;
     startupLabel?: string;
     fallbackModel?: string;
     fallbackWaiting?: boolean;
@@ -189,7 +195,12 @@ export type ChatThreadProps = Omit<
     onRetryRun?: (runId: string) => void;
     retryTimer?: {
       runId?: string;
-      schedule: (runId: string, resetAt: number, retry: () => void) => void;
+      prepare: (
+        runId: string,
+        resetAt: number,
+        retry: () => void,
+        automatic?: boolean,
+      ) => (() => void) | undefined;
       cancel: () => void;
     };
     onChooseRunFailureModel?: (runId: string) => void;
@@ -261,6 +272,7 @@ type TranscriptInteractionProps = Pick<
   | "onForkMessage"
   | "onFocusComposer"
   | "onAddToChat"
+  | "applicationContext"
   | "resolveHomeAgentSelection"
   | "onCompanionSelection"
   | "onNewSessionSelection"
@@ -500,11 +512,13 @@ export function handleTranscriptPointerUp(
     return;
   }
   const sourceNode = event.currentTarget instanceof Node ? event.currentTarget : null;
+  const dockedHome = props.resolveHomeAgentSelection?.(sourceNode);
   handleChatSelectionPointerUp(event, {
     paneId: props.paneId,
     onAddToChat: props.onAddToChat,
-    onAddToHomeAgent: props.resolveHomeAgentSelection?.(sourceNode),
-    onAskSideChat: (selection, anchorRect) => props.onCompanionSelection?.(selection, anchorRect),
+    onAddToHomeAgent: dockedHome,
+    applicationContext: props.applicationContext,
+    onAskSideChat: dockedHome ? undefined : props.onCompanionSelection,
     onAskNewSession: (selection) => props.onNewSessionSelection?.(selection),
   });
 }

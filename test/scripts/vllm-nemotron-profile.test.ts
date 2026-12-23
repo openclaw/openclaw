@@ -1,8 +1,11 @@
 import { createAssistantMessageEventStream } from "@openclaw/ai/event-stream";
 import { beforeAll, describe, expect, it } from "vitest";
-import { resolveInitialThinkLevel } from "../../src/agents/embedded-agent-runner/run/runtime-resolution.js";
+import { resolveAttemptThinkLevel } from "../../src/agents/embedded-agent-runner/run/runtime-resolution.js";
 import { prepareCandidateModelProfile } from "../../src/agents/model-profile-selection.js";
-import { prepareThinkingProfileFixture } from "../../src/agents/model-profile-thinking.test-support.js";
+import {
+  prepareThinkingAttemptFixture,
+  prepareThinkingProfileFixture,
+} from "../../src/agents/model-profile-thinking.test-support.js";
 import type { PreparedCandidateModelProfile } from "../../src/agents/model-profile.types.js";
 import { makeProviderModelFixture } from "../../src/agents/test-helpers/provider-model-fixture.js";
 import {
@@ -13,6 +16,7 @@ import {
 import type { StreamFn } from "../../src/llm/types.js";
 import type { ProviderRuntimeModel } from "../../src/plugins/provider-runtime-model.types.js";
 import { registerSingleProviderPlugin } from "../../src/test-utils/plugin-registration.js";
+import { expectedThinking } from "../helpers/expected-thinking-selection.js";
 import { loadBundledProviderPlugin } from "../helpers/media-generation/bundled-provider-builders.js";
 
 const model: ProviderRuntimeModel = makeProviderModelFixture<"openai-completions">({
@@ -118,16 +122,18 @@ describe("vLLM Nemotron Super thinking", () => {
       ...input,
       preparedModelProfile: prepareThinkingProfileFixture({ ...route(), level: "low" }),
     };
-    const level = resolveInitialThinkLevel(alternate);
+    const level = resolveAttemptThinkLevel(prepareThinkingAttemptFixture(alternate));
     expect(level).toBe("low");
     expect(payload(model, level)).toStrictEqual({});
 
     const config = { agents: { defaults: { thinkingDefault: "off" } } } as const;
     for (const disabledLevel of [
-      resolveInitialThinkLevel(input),
-      resolveInitialThinkLevel({ ...input, preparedModelProfile: prepare() }),
-      resolveInitialThinkLevel({ ...alternate, requested: "off" }),
-      resolveInitialThinkLevel({ ...alternate, config }),
+      resolveAttemptThinkLevel(prepareThinkingAttemptFixture(input)),
+      resolveAttemptThinkLevel(
+        prepareThinkingAttemptFixture({ ...input, preparedModelProfile: prepare() }),
+      ),
+      resolveAttemptThinkLevel(prepareThinkingAttemptFixture({ ...alternate, requested: "off" })),
+      resolveAttemptThinkLevel(prepareThinkingAttemptFixture({ ...alternate, config })),
     ]) {
       expect(disabledLevel).toBe("off");
       expect(payload(model, disabledLevel)).toStrictEqual({ chat_template_kwargs: disabled });
@@ -146,11 +152,7 @@ describe("vLLM Nemotron Super thinking", () => {
     for (const level of ["off", "low", "high"] as const) {
       expect(select(model, prepare(), level)).toStrictEqual(select(model, undefined, level));
     }
-    expect(select(model, prepare(), "high")).toStrictEqual({
-      requestedLevel: "high",
-      level: "low",
-      supported: false,
-    });
+    expect(select(model, prepare(), "high")).toStrictEqual(expectedThinking("high", "low", false));
     const offDisabled = { ...model, thinkingLevelMap: { off: null } };
     expect(select(offDisabled)).toStrictEqual(low);
     expect(select(offDisabled, prepare(offDisabled))).toStrictEqual(low);
@@ -197,6 +199,25 @@ describe("vLLM Nemotron Super thinking", () => {
     expect(select(candidate, alternate)).toStrictEqual(previous);
     expect(payload(candidate, selected.level)).toStrictEqual(payload(candidate, previous.level));
   });
+
+  it.each(["nemotron-3_super_fp8", "nemotron-3_super-fp8", "nvidia/Nemotron-3_Nano_FP4"])(
+    "keeps binary thinking for the precision suffix in %s",
+    (id) => {
+      const candidate = { ...model, id };
+      const prepared = prepare(candidate);
+      expect(prepared.modelProfile.resolved.profileId).toBe("openclaw/base");
+      expect(select(candidate, prepared)).toStrictEqual(off);
+      expect(payload(candidate, "off")).toStrictEqual({ chat_template_kwargs: disabled });
+      expect(payload(candidate, "low")).toStrictEqual({});
+    },
+  );
+
+  it.each(["nemotron-30_super_fp8", "nemotron-3_superficial_fp4", "nemotron-3_super_fp82"])(
+    "does not treat a partial name as a binary model: %s",
+    (id) => {
+      expect(payload({ ...model, id }, "off")).toStrictEqual({});
+    },
+  );
 
   it("rejects runtime and prepared identity mismatches", () => {
     expect(prepare(model, "native").modelProfile.resolved.profileId).toBe("openclaw/base");

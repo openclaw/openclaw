@@ -174,6 +174,28 @@ function resolveRenderedSkillsPrompt(systemPrompt: string, skillsPrompt: string)
   return "";
 }
 
+export function measureSystemPromptText(
+  systemPrompt: string,
+  skillsPrompt: string,
+): Pick<SessionSystemPromptReport, "systemPrompt" | "skills"> {
+  const systemPromptChars = systemPrompt.length;
+  const projectContextChars = measureRenderedProjectContextChars(systemPrompt);
+  const renderedSkills = resolveRenderedSkillsPrompt(systemPrompt, skillsPrompt);
+  return {
+    systemPrompt: {
+      chars: systemPromptChars,
+      hash: sha256Hex(systemPrompt),
+      projectContextChars,
+      nonProjectContextChars: Math.max(0, systemPromptChars - projectContextChars),
+    },
+    skills: {
+      promptChars: renderedSkills.length,
+      hash: sha256Hex(renderedSkills),
+      entries: parseSkillBlocks(renderedSkills),
+    },
+  };
+}
+
 export function buildSystemPromptReport(params: {
   source: SessionSystemPromptReport["source"];
   generatedAt: number;
@@ -194,12 +216,9 @@ export function buildSystemPromptReport(params: {
   catalogEntries?: readonly ToolSearchCatalogEntry[];
   currentTurn?: SessionSystemPromptReport["currentTurn"];
 }): SessionSystemPromptReport {
-  const systemPromptChars = params.systemPrompt.length;
-  const projectContextChars = measureRenderedProjectContextChars(params.systemPrompt);
+  const measured = measureSystemPromptText(params.systemPrompt, params.skillsPrompt);
   const toolsEntries = buildToolsEntries(params.tools, params.catalogEntries);
   const toolsSchemaChars = toolsEntries.reduce((sum, t) => sum + (t.schemaChars ?? 0), 0);
-  const skillsPrompt = resolveRenderedSkillsPrompt(params.systemPrompt, params.skillsPrompt);
-  const skillsEntries = parseSkillBlocks(skillsPrompt);
 
   return {
     source: params.source,
@@ -216,19 +235,10 @@ export function buildSystemPromptReport(params: {
     bootstrapTotalMaxChars: params.bootstrapTotalMaxChars,
     ...(params.bootstrapTruncation ? { bootstrapTruncation: params.bootstrapTruncation } : {}),
     sandbox: params.sandbox,
-    systemPrompt: {
-      chars: systemPromptChars,
-      hash: sha256Hex(params.systemPrompt),
-      projectContextChars,
-      nonProjectContextChars: Math.max(0, systemPromptChars - projectContextChars),
-    },
+    systemPrompt: measured.systemPrompt,
     ...(params.currentTurn ? { currentTurn: params.currentTurn } : {}),
     injectedWorkspaceFiles: params.injectedWorkspaceFiles,
-    skills: {
-      promptChars: skillsPrompt.length,
-      hash: sha256Hex(skillsPrompt),
-      entries: skillsEntries,
-    },
+    skills: measured.skills,
     tools: {
       listChars: 0,
       schemaChars: toolsSchemaChars,

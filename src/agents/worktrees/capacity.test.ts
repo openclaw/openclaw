@@ -12,6 +12,7 @@ import * as gitExec from "../../infra/git-exec.js";
 import { withLocalOnlyGit } from "../../infra/git-transport-policy.js";
 import * as execRunner from "../../process/exec-runner.js";
 import * as commandExec from "../../process/exec.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { resolveWorktreeBase as resolveBase } from "./base-ref.js";
 import { estimateWorktreeCheckoutTransitionBytes, estimateWorktreeGitBytes } from "./capacity.js";
 import { git, initializeGitFixture } from "./git-fixture.test-support.js";
@@ -21,10 +22,7 @@ import { hydrateCommitObjects } from "./object-hydration.js";
 describe("worktree Git size estimates", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreMocksAndEnvs);
 
   async function expectMissing(clone: string, objects: string[]) {
     for (const object of objects) {

@@ -31,6 +31,7 @@ import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { withEnvAsync } from "../../test-utils/env.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { observeMediaGenerationSettlement } from "../media-generation-activity.observer.test-support.js";
 import {
   admitMediaHandle,
@@ -393,8 +394,7 @@ describe.each(["image", "music", "video"] as const)(
     }[kind];
     it("waits for the captured workspace before reading a generation reference", async () => {
       const fixture = createNativeFixture(kind, true);
-      const waiting = createDeferredCore();
-      const ready = createDeferredCore();
+      const gate = createEnteredGate();
       await fixture.withEnvironment(async () => {
         const first = await acquirePluginRegistryForInspection({ config: fixture.config });
         const prepared = await prepareSnapshot(fixture, first.registry);
@@ -411,8 +411,7 @@ describe.each(["image", "music", "video"] as const)(
           {
             sessionKey,
             waitUntilReady: () => {
-              waiting.resolve();
-              return ready.promise;
+              return gate.hold();
             },
             assertCurrent: () => {},
           },
@@ -430,11 +429,7 @@ describe.each(["image", "music", "video"] as const)(
           image: referencePath,
         });
         try {
-          await awaitGateBeforeSettlement(
-            waiting.promise,
-            outcome,
-            "Media preflight finished before workspace readiness",
-          );
+          await gate.waitForEntry(outcome, "Media preflight finished before workspace readiness");
           expect(readReference).not.toHaveBeenCalled();
           expect(createTask).not.toHaveBeenCalled();
           const inline = await tool!.execute("inline-reference", {
@@ -443,7 +438,7 @@ describe.each(["image", "music", "video"] as const)(
           });
           expect(inline.details).toMatchObject({ status: "started" });
           fs.writeFileSync(referencePath, png);
-          ready.resolve();
+          gate.release();
           expect((await outcome).details).toMatchObject({ status: "started" });
           expect(readReference).toHaveBeenCalledOnce();
           expect(createTask).toHaveBeenCalledTimes(2);
@@ -455,7 +450,7 @@ describe.each(["image", "music", "video"] as const)(
           expect(fixture.connections[0]!.generated).toBe(2);
           expect(failed).not.toHaveBeenCalled();
         } finally {
-          ready.resolve();
+          gate.release();
           await outcome.catch(() => {});
           fixture.resumeProvider.resolve();
           fixture.resumeGeneration.resolve();
@@ -509,8 +504,7 @@ describe.each(["image", "music", "video"] as const)(
       "refuses generation when the prepared owner releases during %s",
       async (pause) => {
         const fixture = createNativeFixture(kind, true);
-        const preflightPaused = createDeferredCore();
-        const resumePreflight = createDeferredCore();
+        const preflightGate = createEnteredGate();
         await fixture.withEnvironment(async () => {
           const first = await acquirePluginRegistryForInspection({ config: fixture.config });
           const referencePath = path.join(fixture.dir, "reference.png");
@@ -531,8 +525,7 @@ describe.each(["image", "music", "video"] as const)(
             .spyOn(webMedia, "loadWebMedia")
             .mockImplementation(async (...args) => {
               if (pause === "reference loading") {
-                preflightPaused.resolve();
-                await resumePreflight.promise;
+                await preflightGate.hold();
               }
               return loadReference(...args);
             });
@@ -546,8 +539,7 @@ describe.each(["image", "music", "video"] as const)(
           vi.spyOn(taskRuntime, lookup[kind]).mockImplementation(async (ownerKey, options) => {
             const tasks = await readTasks(ownerKey, options);
             if (pause !== "reference loading" && ++lookups === 1) {
-              preflightPaused.resolve();
-              await resumePreflight.promise;
+              await preflightGate.hold();
             }
             return tasks;
           });
@@ -572,14 +564,10 @@ describe.each(["image", "music", "video"] as const)(
               (error: unknown) => ({ value: undefined, error }),
             );
           try {
-            await awaitGateBeforeSettlement(
-              preflightPaused.promise,
-              outcome,
-              `Media preflight settled before ${pause}`,
-            );
+            await preflightGate.waitForEntry(outcome, `Media preflight settled before ${pause}`);
             await first.release();
             await prepared.release();
-            resumePreflight.resolve();
+            preflightGate.release();
             const result = await outcome;
             expect(result.error).toBeInstanceOf(Error);
             expect(result.value).toBeUndefined();
@@ -592,7 +580,7 @@ describe.each(["image", "music", "video"] as const)(
             expect(fixture.connections[0]!.database.isOpen).toBe(false);
             expect(fixture.connections[0]!.disposals).toBe(1);
           } finally {
-            resumePreflight.resolve();
+            preflightGate.release();
             await outcome;
             await first.release();
             await prepared.release();
@@ -612,10 +600,8 @@ describe.each(["image", "music", "video"] as const)(
         phase === "rollback" ? 2 : 1,
         phase === "lookup",
       );
-      const saveStarted = createDeferredCore();
-      const resumeSave = createDeferredCore();
-      const rollbackStarted = createDeferredCore();
-      const resumeRollback = createDeferredCore();
+      const saveGate = createEnteredGate();
+      const rollbackGate = createEnteredGate();
       let completion: Promise<void> | undefined;
       await fixture.withEnvironment(async () => {
         const first = await acquirePluginRegistryForInspection({ config: fixture.config });
@@ -637,15 +623,13 @@ describe.each(["image", "music", "video"] as const)(
             if (phase === "rollback" && saveCalls === (kind === "video" ? 2 : 1)) {
               throw new Error("synthetic first media persistence failure");
             }
-            saveStarted.resolve();
-            await resumeSave.promise;
+            await saveGate.hold();
             const saved = await save(...args);
             savedPath = saved.path;
             return saved;
           });
           vi.spyOn(mediaStore, "deleteMediaBuffer").mockImplementation(async (...args) => {
-            rollbackStarted.resolve();
-            await resumeRollback.promise;
+            await rollbackGate.hold();
             return remove(...args);
           });
           const tool = createTool({
@@ -692,8 +676,7 @@ describe.each(["image", "music", "video"] as const)(
             "Media task settled without invoking its prepared provider",
           );
           fixture.resumeGeneration.resolve();
-          await awaitGateBeforeSettlement(
-            saveStarted.promise,
+          await saveGate.waitForEntry(
             completion,
             "Media task settled before persisting its output",
           );
@@ -704,16 +687,16 @@ describe.each(["image", "music", "video"] as const)(
           expect(connection.database.isOpen).toBe(true);
           expect(connection.disposals).toBe(0);
           expect(fixture.connections[1]!.generated).toBe(0);
-          resumeSave.resolve();
+          saveGate.release();
           if (phase === "rollback") {
-            await rollbackStarted.promise;
+            await rollbackGate.entered;
             if (kind === "video") {
               await first.release();
               await prepared.release();
             }
             expect(connection.database.isOpen).toBe(true);
             expect(savedPath && fs.existsSync(savedPath)).toBe(true);
-            resumeRollback.resolve();
+            rollbackGate.release();
           }
           await completion;
           expect(connection.generated).toBe(1);
@@ -740,8 +723,8 @@ describe.each(["image", "music", "video"] as const)(
           fixture.resumeLookup.resolve();
           fixture.resumeProvider.resolve();
           fixture.resumeGeneration.resolve();
-          resumeSave.resolve();
-          resumeRollback.resolve();
+          saveGate.release();
+          rollbackGate.release();
           await completion;
           await first.release();
           await prepared?.release();

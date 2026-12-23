@@ -14,6 +14,7 @@ import {
 import { DatabasePortError } from "../infra/database-engine/port-command.worker.js";
 import type { PortVerification } from "../infra/database-engine/port.worker.js";
 import type { PostgresPlannerStatistics } from "../infra/database-engine/postgres-planner-statistics.js";
+import { postgresStoreNamespace } from "../infra/database-engine/postgres-schema.js";
 import {
   resolveDatabaseFamilyEngines,
   listDatabaseEngineStores,
@@ -275,6 +276,20 @@ export function finalize(ctx: Context, outcome: "ported" | "rolled-back") {
   }
   for (const [index, target] of current.targets.entries()) {
     const sharedPath = livePath(target);
+    if (
+      outcome === "ported" &&
+      target.original.engine === "sqlite" &&
+      target.intended.engine === "postgres" &&
+      ctx.engineSelection.postgres &&
+      target.intended.namespace ===
+        postgresStoreNamespace(ctx.engineSelection.postgres.schemaPrefix, "agent", target.storeId)
+    ) {
+      const logs = sharedPath + ".trajectories";
+      if (fs.existsSync(logs)) {
+        ctx.assertCurrent();
+        fs.renameSync(logs, logs + ".before-port-" + current.operationId);
+      }
+    }
     const binding =
       current.artifacts.find(
         (artifact) =>

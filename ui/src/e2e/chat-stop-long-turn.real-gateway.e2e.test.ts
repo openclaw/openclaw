@@ -13,6 +13,7 @@ import {
   createBackgroundWorkInstance,
   observeBackgroundWorkRpc,
 } from "./background-work.real-gateway.test-support.ts";
+import { startChatGatewayServer } from "./chat-gateway-server.test-support.ts";
 import { assertServedUi, chatControls, pairFixture } from "./chat-lifecycle.test-support.ts";
 import { callGateway } from "./chat-real-gateway.test-support.ts";
 import {
@@ -127,20 +128,12 @@ const suite = createControlUiE2eSuite({
   async startServer() {
     await fs.access("dist/control-ui/index.html");
     provider = await startLongTurnProvider();
-    const cleanup = () =>
-      runQaGatewayFixture(
-        () => instance?.cleanup(),
-        () => provider.stop(),
-      );
-    try {
-      instance = await createBackgroundWorkInstance(provider.port);
-      await instance.startGateway();
-      return { baseUrl: `http://127.0.0.1:${instance.port}/`, close: cleanup };
-    } catch (error) {
-      return runQaGatewayFixture(async () => {
-        throw error;
-      }, cleanup);
-    }
+    const server = await startChatGatewayServer(
+      () => createBackgroundWorkInstance(provider.port),
+      [() => provider.stop()],
+    );
+    instance = server.instance;
+    return server;
   },
 });
 

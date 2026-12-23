@@ -6,6 +6,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { forceFreePortAndWait } from "../cli/ports.js";
 import { setLoggerOverride } from "../logging/logger.js";
 import { loggingState } from "../logging/state.js";
+import { restoreAndResetMocks } from "../test-utils/mock-cleanup.js";
 import {
   createDiagnosticFixtureRouting,
   diagnosticCanaries,
@@ -41,10 +42,7 @@ vi.mock("../process/supervisor/darwin-process-command.js", () => ({
   readDarwinProcessCommand: mocks.darwinCommand,
 }));
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.resetAllMocks();
-});
+afterEach(restoreAndResetMocks);
 
 function lockRecord(root: string, extra: { pid?: number; port?: number; startTime?: number } = {}) {
   return JSON.stringify({

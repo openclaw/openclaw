@@ -131,7 +131,7 @@ async function completeMirroredTurn(
   harness.requests.length = 0;
 }
 
-it("releases completed Codex transcript histories while tool metadata is still reachable", async () => {
+it("releases completed Codex transcript histories while late hooks and tool metadata remain reachable", async () => {
   let session = -1;
   let turn = 0;
   const harness = createStartedThreadHarness(
@@ -158,12 +158,12 @@ it("releases completed Codex transcript histories while tool metadata is still r
         await completeMirroredTurn(harness, session, turn);
       }
     }
-    await nativeHookRelayUnregisterQueue.flush();
-    await harness.client.closeAndWait();
     expect(histories).toHaveLength(sessionCount * turnsPerSession);
     expect(markers.size).toBe(histories.length);
     await expectCollected(...histories.flatMap(({ array, firstMessage }) => [array, firstMessage]));
   } finally {
+    await nativeHookRelayUnregisterQueue.flush();
+    await harness.client.closeAndWait();
     histories.length = 0;
     markers.clear();
   }

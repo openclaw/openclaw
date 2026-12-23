@@ -68,7 +68,7 @@ export async function doctorCommand(
   if (options?.sessionSqlite) {
     const sessionSqliteMode = options.sessionSqlite;
     const { countBlockingSessionSqliteIssues } = await import("./doctor-session-sqlite-types.js");
-    const { resolveStrictDoctorSessionSqliteAgentId } =
+    const { resolveStrictDoctorSessionSqliteAgentId, resolveStrictDoctorSessionSqliteStorePath } =
       await import("./doctor-session-sqlite-targets.js");
     const { isDestructiveDoctorSessionSqliteMode, withDoctorSqliteMaintenanceLock } =
       await import("./doctor-sqlite-maintenance-lock.js");
@@ -76,10 +76,21 @@ export async function doctorCommand(
       await import("./doctor-session-sqlite.js");
     const { withArtifactPreservingStateReads } =
       await import("../state/openclaw-state-db-readonly.js");
+    let store: string | undefined;
+    try {
+      store = resolveStrictDoctorSessionSqliteStorePath(options.sessionSqliteStore);
+    } catch (error) {
+      if (!options.json) {
+        throw error;
+      }
+      const { formatCliJsonFailure } = await import("../cli/failure-output.js");
+      writeRuntimeJson(outputRuntime, formatCliJsonFailure(error));
+      exitCliAfterOutput(outputRuntime, 1);
+    }
     const sessionSqliteOptions: DoctorSessionSqliteOptions = {
       mode: sessionSqliteMode,
       integrityCheck: options.integrityCheck,
-      ...(options.sessionSqliteStore ? { store: options.sessionSqliteStore } : {}),
+      ...(store !== undefined ? { store } : {}),
       ...(options.sessionSqliteAgent !== undefined ? { agent: options.sessionSqliteAgent } : {}),
       ...(options.sessionSqliteAllAgents ? { allAgents: true } : {}),
     };
@@ -93,7 +104,7 @@ export async function doctorCommand(
         ? await withDoctorSqliteMaintenanceLock({
             env: process.env,
             operation: `session SQLite ${sessionSqliteMode}`,
-            ...(options.sessionSqliteStore
+            ...(store !== undefined
               ? {
                   protectedPaths:
                     await resolveExplicitSessionSqliteMaintenancePaths(sessionSqliteOptions),

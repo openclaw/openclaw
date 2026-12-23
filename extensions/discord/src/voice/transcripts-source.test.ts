@@ -122,7 +122,7 @@ describe("discordVoiceTranscriptsSourceProvider", () => {
               voice: { enabled: true },
               groupPolicy: "allowlist",
               guilds: {
-                "guild-one": { channels: { "*": { users: ["discord:u-owner"] } } },
+                g1: { channels: { "*": { users: ["discord:u-owner"] } } },
               },
             },
           },

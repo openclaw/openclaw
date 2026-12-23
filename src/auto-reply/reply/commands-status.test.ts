@@ -5,13 +5,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { normalizeTestText } from "../../../test/helpers/normalize-text.js";
 import { saveAuthProfileStore } from "../../agents/auth-profiles/store-runtime.js";
 import type { AuthProfileCredential } from "../../agents/auth-profiles/types.js";
-import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-support.js";
+import {
+  createClaudeCliBackends,
+  testing as cliBackendsTesting,
+} from "../../agents/cli-backends.test-support.js";
 import { clearAgentHarnesses, registerAgentHarness } from "../../agents/harness/registry.js";
 import type { AgentHarness } from "../../agents/harness/types.js";
 import {
   seedSubagentRunForReadTest,
   resetSubagentRegistryForTests,
 } from "../../agents/subagents/registry/subagent-registry.test-helpers.js";
+import { withActiveStatusModelIdentity } from "../../agents/tools/session-status-model.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -20,9 +24,10 @@ import {
 import type { ModelDefinitionConfig } from "../../config/types.models.js";
 import * as logger from "../../logger.js";
 import { createEmptyPluginSetupRegistry } from "../../plugins/setup-registry.test-support.js";
+import { applyModelOverrideToSessionEntry } from "../../sessions/model-overrides.js";
 import * as statusText from "../../status/status-text.js";
 import { expectText } from "../../test-utils/text-assertions.js";
-import { buildStatusPluginsReply, buildStatusText } from "./commands-status.js";
+import { buildStatusPluginsReply, buildStatusReply, buildStatusText } from "./commands-status.js";
 import { buildKiraStatusReply, buildStatusReplyForTest } from "./commands-status.test-support.js";
 import { baseCommandTestConfig, buildCommandTestParams } from "./commands.test-harness.js";
 
@@ -533,4 +538,121 @@ it("shows per-agent thinkingDefault in the status card", async () => {
 
   const reply = await buildKiraStatusReply(cfg);
   expect(reply?.text).toContain("think xhigh");
+});
+
+describe("status fallback policy", () => {
+  const cfg: OpenClawConfig = {
+    ...baseCfg,
+    plugins: { enabled: false },
+    agents: { defaults: { model: { primary: "origin/default", fallbacks: ["backup/rescue"] } } },
+  };
+  const pinned = {
+    sessionId: "status-policy",
+    updatedAt: 1,
+    providerOverride: "child",
+    modelOverride: "chosen",
+    modelOverrideSource: "user" as const,
+  };
+
+  it("shows inherited child backups in order without changing the selected model", async () => {
+    const entry = {
+      ...pinned,
+      spawnDepth: 1,
+      modelOverrideFallbackOriginProvider: "child",
+      modelOverrideFallbackOriginModel: "chosen",
+    };
+    const before = structuredClone(entry);
+    const render = () =>
+      renderStatus({
+        cfg,
+        sessionKey: "agent:main:subagent:status-policy",
+        sessionEntry: entry,
+        provider: "child",
+        model: "chosen",
+        resolvedHarness: "openclaw",
+        modelAuthOverride: "api-key",
+        activeModelAuthOverride: "api-key",
+      });
+    const text = await render();
+    expect(text).toContain("Model: child/chosen");
+    expect(text.match(/Fallback chain: ([^\n]+)/)?.[1]).toBe("backup/rescue");
+    expect(text).not.toContain("pinned session");
+    expect(text).not.toContain("child/default");
+    expect(entry).toEqual(before);
+    applyModelOverrideToSessionEntry({
+      entry,
+      selection: { provider: "child", model: "chosen", isDefault: false },
+    });
+    expect(await render()).not.toContain("Fallback chain:");
+  });
+
+  it("shows aliased backups for a human pin but keeps host status strict", async () => {
+    const config: OpenClawConfig = {
+      ...cfg,
+      agents: {
+        defaults: {
+          ...cfg.agents!.defaults,
+          models: { "backup/rescue": { alias: "rescue-route" } },
+        },
+        entries: { main: { model: { primary: "origin/default", fallbacks: ["rescue-route"] } } },
+      },
+    };
+    const render = (kind: "external_user" | "internal_system") =>
+      buildStatusReply({
+        ...buildCommandTestParams("/status", config, { InputProvenance: { kind } }),
+        sessionEntry: pinned,
+        provider: "origin",
+        model: "default",
+        resolvedHarness: "openclaw",
+        pluginHealthLineOverride: "",
+        modelAuthOverride: "api-key",
+        activeModelAuthOverride: "api-key",
+        includeTranscriptUsage: false,
+      });
+    expect((await render("external_user"))?.text).toContain("Fallback chain: backup/rescue");
+    expect((await render("internal_system"))?.text).not.toContain("Fallback chain:");
+    const active = await renderStatus({
+      cfg: config,
+      sessionEntry: withActiveStatusModelIdentity(pinned, { provider: "backup", model: "rescue" }),
+      fallbackSessionEntry: pinned,
+      modelSelectionContext: "chat",
+      resolvedHarness: "openclaw",
+      modelAuthOverride: "api-key",
+      activeModelAuthOverride: "api-key",
+    });
+    expect(active).toContain("Fallback chain: backup/rescue");
+    expect(pinned.modelOverride).toBe("chosen");
+  });
+
+  it("keeps a same-primary CLI pin strict until an explicit reset to default", async () => {
+    cliBackendsTesting.setDepsForTest({ resolveRuntimeCliBackends: createClaudeCliBackends });
+    const config: OpenClawConfig = {
+      ...cfg,
+      agents: {
+        defaults: {
+          model: { primary: "claude-cli/chosen", fallbacks: ["backup/rescue"] },
+        },
+      },
+    };
+    const entry = { ...pinned, providerOverride: "claude-cli" };
+    const render = () =>
+      renderStatus({
+        cfg: config,
+        sessionEntry: entry,
+        provider: "claude-cli",
+        model: "chosen",
+        resolvedHarness: "claude-cli",
+        modelSelectionContext: "chat",
+        modelAuthOverride: "native",
+        activeModelAuthOverride: "native",
+      });
+    expect(await render()).not.toContain("Fallback chain:");
+    applyModelOverrideToSessionEntry({
+      entry,
+      selection: { provider: "claude-cli", model: "chosen", isDefault: true },
+      explicitDefaultSelection: true,
+    });
+    expect(entry.modelOverrideSource).toBe("default");
+    expect(await render()).toContain("Fallback chain: backup/rescue");
+  });
 });

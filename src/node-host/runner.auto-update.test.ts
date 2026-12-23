@@ -1,9 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { fingerprint } from "../../packages/openclaw-id-protocol/src/index.js";
+import { buildWorld } from "../../packages/openclaw-id-protocol/src/testing/world.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { VERSION } from "../version.js";
 import type { PreparedNodeRuntimeUpdate } from "./auto-update-install.js";
 import "./auto-update.js";
+import * as nodeTunnel from "./openclaw-id-transport.js";
 import {
   expectCalls,
   mocks,
@@ -218,6 +221,204 @@ describe("node runner auto-update handoff", () => {
       await vi.waitFor(() => expect(updateMocks.prepare).toHaveBeenCalledOnce());
       expect(updateMocks.discover).toHaveBeenCalledTimes(2);
     });
+  });
+
+  it("updates a node whose protocol the Gateway refuses", async () => {
+    await withRunningNodeHost({}, async () => {
+      mocks.capturedGatewayClientOptions[0]?.onReconnectPaused?.({
+        code: 1002,
+        reason: "protocol mismatch",
+        detailCode: "PROTOCOL_MISMATCH",
+      });
+      await vi.waitFor(() =>
+        expect(updateMocks.send).toHaveBeenCalledWith(
+          expect.objectContaining({ type: "openclaw.node.restart", version: candidate.version }),
+          expect.any(Function),
+        ),
+      );
+      expect(updateMocks.send.mock.calls.map(([message]) => message)).not.toContainEqual(
+        expect.objectContaining({ type: "openclaw.node.ready" }),
+      );
+    });
+  });
+
+  it("resumes a joined OpenClaw ID node instead of joining again after a refused protocol", async () => {
+    const world = await buildWorld();
+    const tunnel = vi.spyOn(nodeTunnel, "startNodeTunnelTransport").mockResolvedValue({
+      url: "ws://127.0.0.1:12345/fixture",
+      peerKey: "iroh:fixture",
+      formatDiagnostic: (message: string) => message,
+      close: async () => {},
+    });
+    onTestFinished(() => tunnel.mockRestore());
+    const gatewayTarget = {
+      kind: "openclaw-id" as const,
+      openclawId: {
+        hostname: world.binding.body.hostname,
+        relayUrl: "https://relay.example/",
+        discoveryUrl: "https://discovery.example",
+        pin: {
+          claw_id: world.binding.body.claw_id,
+          root_fp: await fingerprint(world.rootPub),
+          binding_seq: 1,
+        },
+        evidence: { root_pub: world.rootPub, binding: world.binding },
+      },
+    };
+    await withRunningNodeHost({ gatewayTarget }, async () => {
+      mocks.capturedGatewayClientOptions[0]?.onReconnectPaused?.({
+        code: 1002,
+        reason: "protocol mismatch",
+        detailCode: "PROTOCOL_MISMATCH",
+      });
+      await vi.waitFor(() =>
+        expect(updateMocks.send).toHaveBeenCalledWith(
+          expect.objectContaining({ type: "openclaw.node.restart" }),
+          expect.any(Function),
+        ),
+      );
+      const messages = updateMocks.send.mock.calls.map(([message]) => message);
+      expect(messages[0]).toEqual({
+        type: "openclaw.node.restart-args",
+        argv: expect.arrayContaining(["node", "run", "--node-id"]),
+      });
+      expect(messages[0]).not.toEqual(
+        expect.objectContaining({ argv: expect.arrayContaining(["--host"]) }),
+      );
+    });
+  });
+
+  it("waits when the Gateway refuses a node whose connect target is used up", async () => {
+    await withRunningNodeHost({ targetConsumed: true }, async () => {
+      const refuse = () =>
+        mocks.capturedGatewayClientOptions[0]?.onReconnectPaused?.({
+          code: 1002,
+          reason: "protocol mismatch",
+          detailCode: "PROTOCOL_MISMATCH",
+        });
+      const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+      onTestFinished(() => stderr.mockRestore());
+      refuse();
+      expect(stderr).toHaveBeenCalledWith(expect.stringContaining("waiting for operator action"));
+      expect(updateMocks.send).not.toHaveBeenCalled();
+
+      receiveHello(undefined, 1);
+      await expectCalls(updateMocks.discover);
+      refuse();
+      expect(stderr).toHaveBeenCalledWith(
+        expect.stringContaining("checking for a compatible release"),
+      );
+    });
+  });
+
+  it("accepts an update request outside the runtime and reports the launcher's outcome", async () => {
+    mocks.nodeHostCommands = ["node.update.v1"];
+    updateMocks.discover.mockResolvedValue({ version: VERSION });
+    await withRunningNodeHost({}, async ({ client }) => {
+      receiveHello(undefined, 1);
+      await expectCalls(updateMocks.discover);
+      mocks.capturedGatewayClientOptions[0]?.onEvent?.({
+        type: "event",
+        event: "node.invoke.request",
+        payload: {
+          id: "invoke-1",
+          nodeId: "device-test",
+          command: "node.update.v1",
+          paramsJSON: JSON.stringify({ targetVersion: VERSION }),
+        },
+      });
+      const sentStatuses = () =>
+        client.request.mock.calls.flatMap(([method, params]) => {
+          const { event, payloadJSON } = params as { event?: string; payloadJSON?: string };
+          return method === "node.event" && event === "node.update.status"
+            ? [JSON.parse(payloadJSON!)]
+            : [];
+        });
+      await vi.waitFor(() =>
+        expect(sentStatuses()).toContainEqual(
+          expect.objectContaining({ requestId: expect.any(String), phase: "done" }),
+        ),
+      );
+      const [{ requestId }] = sentStatuses();
+      expect(client.request).toHaveBeenCalledWith("node.invoke.result", {
+        id: "invoke-1",
+        nodeId: "device-test",
+        ok: true,
+        payloadJSON: JSON.stringify({ requestId }),
+      });
+      expect(mocks.activeRuntime.invoke).not.toHaveBeenCalled();
+
+      process.emit("message", {
+        type: "openclaw.node.update-outcome",
+        requestId: "request-0",
+        version: "9999.1.0",
+        error: "OpenClaw 9999.1.0 exited with code 42",
+      });
+      await vi.waitFor(() =>
+        expect(sentStatuses()).toContainEqual({
+          requestId: "request-0",
+          phase: "failed",
+          targetVersion: "9999.1.0",
+          reason: "OpenClaw 9999.1.0 exited with code 42",
+        }),
+      );
+
+      process.emit("message", {
+        type: "openclaw.node.update-outcome",
+        requestId: "request-2",
+        version: VERSION,
+        error: "It could not be saved for the next start",
+      });
+      await vi.waitFor(() =>
+        expect(sentStatuses()).toContainEqual({
+          requestId: "request-2",
+          phase: "done",
+          targetVersion: VERSION,
+          reason: "It could not be saved for the next start",
+        }),
+      );
+    });
+    updateMocks.discover.mockReset().mockResolvedValue({ version: "9999.1.0" });
+  });
+
+  it("refuses an update request that its command list leaves out", async () => {
+    mocks.useFakeRuntime = false;
+    mocks.configureNodeHost.mockResolvedValueOnce({
+      version: 1,
+      nodeId: "restricted-node",
+      commands: ["system.which"],
+    });
+    updateMocks.discover.mockResolvedValue({ version: VERSION });
+    await withRunningNodeHost({}, async ({ client, options }) => {
+      expect(options.commands).toEqual(["system.which"]);
+      receiveHello();
+      await expectCalls(updateMocks.discover);
+      options.onEvent?.({
+        type: "event",
+        event: "node.invoke.request",
+        payload: {
+          id: "invoke-1",
+          nodeId: "restricted-node",
+          command: "node.update.v1",
+          paramsJSON: JSON.stringify({ targetVersion: "9999.1.0" }),
+        },
+      });
+      await vi.waitFor(() =>
+        expect(client.request).toHaveBeenCalledWith("node.invoke.result", {
+          id: "invoke-1",
+          nodeId: "restricted-node",
+          ok: false,
+          error: { code: "UNAVAILABLE", message: "command not advertised by this node" },
+        }),
+      );
+      expect(updateMocks.discover).toHaveBeenCalledOnce();
+      expect(updateMocks.prepare).not.toHaveBeenCalled();
+      expect(client.request).not.toHaveBeenCalledWith(
+        "node.event",
+        expect.objectContaining({ event: "node.update.status" }),
+      );
+    });
+    updateMocks.discover.mockReset().mockResolvedValue({ version: "9999.1.0" });
   });
 
   it("does not schedule updates for service enrollment", async () => {

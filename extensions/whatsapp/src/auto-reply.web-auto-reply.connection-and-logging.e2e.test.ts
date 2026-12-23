@@ -36,6 +36,7 @@ import {
 import { whatsappLog } from "./auto-reply/loggers.js";
 import type { WebChannelStatus } from "./auto-reply/types.js";
 import { createTestWebInboundMessage } from "./inbound/test-message.test-helper.js";
+import { DEFAULT_RECONNECT_POLICY } from "./reconnect.js";
 import { waitForWaConnection } from "./session.js";
 import { collectWhatsAppStatusIssues } from "./status-issues.js";
 
@@ -43,6 +44,7 @@ type DrainSelectionEntry = {
   channel: string;
   accountId?: string | null;
   lastError?: string;
+  connectionRetryAt?: number;
 };
 type DrainPendingDeliveriesCall = {
   drainKey: string;
@@ -58,7 +60,7 @@ type MonitorOptions = Omit<
 const polling = { timeout: 250, interval: 2 };
 
 const deliveryQueueMocks = vi.hoisted(() => ({
-  drainPendingDeliveries: vi.fn(async (_opts: unknown) => undefined),
+  drainPendingDeliveries: vi.fn(async (_opts: DrainPendingDeliveriesCall) => undefined),
 }));
 
 vi.mock("openclaw/plugin-sdk/delivery-queue-runtime", () => ({
@@ -121,6 +123,13 @@ async function waitForLogText(
     }
     throw error;
   }
+}
+
+function captureReconnectWarning(signal: AbortSignal) {
+  assert(process.env.HOME);
+  const file = path.join(process.env.HOME, "reconnect.log");
+  setLoggerOverride({ level: "warn", file });
+  return () => waitForLogText(file, "web reconnect:", signal);
 }
 
 installWebAutoReplyUnitTestHooks();
@@ -280,7 +289,7 @@ it.each([
   expect(options?.appendReplyMaxAgeMs).toBe(expected);
 });
 
-it.each([
+it.for([
   [
     "Boom 428",
     () => toErrorObject({ output: { statusCode: 428 } }, "Non-Error thrown"),
@@ -295,7 +304,8 @@ it.each([
   ],
 ] as const)(
   "retries opening-phase %s through the reconnect policy",
-  async (_name, makeError, initialMs, messages) => {
+  async ([_name, makeError, initialMs, messages], { signal }) => {
+    const readWarning = captureReconnectWarning(signal);
     const listenerFactory = vi.fn(async () => {
       throw makeError();
     });
@@ -309,6 +319,10 @@ it.each([
 
     expect(listenerFactory).toHaveBeenCalledTimes(2);
     expect(sleep).toHaveBeenCalledTimes(1);
+    const warning = await readWarning();
+    expect(warning).toContain("max attempts reached");
+    expect(warning).toContain('"reconnectAttempts":2');
+    expect(warning).toContain('"maxAttempts":2');
     for (const message of messages) {
       expectErrorContaining(runtime.error, message);
     }
@@ -332,6 +346,23 @@ it("retries opening-phase connection wait timeouts through the reconnect policy"
   expectErrorContaining(runtime.error, "status 408");
   expectErrorContaining(runtime.error, "Retry 1/2");
 });
+
+it.for([401, 440])(
+  "logs non-retryable setup status %i without claiming retry exhaustion",
+  async (statusCode, { signal }) => {
+    const readWarning = captureReconnectWarning(signal);
+    vi.mocked(waitForWaConnection).mockRejectedValueOnce({ output: { statusCode } });
+    const { run, sleep } = startMonitor({ reconnect: DEFAULT_RECONNECT_POLICY });
+    await run;
+
+    expect(sleep).not.toHaveBeenCalled();
+    const warning = await readWarning();
+    expect(warning).not.toContain("max attempts reached");
+    expect(warning).toContain("non-retryable setup status");
+    expect(warning).toContain(`"status":${statusCode}`);
+    expect(warning).toContain('"reconnectAttempts":0');
+  },
+);
 
 it("reports WhatsApp setup server failures without suggesting a new link", async () => {
   const failure = Object.assign(new Error("Connection Failure"), {
@@ -413,6 +444,19 @@ it("drains pending deliveries while connected and stops after close", async () =
         logLabel: "WhatsApp reconnect drain",
       }),
     );
+    const reconnectCall = deliveryQueueMocks.drainPendingDeliveries.mock.calls.at(-1)?.[0];
+    assert(reconnectCall, "Expected WhatsApp reconnect drain call");
+    const waiting = {
+      channel: "whatsapp",
+      accountId: "work",
+      lastError: "first failure",
+      connectionRetryAt: Date.now() + 30_000,
+    };
+    expect(reconnectCall.selectEntry(waiting)).toEqual({ match: true, bypassBackoff: true });
+    expect(reconnectCall.selectEntry({ channel: "whatsapp", accountId: "work" })).toEqual({
+      match: true,
+      bypassBackoff: false,
+    });
 
     deliveryQueueMocks.drainPendingDeliveries.mockClear();
     await vi.advanceTimersByTimeAsync(30_000);
@@ -420,10 +464,9 @@ it("drains pending deliveries while connected and stops after close", async () =
       expect(deliveryQueueMocks.drainPendingDeliveries).toHaveBeenCalledTimes(1);
     });
 
-    const periodicCall = deliveryQueueMocks.drainPendingDeliveries.mock.calls.at(-1)?.[0] as
-      | DrainPendingDeliveriesCall
-      | undefined;
+    const periodicCall = deliveryQueueMocks.drainPendingDeliveries.mock.calls.at(-1)?.[0];
     assert(periodicCall, "Expected WhatsApp periodic drain call");
+    expect(periodicCall.selectEntry(waiting)).toEqual({ match: true, bypassBackoff: false });
     expect(periodicCall).toMatchObject({
       drainKey: "whatsapp:work",
       logLabel: "WhatsApp periodic drain",

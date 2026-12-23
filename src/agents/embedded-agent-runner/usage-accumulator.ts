@@ -1,5 +1,12 @@
 import { normalizeUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
-import { hasBillableUsage, hasRecordedUsageCost, USAGE_COST_COMPONENTS } from "../usage.js";
+import {
+  cacheCoverageFields,
+  hasBillableUsage,
+  hasRecordedUsageCost,
+  mergeCacheTelemetry,
+  unmeasuredCacheInput,
+  USAGE_COST_COMPONENTS,
+} from "../usage.js";
 import type { NormalizedUsage } from "../usage.js";
 import type { EmbeddedAgentMeta, ToolSummaryTrace } from "./types.js";
 
@@ -8,7 +15,9 @@ export type UsageAccumulator = {
   output: number;
   cacheRead: number;
   cacheWrite: number;
+  cacheTelemetry?: NormalizedUsage["cacheTelemetry"];
   cacheReadReported?: true;
+  cacheUnmeasuredInput?: number;
   cacheWriteReported?: true;
   cacheWrite1h?: number;
   cacheWrite5m?: number;
@@ -38,7 +47,9 @@ export const mergeUsageIntoAccumulator = (
   usage: NormalizedUsage | undefined,
 ) => {
   if (usage?.costStatus) {
-    target.costStatus = usage.costStatus;
+    if (target.costStatus !== "partial" || usage.costStatus === "unavailable") {
+      target.costStatus = usage.costStatus;
+    }
     if (usage.costStatus === "unavailable") {
       target.cost = "unavailable";
     }
@@ -52,6 +63,8 @@ export const mergeUsageIntoAccumulator = (
     return;
   }
   target.usageReport ??= usage.usageReport;
+  target.cacheTelemetry = mergeCacheTelemetry(target, usage);
+  target.cacheUnmeasuredInput = (target.cacheUnmeasuredInput ?? 0) + unmeasuredCacheInput(usage);
   const callTotal =
     usage.total ??
     (usage.input ?? 0) + (usage.output ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
@@ -161,6 +174,8 @@ export const toNormalizedUsage = (usage: UsageAccumulator): NormalizedUsage | un
     ...(usage.usageReport ? { usageReport: usage.usageReport } : {}),
     input: usage.usageReport ? usage.input : usage.input || undefined,
     output: usage.usageReport ? usage.output : usage.output || undefined,
+    ...(usage.cacheTelemetry ? { cacheTelemetry: usage.cacheTelemetry } : {}),
+    ...(usage.cacheReadReported ? cacheCoverageFields(usage, usage.cacheUnmeasuredInput ?? 0) : {}),
     cacheRead: usage.cacheReadReported ? usage.cacheRead : usage.cacheRead || undefined,
     cacheWrite: usage.cacheWriteReported ? usage.cacheWrite : usage.cacheWrite || undefined,
     ...(usage.cacheWrite1h !== undefined ? { cacheWrite1h: usage.cacheWrite1h } : {}),
@@ -169,7 +184,7 @@ export const toNormalizedUsage = (usage: UsageAccumulator): NormalizedUsage | un
     total: usage.usageReport ? usage.total : usage.total || derivedTotal || undefined,
     ...(cost ? { cost: { ...cost } } : {}),
     ...(usage.costStatus
-      ? { costStatus: usage.cost === "unavailable" ? "unavailable" : "complete" }
+      ? { costStatus: usage.cost === "unavailable" ? "unavailable" : usage.costStatus }
       : {}),
   };
 };

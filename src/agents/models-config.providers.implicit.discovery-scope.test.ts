@@ -140,6 +140,16 @@ afterEach(async () => {
   }
 });
 
+it("keeps a key awaiting setup out of automatic model discovery", async () => {
+  const key = { type: "api_key" as const, provider: "openai", key: "pending-key" };
+  const setup = { replacement: false, modelRef: "openai/model", configJson: "{}" };
+  await discover({
+    authStore: { version: 1, profiles: { pending: { ...key, setup } } },
+  });
+  const context: CatalogContext = mocks.runProviderCatalog.mock.calls[0]![0];
+  expect(context.resolveProviderApiKey("openai").discoveryApiKey).toBeUndefined();
+});
+
 it("keeps catalog auth scoped when an ambient credential is present", async () => {
   mocks.runProviderCatalog.mockImplementationOnce(
     async ({ resolveProviderAuth }: CatalogContext) => {
@@ -204,6 +214,31 @@ it("prepares a sole family hook for a selected catalog identity", async () => {
     providerIds: ["byteplus-plan"],
   });
 });
+
+it.each([false, true])(
+  "uses a full manifest for missing provider owners (projection enabled %s)",
+  async (projected) => {
+    const snapshot = createPluginMetadataSnapshotFixture({
+      plugins: [{ id: "example-family", providers: ["example-models"] }],
+    });
+    const owners = { ...snapshot.owners, providers: new Map<string, string[]>() };
+    const pluginMetadataSnapshot = {
+      ...snapshot,
+      owners,
+      ...(projected ? { pluginIds: ["example-family"] } : {}),
+    };
+    await discover({
+      pluginMetadataSnapshot,
+      providerDiscoveryProviderIds: ["example-models", "unlisted-models"],
+    });
+
+    expect(mocks.resolveRuntimePluginDiscoveryProviders).toHaveBeenCalledWith(
+      expect.objectContaining({
+        onlyPluginIds: [projected ? "example-models" : "example-family", "unlisted-models"],
+      }),
+    );
+  },
+);
 
 it("scopes catalog hooks within a shared plugin", async () => {
   const alpha = { ...createProvider("alpha"), pluginId: "shared" };

@@ -133,6 +133,7 @@ export async function runPluginForkedTurn<T>(
           ...(params.provider && params.model
             ? { override: { provider: params.provider, model: params.model } }
             : {}),
+          runtimeOnlyChatFallback: true,
           authorizeModelOverride: deps.authorizeModelOverride,
           operatorAuthority: execution.operatorAuthority,
           runId,

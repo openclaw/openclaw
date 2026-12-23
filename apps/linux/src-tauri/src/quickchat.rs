@@ -1,6 +1,6 @@
 use crate::gateway_ws::{
     routing_target, side_reply, AgentsListResult, ChatHistoryPage, ChatRoutingTarget,
-    ChatSendResult, ConfirmedTerminalReply, GatewayClient, GatewayGeneration,
+    ChatSendResult, ConfirmedTerminalReply, GatewayClient, GatewayGeneration, GatewayWsConfig,
 };
 use crate::quickchat_widgets::QuickChatWidgetState;
 use crate::DesktopState;
@@ -66,7 +66,7 @@ struct QuickChatRetryIdentity {
     scope: String,
     main_key: String,
     idempotency_key: String,
-    gateway_generation: GatewayGeneration,
+    gateway_config: GatewayWsConfig,
     attempt: Uuid,
     terminal: Option<ChatSendResult>,
     session_id: Option<String>,
@@ -136,14 +136,14 @@ impl QuickChatState {
         agent: QuickChatAgent,
         scope: &str,
         main_key: &str,
-        gateway_generation: GatewayGeneration,
+        gateway_config: &GatewayWsConfig,
     ) -> Result<(QuickChatRetryIdentity, bool), String> {
         let mut retry = self
             .retry_identity
             .lock()
             .map_err(|_| "Quick Chat retry state is unavailable.".to_string())?;
         if let Some(current) = retry.as_mut().filter(|current| {
-            current.message == message && current.gateway_generation == gateway_generation
+            current.message == message && &current.gateway_config == gateway_config
         }) {
             if current.agent.id != agent.id {
                 return Err(format!(
@@ -162,7 +162,7 @@ impl QuickChatState {
             scope: scope.to_string(),
             main_key: main_key.to_string(),
             idempotency_key: Uuid::new_v4().to_string(),
-            gateway_generation,
+            gateway_config: gateway_config.clone(),
             attempt: Uuid::new_v4(),
             terminal: None,
             session_id: None,
@@ -210,7 +210,7 @@ impl QuickChatState {
             return Err("Message cannot be empty.".to_string());
         }
         let generation = gateway.generation();
-        let generation = gateway.with_generation(generation, || Ok(generation))?;
+        let gateway_config = gateway.configuration(generation)?;
         // Once the server confirms completion, retries only recover the reply, even if
         // its dedupe entry expires or the agent catalog changes during recovery.
         let terminal_retry = {
@@ -221,7 +221,7 @@ impl QuickChatState {
             retry
                 .as_mut()
                 .filter(|current| {
-                    current.gateway_generation == generation
+                    current.gateway_config == gateway_config
                         && current.message == message
                         && current.terminal.is_some()
                 })
@@ -231,7 +231,8 @@ impl QuickChatState {
                 })
         };
         let (identity, result) = if let Some(identity) = terminal_retry {
-            let result = identity.terminal.clone().expect("terminal retry");
+            let mut result = identity.terminal.clone().expect("terminal retry");
+            result.gateway_generation = generation;
             (identity, result)
         } else {
             let (agent, catalog) = self
@@ -258,7 +259,7 @@ impl QuickChatState {
                     agent,
                     &catalog.scope,
                     &catalog.main_key,
-                    generation,
+                    &gateway_config,
                 )
             })?;
             let retry_run_id = expected_reply.and_then(|reply| reply.retry_run_id);
@@ -977,8 +978,12 @@ fn reply_recovery_candidate(
             if abort["runId"] != key || !same_write || !is_completed_history_reply(message) {
                 return Err("Gateway history could not confirm the stopped reply.".into());
             }
-        } else if message["__openclaw"].get("mirrorOrigin").is_some() {
-            // Mirrored rows have their own write key; only the run ID identifies the turn.
+        } else if message["__openclaw"].get("mirrorOrigin").is_some()
+            || keys[1]
+                .or(keys[2])
+                .and_then(Value::as_str)
+                .is_some_and(|key| key.starts_with("cli-assistant:"))
+        {
             let [run, metadata_key, write_key] = keys;
             if run.and_then(Value::as_str) != Some(key) {
                 continue;
@@ -1626,12 +1631,25 @@ pub async fn quickchat_ready(
 }
 
 #[tauri::command]
-pub async fn quickchat_show_dashboard(webview: Webview, app: AppHandle) -> Result<(), String> {
+pub async fn quickchat_show_dashboard(
+    webview: Webview,
+    app: AppHandle,
+    state: State<'_, QuickChatState>,
+    run_id: Option<String>,
+) -> Result<(), String> {
     require_quickchat_webview(&webview)?;
+    let keep_reply = cfg!(target_os = "linux")
+        && run_id.is_some()
+        && state
+            .acknowledged_reply
+            .lock()
+            .map_err(|_| "Quick Chat reply is unavailable.")?
+            .as_ref()
+            .is_some_and(|run| run.side_question && run.run_id() == run_id.as_deref());
     let handle = app.clone();
     let (reply, result) = tokio::sync::oneshot::channel();
     app.run_on_main_thread(move || {
-        let _ = reply.send(crate::gateway_windows::show_primary(&handle));
+        let _ = reply.send(crate::gateway_windows::show_primary(&handle, !keep_reply));
     })
     .map_err(|error| error.to_string())?;
     result
@@ -2450,8 +2468,10 @@ mod tests {
             .send(Err(json!({"message": "ACK unavailable"})))
             .unwrap();
         assert!(first.await.unwrap().is_err());
+        fixture.restart().await;
 
         let retry = start_send(&state, &fixture, "hello");
+        answer_catalog(&mut fixture).await;
         let (request, reply) = fixture.request("chat.send").await;
         assert_eq!(request["params"]["idempotencyKey"], key);
         reply
@@ -2512,6 +2532,7 @@ mod tests {
             .contains("without sending again"));
         // A method-level recovery failure must not mark the connection broken.
         assert!(fixture.client.agents_list(false).await.is_ok());
+        fixture.restart().await;
 
         let retry = start_send(&state, &fixture, "hello");
         let (_, reply) = fixture.request("chat.history").await;
@@ -2560,6 +2581,7 @@ mod tests {
         fixture.no_request().await;
         // Completion clears only this attempt; an intentional new turn gets a fresh key.
         let next = start_send(&state, &fixture, "hello");
+        answer_catalog(&mut fixture).await;
         let (request, reply) = fixture.request("chat.send").await;
         let next_key = request["params"]["idempotencyKey"].as_str().unwrap();
         assert_ne!(next_key, key);
@@ -3053,6 +3075,23 @@ mod tests {
         );
         let mut messages = vec![anchor.clone(), commentary.clone(), final_message.clone()];
         match case {
+            "cli" | "cli-conflicting-write" | "cli-wrong-run" | "cli-commentary-only" => {
+                messages[1]["__openclaw"]["idempotencyKey"] =
+                    json!(format!("cli-assistant:{key}:narration:0"));
+                let write = json!(format!("cli-assistant:{key}"));
+                messages[2]["api"] = json!("cli");
+                messages[2]["idempotencyKey"] = write.clone();
+                messages[2]["__openclaw"]["idempotencyKey"] = write;
+                if case == "cli-conflicting-write" {
+                    messages[2]["idempotencyKey"] = json!("cli-assistant:other");
+                }
+                if case == "cli-wrong-run" {
+                    messages[2]["__openclaw"]["runId"] = json!("other");
+                }
+                if case == "cli-commentary-only" {
+                    messages.pop();
+                }
+            }
             "length" => messages[2]["stopReason"] = json!("length"),
             "missing-anchor" => {
                 messages[0]["idempotencyKey"] = json!("unrelated:user");
@@ -3145,7 +3184,13 @@ mod tests {
         }
         let success = matches!(
             case,
-            "recent" | "length" | "two-page" | "injected" | "stopped" | "anchor-display-clipped"
+            "recent"
+                | "cli"
+                | "length"
+                | "two-page"
+                | "injected"
+                | "stopped"
+                | "anchor-display-clipped"
         );
         let mut page = history_page(
             json!(messages),
@@ -3236,6 +3281,7 @@ mod tests {
     async fn anchored_history_recovers_recent_turns_without_exhausting_the_session() {
         for case in [
             "recent",
+            "cli",
             "length",
             "two-page",
             "injected",
@@ -3250,6 +3296,9 @@ mod tests {
     async fn anchored_history_rejects_incomplete_windows_without_resending() {
         for case in [
             "missing-anchor",
+            "cli-conflicting-write",
+            "cli-wrong-run",
+            "cli-commentary-only",
             "late-media",
             "user-run-id",
             "anchor-conflict",
@@ -3387,21 +3436,33 @@ mod tests {
     fn unchanged_failed_draft_reuses_idempotency_key() {
         let state = QuickChatState::new(true);
         let agent = test_agent("main", true);
-        let generation = GatewayClient::new().generation();
+        let config = GatewayWsConfig::new(
+            "ws://127.0.0.1:18789".into(),
+            None,
+            None,
+            None,
+            crate::gateway_ws::GatewayOwnership::Local,
+        );
         let (first, _) = state
-            .begin_send("hello", agent.clone(), "per-sender", "main", generation)
+            .begin_send("hello", agent.clone(), "per-sender", "main", &config)
             .expect("first key");
         let (retry, _) = state
-            .begin_send("hello", agent.clone(), "per-sender", "main", generation)
+            .begin_send("hello", agent.clone(), "per-sender", "main", &config)
             .expect("retry key");
-        let (edited, _) = state
+        let mut changed_config = config.clone();
+        changed_config.token = Some("different-account".into());
+        let (changed, _) = state
             .begin_send(
-                "hello again",
+                "hello",
                 agent.clone(),
                 "per-sender",
                 "main",
-                generation,
+                &changed_config,
             )
+            .expect("changed connection key");
+        assert_ne!(first.idempotency_key, changed.idempotency_key);
+        let (edited, _) = state
+            .begin_send("hello again", agent.clone(), "per-sender", "main", &config)
             .expect("edited key");
 
         assert_eq!(first.idempotency_key, retry.idempotency_key);
@@ -3411,7 +3472,7 @@ mod tests {
         state.clear_send_retry(&edited);
         assert_ne!(
             state
-                .begin_send("hello again", agent, "per-sender", "main", generation)
+                .begin_send("hello again", agent, "per-sender", "main", &config)
                 .expect("post-ack key")
                 .0
                 .idempotency_key,

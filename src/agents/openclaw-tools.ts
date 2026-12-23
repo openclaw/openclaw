@@ -8,6 +8,7 @@ import { getRuntimeConfig, selectApplicableRuntimeConfig } from "../config/confi
 import { resolveControlUiSessionLinkBase } from "../config/control-ui-link-base.js";
 import { isTerminalConfigEnabled } from "../gateway/terminal/enabled.js";
 import { isEmbeddedMode } from "../infra/embedded-mode.js";
+import { gatewaySubsystems } from "../infra/gateway-subsystems.js";
 import { resolveWidgetPresenters } from "../plugins/widget-presenters.js";
 import { getActiveSecretsRuntimeConfigSnapshot } from "../secrets/runtime-state.js";
 import { getActiveRuntimeWebToolsMetadataFromState } from "../secrets/runtime-web-tools-state.js";
@@ -67,7 +68,10 @@ import { createAskUserTool } from "./tools/ask-user-tool.js";
 import { createChannelQuestionPromptDelivery } from "./tools/channel-question-prompt-delivery.js";
 import type { AnyAgentTool } from "./tools/common.js";
 import { createComputerTool } from "./tools/computer-tool.js";
-import { createHostedConversationTools } from "./tools/conversation-tools.js";
+import {
+  createHostedConversationTools,
+  resolveHostedSessionsSendOptions,
+} from "./tools/conversation-tools.js";
 import { createCronTool } from "./tools/cron-tool.js";
 import { createDashboardTool } from "./tools/dashboard-tool.js";
 import { createDecisionTool } from "./tools/decision-tool.js";
@@ -81,7 +85,10 @@ import {
 } from "./tools/goal-tools.js";
 import { createImageGenerateTool } from "./tools/image-generate-tool.js";
 import { createImageTool } from "./tools/image-tool.js";
-import { callAgentToolGatewayRequest } from "./tools/in-process-gateway.js";
+import {
+  callAgentToolGatewayRequest,
+  getInProcessGatewayToolContext,
+} from "./tools/in-process-gateway.js";
 import { createInstalledSkillTools } from "./tools/installed-skill-tools.js";
 import { createMessageTool, createMessageToolAsync } from "./tools/message-tool-execution.js";
 import { createMobileUiTool } from "./tools/mobile-ui-tool.js";
@@ -90,6 +97,7 @@ import { createNodesTool } from "./tools/nodes-tool.js";
 import { createPdfTool } from "./tools/pdf-tool.js";
 import { createAvailablePortalTools } from "./tools/portal-tool.js";
 import { createProgressCardTool } from "./tools/progress-card-tool.js";
+import { resolveProgressCardVisibleInChat } from "./tools/progress-card-visibility.js";
 import { createScreenTool } from "./tools/screen-tool.js";
 import { createSecretsTool } from "./tools/secrets-tool.js";
 import { createSessionProjectTool } from "./tools/session-project-tool.js";
@@ -319,6 +327,7 @@ function* createOpenClawToolsSteps(
     requesterRunSessionKey: trimmedRunSessionKey,
     requesterAgentId: sessionAgentId,
     requesterOrigin: widgetDeliveryContext,
+    inputProvenance: options.inputProvenance ?? options.recordedInputProvenance,
     workspaceDir,
     sandbox,
   };
@@ -410,20 +419,28 @@ function* createOpenClawToolsSteps(
           requireExplicitTarget: options?.requireExplicitMessageTarget,
           requesterSenderId: options?.requesterSenderId ?? undefined,
           workspaceDir,
+          sessionsSend: isEmbeddedMode()
+            ? undefined
+            : resolveHostedSessionsSendOptions(options, sessionAgentId, sessionConfig),
         },
       })[0] ?? null);
   options?.recordToolPrepStage?.("openclaw-tools:message-tool");
-  const nodesToolBase = createNodesTool({
-    ...options,
-    agentId: sessionAgentId,
-    agentSessionKey: requesterSessionKey,
-  });
-  const nodesTool = applyNodesToolWorkspaceGuard(nodesToolBase, {
-    ...options,
-    workspaceDir,
-  });
+  const nodesTool = gatewaySubsystems.nodes
+    ? applyNodesToolWorkspaceGuard(
+        createNodesTool({
+          ...options,
+          agentId: sessionAgentId,
+          agentSessionKey: requesterSessionKey,
+        }),
+        {
+          ...options,
+          workspaceDir,
+        },
+      )
+    : null;
   options?.recordToolPrepStage?.("openclaw-tools:nodes-tool");
   const embedded = isEmbeddedMode();
+  const headlessUiUnavailable = embedded || options?.oneShotCliRun === true;
   const { includeMessageTool, scheduledWidgetExplicitlyAllowed } =
     resolveOptionalToolRegistrationPolicy(options, embedded);
   const widgetBoardSessionKey = scheduledTargets?.boardSessionKey ?? sessionKey;
@@ -440,7 +457,11 @@ function* createOpenClawToolsSteps(
     inlineWidgetClientAvailable &&
     options?.clientCaps?.includes("inline-widgets") !== true;
   const { sessionReadAgentOnly } = resolveSessionReadInvocationPolicy(options);
+  const inventoryScan = options?.toolBindings?.knowledge_conversation_scan;
+  const compactList = options?.toolBindings?.knowledge_conversation_compact;
   const historyAfter = options?.toolBindings?.knowledge_conversation_history_after;
+  const recoveryExhausted = options?.toolBindings?.knowledge_conversation_exhausted;
+  const recoverBoundary = options?.toolBindings?.knowledge_conversation_recover_boundary;
   const sessionLookupToolOptions = {
     agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
     sandboxed: options?.sandboxed,
@@ -454,10 +475,18 @@ function* createOpenClawToolsSteps(
       ...options,
       agentId: sessionAgentId,
     });
+  const progressCardVisibleInChat = resolveProgressCardVisibleInChat({
+    config: resolvedConfig,
+    channel: options?.agentChannel ?? options?.gatewayCallerChannel,
+    accountId: options?.agentAccountId ?? options?.gatewayCallerAccountId,
+    explicitVisibleInChat: options?.progressCardVisibleInChat,
+    inputProvenance: options?.inputProvenance,
+  });
   const progressCardTool = progressCardAvailable
     ? createProgressCardTool({
         agentSessionKey: sessionKey,
         agentId: sessionAgentId,
+        visibleInChat: progressCardVisibleInChat,
         onPlanSaved: options?.onProgressCardPlanSaved,
       })
     : null;
@@ -483,17 +512,19 @@ function* createOpenClawToolsSteps(
     ...createInstalledSkillTools(options?.installedSkills ?? [], {
       modelContextWindowTokens: options?.modelContextWindowTokens,
     }),
-    createDashboardTool({
-      agentSessionKey:
-        scheduledTargets?.boardSessionKey ?? options?.runSessionKey ?? options?.agentSessionKey,
-      assertTargetCurrent: scheduledTargets?.assertCurrent,
-      agentId: sessionAgentId,
-    }),
+    headlessUiUnavailable
+      ? null
+      : createDashboardTool({
+          agentSessionKey:
+            scheduledTargets?.boardSessionKey ?? options?.runSessionKey ?? options?.agentSessionKey,
+          assertTargetCurrent: scheduledTargets?.assertCurrent,
+          agentId: sessionAgentId,
+        }),
     ...(embedded
       ? []
       : [
           nodesTool,
-          createMobileUiTool({ idempotencyScope: options?.runId }),
+          gatewaySubsystems.nodes ? createMobileUiTool({ idempotencyScope: options?.runId }) : null,
           options?.modelHasVision === false || options?.computerTransport === null
             ? null
             : createComputerTool({
@@ -525,12 +556,15 @@ function* createOpenClawToolsSteps(
             requesterAgentIdOverride: sessionAgentId,
             config: sessionConfig,
           }),
-          createScreenTool({
-            agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
-            agentId: sessionAgentId,
-            githubIdentitySettingsAvailable:
-              options?.clientCaps?.includes("ui-agent-github-settings") === true,
-          }),
+          headlessUiUnavailable
+            ? null
+            : createScreenTool({
+                agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
+                agentId: sessionAgentId,
+                githubIdentitySettingsAvailable:
+                  options?.clientCaps?.includes("ui-agent-github-settings") === true,
+                clientCaps: options.listingClientCaps,
+              }),
           resolvedConfig?.gateway?.controlUi?.enabled === false ? null : createThemeTool(),
           ...(options?.sandboxed
             ? []
@@ -542,7 +576,9 @@ function* createOpenClawToolsSteps(
                       agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
                     })
                   : null,
-                ...createAvailablePortalTools(options),
+                ...(headlessUiUnavailable || !gatewaySubsystems.portals
+                  ? []
+                  : createAvailablePortalTools(options)),
               ]),
         ]),
     ...(!embedded &&
@@ -564,7 +600,8 @@ function* createOpenClawToolsSteps(
     includeMessageTool && (messageToolAvailable || options?.retainUnavailableMessageTool)
       ? messageTool
       : null,
-    !isCoreCanvasHostEnabled(resolvedConfig) && !currentChannelWidgetPresenter
+    !currentChannelWidgetPresenter &&
+    (headlessUiUnavailable || !isCoreCanvasHostEnabled(resolvedConfig))
       ? null
       : createShowWidgetTool({
           sessionId: options?.sessionId,
@@ -654,6 +691,9 @@ function* createOpenClawToolsSteps(
       return refusal ? gateAgentToolExecution(tool, refusal) : tool;
     }),
     createSessionsListTool({
+      inventoryScan:
+        typeof inventoryScan === "function" ? (...args) => inventoryScan(...args) : undefined,
+      compact: typeof compactList === "function" ? (page) => compactList(page) === true : undefined,
       ...sessionLookupToolOptions,
       requesterAgentIdOverride: sessionAgentId,
       requesterProfileId: options?.gatewayUiCommandTarget?.profileId,
@@ -666,8 +706,14 @@ function* createOpenClawToolsSteps(
       ...sessionLookupToolOptions,
       ...(sessionReadAgentOnly && typeof historyAfter === "function"
         ? {
-            historyAfter: (key: string) => {
-              const stamp: unknown = historyAfter(key);
+            recoveryExhausted:
+              typeof recoveryExhausted === "function"
+                ? (key: string, offset: number) => recoveryExhausted(key, offset)
+                : undefined,
+            recoverBoundary: (key: string, offset: number) =>
+              typeof recoverBoundary === "function" && recoverBoundary(key, offset) === true,
+            historyAfter: (key: string, result: object) => {
+              const stamp: unknown = historyAfter(key, result);
               return typeof stamp === "number" ? stamp : undefined;
             },
           }
@@ -689,6 +735,9 @@ function* createOpenClawToolsSteps(
     ...swarmToolGroups.agentsWait,
     createSessionsYieldTool({
       ...options,
+      orchestrator:
+        !options?.requesterIsSubagent &&
+        getInProcessGatewayToolContext()?.startupRequiredAgentId === sessionAgentId,
       claimYield: createRequesterYieldCallback({
         ...options,
         requesterSessionKey,

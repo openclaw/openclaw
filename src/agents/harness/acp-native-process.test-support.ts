@@ -66,6 +66,7 @@ export async function registerNative(
   config: OpenClawConfig,
   peerName: "owner-agent.mjs" | "approval-effect-agent.mjs",
   peerOptions: {
+    agentArgs?: Partial<Record<(typeof nativeFixtureAgents)[number], readonly string[]>>;
     holdModeControl?: boolean;
     holdNewSession?: boolean;
     holdPromptReply?: boolean;
@@ -107,7 +108,10 @@ export async function registerNative(
       cwd: state.workspaceDir,
       stateDir: state.path("acpx-runtime"),
       agents: Object.fromEntries(
-        nativeFixtureAgents.map((agent) => [agent, { command: process.execPath, args: [...args] }]),
+        nativeFixtureAgents.map((agent) => [
+          agent,
+          { command: process.execPath, args: [...args, ...(peerOptions.agentArgs?.[agent] ?? [])] },
+        ]),
       ),
     },
     runtime: createPluginRuntimeMock({

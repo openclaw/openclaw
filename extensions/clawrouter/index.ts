@@ -394,9 +394,9 @@ export default defineSingleProviderPluginEntry({
           const auth = ctx.resolveProviderAuth(PROVIDER_ID);
           let discoveryApiKey = auth.discoveryApiKey;
           if (!discoveryApiKey) {
+            const { isProviderAuthError, resolveApiKeyForProvider } =
+              await import("openclaw/plugin-sdk/provider-auth-runtime");
             try {
-              const { resolveApiKeyForProvider } =
-                await import("openclaw/plugin-sdk/provider-auth-runtime");
               discoveryApiKey = (
                 await resolveApiKeyForProvider({
                   provider: PROVIDER_ID,
@@ -406,8 +406,11 @@ export default defineSingleProviderPluginEntry({
                   ...(auth.profileId ? { profileId: auth.profileId, lockedProfile: true } : {}),
                 })
               )?.apiKey;
-            } catch {
-              return null;
+            } catch (error) {
+              if (isProviderAuthError(error, "missing-provider-auth")) {
+                return null;
+              }
+              throw error;
             }
           }
           const apiKey = auth.apiKey ?? discoveryApiKey;
@@ -493,21 +496,37 @@ export default defineSingleProviderPluginEntry({
         if (!providerConfig || !model) {
           return undefined;
         }
-        return {
-          ...model,
+        const route = {
           api: model.api ?? providerConfig.api,
           baseUrl: model.baseUrl ?? providerConfig.baseUrl,
+        };
+        const runtimeModel = {
+          ...model,
+          ...route,
           provider: PROVIDER_ID,
+          [Symbol.for("openclaw.internal.endpoint-input.v1")]: {
+            ...route,
+            modalities: model.input,
+          },
           input: model.input.filter(
             (entry): entry is "text" | "image" => entry === "text" || entry === "image",
           ),
         };
+        return normalizeClawRouterResolvedModel(runtimeModel) ?? runtimeModel;
       },
       normalizeConfig: ({ providerConfig }) => {
         const baseUrl = normalizeClawRouterApiBaseUrl(providerConfig.baseUrl);
         return baseUrl !== providerConfig.baseUrl ? { ...providerConfig, baseUrl } : undefined;
       },
       normalizeResolvedModel: ({ model }) => normalizeClawRouterResolvedModel(model),
+      resolveRequestOutputTokens: (model, options, transportLimit) => {
+        if (model.api === "openai-completions") {
+          return transportLimit;
+        }
+        return model.api === "bedrock-converse-stream" && !model.reasoning
+          ? options.maxTokens
+          : undefined;
+      },
       createStreamFn: (ctx) =>
         ctx.model.api === "bedrock-converse-stream"
           ? loadBundledEntryExportSync<typeof createClawRouterConverseStream>(import.meta.url, {
