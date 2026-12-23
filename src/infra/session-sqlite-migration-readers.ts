@@ -12,6 +12,7 @@ import {
   type SessionFileEntryMigrationState,
 } from "../agents/sessions/session-manager-codec.js";
 import type { FileEntry } from "../agents/sessions/session-manager-types.js";
+import { createFormerDirectoryOwnerResolver } from "../config/sessions/former-directory-owner.js";
 import { extractGeneratedTranscriptSessionId } from "../config/sessions/generated-transcript-session-id.js";
 import type { TranscriptEvent } from "../config/sessions/session-accessor.js";
 import {
@@ -24,6 +25,7 @@ import {
   parseOpaqueLeafEntry,
   parseParentLinkedOpaqueEntry,
 } from "../config/sessions/session-entry-codec.js";
+import type { SessionStoreRegistryRead } from "../config/sessions/session-sqlite-target.js";
 import { transcriptEventReadBytesSql } from "../config/sessions/session-transcript-read-bytes.js";
 import type { SessionStoreTarget as ResolvedSessionStoreTarget } from "../config/sessions/targets.js";
 import {
@@ -592,7 +594,13 @@ export function projectExistingAgentDatabaseTargets(
   targets: readonly SessionStoreTarget[],
   env: NodeJS.ProcessEnv,
   cfg: OpenClawConfig,
+  registeredDatabases?: SessionStoreRegistryRead,
 ): ExistingAgentDatabaseTarget[] {
+  const resolveFormerDirectoryOwner = createFormerDirectoryOwnerResolver(
+    env,
+    cfg,
+    registeredDatabases,
+  );
   const seenPaths = new Set<string>();
   const isRetained = createRetainedAgentDatabaseMatcher(env, () =>
     resolveConfiguredAgentDatabaseTargets(cfg, { env }),
@@ -612,8 +620,19 @@ export function projectExistingAgentDatabaseTargets(
     ) {
       return [];
     }
+    const owner = resolveFormerDirectoryOwner(target, sqlitePath);
+    if (
+      owner &&
+      (isRetained(sqlitePath, owner) || readAgentDatabaseAdmissionRefusal(owner, { env }))
+    ) {
+      return [];
+    }
     seenPaths.add(sqlitePath);
-    return [{ agentId: target.agentId, sqlitePath, storePath: target.storePath }];
+    return [
+      owner
+        ? { agentId: owner, sqlitePath, storePath: sqlitePath }
+        : { agentId: target.agentId, sqlitePath, storePath: target.storePath },
+    ];
   });
 }
 

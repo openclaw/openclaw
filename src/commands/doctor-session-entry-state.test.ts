@@ -10,6 +10,7 @@ import {
   nextEventLoopTurn,
 } from "../../test/helpers/promise.js";
 import { readSessionEntryCount } from "../config/sessions/session-accessor.sqlite-entry-inventory.js";
+import { replaceSessionEntryInDatabase } from "../config/sessions/session-accessor.sqlite-entry-mutation.js";
 import { loadExactSessionEntryReadOnly } from "../config/sessions/session-accessor.sqlite-exact-read.js";
 import { runSessionStartupMigration } from "../config/sessions/startup-migration-runtime.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
@@ -22,6 +23,7 @@ import { autoMigrateLegacyState } from "../infra/state-migrations.doctor.js";
 import { createLegacyDatabaseFixture } from "../infra/state-migrations.media-persistence.test-support.js";
 import { DoctorStateMigrationRefusalError } from "../infra/state-migrations.messages.js";
 import { EMPTY_LEGACY_SESSION_SURFACES } from "../plugins/legacy-session-surfaces.types.js";
+import { registerOpenClawAgentDatabase } from "../state/openclaw-agent-db-registry.js";
 import {
   hasOpenClawAgentDatabaseAsyncResources,
   isAgentDatabaseClosing,
@@ -32,6 +34,7 @@ import {
   closeOpenClawAgentDatabasesForTest,
   OPENCLAW_AGENT_SCHEMA_VERSION,
   openOpenClawAgentDatabase,
+  runOpenClawAgentWriteTransaction,
 } from "../state/openclaw-agent-db.js";
 import { ensureSessionPendingInputsSchema } from "../state/openclaw-agent-pending-inputs-schema.js";
 import * as quarantine from "../state/openclaw-quarantine-store.js";
@@ -1007,3 +1010,47 @@ it("reports failed scalar backup for the selected recovered manifest target", as
   ).toBe(true);
   expect(legacy.readRaw()).toBe(legacy.raw);
 });
+
+it.each(["registered owner", "conflicting registrations"])(
+  "resolves a database under a former agent directory from its %s",
+  async (registration) => {
+    const databasePath = path.join(state.agentDir("former"), "openclaw-agent.sqlite");
+    const sessionKey = "agent:scribe:retained";
+    const historical = openOpenClawAgentDatabase({
+      agentId: "scribe",
+      env: state.env,
+      path: databasePath,
+    });
+    runOpenClawAgentWriteTransaction(
+      (database) =>
+        replaceSessionEntryInDatabase(database, sessionKey, {
+          sessionId: "retained",
+          updatedAt: 42,
+        }),
+      { agentId: "scribe", env: state.env, path: databasePath },
+    );
+    historical.db
+      .prepare("UPDATE session_nodes SET entry_json = ? WHERE session_key = ?")
+      .run(
+        JSON.stringify({ sessionId: "retained", updatedAt: 42, pendingFinalDelivery: true }),
+        sessionKey,
+      );
+    await closeOpenClawAgentDatabaseByPathAsync(databasePath);
+    if (registration === "conflicting registrations") {
+      registerOpenClawAgentDatabase({ agentId: "other", env: state.env, path: databasePath });
+    }
+    const run = withMaintenance((authority) =>
+      repairLegacySessionEntryStates({
+        apply: true,
+        cfg: { agents: { list: [{ id: "scribe", default: true }] } },
+        env: state.env,
+        authority,
+      }),
+    );
+    if (registration === "conflicting registrations") {
+      await expect(run).rejects.toThrow(DoctorStateMigrationRefusalError);
+    } else {
+      expect(await run).toMatchObject({ found: 1, repaired: 1 });
+    }
+  },
+);

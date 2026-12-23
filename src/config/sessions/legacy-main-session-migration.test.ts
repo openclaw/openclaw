@@ -9,6 +9,7 @@ import {
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
+  openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
 import { withEnvAsync } from "../../test-utils/env.js";
@@ -85,6 +86,13 @@ describe("legacy main session migration", () => {
       }
     }
     expect(inspectionCounts[1]).toBeLessThanOrEqual(inspectionCounts[0]! * 2);
+  });
+
+  it("scans a registered database under a former agent directory as its owner", async () => {
+    const fixture = createFixture({ agents: { entries: { scribe: {} } } });
+    const pathname = databasePath(fixture.stateDir, "former");
+    openOpenClawAgentDatabase({ agentId: "scribe", env: fixture.env, path: pathname });
+    await expect(migrate(fixture, "doctor-fix")).resolves.toMatchObject({ warnings: [] });
   });
 
   it("migrates an in-place alias atomically to the owner key", async () => {

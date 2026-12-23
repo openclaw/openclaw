@@ -15,6 +15,7 @@ import type { DB as OpenClawStateKyselyDatabase } from "../../state/openclaw-sta
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { resolveStateDir } from "../paths.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
+import { createFormerDirectoryOwnerResolver } from "./former-directory-owner.js";
 import {
   inspectSessionStorePath,
   resolveMissingPhysicalPath,
@@ -142,6 +143,11 @@ function resolvePhysicalStores(params: {
       paths: [storePath],
     });
   };
+  const resolveFormerDirectoryOwner = createFormerDirectoryOwnerResolver(
+    params.env,
+    params.cfg,
+    undefined,
+  );
   const candidates = logicalTargets.flatMap((target) => {
     try {
       const resolved = resolveSqliteTargetFromSessionStorePath(target.storePath, {
@@ -173,8 +179,9 @@ function resolvePhysicalStores(params: {
       ) {
         jsonPaths.add(path.resolve(target.storePath));
       }
+      const owner = resolveFormerDirectoryOwner(target, resolved.path);
       const physical: PhysicalStore = {
-        databaseAgentId: normalizeAgentId(resolved.agentId ?? target.agentId),
+        databaseAgentId: normalizeAgentId(owner ?? resolved.agentId ?? target.agentId),
         ownerStorePath: target.storePath,
         path: resolved.path,
       };
