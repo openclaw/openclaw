@@ -240,7 +240,7 @@ it("shows the pasted-address field of a browser sign-in and finishes with it", (
       },
       validationErrorId: "paste-error",
       presentation: "model-setup",
-      externalAuthInput: true,
+      externalAuthInput: "redirect",
       brandId: "gemini",
       providerLabel: "Example",
       leadingAction: cancelButton(cancel),

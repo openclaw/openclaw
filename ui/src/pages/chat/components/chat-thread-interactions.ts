@@ -210,6 +210,10 @@ export type ChatThreadProps = Omit<
       runId: string,
       provider: string,
     ) => ModelProviderSettingsAction | undefined;
+    remoteClaudeHost?: (provider?: string) => boolean;
+    readClaudeSignInTarget?: (
+      notice: RunFailureNotice,
+    ) => { client: GatewayBrowserClient; agentId: string } | undefined;
     onRefreshRunFailure?: (runId: string) => void;
     failureActionsRunId?: string;
     failureRetirement?: (runId: string) => "inline" | "hidden" | undefined;

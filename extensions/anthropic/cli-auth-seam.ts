@@ -9,7 +9,7 @@ import {
   materializeWindowsSpawnProgram,
   resolveWindowsSpawnProgram,
 } from "openclaw/plugin-sdk/windows-spawn";
-import { CLAUDE_CLI_CLEAR_ENV } from "./cli-constants.js";
+import { CLAUDE_CLI_CLEAR_ENV, CLAUDE_CLI_COMMAND } from "./cli-constants.js";
 
 const CLAUDE_CLI_AUTH_TIMEOUT_MS = 10_000;
 
@@ -39,27 +39,40 @@ function readPreservedCliEnv(env: NodeJS.ProcessEnv): ReadonlySet<string> {
   return new Set(raw.split(/[,\s]+/).filter(Boolean));
 }
 
-export async function probeClaudeCliAuthStatus(params?: {
-  command?: string;
-  env?: NodeJS.ProcessEnv;
-  signal?: AbortSignal;
-}) {
-  const env = { ...(params?.env ?? process.env) };
+export function prepareClaudeCliAuthCommand(
+  args: string[],
+  baseEnv = process.env,
+  command = CLAUDE_CLI_COMMAND,
+) {
+  const env = { ...baseEnv };
   const preserved = readPreservedCliEnv(env);
   for (const name of CLAUDE_CLI_CLEAR_ENV) {
     if (!preserved.has(name)) {
       delete env[name];
     }
   }
+  const program = resolveWindowsSpawnProgram({
+    command,
+    env,
+    packageName: "@anthropic-ai/claude-code",
+  });
+  const invocation = materializeWindowsSpawnProgram(program, args);
+  return { argv: [invocation.command, ...invocation.argv], env };
+}
+
+export async function probeClaudeCliAuthStatus(params?: {
+  command?: string;
+  env?: NodeJS.ProcessEnv;
+  signal?: AbortSignal;
+}) {
   try {
-    const program = resolveWindowsSpawnProgram({
-      command: params?.command ?? "claude",
-      env,
-      packageName: "@anthropic-ai/claude-code",
-    });
-    const invocation = materializeWindowsSpawnProgram(program, ["auth", "status", "--json"]);
+    const { argv, env } = prepareClaudeCliAuthCommand(
+      ["auth", "status", "--json"],
+      params?.env,
+      params?.command,
+    );
     params?.signal?.throwIfAborted();
-    const result = await runUtf8CommandWithTimeout([invocation.command, ...invocation.argv], {
+    const result = await runUtf8CommandWithTimeout(argv, {
       baseEnv: env,
       maxOutputBytes: 64 * 1024,
       maxCombinedOutputBytes: 64 * 1024,

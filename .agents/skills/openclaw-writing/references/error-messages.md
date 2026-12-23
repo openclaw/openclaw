@@ -20,6 +20,8 @@ Use for failures anywhere a reader sees them, including a tool result an agent r
 
 Recovery belongs to the surface. A supported slash command such as /model or /new is something the person can send in that chat. A shell command is not an inline recovery step in a channel notice.
 
+When you need to show a CLI command, always format the command itself as code. Use inline code in a sentence, such as `claude auth login`, and a code block for a standalone command or a sequence. Keep prompts and punctuation outside the code. Verify the rendered result: use the surface’s code style, not literal backticks in a plain-text label.
+
 ## Link to the fix
 
 When the cause is unknown, offer **View logs** after the generic sentence if the reader can reach and read the logs. Link to the relevant failure when the destination supports filtering. Otherwise, link to Logs. If access or a reachable address is missing, omit the action. Leave warning emoji, terminal commands, and raw errors out of the notice.
@@ -34,7 +36,19 @@ When the cause is known, prefer the fix:
 
 A provider-side cause may also have a usable OpenClaw alternative, such as switching models or configuring a fallback. Add that only when available to this reader. Billing does not warrant a guessed provider billing URL.
 
-Render settings destinations using the three forms in [product text](product-text.md#settings-and-recovery-links): a linked phrase, a phrase followed by an address, or the place in words when no reachable address exists. Verify the actual destination. A link to the wrong page is not a recovery step.
+On a **Chat error card**, put every action in the button row. Never put a hyperlink or a bare URL in the title, description, or details. This includes settings, documentation, and logs. Use a specific button label such as **Sign in to Claude Code**, **View setup instructions**, or **View logs**. Keep the explanation in plain text and commands in code style. If the action is unavailable, explain the next step instead of offering a button that cannot work.
+
+For other surfaces, follow [settings and recovery links](product-text.md#settings-and-recovery-links). Verify the actual destination. A link to the wrong page is not a recovery step.
+
+## Model sign-in and API keys
+
+Name the sign-in or key the failed request actually used. A provider can have several accounts, and even a CLI can use an API key. A working Anthropic key doesn't mean Claude Code is signed in. If the account is unknown, don't guess or send the reader to an unrelated key editor.
+
+- Say **Sign in** only if the action starts sign-in. When a host app can start browser approval, run it on the computer that owns the login and open the approval page in the reader’s browser. Don’t send the reader to a terminal. Keep approval URLs and codes in the private sign-in flow, never in chat history. If that handoff isn’t available, name the app and computer where the reader needs to sign in.
+- For a rejected key, take the reader to that key. Verify the right account comes into view and receives focus, including after reload.
+- Don't describe a temporary refresh problem, missing permission, or unavailable account as an expired login. Say what the service confirmed.
+
+Show the failure once in the transcript, not again above the composer. Keep the next step visible even if the saved message never arrives. Leave copying to the original message.
 
 ## Two tiers of detail
 

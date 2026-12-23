@@ -208,6 +208,8 @@ Claude Code can drive Chrome through the [Claude in Chrome extension](https://co
 - In Docker, Claude Code and its credentials must be inside the persisted container home. See [Claude CLI backend in Docker](/install/docker#claude-cli-backend-in-docker).
 - `cli session history refused across auth boundary: reason=auth-unknown` is about history, not a failed login. See [History account boundaries](#history-account-boundaries).
 
+On macOS and Linux Gateways, administrators can select **Sign in to Claude Code** in Web Chat. Approve in your browser. Enter any code in the private dialog, never in chat. **Try again** resends the request. For paired devices, sign in on the device.
+
 ## Sessions
 
 **Resume.** After a restart, `claude-cli` resumes from the stored session id when its project transcript exists. A missing transcript starts fresh (`reason=transcript-missing`). Stopping or timing out a turn keeps the session. A resumed session also receives recent messages it missed, such as cron results.

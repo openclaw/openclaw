@@ -47,6 +47,12 @@ export function resolveCliRunError(error: unknown, context: PreparedCliRunContex
     model: context.modelId,
     sessionId: params.sessionId,
     lane: params.lane,
+    authMode:
+      !isFailoverError(error) ||
+      ((error.reason === "auth" || error.reason === "auth_permanent") &&
+        (!error.provider || error.provider === params.provider))
+        ? context.attemptedAuthMode
+        : undefined,
   });
   return failover && failover !== error
     ? withCliExitUsage(failover, readCliExitUsage(error))

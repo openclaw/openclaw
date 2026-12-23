@@ -21,6 +21,7 @@ import { wizardHandlers } from "./wizard.js";
 
 const hooks = vi.hoisted(() => ({
   login: vi.fn(),
+  resolveContext: vi.fn(),
   choices: vi.fn<() => ProviderAuthChoiceMetadata[]>(),
   activate: vi.fn<typeof SetupExecution.activateGatewaySetupInference>(),
   admission: vi.fn(),
@@ -29,6 +30,10 @@ const hooks = vi.hoisted(() => ({
 vi.mock("./models-list-result.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./models-list-result.js")>()),
   buildModelsListResult: hooks.catalog,
+}));
+vi.mock("../../commands/models/auth-context.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../commands/models/auth-context.js")>()),
+  resolveModelsAuthContext: hooks.resolveContext,
 }));
 vi.mock("../../commands/models/auth.js", () => ({ runModelsAuthLoginFlowForGateway: hooks.login }));
 vi.mock("../../plugins/provider-auth-choices.js", async (importOriginal) => ({
@@ -217,6 +222,96 @@ describe("models.authLogin ownership", () => {
     expect(h.tracker.wizardSessions.size).toBe(0);
     expect(hooks.login).not.toHaveBeenCalled();
   });
+
+  it("hands native CLI approval to a private wizard without saving a profile or changing models", async () => {
+    hooks.choices.mockReturnValue([
+      {
+        pluginId: "fixture",
+        providerId: "fixture",
+        methodId: "cli",
+        choiceId: "native",
+        choiceLabel: "Native login",
+      },
+    ]);
+    const h = harness();
+    const approval = "https://provider.example/authorize";
+    const signIn = vi.fn(
+      async ({ openUrl, prompter }: Pick<ModelsAuthLoginFlowOptions, "openUrl" | "prompter">) => {
+        await openUrl?.(approval);
+        const answer = await prompter.text({ message: "Enter the code", sensitive: true });
+        expect(answer).toBe("synthetic-answer");
+      },
+    );
+    hooks.resolveContext.mockResolvedValue({
+      providers: [{ id: "fixture", auth: [{ id: "cli", runNativeLogin: signIn }] }],
+    });
+    const params = { sessionId: "login", authChoice: "fixture/native" };
+    expectRejected(await h.invoke("models.authLogin", { ...params, selectModel: true }), {
+      code: "INVALID_REQUEST",
+    });
+    expect(signIn).not.toHaveBeenCalled();
+    const started = await h.invoke("models.authLogin", params);
+    expectReply(started, { sessionId: "login" });
+    const step = expectDefined((await h.next()).step, "native approval");
+    expect(step).toMatchObject({ type: "text", sensitive: true, externalUrl: approval });
+    const completed = await h.invoke("wizard.next", {
+      sessionId: "login",
+      answer: { stepId: step.id, value: "synthetic-answer" },
+    });
+    expectReply(completed, { done: true, status: "done" });
+    expect(signIn).toHaveBeenCalledTimes(1);
+    expect(hooks.login).not.toHaveBeenCalled();
+    expect(hooks.activate).not.toHaveBeenCalled();
+  });
+
+  it.each(["choice", "origin"] as const)(
+    "stops native sign-in when its %s is withdrawn during approval",
+    async (loss) => {
+      hooks.choices.mockReturnValue([
+        {
+          pluginId: "fixture",
+          providerId: "fixture",
+          methodId: "cli",
+          choiceId: "native",
+          choiceLabel: "Native login",
+        },
+      ]);
+      const { h, withdraw } = browserHarness({ origin: publishedOrigin.origin });
+      let submitted = false;
+      let lifetime: AbortSignal | undefined;
+      const runNativeLogin = async (options: ModelsAuthLoginFlowOptions) => {
+        lifetime = options.signal;
+        await options.openUrl?.("https://provider.example/authorize");
+        await options.prompter.text({
+          message: "Enter the code",
+          sensitive: true,
+          signal: options.signal,
+        });
+        await options.beforePersistentEffect?.();
+        submitted = true;
+      };
+      hooks.resolveContext.mockResolvedValue({
+        providers: [{ id: "fixture", auth: [{ id: "cli", runNativeLogin }] }],
+      });
+      const params = { sessionId: "login", authChoice: "fixture/native" };
+      await h.invoke("models.authLogin", params);
+      const session = h.session();
+      const step = expectDefined((await h.next()).step, "private code");
+      if (loss === "origin") {
+        withdraw();
+        expect(lifetime?.aborted).toBe(true);
+      } else {
+        hooks.choices.mockReturnValue([]);
+        await h.invoke("wizard.next", {
+          sessionId: "login",
+          answer: { stepId: step.id, value: "synthetic-answer" },
+        });
+      }
+      await whenAdmittedWizardSessionSettled(session);
+      expect(submitted).toBe(false);
+      expect(session.getStatus()).not.toBe("done");
+    },
+  );
 
   it("requires an unset primary before selecting a regional key’s first model", async () => {
     const h = harness();

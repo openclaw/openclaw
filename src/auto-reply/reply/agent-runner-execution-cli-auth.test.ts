@@ -1,5 +1,5 @@
 import path from "node:path";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { assert, describe, expect, it, onTestFinished, vi } from "vitest";
 import { saveAuthProfileStore } from "../../agents/auth-profiles/store-runtime.js";
 import type { AuthProfileCredential } from "../../agents/auth-profiles/types.js";
 import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-support.js";
@@ -10,10 +10,12 @@ import { applyModelOverrideToSessionEntry } from "../../sessions/model-overrides
 import { closeOpenClawAgentDatabaseByPath } from "../../state/openclaw-agent-db.js";
 import {
   createFollowupRun,
+  createCliFollowupRun,
   createMinimalRunAgentTurnParams,
   expectMockCallArgFields,
   fallbackAttemptOptions,
   getExecuteAgentTurnForTest,
+  loadActualRunCliAgentForTest,
   setupAgentRunnerExecutionTestState,
   runFallbackCandidate,
   initialFallbackAttemptOptions,
@@ -81,16 +83,6 @@ describe("executeAgentTurn: CLI credential selection", () => {
       backend: "claude-cli",
       profiles: [canonicalProfile, managedProfile],
       expected: canonicalProfile,
-    },
-    {
-      name: "preserves a selected native login even when a managed account exists",
-      selected: nativeProfile,
-      source: "user",
-      primary: "claude-cli",
-      provider: "claude-cli",
-      backend: "claude-cli",
-      profiles: [nativeProfile, managedProfile],
-      expected: undefined,
     },
     {
       name: "uses the executing Google candidate for canonical API-key fallback",
@@ -197,6 +189,94 @@ describe("executeAgentTurn: CLI credential selection", () => {
       authProfileId: testCase.expected,
     });
   });
+
+  it.each([
+    { login: "native", selected: nativeProfile, expectedProfile: undefined },
+    { login: "saved", selected: canonicalProfile, expectedProfile: canonicalProfile },
+    { login: "unknown", selected: undefined, expectedProfile: undefined },
+  ] as const)(
+    "guides Chat recovery after a Claude Code auth failure with $login login",
+    async (testCase) => {
+      const followupRun = createCliFollowupRun("claude-cli", "claude-sonnet-4-6");
+      const { agentDir } = followupRun.run;
+      onTestFinished(() => {
+        closeOpenClawAgentDatabaseByPath(path.join(agentDir, "openclaw-agent.sqlite"));
+      });
+      followupRun.run.messageProvider = "webchat";
+      followupRun.run.agentId = "agent";
+      followupRun.run.sessionKey = "agent:agent:main";
+      followupRun.run.skillsSnapshot = { prompt: "", skills: [], version: 0 };
+      followupRun.run.config = { agents: { entries: { agent: { agentDir } } } };
+      followupRun.run.authProfileId = testCase.selected;
+      followupRun.run.authProfileIdSource = testCase.selected ? "user" : undefined;
+      followupRun.run.timeoutMs = 10_000;
+      state.isInternalMessageChannelMock.mockImplementation((channel) => channel === "webchat");
+      const profiles: Record<string, AuthProfileCredential> = {};
+      if (testCase.selected) {
+        profiles[testCase.selected] = credentials[testCase.selected];
+        profiles[managedProfile] = credentials[managedProfile];
+      }
+      saveAuthProfileStore({ version: 1, profiles }, agentDir, {
+        filterExternalAuthProfiles: false,
+        syncExternalCli: false,
+      });
+      const diagnostic = "Failed to authenticate: OAuth session expired and could not be refreshed";
+      const prepareExecution = vi.fn(() => undefined);
+      const backend = {
+        id: "claude-cli",
+        modelProvider: "anthropic",
+        pluginId: "anthropic",
+        bundleMcp: false,
+        contextEngineHostCapabilities: ["thread-bootstrap-projection"] as const,
+        autoSelectAuthProfile: false,
+        prepareExecution,
+        config: {
+          command: process.execPath,
+          args: ["-e", `process.stderr.write(${JSON.stringify(diagnostic)});process.exitCode=1`],
+          input: "stdin" as const,
+          output: "jsonl" as const,
+          jsonlDialect: "claude-stream-json" as const,
+          sessionMode: "none" as const,
+          systemPromptWhen: "never" as const,
+        },
+      };
+      cliBackendsTesting.setDepsForTest({
+        resolveRuntimeCliBackends: () => [backend],
+        resolvePluginSetupCliBackend: ({ backend: id }) =>
+          id === backend.id ? { pluginId: backend.pluginId, backend } : undefined,
+      });
+      state.runCliAgentMock.mockImplementationOnce(await loadActualRunCliAgentForTest());
+      const executeAgentTurn = await getExecuteAgentTurnForTest();
+      const result = await executeAgentTurn({
+        ...createMinimalRunAgentTurnParams({
+          followupRun,
+          sessionCtx: { Provider: "webchat", MessageSid: "msg" },
+        }),
+        sessionKey: followupRun.run.sessionKey,
+      });
+
+      const cliFailure = state.runCliAgentMock.mock.settledResults[0];
+      expect(cliFailure?.value, String(cliFailure?.value)).toMatchObject({
+        provider: "claude-cli",
+        reason: "auth",
+      });
+      expect(prepareExecution).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          authProfileId: testCase.expectedProfile,
+          authCredential: testCase.expectedProfile
+            ? credentials[testCase.expectedProfile]
+            : undefined,
+        }),
+      );
+      expect(state.runEmbeddedAgentMock).not.toHaveBeenCalled();
+      assert(result.kind === "final" && result.payload.isError && result.payload.text);
+      expect(result.payload.text).not.toContain(diagnostic);
+      expect(result.payload.text.includes("claude auth login")).toBe(testCase.login !== "saved");
+      if (testCase.login !== "saved") {
+        expect(result.payload.text.includes("Models")).toBe(testCase.login === "unknown");
+      }
+    },
+  );
 
   it.each([
     { runtime: "claude-cli", provider: "anthropic" },

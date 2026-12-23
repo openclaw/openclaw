@@ -382,6 +382,9 @@ it("emits legacy, full and compact feature catalogs through the hello response",
   };
   const legacy = await sendHello();
   const full = await sendHello("");
+  expect(full.features.capabilities?.includes("claude-code-browser-login-v1")).toBe(
+    process.platform === "darwin" || process.platform === "linux",
+  );
   const { catalogRevision, ...legacyFeatures } = full.features;
   expect(catalogRevision).toMatch(/^[A-Za-z0-9_-]{43}$/);
   expect(legacy.features).toEqual(legacyFeatures);

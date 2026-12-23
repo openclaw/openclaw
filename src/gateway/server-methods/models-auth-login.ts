@@ -75,6 +75,9 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
           return;
         }
       }
+      // Native CLI sign-in never selects a model or writes a credential profile.
+      const nativeLogin = (method: string) =>
+        method === "cli" && !params.expectedOwnerId && !params.selectModel;
       const resolveChoice = () => {
         const choices = resolveManifestDeclaredProviderAuthChoices({
           config: context.getRuntimeConfig(),
@@ -90,7 +93,9 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
         }
         const startable = params.expectedOwnerId
           ? isProviderCliLoginChoiceStartable(entry)
-          : isProviderLoginChoiceStartable(entry) || groupedApiKeyChoices(choices).has(entry);
+          : nativeLogin(entry.methodId) ||
+            isProviderLoginChoiceStartable(entry) ||
+            groupedApiKeyChoices(choices).has(entry);
         return startable ? entry : undefined;
       };
       const choice = resolveChoice();
@@ -248,8 +253,39 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
                 assertCurrent();
                 browser?.assertCurrent();
               };
+              const beforePersistentEffect = () => {
+                assertFlowCurrent();
+                runner.lockCancellationForPreparation();
+              };
+              const flowSignal = browser?.signal ?? signal;
               let result: Awaited<ReturnType<typeof runModelsAuthLoginFlowForGateway>>;
               try {
+                if (nativeLogin(choice.methodId)) {
+                  const { resolveModelsAuthContext } =
+                    await import("../../commands/models/auth-context.js");
+                  const { providers } = await resolveModelsAuthContext({
+                    config: context.getRuntimeConfig(),
+                    rawAgentId: params.agentId,
+                    requestedProvider: choice.providerId,
+                    ownerPluginId: choice.pluginId,
+                  });
+                  const method = providers
+                    .find((provider) => provider.id === choice.providerId)
+                    ?.auth.find((candidate) => candidate.id === choice.methodId);
+                  if (!method?.runNativeLogin) {
+                    throw new Error(
+                      "This app cannot start sign-in here. Check the setup instructions.",
+                    );
+                  }
+                  assertFlowCurrent();
+                  await method.runNativeLogin({
+                    signal: flowSignal,
+                    openUrl,
+                    prompter,
+                    beforePersistentEffect,
+                  });
+                  return;
+                }
                 result = await runModelsAuthLoginFlowForGateway(
                   {
                     provider: choice.providerId,
@@ -260,16 +296,13 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
                     config: context.getRuntimeConfig(),
                     runtime,
                     prompter,
-                    signal: browser?.signal ?? signal,
+                    signal: flowSignal,
                     isRemote: !params.expectedOwnerId,
                     openUrl,
                     nodes: createProviderAuthNodes(),
                     browserAuthorization: browser?.available ? browser.authorize : undefined,
                     assertCurrent: assertFlowCurrent,
-                    beforePersistentEffect: () => {
-                      assertFlowCurrent();
-                      runner.lockCancellationForPreparation();
-                    },
+                    beforePersistentEffect,
                     refreshAfterLogin: (agentId) =>
                       refreshModelAuthStateAfterMutation(context.getRuntimeConfig, agentId),
                   },

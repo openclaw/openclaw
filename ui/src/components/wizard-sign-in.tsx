@@ -1,7 +1,9 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, Show } from "solid-js";
 import type { WizardStep } from "../api/types.ts";
+import { postNativeExternalLink } from "../app/native-link-routing.ts";
 import { formatUiExternalText } from "../lib/format-error.ts";
+import { openExternalUrlSafe } from "../lib/open-external-url.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { ModelProviderIcon } from "../lib/reactive/provider-presentation.tsx";
 import { createInterval, createTimeout } from "../lib/reactive/timers.ts";
@@ -75,6 +77,7 @@ function ProviderBadge(props: {
 
 export function PasteSignIn(props: {
   url: string;
+  codeInput?: boolean;
   brandId?: string;
   providerLabel?: string;
   icon?: JSX.Element;
@@ -98,23 +101,47 @@ export function PasteSignIn(props: {
           </h2>
         </Show>
       </div>
-      <div class="muted">{t("modelSetup.wizard.pasteDescription")}</div>
+      <div class="muted">
+        {t(
+          props.codeInput
+            ? "modelSetup.wizard.pasteCodeDescription"
+            : "modelSetup.wizard.pasteDescription",
+        )}
+      </div>
       <span class="sr-only" role="status" aria-live="polite">
         {props.providerLabel
           ? t("modelSetup.wizard.waitingForProvider", { provider: props.providerLabel })
           : t("modelSetup.wizard.waiting")}
       </span>
       <div class="row">
-        <a
-          class="btn btn--sm wizard-step__external-link"
-          data-link-reader-external
-          href={props.url}
-          target="_blank"
-          rel="noreferrer"
+        <Show
+          when={props.codeInput}
+          fallback={
+            <a
+              class="btn btn--sm wizard-step__external-link"
+              data-link-reader-external
+              href={props.url}
+              target="_blank"
+              rel="noreferrer"
+            >
+              <Icon name="arrowUpRight" />
+              {t("modelSetup.wizard.openSignInPage")}
+            </a>
+          }
         >
-          <Icon name="arrowUpRight" />
-          {t("modelSetup.wizard.openSignInPage")}
-        </a>
+          <button
+            type="button"
+            class="btn btn--sm"
+            onClick={() => {
+              if (!postNativeExternalLink(props.url)) {
+                openExternalUrlSafe(props.url);
+              }
+            }}
+          >
+            <Icon name="arrowUpRight" />
+            {t("modelSetup.wizard.openSignInPage")}
+          </button>
+        </Show>
         <CopyAction
           value={props.url}
           label={t("modelSetup.wizard.copyLink")}

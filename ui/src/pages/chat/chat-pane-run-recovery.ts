@@ -1,8 +1,11 @@
+import { CLAUDE_CODE_BROWSER_LOGIN } from "../../../../packages/gateway-protocol/src/server-capabilities.ts";
 import type { RunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorSelfReadAccess } from "../../app/operator-access.ts";
+import { isCloudWorkerPlacementState } from "../../components/session-row-badge-presentation.ts";
 import { normalizeChatModelProviderId } from "../../lib/chat/model-ref.ts";
+import { canCallGatewayMethod, isGatewayCapabilityAdvertised } from "../../lib/gateway-methods.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import {
   readModelProviderSettingsAction,
@@ -23,12 +26,14 @@ export function bindChatPaneRunRecovery(
   state: ChatPageHost,
   context: Pick<
     ApplicationContext,
-    "gateway" | "navigate" | "placementStartup" | "settingsAgentSelection"
+    "basePath" | "gateway" | "navigate" | "placementStartup" | "settingsAgentSelection"
   >,
   options: Omit<
     Parameters<typeof createChatPaneRunRecoveryActions>[1],
     | "isCurrent"
     | "latestFailedRunId"
+    | "remoteClaudeHost"
+    | "claudeSignInTarget"
     | "onRefreshRunFailure"
     | "onStartNewSession"
     | "runFailureModelsAction"
@@ -41,9 +46,31 @@ export function bindChatPaneRunRecovery(
 ) {
   const { modelSettingsAgentId, refreshHistory } = options;
   const selected = () => selectedChatSessionRow(state);
+  const agentId = resolveChatAgentId(state);
+  const client = state.client;
+  const remote = (provider?: string) => {
+    const row = selected();
+    // New Claude CLI failures carry host-specific guidance. Older Anthropic receipts do not.
+    return (
+      isCloudWorkerPlacementState(row?.placement?.state) ||
+      (provider === "anthropic" && Boolean(row?.execNode))
+    );
+  };
   return createChatPaneRunRecoveryActions(state, {
     ...options,
     latestFailedRunId: () => chatFailureRunId(state.chatRunError, selected()),
+    remoteClaudeHost: remote,
+    claudeSignInTarget:
+      agentId &&
+      client &&
+      selected() &&
+      isGatewayCapabilityAdvertised(context.gateway.snapshot, CLAUDE_CODE_BROWSER_LOGIN) &&
+      canCallGatewayMethod(context.gateway.snapshot, "models.authLogin", "operator.admin")
+        ? (notice) =>
+            state.client === client && selected() && !remote(notice.cause?.provider)
+              ? { agentId, client }
+              : undefined
+        : undefined,
     runFailureModelsAction: modelSettingsAgentId
       ? (provider) =>
           readModelProviderSettingsAction(
@@ -106,6 +133,8 @@ export function createChatPaneRunRecoveryActions(
     openFailureModelPicker?: () => void;
     onStartNewSession?: (harnessUpdateSummary?: string) => void;
     runFailureModelsAction?: (provider: string) => ModelProviderSettingsAction | undefined;
+    remoteClaudeHost?: (provider?: string) => boolean;
+    claudeSignInTarget?: NonNullable<ChatProps["readClaudeSignInTarget"]>;
     onRefreshRunFailure?: () => void;
   },
 ): Pick<
@@ -115,6 +144,8 @@ export function createChatPaneRunRecoveryActions(
   | "onChooseRunFailureModel"
   | "onStartNewSession"
   | "runFailureModelsAction"
+  | "remoteClaudeHost"
+  | "readClaudeSignInTarget"
   | "onRefreshRunFailure"
 > {
   const sessionKey = state.sessionKey;
@@ -205,6 +236,10 @@ export function createChatPaneRunRecoveryActions(
             }
           };
         }
+      : undefined,
+    remoteClaudeHost: options.remoteClaudeHost,
+    readClaudeSignInTarget: options.claudeSignInTarget
+      ? (notice) => (canAct(notice.runId) ? options.claudeSignInTarget?.(notice) : undefined)
       : undefined,
     onRefreshRunFailure: options.onRefreshRunFailure
       ? (runId) => {

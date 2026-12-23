@@ -40,7 +40,7 @@ import {
   isAgentHarnessPreflightError,
 } from "./harness/errors.js";
 import { IsolatedCompletionError } from "./isolated-completion-error.js";
-import { isRecordedModelFallbackStop } from "./model-fallback-stop.js";
+import { isRecordedModelFallbackStop, recordModelFallbackStop } from "./model-fallback-stop.js";
 import { PreparedModelRuntimeOwnerNotPublishedError } from "./prepared-model-runtime.errors.js";
 import { buildProviderReauthCommand } from "./provider-reauth-command.js";
 import {
@@ -80,7 +80,7 @@ const RUNTIME_COORDINATION_ERROR_NAMES = new Set([
   "SessionDeliveryGenerationRevokedError",
 ]);
 
-export { recordModelFallbackStop } from "./model-fallback-stop.js";
+export { recordModelFallbackStop };
 
 export function hasRecordedModelFallbackStop(error: unknown): boolean {
   return collectErrorGraphCandidates(error, resolveNestedErrors).some(isRecordedModelFallbackStop);
@@ -660,6 +660,10 @@ export function coerceToFailoverError(
           rateLimitAccounts: context?.rateLimitAccounts ?? err.rateLimitAccounts,
         },
       );
+      // The stop belongs to the error identity, not its cause. Never replay completed work.
+      if (isRecordedModelFallbackStop(err)) {
+        recordModelFallbackStop(enriched);
+      }
       copyErrorDiagnostic(err, enriched);
       return withAgentTerminalSnapshot(enriched, readAgentTerminalSnapshot(err));
     }

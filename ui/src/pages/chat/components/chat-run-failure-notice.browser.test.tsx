@@ -1,6 +1,13 @@
 import { cleanup, render } from "@solidjs/testing-library";
+import { createSignal } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
+import {
+  CLAUDE_CODE_HOST_LOGIN_PRESENTATION,
+  CLAUDE_CODE_UNKNOWN_LOGIN_PRESENTATION,
+} from "../../../../../src/shared/provider-run-failure-presentation.js";
+import { ContentPresentation } from "../../../lib/solid/presentation.ts";
+import { createTestGatewayClient } from "../../../test-helpers/gateway-client.ts";
 import { ChatRunFailureNotice } from "./chat-run-failure-notice.tsx";
 
 afterEach(cleanup);
@@ -31,6 +38,151 @@ it.each([
   expect(overLimit?.textContent).toContain(description);
   view.getByRole("button", { name: "Try again" }).click();
   expect(onRetry).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ["Run claude auth login on this computer.", "claude auth login"],
+  ["Run `openclaw configure` to continue.", "openclaw configure"],
+])("renders only the command as code in %s", (description, command) => {
+  const { container } = render(() => (
+    <ChatRunFailureNotice title="Sign-in failed" description={description} actions={[]} />
+  ));
+  const body = container.querySelector(".chat-run-failure__description");
+  expect(body?.textContent).toBe(description.replaceAll("`", ""));
+  expect(body?.querySelector("code")?.textContent).toBe(command);
+});
+
+it.each([CLAUDE_CODE_HOST_LOGIN_PRESENTATION, CLAUDE_CODE_UNKNOWN_LOGIN_PRESENTATION])(
+  "offers setup as a button, never an inline hyperlink, in $description",
+  ({ title, description }) => {
+    const view = render(() => (
+      <ChatRunFailureNotice title={title} description={description} actions={[]} />
+    ));
+    expect(view.queryByRole("link")).toBeNull();
+    const guide = view.getByRole("button", { name: "View setup instructions" });
+    expect(guide.closest(".chat-run-failure__actions")).not.toBeNull();
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    try {
+      guide.click();
+      expect(open.mock.calls[0]?.[0]).toBe(
+        "https://docs.openclaw.ai/gateway/cli-backends#separate-claude-configuration",
+      );
+    } finally {
+      open.mockRestore();
+    }
+    expect(view.getByRole("status").querySelector("code")?.textContent).toBe("claude auth login");
+    expect(view.getByRole("status").textContent).toContain(description);
+  },
+);
+
+it.each([CLAUDE_CODE_HOST_LOGIN_PRESENTATION, CLAUDE_CODE_UNKNOWN_LOGIN_PRESENTATION])(
+  "explains browser approval only for an eligible card: $description",
+  async ({ title, description }) => {
+    const readTarget = vi.fn(() => undefined);
+    const view = render(() => (
+      <ChatRunFailureNotice
+        title={title}
+        description={description}
+        readClaudeSignInTarget={readTarget}
+        actions={[]}
+      />
+    ));
+    const button = await view.findByRole("button", { name: "Sign in to Claude Code" });
+    expect(view.getByRole("status").textContent).toContain("in your browser");
+    expect(view.getByRole("status").textContent).not.toMatch(/terminal|claude auth login/);
+    expect(view.queryByRole("link")).toBeNull();
+    expect(readTarget).not.toHaveBeenCalled();
+    button.click();
+    expect(readTarget).toHaveBeenCalledOnce();
+    expect(view.queryByRole("dialog")).toBeNull();
+  },
+);
+
+it("closes only this private wizard input when the conversation is parked", async () => {
+  const [presented, setPresented] = createSignal(true);
+  const close = vi.fn();
+  const client = createTestGatewayClient((method, params) => {
+    if (method === "wizard.next") {
+      return {
+        done: false,
+        status: "running",
+        step: { id: "code", type: "text", sensitive: true, message: "Private sign-in code" },
+      };
+    }
+    if (method === "wizard.cancel") {
+      close(params);
+    }
+    return { done: false, status: "running" };
+  });
+  const open = vi.spyOn(window, "open").mockReturnValue(null);
+  try {
+    const view = render(() => (
+      <ContentPresentation value={presented}>
+        <ChatRunFailureNotice
+          {...CLAUDE_CODE_HOST_LOGIN_PRESENTATION}
+          readClaudeSignInTarget={() => ({ client, agentId: "main" })}
+          actions={[]}
+        />
+      </ContentPresentation>
+    ));
+    (await view.findByRole("button", { name: "Sign in to Claude Code" })).click();
+    await expect.element(page.getByLabelText("Private sign-in code")).toBeVisible();
+    setPresented(false);
+    await vi.waitFor(() =>
+      expect(close).toHaveBeenCalledExactlyOnceWith({
+        sessionId: expect.any(String),
+        closeInput: true,
+      }),
+    );
+    await expect.element(page.getByLabelText("Private sign-in code")).not.toBeInTheDocument();
+    expect(document.querySelector(".model-setup-wizard")).toBeNull();
+  } finally {
+    open.mockRestore();
+  }
+});
+
+it("keeps sign-in on the paired device instead of starting it on the Gateway", () => {
+  const view = render(() => (
+    <ChatRunFailureNotice
+      {...CLAUDE_CODE_HOST_LOGIN_PRESENTATION}
+      remoteClaudeHost={true}
+      actions={[]}
+    />
+  ));
+  expect(view.getByRole("status").textContent).toContain("on the paired device");
+  expect(view.getByRole("status").querySelector("code")?.textContent).toBe("claude auth login");
+  expect(view.queryByRole("button", { name: "Sign in to Claude Code" })).toBeNull();
+  expect(view.queryByRole("link")).toBeNull();
+});
+
+it("keeps a typed, host-specific manual receipt manual even when Gateway can sign in", () => {
+  const readTarget = vi.fn(() => undefined);
+  const description = "Sign in on the paired computer, then return to Chat.";
+  const view = render(() => (
+    <ChatRunFailureNotice
+      title={CLAUDE_CODE_HOST_LOGIN_PRESENTATION.title}
+      description={description}
+      details="private diagnostic"
+      claudeAuthFailure
+      readClaudeSignInTarget={readTarget}
+      actions={[]}
+    />
+  ));
+  expect(view.getByRole("status").textContent).toContain(description);
+  expect(view.getByRole("status").textContent).not.toContain("private diagnostic");
+  expect(view.getByRole("button", { name: "View setup instructions" })).toBeDefined();
+  expect(view.queryByRole("button", { name: "Sign in to Claude Code" })).toBeNull();
+  expect(view.queryByRole("link")).toBeNull();
+  expect(readTarget).not.toHaveBeenCalled();
+});
+
+it("leaves unrelated configuration advice as plain text", () => {
+  const description = "Check the Claude configuration before changing your API key.";
+  const view = render(() => (
+    <ChatRunFailureNotice title="API key rejected" description={description} actions={[]} />
+  ));
+  expect(view.queryByRole("link")).toBeNull();
+  expect(view.getByRole("status").textContent).toContain(description);
 });
 
 it("bounds a title-only failure without admitting card controls", () => {

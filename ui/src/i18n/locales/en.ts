@@ -1432,6 +1432,19 @@ const startupEnglish = {
       failedTitle: "Couldn’t finish this reply",
       credentialsRejected: "{provider} didn’t accept the saved credentials",
       billingProblem: "{provider} reports a billing problem",
+      claudeRemoteHint:
+        "Run `claude auth login` on the paired device that runs Claude Code, then try again.",
+      claudeRemoteUnknownHint:
+        "For a saved account, reconnect it in Models. For Claude Code, run `claude auth login` on the paired device.",
+      claudeSetup: "View setup instructions",
+      claudeSignIn: "Sign in to Claude Code",
+      claudeSignedIn: "You’re signed in to Claude Code.",
+      claudeNotResent: "Your message hasn’t been resent.",
+      claudeSignInHint: "Approve the sign-in in your browser, then return to Chat and try again.",
+      claudeUnknownHint:
+        "For a saved account, reconnect it in Models. For Claude Code, approve the sign-in in your browser, then return here.",
+      claudeLaunchFailed:
+        "Couldn’t start Claude Code sign-in. Try again or view the setup instructions.",
       openModels: "Open Models",
       chooseAnotherModel: "Choose another model",
       failedRepeatCount: "{count} times",

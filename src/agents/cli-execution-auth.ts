@@ -15,6 +15,8 @@ export class CliExecutionAuthProfileError extends Error {
   override name = "CliExecutionAuthProfileError";
 }
 
+export type NativeCliExecutionAuthSelection = { kind: "native"; profileId: string };
+
 export function cliBackendAcceptsAuthProfileForwarding(params: {
   provider: string;
   config: OpenClawConfig;
@@ -40,7 +42,7 @@ export function selectCliExecutionAuthProfile(params: {
   metadataSnapshot?: PluginMetadataSnapshot;
 }):
   | { kind: "stored"; profileId: string; provider: string }
-  | { kind: "native"; profileId: string }
+  | NativeCliExecutionAuthSelection
   | undefined {
   const { store } = params;
   const selectedAuthProfileId = params.selected?.authProfileId?.trim();

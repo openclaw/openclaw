@@ -21,6 +21,7 @@ import type { SpawnSecretInput } from "../../process/supervisor/types.js";
 import type { AdmittedRunContext } from "../admitted-run-context.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import type { ResolvedCliBackend } from "../cli-backends.js";
+import type { NativeCliExecutionAuthSelection } from "../cli-execution-auth.js";
 import type { CliForkImageSource } from "../cli-fork-requester.js";
 import type { resolveCliSessionReuse } from "../cli-session.js";
 import type { AgentRunExecutionContext } from "../command/execution-context.types.js";
@@ -88,6 +89,7 @@ export type RunCliAgentParams = Pick<
   cliForkHistorySource?: SessionForkRequest["cliHistorySource"];
   sessionFile: string;
   authProfileIdSource?: "auto" | "user";
+  nativeAuthSelection?: NativeCliExecutionAuthSelection;
   disableCliLiveSession?: boolean;
   runtimeFactsInTurn?: true;
   imagePrompt?: string;
@@ -192,6 +194,7 @@ export type PreparedCliRunContext = {
   sessionEventSourcePolicy?: SessionEventSourcePolicy;
   bindQuestionAnswerAuthority?: (assertActive: () => void) => PreparedQuestionAnswerAuthority;
   effectiveAuthProfileId?: string;
+  attemptedAuthMode?: string;
   authProfileStore?: AuthProfileStore;
   agentDir?: string;
   started: number;

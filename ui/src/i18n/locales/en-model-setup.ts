@@ -146,6 +146,9 @@ const enModelSetup = {
         "Approve access in your browser. It then opens a page that may not load. That is expected: copy that page’s address and paste it here.",
       openSignInPage: "Open sign-in page",
       pasteLabel: "Address of the page your browser opened",
+      pasteCodeDescription:
+        "Approve access in your browser. If you receive a sign-in code, paste it here to finish signing in.",
+      pasteCodeLabel: "Sign-in code",
       finishSignIn: "Finish sign-in",
       browserInstructions: "Complete sign-in in your browser, then return here.",
       waiting: "Waiting for sign-in…",

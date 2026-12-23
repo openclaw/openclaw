@@ -31,7 +31,7 @@ type WizardStepControlsProps = {
   onAutofocusRef?: (element: HTMLElement) => void;
   confirmAffirmativeLabel?: string;
   leadingAction?: JSX.Element;
-  externalAuthInput?: boolean;
+  externalAuthInput?: "redirect" | "code";
   brandId?: string;
   providerLabel?: string;
   signInIcon?: JSX.Element;
@@ -243,7 +243,13 @@ function TextForm(props: WizardStepControlsProps) {
   const focusText = () => props.presentation === "model-setup";
   const pasteUrl = () => (props.externalAuthInput ? props.step.externalUrl : undefined);
   const label = () =>
-    pasteUrl() ? t("modelSetup.wizard.pasteLabel") : formatUiExternalText(props.step.message ?? "");
+    pasteUrl()
+      ? t(
+          props.externalAuthInput === "code"
+            ? "modelSetup.wizard.pasteCodeLabel"
+            : "modelSetup.wizard.pasteLabel",
+        )
+      : formatUiExternalText(props.step.message ?? "");
   let form: HTMLFormElement | undefined;
   createPendingFocus(() => props.busy, {
     requested: (busy, wasBusy) => !busy && wasBusy === true,
@@ -274,6 +280,7 @@ function TextForm(props: WizardStepControlsProps) {
         {(url) => (
           <PasteSignIn
             url={url()}
+            codeInput={props.externalAuthInput === "code"}
             brandId={props.brandId}
             providerLabel={props.providerLabel}
             icon={props.signInIcon}

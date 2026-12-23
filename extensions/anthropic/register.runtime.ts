@@ -438,6 +438,20 @@ export function buildAnthropicProvider(): ProviderPlugin {
     auth: [
       {
         ...cli,
+        runNativeLogin: async ({ signal, openUrl, prompter, beforePersistentEffect }) => {
+          const { runClaudeCodeBrowserLogin } = await import("./cli-browser-login.js");
+          await runClaudeCodeBrowserLogin({
+            beforePersistentEffect,
+            signal,
+            openUrl,
+            promptCode: () =>
+              prompter.text({
+                message: "Enter the code from Claude to finish signing in.",
+                sensitive: true,
+                signal,
+              }),
+          });
+        },
         wizard: {
           ...cli.wizard,
           assistantPriority: -20,

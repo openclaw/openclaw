@@ -43,6 +43,188 @@ const stage = process.env.OPENCLAW_FAILED_REPLY_PROOF_STAGE;
 const proofDir = process.env.OPENCLAW_FAILED_REPLY_PROOF_DIR;
 
 suite.define(() => {
+  it("signs in to Claude Code from Chat without opening a terminal or resending work", async () => {
+    await suite.withPage({ locale: "en-US" }, async ({ context, page }) => {
+      const sessionKey = "agent:writer:main";
+      const title = "Claude Code needs you to sign in again.";
+      const description =
+        "Run claude auth login on the computer running OpenClaw. Use the same user account and Claude configuration as OpenClaw, then try again.";
+      const summary = title + "\n\n" + description;
+      const privateUrl = "https://claude.com/cai/oauth/authorize?state=synthetic-private-state";
+      const privateCode = "synthetic-private-code";
+      const step = {
+        done: false,
+        status: "running",
+        step: {
+          id: "code",
+          type: "text",
+          executor: "client",
+          sensitive: true,
+          externalUrl: privateUrl,
+        },
+      };
+      await context.route("https://claude.com/**", (route) =>
+        route.fulfill({ contentType: "text/html", body: "Synthetic approval page" }),
+      );
+      const gateway = await installMockGateway(page, {
+        sessionKey,
+        operatorScopes: ["operator.admin"],
+        featureCapabilities: ["claude-code-browser-login-v1"],
+        featureMethods: [
+          ...defaultControlUiFeatureMethods.filter((m) => !m.startsWith("terminal.")),
+          "models.authLogin",
+        ],
+        sessions: [
+          {
+            key: sessionKey,
+            sessionId: "writer-session",
+            status: "failed",
+            endedAt: 3,
+            lastReadAt: 4,
+            lastRunId: runId,
+            lastRunError: summary,
+            execNode: "retained-node",
+          },
+        ],
+        methodResponses: {
+          "agents.list": agentRoster({ main: "Main", writer: "Writer" }, "main", "agent"),
+          "models.authLogin": { done: false, status: "running" },
+          "wizard.next": step,
+          "wizard.cancel": { status: "cancelled" },
+          "wizard.status": { status: "cancelled" },
+        },
+        historyMessages: [
+          {
+            role: "user",
+            content: "Review the example project.",
+            timestamp: 1,
+            __openclaw: { id: "input", seq: 1 },
+          },
+          {
+            role: "custom",
+            customType: "run-failed-before-reply",
+            content: summary,
+            display: true,
+            timestamp: 3,
+            openclawRunError: {
+              runId,
+              summary,
+              summaryAsTitle: true,
+              presentation: { title, description },
+              cause: { provider: "claude-cli", failoverReason: "auth" },
+            },
+            __openclaw: { id: "failure", seq: 2, runId },
+          },
+        ],
+      });
+      const expectNoSideEffects = async () => {
+        for (const method of [
+          "terminal.open",
+          "terminal.input",
+          "terminal.attach",
+          "sessions.catalog.startTerminal",
+          "models.authSetApiKey",
+          "config.patch",
+          "sessions.patch",
+          "chat.send",
+        ]) {
+          expect(await gateway.getRequests(method), method).toHaveLength(0);
+        }
+      };
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      const row = page.locator('[data-run-failure="failed-run"]');
+      await row.getByText(title, { exact: true }).waitFor();
+      const signIn = row.getByRole("button", { name: "Sign in to Claude Code" });
+      await signIn.waitFor();
+      const capture = async (name: string) => {
+        if (proofDir) {
+          await mkdir(proofDir, { recursive: true });
+          await page.screenshot({
+            path: path.join(proofDir, `claude-browser-${name}.png`),
+            animations: "disabled",
+          });
+        }
+      };
+      await capture("card");
+      const popup = page.waitForEvent("popup");
+      await signIn.click();
+      const approval = await popup;
+      await approval.getByText("Synthetic approval page").waitFor();
+      expect(approval.url()).toBe(privateUrl);
+      const start = await gateway.waitForRequest("models.authLogin");
+      expect(start.params).toEqual({
+        agentId: "writer",
+        authChoice: "anthropic/anthropic-cli",
+        sessionId: expect.any(String),
+      });
+      const dialog = page.locator(".model-setup-wizard");
+      const field = dialog.getByLabel("Sign-in code", { exact: true });
+      expect(await field.getAttribute("type")).toBe("password");
+      await field.waitFor();
+      await capture("private-dialog");
+      await field.fill(privateCode);
+      expect(await signIn.isDisabled()).toBe(true);
+      expect(await row.locator("a, input, .model-setup-wizard").count()).toBe(0);
+      expect(await row.innerHTML()).not.toMatch(/synthetic-private-(code|state)/);
+      await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+      await dialog.waitFor({ state: "detached" });
+      expect(await gateway.getRequests("wizard.cancel")).toHaveLength(1);
+      await expectNoSideEffects();
+      await page.reload();
+      await signIn.waitFor();
+      expect(await dialog.count()).toBe(0);
+      expect(await row.innerHTML()).not.toMatch(/synthetic-private-(code|state)/);
+      expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toMatch(
+        /synthetic-private-(code|state)/,
+      );
+      // Block scripted popups; the same private URL remains usable on a direct click in the modal.
+      const nativeOpen = await page.evaluateHandle(() => window.open);
+      await page.evaluate(() => {
+        window.open = () => null;
+      });
+      await signIn.evaluate((button) => {
+        if (!(button instanceof HTMLButtonElement)) {
+          throw new Error("Expected the sign-in button");
+        }
+        button.click();
+        button.click();
+      });
+      await field.waitFor();
+      expect(await field.inputValue()).toBe("");
+      await page.evaluate((open) => {
+        window.open = open;
+      }, nativeOpen);
+      const reopened = page.waitForEvent("popup");
+      await dialog.getByRole("button", { name: "Open sign-in page" }).click();
+      const manualApproval = await reopened;
+      await manualApproval.getByText("Synthetic approval page").waitFor();
+      expect(manualApproval.url()).toBe(privateUrl);
+      const starts = await gateway.getRequests("models.authLogin");
+      expect(starts).toHaveLength(1);
+      await field.fill(privateCode);
+      await gateway.deferNext("wizard.next", { answer: { stepId: "code", value: privateCode } });
+      await dialog.locator('button[type="submit"]').click();
+      const submitted = await gateway.waitForRequest("wizard.next", {
+        match: { answer: { stepId: "code", value: privateCode } },
+      });
+      const params = starts[0]?.params;
+      assert(params && typeof params === "object" && "sessionId" in params);
+      expect(submitted.params).toEqual({
+        sessionId: params.sessionId,
+        answer: { stepId: "code", value: privateCode },
+      });
+      await gateway.resolveDeferred("wizard.next", { done: true, status: "done" });
+      const retry = dialog.getByRole("button", { name: "Try again" });
+      await retry.waitFor();
+      await capture("done");
+      await expectNoSideEffects();
+      await retry.click();
+      expect((await gateway.waitForRequest("chat.send")).params).toMatchObject({
+        idempotencyKey: `retry:${runId}`,
+      });
+      await dialog.waitFor({ state: "detached" });
+    });
+  });
   it.each([
     ["inline", 1280],
     ["fallback", 320, "touch"],
@@ -190,9 +372,11 @@ suite.define(() => {
             expect(await retry.evaluate((node) => node.matches(".btn.primary"))).toBe(true);
             expect(await row.getByRole("button").count()).toBe(1);
           } else if (kind === "savedLogin") {
-            expect(await row.locator(".chat-run-failure__description").textContent()).toBe(
-              fixtures.savedLogin.description,
+            const description = row.locator(".chat-run-failure__description");
+            expect(await description.textContent()).toBe(
+              "Choose another login under Models in the OpenClaw app or run openclaw configure.",
             );
+            expect(await description.locator("code").textContent()).toBe("openclaw configure");
             expect(await row.locator(".chat-run-failure--card").count()).toBe(1);
             expect(await row.getByRole("button").count()).toBe(0);
             expect(await row.getByRole("link").count()).toBe(0);

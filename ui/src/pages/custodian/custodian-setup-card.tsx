@@ -50,7 +50,7 @@ function SignInWizard(props: { setup: () => CustodianAutoSetup; actions: Custodi
               step={current().step}
               value={props.setup().wizardValue}
               busy={props.actions.answering || current().busy}
-              externalAuthInput={current().externalAuthInput}
+              externalAuthInput={current().externalAuthInput ? "redirect" : undefined}
               inputId="custodian-setup-sign-in"
               validationErrorId={
                 current().validationError ? "custodian-setup-validation" : undefined

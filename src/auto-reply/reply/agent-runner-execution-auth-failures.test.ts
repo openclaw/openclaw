@@ -214,31 +214,111 @@ describe("executeAgentTurn: authentication failures", () => {
     }
   });
 
-  it("settles an expired Claude login with a sign-in title and Models action in webchat", async () => {
+  it.each(["gateway", "node"] as const)(
+    "uses active %s placement for Claude sign-in despite a retained device binding",
+    async (execHost) => {
+      const followupRun = createCliFollowupRun("claude-cli", "claude-sonnet-4-6");
+      followupRun.run.messageProvider = "webchat";
+      state.isInternalMessageChannelMock.mockImplementation((channel) => channel === "webchat");
+      state.runCliAgentMock.mockRejectedValueOnce(
+        new FailoverError(
+          "Failed to authenticate: OAuth session expired and could not be refreshed",
+          {
+            provider: "claude-cli",
+            reason: "auth",
+            status: 401,
+            authMode: "native",
+          },
+        ),
+      );
+      const executeAgentTurn = await getExecuteAgentTurnForTest();
+      const params = createMinimalRunAgentTurnParams({ followupRun });
+      const result = await executeAgentTurn({
+        ...params,
+        getActiveSessionEntry: () => ({
+          sessionId: followupRun.run.sessionId,
+          updatedAt: 1,
+          execHost,
+          execNode: "paired-device",
+        }),
+      });
+      expect(result).toMatchObject({
+        kind: "final",
+        payload: {
+          isError: true,
+          text: expect.stringContaining(
+            execHost === "node" ? "on the paired device" : "on the computer running OpenClaw",
+          ),
+        },
+      });
+    },
+  );
+
+  it.each([
+    [
+      "native",
+      "Run claude auth login on the computer running OpenClaw. Use the same user account and Claude configuration as OpenClaw, then try again.",
+    ],
+    [
+      undefined,
+      "For a saved account, reconnect it in Models. For Claude Code, run claude auth login on the computer running OpenClaw with the same user account and Claude configuration.",
+    ],
+  ] as const)("explains Claude Code recovery for %s login", async (authMode, description) => {
     const diagnostic = "Failed to authenticate: OAuth session expired and could not be refreshed";
     const followupRun = createCliFollowupRun("claude-cli", "claude-sonnet-4-6");
     followupRun.run.messageProvider = "webchat";
     state.isInternalMessageChannelMock.mockImplementation((channel) => channel === "webchat");
     state.runCliAgentMock.mockRejectedValueOnce(
-      new FailoverError(diagnostic, { provider: "claude-cli", reason: "auth", status: 401 }),
+      new FailoverError(diagnostic, {
+        provider: "claude-cli",
+        reason: "auth",
+        status: 401,
+        authMode,
+      }),
     );
     const executeAgentTurn = await getExecuteAgentTurnForTest();
     const result = await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
-    const title = "Claude needs you to sign in again before it can reply.";
-    expect(result).toMatchObject({ kind: "final", payload: { isError: true, text: title } });
+    const notice = `Claude Code needs you to sign in again. ${description}`;
+    expect(result).toMatchObject({ kind: "final", payload: { isError: true, text: notice } });
     const { emitAgentEvent } = await import("../../infra/agent-events.js");
     expect(emitAgentEvent).toHaveBeenCalledWith(
       expect.objectContaining({
         stream: "lifecycle",
         data: expect.objectContaining({
           phase: "error",
-          errorNotice: title,
+          errorNotice: notice,
           summaryAsTitle: true,
-          errorObservation: { provider: "anthropic", failoverReason: "auth" },
+          errorObservation: { provider: "claude-cli", failoverReason: "auth" },
         }),
       }),
     );
   });
+
+  it.each(["oauth", "token", "api-key"])(
+    "does not prescribe host login for a saved Claude %s",
+    async (authMode) => {
+      const followupRun = createCliFollowupRun("claude-cli", "claude-sonnet-4-6");
+      followupRun.run.messageProvider = "webchat";
+      state.isInternalMessageChannelMock.mockImplementation((channel) => channel === "webchat");
+      state.runCliAgentMock.mockRejectedValueOnce(
+        new FailoverError("Failed to authenticate: OAuth token revoked", {
+          provider: "claude-cli",
+          reason: "auth",
+          status: 401,
+          authMode,
+        }),
+      );
+      const executeAgentTurn = await getExecuteAgentTurnForTest();
+      const result = await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
+      expect(result).toMatchObject({
+        kind: "final",
+        payload: { isError: true, text: expect.any(String) },
+      });
+      if (result.kind === "final") {
+        expect(result.payload.text).not.toContain("claude auth login");
+      }
+    },
+  );
 
   it("surfaces typed missing API-key auth guidance without parsing the message", async () => {
     state.runEmbeddedAgentMock.mockRejectedValueOnce(
