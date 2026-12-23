@@ -44,6 +44,7 @@ export function sessionMessageTurns(startedAt: number): Record<string, unknown>[
         role: "toolResult",
         toolCallId: `${id}-call`,
         toolName: "exec",
+        isError: false,
         content: [{ type: "text", text: "Clean" }],
       },
       runId,

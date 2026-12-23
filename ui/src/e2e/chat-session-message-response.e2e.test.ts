@@ -20,7 +20,12 @@ suite.define(() => {
     "shows what the chat wrote about another session's message on %s",
     async (name, width) => {
       await suite.withPage(
-        { locale: "en-US", serviceWorkers: "block", viewport: { width, height: 900 } },
+        {
+          locale: "en-US",
+          serviceWorkers: "block",
+          colorScheme: "dark",
+          viewport: { width, height: 900 },
+        },
         async ({ page }) => {
           const sessionKey = "agent:main:dashboard:session-message-response";
           const now = Date.now();
@@ -36,6 +41,11 @@ suite.define(() => {
           const { messages, activity } = projectChatDisplayMessagesWithState(
             sessionMessageTurns(now - 60_000),
           );
+          for (const message of messages) {
+            if (message.senderSession) {
+              Object.assign(message.senderSession, { label: "Release planning" });
+            }
+          }
           const history = {
             messages,
             activity,
@@ -55,6 +65,11 @@ suite.define(() => {
           const unanswered = pane.getByText("Read · no response written", { exact: true });
           await unanswered.waitFor({ state: "visible" });
           expect(await unanswered.count()).toBe(1);
+          const noticeBox = await pane
+            .getByText("The disk is free again.", { exact: false })
+            .boundingBox();
+          const unansweredBox = await unanswered.boundingBox();
+          expect(unansweredBox!.x).toBeLessThanOrEqual(noticeBox!.x);
           expect(await pane.locator(".chat-activity-group").count()).toBe(1);
           expect(await pane.getByText("The background command finished.").count()).toBe(0);
           if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {

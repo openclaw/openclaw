@@ -532,6 +532,7 @@ export function buildChatItems(
         kind: "notice",
         key,
         text: t("chat.systemNotice.readWithoutResponse"),
+        belowMessage: true,
         timestamp: normalized.timestamp,
       });
     }
