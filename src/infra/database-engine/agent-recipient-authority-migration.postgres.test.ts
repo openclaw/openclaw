@@ -10,9 +10,9 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Client, type QueryResultRow } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../../state/openclaw-agent-db-contract.js";
 import { agentEngineSchema, openAgentEngineStore } from "../../state/openclaw-agent-db-engine.js";
 import { runWithAgentDatabaseMaintenanceAuthority } from "../../state/openclaw-agent-db-lease.js";
-import { AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION } from "../../state/openclaw-agent-recipient-authority-schema.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
 import { PostgresSyncConnection } from "../postgres-sync/connection.js";
 import { isPostgresSqlConnection } from "../sql-connection.js";
@@ -237,12 +237,12 @@ describe.skipIf(!connection)("PostgreSQL agent recipient-authority migration", (
 
     expect(await openAgent(anchorPath)).toMatchObject({
       namespace,
-      version: AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
+      version: OPENCLAW_AGENT_SCHEMA_VERSION,
     });
 
     const after = await snapshot(namespace);
     expect(await rows(`SELECT version FROM "${namespace}".openclaw_schema_meta`)).toEqual([
-      { version: String(AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION) },
+      { version: String(OPENCLAW_AGENT_SCHEMA_VERSION) },
     ]);
     expect(
       await rows(`SELECT meta_key, role, schema_version, agent_id FROM "${namespace}".schema_meta`),
@@ -250,7 +250,7 @@ describe.skipIf(!connection)("PostgreSQL agent recipient-authority migration", (
       {
         meta_key: "primary",
         role: "agent",
-        schema_version: String(AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION),
+        schema_version: String(OPENCLAW_AGENT_SCHEMA_VERSION),
         agent_id: "main",
       },
     ]);
@@ -321,7 +321,7 @@ describe.skipIf(!connection)("PostgreSQL agent recipient-authority migration", (
 
       expect(await openAgent(anchorPath)).toMatchObject({
         namespace,
-        version: AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
+        version: OPENCLAW_AGENT_SCHEMA_VERSION,
       });
 
       const after = await snapshot(namespace);

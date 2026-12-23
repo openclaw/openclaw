@@ -63,6 +63,7 @@ import {
 } from "./openclaw-state-db-schema-additive.js";
 import { withLegacyPublicationDraft } from "./openclaw-state-db-schema-v28-publication.js";
 import { TEMPLATE_STATE_TABLE_RENAMES } from "./openclaw-state-db-schema-v36-template-names.js";
+import { STATE_CONTINUATION_LINEAGE_TABLES } from "./openclaw-state-db-schema-v43-continuation-lineage.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
@@ -164,6 +165,12 @@ async function restoreEmptyPredecessorTables(client: pg.Client, previousVersion:
     ]);
     await client.query(`DROP TABLE "${current}"; ${declaration}`);
   }
+  // Continuation (karmaterminal): state v43 added these tables and columns.
+  await client.query(`DROP TABLE ${STATE_CONTINUATION_LINEAGE_TABLES.join(", ")};
+    ALTER TABLE delivery_queue_entries DROP COLUMN owner_lineage_id;
+    ALTER TABLE subagent_runs DROP COLUMN owner_lineage_id;
+    ALTER TABLE IF EXISTS continuation_records
+      DROP COLUMN owner_lineage_id, DROP COLUMN obligation_state;`);
   const present = await client.query(
     "SELECT to_regclass('agent_provenance') IS NOT NULL AS present",
   );
@@ -837,7 +844,9 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
         COMMIT;`);
       const retained = (await client.query("SELECT * FROM subagent_runs")).rows;
       expect((await run("migrate")).namespace).toBe(namespace);
-      expect((await client.query("SELECT * FROM subagent_runs")).rows).toEqual(retained);
+      expect((await client.query("SELECT * FROM subagent_runs")).rows).toEqual(
+        retained.map((row) => Object.assign(row, { owner_lineage_id: null })),
+      );
       expect(
         (
           await client.query(

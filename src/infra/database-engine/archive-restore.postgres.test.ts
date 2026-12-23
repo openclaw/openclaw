@@ -450,9 +450,13 @@ describe.skipIf(!connection)("whole-archive PostgreSQL restore", () => {
                             if (store.family === "agent") {
                               expect(
                                 await recoveryRows(
-                                  `SELECT min_reader::int FROM "${anchor.namespace}".openclaw_schema_meta`,
+                                  `SELECT to_jsonb(meta) ->> 'min_reader' AS min_reader, version::int AS version
+                                   FROM "${anchor.namespace}".openclaw_schema_meta AS meta`,
                                 ),
-                              ).toEqual([{ min_reader: OPENCLAW_AGENT_SCHEMA_VERSION - 1 }]);
+                              ).toEqual([
+                                // Continuation (karmaterminal): v50 is its own reader floor.
+                                { min_reader: null, version: OPENCLAW_AGENT_SCHEMA_VERSION },
+                              ]);
                             }
                           }
                         }

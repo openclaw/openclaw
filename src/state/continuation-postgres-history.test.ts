@@ -5,7 +5,7 @@ import { agentEngineSchema } from "./openclaw-agent-db-engine.js";
 import { stateEngineSchema } from "./openclaw-state-db-engine.js";
 
 const CONTINUATION_NAMES =
-  /owner_lineage_id|obligation_state|session_transition_journal|agent_(?:delivery_leases|staged_delivery_inputs|fenced_turns|delivery_adoptions|turn_effect_inventory|pending_blocked_actions|effect_|interrupted_obligation)|session_owner_|delivery_adoption_receipts|continuation_payload_transfers/u;
+  /owner_lineage_id|transcript_event_owner_lineage|obligation_state|session_transition_journal|agent_(?:delivery_leases|staged_delivery_inputs|fenced_turns|delivery_adoptions|turn_effect_inventory|pending_blocked_actions|effect_|interrupted_obligation)|session_owner_|delivery_adoption_receipts|continuation_payload_transfers/u;
 
 function step(schema: typeof agentEngineSchema | typeof stateEngineSchema, version: number) {
   const migration = schema.postgresMigrations?.find((entry) => entry.version === version);

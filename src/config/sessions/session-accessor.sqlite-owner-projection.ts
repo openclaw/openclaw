@@ -75,7 +75,9 @@ function classifySessionOwnerColumns(
   return present === SESSION_OWNER_COLUMN_DEFINITIONS.length ? "complete" : "partial";
 }
 
-export function readSessionOwnerColumnSupport(database: EngineConnection): SessionOwnerColumnSupport {
+export function readSessionOwnerColumnSupport(
+  database: EngineConnection,
+): SessionOwnerColumnSupport {
   if (isPostgresSqlConnection(database)) {
     return classifySessionOwnerColumns(readTableColumns(database, "session_nodes"));
   }
