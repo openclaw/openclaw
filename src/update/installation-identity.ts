@@ -134,7 +134,7 @@ export async function isNodeOnlyUpdateInstallation(
     .catch(ig);
   return (
     ((await resolveNodeService().hasInstalledDefinition?.({ env }).catch(ig)) === true ||
-      (savedNode && !(await mayConfigureLocalGateway(env)))) &&
+      (savedNode === true && !(await mayConfigureLocalGateway(env)))) &&
     (await readActiveGatewayLockIdentity({ env, requireInspection: true, timeoutMs: 10_000 })
       .then((owner) => !owner)
       .catch(ig)) === true
