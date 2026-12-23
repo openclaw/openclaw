@@ -691,13 +691,15 @@ async function evaluateAuthorizationPlan(params: {
       candidate.trustMode !== "prompt-only" &&
       (index < trustedCount || (await hasIndependentLookup(segment, context)))
     ) {
-      const evaluation = await resolveSegmentAllowlistMatch({
-        segment: candidate.sourceSegment,
-        context,
-      });
       const requiresArguments =
         segment.shellBinding === "multiple-programs" || candidate.sourceStep.dynamicShellPayload;
-      match = requiresArguments && !evaluation.match?.argPattern?.trim() ? null : evaluation.match;
+      const evaluation = await resolveSegmentAllowlistMatch({
+        segment,
+        context: requiresArguments
+          ? { ...context, allowlist: context.allowlist.filter((entry) => entry.argPattern?.trim()) }
+          : context,
+      });
+      match = evaluation.match;
       const assignment = candidate.sourceStep.assignment;
       if (
         match ||

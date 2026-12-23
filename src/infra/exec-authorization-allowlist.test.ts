@@ -144,6 +144,33 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     );
   });
 
+  it.each(["sed", "gsed", "awk", "gawk", "mawk", "nawk"])(
+    "finds the exact multi-file %s grant alongside a wildcard",
+    async (name) => {
+      const cwd = makeExecApprovalsTempDir();
+      const env = makePathEnv(cwd);
+      const flag = name.endsWith("sed") ? "-nf" : "-f";
+      const command = `${name} ${flag} ./one -f ./two input`;
+      const exact = {
+        pattern: makeExecutable(cwd, name),
+        argPattern: `^${flag} [.]/one -f [.]/two input$`,
+      };
+      const wildcard = { pattern: "*" };
+      for (const allowlist of [[exact], [wildcard, exact], [exact, wildcard]]) {
+        const options = { cwd, env, allowlist };
+        const result = await evaluate(command, options);
+        expect(result.allowlistSatisfied).toBe(true);
+        expect(result.allowlistMatches).toEqual([exact]);
+        expect(
+          (await evaluate(command.replace("./two", "./other"), options)).allowlistSatisfied,
+        ).toBe(false);
+      }
+      expect(
+        (await evaluate(command, { cwd, env, allowlist: [wildcard] })).allowlistSatisfied,
+      ).toBe(false);
+    },
+  );
+
   it("keeps a clustered sed file option eligible under the original grant", async () => {
     const cwd = makeExecApprovalsTempDir();
     const sed = makeExecutable(cwd, "sed");

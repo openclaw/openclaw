@@ -214,6 +214,14 @@ async function commandSegmentFromStep(
       )
     : await commandSegmentFromArgv(step.argv, context);
   segment.raw = step.text;
+  if (step.unresolvedHandler) {
+    segment.nestedInlineEval = {
+      executable: "trap",
+      normalizedExecutable: "trap",
+      flag: "<program>",
+      argv: step.argv,
+    };
+  }
   if (multiplePrograms) {
     segment.shellBinding = "multiple-programs";
   } else if (step.assignment) {

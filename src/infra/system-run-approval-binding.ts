@@ -246,7 +246,7 @@ export async function resolveMutableFileOperandSnapshot(params: {
       }
       for (const segment of segments) {
         const nested = await resolveSystemRunMutableFileOperandTarget({
-          argv: segment.argv,
+          argv: segment.resolution?.effectiveArgv ?? segment.argv,
           env: params.env,
           cwd: params.cwd,
           shellCommand: null,

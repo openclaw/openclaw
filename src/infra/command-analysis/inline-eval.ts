@@ -532,8 +532,7 @@ export function resolveProgramFile(
     if (
       !file ||
       file === "-" ||
-      (program &&
-        (executable !== "sed" || context.expands?.(program.index) || context.expands?.(index)))
+      (program && (context.expands?.(program.index) || context.expands?.(index)))
     ) {
       return "ambiguous";
     }
@@ -651,6 +650,9 @@ export function detectInterpreterInlineEvalArgv(
 export function describeInterpreterInlineEval(hit: InterpreterInlineEvalHit): string {
   if (hit.flag === "<command>") {
     return `${hit.normalizedExecutable} inline command`;
+  }
+  if (hit.normalizedExecutable === "trap" && hit.flag === "<program>") {
+    return "a trap handler that could not be fully inspected";
   }
   if (hit.flag === "<program>") {
     return `${hit.normalizedExecutable} inline program`;

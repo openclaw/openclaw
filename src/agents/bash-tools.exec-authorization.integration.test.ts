@@ -208,23 +208,26 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     },
   );
 
-  it("checks executable lookup for an exact Gateway grant after a PATH assignment", async () => {
-    const allowlist = ["report", "/bin/echo stable"].map((target) => ({
-      pattern: fs.realpathSync("/bin/bash"),
-      argPattern: "^-c PATH=bin; " + target + "$",
-    }));
-    saveExecApprovals({
-      version: 1,
-      defaults: { security: "allowlist", ask: "off", askFallback: "deny" },
-      agents: { main: { allowlist } },
-    });
-    const exec = tool(reviewer(), "allowlist");
-    const result = await exec.execute("bare", { command: "bash -c 'PATH=bin; report'" });
-    expect(JSON.stringify(result.content)).toContain("absolute paths");
-    expect(boundary.spawn).not.toHaveBeenCalled();
-    await exec.execute("fixed", { command: "bash -c 'PATH=bin; /bin/echo stable'" });
-    expect(boundary.spawn).toHaveBeenCalledOnce();
-  });
+  it.each(["PATH=bin", "export PATH=bin", "declare -x PATH=bin"])(
+    "checks executable lookup for an exact Gateway grant after %s",
+    async (assignment) => {
+      const allowlist = ["report", "/bin/echo stable"].map((target) => ({
+        pattern: fs.realpathSync("/bin/bash"),
+        argPattern: "^-c " + assignment + "; " + target + "$",
+      }));
+      saveExecApprovals({
+        version: 1,
+        defaults: { security: "allowlist", ask: "off", askFallback: "deny" },
+        agents: { main: { allowlist } },
+      });
+      const exec = tool(reviewer(), "allowlist");
+      const result = await exec.execute("bare", { command: `bash -c '${assignment}; report'` });
+      expect(JSON.stringify(result.content)).toContain("absolute paths");
+      expect(boundary.spawn).not.toHaveBeenCalled();
+      await exec.execute("fixed", { command: `bash -c '${assignment}; /bin/echo stable'` });
+      expect(boundary.spawn).toHaveBeenCalledOnce();
+    },
+  );
 
   it("gates encoded arithmetic before spawning while literal builtins still run", async () => {
     saveExecApprovals({
@@ -420,6 +423,7 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     'x=f; f() { node -e 0; }; export -f "$x"; bash -c f',
     "x=local; f() { node -e 0; }; export -f f; if false; then export -nf f; fi; bash -c f",
     "x=local; f() { node -p 17; }; export -f f; exec bash -c f",
+    'handler="node -p 17"; trap "$handler" EXIT',
     'x=17; trap "node -p $x" EXIT',
     'x=local; set -e; readonly y=1; trap "node -p 17" EXIT; y=2; trap - EXIT',
     'x=local; set -e; readonly y=1; trap "node -p 17" EXIT; unset y; trap - EXIT',
@@ -530,6 +534,7 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     "f() { node -e 0; }; trap f EXIT; trap - EXIT; x=$((1/0))",
     "f() { node -e 0; }; trap f EXIT; x=$((1+2)); trap - EXIT",
     'set -u; f() { node -e 0; }; trap f EXIT; : "${1:-ok}"; trap - EXIT',
+    'handler="node -p 17"; trap "$handler" EXIT; trap - EXIT',
     'x=17; trap "node -p $x" EXIT; trap - EXIT',
     'x=local; set -e; y=1; trap "node -p 17" EXIT; y=2; trap - EXIT',
     "TRAPEXIT() { node -e 0; }; true",

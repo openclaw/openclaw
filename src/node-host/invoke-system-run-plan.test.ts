@@ -435,12 +435,16 @@ describe("hardenApprovedExecutionPaths", () => {
     });
   });
 
-  it.runIf(process.platform !== "win32")(
-    "refuses a node approval that loses a script after a newline",
-    async () => {
+  it.runIf(process.platform !== "win32").each([
+    ["x=local", "python3"],
+    ["x=local", "command python3"],
+    ["HOME=alternate", "command python3"],
+  ])(
+    "refuses a node approval that loses a script after a newline with %s and %s",
+    async (assignment, interpreter) => {
       const cwd = createFixtureDir("approval-newline-");
       writeFiles(cwd, [["task.py", "print(1)"]]);
-      const command = ["/bin/sh", "-c", "x=local\npython3 task.py"];
+      const command = ["/bin/sh", "-c", `${assignment}\n${interpreter} task.py`];
       expect(await buildSystemRunApprovalPlan({ command, cwd })).toEqual(DENIED_RUNTIME_APPROVAL);
       expect((await buildSystemRunApprovalPlan({ command, cwd }, false)).ok).toBe(true);
     },

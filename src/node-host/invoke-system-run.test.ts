@@ -1182,6 +1182,8 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     ["PS4=label; set -x; /bin/echo ok", "skill", "ask"],
     ["HOME=alternate; /bin/echo ok", "skill", "ask"],
     ["PATH=bin; echo ok", "skill", "lookup"],
+    ["f() { export PATH=./bin; }; f; report; ls", "skill", "lookup"],
+    ["f() { readonly PATH=./bin; }; f; report; ls", "skill", "lookup"],
     ["PATH=bin; echo ok", "exact", "lookup"],
     ["PATH=bin; /bin/echo ok", "exact", "allow"],
     ["set -a; BASH_ENV=./startup; /bin/bash -c true", "skill", "ask"],
@@ -1220,21 +1222,28 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     }
     expect(invoke.runCommand).not.toHaveBeenCalled();
     if (expected === "lookup") {
-      expectError(invoke.sendInvokeResult, "absolute paths");
+      expectExecDeniedEvent(invoke.sendNodeEvent);
+      expectError(
+        invoke.sendInvokeResult,
+        "SYSTEM_RUN_DENIED: approval cannot safely bind executable lookup after PATH changes. Remove the PATH change or use absolute paths for every executable in the chain.",
+        true,
+      );
     } else {
       expectApprovalRequired(invoke.sendNodeEvent, invoke.sendInvokeResult);
     }
   });
 
-  it.runIf(process.platform !== "win32")(
-    "requires a grant for an expanded shell payload under skill trust",
-    async () => {
+  it
+    .runIf(process.platform !== "win32")
+    .each(["HOME=alternate; /bin/echo $PWD", " /bin/echo $PWD", "/bin/echo $PWD  "])(
+    "requires a grant for an expanded shell payload under skill trust (%s)",
+    async (payload) => {
       approvalsStore.saveExecApprovals(allowlistPolicy({ autoAllowSkills: true }));
       vi.stubEnv("PATH", "/bin:/usr/bin");
       const invoke = await runLocal({
         security: "allowlist",
         ask: "on-miss",
-        command: ["/bin/sh", "-c", 'bash -c "HOME=alternate; /bin/echo $PWD"'],
+        command: ["/bin/sh", "-c", `bash -c "${payload}"`],
         skillBinsCurrent: async () => [
           { name: "bash", resolvedPath: fs.realpathSync("/bin/bash") },
         ],
@@ -1769,7 +1778,6 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       "typeset -x BASH_ENV; BASH_ENV=./startup; /bin/bash -c true",
       "f() { declare -g -x BASH_ENV; }; f; BASH_ENV=./startup; /bin/bash -c true",
       "f() { local -x BASH_ENV; BASH_ENV=./startup; /bin/bash -c true; }; f",
-      "f() { export PATH=./bin; }; f; report",
       "f() { export HOME=./profile; }; f",
       "export BASH_ENV+=./startup; /bin/bash -c true",
       "for i in 1 2; do BASH_ENV=./startup; /bin/bash -c true; set -a; done",
@@ -1777,7 +1785,6 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       "declare -i n; n=5+4",
       "f() { local -i n; n=5+4; }; f",
       "f() { local -n ref=PATH; ref=./bin; }; f; report",
-      "f() { readonly PATH=./bin; }; f; report",
       "export BASH_ENV; if false; then export -n BASH_ENV=unused; fi; BASH_ENV=./startup",
       'declare "BASH_CMDS[report]=./bin/report"; report; /bin/bash -c true',
       "declare -n link=BASH_ENV; BASH_ENV=./startup; export link; /bin/bash -c true",

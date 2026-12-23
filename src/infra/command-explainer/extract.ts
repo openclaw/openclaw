@@ -17,7 +17,12 @@ import {
   isHostExecutionEnvVarName,
   isNoPagerOverride,
 } from "../host-env-security.js";
-import { advancePosixInlineOptionScan, resolvePosixShellOptions } from "../shell-inline-command.js";
+import {
+  advancePosixInlineOptionScan,
+  POSIX_INLINE_COMMAND_FLAGS,
+  resolveInlineCommandMatch,
+  resolvePosixShellOptions,
+} from "../shell-inline-command.js";
 import {
   extractShellWrapperCommand,
   extractShellWrapperInlineCommand,
@@ -108,6 +113,7 @@ type FunctionAction =
     }
   | {
       step: RecordedCommandStep | null;
+      declaration?: boolean;
       conditional: boolean;
       returns?: boolean;
       exits?: boolean;
@@ -133,6 +139,7 @@ type WalkState = {
   shellArgv: readonly string[];
   env?: NodeJS.ProcessEnv;
   outerWrapper?: RecordedCommandStep;
+  handlerOwner?: RecordedCommandStep;
   actions: FunctionAction[];
   inFunction?: boolean;
   assignmentContext?: RecordedCommandStep["assignmentContext"];
@@ -946,23 +953,6 @@ function payloadBaseFromArgument(argument: CommandArgument, payload: string): Sp
   };
 }
 
-function payloadBaseFromArguments(
-  payload: string,
-  argumentsList: CommandArgument[],
-): SpanBase | null {
-  const exactArgument = argumentsList.find((argument) => argument.value === payload);
-  if (exactArgument) {
-    return payloadBaseFromArgument(exactArgument, payload);
-  }
-  for (const argument of argumentsList) {
-    const base = payloadBaseFromArgument(argument, payload);
-    if (base) {
-      return base;
-    }
-  }
-  return null;
-}
-
 type WrapperPayload = {
   command: string;
   shellArgv: readonly string[];
@@ -1011,10 +1001,22 @@ function recordCommandRisks(
     const transportArgv = resolveShellWrapperTransportArgv(shellArgv) ?? shellArgv;
     const shellExecutable = transportArgv[0] ?? executable;
     const commandFlag = shellCommandFlag(transportArgv, 1) ?? shellCommandFlag(argv, 1);
-    if (dynamicArguments.some((argument) => argument.value === shellWrapperPayload)) {
+    const { valueTokenIndex } = resolveInlineCommandMatch(
+      transportArgv,
+      POSIX_INLINE_COMMAND_FLAGS,
+      { allowCombinedC: true },
+    );
+    const payloadArgument =
+      valueTokenIndex === null
+        ? parsed.arguments.find((argument) => argument.value === shellWrapperPayload)
+        : parsed.arguments[argv.length - transportArgv.length + valueTokenIndex - 1];
+    if (payloadArgument && dynamicArguments.includes(payloadArgument)) {
       step.dynamicShellPayload = true;
-    } else if (canParseShellWrapperPayload(transportArgv, commandFlag?.flag ?? null)) {
-      const spanBase = payloadBaseFromArguments(shellWrapperPayload, parsed.arguments);
+    } else if (
+      payloadArgument &&
+      canParseShellWrapperPayload(transportArgv, commandFlag?.flag ?? null)
+    ) {
+      const spanBase = payloadBaseFromArgument(payloadArgument, shellWrapperPayload);
       if (spanBase) {
         wrapperPayload = {
           command: shellWrapperPayload,
@@ -1156,6 +1158,15 @@ function visitNode(
     const nameNode = node.type === "command" ? node.childForFieldName("name") : null;
     const parsed = argvFromCommand(node, nameNode, state);
     if (node.type === "command" && nameNode && !parsed) {
+      const handler = state.handlerOwner;
+      if (handler) {
+        calls.push({
+          conditional,
+          update() {
+            handler.unresolvedHandler = true;
+          },
+        });
+      }
       calls.push({ step: null, conditional: true });
       output.risks.push({
         kind: "dynamic-executable",
@@ -1207,13 +1218,13 @@ function visitNode(
         }
         const builtin = step.argv[index];
         const shellName = normalizeExecutableToken(state.shellArgv[0] ?? "");
-        if (
+        const declaration =
           builtin === "export" ||
           builtin === "declare" ||
           builtin === "typeset" ||
           builtin === "local" ||
-          builtin === "readonly"
-        ) {
+          builtin === "readonly";
+        if (declaration) {
           const risks = declarationRisks(parsed, index);
           calls.push({
             conditional,
@@ -1278,7 +1289,7 @@ function visitNode(
             traps: step.argv.slice(first + 1),
           });
         } else {
-          calls.push({ step, conditional, returns, exits: builtin === "exit" });
+          calls.push({ step, conditional, declaration, returns, exits: builtin === "exit" });
         }
         if (state.inFunction) {
           step.functionInvoked = false;
@@ -1321,6 +1332,7 @@ function visitNode(
               ...state,
               actions,
               inFunction: Boolean(trapBody) || state.inFunction,
+              handlerOwner: trapBody ? step : state.handlerOwner,
               wrapperPayloadDepth: state.wrapperPayloadDepth + 1,
               spanBase: wrapperSpanBase,
               parentCommandId: commandId,
@@ -1466,6 +1478,9 @@ function applyShellActions(
         inspectTrap(scope, scope.traps.get("EXIT"), loop);
       }
     } else if ("step" in action) {
+      if (action.step && !action.declaration && variableState(scope, "PATH")?.written) {
+        action.step.assignmentContext = { kind: "opaque", path: true };
+      }
       if (action.step && variableState(scope, "AWKPATH")?.exported) {
         action.step.changedAwkPath = true;
       }
