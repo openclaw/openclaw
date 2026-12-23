@@ -262,7 +262,48 @@ Every sample made one 15,428-byte provider request containing six messages and f
 
 After shutdown, each V2 child had zero added inherited native-message payload bytes, versus 2,841,370 encoded bytes for each V1 child. The repetitive synthetic text compresses more than the observed production history; this is not a capacity estimate. Both formats still duplicated 117,798,697 inherited full-text bytes per child. Each child had 13,623 logical native rows, 13,622 active projection rows, 13,621 active fact rows and 13,616 full-text rows after its first turn. Sharing native payloads has not removed the linear projection and search-index work.
 
-Payload-hydration counts, writer hold, unrelated-writer latency, fragmented integrated histories and the 512 MiB integrated case remain unmeasured. Attribute the remaining owner transaction before changing index ownership. The fast path's snapshot-selection boundary also remains unresolved: ordinary parent progress must not become a new fork failure. Broader storage review and a capable-reader floor remain required before shipping.
+This comparison did not measure payload hydration, writer hold or unrelated-writer latency. The separate probe below attributes one transaction. The fast path's snapshot-selection boundary also remains unresolved: ordinary parent progress must not become a new fork failure. Broader storage review and a capable-reader floor remain required before shipping.
+
+### Owner transaction attribution, 2026-12-22
+
+The [timing collector](../../test/e2e/qa-lab/runtime/session-fork-comparison-diagnostics.test-support.ts) and its two privacy checks were committed as `c75eeff35883` before the probe. E2E types, targeted lint and formatting passed. One filtered V2 incident case passed against the unchanged frozen candidate. This was the first child after setup, not a warmed cohort or a replacement for the comparison above. The first attempt passed its assertions but retained no console metrics under the default silent E2E setting; it is excluded. Capture recovery changed only the existing output setting, not the workload or runtime.
+
+The source-derived fingerprint matched the full-text-copy CTE: **1,496.27 ms for 13,614 inserted messages**. The same worker recorded one long write transaction at **2,101 ms**, including 1,952 ms of SQL/callback work, 148 ms of commit and 1 ms of admission wait. Its commit phase matched the independently identified 147.21 ms `COMMIT` statement. The copy requires an active write transaction and exceeds the 1,000 ms slow-hold threshold, supporting correlation with that sole same-thread hold. The collector did not retain its operation label; no label is inferred.
+
+The FTS statement accounts for 71.2% of the observed hold. Another 604.73 ms of hold time is outside it. A second source-derived fingerprint identifies the native `transcript_events` metadata copy in [the shared-fork owner](../../src/config/sessions/session-shared-fork.ts): 161.01 ms for 13,615 inserted rows, before projection copying. These are observed components, not predicted timings after a redesign. Deduplicating full-text data alone is not demonstrated to meet either the 250 ms fork budget or the 50 ms writer-hold budget. Payload-hydration counts, unrelated-writer latency, writer-hold p95, and fragmented and 512 MiB integrated histories remain unmeasured. Review the complete ownership change before implementing another storage representation.
+
+Run this only in an already prepared, isolated prebuilt candidate checkout, not a serving installation. `OPENCLAW_E2E_VERBOSE=1` retains the benchmark's console metric rows; the default E2E configuration suppresses them. Some runner output repeats identical metric rows: preserve the raw capture and collapse only identical records, not distinct samples.
+
+```sh
+OPENCLAW_VITEST_RUNTIME=node OPENCLAW_E2E_USE_PREBUILT_DIST=1 \
+  OPENCLAW_E2E_VERBOSE=1 OPENCLAW_E2E_FORK_COMPARISON=1 \
+  OPENCLAW_E2E_FORK_COMPARISON_SHAPE=incident \
+  OPENCLAW_E2E_FORK_COMPARISON_SAMPLES=1 \
+  pnpm test:e2e:gateway \
+  test/e2e/qa-lab/runtime/session-fork-comparison.e2e.test.ts \
+  -t "warm 1: v2" --maxWorkers=1
+```
+
+### Search ownership proposal, 2026-12-22
+
+**Evaluate one search document per immutable V2 message cell, with one occurrence per indexed session appearance.** Keep the current copy as the control. This is a proposal for review, not permission to change storage or ranking.
+
+The [fork copier](../../src/config/sessions/session-fork-projection-copy.ts) inserts both occurrence identities and complete FTS documents. Indexing a shared cell `(block_id, seq)` once could remove repeated tokenization and postings. External content alone still indexes each occurrence. A pointer to the parent's mutable projection would break independent edits and purge. Raw spans are not search membership: [rebuild](../../src/config/sessions/session-transcript-projection-rebuild.ts) selects a visible path through the tree.
+
+Keep the logical window, message identity, effective timestamp and insertion order with each occurrence. The [search worker](../../src/config/sessions/session-transcript-search.worker.ts) uses row identity for recent ordering and its bounded scan. [Gateway recall](../../src/gateway/server-methods/sessions-search-recall.ts) sorts authorized hits and deduplicates by session key, session ID and message ID. A parent and child may both match. Preserve scope and authorization, snippets, match lines, substring search, truncation and excluded-archive counts; never limit physical documents first and then expand them into hits.
+
+**Ranking is observable even outside the fork.** A disposable test used the current V2 preparation, creation and async search workers, not the Gateway RPC. Session A contained five messages: one matching token, two matches plus two other tokens, then three single-token nonmatches. Session B held two 14-token nonmatches. Search was restricted to A with limits of one and two. Forking B through the shared path changed neither A nor its two matches. A separate query confirmed both B and its child were searchable.
+
+| Indexed occurrences            | One-token hit | Four-token hit | First hit      |
+| ------------------------------ | ------------: | -------------: | -------------- |
+| Before fork: 7 rows, 36 tokens |      1.176004 |       1.156404 | One-token hit  |
+| After fork: 9 rows, 64 tokens  |      1.694245 |       1.722546 | Four-token hit |
+
+The top hit reversed at both limits. Independent BM25 calculations reproduced all four scores. The [SQLite adapter](../../src/infra/database-engine/sqlite-full-text.ts) ranks against the physical FTS corpus. With only seven physical documents, joining hits to nine occurrences after ranking cannot recover the new scores. Neither matching document was duplicated. **Preserve logical-corpus scores and ordering by default.** Treat fork-neutral relevance as a separate product decision. The probe establishes the current behavior, not a working replacement ranker.
+
+**Lifetime follows indexed occurrences, not the originating session or just the last hot span.** [Deferred replacement](../../src/config/sessions/session-transcript-search.test.ts) hides stale rows until reconciliation. A rewrite may release its old cell sooner. Move append, fork, branch rebuild, rewrite and truncation together with reconciliation and purge. Keep cold exports self-contained: [restore](../../src/config/sessions/session-cold-storage-records.ts) recreates private V2 cells and must reconnect their search entries without the original store.
+
+Before a material change, obtain [storage design acceptance](../reference/database-schemas/storage-changes.md#review-checkpoint-for-material-changes) and search and lifecycle review. Require differential results for unequal fork counts, mixed formats, authorization loss, the 2,000-occurrence scan boundary, sibling edits, both purge orders, interrupted restore and independent backup recovery. Require zero inherited FTS document and posting inserts, then remeasure the remaining per-event metadata costs. Keep V1 and PostgreSQL behavior unchanged. No migration or rollout is part of this proposal.
 
 ## Decision log
 
