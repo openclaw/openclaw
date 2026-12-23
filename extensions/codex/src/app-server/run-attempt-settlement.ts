@@ -80,7 +80,7 @@ export async function beginCodexAttemptSettlement(
             turnId: activeTurnId,
             callId,
           }),
-        ),
+        ).filter((execution) => execution !== undefined),
       );
     }
     const commands = activeProjector.getPendingNativeCommands();
