@@ -587,23 +587,35 @@ suite.define(() => {
     });
   });
 
-  it("explains how to recover a quote when full-page Home cannot accept it", async () => {
-    await withPage(async ({ page, toolbar }) => {
+  it.each(["unused", "failed"])("quotes to Home when it is %s", async (status) => {
+    await withPage(async ({ page, toolbar, pendingChip }) => {
       await page.setViewportSize({ width: 820, height: 1090 });
       const key = "agent:main:work-selection";
-      await installMockGateway(page, {
+      const home = { sessionKey: "agent:main:main" };
+      const work = { key, label: "Deploy review", sharingRole: "owner" };
+      const failed = { key: home.sessionKey, sharingRole: "owner", placement: { state: "failed" } };
+      const gateway = await installMockGateway(page, {
         sessionKey: key,
-        sessions: [
-          { key, label: "Deploy review" },
-          { key: "agent:main:main", label: "Home", placement: { state: "failed" } },
-        ],
+        operatorScopes: ["operator.sessions.write"],
+        subscriptionInitialHistory: false,
+        sessions: status === "unused" ? [work] : [work, failed],
         historyMessages: [{ role: "assistant", content: selectedText }],
       });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
       await selectText(selectedSource(page));
+      if (status === "unused") {
+        await gateway.deferNext("chat.startup", home);
+      }
       await button(toolbar, "Add to Home agent").click();
+      if (status === "unused") {
+        await gateway.waitForRequest("chat.startup", { match: home });
+        await gateway.resolveDeferred("chat.startup", { ...home, messages: [] }, { match: home });
+        await pendingChip.waitFor();
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      } else {
+        await page.getByText("Couldn’t add the quote to Home", { exact: false }).waitFor();
+      }
       await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main" });
-      await page.getByText("Couldn’t add the quote to Home", { exact: false }).waitFor();
     });
   });
 

@@ -2,6 +2,7 @@ import { onCleanup } from "solid-js";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../lib/solid-bridge.ts";
 import type { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
+import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { registerChatPane } from "./chat-pane-elements.ts";
 import {
   chatPaneProperties,
@@ -93,7 +94,14 @@ export const ChatPaneView = defineSolidBridge<ChatPaneProps, PaneMethods>(
     Object.defineProperties(element, {
       composerRestored: {
         configurable: true,
-        get: () => runtime.chatState.composerPersistence.restoring,
+        get: async () => {
+          const load = runtime.state && getChatHistoryLoadState(runtime.state);
+          if (load?.phase === "in-flight" && load.startup) {
+            await load.promise;
+            await runtime.awaitDomCommit();
+          }
+          await runtime.chatState.composerPersistence.restoring;
+        },
       },
       composerElement: {
         configurable: true,

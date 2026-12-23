@@ -500,13 +500,17 @@ export function createAssistantPanel(
       return undefined;
     }
     const session = target.row;
-    const access = { method: "chat.send", sessionScope: true, session };
+    const access = readSessionMethodAccess(context.gateway.snapshot, {
+      method: "chat.send",
+      sessionScope: true,
+      session,
+    });
     if (
       session?.archived ||
       session?.providerReview ||
       (session && sessionParticipationBlocked(session)) ||
       session?.sendDisabledReason ||
-      !readSessionMethodAccess(context.gateway.snapshot, access).allowed
+      (!access.allowed && (session || access.cause !== "session-not-owned"))
     ) {
       return undefined;
     }
