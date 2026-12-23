@@ -51,10 +51,11 @@ openclaw gateway --port 18789
 3. Set the WhatsApp allowlist in your existing config (use your own number):
 
 ```bash
+openclaw config set channels.whatsapp.dmPolicy allowlist
 openclaw config set channels.whatsapp.allowFrom '["+15555550123"]' --strict-json
 ```
 
-This updates `~/.openclaw/openclaw.json` in place, keeping the model, provider, and Gateway settings saved during onboarding.
+Both settings are needed: if onboarding disabled WhatsApp DMs (`dmPolicy: "disabled"`), saving the number alone still leaves messages from it dropped. This updates the active configuration in place, keeping the model, provider, and Gateway settings saved during onboarding.
 
 Now message the assistant number from your allowlisted phone.
 
