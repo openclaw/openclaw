@@ -5328,7 +5328,7 @@ struct ChatViewModelTests {
         let earlier = vm.beginHistoryRequest()
         let later = vm.beginHistoryRequest()
         for (request, messages) in [(later, [question]), (earlier, [question, answer])] {
-            _ = vm.applyHistoryPayload(
+            _ = await vm.applyHistoryPayload(
                 historyPayload(messages: messages), for: request, preservingOptimisticLocalMessages: true,
                 decodedMessages: OpenClawChatViewModel.decodeMessages(messages))
         }
