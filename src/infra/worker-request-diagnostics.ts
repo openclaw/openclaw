@@ -14,6 +14,7 @@ import {
   getActiveDiagnosticTraceContext,
   runWithDiagnosticTraceContext,
 } from "./diagnostic-trace-context.js";
+import { readProcessTimeMs } from "./process-clock.js";
 import { normalizeWorkerRequestClass } from "./sqlite-worker-request-class.js";
 import { workerScriptName } from "./worker-diagnostic-script.js";
 import type { WorkerRequestKind } from "./worker-request-kind.js";
@@ -103,7 +104,7 @@ export function trackWorkerRequest(
 ): WorkerRequestObservation {
   const label = normalizeWorkerRequestClass(requestClass);
   const reservation = kind === "sqlite_writer" ? reservations.getStore() : undefined;
-  const enqueuedAt = performance.now();
+  const enqueuedAt = readProcessTimeMs();
   const trace = getActiveDiagnosticTraceContext();
   const timing: DiagnosticWorkerRequestFields["timing"] =
     kind === "sqlite_writer" &&
@@ -170,7 +171,7 @@ export function trackWorkerRequest(
       if (completed || startedAt !== undefined) {
         return;
       }
-      startedAt = performance.now();
+      startedAt = readProcessTimeMs();
       if (timing && workerPerformance) {
         workerLoop = {
           performance: workerPerformance,
@@ -237,7 +238,7 @@ export function trackWorkerRequest(
       emit(
         "completed",
         undefined,
-        startedAt === undefined ? undefined : performance.now() - startedAt,
+        startedAt === undefined ? undefined : readProcessTimeMs() - startedAt,
         observation.lockHolderOperation,
       );
     },
