@@ -96,14 +96,19 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
-it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
-  "reports unreadable state database permissions when the config is readable",
-  async () => {
-    const { home, stateDir, configPath } = fixture({
+it
+  .skipIf(process.platform === "win32" || process.getuid?.() === 0)
+  .each(["process env", "config env"])(
+  "reports unreadable state database permissions with the state directory from %s",
+  async (source) => {
+    const stateEnv = { OPENCLAW_STATE_DIR: tempRoots.make("openclaw-state-") };
+    const fromConfig = source === "config env";
+    const { home, configPath } = fixture({
+      ...(fromConfig ? { env: { vars: stateEnv } } : {}),
       plugins: { entries: { codex: { config: { sessionCatalog: { enabled: false } } } } },
     });
-    const env = { HOME: home, OPENCLAW_HOME: home, OPENCLAW_STATE_DIR: stateDir };
-    const databasePath = resolveOpenClawStateSqlitePath(env);
+    const env = { HOME: home, OPENCLAW_HOME: home, ...(fromConfig ? {} : stateEnv) };
+    const databasePath = resolveOpenClawStateSqlitePath({ ...env, ...stateEnv });
     fsNode.mkdirSync(path.dirname(databasePath), { recursive: true, mode: 0o700 });
     fsNode.writeFileSync(databasePath, "", { mode: 0o600 });
 

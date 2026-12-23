@@ -428,7 +428,9 @@ async function readConfigSnapshot(
     if (nodeError?.code === "EACCES") {
       const uid = process.getuid?.();
       const uidHint = typeof uid === "number" ? String(uid) : "$(id -u)";
-      const stateDatabasePath = resolveOpenClawStateSqlitePath(deps.env);
+      const stateDatabasePath = resolveOpenClawStateSqlitePath(
+        fallbackEnvSnapshotForRestore ?? deps.env,
+      );
       if (errorText.includes(`'${stateDatabasePath}'`)) {
         message = [
           message,
