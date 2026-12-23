@@ -616,7 +616,6 @@ export function createChatPaneSessionActionCallbacks(params: {
     stopScope =
       invited ||
       isSubagentSessionKey(sessionKey) ||
-      (runId && chatBackgroundRuns(state)?.length) ||
       !isGatewayCapabilityAdvertised(snapshot, "session-abort-keeps-queue")
         ? undefined
         : "session";

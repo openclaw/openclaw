@@ -541,7 +541,7 @@ YouTube cards work regardless of `gateway.controlUi.allowExternalEmbedUrls`. Wit
 - **Stop** or `/stop` ends your current reply and its [sub-agents](/tools/subagents#stopping). Check `/subagents list` if any remain.
 - Your draft stays. Choose **Resume** or **Clear paused** for queued messages.
 - You can stop only your work, from any device. Plain `stop` sends a message.
-- **Run in background** frees the composer. Results return here. **Stop** beside a request cancels it. With no foreground reply, `/stop` cancels your listed requests.
+- **Run in background** frees the composer. Results return here. To cancel a moved request, use **Stop** beside it. The composer’s **Stop** and `/stop` leave it running.
 
 ### Follow-ups while the agent is working
 

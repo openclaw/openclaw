@@ -193,14 +193,7 @@ describe("chat pane Stop intent", () => {
     expect(request).toHaveBeenCalledWith("chat.background", target);
     expect(hasDirectSessionRun(state)).toBe(false);
     expect(state.chatMessage).toBe("keep this draft");
-    state.sessionsResult = sessionsWith({
-      ...session,
-      hasActiveRun: false,
-      activeRunIds: [],
-      status: "done",
-      hasActiveSubagentRun: true,
-    });
-    callbacks().onAbort?.();
+    await state.handleSendChat("/stop");
     expect(request).toHaveBeenCalledWith("sessions.abort", {
       key: session.key,
       userInitiated: true,
@@ -209,13 +202,12 @@ describe("chat pane Stop intent", () => {
     request.mockClear();
     state.chatRunId = "later-run";
     state.chatStream = "Answer in progress";
-    await state.handleSendChat("/stop");
-    expect(request).toHaveBeenCalledWith("chat.abort", {
-      sessionKey: session.key,
-      runId: "later-run",
+    callbacks().onAbort?.();
+    expect(request).toHaveBeenCalledWith("sessions.abort", {
+      key: session.key,
       userInitiated: true,
     });
-    expect(request).not.toHaveBeenCalledWith("sessions.abort", expect.anything());
+    expect(request).not.toHaveBeenCalledWith("chat.abort", expect.anything());
     renderChatInto(view, props());
     const stop = await waitForSolid(() =>
       expectDefined(

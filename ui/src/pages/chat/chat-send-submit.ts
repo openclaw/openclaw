@@ -43,7 +43,6 @@ import {
   replaceExistingChatGoal,
 } from "./chat-goals.ts";
 import {
-  chatStopScope,
   getChatRefreshSendTarget,
   isInitialChatHistoryUnavailable,
   setChatError,
@@ -317,7 +316,7 @@ async function submitChat(
       }
       host.chatRunError = null;
       recordHistory();
-      await handleAbortChat(host, { scope: chatStopScope(host), preserveDraft: !fromComposer });
+      await handleAbortChat(host, { scope: "session", preserveDraft: !fromComposer });
       return undefined;
     }
 

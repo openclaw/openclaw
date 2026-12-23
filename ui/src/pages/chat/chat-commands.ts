@@ -13,7 +13,7 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import type { clearChatHistory } from "./chat-history-clear.runtime.ts";
-import { chatStopScope, setChatError } from "./chat-history-state.ts";
+import { setChatError } from "./chat-history-state.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { readChatSessionActionAccess } from "./chat-session-action-access.ts";
 import { transcriptMessageSourceKey } from "./chat-thread-item-identity.ts";
@@ -61,9 +61,7 @@ export function requireChatSessionAction(
   host: ChatCommandHost,
   action: "abort" | "compact" | "reset",
 ): boolean {
-  const exact = action === "abort" && !chatStopScope(host);
-  const access = readChatSessionActionAccess(currentSessionAccessSnapshot(host), exact, {
-    runId: exact ? host.chatRunId : undefined,
+  const access = readChatSessionActionAccess(currentSessionAccessSnapshot(host), false, {
     session: host.sessionsResult?.sessions.find((row) =>
       visibleSessionMatches(host, row.key, row.agentId ?? host.sessionsResultAgentId ?? undefined),
     ),
@@ -173,7 +171,7 @@ export async function dispatchChatSlashCommand(
     if (!requireChatSessionAction(host, "abort")) {
       return "failed";
     }
-    await handleAbortChat(host, { scope: chatStopScope(host) });
+    await handleAbortChat(host, { scope: "session" });
     return "completed";
   }
   if (

@@ -294,7 +294,7 @@ export function isChatStopCommand(text: string) {
   return normalizeLowercaseStringOrEmpty(text) === "/stop";
 }
 
-type ChatAbortOptions = { preserveDraft?: boolean; scope?: "session" | string[] };
+type ChatAbortOptions = { preserveDraft?: boolean; scope?: "session" };
 
 function ownsChatAbortIntent(state: ChatAbortRunState, intent: ChatAbortIntent): boolean {
   const conversation = resolveUiConversationIdentity(state, state.sessionKey);
@@ -356,26 +356,12 @@ async function settleChatAbortResponse(
   return result.ok;
 }
 
-async function abortChatRun(
-  state: ChatAbortRunState,
-  intent?: ChatAbortIntent,
-  scope?: ChatAbortOptions["scope"],
-) {
+async function abortChatRun(state: ChatAbortRunState, intent?: ChatAbortIntent, scope?: "session") {
   const client = state.client;
   if (!client || !state.connected) {
     return false;
   }
   const captured = intent ?? currentChatAbortIntent(state, client);
-  if (Array.isArray(scope) && !hasAbortableSessionRun(state)) {
-    const results = await Promise.all(
-      scope.map((runId) => requestChatAbort(client, { ...captured, runId, userInitiated: true })),
-    );
-    return settleChatAbortResponse(
-      state,
-      captured,
-      results.find((result) => !result.ok) ?? { ok: true, refreshHistory: true },
-    );
-  }
   const target = scope ? { ...captured, runId: null } : captured;
   const stopTiming = intent === undefined ? beginControlUiInteraction("stop") : null;
   const result = await requestChatAbort(client, { ...target, userInitiated: true });
