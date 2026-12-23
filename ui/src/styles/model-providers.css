@@ -248,6 +248,14 @@
   min-width: 0;
 }
 
+.settings-row--stacked .model-providers__inline-form {
+  flex: 1 1 100%;
+}
+
+.settings-row--stacked .model-providers__inline-form > .field {
+  flex-basis: 20rem;
+}
+
 .model-pull-search {
   display: grid;
   gap: var(--space-2);
@@ -568,11 +576,6 @@
 
 .model-provider-login__secondary {
   margin-inline-end: auto;
-}
-
-.model-provider-login .model-providers__icon,
-[data-models-key-dialog] .model-providers__icon {
-  flex: none;
 }
 
 .model-providers__catalog-more {

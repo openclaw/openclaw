@@ -10,6 +10,7 @@ import { CloudProfileIcon } from "../../components/solid/cloud-profile-icon.tsx"
 import { Icon, type IconName } from "../../components/solid/icon.tsx";
 import "../../components/tooltip.ts";
 import { MenuHeading } from "../../components/solid/menu-heading.tsx";
+import { buildExternalLinkRel, EXTERNAL_LINK_TARGET } from "../../lib/external-link.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { elementRef } from "../../lib/reactive/element-ref.ts";
 import { t } from "../../lib/reactive/i18n.ts";
@@ -150,9 +151,20 @@ function UpdateCommands() {
   return (
     <>
       <div>{t("newSession.updateAction")}</div>
+      <code class="new-session-page__command">openclaw node stop</code>
       <code class="new-session-page__command">openclaw update</code>
-      <div>{t("newSession.reconnectAction")}</div>
-      <code class="new-session-page__command">openclaw node restart</code>
+      <code class="new-session-page__command">openclaw node start</code>
+      <div>
+        {t("newSession.reconnectAction")}{" "}
+        <a
+          class="learn-more-link"
+          href="https://docs.openclaw.ai/install/updating/automatic-updates#update-a-node-by-hand"
+          target={EXTERNAL_LINK_TARGET}
+          rel={buildExternalLinkRel()}
+        >
+          {t("common.learnMore")}
+        </a>
+      </div>
     </>
   );
 }
