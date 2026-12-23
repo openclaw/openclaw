@@ -112,6 +112,40 @@ describe("CORE_HEALTH_CHECKS", () => {
     },
   );
 
+  it.each([
+    [
+      { OPENCLAW_PROFILE: undefined, OPENCLAW_CONTAINER_HINT: undefined },
+      "openclaw configure",
+      "openclaw config set gateway.mode local",
+    ],
+    [
+      { OPENCLAW_PROFILE: "default", OPENCLAW_CONTAINER_HINT: undefined },
+      "openclaw --profile default configure",
+      "openclaw --profile default config set gateway.mode local",
+    ],
+    [
+      { OPENCLAW_PROFILE: "work", OPENCLAW_CONTAINER_HINT: undefined },
+      "openclaw --profile work configure",
+      "openclaw --profile work config set gateway.mode local",
+    ],
+    [
+      { OPENCLAW_PROFILE: undefined, OPENCLAW_CONTAINER_HINT: "demo" },
+      "openclaw --container demo configure",
+      "openclaw --container demo config set gateway.mode local",
+    ],
+  ])(
+    "scopes the gateway.mode hint to the active CLI context for %j",
+    async (env, configureCommand, setCommand) => {
+      const check = getCheck(CORE_HEALTH_CHECKS, "core/doctor/gateway-config");
+      const findings = await withEnvAsync(env, () => check.detect(context({})));
+      expectFinding(findings, {
+        fixHint: expect.stringContaining(
+          `Run \`${configureCommand}\` and set Gateway mode (local/remote), or \`${setCommand}\`.`,
+        ),
+      });
+    },
+  );
+
   it.each(["work", "default"])("keeps --profile %s in the Windows owner hint", async (profile) => {
     const check = getCheck(CORE_HEALTH_CHECKS, "core/doctor/command-owner");
     const findings = await withEnvAsync(

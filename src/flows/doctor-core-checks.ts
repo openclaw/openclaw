@@ -68,6 +68,7 @@ const gatewayConfigCheck: CoreHealthCheck = {
         message: "gateway.mode is unset; gateway start will be blocked.",
         path: "gateway.mode",
         fixHint: `Run \`${formatRecoveryCommand("openclaw configure", ctx.env)}\` and set Gateway mode (local/remote), or \`${formatRecoveryCommand("openclaw config set gateway.mode local", ctx.env)}\`.`,
+
       });
     }
     if (ctx.cfg.gateway?.mode !== "remote" && hasAmbiguousGatewayAuthModeConfig(ctx.cfg)) {
@@ -79,8 +80,7 @@ const gatewayConfigCheck: CoreHealthCheck = {
         message:
           "gateway.auth.token and gateway.auth.password are both configured while gateway.auth.mode is unset; auth selection is ambiguous.",
         path: "gateway.auth.mode",
-        fixHint:
-          "Set an explicit mode: `openclaw config set gateway.auth.mode token` or `... password`.",
+        fixHint: `Set an explicit mode: ${formatRecoveryCommand("openclaw config set gateway.auth.mode token", ctx.env)} or \`... password\`.`,
       });
     }
     return findings;
@@ -165,7 +165,7 @@ const legacyStateCheck: CoreHealthCheck = {
         severity: "warning",
         message: line.replace(/^- /, ""),
         path: detected.stateDir,
-        fixHint: "Run `openclaw doctor --fix` to migrate legacy state.",
+        fixHint: `Run ${formatRecoveryCommand("openclaw doctor --fix", ctx.env)} to migrate legacy state.`,
       })),
       ...detected.warnings.map((warning): HealthFinding => ({
         checkId: "core/doctor/legacy-state",
@@ -174,7 +174,7 @@ const legacyStateCheck: CoreHealthCheck = {
         severity: "warning",
         message: warning,
         path: detected.stateDir,
-        fixHint: "Resolve the warning, then rerun `openclaw doctor --fix`.",
+        fixHint: `Resolve the warning, then rerun ${formatRecoveryCommand("openclaw doctor --fix", ctx.env)}.`,
       })),
     ];
   },
@@ -357,7 +357,7 @@ const codexSessionRoutesCheck: CoreHealthCheck = {
               "or set the affected OpenAI models to an OpenClaw runtime policy.",
             ].join(" ")
           : [
-              "Run `openclaw doctor --fix`: it enables plugins.entries.codex,",
+              `Run ${formatRecoveryCommand("openclaw doctor --fix", ctx.env)}: it enables plugins.entries.codex,`,
               "or set the affected OpenAI models to an OpenClaw runtime policy.",
             ].join(" "),
       }),
@@ -392,7 +392,7 @@ const telegramGeneralTopicConversationsCheck: CoreHealthCheck = {
       message: `Agent ${repair.agentId} has a stale Telegram General-topic conversation identity.`,
       target: repair.agentId,
       requirement: "One chat-scoped conversation binding for Telegram General topic.",
-      fixHint: "Run `openclaw doctor --fix` to merge the stale topic-qualified identity.",
+      fixHint: `Run ${formatRecoveryCommand("openclaw doctor --fix", ctx.env)} to merge the stale topic-qualified identity.`,
     }));
   },
   async repair(ctx) {
@@ -511,7 +511,7 @@ const skillsReadinessCheck: CoreHealthCheck = {
       await detectSkillsReadiness(ctx),
       scope?.paths,
     );
-    return unavailable.map(unavailableSkillToFinding);
+    return unavailable.map((skill) => unavailableSkillToFinding(skill, ctx.env));
   },
   async repair(ctx, findings) {
     const unavailable = filterUnavailableSkillsForScope(
@@ -535,7 +535,10 @@ const skillsReadinessCheck: CoreHealthCheck = {
   },
 };
 
-function unavailableSkillToFinding(skill: SkillStatusEntry): HealthFinding {
+function unavailableSkillToFinding(
+  skill: SkillStatusEntry,
+  env: Record<string, string | undefined> = process.env,
+): HealthFinding {
   return {
     checkId: "core/doctor/skills-readiness",
     category: "recommended",
@@ -543,8 +546,7 @@ function unavailableSkillToFinding(skill: SkillStatusEntry): HealthFinding {
     severity: "warning",
     message: `${skill.name} is allowed but unavailable: ${formatMissingSkillSummary(skill)}.`,
     path: skillReadinessPath(skill),
-    fixHint:
-      "Install/configure the missing requirement, or run `openclaw doctor --fix` to disable unused unavailable skills.",
+    fixHint: `Install/configure the missing requirement, or run ${formatRecoveryCommand("openclaw doctor --fix", env)} to disable unused unavailable skills.`,
   };
 }
 
