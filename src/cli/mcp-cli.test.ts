@@ -429,6 +429,8 @@ it.each`
   ${["configure", "--approval", "approve", "--exclude", "write_*"]} | ${{ ...filteredServer, codex: { ...filteredServer.codex, defaultToolsApprovalMode: "approve" }, toolFilter: { include: ["old_*"], exclude: ["write_*"] } }}
   ${["tools", "--clear"]}                                           | ${{ command: process.execPath, codex: filteredServer.codex }}
   ${["configure", "--clear-tools"]}                                 | ${{ command: process.execPath, codex: filteredServer.codex }}
+  ${["configure", "--clear-tools", "--include", "read_*"]}          | ${{ ...filteredServer, toolFilter: { include: ["read_*"] } }}
+  ${["tools", "--clear", "--exclude", "write_*"]}                   | ${{ ...filteredServer, toolFilter: { exclude: ["write_*"] } }}
 `(
   "updates MCP controls with $args without replacing sibling metadata",
   async ({ args, expected }: { args: [string, ...string[]]; expected: object }) => {

@@ -809,12 +809,11 @@ export function registerMcpCli(program: Command) {
       }
       const result = await updateMcpTools({
         name,
-        tools: opts.clear
-          ? null
-          : {
-              include: parseCsvList(opts.include),
-              exclude: parseCsvList(opts.exclude),
-            },
+        replace: opts.clear,
+        tools: {
+          include: parseCsvList(opts.include),
+          exclude: parseCsvList(opts.exclude),
+        },
       });
       if (!result.ok) {
         fail(result.error);

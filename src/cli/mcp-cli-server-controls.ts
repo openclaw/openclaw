@@ -52,7 +52,8 @@ export function applyMcpServerControls(
   const exclude = parseCsvList(opts.exclude);
   if (opts.clearTools) {
     delete server.toolFilter;
-  } else if (include || exclude) {
+  }
+  if (include || exclude) {
     server.toolFilter = {
       ...asRecord(server.toolFilter),
       ...(include ? { include } : {}),
