@@ -30,7 +30,7 @@ import { withAuthProfileReaderCleanup } from "../agents/auth-profiles/reader-cle
 import { prepareAgentAuthProfileRowsRead } from "../agents/auth-profiles/sqlite-read.js";
 import { resolveAuthProfileDatabasePath } from "../agents/auth-profiles/sqlite.js";
 import { buildProviderAuthRecoveryHint } from "../agents/provider-auth-recovery-hint.js";
-import { formatRecoveryCommand } from "../cli/command-format.js";
+import { formatNonDevRecoveryCommand } from "../cli/command-format.js";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { HealthFinding } from "../flows/health-checks.js";
@@ -434,7 +434,7 @@ async function collectAuthProfileTargetFindings(params: {
       path,
       target: profileId,
       requirement: "missing_ordered_profile",
-      fixHint: `Inspect available accounts with ${formatRecoveryCommand(`openclaw models auth list${params.target.agentId ? ` --agent ${quoteCliArg(params.target.agentId)}` : ""} --provider ${quoteCliArg(provider)}`)}. Restore the missing credential or explicitly change the saved account order.`,
+      fixHint: `Inspect available accounts with ${formatNonDevRecoveryCommand(`openclaw models auth list${params.target.agentId ? ` --agent ${quoteCliArg(params.target.agentId)}` : ""} --provider ${quoteCliArg(provider)}`)}. Restore the missing credential or explicitly change the saved account order.`,
       docsUrl: "https://docs.openclaw.ai/concepts/oauth",
     });
   }

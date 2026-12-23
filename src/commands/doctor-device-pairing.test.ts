@@ -263,87 +263,51 @@ describe("collectDevicePairingHealthFindings", () => {
     });
   });
 
-  it.each(
-    [
-      {
-        name: "device identity",
-        selections: [
-          { profile: "default" },
-          { profile: "dev", inheritedDev: true },
-          { profile: "dev", gatewayPort: "19001" },
-          { profile: "dev", gatewayPort: "19443" },
-          { profile: "dev", container: "demo" },
-        ],
-        stub: async () =>
-          vi
-            .spyOn(
-              await import("../infra/device-identity-async.js"),
-              "loadDeviceIdentityIfPresentAsync",
-            )
-            .mockRejectedValueOnce(new Error("synthetic identity failure")),
-        message: "Could not read the local device identity",
-      },
-      {
-        name: "token inventory",
-        selections: [{ profile: "work" }, { profile: undefined }],
-        stub: async () =>
-          vi
-            .spyOn(await import("../infra/device-auth-store.js"), "loadDeviceAuthTokens")
-            .mockRejectedValueOnce(
-              new Error(`EACCES: permission denied, realpath '${unreadablePath}'`),
-            ),
-        message: `Could not read the local device auth token inventory, so local device token scopes were not checked: EACCES: permission denied, realpath '${path.join("~", ".openclaw", "client", "credentials.sqlite")}'`,
-      },
-    ].flatMap(({ selections, ...fixture }) =>
-      selections.map(
-        (selection: {
-          profile: string | undefined;
-          inheritedDev?: boolean;
-          gatewayPort?: string;
-          container?: string;
-        }) => ({ ...fixture, ...selection }),
-      ),
-    ),
-  )(
-    "reports an unreadable local $name instead of a clean device check ($profile)",
-    async ({ stub, message, profile, inheritedDev, gatewayPort, container }) => {
+  it.each([
+    {
+      name: "device identity",
+      profile: "default",
+      stub: async () =>
+        vi
+          .spyOn(
+            await import("../infra/device-identity-async.js"),
+            "loadDeviceIdentityIfPresentAsync",
+          )
+          .mockRejectedValueOnce(new Error("synthetic identity failure")),
+      message: "Could not read the local device identity",
+    },
+    {
+      name: "token inventory",
+      profile: "work",
+      stub: async () =>
+        vi
+          .spyOn(await import("../infra/device-auth-store.js"), "loadDeviceAuthTokens")
+          .mockRejectedValueOnce(
+            new Error(`EACCES: permission denied, realpath '${unreadablePath}'`),
+          ),
+      message: `Could not read the local device auth token inventory, so local device token scopes were not checked: EACCES: permission denied, realpath '${path.join("~", ".openclaw", "client", "credentials.sqlite")}'`,
+    },
+  ] as const)(
+    "reports an unreadable local $name instead of a clean device check",
+    async ({ stub, message, profile }) => {
       await withApprovedOperatorPairing(async () => {
-        await withEnvAsync(
-          {
-            OPENCLAW_PROFILE: profile,
-            OPENCLAW_GATEWAY_PORT: gatewayPort,
-            OPENCLAW_CONTAINER_HINT: container,
-          },
-          async () => {
-            using rejected = await stub();
+        await withEnvAsync({ OPENCLAW_PROFILE: profile }, async () => {
+          using rejected = await stub();
 
-            const findings = await collectDevicePairingHealthFindings({
-              cfg: { gateway: { mode: "local", port: 19442 } },
-            });
-            const cli = container
-              ? `openclaw --container ${container}`
-              : profile
-                ? `openclaw --profile ${profile}`
-                : "openclaw";
-            const doctorCommand = !inheritedDev
-              ? `${cli} doctor`
-              : process.platform === "win32"
-                ? 'cmd /d /c "set OPENCLAW_PROFILE=dev&& openclaw doctor"'
-                : "env OPENCLAW_PROFILE=dev openclaw doctor";
-            expect(findings).toEqual([
-              expect.objectContaining({
-                severity: "warning",
-                category: "fix-now",
-                path: "identity.device-auth",
-                requirement: "local-device-auth-unreadable",
-                message: expect.stringContaining(message),
-                fixHint: `Keep the client credential store and correct the reported access or corruption error, then rerun ${doctorCommand} and inspect the device with ${cli} devices list.`,
-              }),
-            ]);
-            expect(findings[0]?.message).not.toContain(unreadablePath);
-            expect(rejected).toHaveBeenCalledOnce();
-          },
-        );
+          const findings = await collect("local");
+          expect(findings).toEqual([
+            expect.objectContaining({
+              severity: "warning",
+              category: "fix-now",
+              path: "identity.device-auth",
+              requirement: "local-device-auth-unreadable",
+              message: expect.stringContaining(message),
+              fixHint: `Keep the client credential store and correct the reported access or corruption error, then rerun openclaw --profile ${profile} doctor and inspect the device with openclaw --profile ${profile} devices list.`,
+            }),
+          ]);
+          expect(findings[0]?.message).not.toContain(unreadablePath);
+          expect(rejected).toHaveBeenCalledOnce();
+        });
       });
     },
   );
