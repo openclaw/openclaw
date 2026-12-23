@@ -54,7 +54,7 @@ openclaw gateway --port 18789 --tailscale serve
 
 For a trusted same-LAN setup, use an authenticated `gateway.bind: "lan"` instead. The default loopback bind is not reachable from a phone. If the Gateway is not configured yet, run `openclaw onboard` first so setup-code creation has a token or password auth path.
 
-2. Open the [Control UI](/web/control-ui), select **Nodes**, and click **Connect a device** on the **Devices** page. Full access is selected by default; choose Limited access only to omit administrative Gateway controls. Click **Create setup code**.
+2. Open the [Control UI](/web/control-ui), go to **Settings → Devices**, and click **Connect a device**. Full access is selected by default; choose Limited access only to omit administrative Gateway controls. Click **Create setup code**.
 
 3. In the iOS app, open **Settings** -> **Gateway**, scan the QR code (or paste the setup code), and connect. Use a mobile setup code from Control UI or [`openclaw qr`](/cli/qr), not a join URL from [`openclaw devices join-code`](/cli/devices#openclaw-devices-join-code).
 
