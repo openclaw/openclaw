@@ -631,3 +631,75 @@ it("pages merged incognito CLI history without allocating SQLite", async () => {
     }
   });
 });
+
+it("keeps a retired CLI history index open until its prepared reader is disposed", async () => {
+  await withPagingHistory("cli-retire-inflight", async (fixture) => {
+    const { scope, entry, readers, filePath } = fixture;
+    await fs.writeFile(filePath, native("older", "Older reply", 1));
+    await appendTranscriptMessage(scope, {
+      eventId: "steer",
+      message: { role: "user", content: "New input", timestamp: 1000 },
+    });
+    await waitForSessionTranscriptProjection(scope);
+    const params = historyParams(fixture, fixture.homeDir);
+    using closes = vi.spyOn(CliSessionHistoryIndex.prototype, "close");
+    await fixture.owner.run(fixture.target.database, async () => {
+      // Warm the cache, then take a second prepared reader on the cached index.
+      await withCliReader(params, readers, async () => {});
+      let entered!: () => void;
+      let resume!: () => void;
+      const enteredLocalRead = new Promise<void>((resolve) => (entered = resolve));
+      const localReadGate = new Promise<void>((resolve) => (resume = resolve));
+      let armed = true;
+      // The local transcript does not change during this test; pin its
+      // revision so only the native-source replacement retires the index.
+      const revision = readers.readHistoryRevision();
+      const pausingReaders: CliHistoryReaders = {
+        ...readers,
+        readHistoryRevision: () => revision,
+        async readSessionMessagesPageWithStatsAsync(...args) {
+          if (armed && args[1].expectedReadWindow) {
+            armed = false;
+            entered();
+            await localReadGate;
+          }
+          return readers.readSessionMessagesPageWithStatsAsync(...args);
+        },
+      };
+      const held = await prepareCliSessionHistoryReader(params, pausingReaders);
+      if (!held) {
+        throw new Error("Expected native history reader");
+      }
+      try {
+        const pagePromise = held.readers.readRecentSessionMessagesWithStatsAsync(scope, {
+          maxMessages: 10,
+        });
+        await enteredLocalRead;
+        // Replace the native source so a fresh prepare retires the held index.
+        await fs.appendFile(filePath, `\n${native("newer", "Newer reply", 2000)}`);
+        await withCliReader(params, readers, async (fresh) => {
+          const freshPage = await fresh.readers.readRecentSessionMessagesWithStatsAsync(scope, {
+            maxMessages: 10,
+          });
+          expect(freshPage.messages.map(readChatHistoryMessageId)).toEqual([
+            "older",
+            "steer",
+            "newer",
+          ]);
+        });
+        // The retired index must stay open while the held reader is in flight.
+        expect(closes).not.toHaveBeenCalled();
+        resume();
+        const page = await pagePromise;
+        expect(page.messages.map(readChatHistoryMessageId)).toEqual(["older", "steer"]);
+      } finally {
+        resume();
+        held.dispose();
+      }
+      // Last reader released: the retired index closes exactly once.
+      expect(closes).toHaveBeenCalledTimes(1);
+      held.dispose();
+      expect(closes).toHaveBeenCalledTimes(1);
+    });
+  });
+});

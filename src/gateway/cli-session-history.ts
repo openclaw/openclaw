@@ -64,18 +64,35 @@ type CachedIndex = {
   readWindow?: TranscriptReadWindow;
   displaySource?: string;
   leafEventId: string | null;
+  readers: number;
+  retired: boolean;
 };
 const indexes = new Map<string, CachedIndex>();
 const MAX_INDEXES = 8;
 
-function retire(identity: string): void {
-  const cached = indexes.get(identity);
-  if (!cached) {
+function closeRetiredIndex(cached: CachedIndex): void {
+  if (cached.retired && cached.readers === 0) {
+    cached.index.close();
+  }
+}
+
+function retireIndex(identity: string, cached: CachedIndex): void {
+  if (cached.retired) {
     return;
   }
-  indexes.delete(identity);
+  cached.retired = true;
+  if (indexes.get(identity) === cached) {
+    indexes.delete(identity);
+  }
   cached.release();
-  cached.index.close();
+  closeRetiredIndex(cached);
+}
+
+function retire(identity: string): void {
+  const cached = indexes.get(identity);
+  if (cached) {
+    retireIndex(identity, cached);
+  }
 }
 
 function nativeAnswerCoverage() {
@@ -221,14 +238,15 @@ export async function prepareCliSessionHistoryReader(
     retire(identity);
     cached = undefined;
   }
+  let heldIndex = cached;
   const assertCurrent = async () => {
     if (!revision || !readRevision) {
       return;
     }
     const current = await readRevision();
     if (current.database !== revision?.database || current.generation !== revision.generation) {
-      if (revision?.database) {
-        retire(identity);
+      if (heldIndex) {
+        retireIndex(identity, heldIndex);
       }
       throw new SessionTranscriptProjectionUnavailableError(params.sessionId!, "window-changed");
     }
@@ -319,33 +337,53 @@ export async function prepareCliSessionHistoryReader(
       await assertCurrent();
       index.finish(coverage.covered);
       if (activeSource && revision?.database && currentSource?.[1] === source[1]) {
-        cached = {
+        const entry: CachedIndex = {
           database: revision?.database,
           key,
           index,
           readWindow,
           displaySource,
           leafEventId,
-          release: registerNodeSqliteDisposeCallback(sqlPublicationAnchor(revision.database), () =>
-            retire(identity),
-          ),
+          readers: 0,
+          retired: false,
+          release: () => {},
         };
-        indexes.set(identity, cached);
+        entry.release = registerNodeSqliteDisposeCallback(
+          sqlPublicationAnchor(revision.database),
+          () => retireIndex(identity, entry),
+        );
+        cached = entry;
+        const prior = indexes.get(identity);
+        if (prior && prior !== entry) {
+          retireIndex(identity, prior);
+        }
+        indexes.set(identity, entry);
         while (indexes.size > MAX_INDEXES) {
           retire(indexes.keys().next().value!);
         }
       } else {
-        cached = { key, index, readWindow, displaySource, leafEventId, release: () => {} };
+        cached = {
+          key,
+          index,
+          readWindow,
+          displaySource,
+          leafEventId,
+          readers: 0,
+          retired: true,
+          release: () => {},
+        };
       }
     } catch (error) {
       index.close();
       throw error;
     }
   }
-  if (cached.database) {
+  if (cached.database && indexes.get(identity) === cached) {
     indexes.delete(identity);
     indexes.set(identity, cached);
   }
+  cached.readers += 1;
+  heldIndex = cached;
   const index = cached.index;
   const indexCursorSource = createTranscriptDisplaySource([key]);
   let canonicalAnchorPage = false;
@@ -467,12 +505,16 @@ export async function prepareCliSessionHistoryReader(
       prepared.readers,
     );
   };
+  let disposed = false;
   const prepared = {
     readIndexedMessage,
     dispose: () => {
-      if (!cached.database) {
-        index.close();
+      if (disposed) {
+        return;
       }
+      disposed = true;
+      cached.readers -= 1;
+      closeRetiredIndex(cached);
     },
     sequence,
     applyPagination(historyPage: ChatHistoryPage) {
