@@ -74,7 +74,7 @@ export async function enqueueQueueEntryInterruptedNotice(params: {
     source: { kind: "queue-entry", entryId: params.entry.id },
     task: params.entry.task,
     recipientAuthority,
-    ownerlessOccurrence: ownerlessCurrent ? ownerless : undefined,
+    expectedRequesterOccurrence: ownerlessCurrent ? ownerless : undefined,
   });
   const enqueued = await enqueueSessionDeliveryWithStatus(notice, queueContext);
   if (notice.expectedRequesterOccurrence) {

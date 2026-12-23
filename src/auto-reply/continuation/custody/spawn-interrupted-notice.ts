@@ -44,7 +44,7 @@ export function buildContinuationSpawnInterruptedNotice(params: {
   sessionKey: string;
   source: ContinuationSpawnInterruptedSource;
   task: string;
-  ownerlessOccurrence?: RequesterOccurrence;
+  expectedRequesterOccurrence?: RequesterOccurrence;
   recipientAuthority?: SessionRecipientAuthority;
 }): Extract<QueuedSessionDeliveryPayload, { kind: "systemEvent" }> {
   const parsed = SessionRecipientAuthoritySchema.safeParse(params.recipientAuthority);
@@ -65,8 +65,8 @@ export function buildContinuationSpawnInterruptedNotice(params: {
     awaitPromptAdoption: true,
     ...(target && authority.noticeOccurrence && target.sessionKey === params.sessionKey
       ? { agentId: target.agentId, recipientAuthority: authority }
-      : params.ownerlessOccurrence?.ownerAbsent
-        ? { expectedRequesterOccurrence: params.ownerlessOccurrence }
+      : params.expectedRequesterOccurrence?.ownerAbsent
+        ? { expectedRequesterOccurrence: params.expectedRequesterOccurrence }
         : {}),
   };
 }

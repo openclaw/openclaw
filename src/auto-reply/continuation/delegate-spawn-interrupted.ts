@@ -123,7 +123,7 @@ export async function deliverOwedDelegateNotice(
     source: interruptedNoticeSource(record),
     task: state?.task ?? "",
     recipientAuthority,
-    ownerlessOccurrence: ownerlessRequester === "current" ? ownerless : undefined,
+    expectedRequesterOccurrence: ownerlessRequester === "current" ? ownerless : undefined,
   });
   const now = Date.now();
   const { bound } = prepareSessionDeliveryEnqueue(
