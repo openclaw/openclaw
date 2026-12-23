@@ -207,6 +207,14 @@ async function bootGateway() {
         updatedAt: Date.now(),
         status: "done",
       } as never);
+      const owner = { type: "human" as const, id: "custody-conjecture-owner" };
+      accessor.assignSessionOwner(
+        { agentId: "main", storePath, sessionKey: OWNER },
+        {
+          owner,
+          assignedBy: owner,
+        },
+      );
     },
     delegateTool(runId: string) {
       return delegateTool.createContinueDelegateTool({ agentSessionKey: OWNER, runId });
