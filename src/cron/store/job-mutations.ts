@@ -280,6 +280,13 @@ export function planCronJobMutation(
           enabledExplicit: options.enabledExplicit === true,
           nowMs: now,
         });
+        clearCronInferenceBindingForUpdate(
+          previousJob,
+          nextJob,
+          mutation.input,
+          defaultAgentId,
+          options.inferenceBinding === null,
+        );
         prepareDelivery?.(previousJob, nextJob);
         Object.assign(nextJob, options.declaredAlert);
         applyCronStreamSandboxTarget(nextJob, options.streamSandbox);

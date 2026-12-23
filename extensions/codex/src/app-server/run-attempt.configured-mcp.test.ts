@@ -118,6 +118,29 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
     },
   );
 
+  it.each([undefined, false])(
+    "disables scheduled hosted apps without a saved grant (recovery marker=%s)",
+    async (recoveryRequired) => {
+      const params = createMcpParams(["*"]);
+      params.trigger = "cron";
+      params.scheduledToolPolicy = { version: 1, mode: "trusted" };
+      params.scheduledRuntimeAuthorityRecoveryRequired = recoveryRequired;
+      const { harness, finish } = await startMcpAttempt(params);
+      try {
+        expect(
+          harness.requests.find((request) => request.method === "thread/start")?.params,
+        ).toMatchObject({
+          config: {
+            "features.apps": false,
+            apps: { _default: { enabled: false } },
+          },
+        });
+      } finally {
+        await finish();
+      }
+    },
+  );
+
   it.each([
     { reason: "cancellation", rejectCleanup: true },
     { reason: "authority closure", rejectCleanup: false },

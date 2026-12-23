@@ -569,6 +569,33 @@ it("keeps an older explicit account pin until a model or agent edit, or a remind
   expect(update({}, { inferenceBinding: null })).toBeUndefined();
 });
 
+it("clears a legacy account pin when a matching declaration changes its model", () => {
+  const definition = agentInput({
+    declarationKey: "pinned-model",
+    payload: agentPayload({ model: "openai/original" }),
+  });
+  const legacyPin = { provider: "openai", profileId: "openai:work", source: "user" };
+  const job: CronStoredJob = {
+    ...createTestJob(definition),
+    inferenceBinding: legacyPin,
+  };
+  const redeclare = (next: CronJobCreate) =>
+    planCronJobMutation(
+      { version: 1, jobs: [job] },
+      { kind: "add", input: next, matchingJobIds: [job.id], options: { captured: false } },
+      { nowMs: NOW, defaultAgentId: "main" },
+    ).job;
+  expect(
+    redeclare({ ...definition, schedule: { kind: "every", everyMs: 7_200_000 } })?.inferenceBinding,
+  ).toEqual(legacyPin);
+  const changed = redeclare({
+    ...definition,
+    payload: agentPayload({ model: "openai/changed" }),
+  });
+  expect(changed).toMatchObject({ id: job.id, payload: { model: "openai/changed" } });
+  expect(changed?.inferenceBinding).toBeUndefined();
+});
+
 it("authorizes the final stored definition before clearing a saved account pin", () => {
   const job: CronStoredJob = {
     ...createTestJob(
