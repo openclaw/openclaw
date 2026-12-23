@@ -15,6 +15,7 @@ import {
   hasAuthoredInputWithoutAudio,
   recordingDestinationRevision,
   supportsRecordingInput,
+  supportsRecordingRuntime,
 } from "../../agents/model-input.js";
 import {
   resolveDefaultModelForAgent,
@@ -167,7 +168,8 @@ export function recordingDecision(input: {
     isDefaultAgentRuntimeId(runtime) || row?.agentRuntime?.id === runtime
       ? row
       : row?.runtimeChoices?.find((item) => item.agentRuntime.id === runtime);
-  if (!choice || (choice.agentRuntime && choice.agentRuntime.id !== "openclaw")) {
+  const runtimeId = choice?.agentRuntime?.id ?? "openclaw";
+  if (!choice || !supportsRecordingRuntime(runtimeId)) {
     return unavailable;
   }
   const profile = resolveFallbackAuthProfileId({
@@ -188,7 +190,7 @@ export function recordingDecision(input: {
       : facts?.projector;
   const logical = findSelectedCatalogEntry({ catalog: chosen?.snapshot.entries, provider, model });
   const { entry, evaluation } =
-    (logical && chosen?.prepareRuntimeVariant(logical, "openclaw")()) ?? {};
+    (logical && chosen?.prepareRuntimeVariant(logical, runtimeId)()) ?? {};
   const requiredProfile = named ? profile : entry && chosen?.pinnedProfileForEntry(entry);
   const pickerAccountUnavailable =
     choice.unavailableReason === "auth-failed" ||
@@ -241,7 +243,7 @@ export function recordingDecision(input: {
     agentId,
     provider,
     model,
-    runtime: choice.agentRuntime?.id ?? "openclaw",
+    runtime: runtimeId,
     profileId,
     api: evaluation?.selectedRoute?.api ?? entry?.api,
     baseUrl: evaluation?.selectedRoute?.baseUrl ?? entry?.baseUrl,

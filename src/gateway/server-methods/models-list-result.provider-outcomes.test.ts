@@ -276,6 +276,65 @@ it.each([false, true])(
 );
 
 it.each([true, false])(
+  "offers recording only on an audio-capable Codex subscription (%s)",
+  async (advertised) => {
+    const { createEmptyPluginRegistry } = await import("../../plugins/registry-empty.js");
+    const registry = createEmptyPluginRegistry();
+    registry.agentHarnesses.push({
+      pluginId: "codex",
+      source: "test",
+      harness: {
+        id: "codex",
+        label: "Codex",
+        supports: () => ({ supported: true }),
+        runAttempt: vi.fn(),
+      },
+    });
+    const route = {
+      api: "openai-chatgpt-responses" as const,
+      baseUrl: "https://chatgpt.com/backend-api/codex",
+    };
+    const model = {
+      ...openaiModel,
+      ...route,
+      nativeRuntime: "codex",
+      input: advertised ? ["text" as const, "audio" as const] : ["text" as const],
+    };
+    const ctx = createModelsListTestContext({
+      cfg: {
+        gateway: { controlUi: { experimental: { audioRecordings: true } } },
+        agents: {
+          defaults: {
+            model: `openai/${model.id}`,
+            models: { [`openai/${model.id}`]: { agentRuntime: { id: "codex" } } },
+          },
+        },
+      },
+      catalog: [model],
+      catalogComplete: true,
+      pluginRegistry: registry,
+      preparedAuthStore: modelAuthStore({ "openai:chat": oauth("chat") }),
+    });
+    const response = await requestModelsList(ctx, {
+      agentId: "main",
+      view: "configured",
+      recordingTarget: { provider: "openai", model: model.id, agentRuntime: "codex" },
+    });
+    const result = response.mock.calls[0]?.[1];
+    expect(result).toMatchObject({
+      models: expect.arrayContaining([
+        expect.objectContaining({
+          id: model.id,
+          available: true,
+          agentRuntime: expect.objectContaining({ id: "codex" }),
+        }),
+      ]),
+    });
+    expect(result).toMatchObject({ recording: { supported: advertised } });
+  },
+);
+
+it.each([true, false])(
   "binds recording input to the selected subscription (advertised=%s)",
   async (advertised) => {
     const { resolveAttemptProviderInput } = await import("../../agents/model-input.js");

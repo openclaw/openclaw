@@ -29,6 +29,7 @@ import {
   selectedAccountAudioInput,
   createConfiguredInputLookup,
   supportsRecordingInput,
+  supportsRecordingRuntime,
 } from "../../agents/model-input.js";
 import {
   omitCliRuntimeAliasTwins,
@@ -585,7 +586,7 @@ export async function prepareModelsListResult({
           route ?? entry,
         );
         const recording =
-          runtimeId === "openclaw" &&
+          supportsRecordingRuntime(runtimeId) &&
           (pinnedProfileId === undefined || pinnedProfileId === evaluation.selectedProfileId) &&
           supportsRecordingInput(entry, route, {
             cfg,
