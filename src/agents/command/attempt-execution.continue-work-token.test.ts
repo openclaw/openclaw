@@ -192,24 +192,44 @@ describe("subagent CONTINUE_WORK token self-continuation (token-form parity)", (
     });
   }
 
+  function readWorkRecords() {
+    return listCustodyRecordsForTest({ ownerSessionKey: sessionKey, kinds: ["work"] });
+  }
+
+  async function expectNoWorkToDispatch() {
+    const { dispatchPendingContinuationWork } =
+      await import("../../auto-reply/continuation/work-dispatch.js");
+    expect(await dispatchPendingContinuationWork({ sessionKey })).toEqual({
+      dispatched: 0,
+      failed: 0,
+      reaped: 0,
+    });
+  }
+
   async function readQueuedTraceState(): Promise<{
     traceparent?: unknown;
     traceparentProvenance?: unknown;
   }> {
-    const [record] = await listCustodyRecordsForTest({
-      ownerSessionKey: sessionKey,
-      kinds: ["work"],
-    });
+    const [record] = await readWorkRecords();
     return record ? custodyStateForTest(record) : {};
   }
 
   it("bare CONTINUE_WORK:N token arms a durable wake and re-drives the SAME subagent (hop-2 executes)", async () => {
     await runTurnOne("CONTINUE_WORK:1");
 
-    // Let the post-turn scheduler arm + the (zero-delay) work timer fire.
-    await new Promise((resolve) => {
-      setTimeout(resolve, 150);
-    });
+    await vi.waitFor(
+      async () => {
+        expect(getReplyFromConfigMock).toHaveBeenCalledTimes(1);
+        const records = await readWorkRecords();
+        expect(records).toHaveLength(1);
+        expect(records[0]).toMatchObject({ status: "succeeded" });
+        expect(custodyStateForTest(expectDefined(records[0], "work receipt"))).toMatchObject({
+          disposition: "granted",
+        });
+      },
+      { timeout: 10_000 },
+    );
+    await expectNoWorkToDispatch();
 
     // hop-2: the work dispatcher re-drove the subagent session through the
     // normal reply entrypoint with the work-wake trigger.
@@ -225,10 +245,8 @@ describe("subagent CONTINUE_WORK token self-continuation (token-form parity)", (
   it("does NOT re-drive when the final output carries no CONTINUE_WORK token", async () => {
     await runTurnOne("(all done)");
 
-    await new Promise((resolve) => {
-      setTimeout(resolve, 150);
-    });
-
+    expect(await readWorkRecords()).toEqual([]);
+    await expectNoWorkToDispatch();
     expect(getReplyFromConfigMock).not.toHaveBeenCalled();
   });
 
