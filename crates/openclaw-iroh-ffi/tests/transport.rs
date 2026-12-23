@@ -87,7 +87,9 @@ async fn direct_alpn_streams_and_full_range_close_codes() {
     assert_eq!(conn.remote_id(), server.id());
     assert_eq!(accepted.remote_id(), client.id());
     accepted.set_max_concurrent_bi_streams(64);
+    let received = accepted.received_datagrams();
     let (local, peer) = streams(&conn, &accepted).await;
+    assert!(accepted.received_datagrams() > received);
     // Reject invalid signed codes before any connection or stream state changes.
     for code in [-1, 1_i64 << 62] {
         assert!(matches!(

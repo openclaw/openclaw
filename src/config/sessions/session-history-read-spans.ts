@@ -1,11 +1,12 @@
 import { createQueuedDiagnosticPhaseEmitter } from "../../infra/diagnostic-events.js";
 import { getActiveDiagnosticTraceContext } from "../../infra/diagnostic-trace-context.js";
+import { readProcessClockNs } from "../../infra/process-clock.js";
 import type { SessionHistoryWorkerRequest } from "./session-history-types.js";
 import type { SessionHistoryReadTiming } from "./session-transcript-worker.types.js";
 
 /** Milliseconds on the process clock. performance.now() starts at a different zero in each thread. */
 export function readSharedClockMs(): number {
-  return Number(process.hrtime.bigint()) / 1_000_000;
+  return Number(readProcessClockNs()) / 1_000_000;
 }
 
 /** Observes one history read for the active request trace; undefined when nothing traces it. */

@@ -10,6 +10,7 @@ import {
   readCronRunHistoryCandidates,
   readCronRunHistoryRecords,
 } from "../../cron/store/read-only.js";
+import { normalizeAgentIdStrict } from "../../routing/session-key.js";
 import {
   type CronCallerScope,
   cronJobMatchesCallerScope,
@@ -36,6 +37,14 @@ export async function cronRunsHandler(
     return;
   }
   const p = params;
+  if (p.agentId !== undefined && !normalizeAgentIdStrict(p.agentId).ok) {
+    respondInvalidCronParams(
+      respond,
+      "cron.runs",
+      "Invalid agentId. Use an agent ID from agents.list.",
+    );
+    return;
+  }
   const hasJobSelector = p.id !== undefined || p.jobId !== undefined;
   const jobId = resolveCronJobId(p);
   const scope = p.scope ?? (hasJobSelector ? "job" : "all");

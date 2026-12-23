@@ -213,6 +213,7 @@ packages/worker-runtime/src/worker-task-pool-core.ts
 packages/worker-runtime/src/worker-task-pool-owned.ts
 packages/worker-runtime/src/worker-task-pool-resources.ts
 packages/worker-runtime/src/worker-task-pool-retirement.ts
+packages/worker-runtime/src/worker-task-pool-stall.ts
 packages/worker-runtime/src/worker-task-pool-worker.ts
 packages/worker-runtime/src/worker-task-server.ts
 packages/worker-runtime/src/worker.ts

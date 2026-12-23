@@ -10,7 +10,14 @@ import { findSelectedCatalogEntry } from "../../agents/model-catalog-lookup.js";
 import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import { previewModelFallbackAttempt } from "../../agents/model-fallback-plan.js";
 import { resolveFallbackAuthProfileId } from "../../agents/model-fallback-rate-limit.js";
-import { recordingDestinationRevision, supportsRecordingInput } from "../../agents/model-input.js";
+import {
+  nativeRuntimeRejectsAudio,
+  selectedAccountAudioInput,
+  hasAuthoredInputWithoutAudio,
+  recordingDestinationRevision,
+  supportsRecordingInput,
+  supportsRecordingRuntime,
+} from "../../agents/model-input.js";
 import {
   resolveDefaultModelForAgent,
   resolveEffectiveModelFallbacks,
@@ -162,7 +169,8 @@ export function recordingDecision(input: {
     isDefaultAgentRuntimeId(runtime) || row?.agentRuntime?.id === runtime
       ? row
       : row?.runtimeChoices?.find((item) => item.agentRuntime.id === runtime);
-  if (!choice || (choice.agentRuntime && choice.agentRuntime.id !== "openclaw")) {
+  const runtimeId = choice?.agentRuntime?.id ?? "openclaw";
+  if (!choice || !supportsRecordingRuntime(runtimeId)) {
     return unavailable;
   }
   const profile = resolveFallbackAuthProfileId({
@@ -182,14 +190,15 @@ export function recordingDecision(input: {
         })
       : facts?.projector;
   const logical = findSelectedCatalogEntry({ catalog: chosen?.snapshot.entries, provider, model });
-  const { entry, evaluation } =
-    (logical && chosen?.prepareRuntimeVariant(logical, "openclaw")()) ?? {};
+  const { entry, evaluation, sourceEntry } =
+    (logical && chosen?.prepareRuntimeVariant(logical, runtimeId)()) ?? {};
   const requiredProfile = named ? profile : entry && chosen?.pinnedProfileForEntry(entry);
   const pickerAccountUnavailable =
     choice.unavailableReason === "auth-failed" ||
     choice.unavailableReason === "missing-auth" ||
     choice.unavailableReason === "cooldown";
   if (
+    (entry && nativeRuntimeRejectsAudio(sourceEntry, evaluation?.selectedRoute ?? entry)) ||
     (choice.available === false &&
       !(named && pickerAccountUnavailable && evaluation?.availability === true) &&
       !(attempt.cooldownProbe && choice.unavailableReason === "cooldown")) ||
@@ -199,14 +208,33 @@ export function recordingDecision(input: {
   ) {
     return unavailable;
   }
+  const profileId = evaluation?.selectedProfileId ?? profile;
+  const accountAudio =
+    entry && chosen
+      ? selectedAccountAudioInput(chosen, profileId, entry, evaluation?.selectedRoute ?? entry)
+      : undefined;
   const supported = entry
-    ? supportsRecordingInput(entry, evaluation?.selectedRoute)
+    ? supportsRecordingInput(entry, evaluation?.selectedRoute, {
+        cfg,
+        accountAudio,
+        manifestRegistry: facts?.projector.metadataSnapshot?.manifestRegistry,
+      })
     : choice.input?.includes("audio") === true;
   if (!supported) {
     const discovered = input.discovered;
     const refreshed = findSelectedCatalogEntry({ catalog: discovered?.entries, provider, model });
     if (
+      accountAudio === false ||
+      entry?.inference?.audioInput === false ||
+      (entry &&
+        hasAuthoredInputWithoutAudio({
+          cfg,
+          provider: entry.provider,
+          modelId: entry.id,
+          route: evaluation?.selectedRoute ?? entry,
+        })) ||
       !refreshed ||
+      refreshed.inference?.audioInput === false ||
       !acceptsAudioBlocks(refreshed.api) ||
       !discovered?.acceptedDiscoveryOrigins?.some((origin) => origin.provider === provider)
     ) {
@@ -217,8 +245,8 @@ export function recordingDecision(input: {
     agentId,
     provider,
     model,
-    runtime: choice.agentRuntime?.id ?? "openclaw",
-    profileId: evaluation?.selectedProfileId ?? profile,
+    runtime: runtimeId,
+    profileId,
     api: evaluation?.selectedRoute?.api ?? entry?.api,
     baseUrl: evaluation?.selectedRoute?.baseUrl ?? entry?.baseUrl,
   });
