@@ -297,9 +297,6 @@ suite.define(() => {
             0,
           );
           expect(Math.abs((await row.boundingBox())!.y - before!.y)).toBeLessThan(1);
-          await page.screenshot({
-            path: path.join(suite.artifactDir, "refreshed-" + width + ".png"),
-          });
 
           const scroller = page.locator(width > 768 ? ".activity-feed__main" : "main.content");
           const firstKey = () =>

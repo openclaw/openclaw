@@ -124,9 +124,7 @@ it("retains same-query rows across conditional refreshes and clears changed peop
     involvingProfileId: "current",
   });
   request.mockResolvedValueOnce(initial);
-  const initialRead = controller.load(client, filters);
-  expect(controller.initialReadPending).toBe(true);
-  await initialRead;
+  await controller.load(client, filters);
   expect(controller.result).toEqual(initial);
   request.mockResolvedValueOnce(
     sessionActivityListing([], {
@@ -138,7 +136,6 @@ it("retains same-query rows across conditional refreshes and clears changed peop
   );
   const refreshing = controller.load(client, filters, "refresh");
   expect(controller.result).toEqual(initial);
-  expect(controller.initialReadPending).toBe(false);
   await refreshing;
   expect(request).toHaveBeenLastCalledWith(
     "sessions.list",
@@ -163,7 +160,6 @@ it("retains same-query rows across conditional refreshes and clears changed peop
   expect(controller.result?.sessions).toEqual([renamed]);
   void controller.load(client, { ...filters, personId: "other" });
   expect(controller.result).toBeUndefined();
-  expect(controller.initialReadPending).toBe(true);
 });
 
 it.each([

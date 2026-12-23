@@ -654,7 +654,7 @@ export function createSessionActivity(notify: () => void) {
     cancelSearchRefresh();
     eventRefresh.absorb();
     const pending = {
-      initial: !sameQuery || !currentResult || runningOnly,
+      initial: !currentResult || runningOnly || (!sameQuery && !sameFilters),
       controller: new AbortController(),
       completion: createDeferredCore(),
       presentation: createDeferredCore(),

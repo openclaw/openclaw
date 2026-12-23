@@ -260,6 +260,7 @@ suite.define(() => {
         await feedback.getByRole("button", { name: "Retry" }).click();
         await expectCount(page.locator(`[data-activity-session="${notes.key}"]`)).toBe(1);
         expect(await row.count()).toBe(1);
+        await page.screenshot({ path: path.join(suite.artifactDir, "recent-retry-after.png") });
 
         const historyReads = async () =>
           (await gateway.getRequests("sessions.list", { includePeople: true })).length;
