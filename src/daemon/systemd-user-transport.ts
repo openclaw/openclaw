@@ -278,8 +278,15 @@ export function hasSudoToRootSystemdUserManagerMismatch(env: GatewayServiceEnv):
   return resolveSystemctlUserScope(env).preferMachineScope;
 }
 
-export function resolveSystemdUserServiceAccount(env: GatewayServiceEnv): string | null {
-  const { machineUser } = resolveSystemctlUserScope(env);
+export async function resolveSystemdUserServiceAccount(
+  env: GatewayServiceEnv,
+): Promise<string | null> {
+  const transport = await readSystemdUserTransport(env);
+  const reachesOwnManager =
+    transport !== undefined &&
+    transport.kind !== "machine" &&
+    (process.geteuid?.() !== 0 || transport.address.includes("/run/user/0/"));
+  const machineUser = reachesOwnManager ? null : resolveSystemctlUserScope(env).machineUser;
   return (
     machineUser ?? readSystemctlEffectiveUser() ?? env.USER?.trim() ?? env.LOGNAME?.trim() ?? null
   );

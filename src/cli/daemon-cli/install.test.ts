@@ -156,7 +156,7 @@ describe("runDaemonInstall", () => {
     expect(actionState.warnings.filter((message) => message.includes("enable-linger"))).toEqual(
       warns
         ? [
-            "Systemd lingering is disabled for pi. The Gateway service will stop when you log out. Run: sudo loginctl enable-linger pi",
+            "Systemd lingering is disabled for pi. The Gateway service can stop after the last login session ends. Run: sudo loginctl enable-linger pi",
           ]
         : [],
     );
