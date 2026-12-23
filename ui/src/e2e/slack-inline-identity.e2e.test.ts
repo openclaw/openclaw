@@ -3,6 +3,7 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import type { ViteDevServer } from "vite";
 import { expect, it } from "vitest";
+import { getChannelPlugin } from "../../../src/channels/plugins/index.ts";
 import { captureRuntimeConfigAsyncReader } from "../../../src/config/config.ts";
 import {
   appendTranscriptMessage,
@@ -132,6 +133,7 @@ suite.define(() => {
           expectDefined(proxy.resolvedUrls?.local[0], "Slack proof proxy URL"),
         );
         gatewayUrl.protocol = "ws:";
+        expect(getChannelPlugin("slack")?.mentions?.readDisplayMentions).toBeTypeOf("function");
         // Warm the real history projection before the browser assertion deadline.
         const historyClient = await connectGatewayClient({
           url: gatewayUrl.href,
