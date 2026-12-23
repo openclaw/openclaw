@@ -173,7 +173,12 @@ export function createMarkdownParser(
         const pattern = self.re.get_http_validator();
         const quote = text.indexOf('"', pos);
         pattern.lastIndex = pos;
-        return pattern.exec(quote < 0 ? text : text.slice(0, quote))?.[0].length ?? 0;
+        const match = pattern.exec(quote < 0 ? text : text.slice(0, quote))?.[0] ?? "";
+        const github =
+          /^\/\/github\.com\/[\w-]+(?:\/[\w.-]+(?:\/(?:issues|pull)\/\d+|\/commit\/[\da-f]+)?)?(?=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}])/iu.exec(
+            match,
+          );
+        return github?.[0].length ?? match.length;
       },
     });
   }
@@ -235,50 +240,6 @@ export function createMarkdownParser(
       match.url = "http://" + match.url;
     },
   });
-
-  const normalizeLink = markdownParser.linkify.normalize.bind(markdownParser.linkify);
-  markdownParser.linkify.normalize = (match) => {
-    const raw = match.raw;
-    let urlEnd = raw.length;
-    if (raw.startsWith("//", match.schema.length)) {
-      while (urlEnd > 0 && raw[urlEnd - 1] === "*") {
-        urlEnd--;
-      }
-    }
-    let end = urlEnd;
-    while (end > 0 && CJK_CHARACTER_RE.test(raw[end - 1]!)) {
-      end--;
-    }
-    if (end > 0 && end < urlEnd) {
-      const fragment = raw.indexOf("#");
-      const query = raw.indexOf("?");
-      let start = raw.lastIndexOf("/") + 1;
-      if (match.schema === "mailto:") {
-        start = Math.max(raw.lastIndexOf("@"), raw.lastIndexOf(".")) + 1;
-      } else if (fragment >= 0) {
-        start = fragment + 1;
-      } else if (query >= 0) {
-        start = Math.max(query, raw.lastIndexOf("&")) + 1;
-        const value = raw.indexOf("=", start);
-        if (value >= 0) {
-          start = value + 1;
-        }
-      } else if (start === raw.indexOf("//") + 2) {
-        start = Math.max(start, raw.lastIndexOf(".") + 1);
-      }
-      if (
-        end > start &&
-        !/[/.?#=&]/.test(raw[end - 1]!) &&
-        !CJK_CHARACTER_RE.test(raw.slice(start, end))
-      ) {
-        match.lastIndex -= raw.length - end;
-        match.raw = raw.slice(0, end);
-        match.text = match.raw;
-        match.url = match.raw;
-      }
-    }
-    normalizeLink(match);
-  };
 
   markdownParser.validateLink = () => true;
 
@@ -550,6 +511,29 @@ export function createMarkdownParser(
           }
           children.push(...content);
         }
+      }
+      for (let index = 0; index < children.length; index++) {
+        const token = children[index]!;
+        if (token.type !== "link_open" || token.markup !== "linkify") {
+          continue;
+        }
+        const textToken = children[index + 1]!;
+        const displayText = textToken.content;
+        let end = displayText.length;
+        while (end > 0 && CJK_CHARACTER_RE.test(displayText[end - 1]!)) {
+          end--;
+        }
+        if (end === 0 || end === displayText.length) {
+          continue;
+        }
+        const trimmed = displayText.slice(0, end);
+        const href = String(token.attrGet("href") ?? "");
+        const prefix = href.indexOf(displayText);
+        token.attrSet("href", (prefix > 0 ? href.slice(0, prefix) : "") + trimmed);
+        textToken.content = trimmed;
+        const suffixToken = new state.Token("text", "", 0);
+        suffixToken.content = displayText.slice(end);
+        children.splice(index + 3, 0, suffixToken);
       }
     }
   });

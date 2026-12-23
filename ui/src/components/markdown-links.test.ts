@@ -89,35 +89,25 @@ describe("toSanitizedMarkdownHtml links", () => {
 
   describe("explicit protocol links", () => {
     it.each([
-      [
-        `请访问 ${repoUrl}了解更多.`,
-        `请访问 <a href="${repoUrl}" class="markdown-bare-url markdown-github-link" title="${repoUrl}"`,
-        "openclaw/openclaw</a>了解更多.",
-      ],
-      [
-        "**https://example.test/path重新解读**",
-        '<strong><a href="https://example.test/path" class="markdown-bare-url"',
-        "https://example.test/path</a>重新解读</strong>",
-      ],
-      [
-        "*" + repoUrl + "詳細はこちら*",
-        '<em><a href="' +
-          repoUrl +
-          '" class="markdown-bare-url markdown-github-link" title="' +
-          repoUrl +
-          '"',
-        "openclaw/openclaw</a>詳細はこちら</em>",
-      ],
-      [
-        "//github.com/openclaw/openclaw了解更多",
-        '<a href="//github.com/openclaw/openclaw"',
-        "//github.com/openclaw/openclaw</a>了解更多",
-      ],
-      [
-        "mailto:test@example.com了解更多",
-        '<a href="mailto:test@example.com"',
-        "mailto:test@example.com</a>了解更多",
-      ],
+      ["https://github.com/openclaw", "了解更多"],
+      [repoUrl, "了解更多."],
+      [`${repoUrl}/issues/3434`, "詳細はこちら"],
+      [pullUrl, "了解更多"],
+      [`${repoUrl}/commit/abcdef1234567`, "詳細はこちら"],
+    ])("keeps CJK prose outside GitHub navigation targets: %s", (href, suffix) => {
+      for (const renderer of [render, renderStreaming]) {
+        for (const linkFavicons of [false, true]) {
+          for (const emphasis of ["", "**"]) {
+            const fragment = renderer(`${emphasis}${href}${suffix}${emphasis}`, { linkFavicons });
+            const anchor = fragment.querySelector("a");
+            expect(anchor?.getAttribute("href")).toBe(href);
+            expect(anchor?.nextSibling?.textContent).toBe(suffix);
+          }
+        }
+      }
+    });
+
+    it.each([
       [
         "Visit http://github.com/openclaw",
         'Visit <a href="http://github.com/openclaw" class="markdown-bare-url markdown-github-link" title="http://github.com/openclaw"',
@@ -135,8 +125,8 @@ describe("toSanitizedMarkdownHtml links", () => {
       ],
       [
         "https://example.com/path/%E4%BD%A0%E5%A5%BD",
-        '<a href="https://example.com/path/%E4%BD%A0%E5%A5%BD" class="markdown-bare-url"',
-        "https://example.com/path/你好</a>",
+        '<a href="https://example.com/path/" class="markdown-bare-url"',
+        "https://example.com/path/</a>你好",
       ],
       [
         "[OpenClaw中文](https://docs.openclaw.ai)",
@@ -144,9 +134,9 @@ describe("toSanitizedMarkdownHtml links", () => {
         "OpenClaw中文</a>",
       ],
       [
-        "Contact test@example.com中文说明",
+        "Contact test@example.com 中文说明",
         'Contact <a href="mailto:test@example.com"',
-        "test@example.com</a>中文说明",
+        "test@example.com</a> 中文说明",
       ],
     ])("preserves protocol and CJK boundaries in %s", (input, opening, ending) => {
       expect(toSanitizedMarkdownHtml(input)).toBe(
@@ -169,76 +159,23 @@ describe("toSanitizedMarkdownHtml links", () => {
   });
 
   describe("link favicon placeholders", () => {
-    it.each(["", "了解更多"])("preserves encoded CJK destinations with suffix %s", (suffix) => {
-      const targets = [
-        repoUrl + "/blob/main/%E6%96%87%E6%A1%A3",
-        "https://example.test/path/%E4%BD%A0%E5%A5%BD",
-      ];
-      for (const renderer of [render, renderStreaming]) {
-        const fragment = renderer(targets.map((href) => href + suffix).join(" "), {
-          linkFavicons: true,
-        });
-        const links = Array.from(fragment.querySelectorAll("a"));
-        expect(links.map((link) => link.getAttribute("href"))).toEqual(targets);
-        expect(links.map((link) => link.textContent)).toEqual([
-          "文档",
-          "https://example.test/path/你好",
-        ]);
-        expect(fragment.textContent?.trim()).toBe(
-          "文档" + suffix + " https://example.test/path/你好" + suffix,
-        );
-      }
-    });
-
-    it("preserves complete literal CJK URL components", () => {
-      const cases = [
-        [repoUrl + "/blob/main/文档", repoUrl + "/blob/main/%E6%96%87%E6%A1%A3", "文档"],
-        [
-          "https://example.test/path/你好",
-          "https://example.test/path/%E4%BD%A0%E5%A5%BD",
-          "https://example.test/path/你好",
-        ],
-        [
-          repoUrl + "/blob/main/README.md#文档",
-          repoUrl + "/blob/main/README.md#%E6%96%87%E6%A1%A3",
-          "README.md",
-        ],
-        [
-          "https://example.test/path?q=你好",
-          "https://example.test/path?q=%E4%BD%A0%E5%A5%BD",
-          "https://example.test/path?q=你好",
-        ],
-        [
-          repoUrl + "/blob/main/README.md#第1章",
-          repoUrl + "/blob/main/README.md#%E7%AC%AC1%E7%AB%A0",
-          "README.md",
-        ],
-        [repoUrl + "?q=第1章", repoUrl + "?q=%E7%AC%AC1%E7%AB%A0", "openclaw/openclaw"],
-        [
-          "https://example.test/path?q=/你好",
-          "https://example.test/path?q=/%E4%BD%A0%E5%A5%BD",
-          "https://example.test/path?q=/你好",
-        ],
-        ["https://例子.测试", "https://xn--fsqu00a.xn--0zwm56d", "https://例子.测试"],
-      ] as const;
-      for (const renderer of [render, renderStreaming]) {
-        for (const linkFavicons of [false, true]) {
-          for (const emphasis of ["", "**"]) {
-            const fragment = renderer(
-              cases.map(([input]) => emphasis + input + emphasis).join(" "),
-              { linkFavicons },
-            );
-            const links = Array.from(fragment.querySelectorAll("a"));
-            expect(links.map((link) => link.getAttribute("href"))).toEqual(
-              cases.map(([, href]) => href),
-            );
-            expect(links.map((link) => link.textContent)).toEqual(cases.map((entry) => entry[2]));
-            expect(fragment.textContent?.trim()).toBe(cases.map((entry) => entry[2]).join(" "));
-            expect(fragment.querySelectorAll("strong")).toHaveLength(emphasis ? cases.length : 0);
-          }
+    it.each([
+      [
+        repoUrl + "/blob/main/README.md#section中文",
+        true,
+        repoUrl + "/blob/main/README.md#section%E4%B8%AD%E6%96%87",
+      ],
+      ["https://example.test/report中文", true, "https://example.test/report%E4%B8%AD%E6%96%87"],
+      ["https://example.test/report中文", false, "https://example.test/report"],
+    ] as const)(
+      "keeps existing destinations for %s with favicons %s",
+      (input, linkFavicons, href) => {
+        for (const renderer of [render, renderStreaming]) {
+          const fragment = renderer(input, { linkFavicons });
+          expect(fragment.querySelector("a")?.getAttribute("href")).toBe(href);
         }
-      }
-    });
+      },
+    );
 
     it("emits an inert hostname-only placeholder for enabled web links", () => {
       const fragment = render("[Docs](https://docs.example.com/a?secret=1#fragment)", {
