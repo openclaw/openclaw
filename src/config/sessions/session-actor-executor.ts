@@ -3,6 +3,7 @@ import { wrapSqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import { freezeTrustedJsonSnapshot } from "../../shared/immutable-data.js";
 import type {
   SessionActor,
+  SessionActorAppend,
   SessionActorAuthority,
   SessionActorAuthorityFacts,
   SessionActorCommandContext,
@@ -17,6 +18,7 @@ import type {
   SessionActorTarget,
   SessionActorStorage,
 } from "./session-actor-contract.js";
+import { withContinuationTurnState } from "./transcript-write-context-store.js";
 
 export type SessionActorExecutorGuards = {
   target: SessionActorTarget;
@@ -46,6 +48,15 @@ type PhaseState = {
   pending: Set<Promise<unknown>>;
   uncertain: Extract<SessionActorOutcome<unknown>, { kind: "unknown" }>["error"] | undefined;
 };
+
+/** Says which turn every transcript write in an actor append belongs to. */
+export function bindActorAppendTurn(append: SessionActorAppend): void {
+  for (const write of [append.header, append.initialization, append.input]) {
+    if (write) {
+      Object.assign(write, withContinuationTurnState(write));
+    }
+  }
+}
 
 export function createSessionActorWithExecutor(params: {
   target: SessionActorTarget;
@@ -107,6 +118,9 @@ export function createSessionActorWithExecutor(params: {
     phase?: PhaseState,
   ): Promise<SessionActorOutcome<SessionActorPhaseResults[Phase]>> => {
     const captured = structuredClone(input);
+    if ("append" in captured && captured.append) {
+      bindActorAppendTurn(captured.append);
+    }
     if (phase && captured.phaseId !== phase.id) {
       throw new Error("Session actor command belongs to another phase");
     }

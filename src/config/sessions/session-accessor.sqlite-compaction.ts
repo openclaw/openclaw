@@ -37,7 +37,11 @@ import type { InternalSessionEntry } from "./types.js";
 type CompactionScope = SessionTranscriptRuntimeTarget &
   Pick<
     SessionTranscriptWriteScope,
-    "env" | "expectedLifecycleRevision" | "expectedWriterRunId" | "expectedOwner"
+    | "continuationTurnState"
+    | "env"
+    | "expectedLifecycleRevision"
+    | "expectedWriterRunId"
+    | "expectedOwner"
   >;
 type CompactionParams = {
   prepared: PreparedCompactionAppend;

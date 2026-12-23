@@ -13,6 +13,7 @@ import {
 } from "./session-accessor.sqlite-scope.js";
 import { readTranscriptContextVersionInTransaction } from "./session-accessor.sqlite-transcript-state.js";
 import { replaceSqliteTranscriptSuffixInTransaction } from "./session-accessor.sqlite-transcript-suffix.js";
+import { assertTranscriptContinuationWriteAllowed } from "./session-accessor.sqlite-transcript-write-guard.js";
 import { assertSessionTranscriptHot } from "./session-cold-storage-state.js";
 import {
   assertOwnedTranscriptWriteCommit,
@@ -40,6 +41,7 @@ export function replaceTranscriptSuffixEventsSync(
       admit?.("transaction");
       assertOwnedTranscriptWriteCommit(fencedScope);
       assertSessionTranscriptHot(database.db, resolved.sessionId);
+      assertTranscriptContinuationWriteAllowed(database, resolved, fencedScope);
       const fresh = readSessionEntryRow(database, resolved.sessionKey);
       if (!transcriptWriteScopeIsCurrent(fresh?.entry, resolved.sessionId, fencedScope)) {
         return;

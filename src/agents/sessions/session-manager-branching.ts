@@ -127,11 +127,11 @@ export class SessionManagerBranching extends SessionManagerMetadata {
 
   async createBranchedSession(leafId: string): Promise<string | undefined> {
     return withSessionManagerWrite(this, async (admission) => {
-      this.assertTranscriptWriteActive();
+      this.assertTranscriptWorkerWriteActive(admission?.database);
       if (this.persistenceTarget && this.boundedContextIncomplete) {
         await this.ensureCompletePersistedHistoryAsync();
       }
-      this.assertTranscriptWriteActive();
+      this.assertTranscriptWorkerWriteActive(admission?.database);
       const assertNavigation = this.captureTranscriptNavigationAssertion();
       const previousSessionId = this.sessionId;
       const countedIds = new Set(
@@ -213,7 +213,7 @@ export class SessionManagerBranching extends SessionManagerMetadata {
         });
         const assertCurrent = () => {
           admission.assertCurrent();
-          this.assertTranscriptWriteActive();
+          this.assertTranscriptWorkerWriteActive(admission.database);
           assertOwned();
           assertNavigation();
           if (

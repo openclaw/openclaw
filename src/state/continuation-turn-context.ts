@@ -1,12 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { ContinuationEffectBlockedError } from "./continuation-effect-blocked-error.js";
 import {
   claimContinuationEffectOperation,
   computeEffectPayloadDigest,
   recordContinuationEffectOutcome,
   recordContinuationEffectTimeoutBarrier,
-  type ClaimContinuationEffectResult,
   type ContinuationEffectKind,
 } from "./continuation-effect-ledger.js";
 import { reenterApprovedPendingAction } from "./continuation-owner-decisions.js";
@@ -20,36 +20,17 @@ import { agentEngineInput } from "./openclaw-agent-db-engine.js";
 import { openOpenClawAgentDatabase } from "./openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "./openclaw-agent-db.paths.js";
 
+export {
+  ContinuationEffectBlockedError,
+  type ContinuationEffectBlockedReason,
+} from "./continuation-effect-blocked-error.js";
+
 export type ContinuationRouteHint = {
   agentId?: string;
   sessionKey?: string;
   turnRunId?: string;
   env?: NodeJS.ProcessEnv;
 };
-
-/** @internal Directly tested error reason union for ContinuationEffectBlockedError. */
-export type ContinuationEffectBlockedReason =
-  | Extract<ClaimContinuationEffectResult, { admitted: false }>["reason"]
-  | "missing_continuation_context";
-
-/** @internal Directly tested error thrown by claimActiveContinuationEffect / assertActiveContinuationTurnNotFenced. */
-export class ContinuationEffectBlockedError extends Error {
-  readonly reason: ContinuationEffectBlockedReason;
-  readonly existingOpId?: string;
-  readonly pendingActionId?: string;
-
-  constructor(result: {
-    reason: ContinuationEffectBlockedReason;
-    existingOpId?: string;
-    pendingActionId?: string;
-  }) {
-    super(`Continuation effect blocked: ${result.reason}`);
-    this.name = "ContinuationEffectBlockedError";
-    this.reason = result.reason;
-    this.existingOpId = result.existingOpId;
-    this.pendingActionId = result.pendingActionId;
-  }
-}
 
 function tryOpenExistingAgentDb(
   agentId: string | undefined,

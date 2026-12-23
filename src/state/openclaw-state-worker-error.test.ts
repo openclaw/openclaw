@@ -53,6 +53,7 @@ import { PluginBlobStoreError } from "../plugin-state/plugin-blob-store.types.js
 import { PluginStateStoreError } from "../plugin-state/plugin-state-store.types.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { SkillUploadRequestError } from "../skills/lifecycle/upload-store-error.js";
+import { ContinuationEffectBlockedError } from "./continuation-turn-context.js";
 import { OpenClawAgentDatabaseMediaMigrationRequiredError } from "./openclaw-agent-db-migration-required.js";
 import { DATABASE_QUARANTINE_READ_CLEANUP_ERROR_NAME } from "./openclaw-quarantine-error.js";
 import {
@@ -67,6 +68,25 @@ import {
   retainOpenClawStateWorkerErrorPayload,
   type OpenClawStateWorkerErrorPayload,
 } from "./openclaw-state-worker-error.js";
+
+it.each(["turn_fenced", "blocked_by_inherited_unknown", "missing_continuation_context"] as const)(
+  "preserves continuation refusal identity and reason: %s",
+  (reason) => {
+    const decoded = roundTrip(
+      new ContinuationEffectBlockedError({
+        reason,
+        existingOpId: "fixture-op",
+        pendingActionId: "fixture-action",
+      }),
+    );
+    expect(decoded).toMatchObject({
+      reason,
+      existingOpId: "fixture-op",
+      pendingActionId: "fixture-action",
+    });
+    expect(hasSqliteWorkerOutcomeUnknown(decoded)).toBe(false);
+  },
+);
 
 function remoteError(payload: OpenClawStateWorkerErrorPayload | undefined): Error {
   const retained = new Error("remote error");

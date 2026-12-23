@@ -72,7 +72,7 @@ export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
       const assertOwned = captureOwnedTranscriptWriteAssertion(identity);
       const assertCurrent = () => {
         admission.assertCurrent();
-        this.assertTranscriptWriteActive();
+        this.assertTranscriptWorkerWriteActive(admission.database);
         assertOwned();
         assertNavigation();
         if (
@@ -148,7 +148,11 @@ export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
       ): Promise<SessionMaintenanceOperations["session.transcript.replaceSuffix"]["output"]>;
     },
   ): Generator<SessionPersistenceStep, number, void> {
-    this.assertTranscriptWriteActive();
+    if (worker) {
+      this.assertTranscriptWorkerWriteActive();
+    } else {
+      this.assertTranscriptWriteActive();
+    }
     const activeBranch = this.getBranch();
     let candidatePreservedStart = activeBranch.length;
     while (candidatePreservedStart > 0) {

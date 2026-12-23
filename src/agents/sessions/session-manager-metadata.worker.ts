@@ -7,6 +7,10 @@ import {
   toDatabaseOptions,
 } from "../../config/sessions/session-accessor.sqlite-scope.js";
 import { readTranscriptMutationAtSync } from "../../config/sessions/session-accessor.sqlite-transcript-admitted-read.js";
+import {
+  assertTranscriptContinuationTurnStateSupplied,
+  assertTranscriptContinuationWriteAllowed,
+} from "../../config/sessions/session-accessor.sqlite-transcript-write-guard.js";
 import { assertCanonicalSessionKeyWrite } from "../../config/sessions/session-canonical-row.js";
 import {
   boundSessionEntryMetadataReceipts,
@@ -138,6 +142,7 @@ export function bindSqliteWorkerBackend(
       return { ok: true, value: readTranscriptMutationAtSync(scope) };
     }
     assertCanonicalSessionKeyWrite(resolved.sessionKey, resolved.agentId);
+    assertTranscriptContinuationTurnStateSupplied(scope);
     if (command.type === "session.transcript.compactionBoundary") {
       return {
         ok: true,
@@ -211,6 +216,7 @@ export function bindSqliteWorkerBackend(
           (database) => {
             admit("transaction");
             if (command.type === "session.metadata.initialize") {
+              assertTranscriptContinuationWriteAllowed(database, resolved, scope);
               const initialized = ensureSessionEntryInTransaction(
                 database,
                 resolved,

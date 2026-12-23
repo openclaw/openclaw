@@ -95,7 +95,8 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
     initialModel?: ModelChangeEntry,
     modelPromptProjection?: SessionActorAppend["modelPromptProjection"],
   ): Promise<PersistWorkerRecordResult> {
-    this.assertTranscriptWriteActive();
+    const database = "actor" in writeAdmission ? undefined : writeAdmission.database;
+    this.assertTranscriptWorkerWriteActive(database);
     const target = this.persistenceTarget;
     if (!target) {
       throw new Error("Session writer worker requires a persistent session");
@@ -103,7 +104,6 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
     const identity = { ...target };
     const sessionId = this.getSessionId();
     const { options } = writeAdmission;
-    const database = "actor" in writeAdmission ? undefined : writeAdmission.database;
     const { env: _env, ...writeTarget } = withOwnedSessionTranscriptWriterFence(target);
     const captured: SessionMetadataWorkerOperations["session.metadata.append"]["input"]["scope"] & {
       storePath: string;
