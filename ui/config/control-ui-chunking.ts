@@ -158,6 +158,7 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "src/shared/dedupe-by-key.ts":
       return "control-ui-boot-shared";
     case "ui/src/lib/text-diff.ts":
+    case "ui/src/lib/text-direction.ts":
     case "ui/src/pages/chat/components/chat-message-media.ts":
     case "ui/src/pages/chat/components/chat-message-deferred.tsx":
     case "ui/src/pages/chat/components/widget-preview-layout.ts":
