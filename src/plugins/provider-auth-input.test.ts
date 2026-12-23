@@ -103,7 +103,13 @@ it.each([
   ['TOKEN="Bearer demo token"', "Bearer demo token"],
   ['export DEMO_KEY="demo #1"; # pragma: allowlist secret', "demo #1"],
   ['export DEMO_KEY="demo #1"', "demo #1"],
+  ["export DEMO_KEY=demo#1", "demo#1"],
   ["export DEMO_KEY=demo#1 # it's mine", "demo#1"],
+  ["export DEMO_KEY='demo\\';# note", "demo\\"],
+  ["export DEMO_KEY=`demo #1` # note", "demo #1"],
+  ['export DEMO_KEY="demo\\" # inside"', 'demo\\" # inside'],
+  ["export DEMO_KEY=demo\\ # inside", "demo\\ # inside"],
+  ["DEMO_KEY=demo # tenant", "demo # tenant"],
 ])("normalizes pasted key %j without losing ordinary spaces", (input, expected) => {
   expect(normalizeApiKeyInput(input)).toBe(expected);
 });
