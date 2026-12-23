@@ -435,6 +435,103 @@ describe("channels list", () => {
     }
   });
 
+  it("includes a saved top-level default account alongside named accounts when disabled", async () => {
+    mocks.listTrustedChannelPluginCatalogEntries.mockReturnValue([
+      { ...createCatalogEntry("telegram", "Telegram"), officialDocsPath: "/channels/telegram" },
+    ]);
+    mocks.listPluginContributionIds.mockReturnValue(["telegram"]);
+    mocks.readConfigFileSnapshot.mockResolvedValue(
+      createTestConfigSnapshot({
+        channels: {
+          telegram: {
+            enabled: false,
+            botToken: "synthetic-default",
+            accounts: { work: { botToken: "synthetic-work" } },
+          },
+        },
+      }),
+    );
+
+    const jsonRuntime = createTestRuntime();
+    await channelsListCommand({ json: true }, jsonRuntime);
+    expect(JSON.parse(loggedText(jsonRuntime))).toEqual({
+      chat: {
+        telegram: {
+          accounts: ["default", "work"],
+          label: "Telegram",
+          docsPath: "/channels/telegram",
+          installed: true,
+          origin: "configured",
+        },
+      },
+    });
+
+    const textRuntime = createTestRuntime();
+    await channelsListCommand({}, textRuntime);
+    const textOutput = stripAnsi(loggedText(textRuntime));
+    expect(textOutput).toContain("Telegram default:");
+    expect(textOutput).toContain("Telegram work:");
+  });
+
+  it("does not invent disabled default accounts from metadata or policy-only settings", async () => {
+    mocks.listTrustedChannelPluginCatalogEntries.mockReturnValue([
+      createCatalogEntry("msteams", "Microsoft Teams"),
+      createCatalogEntry("telegram", "Telegram"),
+    ]);
+    mocks.listPluginContributionIds.mockReturnValue(["msteams", "telegram"]);
+    mocks.readConfigFileSnapshot.mockResolvedValue(
+      createTestConfigSnapshot({
+        channels: {
+          msteams: { enabled: false, legacyWebhook: false },
+          telegram: { enabled: false, dmPolicy: "open", allowFrom: ["*"] },
+        },
+      }),
+    );
+
+    const jsonRuntime = createTestRuntime();
+    await channelsListCommand({ json: true }, jsonRuntime);
+    expect(JSON.parse(loggedText(jsonRuntime))).toEqual({ chat: {} });
+
+    const textRuntime = createTestRuntime();
+    await channelsListCommand({}, textRuntime);
+    expect(stripAnsi(loggedText(textRuntime))).toContain("no configured chat channels");
+  });
+
+  it("reports a missing channel plugin as not installed for disabled saved accounts", async () => {
+    mocks.listTrustedChannelPluginCatalogEntries.mockReturnValue([]);
+    mocks.listPluginContributionIds.mockReturnValue([]);
+    mocks.readConfigFileSnapshot.mockResolvedValue(
+      createTestConfigSnapshot({
+        channels: {
+          telegram: {
+            enabled: false,
+            accounts: { work: { botToken: "synthetic-work" } },
+          },
+        },
+      }),
+    );
+
+    const jsonRuntime = createTestRuntime();
+    await channelsListCommand({ json: true }, jsonRuntime);
+    expect(JSON.parse(loggedText(jsonRuntime))).toEqual({
+      chat: {
+        telegram: {
+          accounts: ["work"],
+          label: "telegram",
+          installed: false,
+          origin: "configured",
+        },
+      },
+    });
+
+    const textRuntime = createTestRuntime();
+    await channelsListCommand({}, textRuntime);
+    const textOutput = stripAnsi(loggedText(textRuntime));
+    const line = textOutput.split("\n").find((entry) => entry.startsWith("- telegram work:"));
+    expect(line).toBeDefined();
+    expect(line).toContain("not installed");
+  });
+
   it("does not restore disabled channels without saved account config from env", async () => {
     vi.stubEnv("TELEGRAM_BOT_TOKEN", "synthetic-env-token");
     mocks.listTrustedChannelPluginCatalogEntries.mockReturnValue([

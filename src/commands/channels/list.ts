@@ -7,6 +7,7 @@ import { formatDocsLink } from "../../../packages/terminal-core/src/links.js";
 import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { isChannelConfigMetadataKey } from "../../channels/config-metadata.js";
+import { hasConfiguredAccountValue } from "../../channels/plugins/account-helpers.js";
 import type { ChannelPluginCatalogEntry } from "../../channels/plugins/catalog.js";
 import { isChannelVisibleInConfiguredLists } from "../../channels/plugins/exposure.js";
 import { listReadOnlyChannelPluginsForConfigAsync } from "../../channels/plugins/read-only.js";
@@ -14,7 +15,9 @@ import { resolveChannelAccountSnapshot } from "../../channels/plugins/status.js"
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type { ChannelAccountSnapshot } from "../../channels/plugins/types.public.js";
 import { normalizeRuntimeChannelAccountSnapshots } from "../../channels/status/read-model.js";
+import { hasMeaningfulChannelConfig } from "../../config/channel-config-activation.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { CommonChannelAccountSchema } from "../../config/zod-schema.channel-messaging-common.js";
 import { callGateway } from "../../gateway/call.js";
 import { isBlockedObjectKey } from "../../infra/prototype-keys.js";
 import { resolvePluginControlPlaneWorkspace } from "../../plugins/control-plane-workspace.js";
@@ -120,7 +123,33 @@ type DisabledSavedChannel = {
   accounts: DisabledSavedAccount[];
 };
 
+// Top-level keys that describe the channel or select an account, not a saved account.
+const DISABLED_DEFAULT_CHANNEL_METADATA_KEYS = new Set([
+  "enabled",
+  "accounts",
+  "defaultAccount",
+]);
+// Shared account settings (policies, limits, streaming) do not define a saved account.
+const SHARED_CHANNEL_ACCOUNT_SETTING_KEYS = new Set(Object.keys(CommonChannelAccountSchema.shape));
+
+function hasSavedDefaultAccountConfig(
+  channelId: string,
+  channel: Record<string, unknown>,
+): boolean {
+  const savedValues = Object.fromEntries(
+    Object.entries(channel).filter(
+      ([key, value]) =>
+        !DISABLED_DEFAULT_CHANNEL_METADATA_KEYS.has(key) &&
+        !SHARED_CHANNEL_ACCOUNT_SETTING_KEYS.has(key) &&
+        hasConfiguredAccountValue(value),
+    ),
+  );
+  // The config owner drops Microsoft Teams legacyWebhook listener metadata.
+  return hasMeaningfulChannelConfig(savedValues, channelId);
+}
+
 function listSavedDisabledChannelAccounts(
+  channelId: string,
   channel: Record<string, unknown>,
 ): DisabledSavedAccount[] {
   const accounts = isRecord(channel.accounts) ? channel.accounts : null;
@@ -144,23 +173,25 @@ function listSavedDisabledChannelAccounts(
       }
     }
   }
-  if (byId.size > 0) {
-    return [...byId.entries()]
-      .toSorted(([left], [right]) => left.localeCompare(right))
-      .map(([accountId, name]) => (name ? { accountId, name } : { accountId }));
+  // A saved top-level account config is the implicit default account, even
+  // when named accounts also exist (for example Telegram botToken + accounts.work).
+  if (hasSavedDefaultAccountConfig(channelId, channel)) {
+    const name =
+      typeof channel.name === "string" ? normalizeOptionalString(channel.name) : undefined;
+    if (!byId.has(DEFAULT_ACCOUNT_ID) || (!byId.get(DEFAULT_ACCOUNT_ID) && name)) {
+      byId.set(DEFAULT_ACCOUNT_ID, name);
+    }
   }
-  if (!Object.keys(channel).some((key) => key !== "enabled" && key !== "accounts")) {
-    return [];
-  }
-  const name = typeof channel.name === "string" ? normalizeOptionalString(channel.name) : undefined;
-  return [{ accountId: DEFAULT_ACCOUNT_ID, ...(name ? { name } : {}) }];
+  return [...byId.entries()]
+    .toSorted(([left], [right]) => left.localeCompare(right))
+    .map(([accountId, name]) => (name ? { accountId, name } : { accountId }));
 }
 
 function listDisabledSavedChannelInventory(params: {
   cfg: OpenClawConfig;
   catalogById: ReadonlyMap<string, ChannelPluginCatalogEntry>;
   manifestRecords: readonly PluginManifestRecord[];
-  isInstalled: (channelId: string) => boolean;
+  installedChannelIds: ReadonlySet<string>;
 }): DisabledSavedChannel[] {
   if (!isRecord(params.cfg.channels)) {
     return [];
@@ -178,7 +209,7 @@ function listDisabledSavedChannelInventory(params: {
     if (!channelId) {
       continue;
     }
-    const accounts = listSavedDisabledChannelAccounts(rawChannel);
+    const accounts = listSavedDisabledChannelAccounts(channelId, rawChannel);
     if (accounts.length === 0) {
       continue;
     }
@@ -193,7 +224,7 @@ function listDisabledSavedChannelInventory(params: {
       id: channelId,
       label,
       ...(catalog?.officialDocsPath ? { docsPath: catalog.officialDocsPath } : {}),
-      installed: params.isInstalled(channelId),
+      installed: params.installedChannelIds.has(channelId),
       accounts,
     });
   }
@@ -289,7 +320,7 @@ export async function channelsListCommand(
     cfg,
     catalogById,
     manifestRecords: metadataSnapshot.plugins,
-    isInstalled,
+    installedChannelIds: manifestInstalledChannelIds,
   }).filter((entry) => !renderedChannelIds.has(entry.id));
   for (const entry of disabledInventory) {
     renderedChannelIds.add(entry.id);
