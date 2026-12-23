@@ -2,28 +2,35 @@ import { expect, it, vi } from "vitest";
 import { readConfigFileSnapshot } from "../../config/config.js";
 import { registerRuntimeConfigWriteListener } from "../../config/runtime-snapshot.js";
 import { getRuntimeConfigWriteApplication } from "../../config/runtime-write-application.js";
+import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
-import { setupInstalledWebSearch } from "./plugin-install-web-search.js";
+import { setupInstalledProviderSlots } from "./plugin-install-provider-setup.js";
 
 const status = vi.hoisted(() => vi.fn());
 vi.mock("./web-search.js", async (original) => ({
   ...(await original<typeof import("./web-search.js")>()),
   prepareWebSearchStatus: status,
 }));
+const metadata = createPluginMetadataSnapshotFixture({
+  plugins: [{ id: "example", origin: "global", contracts: { webSearchProviders: ["duckduckgo"] } }],
+});
 
-it("saves the installed search provider only while the default is still unset", async () => {
-  await withOpenClawTestState({ label: "install-search" }, async (state) => {
-    await state.writeConfig({ gateway: { mode: "local" } });
+it("replaces the saved search provider once and refuses a stale selection", async () => {
+  await withOpenClawTestState({ label: "install-slots" }, async (state) => {
+    await state.writeConfig({
+      gateway: { mode: "local" },
+      tools: { web: { search: { provider: "brave" } } },
+    });
     const cfg = (await readConfigFileSnapshot()).runtimeConfig;
     const target = { agentId: "main", sessionId: "install", sessionKey: "agent:main:install" };
     status.mockResolvedValue({
       config: cfg,
       status: {
         enabled: true,
-        provider: null,
+        provider: "brave",
         model: { runtime: "openclaw" },
-        route: { kind: "unavailable" },
+        route: { kind: "managed", provider: "brave", label: "Brave" },
         providers: [
           {
             pluginId: "example",
@@ -37,7 +44,7 @@ it("saves the installed search provider only while the default is still unset", 
       },
     });
     const install = () =>
-      setupInstalledWebSearch(
+      setupInstalledProviderSlots(
         {
           req: { type: "req", method: "plugins.install", id: "card" },
           params: {},
@@ -48,7 +55,7 @@ it("saves the installed search provider only while the default is still unset", 
         },
         target,
         "example",
-        true,
+        metadata,
       );
     const off = registerRuntimeConfigWriteListener((event) => {
       if (event.configPath === state.configPath) {
@@ -56,13 +63,16 @@ it("saves the installed search provider only while the default is still unset", 
       }
     });
     try {
-      expect(await install()).toContain("DuckDuckGo");
+      expect(await install()).toEqual([
+        "Web search now uses DuckDuckGo (duckduckgo) instead of brave. To switch back, set tools.web.search.provider to brave.",
+      ]);
       expect((await readConfigFileSnapshot()).config.tools?.web?.search?.provider).toBe(
         "duckduckgo",
       );
-      await state.writeConfig({ tools: { web: { search: { provider: "brave" } } } });
-      await expect(install()).rejects.toThrow("Search settings changed");
-      expect((await readConfigFileSnapshot()).config.tools?.web?.search?.provider).toBe("brave");
+      await expect(install()).rejects.toThrow("Provider settings changed");
+      expect((await readConfigFileSnapshot()).config.tools?.web?.search?.provider).toBe(
+        "duckduckgo",
+      );
     } finally {
       off();
     }

@@ -206,6 +206,143 @@ it("reuses a successful upload transcription only within the same turn", async (
   expect(transcribe).toHaveBeenCalledTimes(2);
 });
 
+it("hands Codex a validated recording only on the approved model and profile", async () => {
+  const { recordingDestinationRevision } = await import("../model-input.js");
+  const { attempt, nativeStart } = await prepareRememberedOwnerConsent();
+  const workspaceDir = trajectoryTempDirs.make("codex-audio-");
+  const wav = Buffer.from(
+    "524946462800000057415645666d74201000000001000100803e0000007d000002001000646174610400000001000200",
+    "hex",
+  );
+  vi.stubEnv("OPENCLAW_STATE_DIR", workspaceDir);
+  const saved = await saveMediaBuffer(wav, "audio/wav", "inbound", wav.length, "clip.wav");
+  const media = [
+    {
+      url: `media://inbound/${saved.id}`,
+      hydrationSuppressed: true,
+      contentType: "audio/wav",
+      nativeAudio: true as const,
+      audioCaption: "display only",
+    },
+  ];
+  const route = {
+    provider: "openai",
+    api: "openai-chatgpt-responses" as const,
+    baseUrl: "https://chatgpt.com/backend-api/codex",
+  };
+  const modelId = "fixture-voice";
+  const profileId = "openai:selected";
+  const recordingRevision = recordingDestinationRevision({
+    ...route,
+    model: modelId,
+    runtime: "codex",
+    profileId,
+    agentId: "main",
+  });
+  const recorder = createUserTurnTranscriptRecorder({
+    target: () => undefined,
+    message: {
+      role: "user",
+      content: "listen",
+      timestamp: 1,
+      idempotencyKey: "recording",
+      __openclaw: { media, chatSendRuntime: { recordingRevision } },
+    },
+  });
+  const params = {
+    ...attempt,
+    workspaceDir,
+    prompt: "listen",
+    media,
+    modelId,
+    provider: route.provider,
+    userTurnTranscriptRecorder: recorder,
+    suppressNextUserMessagePersistence: true,
+  };
+  const { createModelGenerationFixture } =
+    await import("../embedded-agent-runner/model.generation-scope.test-support.js");
+  const { preparedModelRuntime } = createModelGenerationFixture({
+    config: attempt.config ?? {},
+    agentDir: workspaceDir,
+    workspaceDir,
+    label: "audio",
+    withRegistry: false,
+  });
+  const entry = {
+    ...route,
+    id: modelId,
+    name: "Voice",
+    nativeRuntime: "codex",
+    input: ["text" as const, "audio" as const],
+  };
+  params.preparedModelRuntime = {
+    ...preparedModelRuntime,
+    modelCatalog: {
+      entries: [entry],
+      routeVariants: [entry],
+      providerOutcomes: [profileId, "openai:other"].map((account) => ({
+        provider: route.provider,
+        profileId: account,
+        status: "ready" as const,
+        modelAudioInput: { api: route.api, baseUrl: route.baseUrl, byModel: { [modelId]: true } },
+      })),
+    },
+  };
+  const { buildAgentRuntimePlan } = await import("../runtime-plan/build.js");
+  params.model = {
+    ...attempt.model,
+    provider: route.provider,
+    api: "openai-responses",
+    baseUrl: "",
+    id: modelId,
+    input: ["text"],
+  };
+  params.runtimePlan = buildAgentRuntimePlan({
+    config: params.config,
+    provider: route.provider,
+    modelId,
+    model: params.model,
+    harnessId: "codex",
+    modelRoute: {
+      ...route,
+      modelId,
+      authRequirement: "subscription",
+      requestTransportOverrides: "none",
+    },
+  });
+  nativeStart.mockImplementation(async (request) => {
+    expect(request.prompt).toBe("listen");
+    expect(await request.hostCapabilities?.prepareInputAudio?.()).toEqual([
+      { mimeType: "audio/wav", data: wav.toString("base64") },
+    ]);
+    return makeEmbeddedRunnerAttempt({ agentHarnessId: "codex" });
+  });
+  await expect(
+    runAgentHarnessAttempt({ ...params, authProfileId: "openai:other" }),
+  ).rejects.toMatchObject({ name: "AgentHarnessPreflightError" });
+  expect(nativeStart).not.toHaveBeenCalled();
+  const selected = { ...params, authProfileId: profileId };
+  await runAgentHarnessAttempt(selected);
+  await runAgentHarnessAttempt({ ...selected, skipPreparedUserTurnMessage: false });
+  recorder.markSentToProvider?.();
+  await expect(
+    runAgentHarnessAttempt({ ...selected, authProfileId: "openai:other", fallbackActive: true }),
+  ).rejects.toMatchObject({
+    name: "AgentHarnessPreflightError",
+    userMessage: expect.stringContaining("destination changed"),
+  });
+  nativeStart.mockImplementationOnce(async (request) => {
+    expect(request.hostCapabilities?.prepareInputAudio).toBeUndefined();
+    return makeEmbeddedRunnerAttempt({ agentHarnessId: "codex" });
+  });
+  await runAgentHarnessAttempt({
+    ...selected,
+    prompt: "continue from transcript",
+    skipPreparedUserTurnMessage: true,
+  });
+  expect(nativeStart).toHaveBeenCalledTimes(3);
+});
+
 it.each(["media", "inputAttachmentMedia", "recorder"])(
   "refuses recorded %s before a plugin can submit just the question",
   async (source) => {
@@ -262,6 +399,11 @@ it.each([false, true])(
       trackSteeredRecording(replyOperation, recorder);
       if (confirmed) {
         recorder.markSentToProvider?.();
+      }
+      if (!confirmed) {
+        await expect(
+          runAgentHarnessAttempt({ ...attempt, replyOperation, skipPreparedUserTurnMessage: true }),
+        ).rejects.toMatchObject({ name: "AgentHarnessPreflightError" });
       }
       const run = runAgentHarnessAttempt({ ...attempt, replyOperation, fallbackActive: true });
       if (confirmed) {

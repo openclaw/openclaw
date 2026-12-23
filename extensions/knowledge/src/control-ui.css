@@ -3149,6 +3149,7 @@ details[open] > summary > .knowledge-disclosure-label > .knowledge-icon {
 }
 
 .knowledge-table .knowledge-day-row th {
+  position: static;
   padding: 14px 12px 6px;
   background: transparent;
   font-family: var(--mono, monospace);

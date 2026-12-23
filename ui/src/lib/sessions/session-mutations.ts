@@ -549,6 +549,18 @@ export function createSessionMutations(host: SessionMutationsHost) {
     },
     beginArchive: archiveState.beginPending,
     isPreparedWorkSession: (key: string) => preparedWorkSessionKeys.has(key.trim()),
+    /**
+     * Every fact archiveVisibility(), isPreparedWorkSession() and sidebarRootPreview() read
+     * besides the row.
+     */
+    sidebarFacts: () => [
+      ...archiveState.facts(),
+      ...optimisticArchive
+        .current()
+        .map(([identity, next]) => `optimistic\0${identity}\0${String(next.archived)}`),
+      ...[...preparedWorkSessionKeys].map((key) => `prepared\0${key}`),
+      ...(placement.roots?.facts() ?? []),
+    ],
     settlePrepared(result: SessionsListResult | null) {
       for (const row of result?.sessions ?? []) {
         modelOverrides.settleCreated(row);
