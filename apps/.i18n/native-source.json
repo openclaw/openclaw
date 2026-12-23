@@ -1983,7 +1983,7 @@
     {"path":"apps/macos/Sources/OpenClaw/OnboardingOpenClawIDView.swift","kind":"ui-call","surface":"apple","id":"native.apple.8ec276022461db63","source":"Recovery code"},
     {"path":"apps/macos/Sources/OpenClaw/OnboardingOpenClawIDView.swift","kind":"ui-call","surface":"apple","id":"native.apple.77e5bd7650e38329","source":"Recovery kit saved"},
     {"path":"apps/macos/Sources/OpenClaw/OnboardingOpenClawIDView.swift","kind":"ui-call","surface":"apple","id":"native.apple.c0c4fe0da230c1fd","source":"Request access"},
-    {"path":"apps/macos/Sources/OpenClaw/OnboardingOpenClawIDView.swift","kind":"ui-call","surface":"apple","id":"native.apple.a4c8f76ecf5ea38a","source":"Request access again or use your kit. If that doesn’t work, try again after the earlier request finishes or expires."},
+    {"path":"apps/macos/Sources/OpenClaw/OnboardingOpenClawIDView.swift","kind":"ui-call","surface":"apple","id":"native.apple.3195d3de2839ea5e","source":"Request access again or use your kit. If that fails, retry once the earlier request ends."},
     {"path":"apps/macos/Sources/OpenClaw/OnboardingOpenClawIDView.swift","kind":"ui-call","surface":"apple","id":"native.apple.e4ffa9f0dc4d2382","source":"Request node access"},
     {"path":"apps/macos/Sources/OpenClaw/OnboardingOpenClawIDView.swift","kind":"ui-call","surface":"apple","id":"native.apple.811e4ffd4091cd51","source":"Runs tools for \\(claw)"},
     {"path":"apps/macos/Sources/OpenClaw/OnboardingOpenClawIDView.swift","kind":"ui-call","surface":"apple","id":"native.apple.22d3f8cf09bf6ab2","source":"Save a recovery kit that only you hold"},

@@ -192,7 +192,7 @@ struct OnboardingOpenClawIDContent: View {
             }
         case let .outstandingV2(claw):
             self.heading("Access request still open", subtitle: "An earlier request for \(claw) may still be active.")
-            self.note("Request access again or use your kit. If that doesn’t work, try again after the earlier request finishes or expires.")
+            self.note("Request access again or use your kit. If that fails, retry once the earlier request ends.")
             Button("Back to claws") { self.action(.back) }.buttonStyle(.borderedProminent)
         case let .kitV2(claw):
             self.heading(
