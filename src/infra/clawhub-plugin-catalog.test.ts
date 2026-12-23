@@ -159,6 +159,40 @@ it.each([
   );
 });
 
+it("keeps Official category authentication independent of the curated reader", async () => {
+  await withEnvAsync(
+    {
+      CLAWHUB_TOKEN: "ambient-test-token",
+      OPENCLAW_CLAWHUB_URL: undefined,
+      CLAWHUB_URL: undefined,
+    },
+    async () => {
+      const requests: Array<{ curated: boolean; authenticated: boolean }> = [];
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : input);
+        requests.push({
+          curated: url.searchParams.get("curated") === "true",
+          authenticated: new Headers(init?.headers).has("authorization"),
+        });
+        return jsonResponse({ items: [] });
+      });
+      const official = { intent: "official", category: "web" } as const;
+      await fetchClawHubPluginCatalog({ category: "web" });
+      await fetchClawHubPluginCatalog(official);
+      await fetchClawHubPluginCatalog({ ...official, cursor: "next-page" });
+      await fetchClawHubPluginCatalog({ ...official, cursor: "pkgplugins:{opaque}" });
+      await fetchClawHubPluginCatalog({ ...official, skipAuth: true });
+      expect(requests).toEqual([
+        { curated: true, authenticated: false },
+        { curated: true, authenticated: true },
+        { curated: true, authenticated: true },
+        { curated: false, authenticated: true },
+        { curated: true, authenticated: false },
+      ]);
+    },
+  );
+});
+
 it("reads ranked plugins and categories from the overview", async () => {
   const ranking = { featured: true, trending: true, featuredRank: 1, trendingRank: 0 };
   const category = { ...remoteCategory, previewCursor: "opaque-english-preview" };

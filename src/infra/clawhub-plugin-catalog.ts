@@ -712,17 +712,20 @@ async function fetchClawHubPluginCatalogPage(
       }),
     };
   }
-  const legacyOfficialCursor =
-    params.intent === "official" && params.cursor?.startsWith("pkgplugins:");
+  const intent = params.intent ?? "all";
+  const legacyOfficialCursor = intent === "official" && params.cursor?.startsWith("pkgplugins:");
   const curatedCategory =
     Boolean(params.category) &&
     !legacyOfficialCursor &&
-    usesPluginCatalogOrder(params.intent ?? "all", params.category);
+    usesPluginCatalogOrder(intent, params.category);
   const value = await fetchClawHubJson<unknown>({
     ...shared,
     skipAuth:
       params.skipAuth ??
-      (curatedCategory && !params.token && isDefaultClawHubBaseUrl(params.baseUrl)),
+      (intent === "all" &&
+        Boolean(params.category) &&
+        !params.token &&
+        isDefaultClawHubBaseUrl(params.baseUrl)),
     path: "/api/v1/plugins",
     search: {
       category: params.category,
