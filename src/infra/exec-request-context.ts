@@ -48,6 +48,7 @@ export type ExecRequestIdentity = {
   ownerConnId?: string;
   ownerDeviceId?: string;
   initiatingPersonalOperator?: AdmittedRunOperatorAuthority;
+  runOperator?: AdmittedRunOperatorAuthority;
   workerRequester?: StartedWorkRequester;
   controlUiVisible?: boolean;
   turnKind?: "main" | "btw";
