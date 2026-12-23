@@ -187,7 +187,7 @@ describe("browser Talk provider item ordering", () => {
     },
   );
 
-  it("tags only the reply that speaks a consult result", async () => {
+  it("tags only the reply that speaks a consult result and shows no caption for it", async () => {
     const call = await start();
     const runId = consultRunResult().runId;
     const turn = (id: string, transcript: string) =>
@@ -218,6 +218,7 @@ describe("browser Talk provider item ordering", () => {
     response("filler", "done");
     response("delivery", "created");
     emit(call.peer, { type: "output_transcript.added", item: { text: "I found five" } });
+    expect(call.texts().join()).not.toContain("I found five");
     turn("t-2", "I found five files: AGENTS and USER, both Markdown.");
     response("delivery", "done");
     turn("t-3", "Anything else?");
@@ -228,6 +229,11 @@ describe("browser Talk provider item ordering", () => {
       ["Let me check.", undefined],
       ["I found five files: AGENTS and USER, both Markdown.", { runId }],
       ["Anything else?", undefined],
+    ]);
+    expect(call.texts()).toEqual([
+      "Sure, I'll take a look in the workspace folder.",
+      "Let me check.",
+      "Anything else?",
     ]);
   });
 
@@ -293,6 +299,12 @@ describe("browser Talk provider item ordering", () => {
         [delivery, {}],
         ["Thanks.", undefined],
         ["You\u2019re welcome.", undefined],
+      ]);
+      expect(call.texts().map((text) => text.trim())).toEqual([
+        "Can you check what files are in your workspace folder?",
+        ack,
+        "Thanks.",
+        "You\u2019re welcome.",
       ]);
     },
   );
