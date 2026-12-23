@@ -380,10 +380,10 @@ describe("plugin install from a chat card", () => {
     expect(receipt?.[1]).not.toHaveProperty("warnings");
     expect(
       (
-        dispatchInboundMessageMock.mock.calls[0]?.[0] as Parameters<
-          typeof dispatchInboundMessage
-        >[0]
-      ).ctx.Body,
+        dispatchInboundMessageMock.mock.calls[0]?.[0] as
+          | Parameters<typeof dispatchInboundMessage>[0]
+          | undefined
+      )?.ctx.Body,
     ).toContain(change);
   });
 
