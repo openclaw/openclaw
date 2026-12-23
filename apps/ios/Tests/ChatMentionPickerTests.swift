@@ -1,6 +1,8 @@
 import Foundation
+import OpenClawKit
 import Testing
 import UIKit
+@testable import OpenClaw
 @testable import OpenClawChatUI
 
 struct ChatMentionPickerTests {
@@ -23,12 +25,21 @@ struct ChatMentionPickerTests {
         #expect(ChatMentionPick.mentions(in: "email josh@josh.dev", picks: picks).isEmpty)
     }
 
+    @Test func `only a matching profile suffix is omitted from initials`() {
+        let label = "Sam (abcd1234)"
+        #expect(ChatHumanMentions.avatarName(label, profileID: "abcd1234-1234") == "Sam")
+        #expect(ChatHumanMentions.avatarName(label, profileID: "other") == label)
+    }
+
     @Test func `two picks of the same name take two places`() {
         let picks = [
             ChatMentionPick(profileID: "a", name: "Sam", start: 0),
             ChatMentionPick(profileID: "b", name: "Sam", start: 9),
         ]
-        #expect(ChatMentionPick.mentions(in: "@Sam and @Sam", picks: picks).map(\.start) == [0, 9])
+        #expect(ChatMentionPick.mentions(in: "@Sam and @Sam", picks: picks) == [
+            OpenClawChatHumanMention(profileId: "a", start: 0, end: 4),
+            OpenClawChatHumanMention(profileId: "b", start: 9, end: 13),
+        ])
     }
 
     @Test func `picked position wins over typed and quoted names`() {
@@ -59,5 +70,55 @@ struct ChatMentionPickerTests {
         let retyped = field.textStorage.mentionDraft()
         #expect(retyped.text == draft)
         #expect(retyped.picks == [second])
+    }
+
+    @Test @MainActor func `joining a person to a word removes only that chip`() {
+        let field = ChatComposerTextViewIOSFactory.makeConfiguredTextView()
+        let first = ChatMentionPick(profileID: "one", name: "Sam", start: 4)
+        let second = ChatMentionPick(profileID: "two", name: "Sam", start: 9)
+        field.applyDraftText("ask @Sam @Sam", picks: [first, second])
+        field.selectedRange = NSRange(location: 4, length: 0)
+        field.deleteBackward()
+        let draft = field.validatedMentionDraft()
+        #expect(draft.text == "ask@Sam @Sam")
+        #expect(draft.picks == [second.shifted(by: -1)])
+        #expect(field.textStorage.string == "ask@Sam \u{FFFC}")
+        #expect(field.selectedRange == NSRange(location: 3, length: 0))
+    }
+
+    @Test @MainActor func `plain history has no recipients and cancelling restores the pick`() {
+        let model = OpenClawChatViewModel(
+            sessionKey: "agent:main:notes", transport: LocalFixtureChatTransport(fixture: .appScreenshots))
+        defer { model.detachTransport() }
+        model.recordSuccessfulInput("@Sam please review", sessionKey: model.visibleComposerKey)
+        self.pickSam(in: model)
+        #expect(model.recallPreviousInput(caretOnFirstLine: true))
+        #expect(model.input == "@Sam please review")
+        #expect(model.composerMentionPicks.isEmpty)
+        #expect(model.cancelInputRecall())
+        #expect(model.composerMentionPicks == [ChatMentionPick(profileID: "two", name: "Sam", start: 0)])
+    }
+
+    @Test @MainActor func `a saved draft arriving after a pick moves its recipient`() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try OpenClawClientDatabases(directoryURL: directory).store(gatewayID: "mention-fixture")
+        let key = "agent:main:notes"
+        try #require(await store.saveComposerDraftText(key: key, text: "🌱 @Sam", revision: 1))
+        let model = OpenClawChatViewModel(
+            sessionKey: key, transport: LocalFixtureChatTransport(fixture: .appScreenshots), outbox: store)
+        defer { model.detachTransport() }
+        model.syncComposerDraftKey()
+        self.pickSam(in: model)
+        await model.composerDraftSync.load?.value
+        #expect(model.input == "🌱 @Sam\n\n@Sam ")
+        #expect(model.composerMentionPicks == [ChatMentionPick(profileID: "two", name: "Sam", start: 9)])
+    }
+
+    @MainActor private func pickSam(in model: OpenClawChatViewModel) {
+        model.sessionPresence.routeID = UUID()
+        model.sessionPresence.hasMultiplePeople = true
+        model.input = "@Sa"
+        model.pickMention(.init(profileId: "two", displayName: "Sam"))
     }
 }

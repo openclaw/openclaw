@@ -188,7 +188,7 @@ struct ChatMentionPickerList: View {
                 Button { self.viewModel.pickMention(candidate) } label: {
                     HStack(spacing: 10) {
                         OpenClawChatPersonInitials(
-                            name: candidate.displayName,
+                            name: ChatHumanMentions.avatarName(candidate.displayName, profileID: candidate.profileId),
                             hue: OpenClawChatParticipantColors.hue(for: candidate.profileId),
                             size: 28)
                         Text(verbatim: candidate.displayName).lineLimit(1)

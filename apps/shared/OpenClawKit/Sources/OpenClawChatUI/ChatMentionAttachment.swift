@@ -80,7 +80,8 @@ extension ChatInlineGlyph {
         let width = min(ceil(label.size().width + labelX + height * 0.35), 240)
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)
         let hue = OpenClawChatParticipantColors.hue(for: profileID)
-        let initials = initialsImage(name, hue: hue, side: side)
+        let avatarName = ChatHumanMentions.avatarName(name, profileID: profileID)
+        let initials = self.initialsImage(avatarName, hue: hue, side: side)
         return UIGraphicsImageRenderer(size: bounds.size, format: format).image { _ in
             UIColor.black.withAlphaComponent(dark ? 0.32 : 0.08).setFill()
             UIBezierPath(roundedRect: bounds, cornerRadius: height / 2).fill()
