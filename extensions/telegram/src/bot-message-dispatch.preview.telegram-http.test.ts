@@ -601,7 +601,7 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
       );
       const visible = [...visibleMessages.entries()].map(([id, message]) => {
         const labels = JSON.stringify(visibleMarkup.get(id) ?? "").match(/(?<="text":")[^"]*/g);
-        return `${message || "file"}${labels ? ` [${labels.join()}]` : ""}`;
+        return `${message || "file"}${labels ? ` [${labels.join(",")}]` : ""}`;
       });
       expect(visible).toEqual(expected.map((text) => text.replace("ANSWER", answer)));
     },
