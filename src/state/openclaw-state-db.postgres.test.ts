@@ -131,6 +131,8 @@ async function restoreEmptyPredecessorTables(client: pg.Client, previousVersion:
     "worker_workspace_pending_results",
     "worker_session_placements",
     "workspace_setup_state",
+    "delivery_queue_entries",
+    "subagent_runs",
   ]) {
     expect((await client.query(`SELECT count(*)::int AS n FROM "${table}"`)).rows).toEqual([
       { n: 0 },
@@ -165,24 +167,21 @@ async function restoreEmptyPredecessorTables(client: pg.Client, previousVersion:
     ]);
     await client.query(`DROP TABLE "${current}"; ${declaration}`);
   }
-  // Continuation (karmaterminal): state v43 added these tables and columns.
-  await client.query(`DROP TABLE ${STATE_CONTINUATION_LINEAGE_TABLES.join(", ")};
-    ALTER TABLE delivery_queue_entries DROP COLUMN owner_lineage_id;
-    ALTER TABLE subagent_runs DROP COLUMN owner_lineage_id;
-    ALTER TABLE IF EXISTS continuation_records
-      DROP COLUMN owner_lineage_id, DROP COLUMN obligation_state;`);
-  const present = await client.query(
-    "SELECT to_regclass('agent_provenance') IS NOT NULL AS present",
-  );
-  if (present.rows[0].present) {
+  await client.query(`DROP TABLE ${STATE_CONTINUATION_LINEAGE_TABLES.join(", ")}`);
+  // Recreate rather than drop columns: a dropped column keeps its position in the catalog.
+  for (const table of ["agent_provenance", "continuation_records"]) {
+    const present = await client.query("SELECT to_regclass($1) IS NOT NULL AS present", [table]);
+    if (!present.rows[0].present) {
+      continue;
+    }
     const fragment = expectDefined(
-      source.postgresFragments?.find((item) => item.tables.includes("agent_provenance")),
-      "Historical optional provenance DDL",
+      source.postgresFragments?.find((item) => item.tables.includes(table)),
+      `Historical optional DDL for ${table}`,
     );
-    expect((await client.query("SELECT count(*)::int AS n FROM agent_provenance")).rows).toEqual([
+    expect((await client.query(`SELECT count(*)::int AS n FROM "${table}"`)).rows).toEqual([
       { n: 0 },
     ]);
-    await client.query(`DROP TABLE agent_provenance; ${fragment.sql}`);
+    await client.query(`DROP TABLE "${table}"; ${fragment.sql}`);
   }
 }
 const legacyPublicationInsert = `INSERT INTO github_publication_requests
