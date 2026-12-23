@@ -270,11 +270,13 @@ it.each([
         await updateRegistryWorktree(process.env, created.worktree.id, { snapshotRef: undefined });
       }
       if (mode === "archived-web" || mode === "archived-channel") {
-        await client.request("sessions.patch", { key: sessionKey, archived: true });
+        const { sessionId } = loadSessionEntry({ agentId: "main", sessionKey })!;
+        const target = { key: sessionKey, expectedSessionId: sessionId };
+        await client.request("sessions.patch", { ...target, archived: true });
         await expireRemovedWorktree(created.worktree);
         const replies: string[] = [];
         if (mode === "archived-web") {
-          await client.request("sessions.patch", { key: sessionKey, archived: false });
+          await client.request("sessions.patch", { ...target, archived: false });
           await expect(fs.access(created.worktree.path)).rejects.toMatchObject({ code: "ENOENT" });
           const run = await client.request<{ runId: string }>("chat.send", {
             sessionKey,
@@ -391,8 +393,10 @@ it.each([
         expect(turns[0]).toContain("Run the scheduled check.");
         expect(turns[0]).not.toContain("Continue after the scheduled check.");
         if (mode === "scheduled-restore-two-messages") {
-          expect(turns.at(-1)).toContain("Continue after the scheduled check.");
-          expect(turns.at(-1)).toContain("Then summarize the result.");
+          expect(turns).toHaveLength(3);
+          expect(turns[1]).toContain("Continue after the scheduled check.");
+          expect(turns[1]).not.toContain("Then summarize the result.");
+          expect(turns[2]).toContain("Then summarize the result.");
           return;
         }
         const answered = turns.filter((body) =>
