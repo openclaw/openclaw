@@ -37,6 +37,7 @@ import { waitForChatAbortTerminalPersistence } from "../chat-abort-lifecycle-int
 import { resolveChatRunOwnerAgentId } from "../chat-run-owner.js";
 import { formatStopRequest } from "../control-plane-audit.js";
 import { resolveSessionForRun } from "../server-session-key.js";
+import { isBrowserSessionStop } from "../session-method-policy.js";
 import {
   resolveRequestedSessionAgentId as resolveRequestedGlobalAgentId,
   tryResolveSessionCompatibilityOwnerAgentId,
@@ -195,14 +196,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       : await resolveExistingAgentSessionStoreTargetsAsync(cfg, targetAgentId);
     const stableTargetOwner = tryResolveSessionCompatibilityOwnerAgentId(cfg, key);
     const pointRead =
-      !requestedRunId &&
-      p.userInitiated === true &&
-      configuredTarget &&
-      client?.internal?.authenticatedControlUi === true &&
-      !client.internal.agentRuntimeIdentity &&
-      !client.internal.syntheticClient
-        ? true
-        : undefined;
+      configuredTarget && isBrowserSessionStop("sessions.abort", p, client) ? true : undefined;
     const loadedSession =
       configuredTarget || existingTargets.length > 0
         ? await withGatewaySessionEntry(

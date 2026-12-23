@@ -155,6 +155,7 @@ export async function handleChatAbortRequestWithLifecycle(
     prepareChatAbortSessionSnapshot({
       excludeInternalEffects: true,
       pointRead: lifecycle.pointRead,
+      reuseAdmittedStore: lifecycle.pointRead,
       cfg: abortCfg,
       key,
       agentId,

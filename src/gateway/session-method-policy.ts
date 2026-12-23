@@ -1,4 +1,21 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { GatewayClient } from "./server-methods/shared-types.js";
+
+export function isBrowserSessionStop(
+  method: string,
+  params: unknown,
+  client: GatewayClient | null,
+) {
+  return (
+    method === "sessions.abort" &&
+    isRecord(params) &&
+    params.userInitiated === true &&
+    params.runId === undefined &&
+    client?.internal?.authenticatedControlUi === true &&
+    !client.internal.agentRuntimeIdentity &&
+    !client.internal.syntheticClient
+  );
+}
 
 type SessionMutationTargetField =
   | "key"

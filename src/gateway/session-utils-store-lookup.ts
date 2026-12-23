@@ -357,10 +357,10 @@ export async function withGatewaySessionStoreTarget<T>(
   );
   const pointRead = related.length === 0 ? params.pointRead : undefined;
   const inventory = {
-    ...(await prepareSessionStorePointInventory(capturedInventory, {
-      captureIdentity: false,
-      pointRead,
-    })),
+    ...(await prepareSessionStorePointInventory(
+      { inventory: true, ...capturedInventory, captureIdentity: false },
+      { reuseAdmittedStore: pointRead, pointRead },
+    )),
     config: capturedInventory.config,
     env: capturedInventory.env,
   };

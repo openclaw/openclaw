@@ -18,7 +18,6 @@ import type {
 } from "../config/sessions/session-entry-read-source.types.js";
 import { preparePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
 import { assertSessionStoreReadCandidate } from "../config/sessions/session-store-read-candidates.js";
-import { captureSessionStoreTargetInventory } from "../config/sessions/session-store-target-routing.js";
 import {
   prepareSessionStorePointInventory,
   prepareSessionStoreTargetInventoryRead,
@@ -71,6 +70,7 @@ export async function resolveGatewaySessionStoreTargetInWorker(
     assertActive?: () => void;
     /** One session a request waits on. Store listings and child entries stay bulk. */
     pointRead?: true;
+    reuseAdmittedStore?: true;
     signal?: AbortSignal;
     onSelected?: (target: GatewaySessionStoreTargetWithStore) => void;
   },
@@ -193,9 +193,14 @@ async function prepareGatewaySessionStoreReadInWorker(
   ];
   const { candidates, ...inventory } = {
     ...(await prepareSessionStorePointInventory(
-      captureSessionStoreTargetInventory(params.cfg, agentIds, params.env),
       {
+        config: params.cfg,
+        agentIds,
+        env: { ...(params.env ?? process.env) },
         captureIdentity: retainPlan || isArtifactPreservingStateRead() ? undefined : false,
+      },
+      {
+        reuseAdmittedStore: params.reuseAdmittedStore,
         pointRead: params.pointRead,
         signal: params.signal,
       },

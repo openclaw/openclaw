@@ -12,12 +12,14 @@ import type { SessionStoreRegistryRead } from "./session-sqlite-target.js";
 import type { SessionStoreReadCustody } from "./session-store-read-candidates.js";
 import type {
   SessionStoreTargetInventoryResult,
+  SessionStoreTargetPreparationRequest,
   SessionStoreTargetReadRequest,
   SessionStoreTargetReadResult,
 } from "./session-store-target-inventory.js";
-import type {
-  CapturedSessionStoreTargetInventory,
-  SessionStoreTargetInventoryRequest,
+import {
+  captureSessionStoreTargetInventory,
+  type CapturedSessionStoreTargetInventory,
+  type SessionStoreTargetInventoryRequest,
 } from "./session-store-target-routing.js";
 import {
   sessionStoreLane,
@@ -41,11 +43,8 @@ type StoreTargetReadOwner = {
 type PreparedInventory = DeepReadonly<
   Extract<SessionStoreTargetInventoryResult, { kind: "session-target-inventory" }>
 >;
-export async function prepareSessionStorePointInventory(
-  captured: CapturedSessionStoreTargetInventory,
-  options: { captureIdentity?: false; pointRead?: true; signal?: AbortSignal } = {},
-): Promise<Omit<SessionStoreTargetInventoryRequest, "registeredDatabases">> {
-  options.signal?.throwIfAborted();
+
+function readAdmittedPointInventory(captured: CapturedSessionStoreTargetInventory) {
   const [agentId] = captured.agentIds;
   const [storePath] = captured.logicalPaths;
   if (
@@ -84,8 +83,26 @@ export async function prepareSessionStorePointInventory(
       };
     }
   }
+  return undefined;
+}
+
+export async function prepareSessionStorePointInventory(
+  request: Extract<SessionStoreTargetPreparationRequest, { agentIds: string[] }>,
+  options: { reuseAdmittedStore?: boolean; pointRead?: true; signal?: AbortSignal },
+): Promise<Omit<SessionStoreTargetInventoryRequest, "registeredDatabases">> {
+  options.signal?.throwIfAborted();
+  if (options.reuseAdmittedStore) {
+    const admitted = readAdmittedPointInventory(
+      "inventory" in request
+        ? request
+        : captureSessionStoreTargetInventory(request.config, request.agentIds, request.env),
+    );
+    if (admitted) {
+      return admitted;
+    }
+  }
   const { inventory } = await prepareSessionStoreCandidatesInWorker(
-    { inventory: true, ...captured, captureIdentity: options.captureIdentity },
+    request,
     options.pointRead,
     options.signal,
   );
