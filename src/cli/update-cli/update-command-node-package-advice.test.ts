@@ -59,7 +59,7 @@ it.each([false, true])(
     const advice = params.result.steps[0]?.stdoutTail;
     expect(advice).toContain("does not restart a running node");
     expect(advice).toMatch(
-      /started it with `openclaw node run`, stop it and start it again.*runs as a service, run .*node install --force/u,
+      /runs in a terminal, stop it and run `openclaw node run` with the same options, but without `--pair`\. If it runs as a service, run .*node install --force/u,
     );
     expect(advice).toContain(path.join(params.root, "openclaw.mjs"));
     expect(advice).toContain("node install --force");
