@@ -3320,7 +3320,7 @@ openclaw-tooltip:last-child > .refresh-button,
 }
 
 .session-glyph__ring--queued,
-.session-glyph__trace--queued .session-glyph__trace-run {
+:where(.session-glyph__trace--queued) .session-glyph__trace-run {
   color: var(--muted);
   stroke: var(--muted);
   animation: none;

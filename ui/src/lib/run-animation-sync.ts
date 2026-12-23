@@ -43,8 +43,8 @@ export function installRunAnimationSync(): void {
       onScreen.add(target);
     }
     beat();
-    for (const { target } of entries.filter(({ isIntersecting }) => !isIntersecting)) {
-      onScreen.delete(target);
+    for (const { isIntersecting, target } of entries) {
+      onScreen[isIntersecting ? "add" : "delete"](target);
     }
   });
   listen(document, "visibilitychange", beat);
