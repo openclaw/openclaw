@@ -239,6 +239,7 @@ it("Stop without clearQueued ends the active turn and keeps queued input", async
 
 it.each([
   { caller: "narrow", incarnation: "current", scopes: ["operator.sessions.write"] },
+  { caller: "key-only owner", incarnation: "current", scopes: ["operator.sessions.write"] },
   { caller: "narrow", incarnation: "replaced", scopes: ["operator.sessions.write"] },
   { caller: "nonowner", incarnation: "current", scopes: ["operator.sessions.write"] },
   { caller: "revoked", incarnation: "current", scopes: ["operator.sessions.write"] },
@@ -328,7 +329,11 @@ it.each([
     });
     preparations.mockClear();
     const done = harness.dispatcher.dispatch(
-      requestFrame("stop", "sessions.abort", { key, userInitiated: true }),
+      requestFrame(
+        "stop",
+        "sessions.abort",
+        caller === "key-only owner" ? { key } : { key, userInitiated: true },
+      ),
       client,
     );
     try {

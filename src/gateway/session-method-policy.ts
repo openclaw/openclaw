@@ -23,7 +23,7 @@ export function isBrowserSessionStop(
   }
   if (params.runId === undefined) {
     return (
-      method === "sessions.abort" && (params.userInitiated === true || params.clearQueued === true)
+      method === "sessions.abort" && typeof params.key === "string" && params.key.trim() !== ""
     );
   }
   const key = method === "chat.abort" ? params.sessionKey : params.key;
