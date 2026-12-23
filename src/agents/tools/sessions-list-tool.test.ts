@@ -142,6 +142,22 @@ describe("sessions-list-tool", () => {
     },
   );
 
+  it("keeps the inventory scan width after filtering rows", async () => {
+    const rows = Array.from({ length: 252 }, (_, i) =>
+      i >= 199 && i < 250
+        ? sessionRow(`agent:other:dashboard:${i}`, "dashboard", "other")
+        : sessionRow(`agent:main:dashboard:${i}`),
+    );
+    mocks.gatewayCall.mockImplementation(async ({ params: { offset, limit } }) => ({
+      sessions: rows.slice(offset, offset + limit),
+      hasMore: offset + limit < rows.length,
+      nextOffset: offset + limit < rows.length ? offset + limit : undefined,
+    }));
+    const page = await list({ limit: 200 }, { inventoryScan: () => ({}) });
+    expect(page).toMatchObject({ count: 200, nextOffset: 251 });
+    expect(mocks.gatewayCall).toHaveBeenCalledTimes(2);
+  });
+
   it("lists an unsearched kind filter in one owner-backed page", async () => {
     const rows = [
       sessionRow("agent:main:main", "main"),
