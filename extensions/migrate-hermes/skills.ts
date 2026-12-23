@@ -81,7 +81,8 @@ export async function buildSkillItems(params: {
   }
   const plannedSkills: PlannedSkill[] = [];
   for (const source of await discoverSkillRoots(params.source.skillsDir)) {
-    const name = sanitizeSkillName(path.basename(source));
+    const sanitize = sanitizeName(path.basename(source)) ? sanitizeName : sanitizeSkillName;
+    const name = sanitize(path.basename(source));
     if (!name) {
       continue;
     }
@@ -95,7 +96,7 @@ export async function buildSkillItems(params: {
       id: `skill:${path
         .relative(params.source.skillsDir, source)
         .split(path.sep)
-        .map(sanitizeSkillName)
+        .map(sanitize)
         .filter(Boolean)
         .join(":")}`,
       name,
