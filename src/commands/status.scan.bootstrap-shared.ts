@@ -3,6 +3,7 @@ import { listAgentIds, tryResolveDefaultAgentId } from "../agents/agent-roster.j
 import {
   resolveAgentWorkspaceDir,
   resolveEffectiveAgentDir,
+  tryResolveLegacyCompatibilityAgentId,
 } from "../agents/agent-scope-config.js";
 import { measureCliCommandStartup } from "../cli/command-startup-timing.js";
 import type { OpenClawConfig } from "../config/types.js";
@@ -37,7 +38,7 @@ function resolveColdStartPaths(cfg: OpenClawConfig, id: string) {
 export function buildColdStartAgentLocalStatuses(cfg: OpenClawConfig) {
   const agentIds = listAgentIds(cfg);
   return {
-    defaultId: tryResolveDefaultAgentId(cfg) ?? agentIds[0] ?? null,
+    defaultId: tryResolveDefaultAgentId(cfg) ?? tryResolveLegacyCompatibilityAgentId(cfg) ?? null,
     agents: agentIds.map((id) => {
       const { workspaceDir, sessionsPath } = resolveColdStartPaths(cfg, id);
       return {

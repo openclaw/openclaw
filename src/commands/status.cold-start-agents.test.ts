@@ -28,10 +28,20 @@ describe("cold-start status agent roster", () => {
       },
     });
     expect(snapshot.agents.map((agent) => agent.id).toSorted()).toEqual(["main", "ops"]);
-    expect(typeof snapshot.defaultId).toBe("string");
-    expect(snapshot.agents.some((agent) => agent.id === snapshot.defaultId)).toBe(true);
+    expect(snapshot.defaultId).toBeNull();
     expect(snapshot.agents.find((agent) => agent.id === "ops")?.sessionsPath).toBe(
       path.join(agentDir, "openclaw-agent.sqlite"),
     );
+  });
+
+  it("preserves a configured compatibility owner", () => {
+    const snapshot = buildColdStartAgentLocalStatuses({
+      agents: {
+        ownership: "explicit",
+        defaults: { systemAgent: { agentId: "main" } },
+        entries: { ops: {}, main: {} },
+      },
+    });
+    expect(snapshot.defaultId).toBe("main");
   });
 });
