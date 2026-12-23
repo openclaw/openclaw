@@ -155,7 +155,7 @@ export async function restoreSessionOperatorSource(
     await assertSignInRemains(
       params.identity,
       params.context,
-      snapshot?.authPolicy.verifiedIdentity,
+      snapshot?.authPolicy?.verifiedIdentity,
     );
     params.assertCurrent();
     return undefined;

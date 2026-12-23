@@ -24,6 +24,7 @@ import {
   prepareCommandOwnerAuthority,
 } from "../auto-reply/command-owner-facts.js";
 import type { MsgContext } from "../auto-reply/templating.js";
+import { isChannelAccountExplicitlyDisabled } from "../channels/account-config-enabled.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isAbortError } from "../infra/abort-signal.js";
@@ -293,7 +294,8 @@ export async function assertSignInRemains(
     (!removedFromProxy &&
       (!accounts?.length || profile.emails.length > 0 || profile.hasOtherIdentity)) ||
     (await listCanonicalUserChannelIdentities(profile.profileId)).some(
-      ({ identity: link }) => config.channels?.[link.channelId]?.enabled !== false,
+      ({ identity: { channelId: channel, accountId } }) =>
+        !isChannelAccountExplicitlyDisabled({ cfg: config, channel, accountId }),
     )
   ) {
     return;

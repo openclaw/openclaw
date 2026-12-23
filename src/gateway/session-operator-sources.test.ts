@@ -520,8 +520,10 @@ it("stops role-only session turns for a person removed from the proxy's allowed 
     await expect(removed()).rejects.toMatchObject({ refusal: "requester-access-ended" });
     linkUserChannelIdentity(id, { channelId: "telegram", accountId: "default", senderId: "42" });
     expect(await removed()).toEqual(["operator.write"]);
-    const disabled = await allow(["bob"], { telegram: { enabled: false } });
-    await expect(disabled()).rejects.toMatchObject({ refusal: "requester-access-ended" });
+    for (const telegram of [{ enabled: false }, { accounts: { default: { enabled: false } } }]) {
+      const disabled = await allow(["bob"], { telegram });
+      await expect(disabled()).rejects.toMatchObject({ refusal: "requester-access-ended" });
+    }
   }));
 
 it("saves a v2 member's automation source without scopes and keeps their own", () =>
