@@ -32,6 +32,7 @@ describe("OpenClaw shell update affordance", () => {
     setRefreshRequired(true);
     flush();
     expect(view.container.querySelector("openclaw-sidebar-attention")).toBe(attention);
+    await vi.dynamicImportSettled();
     await vi.waitFor(() =>
       expect(
         view.container.querySelector(".refresh-notice__surface")?.getAttribute("aria-label"),

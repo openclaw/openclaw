@@ -9,23 +9,13 @@ title: "Custom providers and local runtimes"
 
 ## Providers via `models.providers` (custom/base URL)
 
-Use `models.providers` (or `models.json`) to add **custom** providers or OpenAI/Anthropic-compatible proxies.
+Use `models.providers` to add a **custom** provider or an OpenAI- or Anthropic-compatible proxy. Provider plugins already have a model list, so add an entry for one only to change its base URL, headers, or models.
 
-Many of the bundled provider plugins below already publish a default catalog. Use explicit `models.providers.<id>` entries only when you want to override the default base URL, headers, or model list.
+For each custom model, add a `models.providers.<provider>.models[]` row with an `id` and `name`. If the model accepts images, set `input: ["text", "image"]`. Otherwise it gets only a text reference to an attached image.
 
-Bundled and catalog-known routes take their `compat` defaults from the owning provider plugin. Explicit `supportsReasoningEffort`, `supportedReasoningEfforts`, and `reasoningEffortMap` declarations override catalog reasoning metadata, including incomplete live catalogs. Other config `compat` fields apply to a custom provider/model or a different `api`/`baseUrl` route whose endpoint contract you have verified; see the [custom-provider capability guide](/gateway/config-tools#custom-provider-capability-declarations). Doctor removes legacy values that merely repeat the catalog and leaves divergent values visible for operator review.
+`agents.defaults.models["provider/model"]` holds aliases and settings. It does not add a model or restrict choices. To restrict choices, use `agents.defaults.modelPolicy.allow`.
 
-A custom endpoint does not inherit the original catalog route's preferred Code Mode tier. With automatic Code Mode and no custom `compat.codeMode` declaration, the embedded runtime keeps its normal tool surface. Set `compat.codeMode: "preferred"` only after verifying Code Mode on that endpoint.
-
-Provider-normalized aliases, such as an Anthropic endpoint's `/v1` suffix, keep their standard catalog capabilities.
-
-Gateway model capability checks also read explicit `models.providers.<id>.models[]` metadata. If a custom or proxy model accepts images, set `input: ["text", "image"]` on that model so WebChat and node-origin attachment paths pass images as native model inputs instead of text-only media refs.
-
-Servers that do not enforce authentication are supported through an explicit
-`auth: "none"` on the provider. OpenClaw then sends no `Authorization` header,
-and setup/onboarding live checks pass without an API key. This is required for
-private-but-remote hosts (tailnet/VPN inference servers), where automatic
-no-auth detection only covers loopback and RFC1918 addresses:
+For a server without authentication, set `auth: "none"`. This is needed for tailnet and VPN hosts. Loopback and private LAN addresses are detected automatically:
 
 ```json5
 {
@@ -45,17 +35,11 @@ no-auth detection only covers loopback and RFC1918 addresses:
 }
 ```
 
-Onboarding covers the same choice: leaving the API key blank on a non-local
-host prompts to confirm no-auth mode (loopback/RFC1918 hosts treat a blank
-key as no-auth automatically), or pass `--custom-no-auth` with
-`--custom-base-url`/`--custom-model-id` in non-interactive mode.
-`auth: "none"` applies only to the effective `openai-completions` adapter,
-including a model-level `api` override. It takes precedence over retained inline,
-environment, stored-profile, and SecretRef credentials. Unsupported adapters fail
-before credential fallback. Responses, Azure OpenAI, and Anthropic-compatible
-endpoints without auth still need a placeholder key.
+`auth: "none"` works only with `openai-completions`, and wins over any saved or configured key. Other endpoints without authentication need a placeholder key.
 
-`agents.defaults.models["provider/model"]` controls aliases and per-model metadata for agents. It neither restricts overrides nor registers a new runtime model by itself. For custom provider models, also add `models.providers.<provider>.models[]` with at least the matching `id`; use `agents.defaults.modelPolicy.allow` separately when you want an override restriction.
+In onboarding, leave the API key blank and confirm no authentication. In non-interactive mode, use `--custom-no-auth` with `--custom-base-url` and `--custom-model-id`.
+
+To refresh the model list while the Gateway runs, use `openclaw models list --provider my-studio --refresh`. Do this again if you load different weights under the same model ID.
 
 ### Moonshot AI (Kimi)
 
@@ -106,8 +90,8 @@ Kimi Coding uses Moonshot AI's Anthropic-compatible endpoint:
 - Provider: `kimi`
 - Auth: `KIMI_API_KEY`
 - Kimi K3: `kimi/k3` (up to 1M, tier-gated) or `kimi/k3-256k` (256K, lower quota use)
-- Kimi Code: `kimi/kimi-for-coding`
-- Kimi Code HighSpeed: `kimi/kimi-for-coding-highspeed`
+- Kimi K2.8 Preview: `kimi/kimi-for-coding`
+- Kimi K2.7 Code HighSpeed: `kimi/kimi-for-coding-highspeed`
 
 ```json5
 {
@@ -118,13 +102,15 @@ Kimi Coding uses Moonshot AI's Anthropic-compatible endpoint:
 }
 ```
 
-Kimi K3 uses adaptive thinking. `--thinking minimal|low` selects low effort,
-`--thinking medium|high|adaptive` selects high effort, and `--thinking xhigh|max`
-selects max effort. Catalog pricing is $3/MTok input, $15/MTok output, and
-$0.30/MTok cache reads. Legacy `kimi/kimi-code` and `kimi/k2p5` remain
-accepted as compatibility model ids and normalize to Kimi's stable API model
-id; the previously published `kimi/k3[1m]` ref normalizes to `kimi/k3` for
-existing configs.
+Kimi K3 and K2.8 Preview use adaptive thinking:
+
+| `--thinking`                 | Effort |
+| ---------------------------- | ------ |
+| `minimal`, `low`             | Low    |
+| `medium`, `high`, `adaptive` | High   |
+| `xhigh`, `max`               | Max    |
+
+K3 costs $3 per million input tokens, $15 per million output tokens, and $0.30 per million cached input tokens. The older IDs `kimi/kimi-code`, `kimi/k2p5`, and `kimi/k3[1m]` still work.
 
 ### Volcano Engine (Doubao)
 
@@ -143,9 +129,7 @@ Volcano Engine (火山引擎) provides access to Doubao and other models in Chin
 }
 ```
 
-Onboarding defaults to the coding surface, but the general `volcengine/*` catalog is registered at the same time.
-
-In onboarding/configure model pickers, the Volcengine auth choice prefers both `volcengine/*` and `volcengine-plan/*` rows. If those models are not loaded yet, OpenClaw falls back to the unfiltered catalog instead of showing an empty provider-scoped picker.
+Onboarding selects a coding model. The general `volcengine/*` models are available too.
 
 <Tabs>
   <Tab title="Standard models">
@@ -169,7 +153,7 @@ In onboarding/configure model pickers, the Volcengine auth choice prefers both `
 
 ### BytePlus (International)
 
-BytePlus ARK provides access to the same models as Volcano Engine for international users.
+BytePlus ARK gives international users access to Volcano Engine models.
 
 - Plugin: `@openclaw/byteplus-provider`
 - Provider: `byteplus` (coding: `byteplus-plan`)
@@ -192,9 +176,7 @@ openclaw gateway restart
 }
 ```
 
-Onboarding defaults to the coding surface, but the general `byteplus/*` catalog is registered at the same time.
-
-In onboarding/configure model pickers, the BytePlus auth choice prefers both `byteplus/*` and `byteplus-plan/*` rows. If those models are not loaded yet, OpenClaw falls back to the unfiltered catalog instead of showing an empty provider-scoped picker.
+Onboarding selects a coding model. The general `byteplus/*` models are available too.
 
 <Tabs>
   <Tab title="Standard models">
@@ -242,7 +224,7 @@ Synthetic provides Anthropic-compatible models behind the `synthetic` provider:
 
 ### MiniMax
 
-MiniMax is configured via `models.providers` because it uses custom endpoints:
+MiniMax uses its own endpoints:
 
 - MiniMax OAuth (Global): `--auth-choice minimax-global-oauth`
 - MiniMax OAuth (CN): `--auth-choice minimax-cn-oauth`
@@ -250,34 +232,21 @@ MiniMax is configured via `models.providers` because it uses custom endpoints:
 - MiniMax API key (CN): `--auth-choice minimax-cn-api`
 - Auth: `MINIMAX_API_KEY` for `minimax`; `MINIMAX_OAUTH_TOKEN` or `MINIMAX_API_KEY` for `minimax-portal`
 
-See [/providers/minimax](/providers/minimax) for setup details, model options, and config snippets.
+See [MiniMax](/providers/minimax) for setup and models.
 
-<Note>
-On MiniMax's Anthropic-compatible streaming path, OpenClaw disables thinking by default for the M2.x family unless you explicitly set it; MiniMax-M3 (and M3.x) stays on the provider's omitted/adaptive thinking path by default. `/fast on` rewrites `MiniMax-M2.7` to `MiniMax-M2.7-highspeed`.
-</Note>
-
-Plugin-owned capability split:
-
-- Text/chat defaults stay on `minimax/MiniMax-M3`
-- Image generation is `minimax/image-01` or `minimax-portal/image-01`
-- Image understanding is plugin-owned `MiniMax-VL-01` on both MiniMax auth paths
-- Web search stays on provider id `minimax`
+- The default chat model is `minimax/MiniMax-M3`. Images are generated with `minimax/image-01` or `minimax-portal/image-01` and understood with `MiniMax-VL-01`.
+- Thinking is off by default for M2.x and adaptive for M3.x.
+- `/fast on` changes `MiniMax-M2.7` to `MiniMax-M2.7-highspeed`.
 
 ### llama.cpp
 
-The bundled `llama-cpp` plugin provides one local text provider with two setup choices:
-
-- **Managed local server** installs and supervises a verified llama-server and local GGUF files.
-- **Existing llama-server** connects to a server that you operate and discovers its models.
-
-Both use `llama-cpp/<model>` references. See [llama.cpp](/plugins/llama-cpp) for setup,
-discovery, authentication, and managed local embeddings.
+The bundled `llama-cpp` plugin runs local models. OpenClaw can install and manage a `llama-server` for you, or connect to one that you run. Model refs look like `llama-cpp/<model>`. See [llama.cpp](/plugins/llama-cpp).
 
 ### llmman
 
-llmman is configured via `models.providers` as an OpenAI-compatible local server. It pulls models as OCI artifacts and serves them through upstream `llama-server`, `vllm`, or `mlx-lm`, and can pair a local model with a hosted one under a single model id:
+llmman is a local server that pulls models as OCI artifacts. It can pair a local model with a hosted one under one model ID:
 
-- Provider: `llmman` (custom; `api: "openai-completions"`)
+- Provider: `llmman` (bundled plugin; `api: "openai-completions"`)
 - Auth: none on loopback, so set `LLMMAN_API_KEY=llmman-local`; off loopback, set it to the daemon's key. Use `apiKey: "${LLMMAN_API_KEY}"`
 - Default base URL: `http://127.0.0.1:17434/v1`
 - Example model: `llmman/qwen3.8`
@@ -308,11 +277,11 @@ llmman serve
 }
 ```
 
-See [/providers/llmman](/providers/llmman) for setup, hybrid local + hosted routing, vision, and troubleshooting.
+See [llmman](/providers/llmman) for setup, hybrid routing, vision, and troubleshooting.
 
 ### LM Studio
 
-LM Studio ships as a bundled provider plugin which uses the native API:
+LM Studio is a bundled provider plugin:
 
 - Provider: `lmstudio`
 - Auth: `LM_API_TOKEN`
@@ -328,11 +297,11 @@ Then set a model (replace with one of the IDs returned by `http://localhost:1234
 }
 ```
 
-OpenClaw uses LM Studio's native `/api/v1/models` and `/api/v1/models/load` for discovery + auto-load, with `/v1/chat/completions` for inference by default. If you want LM Studio JIT loading, TTL, and auto-evict to own model lifecycle, set `models.providers.lmstudio.params.preload: false`. See [/providers/lmstudio](/providers/lmstudio) for setup and troubleshooting.
+OpenClaw loads the model for you. To let LM Studio handle loading, TTL, and auto-evict instead, set `models.providers.lmstudio.params.preload: false`. See [LM Studio](/providers/lmstudio).
 
 ### Ollama
 
-Ollama ships as a bundled provider plugin and uses Ollama's native API:
+Ollama is a bundled provider plugin:
 
 - Provider: `ollama`
 - Auth: None required (local server)
@@ -352,17 +321,17 @@ ollama pull llama3.3
 }
 ```
 
-Ollama is detected locally at `http://127.0.0.1:11434` when you opt in with `OLLAMA_API_KEY`, and the bundled provider plugin adds Ollama directly to `openclaw onboard` and the model picker. See [/providers/ollama](/providers/ollama) for onboarding, cloud/local mode, and custom configuration.
+Set `OLLAMA_API_KEY` to detect Ollama at `http://127.0.0.1:11434`. You can also choose it in `openclaw onboard`. See [Ollama](/providers/ollama) for cloud mode and custom setup.
 
 ### vLLM
 
-vLLM ships as a bundled provider plugin for local/self-hosted OpenAI-compatible servers:
+vLLM is a bundled provider plugin for self-hosted OpenAI-compatible servers:
 
 - Provider: `vllm`
 - Auth: Optional (depends on your server)
 - Default base URL: `http://127.0.0.1:8000/v1`
 
-To opt in to auto-discovery locally (any value works if your server doesn't enforce auth):
+To turn on local auto-discovery (any value works if your server does not check keys):
 
 ```bash
 export VLLM_API_KEY="vllm-local"
@@ -378,17 +347,17 @@ Then set a model (replace with one of the IDs returned by `/v1/models`):
 }
 ```
 
-See [/providers/vllm](/providers/vllm) for details.
+See [vLLM](/providers/vllm).
 
 ### SGLang
 
-SGLang ships as a bundled provider plugin for fast self-hosted OpenAI-compatible servers:
+SGLang is a bundled provider plugin for self-hosted OpenAI-compatible servers:
 
 - Provider: `sglang`
 - Auth: Optional (depends on your server)
 - Default base URL: `http://127.0.0.1:30000/v1`
 
-To opt in to auto-discovery locally (any value works if your server does not enforce auth):
+To turn on local auto-discovery (any value works if your server does not check keys):
 
 ```bash
 export SGLANG_API_KEY="sglang-local"
@@ -404,7 +373,7 @@ Then set a model (replace with one of the IDs returned by `/v1/models`):
 }
 ```
 
-See [/providers/sglang](/providers/sglang) for details.
+See [SGLang](/providers/sglang).
 
 ### Local proxies (LM Studio, vLLM, LiteLLM, etc.)
 
@@ -442,37 +411,65 @@ Example (OpenAI-compatible):
 }
 ```
 
-<AccordionGroup>
-  <Accordion title="Default optional fields">
-    For custom providers, `reasoning`, `input`, `cost`, `contextWindow`, and `maxTokens` are optional. When omitted, OpenClaw defaults to:
+<a id="default-optional-fields" />
 
-    - `reasoning: false`
-    - `input: ["text"]`
-    - `cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }`
-    - `maxTokens`: the provider-level `maxTokens` when set, otherwise `32768`. When the model's `contextTokens` or `contextWindow` is below 65,536 tokens, the default drops to half of that window so the prompt keeps room, but never below `8192` unless the window itself is smaller. An authored `maxTokens` always wins.
+### Model fields and defaults
 
-    Anthropic and Mistral requests preserve an explicit request output limit when the model's `maxTokens` is unknown. Anthropic manual thinking must fit within that request limit when no model output capacity is available.
+Set values that match your server's limits. When you leave a field out, OpenClaw uses:
 
-    An omitted `contextWindow` remains unset so authored native-window metadata is unambiguous. When neither discovery nor per-model context metadata is available, context-budget callers use the standard `200000`-token fallback.
+| Field           | Default                                                                                                                                                |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `reasoning`     | `false`, but reasoning that the server streams is still kept. See [reasoning](#reasoning-on-custom-endpoints)                                          |
+| `input`         | `["text"]`                                                                                                                                             |
+| `cost`          | `{ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }`                                                                                                 |
+| `contextWindow` | Unset. OpenClaw assumes 200,000 tokens when it cannot find the real size                                                                               |
+| `maxTokens`     | The provider's `maxTokens`, otherwise `32768`. With a window below 65,536 tokens, half of the window, but at least `8192` unless the window is smaller |
 
-    Recommended: set explicit values that match your proxy/model limits.
+<a id="proxy-route-shaping-rules" />
 
-    Model-selection metadata keeps capabilities tied to the API and endpoint that supplied them. A configured route change discards metadata from the previous route, while an explicit `thinkingLevelMap` is applied to the configured model.
+### Requests to custom endpoints
 
-  </Accordion>
-  <Accordion title="Proxy-route shaping rules">
-    - For `api: "openai-completions"` on non-native endpoints (any non-empty `baseUrl` whose host is not `api.openai.com`), OpenClaw forces `compat.supportsDeveloperRole: false` to avoid provider 400 errors for unsupported `developer` roles.
-    - Runtime notices stay in conversation order as `developer` messages when the route supports that role, or labeled `user` messages otherwise. They never add a later `system` message, so strict chat templates can continue after a notice without changing the leading prompt or stored history.
-    - Proxy-style OpenAI-compatible routes skip native OpenAI-only request shaping: no `service_tier`, no Responses `store`, no Completions `store`, no prompt-cache hints, and no hidden OpenClaw attribution headers.
-    - Custom `openai-completions` models marked `reasoning: true` send `reasoning_effort` by default when thinking is enabled. Set `compat.supportsReasoningEffort: false` on the model if its endpoint rejects that field. `/think off` omits it by default, leaving the server's own reasoning default in effect; see [custom endpoint thinking](/tools/thinking#custom-openai-compatible-endpoints) for explicit off mappings and supported effort levels.
-    - On custom OpenAI-compatible Completions endpoints, models marked `reasoning: true` can replay reasoning under the server's streamed field name (`reasoning`, `reasoning_text`, or `reasoning_content`), even when the provider is named `openai`. OpenAI's own endpoint does not use this default, regardless of the provider name. Set `compat.requiresReasoningContentOnAssistantMessages: true` only when the endpoint requires replay under `reasoning_content`; this prefers existing nonempty `reasoning_content` over the other aliases. Switching models keeps the existing transcript conversion rules.
-    - For OpenAI-compatible Completions proxies that need vendor-specific fields, set `agents.defaults.models["provider/model"].params.extra_body` (or `extraBody`) to merge extra JSON into the outbound request body.
-    - For vLLM chat-template controls, set `agents.defaults.models["provider/model"].params.chat_template_kwargs`. The bundled vLLM plugin automatically sends `enable_thinking: false` and `force_nonempty_content: true` for `vllm/nemotron-3-*` when the session thinking level is off.
-    - For slow local models or remote LAN/tailnet hosts, set `models.providers.<id>.timeoutSeconds`. This extends provider model HTTP request handling, including connect, headers, body streaming, and the total guarded-fetch abort, without increasing the agent runtime's per-attempt timeout. The initial response-header wait uses the first-event budget: 120 seconds for cloud endpoints and 300 seconds for local/self-hosted endpoints, unless overridden by the provider timeout or a lower attempt ceiling. This does not add idle-gap policing to local streams after the provider accepts the request. Without an explicit provider timeout, TCP/TLS connection setup keeps its 10-second default independently of the longer streaming timeout, including when reconnecting a pooled transport. If `agents.defaults.timeoutSeconds` or a run-specific timeout is lower, raise that ceiling too; provider timeouts cannot extend the current model attempt. Each configured fallback gets a fresh attempt budget.
-    - Model provider HTTP calls allow Surge, Clash, and sing-box fake-IP DNS answers in `198.18.0.0/15` and `fc00::/7` only for the configured provider `baseUrl` hostname. Custom/local provider endpoints also trust that exact configured `scheme://host:port` origin for guarded model requests, including loopback, LAN, and tailnet hosts. This is not a new config option; the `baseUrl` you configure extends the request policy only for that origin. Fake-IP hostname allowance and exact-origin trust are independent mechanisms. Other private, loopback, link-local, metadata, local-use NAT64 (`64:ff9b:1::/48`) destinations, and different ports still require an explicit `models.providers.<id>.request.allowPrivateNetwork: true` opt-in. Set `models.providers.<id>.request.allowPrivateNetwork: false` to opt out of the exact-origin trust.
-    - If `baseUrl` is empty/omitted, OpenClaw keeps the default OpenAI behavior (which resolves to `api.openai.com`).
-    - For safety, an explicit `compat.supportsDeveloperRole: true` is still overridden on non-native `openai-completions` endpoints.
-    - For `api: "anthropic-messages"` on non-direct endpoints (any provider other than the standard `anthropic` provider, or a custom `models.providers.anthropic.baseUrl` whose host is not a public `api.anthropic.com` endpoint), OpenClaw suppresses implicit Anthropic beta headers such as `claude-code-20250219`, `interleaved-thinking-2025-05-14`, and OAuth markers, so custom Anthropic-compatible proxies do not reject unsupported beta flags. Set `models.providers.<id>.headers["anthropic-beta"]` explicitly if your proxy needs specific beta features.
+An endpoint is custom when its host is not the provider's own, such as `api.openai.com` or `api.anthropic.com`. If `baseUrl` is empty, an OpenAI provider uses `api.openai.com`.
 
-  </Accordion>
-</AccordionGroup>
+- **`openai-completions`:** OpenClaw never sends the `developer` role, even with `compat.supportsDeveloperRole: true`. It also leaves out OpenAI-only fields: `service_tier`, `store`, prompt-cache hints, and attribution headers.
+- **`anthropic-messages`:** OpenClaw does not send its default Anthropic beta headers. If your proxy needs some, set `models.providers.<id>.headers["anthropic-beta"]`.
+- **Extra request fields:** use `agents.defaults.models["provider/model"].params.extra_body` (or `extraBody`).
+- **vLLM chat templates:** use `agents.defaults.models["provider/model"].params.chat_template_kwargs`. For `vllm/nemotron-3-*` with thinking off, OpenClaw sends `enable_thinking: false` and `force_nonempty_content: true`.
+- **Code Mode:** it is not preferred automatically on a custom endpoint. After you test it there, set `compat.codeMode: "preferred"`.
+- **Other `compat` fields:** see [custom provider capabilities](/gateway/config-tools#custom-provider-capability-declarations).
+
+#### Reasoning on custom endpoints
+
+| Setting on the model                                       | Effect                                                                                                                                                                            |
+| ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `reasoning: true`                                          | Sends `reasoning_effort` when thinking is on. Returns earlier reasoning to the server. `/think off` leaves the server's own default in effect                                     |
+| `reasoning` not set                                        | Keeps streamed reasoning and returns it to the same model, but does not send `reasoning_effort`. If the server rejects it with a 400, OpenClaw sends the request again without it |
+| `reasoning: false`                                         | Discards streamed reasoning, except for DeepSeek V4, Kimi K2/K3, and MiMo models, which need it returned                                                                          |
+| `compat.supportsReasoningEffort: false`                    | Never sends `reasoning_effort`. Use this if the server rejects that field                                                                                                         |
+| `compat.requiresReasoningContentOnAssistantMessages: true` | Returns reasoning as `reasoning_content`. Use this only if the server requires that field                                                                                         |
+
+Reasoning stays hidden in channels unless you turn its display on. After a model switch, saved reasoning is passed to the next model as ordinary text. For effort levels, see [custom endpoint thinking](/tools/thinking#custom-openai-compatible-endpoints).
+
+#### Timeouts
+
+For slow local models or remote hosts, set `models.providers.<id>.timeoutSeconds`. It covers the connection, headers, and the whole response. Without it, OpenClaw waits 10 seconds to connect. It then waits for the first response 120 seconds on cloud endpoints and 300 seconds on local ones.
+
+If `agents.defaults.timeoutSeconds` or a run's timeout is lower, raise that too. A provider timeout cannot extend it.
+
+#### Private network access
+
+Model requests can always reach the exact `scheme://host:port` in your configured `baseUrl`, including loopback, LAN, and tailnet hosts. Other private, loopback, link-local, and metadata addresses, and other ports, are blocked.
+
+| `models.providers.<id>.request.allowPrivateNetwork` | Effect                                                        |
+| --------------------------------------------------- | ------------------------------------------------------------- |
+| Not set                                             | Only the configured `baseUrl` origin                          |
+| `true`                                              | Also allows other private addresses and ports                 |
+| `false`                                             | Turns off access to the `baseUrl` origin too if it is private |
+
+Fake-IP DNS answers from Surge, Clash, and sing-box (`198.18.0.0/15` and `fc00::/7`) are accepted for the `baseUrl` host.
+
+## Related
+
+- [Official provider plugins](/concepts/model-providers/official-provider-plugins)
+- [Local models](/gateway/local-models)
+- [Models](/concepts/models)

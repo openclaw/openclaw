@@ -30,7 +30,7 @@ scenario:
     - The Gateway emits exactly one outbound message and no automatic fallback.
     - A distinct automatic final remains visible after the native thread reply.
   docsRefs:
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
     - docs/channels/groups.md
   codeRefs:
     - extensions/qa-channel/src/channel-actions.ts

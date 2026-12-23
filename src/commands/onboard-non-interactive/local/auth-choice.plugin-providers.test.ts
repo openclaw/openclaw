@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../../config/config.js";
 import type { ModelProviderConfig } from "../../../config/types.models.js";
+import { createPluginDoctorConfigContractsFixture } from "../../../plugins/doctor-contract-registry.test-fixtures.js";
 import * as pluginEnable from "../../../plugins/enable.js";
 import type { ProviderAuthMethod } from "../../../plugins/types.js";
 import "../../../system-agent/setup-inference-credentials.js";
@@ -129,6 +130,19 @@ function mockProvider(
 }
 
 describe("applyNonInteractivePluginProviderChoice", () => {
+  it.each(["openai", "openrouter-oauth", "xai-oauth", "minimax-global-oauth"])(
+    "offers terminal and automation options for the interactive-only %s auth choice",
+    async (authChoice) => {
+      mockProvider(authChoice, undefined);
+      expect(await applyChoice({ authChoice })).toBeNull();
+      expectRuntimeErrorIncludes(`Auth choice "${authChoice}" requires interactive mode.`);
+      expectRuntimeErrorIncludes("For automation, run openclaw onboard --help");
+      expectRuntimeErrorIncludes("non-interactive --auth-choice");
+      expectRuntimeErrorIncludes("Run openclaw onboard in an interactive terminal");
+      expect(runtime.exit).toHaveBeenCalledWith(1);
+    },
+  );
+
   it.each([false, true])(
     "keeps utility onboarding separate from the previous implicit primary (legacy: %s)",
     async (legacy) => {
@@ -163,7 +177,10 @@ describe("applyNonInteractivePluginProviderChoice", () => {
         expect(ensureModelSelectionRuntimePlugins).not.toHaveBeenCalled();
         expect(baseConfig).toEqual(original);
         baseConfig = expectDefined(
-          migrateLegacyConfig(baseConfig, { sourceConfigBeforeMigrations: baseConfig }).config,
+          migrateLegacyConfig(baseConfig, {
+            sourceConfigBeforeMigrations: baseConfig,
+            pluginCompatibility: createPluginDoctorConfigContractsFixture(),
+          }).config,
           "migrated config",
         );
       }

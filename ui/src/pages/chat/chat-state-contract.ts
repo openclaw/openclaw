@@ -7,14 +7,15 @@ import type { ApplicationOverlays } from "../../app/overlays-types.ts";
 import type { AuthenticatedUser } from "../../app/user-profile.ts";
 import type {
   ChatAttachment,
+  ChatGuardianNotice,
   ChatQueueItem,
   ChatReplyTarget,
-  HumanMention,
 } from "../../lib/chat/chat-types.ts";
 import type { SessionCapability, SessionMessageSubscription } from "../../lib/sessions/index.ts";
 import type { ChatHistoryCursor, ChatHistoryPagination } from "./chat-history-pagination.ts";
 import type { ChatPendingInputView } from "./chat-pending-inputs.types.ts";
 import type { ChatRunStartupState } from "./chat-run-startup.ts";
+import type { ChatDraftWithRecall, ChatInputHistoryState } from "./input-history.ts";
 import type { ChatRunError, LocalTerminalReconcile } from "./run-lifecycle.ts";
 import type { ChatMessageCache } from "./session-message-cache.ts";
 import type { StreamCausalBoundaryState } from "./stream-causal-boundary.ts";
@@ -48,17 +49,14 @@ export type ChatState = StreamCausalBoundaryState & {
   uploadConfig?: ApplicationConfigCapability;
   client: GatewayBrowserClient | null;
   connected: boolean;
-  /** Gateway admission can pause while the transport still owns in-flight results. */
   gatewayWorkPaused?: boolean;
   chatSubmissions?: ApplicationChatSubmissions;
   reconcileApprovalTerminals?: ApplicationOverlays["reconcileApprovalTerminals"];
   hasPendingInitialTurn?: (sessionKey: string) => boolean;
+  hasPendingStoredInitialTurn?: (sessionKey: string) => boolean;
   isRouteSessionPending?: () => boolean;
-  /** Monotonic owner epoch; reconnects can reuse the same client object. */
   connectionEpoch: number;
-  /** Config changes retire preview tickets even when session permissions stay inherited. */
   mediaPolicyEpoch?: number;
-  sessionKey: string;
   currentSessionId?: string | null;
   reconnectResumeSessionId?: string | null;
   chatLoading: boolean;
@@ -67,41 +65,32 @@ export type ChatState = StreamCausalBoundaryState & {
   chatPendingInputs?: ChatPendingInputView;
   chatMessagesBySession?: ChatMessageCache;
   chatHistoryCursor?: ChatHistoryCursor;
-  /** Active leaf of the history snapshot currently rendered by this pane. */
   chatDisplayedLeafEntryId?: string | null;
   chatVerboseLevel: string | null;
-  /** Pane-owned explicit session queue override from the latest history response. */
   chatQueueModeOverride?: GatewaySessionRow["queueMode"];
-  /** Pane-owned effective queue mode from this session's latest history response. */
   chatEffectiveQueueMode?: GatewaySessionRow["effectiveQueueMode"];
   chatSending: boolean;
-  chatMessage: string;
-  chatMentions?: readonly HumanMention[];
   chatAttachments: ChatAttachment[];
   chatQueue: ChatQueueItem[];
   chatRunId: string | null;
-  /** Monotonic count of locally owned runs cleared by terminal reconciliation. */
   chatRunLifecycleGeneration?: number;
-  /** True when the active run was recovered from the embedded-run registry and
-   * Stop must use the session-owned abort path (sessions.abort), not chat.abort. */
-  chatRunSessionAbortable?: boolean;
   chatRunUsageById?: Map<string, RunOutputUsage>;
   providerPolicyNotice?: ProviderPolicyNotice | null;
-  /** Producer-cumulative text; visible tails derive from the segment baseline. */
+  guardianNotices?: ChatGuardianNotice[];
+  pendingHistoryNotice?: ChatGuardianNotice | null;
   chatStream: string | null;
-  /** Identified assistant item at the tail of the current cumulative stream. */
   chatStreamStartedAt: number | null;
   chatReasoning?: ChatReasoning | null;
   chatRunStartup?: ChatRunStartupState | null;
   lastError: string | null;
   chatError?: string | null;
   chatRunError?: ChatRunError | null;
-  /** Run whose failure the operator dismissed; reloads must not resurrect it. */
   chatDismissedRunErrorId?: string | null;
   lastLocalTerminalReconcile?: LocalTerminalReconcile | null;
   chatReplyTarget?: ChatReplyTarget | null;
   agentsError?: string | null;
   resetChatInputHistoryNavigation?: () => void;
+  chatLocalInputHistoryBySession?: ChatInputHistoryState["chatLocalInputHistoryBySession"];
   assistantAgentId?: string | null;
   agentsList?: ChatAgentsListSnapshot | null;
   agentsSelectedId?: string | null;
@@ -111,7 +100,6 @@ export type ChatState = StreamCausalBoundaryState & {
   settings?: {
     chatPersistCommentary?: boolean;
     chatInlineCommands?: boolean;
-    compactSessionOpening?: boolean;
     gatewayUrl?: string | null;
   };
   sessions?: Partial<SessionCapability>;
@@ -120,10 +108,7 @@ export type ChatState = StreamCausalBoundaryState & {
   chatSessionApprovalQueue?: ExecApprovalRequest[];
   chatSessionApprovalReplay?: SessionApprovalReplayState;
   chatBranches?: SessionBranch[];
-  chatBranchesSessionKey?: string | null;
-  chatBranchesConnectionEpoch?: number | null;
-  /** Reports transcript loading edges; see CHAT_TRANSCRIPT_LOADING_CHANGED_EVENT. */
   transcriptLoadingChanged?: () => void;
-  /** Reports transient read recovery to the shell connection indicator. */
   historyRecoveryChanged?: () => void;
-} & ToolStreamState;
+} & ToolStreamState &
+  ChatDraftWithRecall;

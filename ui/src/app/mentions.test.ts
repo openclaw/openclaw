@@ -117,6 +117,24 @@ describe("application mention Inbox", () => {
     expect(capability.snapshot.items).toEqual([]);
   });
 
+  it("keeps an accepted empty Inbox ready while the next revision loads", async () => {
+    const next = deferred<MentionsListResult>();
+    const request = vi
+      .fn<RequestFn>()
+      .mockResolvedValueOnce(result(1, []))
+      .mockReturnValue(next.promise);
+    const { harness, capability } = inboxFixture(request);
+    expect(capability.snapshot.phase).toBe("loading");
+    await capability.refresh();
+    harness.changed(2);
+    await flushMicrotasks();
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(capability.snapshot).toMatchObject({ phase: "ready", items: [] });
+    next.resolve(result(2));
+    await capability.refresh();
+    expect(capability.snapshot.items).toEqual([mention]);
+  });
+
   it("shows invitation failures only for the current connected Gateway", async () => {
     const { harness, capability } = inboxFixture(vi.fn<RequestFn>().mockResolvedValue(result(1)));
     await capability.refresh();
@@ -125,7 +143,8 @@ describe("application mention Inbox", () => {
       sessionKey: mention.sessionKey,
       agentId: mention.agentId,
       messageId: mention.messageId,
-      errorMessage: "Your message was posted, but invitations could not be confirmed.",
+      errorMessage:
+        "Your message was posted, but the people you mentioned may not get an Inbox notification. You don’t need to post it again.",
     };
     harness.emitEvent("mentions.failed", { ...payload, gatewayInstanceId: "boot-old" });
     expect(showToast).not.toHaveBeenCalled();
@@ -482,7 +501,6 @@ describe("application mention Inbox", () => {
       expect(request).toHaveBeenCalledTimes(3);
       expect(request).toHaveBeenLastCalledWith("mentions.list", {});
 
-      // Resolve the old read only after reconnect, when its transport facts match again.
       stale.resolve(result(99, []));
       await flushMicrotasks();
       expect(capability.snapshot).toMatchObject({ phase: "loading", items: [mention] });

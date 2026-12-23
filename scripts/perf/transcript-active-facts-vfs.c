@@ -1,29 +1,29 @@
-/* SQLite VFS counters for the synthetic transcript-active-facts workload.
- * Build on macOS (no link to a second SQLite library):
- *   clang -O2 -Wall -Wextra -dynamiclib -I/opt/homebrew/opt/sqlite/include \
- *     scripts/perf/transcript-active-facts-vfs.c -o .local/active-facts/bufprobe.dylib
- * Linux: replace -dynamiclib with -shared -fPIC and use the SQLite header path.
- * Load with entrypoint sqlite3_bufprobe_init, or name the library bufprobe.
- *
- * Install only after maintenance lease/worker initialization. Run one serial
- * measurement at a time, and call buf696_restore() before owner cleanup. Loading
- * changes the process default VFS for subsequent connections; it does not wrap
- * connections already open. Keep the extension's control connection open while
- * measuring. The extension is process-lived so delayed native closes cannot call
- * unloaded VFS methods. Never load this tool in a serving Gateway.
- *
- * buf696_target(path, 1) optionally selects only that DB/WAL/journal and forces
- * xFetch misses, so a worker's configured mmap cannot bypass counted xRead calls.
- * Set it before opening measured connections, while no worker is reading. NULL/0
- * restores the original all-file/mmap behavior for subsequently opened files.
- * Atomic counters support read-worker threads; reset only between settled opens.
- *
- * buf696_reset() resets process-wide I/O and this connection's pager counters.
- * buf696_io() returns both as JSON; page_reads counts intersected 4 KiB page spans,
- * including repeated and short overflow-pointer reads. These are logical VFS
- * operations, not physical disk reads. Disable mmap and release SQLite's cache
- * in the caller; neither this probe nor the fixture generator evicts OS cache.
- */
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 #include <sqlite3ext.h>
 SQLITE_EXTENSION_INIT1
 #include <stdint.h>
@@ -47,7 +47,7 @@ typedef struct {
 } File;
 
 static sqlite3_vfs *under;
-static Io counters[4]; /* main, WAL, journal, other */
+static Io counters[4];
 static _Atomic int counting;
 static _Atomic int force_read;
 static char *target_path;
@@ -321,9 +321,9 @@ static void read_counters(sqlite3_context *context, int argc, sqlite3_value **ar
   sqlite3_result_text(context, sqlite3_str_finish(out), -1, sqlite3_free);
 }
 
-/* Configure only while no measured connection is active. The filename selection
- * is captured at open; it cannot change a connection already borrowed by a worker. */
-static void select_target(sqlite3_context *context, int argc, sqlite3_value **argv) {
+
+
+static void select_target_for_future_opens(sqlite3_context *context, int argc, sqlite3_value **argv) {
   (void)argc;
   const char *path = (const char *)sqlite3_value_text(argv[0]);
   char *selected = path ? sqlite3_mprintf("%s", path) : NULL;
@@ -372,6 +372,6 @@ int sqlite3_bufprobe_init(sqlite3 *db, char **error, const sqlite3_api_routines 
   if (result == SQLITE_OK) result = sqlite3_create_function(
     db, "buf696_io", 0, SQLITE_UTF8, NULL, read_counters, NULL, NULL);
   if (result == SQLITE_OK) result = sqlite3_create_function(
-    db, "buf696_target", 2, SQLITE_UTF8, NULL, select_target, NULL, NULL);
+    db, "buf696_target", 2, SQLITE_UTF8, NULL, select_target_for_future_opens, NULL, NULL);
   return result == SQLITE_OK ? SQLITE_OK_LOAD_PERMANENTLY : result;
 }

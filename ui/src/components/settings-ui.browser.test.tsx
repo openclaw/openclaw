@@ -59,7 +59,6 @@ it("keeps the native switch geometry and blocks activation while its initial rea
 
 it("animates Applying before lazy settings styles load", async () => {
   const container = document.createElement("div");
-  // Keep lazy route keyframes from masking a missing startup animation owner.
   const root = container.attachShadow({ mode: "open" });
   document.body.append(container);
   onTestFinished(() => container.remove());
@@ -161,7 +160,6 @@ function mountBusyControls() {
 
 const unavailable = (element: Element) => element.matches(':disabled, [aria-disabled="true"]');
 
-// Browsers move focus off a natively disabled element during a later rendering update.
 async function expectFocusKeptWhileBusy(control: HTMLElement) {
   await waitForSolid(() => expect(unavailable(control)).toBe(true));
   await nextFrame();

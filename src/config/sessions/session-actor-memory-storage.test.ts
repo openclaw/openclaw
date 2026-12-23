@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
-import { describe, expect, it, vi } from "vitest";
+import path from "node:path";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { onMaintenanceWorktreeArchive } from "../../sessions/session-lifecycle-events.js";
+import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import type { SessionActor, SessionActorStorage } from "./session-actor-contract.js";
 import { authority, memoryOwnerFixture } from "./session-actor-memory-family.test-support.js";
 import {
@@ -10,22 +13,20 @@ import {
 import type { SessionActorStorageWrites } from "./session-actor-storage-contract.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
-vi.mock("node:sqlite", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:sqlite")>()),
-  DatabaseSync: vi.fn(function () {
-    throw new Error("Memory storage opened SQLite");
-  }),
-}));
-vi.mock("node:worker_threads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:worker_threads")>()),
-  Worker: vi.fn(function () {
-    throw new Error("Memory storage allocated a worker");
-  }),
-}));
+const memoryIO = await vi.hoisted(
+  () => import("../../test-utils/memory-session-io-guard.test-support.js"),
+);
+vi.mock("node:sqlite", memoryIO.sqlite("Memory storage opened SQLite"));
+vi.mock("node:worker_threads", memoryIO.worker("Memory storage allocated a worker"));
 
 const sessionKey = "agent:main:dashboard:incognito-storage";
 const siblingKey = "agent:main:dashboard:incognito-sibling";
-const openFixture = memoryOwnerFixture({ agentId: "main", path: "/synthetic/incognito" });
+const stateDir = path.resolve("synthetic-archive-state");
+const storePath = resolveIncognitoOpenClawAgentSqlitePath({
+  agentId: "main",
+  env: { OPENCLAW_STATE_DIR: stateDir },
+});
+const openFixture = memoryOwnerFixture({ agentId: "main", path: storePath });
 
 function storage(actor: SessionActor): SessionActorStorage {
   assert(actor.storage, "Memory actor has no storage capability");
@@ -180,7 +181,7 @@ describe("actor-owned memory storage", () => {
           mutate(store, "session.transcript.appendMessage", {
             scope: {
               agentId: "main",
-              storePath: "/synthetic/incognito",
+              storePath,
               sessionKey,
               sessionId: expected.sessionId,
             },
@@ -188,7 +189,6 @@ describe("actor-owned memory storage", () => {
             cwd: "/synthetic",
           }),
         );
-        // Appends leave the entry unchanged; cleanup must inspect the current transcript.
         expect(await entry(store)).toEqual(expected);
       }
       await expectCommitted(
@@ -207,7 +207,16 @@ describe("actor-owned memory storage", () => {
   );
 
   it("archives a current entry without overwriting a newer entry from a stale plan", async () => {
-    const { actor, store } = await fixture(true);
+    const { actor, store } = await fixture();
+    await create(store, {
+      sessionId: "session-1",
+      updatedAt: 1,
+      worktree: { id: "checkout", repoRoot: "/synthetic/repo", branch: "task" },
+    });
+    const wake = vi.fn(() => true);
+    const other = vi.fn(() => true);
+    onTestFinished(onMaintenanceWorktreeArchive(stateDir, wake));
+    onTestFinished(onMaintenanceWorktreeArchive(path.resolve("other-archive-state"), other));
     const expected = await entry(store);
     assert(expected, "Expected seeded entry");
     await expectCommitted(patch(store, "Newer label"));
@@ -219,11 +228,28 @@ describe("actor-owned memory storage", () => {
     expect(actor.snapshot(authority)?.entry).toMatchObject({ label: "Newer label" });
     expect(actor.snapshot(authority)?.entry?.archivedAt).toBeUndefined();
     const current = (await entry(store))!;
+    const request = {
+      entries: [],
+      archives: [{ sessionKey, expected: current, entry: { ...current, archivedAt: 10 } }],
+    };
+    const rolledBack = await store.mutate(
+      { type: "session.lifecycle.reclaim", input: request },
+      authority,
+      {
+        beforeCommit() {
+          throw new Error("archive rollback");
+        },
+      },
+    );
+    expectRollback(rolledBack, { message: "archive rollback" });
+    expect(wake).not.toHaveBeenCalled();
     await expectCommitted(archive(store, current), {
       archivedSessionKeys: [sessionKey],
       beforeCount: 1,
       afterCount: 1,
     });
+    expect(wake).toHaveBeenCalledOnce();
+    expect(other).not.toHaveBeenCalled();
     expect(actor.snapshot(authority)?.entry).toMatchObject({
       label: "Newer label",
       archivedAt: 10,

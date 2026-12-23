@@ -18,46 +18,16 @@ extension OpenClawChatComposer {
         .accessibilityIdentifier("chat-attachment-picker")
         .disabled(!self.isAttachmentInputEnabled)
         #else
-        Menu {
-            Button {
-                self.photoPickerPresentation.wrappedValue = true
-            } label: {
-                chatActionLabel(Text("Photo Library"), systemImage: "photo.on.rectangle")
-            }
-            .disabled(!self.isAttachmentInputEnabled)
-
-            #if canImport(UIKit)
-            Button {
-                self.cameraPickerPresentation.wrappedValue = true
-            } label: {
-                chatActionLabel(Text("Camera"), systemImage: "camera")
-            }
-            .disabled(
-                !self.isAttachmentInputEnabled ||
-                    !UIImagePickerController.isSourceTypeAvailable(.camera))
-            #endif
-
-            Button {
-                self.fileImporterPresentation.wrappedValue = true
-            } label: {
-                chatActionLabel(Text("File"), systemImage: "folder")
-            }
-            .disabled(!self.isAttachmentInputEnabled)
-
-            Divider()
-            if self.viewModel.sessionBranches.count > 1 {
-                self.branchMenu
-            }
-            self.verbosityPicker
-                .disabled(!self.viewModel.composerVerboseMutationAvailable)
-            self.cleanComposerCapabilityItems
+        // The phone opens the "+" sheet (ChatComposerAddSheet).
+        Button {
+            self.openAddSheet()
         } label: {
             CompactChatAttachmentLabel()
         }
-        .help("Composer options")
-        .accessibilityLabel("Composer options")
+        .accessibilityLabel("Add")
         .accessibilityIdentifier("chat-attachment-picker")
         .buttonStyle(.plain)
+        // The shield beside it and the sheet read the same capabilities.
         .task(id: self.viewModel.composerCapabilityOwnerID) {
             await self.viewModel.loadComposerCapabilities()
         }
@@ -72,7 +42,11 @@ extension OpenClawChatComposer {
     }
 
     private func cleanPhoneEditor(expandedLayout expanded: Bool) -> some View {
-        CleanComposerPhoneLayout(expanded: expanded) {
+        CleanComposerPhoneLayout(
+            expanded: expanded,
+            trailingControlsSpanRow: !self.isDictatingInComposer && self.cleanUsesStackedControls &&
+                !self.viewModel.isWaitingForComposerModelName)
+        {
             // Open, the field hugs its lines so the layout can place them; closed, it takes the
             // controls' full height, which centers the line on them and keeps the whole pill tappable.
             self.editorOverlay
@@ -80,19 +54,67 @@ extension OpenClawChatComposer {
                 .contentShape(Rectangle())
                 .onTapGesture { self.focusDraft() }
             HStack(spacing: 0) {
-                if expanded {
-                    self.cleanLeadingControls
-                } else {
-                    self.cleanAttachmentMenu
+                if self.isDictatingInComposer {
+                    ChatDictationDiscardButton {
+                        ChatDictationActions.cancel(task: self.$dictationTask, control: self.dictationControl)
+                    }
+                } else if !self.viewModel.usesSuggestionComposer {
+                    if expanded { self.cleanLeadingControls } else { self.cleanAttachmentMenu }
                 }
             }
             HStack(spacing: 0) {
-                if expanded {
+                if self.isDictatingInComposer, let dictationControl = self.dictationControl {
+                    self.dictationTrailingControls(dictationControl)
+                } else if expanded {
                     self.cleanTrailingControls
                 } else {
                     self.cleanCaptureAndPrimaryControls
                 }
             }
+        }
+    }
+
+    /// A dictation started from this composer, from the tap until its words land in the field.
+    var isDictatingInComposer: Bool {
+        self.dictationTask != nil || self.dictationControl?.isActive == true
+    }
+
+    /// The words heard so far, shown after the draft in the field until dictation ends.
+    var dictationProvisionalText: String {
+        guard self.isDictatingInComposer, let dictationControl = self.dictationControl else { return "" }
+        return dictationControl.partialTranscript
+    }
+
+    /// The level, stop (keep the words) and send. Send stops first and goes once the final words arrive.
+    private func dictationTrailingControls(_ control: OpenClawChatDictationControl) -> some View {
+        HStack(spacing: 0) {
+            ChatDictationWaveform(phase: control.phase) { control.resolvedLevel }
+                .frame(maxWidth: .infinity)
+                .padding(.trailing, ChatDictationFooterMetrics.waveformTrailingGap)
+            ChatDictationFinishButton(phase: control.phase) {
+                control.finish()
+            }
+            ChatComposerPrimaryButton(
+                role: .send,
+                send: .init(
+                    isEnabled: !self.sendsAfterDictation && control.phase != .processing &&
+                        (self.viewModel.hasDraftToSend || !control.partialTranscript.isEmpty),
+                    isReplyRunning: false,
+                    keepsReply: true,
+                    fill: self.sendButtonFill,
+                    disabledFill: self.disabledSendButtonFill,
+                    ink: self.sendButtonForeground,
+                    borderOpacity: self.sendButtonBorderOpacity,
+                    queueModes: [],
+                    action: { _ in
+                        self.sendsAfterDictation = true
+                        control.finish()
+                    }),
+                stop: .init(canStop: false, isAborting: false, ink: .clear, action: {}),
+                talkControl: nil,
+                sessionKey: self.viewModel.sessionKey,
+                controlSize: self.cleanControlHeight,
+                visualSize: self.cleanIconControlSize)
         }
     }
     #endif
@@ -165,20 +187,25 @@ extension OpenClawChatComposer {
     var cleanTrailingControls: some View {
         #if os(iOS)
         // Larger accessibility text gets its own row; at standard sizes only the name truncates.
-        if self.dynamicTypeSize.isAccessibilitySize, !self.cleanShowsCameraFlip {
+        if self.cleanUsesStackedControls {
             self.cleanStackedControls
         } else {
-            self.cleanInlineControls(compactModel: false)
+            self.cleanInlineControls(compactModel: false, showsSessionSettings: true)
         }
         #else
         ViewThatFits(in: .horizontal) {
-            self.cleanInlineControls(compactModel: false)
-            self.cleanInlineControls(compactModel: true)
+            self.cleanInlineControls(compactModel: false, showsSessionSettings: true)
+            self.cleanInlineControls(compactModel: true, showsSessionSettings: true)
+            self.cleanInlineControls(compactModel: true, showsSessionSettings: false)
         }
         #endif
     }
 
     #if os(iOS)
+    private var cleanUsesStackedControls: Bool {
+        self.dynamicTypeSize.isAccessibilitySize && !self.cleanShowsCameraFlip
+    }
+
     private var cleanStackedControls: some View {
         VStack(alignment: .trailing, spacing: 0) {
             HStack(spacing: 0) {
@@ -194,17 +221,14 @@ extension OpenClawChatComposer {
     @ViewBuilder
     private var cleanPhoneModelControls: some View {
         // The cold catalog reveals the name and its options together; a cached choice is ready now.
-        if !self.viewModel.isWaitingForComposerModelName {
+        if !self.viewModel.usesSuggestionComposer, !self.viewModel.isWaitingForComposerModelName {
             self.cleanInlineModelPicker(compact: false)
                 .frame(maxWidth: .infinity, alignment: .trailing)
-            if self.viewModel.composerOffersEffortChoices {
-                self.cleanInlineEffortMenu.fixedSize(horizontal: true, vertical: false)
-            }
         }
     }
     #endif
 
-    private func cleanInlineControls(compactModel: Bool) -> some View {
+    private func cleanInlineControls(compactModel: Bool, showsSessionSettings: Bool) -> some View {
         // Each control owns its visual padding and touch target; only the model name can compress.
         HStack(spacing: 0) {
             #if !os(iOS)
@@ -214,10 +238,12 @@ extension OpenClawChatComposer {
             #if os(iOS)
             if !self.cleanShowsCameraFlip { self.cleanPhoneModelControls }
             #elseif os(macOS)
-            self.cleanInlineModelPicker(compact: compactModel)
-            self.cleanInlineEffortMenu
+            if showsSessionSettings {
+                self.cleanInlineModelPicker(compact: compactModel)
+                self.cleanInlineEffortMenu
+            }
             #else
-            if !self.cleanShowsCameraFlip {
+            if showsSessionSettings, !self.cleanShowsCameraFlip {
                 self.cleanInlineModelPicker(compact: compactModel)
                 self.cleanInlineEffortMenu.padding(.trailing, -CleanChatComposerMetrics.effortTrailingPadding)
             }
@@ -234,7 +260,8 @@ extension OpenClawChatComposer {
         }
         .accessibilityLabel("Model")
         .accessibilityValue(self.viewModel.composerInlineModelLabel)
-        .accessibilityHint(self.cleanInlineModelDisabledHint ?? "")
+        .accessibilityHint(self.cleanInlineModelDisabledHint ?? (self.viewModel.composerOffersEffortChoices
+                ? self.viewModel.composerPhoneEffortLabel : ""))
         .accessibilityIdentifier("chat-composer-inline-model")
         #else
         Menu {
@@ -331,10 +358,12 @@ extension OpenClawChatComposer {
         .frame(width: compact ? 104 : 160, height: self.cleanControlHeight)
         .contentShape(Rectangle())
         #elseif os(iOS)
-        // Always the name, never an icon: it hugs short names and truncates long ones.
-        CleanComposerModelChipLabel(name: self.viewModel.composerInlineModelLabel) {
-            self.cleanPhoneMenuChevron
-        }
+        CleanComposerModelChipLabel(
+            name: self.viewModel.composerInlineModelChipName,
+            markAsset: self.viewModel.composerInlineModelMarkAsset,
+            effort: self.viewModel.showsThinkingPicker ? self.viewModel.phoneEffortLevel : nil,
+            speed: self.viewModel.selectedModelSupportsFastMode
+                ? ChatSpeedBolt(rawValue: self.viewModel.composerSpeedSelection) : nil)
         #else
         if compact || self.dynamicTypeSize.isAccessibilitySize {
             Image(systemName: "cpu")
@@ -361,15 +390,7 @@ extension OpenClawChatComposer {
         #endif
     }
 
-    #if os(iOS)
-    private var cleanPhoneMenuChevron: some View {
-        Image(systemName: "chevron.down")
-            .font(OpenClawChatTypography.composerChevronGlyph)
-            .opacity(0.8)
-            .accessibilityHidden(true)
-    }
-    #endif
-
+    #if !os(iOS)
     private var cleanInlineEffortMenu: some View {
         #if os(macOS)
         OpenClawChatEffortControl(
@@ -394,32 +415,6 @@ extension OpenClawChatComposer {
             .help(self.cleanInlineEffortDisabledHint ?? self.viewModel.composerInlineEffortLabel)
             .accessibilityHint(self.cleanInlineEffortDisabledHint ?? "")
             .fixedSize()
-        #elseif os(iOS)
-        // The phone opens the effort bar over the composer (ChatEffortBar). The chip always opens it; while
-        // the bar's controls are locked it says why. A model with nothing to choose has no chip.
-        ChatComposerPanelButton(panel: .effort, isFocused: self.isFocused) {
-            HStack(spacing: 3) {
-                CleanChatEffortGauge(
-                    angle: self.viewModel.composerInlineEffortAngle,
-                    fastModeEnabled: self.viewModel.fastModeIsEnabled,
-                    accentProgress: self.viewModel.thinkingLevel == "ultra",
-                    width: CleanChatComposerMetrics.effortGaugeWidth,
-                    ink: CleanChatComposerMetrics.footerInk,
-                    needleInk: CleanChatComposerMetrics.footerStrongInk)
-                self.cleanPhoneMenuChevron
-            }
-            .foregroundStyle(CleanChatComposerMetrics.footerInk)
-            .padding(.leading, 7)
-            // Keep the glyphs trailing, but give the gauge its own full hit target before the mic.
-            .frame(minWidth: CleanChatComposerMetrics.controlTouchSize, alignment: .trailing)
-            .frame(height: self.cleanControlHeight)
-            .contentShape(Rectangle())
-        }
-        // A model with speed options and no levels: the bar shows only Speed, and so does the chip.
-        .accessibilityLabel(self.viewModel.showsThinkingPicker ? "Effort" : "Speed")
-        .accessibilityValue(self.viewModel.composerPhoneEffortLabel)
-        .accessibilityHint(self.cleanInlineEffortDisabledHint ?? "")
-        .accessibilityIdentifier("chat-composer-inline-effort")
         #else
         Menu {
             if self.viewModel.showsThinkingPicker {
@@ -431,7 +426,7 @@ extension OpenClawChatComposer {
         } label: {
             CleanChatEffortGauge(
                 angle: self.viewModel.composerInlineEffortAngle,
-                fastModeEnabled: self.viewModel.fastModeIsEnabled,
+                speedBolt: self.viewModel.fastModeIsEnabled ? .fast : nil,
                 accentProgress: self.viewModel.thinkingLevel == "ultra",
                 width: 20,
                 ink: .secondary,
@@ -454,13 +449,41 @@ extension OpenClawChatComposer {
         .accessibilityIdentifier("chat-composer-inline-effort")
         #endif
     }
+    #endif
 
-    /// Keep recovery visible when authentication blocks send or capture UI replaces the model menu.
+    var modelSignInButton: some View {
+        #if os(iOS)
+        // The phone signs in on the model sheet's Provider accounts page.
+        Button {
+            self.composerPanels?.openAccounts()
+        } label: {
+            Text(self.viewModel.selectedModelUnavailableReason == .authFailed
+                ? String(localized: "Sign in again")
+                : String(localized: "Sign in"))
+                .font(OpenClawChatTypography.caption)
+        }
+        .accessibilityIdentifier("chat-model-sign-in")
+        #else
+        Button {
+            self.performModelSignInAction(.open)
+        } label: {
+            HStack(spacing: 6) {
+                if self.modelSignInAction == .open {
+                    ProgressView().controlSize(.small)
+                }
+                Text("Model sign-in").font(OpenClawChatTypography.caption)
+            }
+        }
+        .disabled(self.modelSignInAction != nil)
+        .accessibilityIdentifier("chat-model-sign-in")
+        #endif
+    }
+
+    /// The model chip opens sign-in itself when authentication blocks send. On the phone's clean composer the
+    /// status strip says so with Sign in, also while Talk or voice-note capture hides the chip, so no row.
     var showsModelSignInRow: Bool {
         #if os(iOS)
-        guard self.composerChrome == .clean else { return true }
-        return self.viewModel.composerModelAvailabilityMessage != nil || self.cleanShowsCameraFlip ||
-            self.voiceNoteControl?.recorder.isRecording == true
+        self.composerChrome != .clean
         #else
         !self.usesDesktopModelMenu
         #endif
@@ -483,22 +506,17 @@ extension OpenClawChatComposer {
         return nil
     }
 
+    #if !os(iOS)
     private var cleanInlineEffortDisabledHint: String? {
-        #if os(iOS)
-        // The same words the effort bar shows under its locked controls.
-        if let reason = self.viewModel.composerPhoneEffortLockReason {
-            return reason
-        }
-        #else
         if !self.viewModel.composerEffortMutationAvailable {
             return String(localized: "Thinking and Fast controls require operator.write or operator.admin access.")
         }
         if self.viewModel.isUpdatingSessionSettings {
             return String(localized: "Saving session settings…")
         }
-        #endif
         return nil
     }
+    #endif
 
     /// Send/Talk observes the draft independently of the expensive model menu.
     var cleanCaptureAndPrimaryControls: some View {
@@ -545,6 +563,24 @@ extension OpenClawChatComposer {
                 visualSize: self.cleanIconControlSize)
         }
 
+        #if !os(iOS)
+        if let talkControl,
+           Self.showsSeparateActiveTalkControl(
+               isTalkEnabled: talkControl.isEnabled,
+               hasDraftToSend: self.viewModel.hasDraftToSend,
+               hasBlockingRunActivity: self.viewModel.hasBlockingRunActivity,
+               isLocalVoiceCaptureActive: self.isLocalVoiceCaptureActive)
+        {
+            ChatTalkButton(
+                control: talkControl,
+                sessionKey: self.viewModel.sessionKey,
+                helpText: self.talkHelpText(talkControl),
+                style: .compact(
+                    controlHeight: self.cleanControlHeight,
+                    iconControlSize: self.cleanIconControlSize))
+        }
+        #endif
+
         self.cleanTrailingControl
     }
 
@@ -555,33 +591,60 @@ extension OpenClawChatComposer {
 }
 
 #if os(iOS)
-/// The model chip's label: the name and a chevron. The shield's 44 pt target already leaves visible
-/// space before the name, so the chip pads only toward the effort gauge. Only the name truncates.
-private struct CleanComposerModelChipLabel<Chevron: View>: View {
+private struct CleanComposerModelChipLabel: View {
     let name: String
-    @ViewBuilder let chevron: () -> Chevron
-    /// Leaves room for an identifiable prefix, the ellipsis and the chevron at the default text size.
+    let markAsset: String?
+    let effort: String?
+    let speed: ChatSpeedBolt?
     @ScaledMetric(relativeTo: .callout) private var minimumWidth: CGFloat = 64
+    /// One point under the name's size, like the Control UI's trigger mark beside its label.
+    @ScaledMetric(relativeTo: .callout) private var markSize: CGFloat = 14
+    @ScaledMetric(relativeTo: .callout) private var markGap: CGFloat = 5
 
     var body: some View {
         HStack(spacing: 3) {
-            // One point under the other composer labels, so the name sits back next to the draft.
-            Text(self.name)
-                .font(OpenClawChatTypography.body(size: 15, weight: .medium, relativeTo: .callout))
-                .lineLimit(1)
-                .truncationMode(.tail)
-            self.chevron().fixedSize()
+            HStack(spacing: self.markGap) {
+                if let markAsset {
+                    // Ink like the name: the chat composer keeps brand color out of its chrome.
+                    Image(markAsset)
+                        .renderingMode(.template)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: self.markSize, height: self.markSize)
+                        .accessibilityHidden(true)
+                }
+                // One point under the other composer labels, so the name sits back next to the draft.
+                Text(self.name)
+                    .font(OpenClawChatTypography.body(size: 15, weight: .medium, relativeTo: .callout))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            if let effort {
+                Text(verbatim: effort)
+                    .font(OpenClawChatTypography.body(size: 15, weight: .regular, relativeTo: .callout))
+                    .foregroundStyle(OpenClawChatTheme.muted)
+                    .lineLimit(1)
+                    .layoutPriority(1)
+            }
+            if let speed {
+                speed.image.resizable().scaledToFit()
+                    .frame(width: self.markSize, height: self.markSize)
+                    .accessibilityHidden(true)
+            }
         }
         .foregroundStyle(CleanChatComposerMetrics.footerInk)
         .padding(.trailing, 1)
-        .frame(minWidth: self.minimumWidth, minHeight: CleanChatComposerMetrics.controlTouchSize)
+        .frame(
+            minWidth: self.minimumWidth + (self.markAsset == nil ? 0 : self.markSize + self.markGap),
+            minHeight: CleanChatComposerMetrics.controlTouchSize)
         .contentShape(Rectangle())
     }
 }
 
 /// Lay out the same text view across focus changes so its responder, selection, and draft survive.
-private struct CleanComposerPhoneLayout: Layout {
+struct CleanComposerPhoneLayout: Layout {
     let expanded: Bool
+    let trailingControlsSpanRow: Bool
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
         let width = proposal.width ?? 320
@@ -618,10 +681,17 @@ private struct CleanComposerPhoneLayout: Layout {
         let top = self.expanded ? CleanChatComposerMetrics.expandedEditorTopInset : trailingEdge
         let leading = subviews[1].sizeThatFits(.unspecified)
         // The label can truncate up to the shield's target, never into it.
-        let trailingWidth = max(0, width - leadingEdge - trailingEdge - leading.width)
-        let trailing = subviews[2].sizeThatFits(ProposedViewSize(
+        let leadingWidth = self.trailingControlsSpanRow ? 0 : leading.width
+        let trailingWidth = max(0, width - leadingEdge - trailingEdge - leadingWidth)
+        var trailing = subviews[2].sizeThatFits(ProposedViewSize(
             width: self.expanded ? trailingWidth : nil, height: nil))
-        let fieldX = self.expanded ? CleanChatComposerMetrics.editorInlineInset : leadingEdge + leading.width
+        if self.expanded, !self.trailingControlsSpanRow, trailing.height > leading.height * 1.5 {
+            // Wrapped to two rows (large text): the model row sits above the shield, so it can span the row.
+            trailing = subviews[2].sizeThatFits(ProposedViewSize(
+                width: max(0, width - leadingEdge - trailingEdge), height: nil))
+        }
+        let fieldX = self.expanded || leading.width == 0 ? CleanChatComposerMetrics.editorInlineInset :
+            leadingEdge + leading.width
         let fieldEnd = self.expanded ? width - fieldX : width - trailingEdge - trailing.width - gap
         let fieldWidth = max(0, fieldEnd - fieldX)
         let field = subviews[0].sizeThatFits(ProposedViewSize(width: fieldWidth, height: nil))
@@ -654,23 +724,14 @@ struct SlashPanelHeightKey: PreferenceKey {
     }
 }
 
-struct ChatNewSessionSlashOption: View {
-    let optionsPresented: Binding<Bool>
-    let dismissInput: () -> Void
-
-    var body: some View {
-        Divider()
-        Button {
-            self.optionsPresented.wrappedValue = true
-            self.dismissInput()
-        } label: {
-            Label("New session options…", systemImage: "slider.horizontal.3")
-                .font(OpenClawChatTypography.footnoteSemiBold)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .padding(.horizontal, 14)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("chat-new-session-options")
+extension View {
+    /// The card that lists suggestions right above the composer: "/" commands and "@" people.
+    func chatComposerSuggestionSurface() -> some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        return self
+            .background(.regularMaterial, in: shape)
+            .overlay(shape.strokeBorder(Color.secondary.opacity(0.15), lineWidth: 0.5))
+            .clipShape(shape)
+            .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
     }
 }

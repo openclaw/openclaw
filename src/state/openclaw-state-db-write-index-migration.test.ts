@@ -25,7 +25,6 @@ import {
 import { withStateMigrationBackupForTest as withBackup } from "./openclaw-state-schema.test-support.js";
 import { assertSqliteMigrationScopePreserved as assertScope } from "./sqlite-migration-scope.test-support.js";
 
-// v25 changed metadata; v26 changed only this table's physical layout.
 const legacySchema = stateV24Schema().replace(
   /(CREATE TABLE IF NOT EXISTS session_state_heads \([\s\S]*?\n\) STRICT);/u,
   "$1, WITHOUT ROWID;",

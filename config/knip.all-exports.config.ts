@@ -51,12 +51,17 @@ const ROOT_TEST_ENTRY_GLOBS = [
   "src/**/*.{test,spec}.{js,mjs,cjs,ts,tsx,mts,cts}!",
   "scripts/**/*.{test,spec}.{js,mjs,cjs,ts,tsx,mts,cts}!",
   "test/**/*.{test,spec}.{js,mjs,cjs,ts,tsx,mts,cts}!",
+  "test/e2e/bombadil/notifications.ts!",
+  "test/e2e/bombadil/no-internal-ids.js!",
+  "test/e2e/qa-lab/plugins/whatsapp-contact-followups.proof.mjs!",
+  "test/e2e/qa-lab/plugins/zalouser-blockquote.gateway-proof.ts!",
   // The isolated live steering launcher is invoked directly by its documented command.
   "test/helpers/run-quiet-steering-live.mts!",
   // The PR artifact Vitest suite launches this standalone Node regression by path.
   "test/scripts/pr-review-artifacts.node.mjs!",
   // The PR cache suite launches this standalone Node regression by path.
   "test/scripts/pr-cache-deferral.node.mjs!",
+  "test/scripts/pr-baseline-input.node.mjs!",
   // Compiler tests launch these dependency-hook fixtures by exact path.
   "test/scripts/fixtures/vitest-worker-build-identity.cjs!",
   "test/scripts/fixtures/vitest-worker-scheduling.cjs!",
@@ -83,6 +88,8 @@ const ROOT_TEST_ENTRY_GLOBS = [
   "src/plugins/plugin-module-generation.bun.test-support.ts!",
   // The deprecated-import test launches this isolated SDK caller by path.
   "src/plugins/plugin-sdk-deprecated-member.test-support.ts!",
+  "src/infra/process-clock.bun.test-support.ts!",
+  "src/infra/sqlite-source-fence.bun.test-support.ts!",
   // The existing-store Bun regression launches this source fixture directly by path.
   "src/infra/sqlite-existing-database.bun.test-support.ts!",
   // The prepared-workspace test preloads this helper in its Node child and workers.
@@ -93,8 +100,11 @@ const ROOT_TEST_ENTRY_GLOBS = [
   "src/infra/exec-host.native.test-support.ts!",
   // The authority retention test launches this isolated V8 heap proof by path.
   "src/agents/harness/tool-authority.runtime.retention.test-support.ts!",
+  "src/plugins/agent-event-observer.retention.test-support.ts!",
   // The hook retention test launches this native-ESM child through resolveRuntimeWorkerUrl.
   "src/gateway/hooks-mapping.retention.test-support.ts!",
+  // The receipt retention test launches this heap snapshot probe through resolveRuntimeWorkerUrl.
+  "src/config/sessions/session-actor-receipt.retention.test-support.ts!",
   // Spawned through resolveRuntimeWorkerUrl by installed-skill-retention.test.ts.
   "src/agents/installed-skill-retention.test-support.ts!",
   // Generated handoff preload and resolver shims import this helper by URL.
@@ -103,6 +113,9 @@ const ROOT_TEST_ENTRY_GLOBS = [
   "test/helpers/openclaw-test-instance.cli.test-support.mjs!",
   // The public QA Gateway child launches this transport proxy by path.
   "test/fixtures/qa-gateway-rpc-proxy.mjs!",
+  // The memory upgrade test preloads the offline guard and launches the fixture server by path.
+  "test/fixtures/llama-cpp-upgrade/offline.mjs!",
+  "test/fixtures/llama-cpp-upgrade/server.mjs!",
   // Prior-release fixture generation invokes this CLI from the selected release checkout.
   "test/fixtures/state-corpus/generate.mjs!",
   // Gateway upgrade tests copy these installed plugins with their manifest-declared entries.
@@ -126,6 +139,7 @@ const ROOT_TEST_ENTRY_GLOBS = [
   "test/e2e/qa-lab/runtime/agent-bundle-mcp-tools-docker-client.ts!",
   "test/e2e/qa-lab/runtime/docker-e2e-lane.ts!",
   "test/e2e/qa-lab/runtime/mcp-channels-docker-client.ts!",
+  "test/e2e/qa-lab/runtime/release-doctor-migration.ts!",
   // The Gateway/node MCP parity tests spawn this transport fixture by path.
   "test/e2e/qa-lab/runtime/gateway-node-mcp.fixture.mjs!",
   // The Codex isolated-completion adapter test spawns this stdio app-server by path.
@@ -156,14 +170,18 @@ const ROOT_TEST_ENTRY_GLOBS = [
   // Invoked directly by the Docker image-auth scenario.
   "test/e2e/qa-lab/runtime/openai-image-auth-docker-client.ts!",
   "test/e2e/qa-lab/runtime/system-agent-first-run-docker-client.ts!",
+  // The Google Ultra live QA helper launches this isolated OAuth probe by path.
+  "scripts/qa/google-ultra-oauth-worker.ts!",
   // QA scenario YAML dispatches these scripts/tests by path rather than import.
   ...QA_SCENARIO_EXECUTION_ENTRIES,
+  // The channel video transcript test loads this plugin by directory.
+  "test/e2e/qa-lab/runtime/fixtures/channel-video-ingress/index.ts!",
   // The Voice Call QA scenario loads this fixture through a generated plugin directory.
   "test/e2e/qa-lab/runtime/fixtures/voice-call-runtime-plugin/index.js!",
   // The topology analyzer owns these as an intentionally self-contained graph.
   "test/fixtures/ts-topology/basic/**/*.{js,mjs,cjs,ts,tsx,mts,cts}!",
   // The focused Oxlint test invokes these deliberate violations by path.
-  "test/fixtures/oxlint-boundary-guards/*.ts!",
+  "test/fixtures/oxlint-boundary-guards/**/*.ts!",
   // The boundary test passes these files to Oxlint by path; remove with those cases.
   "test/fixtures/forced-process-exit.test-support.cjs!",
   "test/fixtures/oxlint-boundary-guards/forced-process-exit-violation.cjs!",
@@ -258,6 +276,8 @@ const workspaces = Object.fromEntries(
                     "test-fixtures/*/index.js!",
                     // The lifecycle test spawns this suite fixture as a separate Node process.
                     "src/suite-process-lifecycle.test-support.ts!",
+                    // The Google plan scenario passes this fixture through runtimePreloads.
+                    "src/test-support/google-ultra/google-plan-preload.mjs!",
                   ]
                 : []),
             ]),

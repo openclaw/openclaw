@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { useSubagentControlFixture } from "./subagent-control.test-support.js";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -48,7 +47,7 @@ const writeSession = (runId: string, sessionKey: string, agentId = "main") =>
 const registerRun = (
   runId: string,
   childSessionKey: string,
-  requesterSessionKey = owner,
+  requesterSessionKey: string,
   overrides: Partial<Parameters<typeof registerSubagentRun>[0]> = {},
 ) =>
   records.register(runId, undefined, {
@@ -60,6 +59,91 @@ const registerRun = (
     collect: true,
     ...overrides,
   });
+
+it.each([0, 20_000])(
+  "stops a live tree without visiting %i unrelated terminal runs",
+  async (history) => {
+    const tree = [
+      ["root", owner],
+      ["branch", "agent:main:subagent:root"],
+      ["sibling", "agent:main:subagent:root"],
+      ["nested", "agent:main:subagent:branch"],
+      ["leaf", "agent:main:subagent:nested"],
+    ] as const;
+    for (const [id, parent] of tree) {
+      const key = `agent:main:subagent:${id}`;
+      await writeSession(id, key);
+      await registerRun(id, key, parent, { queued: true });
+    }
+    const lateKey = "agent:main:subagent:late";
+    await writeSession("late", lateKey);
+    const root = subagentRuns.get("root")!;
+    for (let i = 0; i < history; i++) {
+      const runId = `unrelated-${i}`;
+      subagentRuns.set(runId, {
+        runId,
+        childSessionKey: `agent:main:subagent:${runId}`,
+        requesterSessionKey: "agent:main:history",
+        requesterAgentId: "main",
+        requesterDisplayKey: "Synthetic history",
+        task: "Completed synthetic work",
+        cleanup: "keep",
+        createdAt: 1,
+        execution: { status: "terminal", startedAt: 1, endedAt: 2 },
+      });
+    }
+    const visit = { enumerated: 0, fetched: 0, unrelated: 0 };
+    const values = subagentRuns.values.bind(subagentRuns);
+    const entries = subagentRuns.entries.bind(subagentRuns);
+    const get = subagentRuns.get.bind(subagentRuns);
+    function count(runId: string, kind: "enumerated" | "fetched") {
+      visit[kind]++;
+      if (runId.startsWith("unrelated-")) {
+        visit.unrelated++;
+      }
+    }
+    const counters = [
+      vi.spyOn(subagentRuns, "values").mockImplementation(function* () {
+        for (const row of values()) {
+          count(row.runId, "enumerated");
+          yield row;
+        }
+        return undefined;
+      }),
+      vi.spyOn(subagentRuns, Symbol.iterator).mockImplementation(function* () {
+        for (const row of entries()) {
+          count(row[0], "enumerated");
+          yield row;
+        }
+        return undefined;
+      }),
+      vi.spyOn(subagentRuns, "get").mockImplementation((id) => {
+        const row = get(id);
+        if (row) {
+          count(id, "fetched");
+        }
+        return row;
+      }),
+    ];
+    const result = await killAllControlledSubagentRuns({
+      cfg: getRuntimeConfig(),
+      controller,
+      runs: [root],
+      beforeKill: async () => {
+        await registerRun("late", lateKey, "agent:main:subagent:leaf", { queued: true });
+        return true;
+      },
+    }).finally(() => {
+      counters.forEach((counter) => counter.mockRestore());
+    });
+    const labels = ["root", "branch", "nested", "leaf", "late", "sibling"];
+    expect(result).toMatchObject({ status: "ok", killed: labels.length, labels });
+    for (const id of labels) {
+      expect(subagentRuns.get(id)?.endedReason).toBe(SUBAGENT_ENDED_REASON_KILLED);
+    }
+    expect(visit).toMatchObject({ enumerated: 0, unrelated: 0 });
+  },
+);
 
 it.for(["complete", "reject undefined", "native failure"] as const)(
   "coalesces or retires refresh batches in the enclosing scope before %s",
@@ -407,7 +491,6 @@ it.each([
       expect(interruptD, "D remains admitted while A drains").not.toHaveBeenCalled();
       expect(d.execution.status).toBe("running");
       expect(subagentRuns.has("g")).toBe(false);
-      // D, not the interrupted ancestor A, owns this accepted late registration.
       await admissionD.run(async () => {
         await registerRun("g", gKey, dKey, { queued: true });
         enqueueControlRun("late-refresh", "g", ["d"], startG, {
@@ -420,8 +503,6 @@ it.each([
       if (phase === "later sibling drain") {
         await awaitProgress(healthyEntered.promise, "healthy sibling interruption");
         await awaitProgress(grandchildCancelled.promise, "grandchild cancellation publication");
-        // Publication precedes G's abort-marker write. Join its mutation from
-        // outside the observer's reentrant context before arming the next fault.
         await runSessionMutation({
           scope: storePath,
           identities: [gKey, "g-session"],

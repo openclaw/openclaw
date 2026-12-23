@@ -1,12 +1,18 @@
 {
   "id": "opencode-go",
   "categories": ["models"],
+  "homepage": "https://opencode.ai/console/go",
+  "privacyPolicyUrl": "https://opencode.ai/legal/privacy-policy",
+  "termsOfServiceUrl": "https://opencode.ai/legal/terms-of-service",
   "activation": {
     "onStartup": false
   },
   "providerCatalogEntry": "./provider-discovery.ts",
   "enabledByDefault": true,
   "providers": ["opencode-go"],
+  "providerNames": {
+    "opencode-go": "OpenCode Go"
+  },
   "providerEndpoints": [
     {
       "endpointClass": "opencode-go-native",

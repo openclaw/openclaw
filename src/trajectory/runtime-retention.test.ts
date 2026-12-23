@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -9,28 +10,40 @@ import type {
 } from "../state/openclaw-agent-execution-contract.js";
 import type { OpenClawStateDatabaseAsyncResource } from "../state/openclaw-state-db-async-lifecycle.js";
 import type { OpenClawStateReadContext } from "../state/openclaw-state-worker-context.js";
-import { scheduleSqliteTrajectoryRuntimeRetention } from "./runtime-retention.js";
+import {
+  recordTrajectoryArchiveAcknowledgement,
+  scheduleSqliteTrajectoryRuntimeRetention,
+} from "./runtime-retention.js";
 
 const fixture = vi.hoisted(() => {
   const agents: OpenClawAgentDatabaseAsyncResource[] = [];
   const roots: OpenClawStateDatabaseAsyncResource[] = [];
-  const readerFailure = new Error("synthetic reader close failure");
   const executionFailure = new Error("synthetic execution release failure");
   return {
     agents,
     roots,
-    readerFailure,
     executionFailure,
+    warn: vi.fn<(message: string) => void>(),
     unregisterAgent: vi.fn(),
     unregisterRoot: vi.fn(),
-    write: vi.fn<() => Promise<unknown>>(),
-    read: vi.fn(),
-    releaseReader: vi.fn<() => void>(() => {
-      throw readerFailure;
-    }),
+    maintain: vi.fn(),
     releaseExecution: vi.fn<() => Promise<void>>(async () => {
       throw executionFailure;
     }),
+  };
+});
+
+// mock-isolation: Control sweep outcomes without opening session logs or starting database workers.
+vi.mock("./runtime-log-store.js", () => ({ maintainTrajectoryLogs: fixture.maintain }));
+
+vi.mock("../logging/subsystem.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../logging/subsystem.js")>();
+  return {
+    ...actual,
+    createSubsystemLogger: (name: string) => {
+      const logger = actual.createSubsystemLogger(name);
+      return name === "trajectory" ? { ...logger, warn: fixture.warn } : logger;
+    },
   };
 });
 
@@ -55,6 +68,7 @@ vi.mock("../state/openclaw-state-worker-context.js", () => ({
       databasePath: pathname,
       coordinationKey: pathname,
       identity: { key: `path:${pathname}`, canonicalPath: pathname },
+      isCurrent: () => true,
       assertCurrent() {},
     },
     assertPublicationCurrent() {},
@@ -62,23 +76,6 @@ vi.mock("../state/openclaw-state-worker-context.js", () => ({
     existingSchemaPath: undefined,
     runInCapturedSchemaScope: undefined,
   }),
-}));
-// mock-isolation: Cleanup is tested without initializing the shared maintenance worker lane.
-vi.mock("../config/sessions/session-transcript-worker-resources.js", () => ({
-  sessionStoreLane: {},
-}));
-// mock-isolation: Control read results and cleanup without starting maintenance workers.
-vi.mock("../config/sessions/session-transcript-worker-runtime.js", () => ({
-  retainSessionHistoryWorkerDatabase: () => ({
-    owner: {
-      readTrajectoryRetention: fixture.read,
-    },
-    release: fixture.releaseReader,
-  }),
-}));
-// mock-isolation: Exercise scheduling against worker outcomes without a live writer broker.
-vi.mock("../state/openclaw-agent-write-admission.js", () => ({
-  runOpenClawAgentWorkerWrite: () => fixture.write(),
 }));
 // mock-isolation: Native execution is never admitted; only its cleanup result is injected.
 vi.mock("../state/openclaw-agent-execution.js", () => ({
@@ -112,16 +109,11 @@ beforeEach(() => {
   vi.clearAllMocks();
   fixture.agents.length = 0;
   fixture.roots.length = 0;
-  fixture.read.mockReset();
-  fixture.write.mockReset();
-  fixture.releaseReader.mockImplementation(() => {
-    throw fixture.readerFailure;
-  });
+  fixture.maintain.mockReset();
   fixture.releaseExecution.mockImplementation(async () => {
     throw fixture.executionFailure;
   });
 });
-afterEach(() => vi.useRealTimers());
 
 function createRequest(directory: string) {
   const pathname = path.join(directory, "agent.sqlite");
@@ -133,73 +125,141 @@ function createRequest(directory: string) {
   return {
     identity,
     options: { agentId: "main", path: pathname, env: { OPENCLAW_STATE_DIR: directory } },
-    input: { sessionId: "current" },
+    sessionId: "current",
+    readRetentionPolicy: () => ({}),
     assertCurrent() {},
   };
 }
 
 it("retains failed cleanup custody and exposes the original failure to lifecycle joiners", async () => {
   const request = createRequest(tempDirs.make("trajectory-retention-cleanup-"));
-  const pending = scheduleSqliteTrajectoryRuntimeRetention(request);
+  const turn = new AsyncLocalStorage<string>();
+  const warnings: Array<{ message: string; owner: string | undefined }> = [];
+  fixture.warn.mockImplementationOnce((message) => {
+    warnings.push({ message, owner: turn.getStore() });
+  });
+  const pending = turn.run("appending turn", () =>
+    scheduleSqliteTrajectoryRuntimeRetention(request),
+  );
   assert(pending);
   const agent = fixture.agents[0];
   const root = fixture.roots[0];
   assert(agent && root);
-  // Revocation cancels the owned immediate before it can admit native work.
   const closing = agent.close();
   const outcomes = await Promise.allSettled([pending, closing]);
   const original = outcomes[0];
   const joined = outcomes[1];
   assert(original?.status === "rejected" && joined?.status === "rejected");
-  expect(original.reason).toMatchObject({
-    errors: [fixture.readerFailure, fixture.executionFailure],
-  });
+  expect(original.reason).toBe(fixture.executionFailure);
   expect(joined.reason).toBe(original.reason);
+  expect(warnings).toEqual([
+    {
+      message: `Trajectory retention cleanup failed: ${String(original.reason)}`,
+      owner: undefined,
+    },
+  ]);
   await expect(root.close()).rejects.toBe(original.reason);
   expect(scheduleSqliteTrajectoryRuntimeRetention(request)).toBe(pending);
-  expect(fixture.releaseReader).toHaveBeenCalledOnce();
   expect(fixture.releaseExecution).toHaveBeenCalledOnce();
   expect(fixture.unregisterAgent).not.toHaveBeenCalled();
   expect(fixture.unregisterRoot).not.toHaveBeenCalled();
 });
 
-it.each(["refresh", "error"] as const)(
-  "coalesces appends and defers an interrupted sweep until the next interval (%s)",
-  async (outcome) => {
-    const request = createRequest(tempDirs.make("trajectory-retention-cadence-"));
-    const now = Date.parse("2026-07-26T00:00:00Z");
-    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
-    fixture.releaseReader.mockImplementation(() => {});
+it.each([
+  { outcome: "success", guard: false, backoff: 3_600_000 },
+  { outcome: "error", guard: false, backoff: 3_600_000 },
+  { outcome: "error", guard: true, backoff: 60_000 },
+  { outcome: "refresh", guard: false, backoff: 60_000 },
+])(
+  "coalesces log sweeps and retries after $backoff ms ($outcome, guard $guard)",
+  async ({ outcome, guard, backoff }) => {
+    const request = {
+      ...createRequest(tempDirs.make("trajectory-retention-cadence-")),
+      readRetentionPolicy: () => ({ trajectoryArchiveGuard: guard }),
+    };
+    const now = Date.now();
+    using clock = vi.spyOn(Date, "now").mockReturnValue(now);
     fixture.releaseExecution.mockResolvedValue(undefined);
-    fixture.read.mockResolvedValue({ runs: [], sessionId: "current", cutoff: 0, maxBytes: 1 });
-    const interrupted = { complete: false, refresh: true };
-    fixture.write.mockResolvedValueOnce("sweep");
-    if (outcome === "refresh") {
-      fixture.write.mockResolvedValueOnce(interrupted);
-    } else {
-      fixture.write.mockRejectedValueOnce(new Error("synthetic retention failure"));
+    fixture.maintain.mockResolvedValue({
+      status: { acknowledgedThrough: 0, backfillComplete: true },
+      deleted: 0,
+      deletedBytes: 0,
+      refresh: outcome === "refresh",
+    });
+    if (outcome === "error") {
+      fixture.maintain.mockRejectedValueOnce(new Error("interrupted maintenance"));
     }
-    try {
-      const pending = scheduleSqliteTrajectoryRuntimeRetention(request);
-      expect(pending).toBeDefined();
-      expect(scheduleSqliteTrajectoryRuntimeRetention(request)).toBe(pending);
-      await pending;
-      expect(fixture.read).toHaveBeenCalledOnce();
-      expect(fixture.write).toHaveBeenCalledTimes(2);
-      clock.mockReturnValue(now + 60 * 60 * 1_000 - 1);
-      expect(scheduleSqliteTrajectoryRuntimeRetention(request)).toBeUndefined();
-      expect(fixture.read).toHaveBeenCalledOnce();
-
-      clock.mockReturnValue(now + 60 * 60 * 1_000);
-      fixture.write.mockResolvedValueOnce("next-sweep").mockResolvedValueOnce({ complete: true });
-      const next = scheduleSqliteTrajectoryRuntimeRetention(request);
-      expect(next).toBeDefined();
-      await next;
-      expect(fixture.read).toHaveBeenCalledTimes(2);
-      expect(fixture.write).toHaveBeenCalledTimes(4);
-      expect(fixture.releaseExecution).toHaveBeenCalledTimes(2);
-    } finally {
-      clock.mockRestore();
-    }
+    const pending = scheduleSqliteTrajectoryRuntimeRetention(request);
+    expect(scheduleSqliteTrajectoryRuntimeRetention(request)).toBe(pending);
+    await pending;
+    expect(fixture.maintain).toHaveBeenCalledOnce();
+    clock.mockReturnValue(now + backoff - 1);
+    expect(scheduleSqliteTrajectoryRuntimeRetention(request)).toBeUndefined();
+    clock.mockReturnValue(now + backoff);
+    await scheduleSqliteTrajectoryRuntimeRetention(request);
+    expect(fixture.maintain).toHaveBeenCalledTimes(2);
+    expect(fixture.maintain.mock.calls[1]?.[5] === undefined).toBe(guard && outcome === "error");
+    expect(fixture.releaseExecution).toHaveBeenCalledTimes(2);
   },
 );
+
+it("spaces out sweeps while an archive export keeps acknowledging", async () => {
+  const request = {
+    ...createRequest(tempDirs.make("trajectory-retention-export-")),
+    readRetentionPolicy: () => ({ trajectoryArchiveGuard: true }),
+  };
+  let now = Date.now();
+  using clock = vi.spyOn(Date, "now");
+  clock.mockImplementation(() => now);
+  fixture.releaseExecution.mockResolvedValue(undefined);
+  const sweep = (acknowledgedThrough: number, acknowledgedDuring: number, refresh = false) =>
+    fixture.maintain.mockImplementationOnce(async () => {
+      recordTrajectoryArchiveAcknowledgement(request.identity, acknowledgedDuring);
+      return {
+        status: { acknowledgedThrough, backfillComplete: true },
+        deleted: 0,
+        deletedBytes: 0,
+        refresh,
+      };
+    });
+  sweep(0, 1);
+  await scheduleSqliteTrajectoryRuntimeRetention(request);
+  // The sweep after an acknowledgement keeps its own retry.
+  sweep(1, 1, true);
+  sweep(1, 1, true);
+  for (const sweeps of [2, 3]) {
+    now += 59_999;
+    expect(scheduleSqliteTrajectoryRuntimeRetention(request)).toBeUndefined();
+    now += 1;
+    await scheduleSqliteTrajectoryRuntimeRetention(request);
+    expect(fixture.maintain).toHaveBeenCalledTimes(sweeps);
+  }
+  now += 60_000;
+  expect(scheduleSqliteTrajectoryRuntimeRetention(request)).toBeUndefined();
+});
+
+it("still warns about a known shortfall once its retry is used up", async () => {
+  const request = {
+    ...createRequest(tempDirs.make("trajectory-retention-shortfall-")),
+    readRetentionPolicy: () => ({ trajectoryArchiveGuard: true }),
+  };
+  const now = Date.now();
+  using clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  fixture.releaseExecution.mockResolvedValue(undefined);
+  fixture.maintain.mockResolvedValue({
+    status: { acknowledgedThrough: 0, backfillComplete: true },
+    deleted: 0,
+    deletedBytes: 0,
+    refresh: true,
+    headroom: -5,
+  });
+  await scheduleSqliteTrajectoryRuntimeRetention(request);
+  clock.mockReturnValue(now + 60_000);
+  await scheduleSqliteTrajectoryRuntimeRetention(request);
+  clock.mockReturnValue(now + 120_000);
+  expect(scheduleSqliteTrajectoryRuntimeRetention(request)).toBeUndefined();
+  expect(fixture.warn).toHaveBeenCalledTimes(2);
+  expect(fixture.warn).toHaveBeenLastCalledWith(
+    expect.stringContaining("logical headroom bytes=-5"),
+  );
+});

@@ -44,6 +44,32 @@ final class OpenClawSnapshotUITests: XCTestCase {
         try super.tearDownWithError()
     }
 
+    func testCappedSearchPreviewStartsUnderFilters() throws {
+        self.launchApp(for: Self.controlScreenshotTarget, additionalArguments: ["--openclaw-group-controls-fixture"])
+        let app = try XCTUnwrap(self.app)
+        app.buttons["Sessions.Search"].tap()
+        let field = app.textFields["Search.Field"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        // The fixture session titles do not contain “i”; the built-in pages exceed the All preview limit.
+        field.typeText("i")
+        let more = app.buttons["Show more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        let filters = app.buttons["Search.Tab.all"]
+        let offline = app.staticTexts["Offline. Searching what’s on this device."]
+        let first = offline.exists ? offline : more
+        let gap = first.frame.minY - filters.frame.maxY
+        XCTAssertGreaterThanOrEqual(gap, 0)
+        XCTAssertLessThan(gap, filters.frame.height / 2, "The preview must not leave an empty row under the filters")
+        app.buttons["Search.Tab.pages"].tap()
+        let results = app.scrollViews.containing(.button, identifier: "Skill Workshop").firstMatch
+        XCTAssertLessThan(results.frame.minY, filters.frame.midY)
+        XCTAssertGreaterThan(results.frame.maxY, field.frame.midY)
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.48, dy: 0.41))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.48, dy: 0.29))
+        start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+        self.attachScreenshot(named: "search-under-filters")
+    }
+
     /// User-made session groups live on the Sessions screen (the drawer lists sessions without group headers
     /// since the prototype snapshot). The header is the shared fold control; its actions sit on a long press.
     func testSessionsGroupHeaderControls() throws {
@@ -100,7 +126,7 @@ final class OpenClawSnapshotUITests: XCTestCase {
         header.press(forDuration: 0.8)
         app.buttons["New Session in This Group"].tap()
         // Creating the session in this group opens it.
-        let created = app.otherElements["chat-agent-identity"]
+        let created = app.buttons["chat-agent-identity"]
         XCTAssertTrue(created.waitForExistence(timeout: 8))
         XCTAssertTrue(created.label.hasSuffix("New grouped session"), created.label)
         self.attachScreenshot(named: "sessions-groups-new-session")
@@ -130,22 +156,24 @@ final class OpenClawSnapshotUITests: XCTestCase {
             for: Self.chatScreenshotTarget,
             additionalArguments: ["--openclaw-progress-bar-fixture"])
         let app = try XCTUnwrap(self.app)
-        let card = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Plan, ")).firstMatch
-        XCTAssertTrue(card.waitForExistence(timeout: 8))
-        self.attachScreenshot(named: "progress-card-collapsed")
-        card.tap()
+        // Above the phone composer a note without steps is a short pill, never a cut sentence.
+        let pill = app.buttons["chat-activity-pill-progress"]
+        XCTAssertTrue(pill.waitForExistence(timeout: 8))
+        XCTAssertEqual(pill.label, "Task progress")
+        self.attachScreenshot(named: "progress-pill")
+        pill.tap()
         let hasBar = app.progressIndicators.firstMatch.waitForExistence(timeout: 5)
-        self.attachScreenshot(named: "progress-card-expanded")
+        self.attachScreenshot(named: "progress-sheet")
         XCTAssertTrue(hasBar, "Task list has no progress bar")
         XCTAssertTrue(app.staticTexts["Now: reading the sample diff."].exists)
         let rawTag = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "<progress"))
         XCTAssertEqual(rawTag.count, 0, "Task list still displays a raw progress tag")
-        XCTAssertEqual(card.label, "Plan, Now: reading the sample diff.")
     }
 
     func testStreamedReplyIsNotDuplicatedWithSavedRow() throws {
         self.launchApp(
             for: Self.chatScreenshotTarget,
+            appearance: "light",
             additionalArguments: ["--openclaw-empty-chat-fixture", "--openclaw-dup-filter-fixture"])
         let app = try XCTUnwrap(self.app)
         let input = self.chatMessageInput(in: app)
@@ -161,13 +189,15 @@ final class OpenClawSnapshotUITests: XCTestCase {
         let userRow = app.staticTexts[prompt]
         XCTAssertTrue(userRow.waitForExistence(timeout: 5), "The explicit fixture send was not accepted")
         // Only dismiss after sending: the empty-chat starter buttons also send on tap.
-        app.scrollViews["chat-transcript"].coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.05)).tap()
+        if app.keyboards.firstMatch.exists { userRow.tap() }
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3), "Fixture keyboard stayed open")
 
-        // This tool row is emitted after both sources, not after deduplication succeeds.
-        let receipt = app.descendants(matching: .any).matching(NSPredicate(
-            format: "value CONTAINS %@", "dup-filter-inputs-received")).firstMatch
-        XCTAssertTrue(receipt.waitForExistence(timeout: 8), "FIFO receipt did not arrive after both reply sources")
+        // This completed call follows both sources; inspect it in the run list, not a separate live row.
+        let tools = app.buttons["chat-working-status"]
+        XCTAssertTrue(tools.waitForExistence(timeout: 8))
+        tools.tap()
+        XCTAssertTrue(app.buttons["chat-tool-step-dup-filter-receipt"].waitForExistence(timeout: 5))
+        app.buttons["chat-tool-sheet-close"].tap()
         let copies = app.staticTexts.matching(NSPredicate(
             format: "label CONTAINS %@", "The cobalt lighthouse is ready."))
         XCTAssertTrue(copies.firstMatch.waitForExistence(timeout: 5), "Fixture reply marker is missing")
@@ -176,16 +206,20 @@ final class OpenClawSnapshotUITests: XCTestCase {
         XCTAssertTrue(retry.waitForExistence(timeout: 5), "Fixture retry status is missing")
         self.attachScreenshot(named: "dup-filter-streaming")
         // The indicator groups accessibility under its phase; inspect its actual pixels for telemetry.
-        let image = try XCTUnwrap(retry.screenshot().image.cgImage)
+        let screenshot = retry.screenshot()
+        let capture = XCTAttachment(screenshot: screenshot)
+        capture.name = "working-row-retry"
+        capture.lifetime = .keepAlways
+        add(capture)
+        let image = try XCTUnwrap(screenshot.image.cgImage)
         let recognition = VNRecognizeTextRequest()
         recognition.recognitionLevel = .accurate
         recognition.recognitionLanguages = ["en-US"]
         try VNImageRequestHandler(cgImage: image, options: [:]).perform([recognition])
         let text = (recognition.results ?? []).compactMap { $0.topCandidates(1).first?.string }
             .joined(separator: " ").lowercased()
-        XCTAssertTrue(
-            text.contains("485 tokens"),
-            "RETRY_TOKENS_MISSING: retry hides cumulative output tokens: \(text)")
+        XCTAssertTrue(text.contains("retrying"), "Retry phase is not visible: \(text)")
+        XCTAssertFalse(text.contains("token"), "Retry phase still shows output tokens: \(text)")
         XCTAssertEqual(copies.count, 1, "Saved and streaming reply render duplicate copies")
 
         let stop = app.buttons["Stop response"]
@@ -198,6 +232,9 @@ final class OpenClawSnapshotUITests: XCTestCase {
     }
 
     func testReleaseChatScreenshot() {
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            self.assertProtectedQuestionKeepsFocus()
+        }
         self.captureReleaseScreenshot(Self.chatScreenshotTarget) { app in
             let diagram = app.buttons["Mermaid diagram"]
             XCTAssertTrue(diagram.waitForExistence(timeout: 8))
@@ -208,6 +245,7 @@ final class OpenClawSnapshotUITests: XCTestCase {
     func testExternalRunShowsStatusAndToolsBeforeReplyText() throws {
         self.launchApp(
             for: Self.chatScreenshotTarget,
+            appearance: "light",
             additionalArguments: ["--openclaw-external-run-fixture"])
         let app = try XCTUnwrap(self.app)
         let waiting = app.descendants(matching: .any)
@@ -216,10 +254,24 @@ final class OpenClawSnapshotUITests: XCTestCase {
         self.attachScreenshot(named: "external-run-before-reply-status")
         XCTAssertTrue(showsWaiting, "EXTERNAL_RUN_STATUS_MISSING: another client's run shows no startup status")
         XCTAssertTrue(app.buttons["Stop response"].exists)
-        let tool = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "value CONTAINS %@", "external-fixture.txt")).firstMatch
-        XCTAssertTrue(tool.waitForExistence(timeout: 15), "EXTERNAL_RUN_TOOL_MISSING")
+        let tool = app.buttons["chat-working-status"]
+        expectation(for: NSPredicate(format: "label == %@", "Reading external-fixture.txt"), evaluatedWith: tool)
+        waitForExpectations(timeout: 15)
+        let toolFrame = tool.frame
+        let active = XCTAttachment(screenshot: tool.screenshot())
+        active.name = "working-row-tool"
+        active.lifetime = .keepAlways
+        add(active)
         self.attachScreenshot(named: "external-run-before-reply-tool")
+
+        // The fixture emits no reasoning events. After the tool completes, the fallback is still visible.
+        expectation(for: NSPredicate(format: "label == %@", "Thinking"), evaluatedWith: tool)
+        waitForExpectations(timeout: 15)
+        let idle = XCTAttachment(screenshot: tool.screenshot())
+        idle.name = "working-row-no-tool"
+        idle.lifetime = .keepAlways
+        add(idle)
+        XCTAssertEqual(tool.frame, toolFrame, "The row should not move between its tool title and Thinking")
     }
 
     func testStartupStatusShowsWaitingForResponse() throws {
@@ -244,23 +296,67 @@ final class OpenClawSnapshotUITests: XCTestCase {
         XCTAssertTrue(waiting.waitForNonExistence(timeout: 5))
     }
 
-    func testFinishedTurnShowsWaitingHelperAndOpensItsSession() throws {
-        self.launchApp(
-            for: Self.chatScreenshotTarget,
-            additionalArguments: ["--openclaw-subagent-wait-fixture"])
+    func testIdleParentOpensTheOnlyWorkingSubagentFromTheTranscript() throws {
+        for appearance in ["light", "dark"] {
+            self.launchApp(for: Self.chatScreenshotTarget, appearance: appearance, additionalArguments: [
+                "--openclaw-reset-onboarding", "--openclaw-activity-fixture",
+                "--openclaw-activity-fixture-status-marks", "--openclaw-activity-fixture-working", "1",
+            ])
+            let app = try XCTUnwrap(self.app)
+            let wait = app.buttons["chat-subagent-wait"]
+            XCTAssertTrue(wait.waitForExistence(timeout: 8))
+            XCTAssertTrue(wait.wait(for: \.label, toEqual: "Waiting on Compare flight prices", timeout: 5))
+            XCTAssertFalse(app.buttons["Stop response"].exists)
+            XCTAssertGreaterThanOrEqual(wait.frame.height, 44)
+            self.attachScreenshot(named: "idle-parent-subagent-" + appearance)
+            wait.tap()
+            XCTAssertTrue(app.staticTexts["Compare flight prices"].firstMatch.waitForExistence(timeout: 8))
+            let back = app.buttons["Back"].firstMatch
+            XCTAssertTrue(back.waitForExistence(timeout: 5))
+            self.attachScreenshot(named: "subagent-chat-" + appearance)
+            back.tap()
+            XCTAssertTrue(wait.waitForExistence(timeout: 8))
+            let subagents = app.buttons["chat-activity-pill-subagents"]
+            XCTAssertTrue(subagents.waitForExistence(timeout: 5))
+            subagents.tap()
+            XCTAssertTrue(app.buttons["chat-activity-child-agent:main:subagent:activity-working-0"]
+                .waitForExistence(timeout: 5))
+        }
+    }
+
+    func testIdleParentOpensSubagentsWithoutGuessingACount() throws {
+        for appearance in ["light", "dark"] {
+            self.launchApp(for: Self.chatScreenshotTarget, appearance: appearance, additionalArguments: [
+                "--openclaw-reset-onboarding", "--openclaw-activity-fixture",
+                "--openclaw-activity-fixture-status-marks", "--openclaw-activity-fixture-working", "2",
+            ])
+            let app = try XCTUnwrap(self.app)
+            let wait = app.buttons["chat-subagent-wait"]
+            XCTAssertTrue(wait.waitForExistence(timeout: 8))
+            XCTAssertEqual(wait.label, "Waiting on subagents")
+            self.attachScreenshot(named: "idle-parent-multiple-" + appearance)
+            wait.tap()
+            for index in 0...1 {
+                XCTAssertTrue(app.buttons["chat-activity-child-agent:main:subagent:activity-working-\(index)"]
+                    .waitForExistence(timeout: 5))
+            }
+            self.attachScreenshot(named: "subagents-sheet-" + appearance)
+        }
+    }
+
+    func testPartialRosterDoesNotLinkToTheOnlyVisibleSubagent() throws {
+        self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: [
+            "--openclaw-activity-fixture", "--openclaw-activity-fixture-working", "1",
+            "--openclaw-activity-fixture-slow",
+        ])
         let app = try XCTUnwrap(self.app)
-        XCTAssertTrue(app.otherElements["chat-composer-surface"].waitForExistence(timeout: 8))
-        let waiting = app.staticTexts["Waiting on subagents"]
-        let isWaiting = waiting.waitForExistence(timeout: 5)
-        self.attachScreenshot(named: "subagent-wait-parent")
-        XCTAssertTrue(isWaiting, "Finished turn has no Waiting on subagents line")
-        let child = app.buttons["chat-subagent-wait-child"]
-        XCTAssertTrue(child.exists)
-        XCTAssertEqual(child.label, "Project helper")
-        child.tap()
-        XCTAssertTrue(waiting.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["OPENCLAW_HELPER_SESSION"].waitForExistence(timeout: 5))
-        self.attachScreenshot(named: "subagent-wait-child")
+        XCTAssertTrue(app.buttons["chat-activity-pill-subagents"].waitForExistence(timeout: 8))
+        let wait = app.buttons["chat-subagent-wait"]
+        XCTAssertTrue(wait.waitForExistence(timeout: 5))
+        XCTAssertEqual(wait.label, "Waiting on subagents")
+        wait.tap()
+        XCTAssertTrue(app.buttons["chat-activity-child-agent:main:subagent:activity-working-0"]
+            .waitForExistence(timeout: 5))
     }
 
     func testAssistantRepliesNameTheSpeakerWhenTheAvatarIsHidden() throws {
@@ -277,6 +373,47 @@ final class OpenClawSnapshotUITests: XCTestCase {
         }
         // The reply names the assistant exactly where no avatar does.
         XCTAssertEqual(named.label, avatar.exists ? "" : "Molty")
+    }
+
+    private func assertProtectedQuestionKeepsFocus() {
+        self.launchApp(
+            for: Self.chatScreenshotTarget,
+            additionalArguments: [
+                "--openclaw-empty-chat-fixture",
+                "--openclaw-protected-question-fixture",
+            ])
+        guard let app = self.app else {
+            XCTFail("Protected-question fixture app is unavailable")
+            return
+        }
+
+        let protectedInput = app.secureTextFields["Secret value"]
+        XCTAssertTrue(protectedInput.waitForExistence(timeout: 8))
+        self.waitForHittable(true, of: protectedInput)
+        let submit = app.buttons["Submit"]
+        XCTAssertTrue(submit.waitForExistence(timeout: 3))
+        XCTAssertFalse(submit.isEnabled)
+
+        protectedInput.tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 3))
+
+        // Repositioning within an already-focused protected field must not let the
+        // message-list background gesture resign its first responder.
+        protectedInput.tap()
+        XCTAssertFalse(keyboard.waitForNonExistence(timeout: 1.2))
+        self.attachScreenshot(named: "protected-question-focused")
+
+        protectedInput.typeText("synthetic-focus-probe")
+        XCTAssertTrue(keyboard.exists)
+        self.waitForEnabled(submit)
+        self.attachScreenshot(named: "protected-question-typed")
+
+        let passiveText = app.staticTexts["Verifies protected entry focus."]
+        self.waitForHittable(true, of: passiveText)
+        XCTAssertTrue(keyboard.exists)
+        passiveText.tap()
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 3))
     }
 
     func testReleaseAgentScreenshot() {
@@ -300,6 +437,10 @@ final class OpenClawSnapshotUITests: XCTestCase {
         for _ in 0..<8 where !gateway.isHittable {
             hub.swipeUp()
         }
+        let chat = hub.buttons["Chat"]
+        let skills = hub.buttons["Skills"]
+        XCTAssertLessThan(chat.frame.minY, skills.frame.minY)
+        XCTAssertLessThan(skills.frame.minY, gateway.frame.minY)
         gateway.tap()
         let details = app.buttons["Connection details"]
         XCTAssertTrue(details.waitForExistence(timeout: 5))
@@ -377,16 +518,11 @@ final class OpenClawSnapshotUITests: XCTestCase {
         ]
         app.launch()
         self.app = app
-        let gatewayBar = app.navigationBars["Gateway"]
-        guard gatewayBar.waitForExistence(timeout: 8) else {
+        let connection = app.staticTexts["Settings.Title.gateway"]
+        guard connection.waitForExistence(timeout: 8) else {
             self.recordHeaderHierarchy(app)
-            XCTFail("Gateway settings did not open")
+            XCTFail("Connection settings did not open")
             return
-        }
-        let statusBarHeight = gatewayBar.frame.minY - app.frame.minY
-        if statusBarHeight > 0 {
-            app.coordinate(withNormalizedOffset: .zero)
-                .withOffset(CGVector(dx: 20, dy: statusBarHeight / 2)).tap()
         }
         self.tapLabeled("Connection details", in: app)
         XCTAssertTrue(app.navigationBars["Connection details"].waitForExistence(timeout: 5))
@@ -399,7 +535,6 @@ final class OpenClawSnapshotUITests: XCTestCase {
         }
         host.tap()
         host.typeText("headers.example.com")
-        self.dismissKeyboard(in: app)
         self.tapLabeled("Custom Headers", in: app)
         let name = app.textFields["Header name"]
         guard name.waitForExistence(timeout: 6) else {
@@ -427,7 +562,7 @@ final class OpenClawSnapshotUITests: XCTestCase {
         XCTAssertTrue(value.waitForExistence(timeout: 4))
         value.tap()
         value.typeText("synthetic-value")
-        self.dismissKeyboard(in: app)
+        self.reveal(add, in: app)
         XCTAssertTrue(add.isEnabled)
         add.tap()
         XCTAssertTrue(app.staticTexts[validName].waitForExistence(timeout: 6))
@@ -464,17 +599,6 @@ final class OpenClawSnapshotUITests: XCTestCase {
         }
         self.recordHeaderHierarchy(app)
         XCTFail("Could not tap \(label)")
-    }
-
-    private func dismissKeyboard(in app: XCUIApplication) {
-        guard app.keyboards.firstMatch.waitForExistence(timeout: 2) else { return }
-        let bar = app.navigationBars.firstMatch
-        if bar.exists {
-            bar.tap()
-        }
-        if app.keyboards.firstMatch.exists {
-            app.swipeDown()
-        }
     }
 
     private func recordHeaderHierarchy(_ app: XCUIApplication) {
@@ -530,6 +654,10 @@ final class OpenClawSnapshotUITests: XCTestCase {
         let disclosure = app.staticTexts.matching(NSPredicate(
             format: "label CONTAINS[c] 'camera' AND label CONTAINS[c] 'trust the gateway and agent'")).firstMatch
         XCTAssertTrue(disclosure.exists)
+    }
+
+    func testSystemApprovalLight() async throws {
+        try await self.exerciseSystemApproval(appearance: "light")
     }
 
     func testLiveGatewayApprovalNotificationsFromSettings() async throws {
@@ -613,7 +741,7 @@ final class OpenClawSnapshotUITests: XCTestCase {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone, "Phone sidebar only")
         let destinations = [
             "chat", "overview", "activity", "agents", "workboard", "skillWorkshop",
-            "instances", "sessions", "files", "dreaming", "usage", "cron", "terminal",
+            "instances", "sessions", "files", "usage", "cron", "terminal",
             "docs",
         ]
         var testedDestinations: [String] = []
@@ -642,6 +770,35 @@ final class OpenClawSnapshotUITests: XCTestCase {
             testedDestinations.append(destination)
         }
         XCTAssertEqual(testedDestinations, destinations)
+    }
+
+    func testUsageContentSwipeOpensSidebarWithoutTakingVerticalScroll() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone, "Phone sidebar only")
+        self.launchApp(
+            for: ScreenshotTarget(initialTab: "chat", initialDestination: "usage", name: "sidebar-usage"),
+            additionalArguments: ["--openclaw-usage-fixture"])
+        let app = try XCTUnwrap(self.app)
+        let headline = app.descendants(matching: .any)["Usage.Headline"].firstMatch
+        XCTAssertTrue(headline.waitForExistence(timeout: 8))
+        let tabs = app.segmentedControls["Usage.Tab"]
+        let usage = tabs.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5))
+        let limits = tabs.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5))
+        usage.press(forDuration: 0.1, thenDragTo: limits, withVelocity: .slow, thenHoldForDuration: 0.1)
+        self.waitForHittable(true, of: app.buttons["RootTabs.Sidebar.Show"])
+        tabs.buttons["Usage"].tap()
+        XCTAssertTrue(headline.waitForExistence(timeout: 5))
+
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
+        let up = app.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.22))
+        start.press(forDuration: 0.1, thenDragTo: up, withVelocity: .slow, thenHoldForDuration: 0.1)
+        XCTAssertFalse(headline.isHittable)
+        self.waitForHittable(true, of: app.buttons["RootTabs.Sidebar.Show"])
+
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.6))
+        start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+        self.waitForHittable(true, of: app.buttons["RootTabs.Sidebar.Hide"])
+        try self.closeSidebarWithSlowDrag()
+        try self.openSidebarWithSlowEdgeDrag()
     }
 
     func testSidebarEdgeDragPreservesPushedScreenBackGesture() throws {
@@ -700,18 +857,21 @@ final class OpenClawSnapshotUITests: XCTestCase {
         XCTAssertTrue(composer.waitForExistence(timeout: 8))
 
         try self.openChatGatewaySettings()
-        let gateway = app.navigationBars["Gateway"]
-        XCTAssertTrue(gateway.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["RootTabs.Sidebar.Show"].isHittable)
-        XCTAssertFalse(gateway.buttons["BackButton"].exists)
-        self.attachScreenshot(named: "chat-gateway-root")
+        let connection = app.navigationBars.containing(.staticText, identifier: "Settings.Title.gateway").firstMatch
+        XCTAssertTrue(connection.waitForExistence(timeout: 5))
+        let back = connection.buttons["BackButton"]
+        XCTAssertTrue(back.isHittable)
+        self.attachScreenshot(named: "chat-connection-settings")
 
-        try self.selectSidebarDestination("Settings")
+        back.tap()
         let settings = app.descendants(matching: .any)["SettingsHub.Native"]
         XCTAssertTrue(settings.waitForExistence(timeout: 5))
-        XCTAssertTrue(gateway.waitForNonExistence(timeout: 5))
-        try self.openSidebarWithSlowEdgeDrag()
-        try self.selectSidebarDestination("Home")
+        XCTAssertTrue(connection.waitForNonExistence(timeout: 5))
+        app.buttons["SettingsHub.Close"].tap()
+        XCTAssertTrue(settings.waitForNonExistence(timeout: 5))
+        let hideSidebar = app.buttons["RootTabs.Sidebar.Hide"]
+        self.waitForHittable(true, of: hideSidebar)
+        hideSidebar.tap()
         self.waitForHittable(true, of: composer)
     }
 
@@ -754,23 +914,20 @@ final class OpenClawSnapshotUITests: XCTestCase {
         let inlineEffort = app.buttons["chat-composer-inline-effort"]
         XCTAssertTrue(inlinePermissions.waitForExistence(timeout: 5))
         XCTAssertTrue(inlineModel.waitForExistence(timeout: 5))
-        XCTAssertTrue(inlineEffort.waitForExistence(timeout: 5))
+        XCTAssertFalse(inlineEffort.exists)
         self.assertMinimumTouchTarget(inlinePermissions)
         self.assertMinimumTouchTarget(inlineModel)
-        self.assertMinimumTouchTarget(inlineEffort)
-        for inlineControl in [inlinePermissions, inlineModel, inlineEffort] {
+        for inlineControl in [inlinePermissions, inlineModel] {
             XCTAssertGreaterThanOrEqual(inlineControl.frame.minX, composerSurface.frame.minX)
             XCTAssertLessThanOrEqual(inlineControl.frame.maxX, composerSurface.frame.maxX)
             XCTAssertLessThanOrEqual(abs(inlineControl.frame.midY - dictationButton.frame.midY), 1)
         }
         XCTAssertEqual(inlinePermissions.value as? String, "Ask me")
         XCTAssertFalse((inlineModel.value as? String ?? "").isEmpty)
-        XCTAssertFalse((inlineEffort.value as? String ?? "").isEmpty)
         self.assertNoHorizontalOverlap([
             attachmentButton,
             inlinePermissions,
             inlineModel,
-            inlineEffort,
             dictationButton,
             talkButton,
         ])
@@ -807,6 +964,25 @@ final class OpenClawSnapshotUITests: XCTestCase {
         XCTAssertTrue(self.app?.keyboards.firstMatch.waitForNonExistence(timeout: 3) == true)
     }
 
+    func testClearingADraftRestoresTalkInTheSameSlot() throws {
+        self.launchApp(for: Self.chatScreenshotTarget)
+        let app = try XCTUnwrap(self.app)
+        let input = self.chatMessageInput(in: app)
+        XCTAssertTrue(input.waitForExistence(timeout: 8))
+        input.tap()
+        let talk = app.buttons["chat-realtime-control"]
+        let send = app.buttons["chat-send-message"]
+        XCTAssertTrue(talk.waitForExistence(timeout: 3))
+        input.typeText("x")
+        XCTAssertTrue(send.waitForExistence(timeout: 3))
+        XCTAssertFalse(talk.exists)
+        let primaryX = send.frame.midX
+        input.typeText(XCUIKeyboardKey.delete.rawValue)
+        XCTAssertTrue(talk.waitForExistence(timeout: 3))
+        XCTAssertFalse(send.exists)
+        XCTAssertEqual(talk.frame.midX, primaryX, accuracy: 1)
+    }
+
     func testChatComposerBlankDraftAreaFocusesInput() throws {
         self.launchApp(for: ScreenshotTarget(
             initialTab: "chat", initialDestination: "chat", name: "blank-draft-focus"))
@@ -834,22 +1010,25 @@ final class OpenClawSnapshotUITests: XCTestCase {
         let model = self.inlineModelChip(in: app)
         XCTAssertTrue(model.waitForExistence(timeout: 8))
         model.tap()
-        XCTAssertTrue(app.navigationBars["Model"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["chat-model-picker-search"].waitForExistence(timeout: 3))
         self.attachScreenshot(named: "model-menu-default-accessible")
         // The picker is SwiftUI content; this app's accessibility hit test answers with the hosting view for
         // any SwiftUI element (the base build does the same), so rows are checked for being enabled instead.
         let alternative = self.pickerModelRow("anthropic/claude-opus-4-1", provider: "anthropic", in: app)
         XCTAssertTrue(alternative.isEnabled)
         alternative.tap()
+        XCTAssertTrue(alternative.wait(for: \.isSelected, toEqual: true, timeout: 3))
+        self.dismissModelPicker(in: app)
         self.waitForValue("Claude Opus 4.1", of: model)
         model.tap()
-        XCTAssertTrue(app.navigationBars["Model"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["chat-model-picker-search"].waitForExistence(timeout: 3))
         // The session's model is the one in effect, picked or not: no row offers a way back to another.
         XCTAssertFalse(app.buttons["chat-model-picker-agent-default"].exists)
         self.attachScreenshot(named: "model-menu-selected-accessible")
         let original = self.pickerModelRow("openai/gpt-5.6-sol", provider: "openai", in: app)
         XCTAssertTrue(original.isEnabled)
         original.tap()
+        self.dismissModelPicker(in: app)
         self.waitForValue("GPT-5.6", of: model)
     }
 }
@@ -896,7 +1075,10 @@ extension OpenClawSnapshotUITests {
     func testSelectedAuthFailedModelDisablesOnlineSend() throws {
         self.launchApp(
             for: Self.chatScreenshotTarget,
-            additionalArguments: ["--openclaw-selected-model-auth-failure-fixture"])
+            additionalArguments: [
+                "--openclaw-selected-model-auth-failure-fixture",
+                "--openclaw-model-sign-in-fixture", "ordinary",
+            ])
         let app = try XCTUnwrap(self.app)
         let input = self.chatMessageInput(in: app)
         XCTAssertTrue(input.waitForExistence(timeout: 8))
@@ -907,10 +1089,29 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(send.waitForExistence(timeout: 3))
         XCTAssertFalse(send.isEnabled)
         XCTAssertTrue(app.staticTexts[
-            "Authentication failed. Review the provider credential or sign-in, then retry.",
+            "Sign-in failed for this model",
         ].waitForExistence(timeout: 3))
-        XCTAssertTrue(app.buttons["chat-model-sign-in"].exists)
+        // The status strip says it once, with its own Sign in; no banner over the transcript.
+        XCTAssertTrue(app.buttons["Sign in again"].exists)
+        let strip = app.descendants(matching: .any).matching(identifier: "chat-status-strip").firstMatch
+        let composer = app.otherElements["chat-composer-surface"].firstMatch
+        XCTAssertEqual(strip.frame.minX, composer.frame.minX, accuracy: 1)
+        XCTAssertEqual(strip.frame.maxX, composer.frame.maxX, accuracy: 1)
+        XCTAssertFalse(app.staticTexts["Something went wrong"].exists)
+        // No row under the composer: the model chip is the recovery.
+        XCTAssertFalse(app.buttons["chat-model-sign-in"].exists)
         self.attachScreenshot(named: "chat-composer-model-auth-failed")
+
+        let modelMenu = self.inlineModelChip(in: app)
+        XCTAssertTrue(modelMenu.waitForExistence(timeout: 5))
+        modelMenu.tap()
+        // One tap lands on Provider accounts; Back still reaches the models.
+        XCTAssertTrue(app.navigationBars["Provider accounts"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["model-auth-provider-openai"].waitForExistence(timeout: 5), app.debugDescription)
+        self.attachScreenshot(named: "chat-composer-model-auth-failed-chip-sign-in")
+        app.buttons["BackButton"].tap()
+        XCTAssertTrue(app.buttons["chat-model-picker-search"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["chat-model-picker-more"].isHittable)
     }
 
     func testModelSignInMovesToModelMenuWhileSelectedModelCanSend() throws {
@@ -923,7 +1124,7 @@ extension OpenClawSnapshotUITests {
         XCTAssertFalse(app.buttons["chat-model-sign-in"].exists)
         self.attachScreenshot(named: "chat-composer-no-sign-in-row")
         modelMenu.tap()
-        XCTAssertTrue(self.pickerSignInRow(in: app).exists)
+        XCTAssertTrue(app.buttons["chat-model-picker-more"].waitForExistence(timeout: 3))
         self.attachScreenshot(named: "chat-composer-model-menu-sign-in")
         self.assertModelSignInSheetOpens(in: app)
     }
@@ -950,7 +1151,7 @@ extension OpenClawSnapshotUITests {
         app.buttons["Stop response"].tap()
     }
 
-    func testEffortChipOpensTheBarDuringActiveResponse() throws {
+    func testModelPickerAllowsEffortDuringActiveResponse() throws {
         self.launchApp(
             for: Self.chatScreenshotTarget,
             additionalArguments: [
@@ -964,15 +1165,16 @@ extension OpenClawSnapshotUITests {
         input.typeText("Check the project.")
         app.buttons["chat-send-message"].tap()
         XCTAssertTrue(app.buttons["Stop response"].waitForExistence(timeout: 8))
-        let effort = app.buttons["chat-composer-inline-effort"]
-        XCTAssertTrue(effort.waitForExistence(timeout: 5))
-        effort.tap()
-        self.attachScreenshot(named: "chat-effort-tap-active-response")
-        // A reply in progress does not lock the levels; a change applies from the next message.
-        XCTAssertTrue(app.descendants(matching: .any)["chat-effort-bar"].waitForExistence(timeout: 3))
-        XCTAssertTrue(app.descendants(matching: .any)["chat-effort-bar-slider"].isEnabled)
+        let model = self.inlineModelChip(in: app)
+        XCTAssertTrue(model.waitForExistence(timeout: 5))
+        model.tap()
+        let slider = app.sliders["chat-effort-bar-slider"]
+        XCTAssertTrue(slider.waitForExistence(timeout: 5))
+        XCTAssertTrue(slider.isEnabled)
+        XCTAssertTrue(app.descendants(matching: .any)["chat-model-picker"].firstMatch.frame.contains(slider.frame))
         XCTAssertFalse(app.descendants(matching: .any)["chat-effort-bar-locked"].exists)
-        self.attachScreenshot(named: "chat-effort-bar-active-response")
+        self.attachScreenshot(named: "chat-effort-picker-active-response")
+        self.dismissModelPicker(in: app)
         app.buttons["Stop response"].tap()
     }
 
@@ -1004,18 +1206,18 @@ extension OpenClawSnapshotUITests {
         modelMenu.tap()
         let choice = self.pickerModelRow("anthropic/claude-opus-4-1", provider: "anthropic", in: app)
         XCTAssertEqual(choice.isEnabled, modelChangesEnabled)
-        // The provider page is a system push; its back button is the first one in the bar.
-        app.navigationBars.firstMatch.buttons.firstMatch.tap()
     }
 
     func assertModelSignInSheetOpens(in app: XCUIApplication) {
         let signIn = self.pickerSignInRow(in: app)
         XCTAssertTrue(signIn.isEnabled)
         signIn.tap()
-        XCTAssertTrue(app.staticTexts[
-            "No native sign-in options are available. Open Models in the web app, or update the Gateway.",
-        ].waitForExistence(timeout: 5))
-        app.buttons["Close"].tap()
+        // Provider accounts is a page of the model sheet, with the system back button.
+        XCTAssertTrue(app.navigationBars["Provider accounts"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["model-auth-provider-openai"].waitForExistence(timeout: 5), app.debugDescription)
+        app.buttons["BackButton"].tap()
+        XCTAssertTrue(app.buttons["chat-model-picker-more"].waitForExistence(timeout: 5), app.debugDescription)
+        self.dismissModelPicker(in: app)
     }
 
     func testModelSelectionTargetVariantsPersistInComposer() throws {
@@ -1033,15 +1235,16 @@ extension OpenClawSnapshotUITests {
             XCTAssertTrue(inlineModel.waitForExistence(timeout: 8))
             let note = app.descendants(matching: .any)["chat-composer-model-selection-target"]
             inlineModel.tap()
-            XCTAssertTrue(app.navigationBars["Model"].waitForExistence(timeout: 3))
+            XCTAssertTrue(app.buttons["chat-model-picker-search"].waitForExistence(timeout: 3))
             XCTAssertFalse(note.exists, "No scope note for a \(target) pick")
 
             let alternateModel = self.pickerModelRow("anthropic/claude-opus-4-1", provider: "anthropic", in: app)
             alternateModel.tap()
+            self.dismissModelPicker(in: app)
             self.waitForValue("Claude Opus 4.1", of: inlineModel)
 
             inlineModel.tap()
-            XCTAssertTrue(app.navigationBars["Model"].waitForExistence(timeout: 3))
+            XCTAssertTrue(app.buttons["chat-model-picker-search"].waitForExistence(timeout: 3))
             XCTAssertFalse(note.exists, "No scope note for a \(target) pick")
             let picked = self.pickerModelRow("anthropic/claude-opus-4-1", provider: "anthropic", in: app)
             XCTAssertTrue(picked.isSelected, "The picked model stays the current one")
@@ -1049,7 +1252,7 @@ extension OpenClawSnapshotUITests {
         }
     }
 
-    func testChatActionsAndNewSessionOptionsHaveSeparateEntryPoints() throws {
+    func testChatActionsAndSlashNewOpenSeparateDestinations() throws {
         self.launchApp(for: Self.chatScreenshotTarget)
         let app = try XCTUnwrap(self.app)
         let actions = app.buttons["Chat actions"]
@@ -1058,7 +1261,7 @@ extension OpenClawSnapshotUITests {
         let input = self.chatMessageInput(in: app)
         input.tap()
         XCTAssertTrue(app.buttons["chat-composer-inline-model"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["chat-composer-inline-effort"].exists)
+        XCTAssertFalse(app.buttons["chat-composer-inline-effort"].exists)
         actions.tap()
 
         XCTAssertTrue(app.buttons["Rename…"].waitForExistence(timeout: 5))
@@ -1072,35 +1275,24 @@ extension OpenClawSnapshotUITests {
         app.buttons["Rename…"].tap()
         app.alerts.buttons["Cancel"].tap()
 
-        // The keyboard is still up. Open the drawer with its native edge gesture.
-        try self.openSidebarWithSlowEdgeDrag()
-        try self.startNewChatFromSidebar()
-        let draft = self.chatMessageInput(in: app)
-        draft.tap()
-        draft.typeText("/new")
-        let options = app.buttons["chat-new-session-options"]
-        XCTAssertTrue(options.waitForExistence(timeout: 5))
-        options.tap()
-        XCTAssertTrue(app.staticTexts["New Thread"].waitForExistence(timeout: 5))
-        let create = app.buttons["Create Thread"]
-        XCTAssertTrue(create.waitForExistence(timeout: 5))
-        self.waitForEnabled(create)
-        create.tap()
-        XCTAssertTrue(app.staticTexts["New Thread"].waitForNonExistence(timeout: 5))
+        // The keyboard is still up.
+        let identity = app.buttons["chat-agent-identity"]
+        XCTAssertTrue(identity.exists)
+        input.typeText("/new")
+        app.buttons["chat-send-message"].tap()
+        XCTAssertTrue(identity.waitForNonExistence(timeout: 5), "The saved chat header leaves for the new chat page")
+        XCTAssertEqual(self.chatMessageInput(in: app).value as? String ?? "", "")
+        XCTAssertFalse(app.staticTexts["New Thread"].exists)
     }
 
     func testLocalDeviceSettingsWorkWithoutDashboard() throws {
         func openOfflineSettings(appearance: String?) throws -> XCUIApplication {
             self.launchApp(for: Self.settingsFallbackTarget, appearance: appearance, screenshotMode: false)
             let app = try XCTUnwrap(self.app)
-            let onboardingClose = app.buttons["Close"]
-            if onboardingClose.waitForExistence(timeout: 3) {
-                onboardingClose.tap()
-                XCTAssertTrue(onboardingClose.waitForNonExistence(timeout: 5))
-            }
-            // A previously onboarded device without a saved Gateway opens Connection first.
-            if app.navigationBars["Gateway"].exists {
-                try self.selectSidebarDestination("Settings")
+            // A previously onboarded device without a saved connection opens its details first.
+            let connection = app.navigationBars.containing(.staticText, identifier: "Settings.Title.gateway").firstMatch
+            if connection.exists {
+                connection.buttons["BackButton"].tap()
             }
             let settings = app.descendants(matching: .any)["SettingsHub.Native"]
             XCTAssertTrue(settings.waitForExistence(timeout: 8))

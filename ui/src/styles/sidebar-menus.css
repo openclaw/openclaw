@@ -1,16 +1,12 @@
-/* Interaction-only menu content follows its existing lazy renderer imports. */
-/* Keep search available while scrolling the complete directory. */
 .people-menu__search {
   position: sticky;
   top: 0;
-  /* Focused menu rows use layer 1; they must not cover the search field. */
   z-index: 2;
   margin-block-end: 4px;
   padding: 6px 8px 0;
   background: var(--popover);
 }
 
-/* Cover the menu gutters too, including a focused row's outline. */
 .oc-menu > .people-menu__search:first-child {
   top: calc(-1 * var(--menu-padding));
   margin-block-start: calc(-1 * var(--menu-padding));
@@ -19,8 +15,6 @@
   padding-inline: calc(8px + var(--menu-padding));
 }
 
-/* Owner rows lead with a 24px avatar slot. The divider is the sticky edge, so scrolled rows
-   tuck under it instead of showing as fragments below it. */
 .people-menu__search > .header-search {
   --header-search-icon-slot: 24px;
   --header-search-gap: 6px;
@@ -29,7 +23,6 @@
   padding-inline-start: 0;
 }
 
-/* Group rows have no leading icon, so the search icon starts on their text. */
 .session-menu__group-search > .header-search {
   --header-search-icon-slot: 14px;
 }
@@ -40,15 +33,12 @@
   font-size: 11px;
 }
 
-/* Long session-menu lists share one cap; about ten rows and half of the next show it scrolls. */
 .session-menu__list-submenu + .oc-menu {
   max-height: min(366px, 60vh);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
 
-/* A scroller's own scrollbar is not clipped by its border radius. Half the radius
-   keeps the thumb inside each rounded corner without a visible gap at the ends. */
 .session-menu__list-submenu + .oc-menu::-webkit-scrollbar-track {
   margin-block: calc(var(--menu-radius) / 2);
 }
@@ -65,7 +55,6 @@
   padding: 2px 8px;
 }
 
-/* The section already insets its rows, so its heading starts on that inset. */
 .oc-menu-heading.session-menu__communication-heading {
   padding-inline: 0;
 }
@@ -162,7 +151,6 @@
   width: 236px;
 }
 
-/* Keep the mobile touch geometry above the shared compact-menu rule. */
 .chat-header-session-menu--mobile.session-menu .session-menu__item {
   flex: 0 0 auto;
   min-height: 40px;
@@ -571,16 +559,11 @@
   overflow-y: auto;
 }
 
-/* Keep expanded state separate from :hover so hover media scoping preserves
-   the parent highlight for keyboard and touch navigation too. */
 .sidebar-customize-menu__item:hover,
 .sidebar-customize-menu__item[aria-expanded="true"] {
   background: var(--bg-hover);
 }
 
-/* One leading column for the whole menu family: command glyphs centre inside
-   the agent avatar's box (.agent-select__option .agent-select__avatar) so
-   avatar rows and icon rows share a gutter and their labels start on one x. */
 .sidebar-customize-menu .nav-item__icon {
   width: 24px;
 }
@@ -594,7 +577,6 @@
   text-decoration: none;
 }
 
-/* Agent rows use an avatar ring; command rows have no checked state. */
 .sidebar-agent-menu .oc-menu-item__check {
   display: none;
 }
@@ -613,7 +595,6 @@
   font-size: var(--control-ui-text-xs);
 }
 
-/* Also used by compact sheets and plain panels outside the shared menu surface. */
 .session-menu__separator {
   height: 1px;
   margin: 4px 8px;
@@ -693,7 +674,6 @@
   gap: 3px;
 }
 
-/* The label starts on the swatch grid's edge rather than a row's text inset. */
 .oc-menu-heading.session-menu__icon-section-label {
   padding-inline: 4px;
 }
@@ -762,7 +742,6 @@
   grid-template-columns: minmax(0, 1fr);
 }
 
-/* Keep both views in the same track so More and Back preserve menu geometry. */
 .session-menu__icon-panel > .session-menu__icon-options,
 .session-menu__icon-panel > .session-menu__icon-custom-entry {
   grid-area: 1 / 1;
@@ -1082,8 +1061,6 @@
   gap: 6px;
 }
 
-/* Only the switcher list shrinks and scrolls; the action rows stay visible. */
-/* Agent rows: 36 tall around a 24px avatar. */
 .sidebar-agent-menu {
   --agent-avatar-size: 24px;
   --agent-avatar-glyph-size: 16px;
@@ -1121,7 +1098,6 @@
   max-height: calc(100dvh - 16px);
 }
 
-/* On touch the identity menu keeps compact 36px rows. */
 @media (pointer: coarse) {
   .oc-menu.sidebar-identity-menu {
     --menu-item-height: 36px;
@@ -1163,7 +1139,6 @@
   color: var(--text);
 }
 
-/* One leading column: every label starts on one x, and the avatar fills it. */
 .sidebar-identity-menu
   :is(.nav-item__icon, .sidebar-gateway-health-slot, .sidebar-identity-menu__avatar) {
   flex: 0 0 26px;
@@ -1205,7 +1180,6 @@
   flex: none;
   width: 28px;
   height: 28px;
-  /* The 28px hit area overhangs the 24px avatar line so the row stays 36. */
   margin-block: -2px;
   padding: 6px;
   border: 0;
@@ -1226,7 +1200,6 @@
   }
 }
 
-/* Row actions brighten on hover without a box of their own. */
 .sidebar-agent-menu__action:hover,
 .sidebar-agent-menu__action:focus-visible {
   color: var(--text-strong);
@@ -1311,9 +1284,6 @@
   white-space: nowrap;
 }
 
-/* One column for every row: headers, dividers, and row hover surfaces share
-   the panel inset; each row pads its content by the same inset, so labels,
-   boxed controls, switch tracks, and chevrons line up on both edges. */
 .sidebar-session-sort-menu .sidebar-session-filter-panel {
   --sidebar-filter-row-height: calc(var(--settings-control-height) + var(--space-1));
   --sidebar-filter-row-inset: var(--space-2);
@@ -1326,7 +1296,6 @@
   line-height: 1.55;
 }
 
-/* People has text-only submenu rows, not the wider Sessions form controls. */
 .sidebar-people-filter-menu .sidebar-session-filter-panel {
   width: max-content;
 }
@@ -1335,7 +1304,6 @@
   display: grid;
 }
 
-/* Sections meet at the menu divider: a hairline on the rows' text inset. */
 .sidebar-session-menu-section + .sidebar-session-menu-section::before,
 .sidebar-session-menu-footer::before {
   content: var(--sidebar-filter-divider, "");
@@ -1367,8 +1335,6 @@
   white-space: nowrap;
 }
 
-/* Segments sit beside their label while every option fits; longer translations
-   move the whole control onto its own full-width line instead of clipping. */
 .sidebar-session-menu-row--segmented {
   display: flex;
   align-items: start;
@@ -1381,7 +1347,6 @@
   flex: 0 0 calc(var(--space-6) * 4);
 }
 
-/* Compound selectors outrank the shared .settings-segmented rules in any stylesheet load order. */
 .settings-segmented.sidebar-session-menu-segmented {
   display: flex;
   flex: 1 1 auto;
@@ -1428,8 +1393,6 @@
   outline-offset: var(--control-ui-focus-ring-offset);
 }
 
-/* Accent rings are reserved for keyboard focus: an open trigger keeps its
-   resting border, and a pointer-opened search field and active row stay plain. */
 .sidebar-session-filter-panel .picker-select__trigger[aria-expanded="true"]:not(:focus-visible),
 .sidebar-session-filter-panel .picker-select > :not([data-keyboard]) .picker-select__search {
   outline: none;
@@ -1437,8 +1400,6 @@
   box-shadow: none;
 }
 
-/* Choice lists read like the session menus: plain left-aligned rows, the
-   neutral hover background, and a trailing accent check for the selection. */
 .sidebar-session-filter-panel .picker-select__option {
   min-height: var(--menu-item-height);
   padding: 5px 8px;
@@ -1467,8 +1428,6 @@
   height: var(--space-4);
 }
 
-/* Mobile bottom sheets (sidebar issues, session filters) share the backdrop,
-   grabber, and entrance motion; each sheet keeps its own frame. */
 .sidebar-issues-panel__backdrop,
 .sidebar-issues-panel__grabber,
 .sidebar-session-filter-panel__backdrop,
@@ -1499,7 +1458,6 @@
   margin-block: 8px 2px;
   border-radius: var(--radius-full);
   background: var(--border-strong);
-  /* The grabber swipes the sheet down; its touch target extends past the pill. */
   touch-action: none;
 
   &::before {
@@ -1525,7 +1483,6 @@
   width: auto;
   max-width: none;
   max-height: calc(var(--shell-canvas-height) - var(--safe-area-top) - var(--space-7));
-  /* Rows and headers keep the issues sheet's side inset. */
   padding-inline: var(--chat-mobile-edge-inset);
   padding-block-end: calc(var(--menu-padding) + var(--shell-safe-area-bottom));
   border-width: 1px 0 0;
@@ -1537,8 +1494,6 @@
   margin-inline: auto;
 }
 
-/* The active page contributes its own content height, rather than inheriting
-   the root's row count. The sheet cap still leaves scrolling to its option list. */
 .sidebar-session-filter-panel:has(.picker-select--sheet [aria-expanded="true"]) {
   --sidebar-filter-divider: none;
 
@@ -1605,7 +1560,6 @@
   display: none;
 }
 
-/* OpenClaw ID uses the same columns and type scale as every sidebar menu. */
 .sidebar-openclaw-id__initial {
   display: grid;
   width: 26px;
@@ -1652,7 +1606,6 @@
   }
 }
 
-/* The card owns its hover fill, including cards containing a native menu row. */
 .oc-menu.sidebar-identity-menu .sidebar-openclaw-id__card:is(:hover, :active) .oc-menu-item {
   background: transparent;
 }

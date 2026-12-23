@@ -1,13 +1,14 @@
 import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.js";
 import type { ApplicationContext } from "../../app/context.ts";
 import { t } from "../../i18n/index.ts";
+import { resolveChatModelSelectValues } from "../../lib/chat/model-select-state.ts";
 import type { SessionMethodAccess } from "../../lib/session-method-access.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import { cloneChatAttachmentsForIndependentOwner } from "./attachment-payload-store.ts";
 import { setChatError } from "./chat-history-state.ts";
 import { preparePaneSessionHandoff } from "./chat-pane-shared.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
-import { canCreateChatSession } from "./chat-state-route.ts";
+import { canCreateChatSession, selectedChatSessionRow } from "./chat-state-route.ts";
 
 type SessionOperation = {
   state: ChatPageHost;
@@ -18,11 +19,9 @@ type SessionOperation = {
   onSessionChange: (nextSessionKey: string) => boolean | void;
 };
 
-export type HarnessUpdateSessionTarget = {
+type HarnessUpdateSessionTarget = {
   agentId: string;
-  /** The failed conversation; an incognito source keeps the recovery session incognito. */
   sourceSessionKey: string;
-  /** The failed conversation's effective model, as `provider/model`. */
   model: string | undefined;
   create: ApplicationContext["sessions"]["createResult"];
   open: (key: string) => boolean | void;
@@ -63,6 +62,7 @@ export async function createCapturedChatSession({
   expiredIncognito,
   preservesBoard,
   createParams,
+  harnessUpdateSummary,
   readCreateAccess,
   confirmReset,
   signal,
@@ -70,11 +70,45 @@ export async function createCapturedChatSession({
   previousSessionKey: string;
   expiredIncognito: boolean;
   preservesBoard: boolean;
-  createParams: Parameters<ApplicationContext["sessions"]["create"]>[0];
+  createParams: Parameters<ApplicationContext["sessions"]["create"]>[0] & { agentId: string };
+  harnessUpdateSummary?: string;
   readCreateAccess: () => SessionMethodAccess;
   confirmReset: () => Promise<boolean>;
   signal: AbortSignal;
 }): Promise<boolean> {
+  if (harnessUpdateSummary !== undefined) {
+    const access = readCreateAccess();
+    if (!access.allowed) {
+      if (isCurrent()) {
+        setChatError(state, access.reason);
+      }
+      return false;
+    }
+    const selection = resolveChatModelSelectValues({
+      activeSession: selectedChatSessionRow(state),
+      agentDefaultModel: state
+        .readChatAgentsList()
+        ?.agents.find((row) => row.id === createParams.agentId)?.model?.primary,
+      modelOverrides: state.sessions.state.modelOverrides,
+      sessionKey: previousSessionKey,
+      sessionsResult: state.sessionsResult ?? null,
+      chatModelCatalog: state.chatModelCatalog,
+      modelSelectionPolicy: state.chatModelSelectionPolicy,
+    });
+    return await createHarnessUpdateSession(
+      {
+        agentId: createParams.agentId,
+        sourceSessionKey: previousSessionKey,
+        model: selection.currentOverride || selection.defaultModel || undefined,
+        create: sessions.createResult,
+        open: onSessionChange,
+        signal,
+        isCurrent: () =>
+          isCurrent() && state.sessionKey === previousSessionKey && canCreateChatSession(state),
+      },
+      harnessUpdateSummary,
+    );
+  }
   if (signal.aborted || !isCurrent() || state.sessionKey !== previousSessionKey) {
     return false;
   }

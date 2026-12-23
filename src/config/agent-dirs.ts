@@ -11,7 +11,6 @@ type DuplicateAgentDir = {
   agentIds: string[];
 };
 
-/** Error thrown when multiple configured agents resolve to the same state directory. */
 export class DuplicateAgentDirError extends Error {
   readonly duplicates: DuplicateAgentDir[];
 
@@ -28,7 +27,6 @@ function resolveAgentDirIdentity(agentDir: string): string {
     const prefix = resolvePathPrefixSync(resolved);
     return path.join(prefix.existingPath, ...prefix.unresolvedSegments);
   } catch {
-    // Unreadable paths keep their configured spelling for best-effort comparison.
     return resolved;
   }
 }
@@ -56,7 +54,6 @@ function collectReferencedAgentIds(cfg: OpenClawConfig): string[] {
   return [...ids];
 }
 
-/** Finds agent ids whose effective agentDir would share auth/session state. */
 export function findDuplicateAgentDirs(
   cfg: OpenClawConfig,
   deps?: { env?: NodeJS.ProcessEnv; homedir?: () => string },
@@ -70,8 +67,6 @@ export function findDuplicateAgentDirs(
     const resolved = resolveAgentDirIdentity(agentDir);
     return { agentId, agentDir, resolved, folded: normalizeLowercaseStringOrEmpty(resolved) };
   });
-  // Folding can only merge paths that are equal ignoring case, so the sync
-  // filesystem case probe runs only for those candidates, not for every agent.
   const foldedCounts = new Map<string, number>();
   for (const { folded } of dirs) {
     foldedCounts.set(folded, (foldedCounts.get(folded) ?? 0) + 1);
@@ -92,7 +87,6 @@ export function findDuplicateAgentDirs(
   return [...byDir.values()].filter((v) => v.agentIds.length > 1);
 }
 
-/** Formats duplicate agentDir conflicts with the remediation operators should take. */
 export function formatDuplicateAgentDirError(dups: DuplicateAgentDir[]): string {
   const lines: string[] = [
     "Duplicate agentDir detected (multi-agent config).",

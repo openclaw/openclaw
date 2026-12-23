@@ -1,4 +1,3 @@
-// Navigation prompt tests cover shared onboarding footer copy through the prompt renderer.
 import type { Writable } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";

@@ -3,21 +3,17 @@ import { SYSTEM_PROMPT_CACHE_BOUNDARY } from "@openclaw/ai/internal/shared";
 import { publishRuntimeToolInputSchema } from "@openclaw/ai/internal/tool-schema";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Usage } from "../../llm/types.js";
-import { expectCollected } from "../../test-utils/retention.js";
-import {
-  makeAgentAssistantMessage,
-  makeAgentUserMessage,
-} from "../test-helpers/agent-message-fixtures.js";
+import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
 import { normalizeUsage } from "../usage.js";
 import { log } from "./logger.js";
 import * as promptCacheFacts from "./prompt-cache-facts.js";
 import {
   collectPromptCacheTools,
   completePromptCacheObservation,
+  declarePromptHistoryRewrite,
   declarePromptSystemPromptRebuild,
   recordAggregateTruncation,
   readLastPromptCacheKeyFact,
-  recordRuntimeContextProjection,
 } from "./prompt-cache-observability.js";
 import {
   beginAnthropicObservation,
@@ -30,8 +26,6 @@ import {
   retainEmbeddedSessionPromptState,
 } from "./session-prompt-state.js";
 
-// These tests change the prefix on purpose to exercise the production drop diagnostics and
-// warnings; the suite-wide prefix assertion stays on only where a test opts in.
 beforeEach(() => {
   vi.stubEnv("OPENCLAW_PROMPT_CACHE_ASSERT", "0");
 });
@@ -56,9 +50,9 @@ function observation(name: string, begin = beginOpenAIObservation) {
   };
 }
 
-function seedObservation(params: Parameters<typeof beginOpenAIObservation>[0], cacheRead = 8_000) {
+function seedObservation(params: Parameters<typeof beginOpenAIObservation>[0]) {
   beginOpenAIObservation(params);
-  completePromptCacheObservation({ ...params, usage: { cacheRead } });
+  completePromptCacheObservation({ ...params, usage: { cacheRead: 8_000 } });
 }
 
 describe("prompt cache observability", () => {
@@ -96,43 +90,6 @@ describe("prompt cache observability", () => {
     }
   });
 
-  it("attributes the request after a provider compaction checkpoint to compaction", async () => {
-    const observer = createPromptCacheRequestObserver(
-      { sessionId: scopedKey("provider-compaction"), streamStrategy: "test" },
-      () => {},
-    );
-    const model = { provider: "openai", id: "gpt-5.4", api: "openai-responses" as const };
-    const user = makeAgentUserMessage({ content: "run the probe" });
-    const checkpoint = makeAgentAssistantMessage({
-      content: [{ type: "text", text: "compacted" }],
-      providerReplay: {
-        v: 1,
-        type: "openai-responses-compaction",
-        id: "cmp_1",
-        data: "encrypted",
-        provider: "openai",
-        api: "openai-responses",
-        model: "gpt-5.4",
-      },
-    });
-    const next = makeAgentUserMessage({ content: "continue", timestamp: 1 });
-    const later = makeAgentUserMessage({ content: "again", timestamp: 2 });
-    const requests = [[user], [user, checkpoint, next], [user, checkpoint, next, later]];
-    const causes = [];
-    for (const [index, messages] of requests.entries()) {
-      await observer.onModelRequest(model, { systemPrompt: "stable", messages });
-      observer.onModelUsage({ cacheRead: [40_000, 2_000, 0][index]!, input: 10 });
-      const { dropCause, changes } = observer.getObservation()!;
-      causes.push([dropCause, changes?.map(({ code }) => code) ?? null]);
-    }
-    // The checkpoint request is a compaction rebuild; a later drop is not attributed to it.
-    expect(causes).toEqual([
-      [undefined, null],
-      ["tracked-input-change", ["compaction"]],
-      ["unattributed:provider-prompt-unavailable", null],
-    ]);
-  });
-
   it("bounds field details while detecting later item and tail changes", () => {
     const identity = { sessionId: scopedKey("bounded-wire-tail") };
     const message = { role: "user", content: "synthetic history" };
@@ -145,7 +102,7 @@ describe("prompt cache observability", () => {
       });
       return completePromptCacheObservation({
         ...identity,
-        usage: { cacheRead },
+        usage: { input: 100, cacheRead },
         providerPrompt: { scopeDigest: "same-provider-scope", ...fingerprint },
       });
     };
@@ -216,7 +173,6 @@ describe("prompt cache observability", () => {
         payload,
         encode: true,
       });
-      // A relay that reports no cache usage still records the request it was sent.
       completePromptCacheObservation({
         ...identity,
         providerPrompt: { scopeDigest: "scope", ...fingerprint },
@@ -400,48 +356,6 @@ describe("prompt cache observability", () => {
     expect(detail.length).toBeLessThan(500);
   });
 
-  it("isolates removal baselines across affinities, retirement and eviction without retaining payloads", async () => {
-    vi.stubEnv("OPENCLAW_PROMPT_CACHE_ASSERT", "1");
-    const primary = { sessionId: scopedKey("removal-owner"), promptCacheKey: "primary" };
-    const identities = [
-      primary,
-      { ...primary, promptCacheKey: "secondary" },
-      { sessionId: scopedKey("other-removal-owner"), promptCacheKey: "primary" },
-    ];
-    const project = (text: string, removedAt: number) => {
-      const message = makeAgentUserMessage({ content: text, timestamp: 1 });
-      const messages = [message];
-      recordRuntimeContextProjection(
-        [makeAgentUserMessage({ content: "removed carrier", timestamp: removedAt })],
-        messages,
-      );
-      return { message, messages };
-    };
-    const observe = (identity: (typeof identities)[number], text: string, removedAt: number) =>
-      beginOpenAIObservation({ ...identity, messages: project(text, removedAt).messages });
-    for (const [index, identity] of identities.entries()) {
-      expect(observe(identity, "original", index).changes).toBeNull();
-    }
-    for (const [index, identity] of identities.entries()) {
-      expect(observe(identity, "original", index).changes).toBeNull();
-      expect(() => observe(identity, "unrelated edit", index)).toThrow("historyRewrite");
-    }
-    cleanupSessionResources(primary.sessionId);
-    expect(observe(primary, "reset baseline", 10).changes).toBeNull();
-    expect(() => observe(primary, "edit after reset", 10)).toThrow("historyRewrite");
-    for (let index = 0; index < 513; index++) {
-      beginOpenAIObservation({ sessionId: scopedKey(`removal-pressure-${index}`) });
-    }
-    expect(observe(primary, "evicted baseline", 20).changes).toBeNull();
-    expect(() => observe(primary, "edit after eviction", 20)).toThrow("historyRewrite");
-    const refs = (() => {
-      const { message, messages } = project("disposable request payload".repeat(1024), 30);
-      beginOpenAIObservation({ sessionId: scopedKey("removal-retention"), messages });
-      return [new WeakRef(message), new WeakRef(messages)];
-    })();
-    await expectCollected(...refs);
-  });
-
   it("clears every retired session affinity while preserving other sessions until global cleanup", () => {
     const retiredSessionId = scopedKey("retired-session");
     const retired = ["primary", "secondary"].map((affinity) => ({
@@ -551,6 +465,37 @@ describe("prompt cache observability", () => {
       });
     },
   );
+});
+
+it("ignores usage and timestamp changes that never reach the provider", () => {
+  const sessionId = scopedKey("non-wire-envelope");
+  const message = makeAgentAssistantMessage({ content: [{ type: "text", text: "done" }] });
+  beginOpenAIObservation({ sessionId, messages: [message] });
+  const restored = {
+    ...message,
+    timestamp: message.timestamp + 1_000,
+    usage: { ...message.usage, cacheRead: message.usage.cacheRead + 1 },
+  };
+  expect(beginOpenAIObservation({ sessionId, messages: [restored] }).changes).toBeNull();
+});
+
+it("charges a compacted request to compaction, not to an earlier unmeasured rewrite", () => {
+  const sessionId = scopedKey("compaction-after-unmeasured");
+  const reply = makeAgentAssistantMessage({ content: [{ type: "text", text: "reply" }] });
+  seedObservation({ sessionId, messages: [reply] });
+  beginOpenAIObservation({
+    sessionId,
+    messages: [{ ...reply, content: [{ type: "text", text: "rewritten" }] }],
+  });
+  completePromptCacheObservation({ sessionId });
+  declarePromptHistoryRewrite({ sessionId, reason: "compaction" });
+  const compacted = beginOpenAIObservation({
+    sessionId,
+    messages: [{ role: "user", content: "summary", timestamp: 1 }],
+  });
+  expect(compacted.changes).toEqual([
+    { code: "compaction", detail: "compaction changed provider history" },
+  ]);
 });
 
 it("names added, changed, and removed extension keys without exposing values", () => {

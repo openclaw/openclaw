@@ -9,7 +9,6 @@ export function* resolveConfigIoEffect<T>(effect: {
   sync: () => T;
   async: () => Promise<T>;
 }): ConfigIoOperation<T> {
-  // Keep yielded results typed without asserting a heterogeneous generator's return values.
   let result!: T;
   yield {
     sync: () => {

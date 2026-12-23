@@ -21,7 +21,6 @@ function hasExplicitStatusJsonChannelConfig(cfg: OpenClawConfig): boolean {
   if (!isRecord(cfg.channels)) {
     return false;
   }
-  // `enabled` alone can be a default scaffold; require another configured field.
   return Object.entries(cfg.channels).some(
     ([key, value]) =>
       !IGNORED_CHANNEL_CONFIG_KEYS.has(key) &&

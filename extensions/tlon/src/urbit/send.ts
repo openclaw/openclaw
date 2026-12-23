@@ -18,6 +18,7 @@ function createTlonSendReceipt(params: {
   messageId: string;
   conversationId: string;
   kind: MessageReceiptPartKind;
+  threadId?: string;
 }) {
   return createMessageReceiptFromOutboundResults({
     results: [
@@ -27,7 +28,7 @@ function createTlonSendReceipt(params: {
         conversationId: params.conversationId,
       },
     ],
-    threadId: params.conversationId,
+    ...(params.threadId ? { threadId: params.threadId } : {}),
     kind: params.kind,
   });
 }
@@ -124,7 +125,6 @@ export async function sendGroupMessageWithStory({
 }: SendGroupStoryParams) {
   const sentAt = Date.now();
 
-  // Format reply ID as @ud (with dots) - required for Tlon to recognize thread replies
   let formattedReplyId = replyToId;
   if (replyToId && /^\d+$/.test(replyToId)) {
     formattedReplyId = scot("ud", BigInt(replyToId));
@@ -154,7 +154,8 @@ export async function sendGroupMessageWithStory({
     messageId,
     receipt: createTlonSendReceipt({
       messageId,
-      conversationId: `${hostShip}/${channelName}`,
+      conversationId: `chat/${hostShip}/${channelName}`,
+      ...(replyToId ? { threadId: replyToId } : {}),
       kind,
     }),
   };

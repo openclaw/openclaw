@@ -7,68 +7,17 @@ title: "Channel mention policy"
 sidebarTitle: "Mention policy"
 ---
 
-Decide when an inbound message counts as a mention, without reimplementing
-the shared policy. Part of the [Building channel
-plugins](/plugins/sdk-channel-plugins) guide.
+Decide when a group message counts as a mention. Part of the
+[Building channel plugins](/plugins/sdk-channel-plugins) guide.
 
 ## Inbound mention policy
 
-Keep inbound mention handling split in two layers:
+Your plugin gathers the evidence: replies to the bot, quotes of the bot, thread participation,
+bot-owned threads, and service messages to ignore. The shared helper makes the decision from
+`requireMention`, explicit and implicit mentions, and command bypass.
 
-- plugin-owned evidence gathering
-- shared policy evaluation
-
-Use `openclaw/plugin-sdk/channel-mention-gating` for mention-policy decisions.
-Use `openclaw/plugin-sdk/channel-inbound` only when you need the broader
-inbound helper barrel.
-
-Good fit for plugin-local logic:
-
-- reply-to-bot detection
-- quoted-bot detection
-- thread-participation checks
-- bot-owned thread detection and channel-specific config inheritance
-- service/system-message exclusions
-- platform-native caches needed to prove bot participation
-
-Good fit for the shared helper:
-
-- `requireMention`
-- explicit mention result
-- implicit mention allowlist
-- command bypass
-- final skip decision
-
-For a qualified group-thread entry, compute explicit participant mention facts
-once with `resolveGroupThreadMentionFacts({ cfg, channel, peerId, text, sessionKey, acpBinding })`
-from `openclaw/plugin-sdk/channel-inbound`, including direct conversations. Pass
-the resolved session key and whether a configured ACP binding owns the route.
-It returns `undefined` for an exclusive ACP route or when no qualified entry
-applies, otherwise the resolved group and `mentionedAgentIds`. If routing changes
-after preparation, use `isGroupThreadRouteExclusive({ sessionKey, acpBinding })`
-to discard participant facts for an ACP-owned destination and reevaluate admission
-using only the final route’s ordinary mention and command facts.
-Merge a non-empty participant match with the routed agent’s local mention facts before
-the ordinary gate, and carry the same selection facts into dispatch. A mention
-of a non-routed participant must not be dropped by a single-agent gate.
-Participant selection requires an `@`-style match; a bare name or emoji does not
-select an agent. Keep sender authorization and command policy unchanged.
-
-Set the optional `replyOptions.groupThreadReplyFormatter(text, participant)` to
-apply the adapter’s participant label to source-conversation message-tool replies.
-The participant contains `agentId` and `name`; reuse the same transport formatter
-used for ordinary replies with participant delivery metadata.
-
-For plugin-owned sends, read `getGroupThreadDeliverySession()` from the same SDK
-at delivery entry. When present, use its `agentId` and `sessionKey` for media
-roots, internal hooks, and transcript mirrors, including unlabeled single-agent
-groups. Keep transport account ownership unchanged. Shared durable delivery
-selects the active participant context and run identity in core.
-
-Preferred flow:
-
-1. Compute local mention facts.
-2. Pass those facts into `resolveInboundMentionDecision({ facts, policy })`.
+1. Collect local mention facts.
+2. Pass them to `resolveInboundMentionDecision({ facts, policy })`.
 3. Use `decision.effectiveWasMentioned`, `decision.shouldBypassMention`, and
    `decision.shouldSkip` in your inbound gate.
 
@@ -121,37 +70,44 @@ const decision = resolveInboundMentionDecision({
 if (decision.shouldSkip) return;
 ```
 
-`matchesMentionWithExplicit(...)` returns a boolean. `hasAnyMention`,
-`isExplicitlyMentioned`, and `canResolveExplicit` come from the channel's own
-native mention metadata (message entities, reply-to-bot flags, and similar);
-supply `false`/`undefined` values when your platform cannot detect them.
+Set `hasAnyMention`, `isExplicitlyMentioned`, and `canResolveExplicit` from the platform's own
+mention metadata. Use `false` or `undefined` when the platform cannot detect them.
 
-`api.runtime.channel.mentions` exposes the same shared mention helpers for
-bundled channel plugins that already depend on runtime injection:
-`buildMentionRegexes`, `matchesMentionPatterns`, `matchesMentionWithExplicit`,
-`implicitMentionKindWhen`, `resolveInboundMentionDecision`.
+If you only need `implicitMentionKindWhen` and `resolveInboundMentionDecision`, import them from
+`openclaw/plugin-sdk/channel-mention-gating`, which loads less code.
 
-If you only need `implicitMentionKindWhen` and `resolveInboundMentionDecision`,
-import from `openclaw/plugin-sdk/channel-mention-gating` to avoid loading
-unrelated inbound runtime helpers.
+## Agent group threads
+
+For groups where several agents take part, call
+`resolveGroupThreadMentionFacts({ cfg, channel, peerId, text, sessionKey, acpBinding })` from
+`openclaw/plugin-sdk/channel-inbound`. It returns the group and `mentionedAgentIds`, or
+`undefined` when no group entry applies or a configured ACP binding owns the route.
+
+- Combine a participant match with the routed agent's own mention facts before the gate, so a
+  mention of another participant is not dropped. Pass the same facts to dispatch.
+- A participant needs an `@`-style match; a bare name or emoji does not count.
+- If routing changes afterwards, call `isGroupThreadRouteExclusive({ sessionKey, acpBinding })`.
+  When it is true, drop the participant facts and decide again.
+- To label replies, set `replyOptions.groupThreadReplyFormatter(text, participant)`. The
+  participant has `agentId` and `name`.
+- For sends your plugin makes itself, call `getGroupThreadDeliverySession()`. When it returns a
+  value, use its `agentId` and `sessionKey` for media, hooks, and transcripts.
 
 ## Bot-owned threads
 
-Channels with native thread ownership can expose `requireMentionInBotThreads`.
-An omitted value preserves the channel's existing mention behavior. `false`
-allows messages without a mention in threads started by the configured bot.
-`true` requires a mention there, including when the ordinary `requireMention`
-setting is `false`; replying to or quoting the bot and prior bot participation
-do not satisfy that requirement. Explicit mentions, native mention evidence,
-and authorized command bypass retain their ordinary behavior.
+Channels with native threads can offer a `requireMentionInBotThreads` setting:
 
-The plugin owns proof that the current bot started the thread and resolves the
-most specific config value before calling `resolveBotThreadMentionPolicy` from
-`openclaw/plugin-sdk/channel-mention-gating`. Bot participation alone is not
-ownership. For unknown ownership, foreign threads, and ordinary channel
-messages, pass `isBotOwnedThread: false` to preserve existing behavior.
+| Value   | In threads the bot started                                                                                          |
+| ------- | ------------------------------------------------------------------------------------------------------------------- |
+| Omitted | The channel's ordinary mention rules apply.                                                                         |
+| `false` | No mention is needed.                                                                                               |
+| `true`  | An explicit mention is needed, even when `requireMention` is `false`. Replying to or quoting the bot is not enough. |
 
-Apply the helper after gathering mention evidence and before the shared decision:
+Authorized commands still work without a mention.
+
+Pass `isBotOwnedThread: true` only when you can prove that the bot started the thread. Taking
+part in it is not proof. Call `resolveBotThreadMentionPolicy` from
+`openclaw/plugin-sdk/channel-mention-gating` after you gather the evidence:
 
 ```typescript
 const threadPolicy = resolveBotThreadMentionPolicy({
@@ -167,12 +123,6 @@ const decision = resolveInboundMentionDecision({
 });
 ```
 
-This override changes mention admission only. Preserve the existing sender
-allowlists, channel access policy, and command authorization. Channels without
-reliable native ownership evidence should not infer ownership from cached
-participation or expose an override they cannot enforce.
-
-Recheck mutable admission rules before handing the turn to shared dispatch.
-After admission, retain the turn's captured policy for its replies rather than
-using mention or sender gates to cancel delivery. Account, run, and transport
-liveness remain separate responsibilities of their existing owners.
+This changes only the mention rule. Sender allowlists, channel access, and command authorization
+still apply. Check them again just before dispatch. After that, do not use mention or sender
+rules to cancel the turn's replies.

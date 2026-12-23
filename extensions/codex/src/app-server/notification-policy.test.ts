@@ -30,7 +30,6 @@ it("never opts out of a method named by an incoming notification consumer", () =
     const visit = (node: ts.Node): void => {
       if (ts.isStringLiteralLikeNode(node) && optedOut.has(node.text)) {
         const parent = node.parent;
-        // This is an outgoing event on the separate exec-server protocol.
         const isExecServerEmission =
           file === "app-server/sandbox-exec-server/processes.ts" &&
           ts.isCallExpression(parent) &&

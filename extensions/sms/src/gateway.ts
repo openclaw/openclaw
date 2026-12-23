@@ -39,7 +39,6 @@ function stopSmsWebhookRoute(webhookPath: string, route: SmsActiveRoute): Promis
     activeRoutePaths.delete(webhookPath);
   }
   const previousStop = pendingRouteStops.get(webhookPath) ?? Promise.resolve();
-  // Pause wins synchronously before a replacement route can admit into the shared queue.
   const stopTask = Promise.all([previousStop, route.ready, pauseTask]).then(
     () => route.ingress.stop(),
     async (error: unknown) => {
@@ -170,7 +169,6 @@ export async function startSmsGatewayAccount(params: {
     };
     activeRoutePaths.set(webhookPath, route);
     route.ready = predecessorStop.then(() => {
-      // The replacement admits durably while paused, then pumps only after its predecessor stops.
       if (activeRoutePaths.get(webhookPath) === route && !route.stopTask) {
         ingress.start();
       }
@@ -184,7 +182,6 @@ export async function startSmsGatewayAccount(params: {
     try {
       await route.ready;
     } catch (error) {
-      // A failed replacement must release the abort waiter and observe its stop-task rejection.
       readinessAbort.abort();
       await Promise.allSettled([lifecycle]);
       throw error;

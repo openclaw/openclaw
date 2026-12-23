@@ -5,103 +5,37 @@ read_when:
 title: "Remote access"
 ---
 
-OpenClaw runs one Gateway (the master) on a host and connects every client to it. The Gateway owns sessions, auth profiles, channels, and state; everything else is a client.
+Run one Gateway on a host and connect to it from your other devices. The Gateway holds the sessions, credentials, and channels; everything else is a client.
 
-- **Operators** (you, or the macOS app): direct LAN/Tailnet WebSocket is simplest when the Gateway is reachable; SSH tunneling is the universal fallback.
-- **Nodes** (iOS/Android and other devices): connect to the Gateway **WebSocket** (LAN/tailnet or SSH tunnel).
+- **You or the macOS app** connect directly over your LAN or tailnet, or through an SSH tunnel.
+- **Nodes** (phones and other devices) connect over the same WebSocket.
 
-Remote clients can continue the same Gateway-owned conversation by URL or short
-reference. See [Session synchronization and attachment](/concepts/session-attachment).
-
-## OpenClaw ID from a source checkout
-
-Maintainers running from `main` must build the local iroh transport before using
-OpenClaw ID. From the repository root, run:
-
-```bash
-pnpm build:iroh
-```
-
-Install [rustup](https://rustup.rs/) and your platform's native build tools first
-(a C/C++ toolchain and linker; Xcode Command Line Tools on macOS). The crate pins
-Rust 1.99.0, matching its CI builds, without changing your default toolchain.
-If your shell sets `RUSTUP_TOOLCHAIN`, unset it for this command so rustup uses
-the crate pin.
-The command writes the native `.node` file beside
-`crates/openclaw-iroh-node/index.js` and skips compilation when it is newer than
-the crate's sources and build inputs. Run it again after pulling native changes.
-It is opt-in: `pnpm build` does not compile Rust. Restart your source Gateway
-after building to use the binding.
-
-Git prepared-release updates reuse a current host binary from the serving
-worktree or original checkout when the native crate matches. If the update needs
-to rebuild the binding, Rust and the native build tools must be available to the
-updater. If that build fails, the update stops before switching releases and the
-current Gateway keeps running. Check the build error, fix the toolchain, and retry.
-Updates do not build iroh on checkouts without a local host binary.
-
-If the Gateway already serves from a prepared release and the binding is missing,
-run `pnpm build:iroh` in that release's `openclaw` directory, not in the original
-checkout. Then restart the Gateway.
-
-An installed build without the transport cannot enable OpenClaw ID remote access;
-the Gateway keeps running and other access methods remain available.
+You can continue the same conversation from any client. See [Session synchronization and attachment](/concepts/session-attachment).
 
 ## OpenClaw ID nodes (Labs)
 
-With **OpenClaw ID** enabled in Labs, headless nodes can reach a claw through its
-relay and encrypted tunnel, without Tailscale, an OpenClaw ID account, or a shared
-Gateway token. Each node generates and keeps its own tunnel key. The owner
-registers a signed, single-use node invitation; the link defaults to 10 minutes
-and cannot last longer than one hour.
+With **OpenClaw ID** enabled in Labs, headless nodes can reach your Gateway through an
+encrypted relay. They need no Tailscale, no account, and no shared Gateway token.
 
-From an approved owner browser, open **Access → Nodes → Add node**, enter a
-label, and choose **Create invite**. The dialog shows the single-use invite link
-with **Copy invite link**. Expand **Use the
-command line** for a POSIX shell command that uses the Gateway's OpenClaw version
-through `npx` and installs the node as a service after approval, and for the
-installed CLI command.
+1. Set `gateway.openclawId.discoveryUrl` on the Gateway. The relay must be running.
+2. In a browser approved as owner, open **Access → Nodes → Add node**, enter a label, and choose **Create invite**. The link works once. It lasts 10 minutes by default and at most one hour.
+3. Run the join command on the node. Choose **Use the command line** in the dialog to see it. Add `--discovery-url` only if the link does not contain it:
 
-The browser builds the secret-bearing link and both commands locally. Neither the
-link nor the secret is sent to the Gateway, stored by the UI, or logged. Closing
-the dialog discards the link; pending requests remain available under **Nodes**.
-When the Gateway has `gateway.openclawId.discoveryUrl` configured, the link carries
-that Discovery origin, so the link alone is enough to join. If Discovery is
-unconfigured, the dialog still shows the link but no command: configure
-`gateway.openclawId.discoveryUrl` on the Gateway first. The relay must be running.
+   ```bash
+   openclaw node join '<node-join-link>' --discovery-url https://discovery.example.test
+   ```
 
-Run the join command supplied by the owner. `--discovery-url` is needed only when
-the link carries no Discovery origin and none is saved, and it overrides the
-link's origin when given:
+4. Compare the six-digit code in the node's terminal with the one in the dialog. Review the node's name, platform, commands, and capabilities, then select **Codes match — approve node**. **Deny node** gives no access.
 
-```bash
-openclaw node join '<node-join-link>' --discovery-url https://discovery.example.test
-```
+<Warning>
+Treat the join link as a secret. Closing the dialog discards the link; pending requests stay under **Nodes**.
+</Warning>
 
-Treat the join link as a secret. The node terminal and the owner's approval dialog
-show the same six-digit verification code. Compare all six digits, review the
-self-reported name, platform, commands, and capabilities, then explicitly approve.
-An open dialog never approves a node automatically. The Discovery service can
-relay a pending request but cannot admit the node. Select **Codes match — approve
-node** only after comparing the terminal code and reviewing the complete declared
-surface. Sensitive commands and capabilities are highlighted. **Deny node** grants
-no access; ask the node operator to stop the waiting command.
+A node added this way gets node access only, never owner or operator access. **Remove node**
+disconnects it and deletes its pairing. Removing only its pairing in **Devices** leaves its
+key accepted: it can still reach the Gateway, but you must approve its pairing again. Members and viewers cannot manage nodes.
 
-The **Nodes** list shows each node's name, platform, last seen, and approving owner
-device. **Remove node** explains and confirms disconnection and deletion of the
-node pairing. Removing only a pairing in **Devices** leaves its OpenClaw ID key
-admitted but makes subsequent pairing manual. Members and viewers cannot manage
-nodes.
-
-An admitted node key grants only `role: "node"` with client mode `node`. It grants
-no owner or member identity, operator scopes, plugin cookies, or operator HTTP
-access. Session-hosting nodes continue to authenticate their worker WebSocket and
-HTTP transfers with those routes' separate credentials.
-
-See [node pairing](/gateway/pairing#openclaw-id-nodes-labs) for the one-time pairing
-approval and removal behavior. Creating or signing node invitations on the Gateway
-host's command line is not supported by this flow; an owner device or recovery
-root signs admission.
+See [node pairing](/gateway/pairing#openclaw-id-nodes-labs).
 
 ## The core idea
 
@@ -117,52 +51,53 @@ The Gateway WebSocket binds to **loopback** by default, on port `18789` (`gatewa
 
 For the always-on and laptop setups, prefer keeping `gateway.bind: "loopback"` and using **Tailscale Serve** for the Control UI, or a trusted LAN/Tailnet bind with `gateway.remote.transport: "direct"`. SSH tunnel is the fallback that works from any machine.
 
-Application previews need their own private ingress. A tunnel that forwards only
-the Gateway port does not forward portals. Use [managed private Serve or wildcard
-portal ingress](/gateway/portals#remote-access); the browser and application must
-use the service's returned portal URLs without replacing their host or port.
+A tunnel that forwards only the Gateway port does not forward application previews. See [remote access for portals](/gateway/portals#remote-access).
 
 ## OpenClaw ID alongside existing access
 
-OpenClaw ID remote access is an additional entrance, not a replacement for
-Tailscale, Cloudflare Access, or the Gateway's token/password. Each entrance
-keeps its own authentication and permissions:
+OpenClaw ID adds another way in. It does not replace Tailscale, Cloudflare Access, or the
+Gateway token or password, and each keeps its own permissions:
 
-- OpenClaw ID tunnel requests use the admitted device's owner, operator, or
-  viewer role. Proxy identity headers and other Gateway credentials cannot
-  widen that role. Viewers remain read-only; members cannot manage People.
-- Tailscale Serve and Cloudflare Access users keep their existing Gateway
-  permissions. Arriving through a proxy on `127.0.0.1` does not make them the
-  local machine owner. A direct tailnet connection is remote too.
-- Turning on remote access requires an authenticated direct-loopback
-  connection without proxy or identity headers. People, owner
-  devices, and invites are available to that local operator or an active
-  OpenClaw ID owner device, not merely to any proxy-authenticated administrator.
-  Recovery-kit secrets are generated and exported in the browser, not downloaded
-  from the Gateway.
+- OpenClaw ID connections use the device's owner, operator, or viewer role. Viewers are read-only. Members cannot manage People.
+- Tailscale Serve and Cloudflare Access users keep their Gateway permissions. A proxy on `127.0.0.1` does not make them the local owner.
+- To turn on remote access, connect directly on the Gateway host, not through a proxy. After that, an OpenClaw ID owner device can also manage People, owner devices, and invites.
+- To link or unlink your OpenClaw ID in **Settings → Profile → Identity**, sign in another way, such as Tailscale.
 
-**Removing someone in People revokes their OpenClaw ID access only.** It closes
-their OpenClaw ID connections, cancels their active or queued runs from those
-connections, and revokes the associated device tokens. It does not remove them
-from your tailnet or Cloudflare Access policy, or rotate a shared Gateway token
-or password. Revoke those independent permissions separately if they must lose
-all access. Likewise, someone independently given a stronger credential can
-still use its permissions through its own entrance.
+<Warning>
+**Removing someone in People revokes only their OpenClaw ID access.** It closes their connections, cancels their runs from those connections, and revokes the related device tokens. It does not remove them from your tailnet or Cloudflare Access, or change a shared token or password. Revoke those separately.
+</Warning>
 
-A headerless SSH port forward is indistinguishable from a local process to the
-Gateway. Treat SSH access to the host as local-machine authority; do not expose
-an unmarked TCP forward to untrusted users.
+The Gateway cannot tell an SSH port forward from a local process. Anyone with SSH access to
+the host has local-machine authority. Do not expose a plain TCP forward to people you do not
+trust.
+
+<a id="openclaw-id-from-a-source-checkout" />
+
+### Build the transport in a source checkout
+
+OpenClaw ID needs a native transport. A build without it cannot turn on OpenClaw ID remote
+access; other ways in keep working. In a source checkout, build it yourself. Install [rustup](https://rustup.rs/) and your platform's C/C++ build tools
+(Xcode Command Line Tools on macOS), unset `RUSTUP_TOOLCHAIN`, and run:
+
+```bash
+pnpm build:iroh
+```
+
+Restart the Gateway afterwards. Run the command again after you pull changes to the native
+code. If the Gateway runs from a prepared release, run it in that release's `openclaw`
+directory. Later updates rebuild it when needed, so keep Rust installed. If that build fails, the update
+stops and the current Gateway keeps running.
 
 ## Command flow (what runs where)
 
-One Gateway owns state and channels; nodes are peripherals. Example (Telegram message routed to a node tool):
+For example, when a Telegram message needs a tool on a node:
 
 1. Telegram message arrives at the **Gateway**.
 2. Gateway runs the **agent**, which decides whether to call a node tool.
 3. Gateway calls the **node** over the Gateway WebSocket (`node.invoke` RPC).
 4. Node returns the result; Gateway replies to Telegram.
 
-Nodes do not run the Gateway service. Only one Gateway should run per host unless you intentionally run isolated profiles (see [Multiple gateways](/gateway/multiple-gateways)). macOS app "node mode" is just a node client over the Gateway WebSocket.
+Nodes do not run the Gateway. Run one Gateway per host unless you use separate profiles (see [Multiple gateways](/gateway/multiple-gateways)).
 
 ## SSH tunnel (CLI + tools)
 
@@ -175,12 +110,7 @@ With the tunnel up, `openclaw health` and `openclaw status --deep` reach the rem
 To replace per-client SSH tunnels with one private `wss://` endpoint while keeping the Gateway on loopback, follow [Give your Gateway a stable HTTPS URL](/gateway/stable-https-url).
 
 <Note>
-The first port is local; the final port is the remote Gateway destination. To keep
-the local URL above, replace only the remote destination with your
-configured `gateway.port` (or `--port` / `OPENCLAW_GATEWAY_PORT`). For example,
-`ssh -N -L 18789:127.0.0.1:29443 user@gateway-host` reaches a Gateway on remote port
-`29443` through the same local URL. Discovery and onboarding use the resolved
-Gateway service port for this destination.
+The first port is local and the last is the Gateway's port on the remote host. If your Gateway uses another port, change only the last one: `ssh -N -L 18789:127.0.0.1:29443 user@gateway-host`.
 </Note>
 
 <Warning>
@@ -203,60 +133,19 @@ Persist a remote target so CLI commands use it by default:
 }
 ```
 
-For a manually managed SSH tunnel, keep the URL at `ws://127.0.0.1:18789` and open
-the tunnel first. For a client-managed tunnel, set `gateway.remote.sshTarget`
-(`user@host` or `user@host:port`); `gateway.remote.url` stays the local tunnel URL.
-The macOS app uses the same settings. If the remote port differs from the local
-one, set `gateway.remote.remotePort`.
+Choose how the client connects:
 
-When the configured loopback remote URL has `gateway.remote.sshTarget` and the
-transport is not `direct`, CLI clients own the SSH tunnel, just as the macOS app does. They
-cache paired-device credentials for the selected SSH target and remote Gateway
-port, independently of the allocated local port. Set `gateway.remote.remotePort`
-when the remote Gateway port differs from the port in the URL. TUI/RPC clients
-and diagnostic checks share that credential scope; after pairing, diagnostics
-do not require a shared token or password on every connection. The client closes
-its tunnel on shutdown and cannot reconnect through a released forwarding port.
-Existing configurations with `sshTarget` adopt this client-managed route on
-upgrade. Set `gateway.remote.transport: "direct"` to retain a manually managed
-forward instead.
+| Method                        | Settings                                                                                                                                                            |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| OpenClaw opens the SSH tunnel | Set `gateway.remote.sshTarget` to `user@host` or `user@host:port`, and keep `url` as the local address. Set `gateway.remote.remotePort` if the remote port differs. |
+| You open the SSH tunnel       | Leave `sshTarget` unset, or set `gateway.remote.transport: "direct"`. Open the tunnel before you run commands.                                                      |
+| No tunnel                     | Set `gateway.remote.transport: "direct"` and the Gateway's LAN, tailnet, or `wss://` address.                                                                       |
 
-Pinned `wss://` loopback endpoints use a credential scope that also includes the
-certificate fingerprint. Unidentified, manually forwarded loopback URLs cannot
-safely reuse a device token saved only for that URL: the same port may now lead
-to another Gateway. Configure the SSH target or TLS pin and enroll the selected
-route using `gateway.remote.token` / `gateway.remote.password`, then approve
-pairing on that Gateway. Historical URL-only entries are left untouched, never
-silently reassigned to the new route. CLI and environment URL overrides retain
-the selected listener instead of starting the configured SSH tunnel, even when
-the URLs match. A CLI `--url` still follows the explicit credential rules above.
-SSH aliases and their OpenSSH configuration remain
-operator-owned route selections, not cryptographic Gateway identifiers.
-Reassigning an enrolled SSH alias keeps its saved-credential scope, so its device
-token can be sent to the newly selected destination. Use a new alias when
-connecting to a different Gateway.
-
-Local diagnostics prefer their local paired-device credential; an origin-cache
-fallback must match the local Gateway's pairing record. Non-loopback remote
-checks retain their existing exact-origin cache. These changes use the existing
-credential tables without adding a schema migration. Reverting just the route
-binding leaves both credential sets intact. If an older binary rejects an
-independently upgraded database schema, restore compatible pre-update state;
-retained token rows alone are not a database downgrade.
-
-Running `openclaw configure --section gateway` or interactive onboarding again
-preserves the remote TLS fingerprint and transport settings when you keep the
-same URL (ignoring surrounding whitespace). Changing the URL clears those
-endpoint settings. A newly confirmed discovery fingerprint replaces the saved
-pin only for the discovered URL, and your selected auth method still applies.
-Accepting a discovered direct connection selects direct transport. Choosing a
-discovered SSH tunnel clears saved transport settings for the suggested loopback
-URL, which may now reach a different host; start the displayed tunnel manually.
-
-The onboarding and configure readiness checks use the saved TLS fingerprint for
-that same endpoint. Checking a different URL does not inherit its certificate pin.
-
-Host-key verification is strict by default (`gateway.remote.sshHostKeyPolicy: "strict"`). Set it to `"openssh"` to delegate to your effective OpenSSH config instead; review your user and system SSH settings before enabling it.
+- **Pairing:** with `sshTarget` or a pinned TLS certificate, OpenClaw saves a device token for that Gateway after you approve pairing. For a tunnel you open yourself, set `gateway.remote.token` or `gateway.remote.password`, because the same local port could lead to another Gateway.
+- **SSH aliases:** a saved token belongs to the alias. If you point an alias at another Gateway, the token goes there. Use a new alias for a different Gateway.
+- **Host keys:** checking is strict by default (`gateway.remote.sshHostKeyPolicy: "strict"`). `"openssh"` uses your own SSH configuration instead; review it first.
+- **Changing the URL:** when you run `openclaw configure --section gateway` again, the saved TLS fingerprint and transport settings stay only if the URL is the same.
+- **Overrides:** `--url` and `OPENCLAW_GATEWAY_URL` connect to that address and do not open the configured tunnel.
 
 For a Gateway already reachable on a trusted LAN or Tailnet, use direct mode:
 
@@ -275,18 +164,16 @@ For a Gateway already reachable on a trusted LAN or Tailnet, use direct mode:
 
 ## Gateway behind an identity-aware proxy
 
-To deploy this way from scratch — tunnel, Access application, Gateway trusted-proxy
-auth, and node routes — see [Cloudflare Tunnel and Access](/gateway/cloudflare-access).
-This section covers only the client side: how a CLI, TUI, or app authenticates to that
-edge.
+This section sets up a client: a CLI, TUI, or app that connects through an identity-aware
+proxy. To set up the server side, see
+[Cloudflare Tunnel and Access](/gateway/cloudflare-access).
 
-Use `gateway.remote.edgeAuth` when an identity-aware proxy must authenticate the
-WebSocket upgrade before traffic reaches the Gateway. Header values are
-`SecretInput` fields, so they can come from `env`, `file`, `exec`, or `store`
-secret providers without placing credentials directly in the config.
+Use `gateway.remote.edgeAuth` to send the headers that the proxy needs. Values can come from
+`env`, `file`, `exec`, or `store` secret providers. OpenClaw sends them only to the
+configured `gateway.remote.url`, only over `wss://`, and never after a redirect.
 
-For Cloudflare Access, a generic exec secret provider can obtain a short-lived
-application token from an operator-installed `cloudflared` binary:
+For Cloudflare Access, get a short-lived token from your installed `cloudflared`. First run
+`cloudflared access login <gateway-url>` once.
 
 ```json5
 {
@@ -318,20 +205,11 @@ application token from an operator-installed `cloudflared` binary:
 }
 ```
 
-`secrets.providers.*.command` must be an absolute path; replace
-`/usr/local/bin/cloudflared` with the real, non-symlink install location on your
-host, such as the resolved executable under a Homebrew prefix, and keep
-`trustedDirs` pointing at the directory that actually holds it.
+`command` must be the absolute path of the real `cloudflared` file, not a symlink, and
+`trustedDirs` must contain its directory. `passEnv: ["HOME"]` is required, because
+`cloudflared` reads its token from your home directory.
 
-Exec providers run with a scrubbed environment. `cloudflared` reads its cached
-application token from the user's home directory, so `passEnv: ["HOME"]` is
-required; without it the provider exits non-zero and no header is produced.
-Run `cloudflared access login <gateway-url>` once first so a token exists to
-read.
-
-For a Cloudflare Access service token, provide the two fixed headers from any
-supported secret provider. This example reads them from environment-backed
-SecretRefs:
+For a Cloudflare Access service token, send its two headers:
 
 ```json5
 {
@@ -361,54 +239,34 @@ SecretRefs:
 }
 ```
 
-OpenClaw's Gateway connection code never runs `cloudflared` itself and has no
-Cloudflare dependency or login flow. Only the generic exec secret provider
-invokes the exact command an operator configures. Resolved edge-auth headers are
-sent only when the target matches the configured `gateway.remote.url` scope,
-only over `wss://`, and never across redirects.
-
-When the Gateway uses [trusted-proxy auth](/gateway/trusted-proxy-auth), the
-proxy identity authenticates these connections, so a CLI or TUI behind it needs
-no Gateway token or password: its first `openclaw tui` connection sends a device
-pairing request for an administrator to approve. The approved device grant
-limits that device; no named operator role (`gateway.roles.default`) is needed.
-A Gateway on token or password auth still requires that credential; edgeAuth
-only gets the connection through the proxy.
+If the Gateway uses [trusted-proxy auth](/gateway/trusted-proxy-auth), you need no Gateway
+token or password. Your first `openclaw tui` connection sends a pairing request that an
+administrator must approve. If the Gateway uses a token or password, you still need it as
+well as `edgeAuth`.
 
 ## Credential precedence
 
-Gateway credential resolution follows one shared contract across call/check/status paths and Discord exec-approval monitoring. Node-host uses the same contract with one local-mode exception (it ignores `gateway.remote.*`).
+Explicit `--token` or `--password` always win. Otherwise the first value found is used:
 
-- Explicit credentials (`--token`, `--password`, or a tool's `gatewayToken`) always win on call paths that accept explicit auth.
-- URL override safety:
-  - CLI `--url` never reuses implicit config/env credentials.
-  - Env `OPENCLAW_GATEWAY_URL` may use env credentials only (`OPENCLAW_GATEWAY_TOKEN` / `OPENCLAW_GATEWAY_PASSWORD`).
-- Local mode defaults:
-  - token: `gateway.auth.token` -> `OPENCLAW_GATEWAY_TOKEN` -> `gateway.remote.token` (remote fallback only when the local token is unset)
-  - password: `gateway.auth.password` -> `OPENCLAW_GATEWAY_PASSWORD` -> `gateway.remote.password` (remote fallback only when the local password is unset)
-- Remote mode defaults:
-  - token: `gateway.remote.token` -> `OPENCLAW_GATEWAY_TOKEN` -> `gateway.auth.token`
-  - password: `OPENCLAW_GATEWAY_PASSWORD` -> `gateway.remote.password` -> `gateway.auth.password`
-- Node-host local-mode exception: environment credentials stay first and `gateway.remote.token` / `gateway.remote.password` are ignored because node commands target an explicit host and port.
-- Remote startup/status/wizard checks with SecretRef support treat configured
-  `gateway.remote.token` and `gateway.remote.password` as authoritative for the configured
-  target. Ambient environment credentials are considered only when neither remote credential
-  is configured. If a configured remote SecretRef cannot be resolved, the check warns and does
-  not fall back to environment credentials; a separately configured sibling credential that
-  resolves successfully remains usable.
-- Gateway env overrides use `OPENCLAW_GATEWAY_*` only.
+| Mode   | Credential | Order                                                                           |
+| ------ | ---------- | ------------------------------------------------------------------------------- |
+| Local  | Token      | `gateway.auth.token`, `OPENCLAW_GATEWAY_TOKEN`, `gateway.remote.token`          |
+| Local  | Password   | `gateway.auth.password`, `OPENCLAW_GATEWAY_PASSWORD`, `gateway.remote.password` |
+| Remote | Token      | `gateway.remote.token`, `OPENCLAW_GATEWAY_TOKEN`, `gateway.auth.token`          |
+| Remote | Password   | `OPENCLAW_GATEWAY_PASSWORD`, `gateway.remote.password`, `gateway.auth.password` |
+
+- `--url` uses no saved credentials. `OPENCLAW_GATEWAY_URL` can use only `OPENCLAW_GATEWAY_TOKEN` and `OPENCLAW_GATEWAY_PASSWORD`.
+- Node hosts in local mode check the environment first and ignore `gateway.remote.*`.
+- Status, startup, and wizard checks use a configured `gateway.remote.token` or `gateway.remote.password` before the environment. If its SecretRef cannot be resolved, they warn and do not use the environment instead.
+- If `gateway.auth.token` or `gateway.auth.password` is a SecretRef that cannot be resolved, the command stops with an error.
 
 ## Chat UI remote access
 
-WebChat has no separate HTTP port; the SwiftUI chat UI connects directly to the Gateway WebSocket.
-
-- Forward `18789` over SSH (see above), then connect clients to `ws://127.0.0.1:18789`.
-- For LAN/Tailnet direct mode, connect clients to the configured private `ws://` or secure `wss://` URL.
-- On macOS, the app's remote mode manages the selected transport automatically.
+WebChat has no port of its own; it uses the Gateway WebSocket. Forward port `18789` over SSH and connect to `ws://127.0.0.1:18789`, or connect to the Gateway's private `ws://` or `wss://` address. The macOS app does this for you.
 
 ## macOS app remote mode
 
-The macOS menu bar app drives the same setup end-to-end: remote status checks, WebChat, and Voice Wake forwarding. Runbook: [macOS remote access](/platforms/mac/remote).
+The macOS app can manage the connection, WebChat, and Voice Wake. See [macOS remote access](/platforms/mac/remote).
 
 ## Security rules (remote/VPN)
 
@@ -417,9 +275,7 @@ Keep the Gateway **loopback-only** unless you are sure you need a bind.
 - **Loopback + SSH/Tailscale Serve** is the safest default (no public exposure).
 - Plaintext `ws://` is accepted for loopback, private/LAN (RFC 1918), link-local, CGNAT, `.local`, and `.ts.net` hosts. Public remote hosts must use `wss://`.
 - **Non-loopback binds** (`lan`/`tailnet`/`custom`, or `auto` when loopback is unavailable) must use Gateway auth: token, password, or an identity-aware reverse proxy with `gateway.auth.mode: "trusted-proxy"`.
-- `gateway.remote.token` / `.password` are client credential sources; they do not configure server auth by themselves.
-- Local call paths can use `gateway.remote.*` as a fallback only when `gateway.auth.*` is unset.
-- If `gateway.auth.token` / `gateway.auth.password` is explicitly configured via SecretRef and unresolved, resolution stops with an error instead of falling back to remote credentials.
+- `gateway.remote.token` and `gateway.remote.password` are for clients. They do not set the Gateway's own auth.
 - `gateway.remote.tlsFingerprint` pins the remote TLS cert for `wss://`, including both operator/control traffic and the companion node in macOS direct mode. Without a stored pin, macOS pins on first use only after normal system trust passes; self-signed or private-CA Gateways need an explicit fingerprint or Remote over SSH.
 - **Tailscale Serve** can authenticate Control UI/WebSocket traffic via identity headers when `gateway.auth.allowTailscale: true`. HTTP API endpoints do not use that header auth and instead follow the Gateway's normal HTTP auth mode. This tokenless flow assumes the Gateway host is trusted; set it to `false` for shared-secret auth everywhere.
 - **Trusted-proxy** auth expects a non-loopback identity-aware proxy by default. Same-host loopback reverse proxies require explicit `gateway.auth.trustedProxy.allowLoopback = true`.
@@ -429,7 +285,7 @@ Deep dive: [Security](/gateway/security).
 
 ### macOS: persistent SSH tunnel via LaunchAgent
 
-For macOS clients, the easiest persistent setup uses an SSH `LocalForward` config entry plus a LaunchAgent that keeps the tunnel alive across reboots and crashes.
+Use an SSH config entry and a LaunchAgent to keep the tunnel open after restarts and crashes.
 
 #### Step 1: add SSH config
 
@@ -457,7 +313,7 @@ ssh-copy-id -i ~/.ssh/id_rsa <REMOTE_USER>@<REMOTE_IP>
 openclaw config set gateway.remote.token "<your-token>"
 ```
 
-The Gateway accepts its configured secret in either field: `gateway.remote.token` or `gateway.remote.password` both work, including for password-mode Gateways. The server's `gateway.auth.mode` selects which configured secret to use. `OPENCLAW_GATEWAY_TOKEN` is still valid as a shell-level override, but the durable remote-client setup is `gateway.remote.token` / `gateway.remote.password`.
+Either field works, also for Gateways in password mode.
 
 #### Step 4: create the LaunchAgent
 
@@ -490,10 +346,7 @@ Save as `~/Library/LaunchAgents/ai.openclaw.ssh-tunnel.plist`:
 launchctl bootstrap gui/$UID ~/Library/LaunchAgents/ai.openclaw.ssh-tunnel.plist
 ```
 
-The tunnel starts automatically at login, restarts on crash, and keeps the forwarded port live.
-
-Open or reopen OpenClaw.app after setup, then verify the connection using the
-[macOS remote access](/platforms/mac/remote) checks.
+The tunnel starts at login and restarts if it crashes. Reopen OpenClaw.app, then check the connection with [macOS remote access](/platforms/mac/remote).
 
 <Note>
 If you have a leftover `com.openclaw.ssh-tunnel` LaunchAgent from an older setup, unload and delete it.
@@ -512,13 +365,6 @@ launchctl kickstart -k gui/$UID/ai.openclaw.ssh-tunnel
 # Stop the tunnel
 launchctl bootout gui/$UID/ai.openclaw.ssh-tunnel
 ```
-
-| Config entry                         | What it does                                                 |
-| ------------------------------------ | ------------------------------------------------------------ |
-| `LocalForward 18789 127.0.0.1:18789` | Forwards local port 18789 to remote port 18789               |
-| `ssh -N`                             | SSH without executing remote commands (port forwarding only) |
-| `KeepAlive`                          | Restarts the tunnel automatically if it crashes              |
-| `RunAtLoad`                          | Starts the tunnel when the LaunchAgent loads at login        |
 
 ## Related
 

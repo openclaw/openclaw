@@ -4,16 +4,19 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { persistPendingFinalDeliveryMarker } from "../../agents/pending-final-delivery-marker.js";
+import { type ReplyInputLane, setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { clearPendingFinalDeliveryAfterSuccess } from "../../auto-reply/reply/dispatch-from-config.pending-final.js";
 import { resolvePendingFinalDeliveryCompletion } from "../../auto-reply/reply/pending-final-delivery.js";
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { TelegramAccountConfig } from "../../config/types.telegram.js";
+import * as deliveryAck from "../../infra/outbound/delivery-queue-ack.js";
 import {
   installDeliveryQueueTmpDirHooks,
   loadPendingDeliveries,
 } from "../../infra/outbound/delivery-queue.test-helpers.js";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
+import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import { PluginInstance } from "../../plugins/plugin-instance.js";
 import { bindPluginRegistryGatewayOwner } from "../../plugins/registry-lifecycle.js";
 import {
@@ -107,10 +110,8 @@ async function replacementFixture(options?: {
   const owner = { current: () => publication.current };
   bindPluginRegistryGatewayOwner(old, owner);
   bindPluginRegistryGatewayOwner(current, owner);
-  // Agent-only registries inherit ingress identity even when they expose no channels.
   const turn = createTestRegistry([]);
   bindPluginRegistryGatewayOwner(turn, owner, options?.sameGeneration ? current : old);
-  // A different process-root Gateway must never become the delivery owner.
   setActivePluginRegistry(createTestRegistry([]));
   await retired.dispose();
   const request: DurableInboundReplyDeliveryParams = {
@@ -157,9 +158,49 @@ describe("final delivery after plugin replacement", () => {
     vi.unstubAllEnvs();
   });
 
+  it.each(["retained", "retired", "lost retirement receipt"])(
+    "keeps one replay owner after an uncertain write (%s)",
+    async (outcome) => {
+      const retain = outcome === "retained";
+      const retire = deliveryAck.retireUnsentDelivery;
+      using receipt = vi.spyOn(deliveryAck, "retireUnsentDelivery");
+      if (outcome === "lost retirement receipt") {
+        receipt.mockImplementationOnce(async (...args) => {
+          await retire(...args);
+          throw new SqliteWorkerError("retirement confirmation missing", "outcome-unknown");
+        });
+      }
+      const { request, sendText, deliver } = await replacementFixture({ sameGeneration: true });
+      const releaseDedupe = vi.fn();
+      const lane: ReplyInputLane = {
+        release: vi.fn(),
+        retainDelivery: () => retain,
+        releaseDedupe,
+      };
+      const error = new SqliteWorkerError("input completion failed", "outcome-unknown");
+      setReplyPayloadMetadata(request.payload, {
+        queuedInput: { lane, adopt: vi.fn().mockRejectedValue(error) },
+      });
+      await expect(deliver(true)).resolves.toMatchObject({
+        status: "failed",
+        error: { message: expect.stringContaining("input completion failed") },
+      });
+      expect(sendText).not.toHaveBeenCalled();
+      expect(await loadPendingDeliveries(state.tmpDir())).toHaveLength(retain ? 1 : 0);
+      expect(releaseDedupe).toHaveBeenCalledTimes(retain ? 0 : 1);
+      expect(lane.adoptionFailure).toEqual({ error });
+    },
+  );
+
   it("keeps the final caller pending until saved rich text is recovered", async () => {
     const { request, sendText, deliver } = await replacementFixture({ sameGeneration: true });
     request.payload = { text: "**Saved final** with [a link](https://example.com)" };
+    const adopted = vi.fn(async () => {
+      expect(await loadPendingDeliveries(state.tmpDir())).toHaveLength(1);
+    });
+    setReplyPayloadMetadata(request.payload, {
+      queuedInput: { adopt: adopted, lane: { release: vi.fn(), retainDelivery: () => true } },
+    });
     const retryStarted = createDeferred();
     const retryResult = createDeferred<{ messageId: string }>();
     sendText
@@ -182,6 +223,8 @@ describe("final delivery after plugin replacement", () => {
       expect(await loadPendingDeliveries(state.tmpDir())).toMatchObject([
         { maxRetries: 2, attemptCount: 2 },
       ]);
+      expect(adopted).toHaveBeenCalledTimes(1);
+      expect(adopted).toHaveBeenCalledBefore(sendText);
       expect(settled).toBe(false);
       expect(sendText.mock.calls.map(([ctx]) => ctx.text)).toEqual([
         request.payload.text,
@@ -501,7 +544,6 @@ describe("Telegram final sender after registry replacement", () => {
               }
               setActivePluginRegistry(next);
               expectDefined(owner, "publication owner").publish(next);
-              // Another Gateway's process projection is never our delivery owner.
               setActivePluginRegistry(createTestRegistry([]));
             },
             {

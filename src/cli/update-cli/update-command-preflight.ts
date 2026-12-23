@@ -14,11 +14,6 @@ import { withArtifactPreservingStateReads } from "../../state/artifact-preservin
 import { parseUpdateTimeoutMs } from "./shared.js";
 import { withOwnedManagedUpdateEnv } from "./update-command-service-env.js";
 
-/**
- * Candidate-owned inspection for external supervisors; never admits a mutable update.
- * It proves the readable config and the candidate's recovery runtime. Doctor and
- * Gateway startup are proven after activation, where the supervisor owns rollback.
- */
 export async function updatePreflightCommand(
   options: {
     sourceRoot?: string;
@@ -48,7 +43,6 @@ export async function updatePreflightCommand(
       throw new Error("Candidate package version is unavailable.");
     }
     const timeoutMs = parseUpdateTimeoutMs(options.timeout);
-    // Protocol-1 supervisors still pass --source-root; the runtime check needs no serving plugins.
     if (options.sourceRoot && !path.isAbsolute(options.sourceRoot)) {
       throw new Error("Candidate preflight requires an absolute source package root.");
     }
@@ -68,8 +62,6 @@ export async function updatePreflightCommand(
               shellEnvFallback: "defer",
               suppressFutureVersionWarning: true,
             }).readConfigFileSnapshot();
-            // A parse/include/read failure leaves no input for the candidate's Doctor.
-            // Schema-invalid and legacy inputs remain with the candidate's repair owner.
             if (
               (snapshot.exists && !isRecord(snapshot.parsed)) ||
               (!snapshot.valid && !snapshot.sourceConfigBeforeMigrations)
@@ -110,7 +102,6 @@ export async function updatePreflightCommand(
       ),
     );
     controller.signal.throwIfAborted();
-    // Publish only after snapshot and child cleanup has settled, keeping stdout one document.
     defaultRuntime.writeJson({ ...receipt, candidateVersion, ...verdict });
     process.exitCode = verdict.status === "ready" ? 0 : verdict.status === "blocked" ? 3 : 2;
   } catch (error) {

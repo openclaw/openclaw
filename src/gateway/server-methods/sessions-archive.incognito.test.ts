@@ -2,9 +2,9 @@ import "../../test-utils/prepare-compiled-subprocesses.js";
 import "../../templates/tool-policy-runtime.js";
 import assert from "node:assert/strict";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { createDispatchReplyOperationCoordinator } from "../../auto-reply/reply/dispatch-from-config.lifecycle.js";
 import { createReplyDispatcher } from "../../auto-reply/reply/reply-dispatcher.js";
 import { buildTestCtx } from "../../auto-reply/reply/test-ctx.js";
@@ -38,7 +38,6 @@ beforeAll(async () => {
   vi.stubEnv("OPENCLAW_STATE_DIR", env.OPENCLAW_STATE_DIR);
   setRuntimeConfigSnapshot(cfg);
   storePath = resolveIncognitoOpenClawAgentSqlitePath({ agentId: "main", env });
-  // The Gateway admits shared lifecycle state before serving an actor's human turn.
   await readAgentDeletionJournalStatusInWorker("main");
 });
 beforeEach(() => {
@@ -145,14 +144,12 @@ it.each(["archive", "restore"] as const)(
   async (operation) => {
     const key = `agent:main:dashboard:incognito-${operation}-replacement`;
     const entry = await seedArchive(key, operation);
-    const entered = createDeferred();
-    const resume = createDeferred();
+    const gate = createEnteredGate();
     const placement: PlacementContext = {
       workerSessionPlacementService: {
         getMany: () => new Map(),
         getManyAsync: async () => {
-          entered.resolve();
-          await resume.promise;
+          await gate.hold();
           return new Map();
         },
       },
@@ -166,16 +163,12 @@ it.each(["archive", "restore"] as const)(
       (error: unknown) => ({ error }),
     );
     try {
-      await awaitGateBeforeSettlement(
-        entered.promise,
-        pending,
-        "placement preparation was skipped",
-      );
+      await gate.waitForEntry(pending, "placement preparation was skipped");
       await patchSessionEntryCore({ storePath, sessionKey: key }, () => ({
         lifecycleRevision: "replacement",
       }));
     } finally {
-      resume.resolve();
+      gate.release();
       await settled;
     }
     expect(await settled).toMatchObject(

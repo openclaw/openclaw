@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { restoreTimersAndEnvs } from "../test-utils/mock-cleanup.js";
 import { formatConsoleTimestamp } from "./console.js";
 
 describe("formatConsoleTimestamp", () => {
@@ -8,10 +9,7 @@ describe("formatConsoleTimestamp", () => {
     vi.setSystemTime(new Date("2026-01-17T18:01:02.345Z"));
   });
 
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreTimersAndEnvs);
 
   it("pretty style returns local HH:MM:SS without timezone suffix", () => {
     expect(formatConsoleTimestamp("pretty")).toBe("13:01:02");

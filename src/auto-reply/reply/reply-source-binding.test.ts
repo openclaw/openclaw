@@ -84,6 +84,62 @@ it("lets restart recovery claim its session before a fresh input reserves FIFO c
   );
 });
 
+it("marks who wrote an input, whether or not its place was reserved first", async () => {
+  const person = { SessionKey: key, Provider: "telegram", SenderId: "42" };
+  const fresh = await prepare(person);
+  const reserved = reserve();
+  const adopted = await prepare(person, bindReplySourceInput({}, reserved));
+  const relayed = await prepare({
+    ...person,
+    InputProvenance: { kind: "external_user", sourceTool: "sessions_send" },
+  });
+  const followup = await prepare({
+    ...person,
+    CommandTurn: {
+      kind: "text-slash",
+      source: "text",
+      authorized: true,
+      commandName: "followup",
+      body: "/followup check the result",
+    },
+  });
+  expect(fresh.input?.fromPerson).toBe(true);
+  expect(adopted.input).toBe(reserved);
+  expect(reserved.fromPerson).toBe(true);
+  expect(relayed.input?.fromPerson).toBe(false);
+  expect(followup.input?.fromPerson).toBe(false);
+});
+
+it("runs a group chat's messages in the order sent, before a waiting result", async () => {
+  const active = createReplyOperation({
+    sessionKey: key,
+    sessionId: "running-turn",
+    resetTriggered: false,
+  });
+  const group = { SessionKey: key, Provider: "telegram", ChatType: "group" };
+  const order: string[] = [];
+  const pending: Promise<void>[] = [];
+  for (const [name, ctx] of [
+    ["result", { ...group, InputProvenance: { kind: "inter_session", sourceTool: "exec" } }],
+    ["ana one", { ...group, SenderId: "1" }],
+    ["ben", { ...group, SenderId: "2" }],
+    ["bot", { ...group, SenderId: "3", SenderIsBot: true }],
+    ["ana two", { ...group, SenderId: "1" }],
+  ] as const) {
+    const input = (await prepare(ctx)).input!;
+    pending.push(
+      claimSessionControllerTask(input, () => order.push(name)).then(async (claim) => {
+        retireSessionControllerInput(input);
+        releaseSessionControllerClaim(claim);
+        await claim.settlement.promise;
+      }),
+    );
+  }
+  active.complete();
+  await Promise.all(pending);
+  expect(order).toEqual(["ana one", "ben", "ana two", "result", "bot"]);
+});
+
 it("carries the Gateway source through lifecycle/options spreads to the actual followup", async () => {
   const input = reserve();
   const lifecycle: TurnAdoptionLifecycle = bindReplySourceInput({ onAdopted() {} }, input);
@@ -147,7 +203,7 @@ it("moves the native continuation itself, preserving custody and target backlog"
 });
 
 it.each([
-  ["agent:main:main:thread:$MixedCaseEvent", "agent:main:main:thread:$mixedcaseevent"],
+  ["Agent:Main:Main:Thread:$MixedCaseEvent", "agent:main:main:thread:$MixedCaseEvent"],
   [
     "agent:main:matrix:channel:!MixedCase:server:thread:$Event",
     "agent:main:matrix:channel:!MixedCase:server:thread:$Event",

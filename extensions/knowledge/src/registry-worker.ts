@@ -1,5 +1,3 @@
-// Worker-thread entry for the store registry. Registry SQLite and store
-// provisioning file work run here, never on the Gateway main thread.
 import { parentPort, workerData } from "node:worker_threads";
 import { usePluginFilesLocation, type PluginFilesLocation } from "./plugin-files.js";
 import { installWorkerSdkResolver } from "./worker-sdk-resolver.js";

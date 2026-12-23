@@ -36,7 +36,6 @@ it.skipIf(!connection)(
     const databaseClient = new Client({ connectionString: databaseUrl.href });
     await client.connect();
     try {
-      // Refusing new connections must not affect another test's database.
       await client.query(`CREATE DATABASE "${prefix}"`);
       await databaseClient.connect();
       await databaseClient.query("CREATE EXTENSION unaccent");
@@ -89,7 +88,6 @@ it.skipIf(!connection)(
           await refresh();
           expect((await read(sessionFile, 8)).summaries[0]?.totalTokens).toBe(7);
           expect((await read(sessionFile, 9)).summaries[0]?.totalTokens).toBe(11);
-          // Warm reports must use the retained reader, even when another open is impossible.
           await client.query(`ALTER DATABASE "${prefix}" ALLOW_CONNECTIONS false`);
           try {
             expect((await read(sessionFile, 8)).summaries[0]?.totalTokens).toBe(7);
@@ -188,7 +186,6 @@ it.skipIf(!connection)(
         await databaseClient.end();
       } finally {
         try {
-          // No FORCE: fixture drain must close every retained report connection.
           await client.query(`DROP DATABASE IF EXISTS "${prefix}"`);
         } finally {
           await client.end();

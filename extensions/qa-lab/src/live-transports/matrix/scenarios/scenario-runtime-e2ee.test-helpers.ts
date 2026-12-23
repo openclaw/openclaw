@@ -15,6 +15,7 @@ export function createMatrixQaE2eeTestContext(
     gatewayCall: unexpectedMatrixQaCapability,
     installFaultRule: unexpectedMatrixQaCapability,
     interruptTransport: unexpectedMatrixQaCapability,
+    isolateE2eeRoom: unexpectedMatrixQaCapability,
     observedEvents: [],
     observerAccessToken: "observer-test-token",
     observerUserId: "@observer:matrix-qa.test",

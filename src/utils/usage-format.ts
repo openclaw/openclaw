@@ -1,4 +1,3 @@
-/** Pure token-cost arithmetic and formatting for usage summaries. */
 import {
   calculateUsageCost,
   normalizeResolvedPricing,
@@ -9,7 +8,6 @@ import type { UsageCacheStatus } from "../infra/session-cost-usage.types.js";
 
 export type { ModelCostConfig } from "@openclaw/llm-core";
 
-/** Formats a USD amount for usage summaries, keeping tiny costs visible. */
 export function formatUsd(value?: number): string | undefined {
   if (value === undefined || !Number.isFinite(value)) {
     return undefined;
@@ -20,18 +18,15 @@ export function formatUsd(value?: number): string | undefined {
   return `$${value.toFixed(4)}`;
 }
 
-/** Prefix aggregate totals with their recorded cache-readiness notice. */
 export function formatCostUsageCachePrefix(cacheStatus?: UsageCacheStatus): string {
   return cacheStatus && cacheStatus.status !== "fresh"
     ? `Usage totals may be incomplete (${cacheStatus.status}). Run this command again later.\n`
     : "";
 }
 
-/** Estimates one call's USD cost; tier selection includes cached prompt tokens. */
 export function estimateUsageCost(params: {
   usage?: NormalizedUsage | null;
   cost?: ModelCostConfig;
-  /** Captured physical-route rates: missing billable counters or prices remain unknown. */
   declaredCost?: Partial<Pick<ModelCostConfig, "input" | "output" | "cacheRead" | "cacheWrite">>;
 }): number | undefined {
   const usage = params.usage;
@@ -61,7 +56,6 @@ export function estimateUsageCost(params: {
   return Number.isFinite(total) ? total : undefined;
 }
 
-/** Preserve summed per-call costs; aggregate tokens cannot reconstruct request tiers. */
 export function estimateAggregateUsageCost(params: {
   usage?: NormalizedUsage | null;
   cost?: ModelCostConfig;
@@ -71,11 +65,18 @@ export function estimateAggregateUsageCost(params: {
   );
 }
 
-/** Recorded totals and final unknowns settle before optional rate preparation. */
 export async function estimateAggregateUsageCostAsync(params: {
   usage?: NormalizedUsage | null;
   prepareCost: () => Promise<ModelCostConfig | undefined>;
+  includePartial?: true;
 }): Promise<number | undefined> {
+  if (
+    params.includePartial &&
+    params.usage?.costStatus === "partial" &&
+    params.usage.usageReport?.state !== "unavailable"
+  ) {
+    return params.usage.cost?.total;
+  }
   return resolveAggregateUsageCost(params.usage, async (usage) =>
     estimateUnpricedAggregateUsageCost(usage, await params.prepareCost()),
   );
@@ -99,17 +100,12 @@ function resolveAggregateUsageCost<T>(
     [usage.input, usage.output, usage.cacheRead, usage.cacheWrite].some(
       (value) => value !== undefined,
     );
-  // Legacy run summaries can report billing without any token buckets.
   if (!hasBillableBuckets) {
     return usage?.cost?.total;
   }
   return estimate(usage);
 }
 
-/**
- * An all-zero transport cost is a placeholder; the resolved price owns it, authored zero included.
- * A sum below the second tier keeps every call in the first tier, so only that sum is exact.
- */
 function estimateUnpricedAggregateUsageCost(
   usage: NormalizedUsage,
   cost: ModelCostConfig | undefined,

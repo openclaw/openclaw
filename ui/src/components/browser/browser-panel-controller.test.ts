@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import type { BrowserAnnotationEvent } from "./browser-annotation.ts";
 import type { BrowserPanelTab } from "./browser-client.ts";
@@ -46,6 +46,36 @@ function documentRoutes(read: () => ReturnType<typeof stableTab>) {
 }
 
 describe("BrowserPanel tab and lifecycle ownership", () => {
+  it("reports a display failure after the screenshot data reaches the image element", async () => {
+    stubScreenshotMedia();
+    const decode = vi.fn();
+    vi.stubGlobal(
+      "Image",
+      class extends EventTarget {
+        set src(value: string) {
+          decode(value);
+          queueMicrotask(() => this.dispatchEvent(new Event("error")));
+        }
+      },
+    );
+    const { controller } = panelScenario(
+      "stable-tab",
+      INITIAL_URL,
+      documentRoutes(() => stableTab(INITIAL_URL)),
+    );
+    controller.view = null;
+
+    await controller.refreshAll();
+
+    expect(decode).toHaveBeenCalledExactlyOnceWith(
+      "data:image/png;base64," + btoa("fresh screenshot"),
+    );
+    expect(controller.errorText).toBe(
+      "Couldn’t complete the browser action. Try again.\nYour browser couldn’t display the screenshot it received.",
+    );
+    expect(controller.view).toBeNull();
+  });
+
   it("keeps rejected capture state and replaces stale feedback with the limit error", async () => {
     stubCanvas(["beginPath", "moveTo", "lineTo", "stroke"]);
     const { client } = createBrowserClient(async () => ({ running: true, tabs: [] }));
@@ -168,9 +198,7 @@ describe("BrowserPanel tab and lifecycle ownership", () => {
       newTab: false,
     });
     navigation.reject(
-      new GatewayRequestError({
-        code: "UNAVAILABLE",
-        message: "Navigation rejected",
+      gatewayRequestError("UNAVAILABLE", "Navigation rejected", {
         details: { reason: "navigation_blocked" },
       }),
     );
@@ -181,7 +209,7 @@ describe("BrowserPanel tab and lifecycle ownership", () => {
     expect(controller.activeTargetId).toBe("stable-tab");
     expect(controller.view).toBe(previousView);
     expect(controller.errorText).toBe(
-      "Couldn’t complete the browser action. Try again.\nThe current browser navigation rules block this address. Select another tab or enter an allowed address.",
+      "Couldn’t complete the browser action. Try again.\nBrowser rules block this address. Select another tab or enter an allowed address.",
     );
     expect(controller.loading).toBe(false);
   });
