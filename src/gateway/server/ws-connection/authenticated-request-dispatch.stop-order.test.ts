@@ -1,8 +1,11 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createEnteredGate } from "../../../agents/entered-gate.test-support.js";
+import { bindGatewayContextResolver } from "../../../plugins/runtime/gateway-context-binding.js";
+import { registerRpcSource } from "../../../sessions/session-controller.rpc-sources.js";
 import * as expectedProfile from "../../expected-profile.js";
 import type { GatewayRequestOptions } from "../../server-methods/types.js";
 import { GatewayRequestEntryLifetime } from "../../server-request-entry.js";
+import { createRpcSourceForTest } from "../../test-helpers.rpc-source.js";
 import {
   createDispatchTestHarness,
   createOperatorWsClient,
@@ -100,7 +103,74 @@ it.each([
   }
 });
 
+function bookRun(runId: string, sessionKey: string, gateway?: () => undefined) {
+  const ref = createRpcSourceForTest({}, { runId, sessionKey });
+  if (gateway) {
+    bindGatewayContextResolver(ref.input, gateway);
+  }
+  registerRpcSource(runId, ref);
+}
+
+it.each([
+  ["chat.abort", { sessionKey: beta, runId: "owned" }, true],
+  ["sessions.abort", { key: beta, runId: "owned" }, true],
+  ["sessions.abort", { runId: "owned" }, true],
+  ["chat.abort", { sessionKey: beta, runId: "unresolved" }, true],
+  ["sessions.abort", { key: beta, runId: "unresolved" }, true],
+  ["sessions.abort", { runId: "independent" }, false],
+  ["chat.abort", { sessionKey: key, runId: "independent" }, false],
+  ["sessions.abort", { key, runId: "independent" }, true],
+  ["chat.abort", { sessionKey: beta, runId: "owned", discardPendingInput: true }, false],
+] as const)(
+  "orders %s %j with a booked withdrawal by its queue target",
+  async (method, params, waits) => {
+    const gateway = () => undefined;
+    bookRun("owned", key, gateway);
+    bookRun("owned", beta, () => undefined);
+    bookRun("independent", beta, gateway);
+    const dispatch = browser("viewer", {
+      buildRequestContext: () => ({
+        getRuntimeConfig: () => twoAgentConfig,
+        resolveGatewayContext: gateway,
+      }),
+    });
+    const prepare = createEnteredGate();
+    const apply = createEnteredGate();
+    vi.spyOn(expectedProfile, "createExpectedProfileBinding").mockImplementationOnce(async () => {
+      await prepare.wait();
+      return undefined;
+    });
+    const starts: string[] = [];
+    handle.mockImplementation(async ({ req, onSessionQueueClearApplied }) => {
+      starts.push(req.id);
+      if (req.id === "withdraw") {
+        await apply.wait();
+        onSessionQueueClearApplied?.();
+      }
+    });
+    const removal = dispatch("withdraw", "chat.abort", withdraw, "selected");
+    await prepare.entered;
+    const stop = dispatch("exact", method, params);
+    try {
+      await dispatch("booked", "health");
+      expect.soft(starts).toEqual(waits ? ["booked"] : ["exact", "booked"]);
+      prepare.release();
+      await apply.entered;
+      await dispatch("started", "health");
+      expect.soft(starts.includes("exact")).toBe(!waits);
+    } finally {
+      prepare.release();
+      apply.release();
+      await Promise.all([removal, stop]);
+    }
+    expect(starts.filter((id) => id === "exact" || id === "withdraw")).toEqual(
+      waits ? ["withdraw", "exact"] : ["exact", "withdraw"],
+    );
+  },
+);
+
 it("keeps disjoint chats on the same connection responsive while a clear is applying", async () => {
+  bookRun("beta-run", "agent:main:beta");
   const dispatch = browser("viewer", {
     buildRequestContext: () => ({ getRuntimeConfig: () => twoAgentConfig }),
   });
@@ -566,6 +636,7 @@ it.each(["applied", "failed", "cancelled"] as const)(
 );
 
 it("lets a bounded Stop pass a parked roster and only disjoint earlier mutations", async () => {
+  bookRun("run", key);
   const dispatch = browser("viewer", {
     buildRequestContext: () => ({ getRuntimeConfig: () => twoAgentConfig }),
   });
@@ -618,7 +689,7 @@ it("lets a bounded Stop pass a parked roster and only disjoint earlier mutations
       }),
       dispatch("next-stop", "sessions.abort", { key }),
       dispatch("same-chat", "sessions.abort", { key: "agent:main:alpha" }),
-      dispatch("unknown-stop", "sessions.abort", { runId: "run" }),
+      dispatch("unknown-stop", "sessions.abort", { runId: "unknown" }),
     );
     await dispatch("held-marker", "health");
     expect.soft(starts).toEqual(["cross-agent", "clear", "held-marker"]);

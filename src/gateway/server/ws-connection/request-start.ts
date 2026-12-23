@@ -12,9 +12,14 @@ import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { runWithMainThreadTask } from "../../../infra/main-thread-stall.js";
 import { runOutsideGatewayRootWorkAdmission } from "../../../process/gateway-work-admission.js";
 import { parseAgentSessionKey } from "../../../routing/session-key.js";
+import {
+  getRpcSourceForGateway,
+  getRpcSourceIdentity,
+} from "../../../sessions/session-controller.rpc-sources.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { SESSION_PATCH_ADDRESS_KEYS } from "../../server-methods/session-unread-ack.js";
 import { resolveScopedAbortKey } from "../../server-methods/sessions-abort-target.js";
+import type { GatewayContextResolver } from "../../server-methods/types.js";
 import {
   browserSessionQueueEffect,
   sessionQueueTargetPolicy,
@@ -224,7 +229,8 @@ type BrowserRequestStart = {
 type BrowserReceipt = {
   started?: boolean;
   config?: OpenClawConfig;
-  key?: string;
+  keys?: string[];
+  scopedStop?: boolean;
   effect?: ReturnType<typeof browserSessionQueueEffect>;
   independentRead?: boolean;
 };
@@ -266,42 +272,68 @@ function singleSessionQueueTargetKey(
   return field && normalizeOptionalString(params[field]);
 }
 
+function canonicalQueueKey(
+  cfg: OpenClawConfig,
+  key: string | undefined,
+  agentId: string | undefined,
+  chatSend = false,
+): string | undefined {
+  if (!key) {
+    return undefined;
+  }
+  const selected = selectRequestedSessionAgentId(cfg, key, agentId);
+  if (!selected.ok || !isConfiguredSessionStoreAgentId(cfg, selected.agentId)) {
+    return undefined;
+  }
+  const canonicalKey = resolveSessionStoreKey({
+    cfg,
+    sessionKey: chatSend ? resolveChatSendSessionKey(cfg, key, selected.agentId) : key,
+    storeAgentId: selected.agentId,
+  });
+  return canonicalKey === "global" && cfg.session?.scope !== "global" ? undefined : canonicalKey;
+}
+
 function browserQueueReceipt(
   method: string,
   params: Record<string, unknown> | undefined,
   getConfig: () => OpenClawConfig,
+  resolveGatewayContext?: GatewayContextResolver,
 ): BrowserReceipt {
   const rawKey = singleSessionQueueTargetKey(method, params);
-  const agentId = normalizeOptionalString(params?.agentId);
-  if (
-    !rawKey ||
-    (method === "sessions.abort" &&
-      params?.runId !== undefined &&
-      !agentId &&
-      !parseAgentSessionKey(rawKey))
-  ) {
+  const sessionAbort = method === "sessions.abort";
+  const exactRun =
+    (sessionAbort || (method === "chat.abort" && params?.discardPendingInput !== true)) &&
+    typeof params?.runId === "string" &&
+    params.runId;
+  if (!rawKey && !exactRun) {
     return {};
   }
   try {
     const cfg = getConfig();
-    const key =
-      method === "sessions.abort" ? resolveScopedAbortKey({ cfg, key: rawKey, agentId }) : rawKey;
-    if (!key) {
-      return {};
+    const agentId = normalizeOptionalString(params?.agentId);
+    const requestedKey =
+      sessionAbort && params?.runId !== undefined && !agentId && !parseAgentSessionKey(rawKey)
+        ? undefined
+        : canonicalQueueKey(
+            cfg,
+            sessionAbort ? resolveScopedAbortKey({ cfg, key: rawKey, agentId }) : rawKey,
+            agentId,
+            method === "chat.send",
+          );
+    if (!exactRun) {
+      return requestedKey ? { config: cfg, keys: [requestedKey] } : {};
     }
-    const selected = selectRequestedSessionAgentId(cfg, key, agentId);
-    if (!selected.ok || !isConfiguredSessionStoreAgentId(cfg, selected.agentId)) {
-      return {};
+    const source = getRpcSourceForGateway(exactRun, resolveGatewayContext);
+    const identity = source?.input.target && getRpcSourceIdentity(source);
+    const runKey = identity && canonicalQueueKey(cfg, identity.sessionKey, identity.agentId);
+    if (!runKey || (sessionAbort && rawKey && !requestedKey)) {
+      return { scopedStop: requestedKey !== undefined };
     }
-    const canonicalKey = resolveSessionStoreKey({
-      cfg,
-      sessionKey:
-        method === "chat.send" ? resolveChatSendSessionKey(cfg, key, selected.agentId) : key,
-      storeAgentId: selected.agentId,
-    });
-    return canonicalKey === "global" && cfg.session?.scope !== "global"
-      ? {}
-      : { config: cfg, key: canonicalKey };
+    return {
+      config: cfg,
+      keys:
+        sessionAbort && requestedKey && requestedKey !== runKey ? [requestedKey, runKey] : [runKey],
+    };
   } catch {
     return {};
   }
@@ -316,6 +348,7 @@ export function createBrowserStopOrder() {
     request: Pick<RequestFrame, "method" | "params">,
     browserStop: boolean,
     getConfig: () => OpenClawConfig,
+    resolveGatewayContext?: GatewayContextResolver,
   ): BrowserRequestStart | null => {
     const policy = classifyRequestStart(frameBytes, request, browserStop);
     const params = asOptionalRecord(request.params);
@@ -345,8 +378,8 @@ export function createBrowserStopOrder() {
     const before = orderedFamily || (stop && !policy.interrupt) ? pendingStarts : mutations;
     const receipt: BrowserReceipt = effect
       ? { effect, independentRead: policy.independentRead }
-      : browserQueueReceipt(request.method, params, getConfig);
-    const canPassActivity = policy.interrupt && receipt.key !== undefined;
+      : browserQueueReceipt(request.method, params, getConfig, resolveGatewayContext);
+    const canPassActivity = policy.interrupt && (receipt.keys !== undefined || receipt.scopedStop);
     const dependencies =
       effect === "read"
         ? []
@@ -355,10 +388,10 @@ export function createBrowserStopOrder() {
               ? earlier.effect === effect
               : !earlier.independentRead &&
                 !(canPassActivity && earlier.effect === "start-only") &&
-                (!earlier.key ||
-                  !receipt.key ||
+                (!earlier.keys ||
+                  !receipt.keys ||
                   earlier.config !== receipt.config ||
-                  earlier.key === receipt.key),
+                  earlier.keys.some((key) => receipt.keys?.includes(key))),
           );
     pendingStarts.add(receipt);
     if (policy.control) {
