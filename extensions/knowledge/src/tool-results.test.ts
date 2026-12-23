@@ -822,6 +822,12 @@ it("corrects a deadline from retained source lines and replays the generated rec
     reason: "Delivery moved",
     replacement: { kind: "claim", body, due_at: "2027-05-22", evidence: [citation] },
   };
+  await expect(
+    s.tool("knowledge_correct", {
+      ...input,
+      replacement: { ...input.replacement, evidence: [{ source: "0".repeat(64) }] },
+    }),
+  ).rejects.toThrow(/^[^/\\]*knowledge_record[^/\\]*$/u);
   const callId = randomUUID();
   const { value: receipt } = await s.call("knowledge_correct", input, callId);
   expect((await s.call("knowledge_correct", input, callId)).value).toEqual(receipt);

@@ -26,10 +26,17 @@ export function claimCorrectionWrite(
   }
   if ("body" in change) {
     const compact = change.evidence.some((citation) => !("path" in citation));
+    const read = (file: string) => {
+      try {
+        return readSourceDescriptor(root, file);
+      } catch {
+        throw new Error(
+          "Cannot read the cited source. Reread it with knowledge_record and use a current citation.",
+        );
+      }
+    };
     const evidence = change.evidence.map((citation) =>
-      "path" in citation
-        ? citation
-        : expandEvidence(citation, (file) => readSourceDescriptor(root, file)),
+      "path" in citation ? citation : expandEvidence(citation, read),
     );
     const attribution = change.attribution ?? evidence[0]?.attribution;
     if (
