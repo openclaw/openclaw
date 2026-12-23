@@ -1,5 +1,5 @@
 import { dynamic, render, type JSX } from "@solidjs/web";
-import { createMemo, createSignal, For, onSettled, runWithOwner, Show, useContext } from "solid-js";
+import { createMemo, createSignal, For, onSettled, runWithOwner, Show } from "solid-js";
 import type { MarkdownPrewarmMode } from "../../../components/markdown.ts";
 import { createIdleImport } from "../../../lib/idle-import.ts";
 import { PRESENTATION_CHANGED_EVENT, type PresentationBinding } from "../../../lib/presentation.ts";
@@ -87,30 +87,24 @@ function TranscriptRows(props: {
   measureRowRefFor: TranscriptLayoutProps["measureRowRefFor"];
   columnRef: (element: HTMLDivElement) => void;
 }) {
-  const presented = useContext(ContentPresentation);
   const virtualRows = createMemo(() => {
     return props.snapshot.virtualizer.getVirtualItems();
   });
   const getContent = createMemo(() => props.snapshot.getContent);
-  const geometry = createMemo(() => {
+  const block = createMemo(() => {
     const rows = virtualRows();
-    const active = props.snapshot.activeRowKeys;
-    const gaps = new Map<(typeof rows)[number]["key"], number>();
-    let first: (typeof rows)[number] | undefined;
-    let previous: (typeof rows)[number] | undefined;
-    for (const row of rows) {
-      if (previous && row.index > previous.index + 1) {
-        gaps.set(row.key, row.start - previous.end);
-      }
-      if (active.has(String(row.key))) {
-        first ??= row;
-        previous = row;
-      }
+    const { range } = props.snapshot.virtualizer;
+    let first = Math.max(0, range ? rows.findIndex((row) => row.index >= range.startIndex) : 0);
+    let last = first;
+    while (first > 0 && rows[first - 1]!.index === rows[first]!.index - 1) {
+      first--;
     }
-    return { first, gaps };
+    while (last < rows.length - 1 && rows[last + 1]!.index === rows[last]!.index + 1) {
+      last++;
+    }
+    return { first: rows[first], last: rows[last] };
   });
-  const blockStart = () =>
-    geometry().first?.start ?? props.snapshot.virtualizer.options.scrollMargin;
+  const blockStart = () => block().first?.start ?? props.snapshot.virtualizer.options.scrollMargin;
   const rowRef = (key: string) => {
     const measureRef = props.measureRowRefFor(key);
     return elementRef((element: HTMLDivElement) => {
@@ -121,98 +115,71 @@ function TranscriptRows(props: {
   return (
     <>
       {}
-      <div style={{ height: `${props.snapshot.headerHeight}px`, "transition-property": "none" }}>
+      <div
+        class="chat-virtual-header"
+        style={{ height: `${props.snapshot.headerHeight}px`, "transition-property": "none" }}
+      >
         {props.snapshot.header}
       </div>
-      <div class="chat-virtual-sizer" ref={(element) => props.columnRef(element)}>
-        <div
-          class="chat-virtual-block"
-          style={{
-            top: `${blockStart() - props.snapshot.virtualizer.options.scrollMargin}px`,
-          }}
-        >
-          <For each={virtualRows()} keyed={(row) => row.key}>
-            {(virtualRow) => {
-              const index = createMemo(() => virtualRow().index);
-              const row = createMemo(() => props.snapshot.rows[index()]);
-              const content = createMemo(() => {
-                const source = row()?.kind === "content" ? props.snapshot.getContent : getContent();
-                return source(index());
-              });
-              const active = createMemo(() => props.snapshot.activeRowKeys.has(row()?.key ?? ""));
-              const forecast = () => props.snapshot.forecastRowKeys?.has(row()?.key ?? "") === true;
-              const preparing = createMemo(
-                () => row()?.key === props.snapshot.preparingRowKey || forecast(),
-              );
-              const paintPreparing = createMemo(
-                () => forecast() && !props.snapshot.unsettledRowKeys?.has(row()?.key ?? ""),
-              );
-              const before = () =>
-                forecast() && virtualRow().index < (geometry().first?.index ?? 0);
-              const streaming = createMemo(() => row()?.streaming === true);
-              const gap = () => geometry().gaps.get(virtualRow().key) ?? 0;
-              return (
-                <>
-                  <Show when={active() && gap() > 0}>
-                    <div aria-hidden="true" style={{ height: `${gap()}px` }} />
-                  </Show>
-                  <div
-                    ref={[rowRef(String(virtualRow().key))]}
-                    class={[
-                      "chat-virtual-row",
-                      {
-                        "chat-virtual-row--first": virtualRow().index === 0,
-                        "chat-virtual-row--compact-activity": row()?.compactActivity,
-                      },
-                    ]}
-                    style={{
-                      "min-height":
-                        active() || preparing()
-                          ? `var(--chat-virtual-row-minimum, ${props.snapshot.layout.rowMinimum(index())}px)`
-                          : "0",
-                      height: active() || preparing() ? undefined : "0",
-                      position: active() ? undefined : "absolute",
-                      top:
-                        active() || (paintPreparing() && geometry().first)
-                          ? undefined
-                          : before()
-                            ? "auto"
-                            : paintPreparing()
-                              ? `${virtualRow().start - blockStart()}px`
-                              : "0",
-                      bottom:
-                        !active() && before()
-                          ? `calc(100% + ${blockStart() - virtualRow().end}px)`
-                          : undefined,
-                      "margin-top":
-                        !active() && paintPreparing() && gap() > 0 ? `${gap()}px` : undefined,
-                      opacity: active() || paintPreparing() ? undefined : "0",
-                      clip:
-                        !active() && paintPreparing() && !before()
-                          ? `rect(0, auto, ${virtualRow().size}px, auto)`
-                          : undefined,
-                      "content-visibility":
-                        preparing() || streaming() ? "visible" : active() ? undefined : "hidden",
-                    }}
-                    data-index={String(virtualRow().index)}
-                    data-row-size={streaming() ? undefined : String(virtualRow().size)}
-                    data-virtual-row-key={row()?.key}
-                    data-prepared-row={active() ? undefined : "true"}
-                    data-preparing-row={preparing() ? "true" : undefined}
-                    data-streaming-row={streaming() ? "true" : undefined}
-                    inert={!active()}
-                    aria-hidden={active() ? undefined : "true"}
-                  >
-                    <TranscriptRowKeyContext value={() => row()?.key}>
-                      <ContentPresentation value={() => presented() && (active() || preparing())}>
-                        <RowContent value={content()} />
-                      </ContentPresentation>
-                    </TranscriptRowKeyContext>
-                  </div>
-                </>
-              );
-            }}
-          </For>
+      <div
+        class="chat-virtual-sizer"
+        style={{ height: `calc(100% - ${props.snapshot.headerHeight}px)` }}
+        ref={(element) => props.columnRef(element)}
+      >
+        <div class="chat-virtual-clip">
+          <div class="chat-virtual-track">
+            <div class="chat-virtual-layer">
+              <div
+                class="chat-virtual-block"
+                style={{
+                  top: `${blockStart() - props.snapshot.virtualizer.options.scrollMargin}px`,
+                }}
+              >
+                <For each={virtualRows()} keyed={(row) => row.key}>
+                  {(virtualRow) => {
+                    const index = createMemo(() => virtualRow().index);
+                    const row = createMemo(() => props.snapshot.rows[index()]);
+                    const content = createMemo(() => {
+                      const source =
+                        row()?.kind === "content" ? props.snapshot.getContent : getContent();
+                      return source(index());
+                    });
+                    const streaming = createMemo(() => row()?.streaming === true);
+                    const inBlock = createMemo(() => {
+                      const { first, last } = block();
+                      const position = virtualRow().index;
+                      return !first || (position >= first.index && position <= last!.index);
+                    });
+                    return (
+                      <div
+                        ref={[rowRef(String(virtualRow().key))]}
+                        class={[
+                          "chat-virtual-row",
+                          {
+                            "chat-virtual-row--first": virtualRow().index === 0,
+                            "chat-virtual-row--compact-activity": row()?.compactActivity,
+                          },
+                        ]}
+                        style={{
+                          "min-height": `var(--chat-virtual-row-minimum, ${props.snapshot.layout.rowMinimum(index())}px)`,
+                          position: inBlock() ? undefined : "absolute",
+                          top: inBlock() ? undefined : `${virtualRow().start - blockStart()}px`,
+                        }}
+                        data-index={String(virtualRow().index)}
+                        data-row-size={streaming() ? undefined : String(virtualRow().size)}
+                        data-virtual-row-key={row()?.key}
+                        data-streaming-row={streaming() ? "true" : undefined}
+                      >
+                        <TranscriptRowKeyContext value={() => row()?.key}>
+                          <RowContent value={content()} />
+                        </TranscriptRowKeyContext>
+                      </div>
+                    );
+                  }}
+                </For>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </>

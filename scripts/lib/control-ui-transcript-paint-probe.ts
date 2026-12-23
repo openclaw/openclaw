@@ -86,8 +86,6 @@ export function observeTranscriptPaint() {
       measurementsCache: Item[];
       itemSizeCache: Map<string | number, number>;
     };
-    activeRowKeys: Set<string>;
-    preparingRowKey?: string;
   };
   let renderer: object | undefined;
   const previousHook = Object.getOwnPropertyDescriptor(window, "openclawRenderLifecycleTestHook");
@@ -222,8 +220,6 @@ export function observeTranscriptPaint() {
       return {
         key,
         index,
-        prepared: row.dataset.preparedRow === "true",
-        preparing: row.dataset.preparingRow === "true",
         measured: model ? view?.itemSizeCache.has(model.key) : null,
         model: model ? { start: model.start, end: model.end, size: model.size } : null,
         top: rect.top + offset - viewport.top,
@@ -245,7 +241,7 @@ export function observeTranscriptPaint() {
         textHiddenBy,
       };
     });
-    const firstActiveModel = rows.find((row) => !row.prepared && row.model)?.model;
+    const firstActiveModel = rows.find((row) => row.model)?.model;
     const modelOrigin = firstActiveModel
       ? sampleBlock.getBoundingClientRect().top + offset - viewport.top - firstActiveModel.start
       : null;
@@ -260,8 +256,6 @@ export function observeTranscriptPaint() {
       rangeModel,
       modelOrigin,
       ownerOffset: view?.scrollOffset,
-      activeKeys: snapshot ? [...snapshot.activeRowKeys] : null,
-      preparingKey: snapshot?.preparingRowKey,
       viewport: {
         left: viewport.left,
         top: viewport.top,
@@ -301,7 +295,7 @@ export function observeTranscriptPaint() {
     childList: true,
     characterData: true,
     attributes: true,
-    attributeFilter: ["class", "style", "data-prepared-row", "data-preparing-row", "data-row-size"],
+    attributeFilter: ["class", "style", "data-row-size"],
   });
   const tick = () => {
     sample("raf");

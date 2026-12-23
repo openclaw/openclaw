@@ -1092,8 +1092,6 @@ export function createEngineEventLoadScenarios(
                               return {
                                 index: row.dataset.index,
                                 key: row.dataset.virtualRowKey,
-                                prepared: row.dataset.preparedRow,
-                                preparing: row.dataset.preparingRow,
                                 streaming: row.dataset.streamingRow,
                                 top: rect.top,
                                 bottom: rect.bottom,

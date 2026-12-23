@@ -132,6 +132,38 @@ export function isTranscriptRangeCommitted(
   });
 }
 
+// Chromium and WebKit keep at least this much rastered beyond the visible rect while scrolling.
+const PAINTED_MARGIN_DEVICE_PX = 128;
+
+export function stickTranscriptBlock(viewport: HTMLElement): void {
+  const layer = viewport.querySelector<HTMLElement>(".chat-virtual-layer");
+  const block = layer?.firstElementChild;
+  const origin = layer?.closest<HTMLElement>(".chat-virtual-sizer");
+  if (!layer || !origin || !(block instanceof HTMLElement)) {
+    return;
+  }
+  const { clientHeight } = viewport;
+  const start = block.offsetTop;
+  const end = start + block.offsetHeight;
+  const first = start > 0 ? start : -origin.offsetTop - clientHeight;
+  const last = end < layer.offsetHeight - 1 ? end : end + clientHeight;
+  const visible = viewport.getBoundingClientRect().top - origin.getBoundingClientRect().top;
+  const margin = PAINTED_MARGIN_DEVICE_PX / devicePixelRatio;
+  const top = Math.max(first, visible - margin);
+  const bottom = Math.min(last, visible + clientHeight + margin);
+  layer.style.top = `min(0px, calc(100% - ${bottom}px))`;
+  layer.style.bottom = `min(0px, calc(100% - ${layer.offsetHeight - top}px))`;
+}
+
+export function transcriptViewportTop(viewport: HTMLElement): number {
+  const { top } = viewport.getBoundingClientRect();
+  const layer = viewport.querySelector(".chat-virtual-layer");
+  const origin = layer?.closest(".chat-virtual-sizer");
+  return layer && origin
+    ? top + layer.getBoundingClientRect().top - origin.getBoundingClientRect().top
+    : top;
+}
+
 export function transcriptRowLayoutHeight(row: HTMLElement): number {
   const height = Number.parseFloat(getComputedStyle(row).height);
   return Number.isFinite(height) ? height : row.offsetHeight;
@@ -153,7 +185,7 @@ export function readConnectedTranscriptRows(
   }
   const measurements: Array<{ index: number; height: number }> = [];
   for (const row of rowElements) {
-    if (scrollElement.contains(row) && row.dataset.preparedRow !== "true") {
+    if (scrollElement.contains(row)) {
       measurements.push({
         index: virtualizer.indexFromElement(row),
         height: transcriptRowLayoutHeight(row),
@@ -179,9 +211,7 @@ export function measureTranscriptRow(
   virtualizer: Virtualizer<HTMLDivElement, HTMLElement>,
   rowHeights?: WeakMap<Element, number>,
 ): number {
-  const parked =
-    element.dataset.preparedRow === "true" && !element.hasAttribute("data-preparing-row");
-  if (!parked && (entry || !virtualizer.targetWindow?.ResizeObserver)) {
+  if (entry || !virtualizer.targetWindow?.ResizeObserver) {
     const box = entry?.borderBoxSize?.[0];
     const size = box?.blockSize ?? measureElement(element, entry, virtualizer);
     if (
@@ -217,7 +247,6 @@ export function maxTranscriptScrollOffset(element: HTMLElement | null): number |
 export function createPositionRailGutter(
   scrollElement: () => HTMLDivElement | null,
   innerElement: () => HTMLDivElement | null,
-  columnElement: () => HTMLDivElement | undefined,
 ) {
   let resizeObserver: ResizeObserver | null = null;
   let observedViewport: HTMLDivElement | null = null;
@@ -240,7 +269,7 @@ export function createPositionRailGutter(
       return;
     }
     disconnect();
-    const column = columnElement();
+    const column = inner?.firstElementChild;
     if (!viewport?.isConnected || !inner || !viewport.contains(inner) || !region || !column) {
       return;
     }

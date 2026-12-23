@@ -31,11 +31,7 @@ function firstVisibleMessage(thread: Locator) {
     const viewport = element.getBoundingClientRect();
     for (const bubble of element.querySelectorAll<HTMLElement>(".chat-bubble[data-entry-id]")) {
       const rect = bubble.getBoundingClientRect();
-      if (
-        !bubble.closest('[data-prepared-row="true"]') &&
-        rect.bottom > viewport.top &&
-        rect.top < viewport.bottom
-      ) {
+      if (rect.bottom > viewport.top && rect.top < viewport.bottom) {
         return { id: bubble.dataset.entryId, top: rect.top };
       }
     }

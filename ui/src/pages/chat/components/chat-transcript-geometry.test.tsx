@@ -34,7 +34,6 @@ import {
 } from "./chat-transcript-fixture.test-support.tsx";
 import {
   isTranscriptRangeCommitted,
-  measureTranscriptRow,
   readConnectedTranscriptRows,
   resolveTranscriptScrollMargin,
 } from "./chat-transcript-geometry.ts";
@@ -324,21 +323,14 @@ it.each(["chat-bubble-activity", "", "code-block-expand", "code-block-wrap", "ra
 it("measures newly committed rows before observer registration using fractional layout height", () => {
   const container = transcriptContainer();
   container.innerHTML =
-    '<div class="chat-virtual-row" data-index="0" data-virtual-row-key="fractional" style="height: 100.375px"></div>' +
-    '<div class="chat-virtual-row" data-index="1" data-virtual-row-key="prepared" data-prepared-row="true" style="height: 999px"></div>';
+    '<div class="chat-virtual-row" data-index="0" data-virtual-row-key="fractional" style="height: 100.375px"></div>';
   const row = requireElement(container, ".chat-virtual-row");
-  const prepared = requireElement(container, '[data-virtual-row-key="prepared"]');
-  const getStyle = globalThis.getComputedStyle;
-  vi.spyOn(globalThis, "getComputedStyle").mockImplementation((element, pseudo) => {
-    expect(element).not.toBe(prepared);
-    return getStyle(element, pseudo);
-  });
   vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 400, 50.1875));
   const virtualizer = new Virtualizer<HTMLDivElement, HTMLElement>({
-    count: 2,
+    count: 1,
     estimateSize: () => 100,
     getScrollElement: () => container,
-    getItemKey: (index) => (index === 0 ? "fractional" : "prepared"),
+    getItemKey: () => "fractional",
     measureElement: () => 100,
     observeElementRect: (_, callback) => {
       callback({ width: 800, height: 600 });
@@ -355,7 +347,6 @@ it("measures newly committed rows before observer registration using fractional 
   // eslint-disable-next-line no-underscore-dangle -- TanStack requires adapter updates to bind observed elements.
   virtualizer._willUpdate();
   virtualizer.getVirtualItems();
-  virtualizer.resizeItem(1, 87.625);
   const rowRefs = new TranscriptRowRefs(virtualizer, {
     isCurrentRow: () => true,
     beforeMeasure: () => {},
@@ -363,24 +354,10 @@ it("measures newly committed rows before observer registration using fractional 
   });
   try {
     rowRefs.forKey("fractional")(row);
-    rowRefs.forKey("prepared")(prepared);
     const commit = readConnectedTranscriptRows(container, virtualizer, rowRefs.elements);
     expect(virtualizer.elementsCache.size).toBe(0);
     expect(virtualizer.itemSizeCache.has("fractional")).toBe(false);
     expect([commit?.(), virtualizer.itemSizeCache.get("fractional")]).toEqual([true, 100.375]);
-    expect(virtualizer.itemSizeCache.get("prepared")).toBe(87.625);
-    const box = { blockSize: 120.375, inlineSize: 800 };
-    const receipt: ResizeObserverEntry = {
-      target: prepared,
-      borderBoxSize: [box],
-      contentBoxSize: [box],
-      devicePixelContentBoxSize: [box],
-      contentRect: new DOMRect(0, 0, 800, 120.375),
-    };
-    expect(measureTranscriptRow(prepared, undefined, virtualizer)).toBe(87.625);
-    expect(measureTranscriptRow(prepared, receipt, virtualizer)).toBe(87.625);
-    prepared.setAttribute("data-preparing-row", "true");
-    expect(measureTranscriptRow(prepared, receipt, virtualizer)).toBe(120.375);
     expect(readConnectedTranscriptRows(container, virtualizer, rowRefs.elements)?.()).toBe(false);
   } finally {
     rowRefs.clear();
@@ -392,7 +369,6 @@ it("settles retained rows only after their measured size commits", () => {
   const container = transcriptContainer();
   const row = document.createElement("div");
   row.dataset.rowSize = "258.5625";
-  row.dataset.preparedRow = "true";
   container.append(row);
   const virtualizer = new Virtualizer<HTMLDivElement, HTMLElement>({
     count: 1,
@@ -564,7 +540,11 @@ it("updates rail geometry for size changes without measuring streamed content or
     return expectDefined(transcript.scrollElement, "remounted rail viewport");
   };
   const resizeRail = (viewport: HTMLElement) => {
-    emitTranscriptResize(requireElement(viewport, ".chat-virtual-sizer"), innerWidth, 0);
+    emitTranscriptResize(
+      requireElement(viewport, ".chat-thread-inner > :first-child"),
+      innerWidth,
+      0,
+    );
     emitTranscriptResize(region, 1200, regionHeight);
     flushFrames();
   };
@@ -580,7 +560,7 @@ it("updates rail geometry for size changes without measuring streamed content or
     await flushDeferredRowPrune();
     const viewport = expectDefined(transcript.scrollElement, "rail viewport");
     const inner = requireElement(viewport, ".chat-thread-inner");
-    const column = requireElement(inner, ".chat-virtual-sizer");
+    const column = requireElement(inner, ":scope > :first-child");
     resizeRail(viewport);
     expect(railState(viewport)).toEqual({ gutter: true, height: "600px", width: "768px" });
     readInnerBounds.mockClear();

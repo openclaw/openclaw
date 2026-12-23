@@ -37,7 +37,6 @@ export async function sampleTranscriptScrollFrames(
     if (options.geometry !== false) {
       const viewport = element.getBoundingClientRect();
       const segments = rows
-        .filter((row) => row.dataset.preparedRow !== "true")
         .map((row) => row.getBoundingClientRect())
         .map(
           (rect) =>
@@ -274,9 +273,7 @@ export async function probeLongSession(options: {
           host &&
           Reflect.get(host, "sessionKey") === targetKey &&
           viewport &&
-          [
-            ...active.querySelectorAll<HTMLElement>(".chat-virtual-row:not([data-prepared-row])"),
-          ].some((row) => {
+          [...active.querySelectorAll<HTMLElement>(".chat-virtual-row")].some((row) => {
             const rect = row.getBoundingClientRect();
             return (
               row.checkVisibility({

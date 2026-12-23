@@ -1,7 +1,6 @@
 import DOMPurify from "dompurify";
 import { listen } from "../lib/reactive/listener.ts";
 import { observeIntersection } from "../lib/reactive/observers.ts";
-import { isMarkdownBlockParked } from "./markdown-block-presentation.ts";
 import type { CodeHighlightReply, CodeHighlightRequest } from "./markdown-code-highlight-chunks.ts";
 
 let worker: Worker | undefined;
@@ -154,8 +153,6 @@ export class MarkdownCodeHighlights {
       if (!this.#root.contains(block.code)) {
         this.#retire(block);
         this.#blocks.delete(block.wrapper);
-      } else if (isMarkdownBlockParked(block.wrapper)) {
-        this.#retire(block);
       }
     }
   }
@@ -232,19 +229,14 @@ export class MarkdownCodeHighlights {
   }
 
   #observe(block: Block): void {
-    if (
-      !this.#active ||
-      block.stopObserving ||
-      block.complete ||
-      isMarkdownBlockParked(block.wrapper)
-    ) {
+    if (!this.#active || block.stopObserving || block.complete) {
       return;
     }
     block.stopObserving = observeIntersection(
       [block.viewport],
       (entries) => {
         block.visible = entries.at(-1)?.isIntersecting === true;
-        if (!block.visible || isMarkdownBlockParked(block.wrapper)) {
+        if (!block.visible) {
           this.#cancel(block);
         } else if (block.reply) {
           this.#schedule(block);
@@ -285,7 +277,6 @@ export class MarkdownCodeHighlights {
     return (
       this.#active &&
       block.visible &&
-      !isMarkdownBlockParked(block.wrapper) &&
       this.#blocks.get(block.wrapper) === block &&
       this.#root.contains(block.code)
     );
