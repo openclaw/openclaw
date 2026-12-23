@@ -129,7 +129,7 @@ function mountTranscriptPane(props: ChatThreadProps) {
   renderPane();
   transcript.start();
   flush();
-  return { container, renderPane, setConnected };
+  return { container, renderPane, setConnected, transcript };
 }
 
 type ImageTranscript = Awaited<ReturnType<typeof imageFixture>>;
@@ -235,7 +235,7 @@ async function imageFixture(
       { ...input, id: input.runId, sendRunId: input.runId, sendState: "sending", sendAttempts: 1 },
     ];
   }
-  const { container, renderPane, setConnected } = mountTranscriptPane(props);
+  const { container, renderPane, setConnected, transcript } = mountTranscriptPane(props);
   await vi.dynamicImportSettled();
   const images = () => [...container.querySelectorAll<HTMLImageElement>(".chat-message-image")];
   await waitForSolid(() => expect(images()).toHaveLength(inlineUrls.length), { interval: 0 });
@@ -299,6 +299,7 @@ async function imageFixture(
     publish,
     renderPane,
     setConnected,
+    transcript,
     expectImages: (expected = displayed) => expectImageNodes(images(), expected),
     receive: async (response = metadataResponse(), index = 0) => {
       const request = await waitForSolid(() => expectDefined(requests[index], "pending metadata"), {
@@ -493,8 +494,8 @@ it.each([
   view.expectImages();
   const old = expectDefined(view.requests[0], "pending metadata");
   if (change === "pane move") {
-    view.container.remove();
-    document.body.append(view.container);
+    view.transcript.dispose();
+    view.transcript.start();
     await settleMedia();
   } else if (change === "disconnect") {
     view.setConnected(false);
