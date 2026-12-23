@@ -48,6 +48,7 @@ import type { RestartResumeNotice } from "../infra/agent-run-registry.types.js";
 import { sleepWithAbort } from "../infra/backoff.js";
 import { throwIfSettledRejected } from "../infra/error-graph-internal.js";
 import { completeGatewayAgentRestartRecovery } from "../infra/gateway-boot-lifecycle.js";
+import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { retryAsync } from "../infra/retry.js";
 import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
@@ -957,6 +958,13 @@ async function resumeRestartStore(
             if (admissionStage === "shell-recovery") {
               throw error;
             }
+            if (isOperatorAuthorityUnavailable(error)) {
+              summary.record(agentId, sessionKey, "authority-unavailable", pendingShellCalls);
+              log.warn(
+                `Restart resume for ${sessionKey} is waiting for operator access: ${String(error)}`,
+              );
+              return "authority-unavailable";
+            }
             if (pendingShell) {
               pendingShellCalls = await pauseInterruptedShellTurn({
                 target: { ...target, agentId, sessionKey },
@@ -1097,6 +1105,42 @@ async function resumeRestartStore(
         log.warn(`Skipped queued input recovery for ${session.sessionKey}: ${String(error)}`);
       }
     };
+    const retryResumeWhenAuthorityReturns = async (
+      sessionKey: string,
+      entry: InternalSessionEntry,
+      own: RestartCustodyPreparation,
+      isHuman: () => boolean,
+    ) => {
+      let delayMs = 250;
+      for (;;) {
+        await sleepWithAbort(delayMs, signal, { ref: false });
+        delayMs = Math.min(delayMs * 2, 8_000);
+        const release = await admissions.acquire(signal, isHuman);
+        try {
+          const settled = await runWithGatewayIndependentRootWorkAdmission(
+            () =>
+              withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, async () => {
+                const custody = await own.prepare();
+                if ((await resumeEntry(sessionKey, entry, custody)) === "authority-unavailable") {
+                  return false;
+                }
+                const queued = queuedByKey.get(sessionKey);
+                if (queued) {
+                  await replayQueuedInputs(queued, custody, isHuman);
+                }
+                return true;
+              }),
+            "startup:agent-session-resume",
+            signal,
+          );
+          if (settled) {
+            return;
+          }
+        } finally {
+          release();
+        }
+      }
+    };
     const pending: Promise<void>[] = [];
     for (const {
       sessionKey,
@@ -1125,8 +1169,21 @@ async function resumeRestartStore(
           try {
             signal.throwIfAborted();
             const custody = await own.prepare();
-            if (entry) {
-              await resumeEntry(sessionKey, entry, custody);
+            if (
+              entry &&
+              (await resumeEntry(sessionKey, entry, custody)) === "authority-unavailable"
+            ) {
+              deferred.track(
+                runInDetachedAsyncContext(() =>
+                  retryResumeWhenAuthorityReturns(sessionKey, entry, own, isHuman),
+                ).catch((error: unknown) => {
+                  if (!signal.aborted) {
+                    deferred.incomplete = true;
+                    log.warn(`Skipped restart resume for ${sessionKey}: ${String(error)}`);
+                  }
+                }),
+              );
+              return;
             }
             const queued = queuedByKey.get(sessionKey);
             if (queued) {

@@ -31,6 +31,7 @@ import type { InternalSessionEntry, SessionEntry } from "../config/sessions/type
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { rotateAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
+import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
@@ -114,6 +115,76 @@ it("requests original recorded custody only at the actual marked restart admissi
       admission.mockRestore();
     }
   }));
+
+it.for(["authority", "session-event"] as const)(
+  "keeps the marker and resumes once operator access returns (%s)",
+  (stage, { signal }) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const cfg = {
+        agents: { entries: { main: {} } },
+        commands: { ownerAllowFrom: ["discord:111"] },
+      };
+      setRuntimeConfigSnapshot(cfg);
+      const target = {
+        agentId: "main",
+        sessionKey: "agent:main:restart-access-pending",
+        sessionId: "restart-access-pending",
+      };
+      replaceSessionEntrySync(target, { sessionId: target.sessionId, updatedAt: 1 });
+      replaceSessionEntrySync(target, {
+        ...loadExactSessionEntry(target)!.entry,
+        resumeAfterRestart: {
+          operatorSource: {
+            kind: "channel-owner",
+            sender: { channelId: "discord", accountId: "default", senderId: "111" },
+          },
+        },
+      });
+      const resumed = createDeferredCore();
+      const enqueue = vi.spyOn(sessionEvents, "enqueueSessionEventForHost");
+      const receipt = (accepted: { ok: true } | { ok: false; error: string; cause: Error }) => ({
+        accepted: Promise.resolve(accepted),
+        id: "restart-access-pending",
+        settled: Promise.resolve({
+          status: "completed" as const,
+          executionStarted: accepted.ok,
+          delivered: false,
+        }),
+        cancel: () => false,
+      });
+      enqueue.mockImplementation(() => {
+        resumed.resolve();
+        return receipt({ ok: true });
+      });
+      const admission = vi.spyOn(systemTurnAuthority, "prepareSessionSystemTurnAuthority");
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const cause = new GatewayOperatorAccessUnavailableError();
+        if (stage === "authority") {
+          admission.mockRejectedValueOnce(cause);
+        } else {
+          enqueue.mockImplementationOnce(() => receipt({ ok: false, error: cause.message, cause }));
+        }
+      }
+      try {
+        await resumeMarkedSessions({
+          context: createContext([], () => cfg),
+          signal,
+          log: { warn() {} },
+        });
+        expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeDefined();
+        await withinTest(resumed.promise, signal);
+        await vi.waitFor(() =>
+          expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined(),
+        );
+        expect(admission).toHaveBeenCalledTimes(3);
+        const report = await readLatestSessionTranscriptReport(target, ["run-failed-before-reply"]);
+        expect(report.ok && report.value).toBeFalsy();
+      } finally {
+        admission.mockRestore();
+        enqueue.mockRestore();
+      }
+    }),
+);
 
 it("limits restart discovery to the default store being admitted", ({ signal }) =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
