@@ -234,14 +234,15 @@ export function subagentDeliveryFailure(
 export function addUnansweredNotice(
   items: ChatItem[],
   { key: messageKey, message }: Extract<ChatItem, { kind: "message" }>,
-  shown: { showToolCalls?: boolean; showReasoning?: boolean },
+  shown: { showToolCalls?: boolean; showReasoning?: boolean; persistCommentary?: boolean },
   hideSearchMiss: (message: unknown, key: string) => void,
 ): void {
   const response = asRecord(asRecord(asRecord(message)?.["__openclaw"])?.silentTurnInput);
   if (
     !response ||
     (response.tools && shown.showToolCalls) ||
-    (response.reasoning && shown.showReasoning)
+    (response.reasoning && shown.showReasoning) ||
+    (response.commentary && shown.persistCommentary !== false)
   ) {
     return;
   }

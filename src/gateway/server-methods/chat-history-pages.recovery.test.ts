@@ -748,7 +748,18 @@ describe("historical page recovery context", () => {
             provenance: { kind: "inter_session", sourceTool: "sessions_send" },
           },
         ],
-        ["call", { ...answer, ...run, stopReason: "toolUse", content: "Checking the jobs." }],
+        [
+          "call",
+          {
+            ...answer,
+            ...run,
+            stopReason: "toolUse",
+            content: [
+              { type: "text", text: "Checking the jobs." },
+              { type: "toolCall", id: "read", name: "read", arguments: {} },
+            ],
+          },
+        ],
         ["result", { ...toolResult("read", "read", "Clean"), ...run }],
         ["end", { ...answer, ...run, content: "NO_REPLY" }],
       ],

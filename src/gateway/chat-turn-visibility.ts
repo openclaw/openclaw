@@ -9,6 +9,8 @@ import {
 import {
   extractAssistantTranscriptSourceText,
   isSilentAssistantTranscriptMessage,
+  parseAssistantTextSignature,
+  readAssistantTextBlocksForPhase,
   readTerminalSourceReplyDeliveryMirror,
   resolveAssistantMessagePhase,
 } from "../shared/chat-message-content.js";
@@ -186,7 +188,7 @@ export function isSilentChatTurnEnd(message: unknown): boolean {
   );
 }
 
-type SilentTurnResponse = { text?: true; tools?: true; reasoning?: true };
+type SilentTurnResponse = { text?: true; commentary?: true; tools?: true; reasoning?: true };
 
 /** Returns the tools a row starts, or the tools whose results it carries. */
 export function readToolUseIds(value: unknown): { calls: string[]; results: string[] } {
@@ -210,10 +212,22 @@ function addSilentTurnResponse(response: SilentTurnResponse, value: unknown): vo
     }
     return;
   }
-  if (extractAssistantTranscriptSourceText(message)?.trim()) {
+  const content = Array.isArray(message.content) ? message.content : [];
+  // Chats can be set to hide the commentary that a provider labels.
+  const commentary = new Set<unknown>(
+    readAssistantTextBlocksForPhase(message, "commentary").filter((block) =>
+      parseAssistantTextSignature(block)?.id?.trim(),
+    ),
+  );
+  const answer = commentary.size
+    ? { ...message, content: content.filter((block) => !commentary.has(block)) }
+    : message;
+  if (extractAssistantTranscriptSourceText(answer)?.trim()) {
     response.text = true;
+  } else if (extractAssistantTranscriptSourceText(message)?.trim()) {
+    response.commentary = true;
   }
-  const blocks = Array.isArray(message.content) ? message.content.map(asOptionalRecord) : [];
+  const blocks = content.map(asOptionalRecord);
   // Chats hide the reasoning in a tool row together with its tools, and never show empty reasoning.
   if (blocks.some(isChatHistoryToolActivityBlock)) {
     response.tools = true;
@@ -252,7 +266,12 @@ function findUnansweredSessionSends(messages: unknown[]): ReadonlyMap<unknown, S
     if (kind === "visible") {
       responses.set(runId, { text: true });
     } else if (kind === "silent") {
-      responses.set(runId, response ?? {});
+      const ended = response ?? {};
+      // An end without text can still carry reasoning. Chats drop a NO_REPLY row entirely.
+      if (!isSilentAssistantTranscriptMessage(message)) {
+        addSilentTurnResponse(ended, message);
+      }
+      responses.set(runId, ended);
     } else if (response) {
       addSilentTurnResponse(response, message);
     }

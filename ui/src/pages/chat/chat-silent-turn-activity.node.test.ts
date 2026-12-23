@@ -264,3 +264,41 @@ it.each([
     );
   },
 );
+
+it.each([
+  {
+    response: "commentary",
+    shown: { persistCommentary: false },
+    unanswered: ["request", "notice"],
+  },
+  { response: "commentary", shown: { persistCommentary: true }, unanswered: ["notice"] },
+  {
+    response: "final reasoning",
+    shown: { showReasoning: false },
+    unanswered: ["request", "notice"],
+  },
+  { response: "final reasoning", shown: { showReasoning: true }, unanswered: ["notice"] },
+])("notes a session message answered only by $response ($shown)", ({ response, ...example }) => {
+  const rows = sessionMessageTurns(1700000000000).flatMap((row) => {
+    const id = idOf(row);
+    if (id === "work-result" || (id === "work" && response !== "commentary")) {
+      return [];
+    }
+    if (id === "work") {
+      const textSignature = JSON.stringify({ v: 1, id: "msg_work", phase: "commentary" });
+      return [
+        Object.assign(row, { content: [{ type: "text", text: "Checking.", textSignature }] }),
+      ];
+    }
+    return id === "request-end" && response !== "commentary"
+      ? [
+          Object.assign(row, {
+            stopReason: "end_turn",
+            content: [{ type: "thinking", thinking: "Which job is stuck?" }],
+          }),
+        ]
+      : [row];
+  });
+  const { messages } = projectChatDisplayMessagesWithState(rows);
+  expect(notedMessageIds({ messages, ...example.shown })).toEqual(example.unanswered);
+});
