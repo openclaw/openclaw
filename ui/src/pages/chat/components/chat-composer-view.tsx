@@ -20,10 +20,7 @@ import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { createLayoutMeasurement } from "../../../lib/reactive/layout-measurement.ts";
-import type {
-  BindComposerActionMenu,
-  ComposerMenuAction,
-} from "../../../plugins/control-ui-actions.ts";
+import type { BindPluginActions, PluginActionItem } from "../../../plugins/control-ui-actions.ts";
 import type { ChatComposerPlusMenuView } from "../composer-capability-types.ts";
 import "../../../styles/chat/composer-context-strip.css";
 import { visibleChatActivityPills } from "./chat-activity-pills-visibility.ts";
@@ -103,8 +100,8 @@ export function renderChatComposerView(
       () => placeholderElement,
     );
   const [readPluginActions, setReadPluginActions] =
-    createSignal<() => readonly ComposerMenuAction[]>();
-  const bindActionMenu: BindComposerActionMenu = (read) => {
+    createSignal<() => readonly PluginActionItem[]>();
+  const bindActionMenu: BindPluginActions = (read) => {
     setReadPluginActions(() => read);
     return () => setReadPluginActions(undefined);
   };

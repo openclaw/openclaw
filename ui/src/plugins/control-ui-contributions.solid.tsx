@@ -1,14 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import {
-  createUniqueId,
-  Errored,
-  For,
-  Loading,
-  Show,
-  createMemo,
-  createSignal,
-  onSettled,
-} from "solid-js";
+import { Errored, For, Loading, Show, createMemo, createSignal, onSettled } from "solid-js";
 import {
   normalizeSessionIconValue,
   SESSION_ICON_SVG_DATA_URL_PREFIX,
@@ -17,9 +8,7 @@ import type { ControlUiAction } from "../../../src/plugin-sdk/control-ui.js";
 import { isIconName, type IconName } from "../components/icon-data.ts";
 import type { SidebarMenus } from "../components/sidebar-menus.tsx";
 import { Icon } from "../components/solid/icon.tsx";
-import { Menu } from "../components/solid/menu.tsx";
 import { PluginSvgIcon } from "../components/solid/plugin-svg-icon.tsx";
-import { i18n } from "../i18n/lib/translate.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { handleNavigationClick } from "../lib/navigation-click.ts";
 import { useApplication } from "../lib/reactive/context.ts";
@@ -28,7 +17,7 @@ import { findUiSessionRow } from "../lib/sessions/route-navigation.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.ts";
 import {
   runControlUiPluginAction,
-  type BindComposerActionMenu,
+  type BindPluginActions,
   type ControlUiComposerDraft,
 } from "./control-ui-actions.ts";
 import type { ControlUiRegistration } from "./control-ui-capability.ts";
@@ -48,7 +37,7 @@ type ContributionsProps = {
   presented: boolean;
   composer: ControlUiComposerDraft | undefined;
   composerToolbar: boolean;
-  bindActionMenu: BindComposerActionMenu | undefined;
+  bindActionMenu: BindPluginActions | undefined;
 };
 export type ContributionsElement = SolidBridgeElement<ContributionsProps>;
 
@@ -353,50 +342,8 @@ function PluginContributionsContent(props: ContributionsProps, host: Contributio
                   </Errored>
                 )}
               </For>
-              <Show when={props.kind === "message" && actions().length > 0}>
-                <Show
-                  when={actions().length === 1}
-                  fallback={
-                    <Menu
-                      id={`message-actions-${createUniqueId()}`}
-                      label={i18n.t("pluginUi.messageActions")}
-                      triggerClass="chat-footer-btn"
-                      triggerAttributes={{ style: { height: "24px", "vertical-align": "top" } }}
-                      trigger={<Icon name="moreHorizontal" />}
-                      placement="bottom-start"
-                      lazy="while-open"
-                      items={actions().map((action) => ({
-                        id: action.entry.key,
-                        label: actionLabel(action),
-                        disabled: action.state?.disabled,
-                        icon: <Icon name={actionIcon(action.entry.value.icon)} />,
-                      }))}
-                      onSelect={(item) => {
-                        const action = actions().find(
-                          (candidate) => candidate.entry.key === item.id,
-                        );
-                        if (action) {
-                          runAction(action);
-                        }
-                      }}
-                    />
-                  }
-                >
-                  <openclaw-tooltip prop:content={actionLabel(actions()[0]!)} prop:describe={false}>
-                    <button
-                      class="chat-footer-btn"
-                      type="button"
-                      aria-label={actionLabel(actions()[0]!)}
-                      disabled={actions()[0]!.state?.disabled ?? false}
-                      onClick={() => runAction(actions()[0]!)}
-                    >
-                      <Icon name={actionIcon(actions()[0]!.entry.value.icon)} />
-                    </button>
-                  </openclaw-tooltip>
-                </Show>
-              </Show>
               <For
-                each={props.bindActionMenu || props.kind === "message" ? [] : actions()}
+                each={props.bindActionMenu ? [] : actions()}
                 keyed={(action) => action.entry.signal}
               >
                 {(action) => (

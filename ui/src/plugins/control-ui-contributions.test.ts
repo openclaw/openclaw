@@ -1,3 +1,4 @@
+import { render } from "@solidjs/web";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PluginControlUiDiagnostic } from "../../../packages/gateway-protocol/src/schema/plugins.js";
 import type { ControlUiAction } from "../../../src/plugin-sdk/control-ui.js";
@@ -14,6 +15,7 @@ import {
   createGatewayHarness,
   sessionsResult,
 } from "../lib/sessions/session-capability.test-support.ts";
+import { MessagePluginActions } from "../pages/chat/components/chat-message-plugin-actions.tsx";
 import { createApplicationContextProvider } from "../test-helpers/application-context.ts";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
 import {
@@ -266,24 +268,38 @@ async function mountActions(
   } as Omit<ControlUiPluginOwner, "host">;
   const host = createControlUiPluginHost(() => context, plugins, owner);
   const provider = createApplicationContextProvider(context);
-  const element = document.createElement("openclaw-plugin-contributions") as ContributionsElement;
+  let element: ContributionsElement;
   if (options.placement === "message") {
-    element.messageId = "older";
+    cleanups.push(
+      render(
+        () =>
+          MessagePluginActions({
+            sessionKey: session.key,
+            agentId: options.agentId,
+            messageId: "older",
+          }),
+        provider,
+      ),
+    );
+    element = provider.querySelector("openclaw-plugin-contributions")!;
+  } else {
+    element = document.createElement("openclaw-plugin-contributions");
+    element.kind = options.placement ?? "header";
+    element.composerToolbar = options.composerToolbar ?? true;
+    element.sessionKey = session.key;
+    element.agentId = options.agentId;
+    provider.append(element);
   }
-  element.kind = options.placement ?? "header";
-  element.composerToolbar = options.composerToolbar ?? true;
-  element.sessionKey = session.key;
-  element.agentId = options.agentId;
   cleanups.push(() => {
     abort.abort();
     agents.dispose();
     sessions.dispose();
   });
-  provider.append(element);
   document.body.append(provider);
   await element.updateComplete;
   return {
     element,
+    footer: provider,
     sessions,
     save,
     run,
@@ -309,11 +325,16 @@ async function mountActions(
 
 describe("message actions", () => {
   it("runs on the clicked entry and retires it when the row changes", async () => {
-    const { element, run, resolve, unregister } = await mountActions({
+    const { element, footer, run, resolve, unregister } = await mountActions({
       placement: "message",
       icon: "eye",
     });
-    const button = element.querySelector("button")!;
+    const button = await vi.waitFor(() => {
+      const found = footer.querySelector("button");
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    expect(element.querySelector("button")).toBeNull();
     expect(button.textContent?.trim()).toBe("");
     button.click();
     await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
@@ -323,19 +344,19 @@ describe("message actions", () => {
     element.messageId = "newer";
     expect(context.signal.aborted).toBe(true);
     unregister();
-    await vi.waitFor(() => expect(element.querySelector("button")).toBeNull());
+    await vi.waitFor(() => expect(footer.querySelector("button")).toBeNull());
   });
   it("uses a single menu trigger for multiple actions", async () => {
-    const { element, save, run, removeBookmark } = await mountActions({
+    const { element, footer, save, run, removeBookmark } = await mountActions({
       placement: "message",
       second: true,
     });
-    expect(element.querySelectorAll("button")).toHaveLength(1);
-    const trigger = element.querySelector("button")!;
+    await vi.waitFor(() => expect(footer.querySelectorAll("button")).toHaveLength(1));
+    const trigger = footer.querySelector("button")!;
     expect(trigger.getAttribute("aria-haspopup")).toBe("menu");
     trigger.click();
     const bookmark = await vi.waitFor(() => {
-      const button = element.querySelector<HTMLButtonElement>(
+      const button = footer.querySelector<HTMLButtonElement>(
         '[role="menuitem"][aria-label="Bookmark"]',
       );
       expect(button).toBeTruthy();
@@ -350,8 +371,8 @@ describe("message actions", () => {
     expect(run).not.toHaveBeenCalled();
     removeBookmark();
     await vi.waitFor(() => {
-      expect(element.querySelector("button")?.getAttribute("aria-label")).toMatch(/^Review/);
-      expect(element.querySelector('[aria-haspopup="menu"]')).toBeNull();
+      expect(footer.querySelector("button")?.getAttribute("aria-label")).toMatch(/^Review/);
+      expect(footer.querySelector('[aria-haspopup="menu"]')).toBeNull();
     });
   });
 });

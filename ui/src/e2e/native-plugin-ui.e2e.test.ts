@@ -195,7 +195,7 @@ suite.define(() => {
   });
 
   it.each([400, 820, 1280])(
-    "keeps the saved-answer action strip at 24px after late registration at %ipx",
+    "aligns late plugin actions with the built-in answer buttons at %ipx",
     async (width) => {
       await suite.withPage(
         { viewport: { width, height: 900 }, serviceWorkers: "block" },
@@ -230,15 +230,33 @@ suite.define(() => {
             .filter({ has: page.locator(".chat-message-plugins") });
           await slot.waitFor({ state: "attached" });
           const height = () => strip.evaluate((element) => element.getBoundingClientRect().height);
-          expect(await slot.getByRole("button").count()).toBe(0);
+          const glyphs = () =>
+            strip.locator("button:visible").evaluateAll((buttons) =>
+              buttons.map((element) => {
+                const box = element.getBoundingClientRect();
+                const icon = element.querySelector("svg")!;
+                const glyph = icon.getBoundingClientRect();
+                return {
+                  y: box.y,
+                  width: box.width,
+                  height: box.height,
+                  iconX: glyph.x + glyph.width / 2 - box.x,
+                  iconY: glyph.y + glyph.height / 2 - box.y,
+                  stroke: getComputedStyle(icon).strokeWidth,
+                };
+              }),
+            );
           await expect.poll(height).toBe(24);
+          const builtIn = await glyphs();
+          expect(new Set(builtIn.map((glyph) => JSON.stringify(glyph))).size).toBe(1);
           for (const [revision, label] of [
             ["one", "Bookmark"],
             ["two", "More answer actions"],
           ] as const) {
             await reloadPlugin(gateway, revision);
-            await slot.getByRole("button", { name: label, exact: true }).waitFor();
+            await strip.getByRole("button", { name: label, exact: true }).waitFor();
             expect(await height()).toBe(24);
+            expect(await glyphs()).toEqual([...builtIn, builtIn[0]]);
           }
         },
       );

@@ -11,7 +11,7 @@ import { formatUiError } from "../lib/format-error.ts";
 import type { ControlUiPluginCapability } from "./control-ui-capability.ts";
 import { scopeControlUiHost } from "./control-ui-scope.ts";
 
-export type ComposerMenuAction = {
+export type PluginActionItem = {
   key: string;
   pluginId: string;
   pluginName: string;
@@ -21,7 +21,7 @@ export type ComposerMenuAction = {
   running: boolean;
   run: () => void;
 };
-export type BindComposerActionMenu = (read: () => readonly ComposerMenuAction[]) => () => void;
+export type BindPluginActions = (read: () => readonly PluginActionItem[]) => () => void;
 
 export type ControlUiComposerDraft = {
   draft: string;
