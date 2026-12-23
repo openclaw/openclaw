@@ -118,18 +118,21 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
   };
   const legacy = { sessionKey: "agent:main:legacy", updatedAt: input.through - 100 };
   const tabbed = { ...legacy, sessionKey: "agent:main:tabbed" };
+  const colon = { ...legacy, sessionKey: "agent:main:colon" };
+  const period = { ...legacy, sessionKey: "agent:main:period" };
+  const stamp = new Date(legacy.updatedAt).toISOString();
   await f.service.save_page(
     {
       requestId: randomUUID(),
       type: "note",
       title: "Knowledge scribe checkpoint · Learn from conversations",
-      body:
-        "- Session `" +
-        legacy.sessionKey +
-        "` — " +
-        new Date(legacy.updatedAt).toISOString() +
-        `\n- Session \`${tabbed.sessionKey}\`\t${new Date(tabbed.updatedAt).toISOString()}\n` +
-        "x".repeat(9500),
+      body: [
+        `- Session \`${legacy.sessionKey}\` — ${stamp}`,
+        `- Session \`${tabbed.sessionKey}\`\t${stamp}`,
+        `${colon.sessionKey}:\t${stamp}`,
+        `${period.sessionKey}.\t${stamp}`,
+        "x".repeat(9400),
+      ].join("\n"),
     },
     f.owner,
   );
@@ -137,7 +140,7 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
   const sources = [{ sessionKey: input.sessionKey, updatedAt }];
   const newerListing = { sources: [{ sessionKey: input.sessionKey, updatedAt: updatedAt + 1 }] };
   f.owner.tool.toolBindings = { knowledge_finish_conversation: () => updatedAt };
-  for (const previous of [legacy, tabbed]) {
+  for (const previous of [legacy, tabbed, colon, period]) {
     expect(
       await f.service.plan_conversations({ sources: [...sources, previous] }, f.owner),
     ).toEqual({

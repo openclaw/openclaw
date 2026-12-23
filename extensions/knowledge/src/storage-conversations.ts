@@ -31,6 +31,7 @@ function conversationCheckpoint(data: Parameters<typeof exactLookup>[0], withdra
   return checkpoint;
 }
 
+const checkpointTokens = (line: string) => line.split(/[\s|`"'{}()[\],;=*<>—–]+/u);
 const partPrefix = `${conversationCheckpointTitle} · Part `;
 function checkpointParts(data: Parameters<typeof exactLookup>[0], withdrawn: Set<string>) {
   const root = conversationCheckpoint(data, withdrawn);
@@ -56,26 +57,18 @@ function checkpointParts(data: Parameters<typeof exactLookup>[0], withdrawn: Set
     .map(([n, note]) => {
       const lines = note.body.split("\n");
       const byKey = new Map<string, number[]>();
-      const legacy: number[] = [];
       for (const [index, line] of lines.entries()) {
-        if (!line) {
-          continue;
+        const keys = new Set([line.split("\t", 1)[0]!, ...checkpointTokens(line)]);
+        for (const key of keys) {
+          if (!key) {
+            continue;
+          }
+          const positions = byKey.get(key) ?? [];
+          positions.push(index);
+          byKey.set(key, positions);
         }
-        const [key, stamp] = line.split("\t", 2);
-        if (
-          !key ||
-          !/^agent:[^\s`|]+$/u.test(key) ||
-          !stamp ||
-          !Number.isFinite(Date.parse(stamp))
-        ) {
-          legacy.push(index);
-          continue;
-        }
-        const positions = byKey.get(key) ?? [];
-        positions.push(index);
-        byKey.set(key, positions);
       }
-      return { n, note, lines, byKey, legacy };
+      return { n, note, lines, byKey };
     });
   return {
     last: pages[0],
@@ -83,13 +76,19 @@ function checkpointParts(data: Parameters<typeof exactLookup>[0], withdrawn: Set
       let match: { page: (typeof pages)[number]; cursor: ConversationCursor } | undefined;
       for (const page of pages) {
         const positions = page.byKey.get(key) ?? [];
-        if (!positions.length && !page.legacy.length) {
+        const colon = page.byKey.get(key + ":");
+        const period = page.byKey.get(key + ".");
+        if (!positions.length && !colon && !period) {
           continue;
         }
         const cursor = checkpointCursor(
           page.lines,
           key,
-          page.legacy.length ? [...positions, ...page.legacy].toSorted((a, b) => a - b) : positions,
+          colon || period
+            ? [...new Set([...positions, ...(colon ?? []), ...(period ?? [])])].toSorted(
+                (a, b) => a - b,
+              )
+            : positions,
         );
         if (cursor && (!match || cursor.through > match.cursor.through)) {
           match = { page, cursor };
@@ -140,7 +139,7 @@ function checkpointCursor(
         ...(receiptId && Check(requestIdSchema, receiptId) ? { requestId: receiptId } : {}),
       };
     } else {
-      const tokens = line.split(/[\s|`"'{}()[\],;=*<>—–]+/u);
+      const tokens = checkpointTokens(line);
       const matchesKey = (token: string) =>
         token === key || token === key + ":" || token === key + ".";
       if (!tokens.some(matchesKey)) {
