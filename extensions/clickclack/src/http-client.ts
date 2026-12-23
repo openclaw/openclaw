@@ -75,7 +75,6 @@ const CLICKCLACK_CORRELATION_ID_PATTERN = /^[A-Za-z0-9._:-]+$/u;
 const CLICKCLACK_CORRELATION_ID_HEADER = "X-Correlation-ID";
 const CLICKCLACK_INBOUND_JSON_LIMIT_BYTES = 16 * 1024 * 1024;
 const CLICKCLACK_WEBSOCKET_HANDSHAKE_TIMEOUT_MS = 30_000;
-const CLICKCLACK_REQUEST_TIMEOUT_MS = 30_000;
 const CLICKCLACK_EPHEMERAL_REQUEST_TIMEOUT_MS = 15_000;
 const CLICKCLACK_MESSAGE_PAGE_LIMIT = 200;
 const CLICKCLACK_DISCUSSION_ROOT_PAGE_LIMIT = 8;
@@ -146,7 +145,6 @@ export function createClickClackClient(options: {
   fetch?: typeof fetch;
   beforeRequest?: () => void;
   signal?: AbortSignal;
-  timeoutMs?: number;
 }) {
   const baseUrl = options.baseUrl.replace(/\/$/, "");
   const ssrfPolicy = ssrfPolicyFromHttpBaseUrlAllowedOrigin(baseUrl);
@@ -158,7 +156,6 @@ export function createClickClackClient(options: {
 
   type RequestOptions = {
     timeoutMs?: number;
-    disableTimeout?: boolean;
     responseMode?: "json" | "none";
   };
 
@@ -177,9 +174,7 @@ export function createClickClackClient(options: {
     if (init.body && !(init.body instanceof FormData)) {
       requestHeaders.set("Content-Type", "application/json");
     }
-    const timeoutMs = requestOptions.disableTimeout
-      ? undefined
-      : (requestOptions.timeoutMs ?? options.timeoutMs ?? CLICKCLACK_REQUEST_TIMEOUT_MS);
+    const timeoutMs = requestOptions.timeoutMs;
     const signal = combineRequestSignals(
       options.signal,
       init.signal,
@@ -266,21 +261,16 @@ export function createClickClackClient(options: {
     opts?: MessageCreateOptions,
     activity?: { kind: "agent_commentary" | "agent_tool"; turnId?: string },
   ): Promise<ClickClackMessage> {
-    return requestObject(
-      "message",
-      path,
-      {
-        method: "POST",
-        body: JSON.stringify({
-          body,
-          ...(activity ? { kind: activity.kind, turn_id: activity.turnId } : {}),
-          ...(opts?.quotedMessageId ? { quoted_message_id: opts.quotedMessageId } : {}),
-          ...(opts?.nonce ? { nonce: opts.nonce } : {}),
-          ...provenanceFields(opts?.provenance),
-        }),
-      },
-      { disableTimeout: true },
-    );
+    return requestObject("message", path, {
+      method: "POST",
+      body: JSON.stringify({
+        body,
+        ...(activity ? { kind: activity.kind, turn_id: activity.turnId } : {}),
+        ...(opts?.quotedMessageId ? { quoted_message_id: opts.quotedMessageId } : {}),
+        ...(opts?.nonce ? { nonce: opts.nonce } : {}),
+        ...provenanceFields(opts?.provenance),
+      }),
+    });
   }
 
   async function findByNonce<K extends keyof NonceObjects>(
@@ -475,15 +465,10 @@ export function createClickClackClient(options: {
       if (params.nonce) {
         query.set("nonce", params.nonce);
       }
-      return requestObject(
-        "upload",
-        `/api/uploads?${query.toString()}`,
-        {
-          method: "POST",
-          body: form,
-        },
-        { disableTimeout: true },
-      );
+      return requestObject("upload", `/api/uploads?${query.toString()}`, {
+        method: "POST",
+        body: form,
+      });
     },
     findUploadByNonce: async (params: {
       workspaceId: string;

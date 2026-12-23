@@ -473,7 +473,7 @@ describe("ClickClack HTTP client", () => {
     });
   });
 
-  it("allows a progressing multipart upload beyond the default request timeout", async () => {
+  it("allows a progressing multipart upload while retaining lifecycle cancellation", async () => {
     vi.useFakeTimers();
     const timeout = vi.spyOn(AbortSignal, "timeout");
     const controller = new AbortController();
@@ -619,13 +619,8 @@ describe("ClickClack HTTP client", () => {
     }
   });
 
-  it("aborts ordinary requests on client signal and bounds stalls with a default timeout", async () => {
-    vi.useFakeTimers();
-    const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((delay) => {
-      const controller = new AbortController();
-      setTimeout(() => controller.abort(), delay);
-      return controller.signal;
-    });
+  it("aborts ordinary requests on the client signal without a default timeout", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
     const stalledFetch = vi.fn(
       async (_input: string | URL | Request, init?: RequestInit): Promise<Response> =>
         await new Promise<Response>((_resolve, reject) => {
@@ -643,39 +638,15 @@ describe("ClickClack HTTP client", () => {
     );
     try {
       const controller = new AbortController();
-      const abortableClient = createTestClient(stalledFetch, { signal: controller.signal });
-      const abortedRequest = abortableClient.me();
-      const abortedExpectation = expect(abortedRequest).rejects.toMatchObject({
-        name: "AbortError",
-      });
+      const client = createTestClient(stalledFetch, { signal: controller.signal });
+      const pending = client.me();
+      const rejection = expect(pending).rejects.toMatchObject({ name: "AbortError" });
       await vi.waitFor(() => expect(stalledFetch).toHaveBeenCalledTimes(1));
+      expect(timeout).not.toHaveBeenCalled();
       controller.abort();
-      await abortedExpectation;
-
-      const timedClient = createTestClient(stalledFetch);
-      const timedRequest = timedClient.eventPage("wsp_1", { includeTail: true });
-      const timedExpectation = expect(timedRequest).rejects.toMatchObject({ name: "AbortError" });
-      await vi.advanceTimersByTimeAsync(30_000);
-      await timedExpectation;
-      expect(timeout).toHaveBeenLastCalledWith(30_000);
-
-      const timeoutCallsBeforeMutation = timeout.mock.calls.length;
-      const mutationController = new AbortController();
-      const mutationClient = createTestClient(stalledFetch, {
-        signal: mutationController.signal,
-      });
-      const mutationRequest = mutationClient.createChannelMessage("channel_1", "message");
-      const mutationExpectation = expect(mutationRequest).rejects.toMatchObject({
-        name: "AbortError",
-      });
-      await vi.waitFor(() => expect(stalledFetch).toHaveBeenCalledTimes(3));
-      await vi.advanceTimersByTimeAsync(30_000);
-      expect(timeout).toHaveBeenCalledTimes(timeoutCallsBeforeMutation);
-      mutationController.abort();
-      await mutationExpectation;
+      await rejection;
     } finally {
       timeout.mockRestore();
-      vi.useRealTimers();
     }
   });
 });
