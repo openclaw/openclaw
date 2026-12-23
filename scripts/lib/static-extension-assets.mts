@@ -5,6 +5,7 @@ import {
   collectSourceCheckoutPluginBuildEntries,
   parseDockerSelectedPluginBuildIdFilter,
 } from "./bundled-plugin-build-entries.mjs";
+import { writeRuntimeModuleWrapper } from "./bundled-plugin-sdk-alias.mjs";
 import { collectTrackedBundledPluginSourceCandidates } from "./bundled-plugin-source-utils.mts";
 import { isRecord } from "./record-shared.mjs";
 
@@ -344,20 +345,15 @@ function copyStaticExtensionAssetFiles(
       fsImpl.existsSync(compiledPath)
     ) {
       // Emitted bytes import sibling chunks relative to dist/extensions/<id>/, which the
-      // overlay does not mirror. Link to the compiled output so Node loads it by its real path.
+      // overlay does not mirror. Import the compiled output from a real wrapper file:
+      // SecretRef entrypoint validation rejects symlinks.
       const overlayPath = normalizedDest.slice("dist/".length);
       const destPath = path.join(runtimeRoot, overlayPath);
       const finalDestPath = path.join(finalRuntimeRoot ?? runtimeRoot, overlayPath);
-      const target = path.relative(path.dirname(finalDestPath), compiledPath);
       fsImpl.mkdirSync(path.dirname(destPath), { recursive: true });
-      const existing = fsImpl.lstatSync(destPath, { throwIfNoEntry: false });
-      if (existing?.isSymbolicLink() && fsImpl.readlinkSync(destPath) === target) {
-        continue;
-      }
-      if (existing) {
-        fsImpl.rmSync(destPath, { force: true });
-      }
-      fsImpl.symlinkSync(target, destPath);
+      // Writing through an earlier link would overwrite the compiled output.
+      fsImpl.rmSync(destPath, { force: true });
+      writeRuntimeModuleWrapper(compiledPath, destPath, finalDestPath);
       continue;
     }
     const copySourcePath =
