@@ -132,7 +132,7 @@ describe("Telegram setup", () => {
       );
     },
   );
-  it.each([
+  it.each<{ name: string; telegram: NonNullable<OpenClawConfig["channels"]>["telegram"] }>([
     { name: "removed", telegram: undefined },
     { name: "deleted", telegram: { enabled: true, accounts: {} } },
     { name: "disabled", telegram: { enabled: false, botToken: "bot-secret" } },
