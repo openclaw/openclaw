@@ -62,6 +62,23 @@ vi.mock("../../logging/subsystem.js", async (importOriginal) => {
   };
 });
 
+const mainThreadOwnerRead = vi.hoisted(() => ({ refuse: false }));
+
+vi.mock("../../config/sessions/session-accessor.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../config/sessions/session-accessor.js")>();
+  return {
+    ...actual,
+    loadSessionEntryWithOwnerAbsence: (
+      ...args: Parameters<typeof actual.loadSessionEntryWithOwnerAbsence>
+    ) => {
+      if (mainThreadOwnerRead.refuse) {
+        throw new Error("PostgreSQL connections must run in a worker");
+      }
+      return actual.loadSessionEntryWithOwnerAbsence(...args);
+    },
+  };
+});
+
 import { clearRuntimeConfigSnapshot } from "../../config/config.js";
 import {
   assignSessionOwner,
@@ -105,6 +122,7 @@ beforeEach(() => {
   closeOpenClawAgentDatabasesForTest();
   enqueueSystemEventMock.mockClear();
   loggerRecords.length = 0;
+  mainThreadOwnerRead.refuse = false;
   spawnSubagentDirectMock.mockReset().mockResolvedValue({ status: "accepted" });
 });
 
@@ -410,6 +428,28 @@ describe("interrupted-spawn notice for the admitted requester", () => {
       ownerAbsent: true,
     });
   });
+
+  // A PostgreSQL Gateway refuses session store reads on its main thread.
+  it.each([
+    { name: "before the claim", refuseAtClaim: true },
+    { name: "only once the spawn is interrupted", refuseAtClaim: false },
+  ])(
+    "delivers once to an ownerless requester when main-thread reads are refused $name",
+    async ({ refuseAtClaim }) => {
+      await seedRequester();
+      mainThreadOwnerRead.refuse = refuseAtClaim;
+      const recordId = await interruptSpawn({
+        beforeThrow: () => {
+          mainThreadOwnerRead.refuse = true;
+        },
+      });
+      await expectOneNotice(recordId, { sessionId: "admitted-session", ownerAbsent: true });
+      expect(await readCustodyRecordForTest(recordId)).not.toHaveProperty(
+        "terminalNoticePending",
+        "delegate-spawn-interrupted",
+      );
+    },
+  );
 
   it("delivers once when the caller names the ownerless requester", async () => {
     await seedRequester("life-1");

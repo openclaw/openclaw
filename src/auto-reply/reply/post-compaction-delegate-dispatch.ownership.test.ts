@@ -1,7 +1,9 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import type { SessionEntry, SessionPostCompactionDelegate } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { loadPendingSessionDeliveries } from "../../infra/session-delivery-queue-storage.js";
 import {
   deleteContinuationRecord,
   updateContinuationRecords,
@@ -17,12 +19,30 @@ import {
   requeueReleasedPostCompactionDelegate,
   stagePostCompactionDelegate,
 } from "../continuation/delegate-store-post-compaction.js";
+import { captureContinuationQueueContext } from "../continuation/queue-context.js";
 import type { ContinuationRuntimeConfig } from "../continuation/types.js";
 import {
   dispatchPostCompactionDelegates,
   type PostCompactionDelegateDispatchDeps,
 } from "./post-compaction-delegate-dispatch.js";
 import type { FollowupRun } from "./queue/types.js";
+
+const mainThreadOwnerRead = vi.hoisted(() => ({ refuse: false }));
+
+vi.mock("../../config/sessions/session-accessor.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../config/sessions/session-accessor.js")>();
+  return {
+    ...actual,
+    loadSessionEntryWithOwnerAbsence: (
+      ...args: Parameters<typeof actual.loadSessionEntryWithOwnerAbsence>
+    ) => {
+      if (mainThreadOwnerRead.refuse) {
+        throw new Error("PostgreSQL connections must run in a worker");
+      }
+      return actual.loadSessionEntryWithOwnerAbsence(...args);
+    },
+  };
+});
 
 const cfg: OpenClawConfig = {};
 const runtimeConfig: ContinuationRuntimeConfig = {
@@ -38,6 +58,10 @@ const runtimeConfig: ContinuationRuntimeConfig = {
 };
 
 useContinuationCustodyTestState();
+
+afterEach(() => {
+  mainThreadOwnerRead.refuse = false;
+});
 
 function delegate(task: string): SessionPostCompactionDelegate {
   return { task, createdAt: 1 };
@@ -138,6 +162,45 @@ describe("post-compaction delegate cancellation ownership", () => {
 
     expect(await readCustodyRecordForTest(recordId)).toMatchObject({ recordId, status: "running" });
   });
+
+  // A PostgreSQL Gateway refuses session store reads on its main thread.
+  it.each([
+    { name: "allowed", refuse: false },
+    { name: "refused", refuse: true },
+  ])(
+    "queues the ownerless source's owner fact with main-thread reads $name",
+    async ({ refuse }) => {
+      const sessionKey = "agent:main:ownerless-source";
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey },
+        { sessionId: "session", updatedAt: 1 },
+      );
+      await stagePostCompactionDelegate(sessionKey, delegate("carry the owner fact"));
+      const deps = createOwnerDeps();
+      mainThreadOwnerRead.refuse = refuse;
+
+      await expect(
+        dispatchPostCompactionDelegates(
+          {
+            cfg,
+            compactionCount: 1,
+            followupRun: followupRun(),
+            postCompactionDelegatesToPreserve: [],
+            sessionEntry: { sessionId: "session", updatedAt: 1 },
+            sessionKey,
+          },
+          deps,
+        ),
+      ).resolves.toEqual({ queuedDelegates: 1, droppedDelegates: 0 });
+
+      const [queued, ...rest] = await loadPendingSessionDeliveries(
+        captureContinuationQueueContext(),
+      );
+      expect(rest).toEqual([]);
+      expect(queued).toMatchObject({ sourceSessionId: "session", sourceOwnerAbsent: true });
+      expect(queued).not.toHaveProperty("sourceLifecycleRevision");
+    },
+  );
 
   it("keeps a delegate exclusively custody-owned after a revision advance", async () => {
     const sessionKey = "agent:main:revision-advance";
