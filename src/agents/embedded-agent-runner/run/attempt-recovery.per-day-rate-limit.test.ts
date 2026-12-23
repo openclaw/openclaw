@@ -10,7 +10,10 @@ import { sleepWithAbort } from "../../../infra/backoff.js";
 import { createAssistantMessageEventStream } from "../../../llm/utils/event-stream.js";
 import { loadBundledPluginFacade } from "../../../test-utils/bundled-plugin-public-surface.js";
 import { registerSingleProviderPlugin } from "../../../test-utils/plugin-registration.js";
-import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
+import {
+  buildAssistantFailoverSignal,
+  classifyAssistantFailoverReason,
+} from "../../embedded-agent-helpers/assistant-message-failures.js";
 import { coerceToFailoverError } from "../../failover-error.js";
 import { buildEmbeddedRunnerAssistant } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
@@ -127,14 +130,7 @@ it.each<[string, "proceed" | "retry", number]>([
   expect(fixture.failoverRetryController.transientRetryCount).toBe(retries);
 });
 
-it.each([
-  ["1308", "proceed", 0],
-  ["1113", "proceed", 0],
-  ["1314", "proceed", 0],
-  ["1316", "proceed", 0],
-  ["1302", "retry", 1],
-  ["1313", "retry", 1],
-] as const)("routes a code-only Z.AI 429 (%s)", async (errorCode, action, retries) => {
+async function zaiFailure(errorCode: string, errorMessage: string) {
   const { default: plugin } = await loadBundledPluginFacade<{
     default: Parameters<typeof registerSingleProviderPlugin>[0];
   }>({ pluginId: "zai", artifactBasename: "index.js" });
@@ -150,7 +146,7 @@ it.each([
     provider: model.provider,
     model: model.id,
     stopReason: "error",
-    errorMessage: "429 status code (no body)",
+    errorMessage,
     errorCode,
   });
   stream.push({ type: "error", reason: "error", error });
@@ -163,10 +159,42 @@ it.each([
     throw new Error("Expected Z.AI stream wrapper");
   }
   const response = await wrapped(model, { messages: [] });
-  const assistant = await response.result();
+  return { assistant: await response.result(), provider };
+}
+
+it.each([
+  ["1308", "proceed", 0],
+  ["1113", "proceed", 0],
+  ["1314", "proceed", 0],
+  ["1316", "proceed", 0],
+  ["1302", "retry", 1],
+  ["1313", "retry", 1],
+] as const)("routes a code-only Z.AI 429 (%s)", async (errorCode, action, retries) => {
+  const { assistant, provider } = await zaiFailure(errorCode, "429 status code (no body)");
   expect(assistant.errorType).toBe(retries ? undefined : "usage_limit_reached");
   const fixture = await recoverRateLimit({ assistant, providerOwner: provider });
   expect(fixture.recovery.action).toBe(action);
   expect(sleepWithAbort).toHaveBeenCalledTimes(retries);
   expect(fixture.failoverRetryController.transientRetryCount).toBe(retries);
+});
+
+it.each([
+  ["1113", "Insufficient balance or no resource package. Please recharge."],
+  ["1316", "Usage limit reached for the past 5 hours. Insufficient balance for extra usage."],
+  ["1318", "Usage limit reached. Extra usage is not available due to monthly spend limit."],
+])("preserves billing for a Z.AI 429 with funding evidence (%s)", async (code, message) => {
+  const { assistant, provider } = await zaiFailure(code, `429 ${message}`);
+  expect(classifyAssistantFailoverReason(assistant, { providerOwner: provider })).toBe("billing");
+});
+
+it.each([
+  ["1308", '429 {"code":"1308"}'],
+  ["1113", '429: {"code":1113}'],
+  [
+    "1314",
+    "429 Your enterprise package has expired. Please contact your enterprise administrator.",
+  ],
+])("recognizes a Z.AI plan limit in the projected response (%s)", async (code, message) => {
+  const { assistant } = await zaiFailure(code, message);
+  expect(assistant.errorType).toBe("usage_limit_reached");
 });

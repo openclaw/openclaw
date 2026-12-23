@@ -56,6 +56,11 @@ const PLAN_WINDOW_CODES = new Set([
   "1321",
 ]);
 
+const CODE_ONLY_429 =
+  /^429(?: status code \(no body\)|:?\s*\{\s*"code"\s*:\s*(?:"\d+"|\d+)\s*\})?$/;
+const EXPIRED_ENTERPRISE_PLAN =
+  "429 Your enterprise package has expired. Please contact your enterprise administrator.";
+
 function withPlanWindowErrors(streamFn: StreamFn): StreamFn {
   return (model, context, options) =>
     mapAssistantMessageStream(streamFn(model, context, options), (stream) =>
@@ -66,7 +71,8 @@ function withPlanWindowErrors(streamFn: StreamFn): StreamFn {
             message.stopReason === "error" &&
             message.errorCode &&
             PLAN_WINDOW_CODES.has(message.errorCode.trim()) &&
-            /^429\b/.test(message.errorMessage ?? "")
+            (CODE_ONLY_429.test(message.errorMessage ?? "") ||
+              (message.errorCode === "1314" && message.errorMessage === EXPIRED_ENTERPRISE_PLAN))
           ) {
             message.errorType = "usage_limit_reached";
           }
