@@ -85,6 +85,7 @@ export function resolveLspServerEnv(
   parentEnv: EnvSource = process.env,
 ): Record<string, string> {
   return sanitizeHostExecEnv({
+    scope: "configured-launch",
     baseEnv: resolveLspBaseEnv(parentEnv),
     overrides: serverEnv ?? null,
   });
@@ -117,6 +118,7 @@ export function collectWithheldLspEnvNames(params: {
   // oxlint-disable-next-line unicorn/no-array-sort -- The Set spread is private to this diagnostics pass.
   for (const name of [...withheld].sort()) {
     const { rejectedOverrideBlockedKeys } = inspectHostExecEnvOverrides({
+      scope: "configured-launch",
       overrides: { [name]: "" },
     });
     (rejectedOverrideBlockedKeys.length > 0 ? result.refused : result.configurable).push(name);

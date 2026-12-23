@@ -86,10 +86,16 @@ export function withHostExecInheritedEnvOmitted<T>(keys: Iterable<string>, run: 
   return scopedBlockedInheritedEnvKeys.run(normalized, run);
 }
 
-function isScopedBlockedHostExecEnvVarName(key: string): boolean {
+type HostEnvScope = "host-exec" | "configured-launch";
+
+function isScopedBlockedHostExecEnvVarName(
+  key: string,
+  scope: HostEnvScope = "host-exec",
+): boolean {
   const upper = key.toUpperCase();
   return (
-    isHostExecOnlyBlockedKey(upper) || scopedBlockedInheritedEnvKeys.getStore()?.has(upper) === true
+    (scope !== "configured-launch" && isHostExecOnlyBlockedKey(upper)) ||
+    scopedBlockedInheritedEnvKeys.getStore()?.has(upper) === true
   );
 }
 
@@ -217,10 +223,17 @@ function sanitizeHostInheritedEnvValue(key: string, value: string): string | und
   return value;
 }
 
-function sanitizeHostEnvOverridesWithDiagnostics(params?: {
+type HostEnvOverrideOptions = {
   overrides?: Record<string, string> | null;
   blockPathOverrides?: boolean;
-}): {
+  scope?: HostEnvScope;
+};
+
+type HostEnvOptions = HostEnvOverrideOptions & {
+  baseEnv?: Record<string, string | undefined>;
+};
+
+function sanitizeHostEnvOverridesWithDiagnostics(params?: HostEnvOverrideOptions): {
   acceptedOverrides: Record<string, string>;
   rejectedOverrideBlockedKeys: string[];
   rejectedOverrideInvalidKeys: string[];
@@ -241,7 +254,10 @@ function sanitizeHostEnvOverridesWithDiagnostics(params?: {
       continue;
     }
     const upper = normalized.toUpperCase();
-    if (isScopedBlockedHostExecEnvVarName(upper) || (blockPathOverrides && upper === "PATH")) {
+    if (
+      isScopedBlockedHostExecEnvVarName(upper, params?.scope) ||
+      (blockPathOverrides && upper === "PATH")
+    ) {
       rejectedBlocked.push(upper);
       continue;
     }
@@ -263,11 +279,9 @@ function sanitizeHostEnvOverridesWithDiagnostics(params?: {
   };
 }
 
-export function sanitizeHostExecEnvWithDiagnostics(params?: {
-  baseEnv?: Record<string, string | undefined>;
-  overrides?: Record<string, string> | null;
-  blockPathOverrides?: boolean;
-}): HostExecEnvSanitizationResult {
+export function sanitizeHostExecEnvWithDiagnostics(
+  params?: HostEnvOptions,
+): HostExecEnvSanitizationResult {
   const baseEnv = params?.baseEnv ?? process.env;
 
   const merged: Record<string, string> = {};
@@ -275,7 +289,10 @@ export function sanitizeHostExecEnvWithDiagnostics(params?: {
     if (baseEnv.OPENCLAW_SERVICE_KIND === "node" && NODE_SERVICE_ENV_KEYS.has(key.toUpperCase())) {
       continue;
     }
-    if (isScopedBlockedHostExecEnvVarName(key) || isGatewayCredentialEnvVarName(key)) {
+    if (
+      isScopedBlockedHostExecEnvVarName(key, params?.scope) ||
+      isGatewayCredentialEnvVarName(key)
+    ) {
       continue;
     }
     const sanitized = sanitizeHostInheritedEnvValue(key, value);
@@ -296,10 +313,9 @@ export function sanitizeHostExecEnvWithDiagnostics(params?: {
   };
 }
 
-export function inspectHostExecEnvOverrides(params?: {
-  overrides?: Record<string, string> | null;
-  blockPathOverrides?: boolean;
-}): HostExecEnvOverrideDiagnostics {
+export function inspectHostExecEnvOverrides(
+  params?: HostEnvOverrideOptions,
+): HostExecEnvOverrideDiagnostics {
   const result = sanitizeHostEnvOverridesWithDiagnostics(params);
   return {
     rejectedOverrideBlockedKeys: result.rejectedOverrideBlockedKeys,
@@ -307,11 +323,7 @@ export function inspectHostExecEnvOverrides(params?: {
   };
 }
 
-export function sanitizeHostExecEnv(params?: {
-  baseEnv?: Record<string, string | undefined>;
-  overrides?: Record<string, string> | null;
-  blockPathOverrides?: boolean;
-}): Record<string, string> {
+export function sanitizeHostExecEnv(params?: HostEnvOptions): Record<string, string> {
   return sanitizeHostExecEnvWithDiagnostics(params).env;
 }
 
