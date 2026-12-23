@@ -965,6 +965,8 @@ jobs:
             }
           }
 
+          receipts_dir="${RUNNER_TEMP}/clawhub-bootstrap-receipts"
+          mkdir -p "${receipts_dir}"
           while IFS= read -r plugin; do
             verify_release_tag_target
             mode="$(jq -r '.bootstrapMode' <<< "${plugin}")"
@@ -986,6 +988,7 @@ jobs:
                 EXPECTED_CLAWHUB_ARTIFACT_SIZE="$(jq -r '.size' <<< "${plugin}")" \
                 OPENCLAW_CLAWHUB_AUTH_LABEL="token-gated bootstrap" \
                 OPENCLAW_CLAWHUB_MANUAL_OVERRIDE_REASON="${manual_override}" \
+                OPENCLAW_CLAWHUB_PUBLISH_RECEIPT="${receipts_dir}/${package_name//\//__}.json" \
                 OPENCLAW_CLAWHUB_RELEASE_GIT_DIR="${GITHUB_WORKSPACE}/.release-harness" \
                 OPENCLAW_CLAWHUB_RELEASE_TAG="${RELEASE_TAG}" \
                 OPENCLAW_CLAWHUB_TARGET_SHA="${TARGET_SHA}" \
@@ -1000,6 +1003,9 @@ jobs:
                 --repository openclaw/openclaw \
                 --workflow-filename plugin-clawhub-release.yml
           done < <(jq -c '.entries[]' "${RUNNER_TEMP}/clawhub-bootstrap-validated.json")
+
+      - name: Wait for ClawHub publication checks
+        run: node .release-harness/scripts/wait-clawhub-publish-attempts.mts "${RUNNER_TEMP}/clawhub-bootstrap-receipts"
 
       - name: Verify exact ClawHub registry artifact bytes
         env:
