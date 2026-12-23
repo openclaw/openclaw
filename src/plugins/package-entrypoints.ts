@@ -30,9 +30,7 @@ export function pluginStateOperationFiles(source: string, entries: Dirent[]) {
   );
 }
 
-export function pluginStateOperationStem(moduleName: string): string | undefined {
-  return /^([a-z0-9][a-z0-9.-]*-operation-api)\.[cm]?[jt]s$/u.exec(moduleName)?.[1];
-}
+export const PLUGIN_STATE_OPERATION_FILENAME = /^([a-z0-9][a-z0-9.-]*-operation-api)\.[cm]?[jt]s$/u;
 
 export function isTypeScriptPackageEntry(entryPath: string): boolean {
   return [".ts", ".tsx", ".mts", ".cts"].includes(path.extname(entryPath).toLowerCase());

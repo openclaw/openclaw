@@ -72,7 +72,7 @@ The browser source is declared in `package.json` under `openclaw.controlUi`. Plu
 - It validates the built project and bundles its dependencies. The archive has no install scripts.
 - Match the entry OpenClaw resolves for the plugin. Put `*-operation-api.ts` files at the package root if that entry is TypeScript. Put compiled `.js`, `.mjs`, or `.cjs` files beside the JavaScript entry that uses them. If TypeScript operations share a stem, such as `board-operation-api.ts` and `board-operation-api.mts`, build first and pack the compiled output. Compiled variants keep their distinct filenames.
 - The default file is `<plugin-id>.tgz` in the project root (`@author__tools.tgz` for a scoped id). Use `--out <file.tgz>` to change it. The file must not exist yet.
-- Skills must be in their own subdirectory, not the package root. If a skill declares `dist` itself, packing moves that skill to a separate directory in the archive and updates its manifest path so workspace sync excludes generated backend files. Other skill paths and source files stay unchanged. A helper that uses package import mappings needs its `package.json` in the skill directory.
+- Skills must be in their own subdirectory, not the package root. If a skill declares `dist` itself, packing points that skill and its nested declarations at one separate copy in the archive. Workspace sync excludes generated backend files. Other skill paths, original resource references, and source files stay unchanged. A helper that uses package import mappings needs its `package.json` in the skill directory.
 - `--json` returns the path, SHA-256 digest, and the `plugin_activate_artifact` request.
 
 See [Feature plugins](/plugins/feature-plugins) for approval, activation, and reload.
