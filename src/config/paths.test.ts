@@ -127,6 +127,9 @@ describe("default install identity", () => {
   });
 
   it.each<[string, NodeJS.Platform, string | null]>([
+    ["gateway", "darwin", "gateway"],
+    ["mac", "darwin", "mac"],
+    ["mac", "linux", null],
     ["node", "darwin", "node"],
     ["node", "linux", null],
     ["Main", "darwin", "Main"],

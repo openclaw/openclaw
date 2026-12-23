@@ -419,6 +419,35 @@ it("refuses to look for a macOS app under a profile name the CLI rejects", async
   );
 });
 
+it.each(["mac", "node"])("works without a macOS app for profile %s", async (profile) => {
+  const { env } = fixture();
+  await withMockedPlatform("darwin", () =>
+    expect(
+      requestClientCredentialsFromApp({ ...env, OPENCLAW_PROFILE: profile }, identityRead),
+    ).resolves.toBeUndefined(),
+  );
+});
+
+mac("asks the app that owns the same folder under a lowercase name", async ({ skip }) => {
+  const { root, env } = fixture();
+  const requests: string[] = [];
+  await using _ = await listenApp(
+    root,
+    (request, socket) => {
+      requests.push(request.operation);
+      socket.end(
+        `${JSON.stringify({ ok: false, error: { code: "busy", message: "synthetic owner" } })}\n`,
+      );
+    },
+    "work",
+  );
+  skip(!fs.existsSync(path.join(root, ".openclaw-Work")), "requires a case-insensitive disk");
+  await expect(
+    requestClientCredentialsFromApp({ ...env, OPENCLAW_PROFILE: "Work" }, identityRead),
+  ).rejects.toThrow("synthetic owner");
+  expect(requests).toEqual(["client.credentials"]);
+});
+
 mac("rejects unsafe app credentials before dispatch", async () => {
   const { root, env } = fixture();
   const directory = path.join(root, ".openclaw");

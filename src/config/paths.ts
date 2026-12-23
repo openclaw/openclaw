@@ -83,7 +83,7 @@ export function resolveNativeServiceProfileConflict(
   if (platform !== "darwin") {
     return null;
   }
-  return profile === "gateway" || profile === "node" ? profile : null;
+  return ["gateway", "mac", "node"].includes(profile) ? profile : null;
 }
 
 export function isDefaultInstallIdentity(
