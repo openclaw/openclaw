@@ -3,7 +3,9 @@ import { resolveCollapsedSessionAuthPinSource } from "../config/sessions/auth-pr
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isAbortError } from "../infra/abort-signal.js";
-import { formatErrorMessage } from "../infra/errors.js";
+import { extractErrorCode, formatErrorMessage } from "../infra/errors.js";
+import { resolveProviderConfigApiOwnerHint } from "../plugins/provider-config-owner.js";
+import { findProviderRuntimeRegistrationInRegistry } from "../plugins/provider-registry-selection.js";
 import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
 import { createLazyPromise } from "../shared/lazy-promise.js";
 import {
@@ -14,6 +16,7 @@ import { isUserModelAuthProfileId } from "../state/user-model-account-id.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { DEFAULT_PROVIDER } from "./defaults.js";
 import { FailoverError, isTimeoutError, MODEL_CHAT_UNSUPPORTED_TEXT } from "./failover/error.js";
+import { normalizeProviderFailoverReason } from "./failover/signal.js";
 import {
   isNativeModelProviderOwner,
   resolveAgentHarnessAutoSelectionHint,
@@ -382,7 +385,7 @@ export async function preparePublishedModelRuntimeChoice(params: {
     | "modelProvider"
   >;
 }): Promise<
-  | { kind: "unavailable"; message: string }
+  | { kind: "unavailable"; message: string; retryable?: true }
   | {
       kind: "ready";
       runtimeId: string;
@@ -624,7 +627,49 @@ export async function preparePublishedModelRuntimeChoice(params: {
           ? { authProfileId: selectedAuth.selectedProfileId }
           : {}),
       },
-    );
+    ).catch((error: unknown) => {
+      const code = extractErrorCode(error);
+      if (!code || !owner.pluginRegistry || (isAbortError(error) && !isTimeoutError(error))) {
+        throw error;
+      }
+      decisions.assertCurrent();
+      const apiOwner = resolveProviderConfigApiOwnerHint({
+        provider: params.provider,
+        config: owner.config,
+      });
+      const registration = findProviderRuntimeRegistrationInRegistry({
+        registry: owner.pluginRegistry,
+        provider: params.provider,
+        ownerRefs: apiOwner ? [apiOwner] : [],
+      });
+      const classification = normalizeProviderFailoverReason(
+        registration?.provider.classifyFailoverReason?.({
+          provider: registration.provider.id,
+          modelId: params.model,
+          code,
+          errorMessage: "",
+        }),
+      );
+      const reason = typeof classification === "string" ? classification : classification?.reason;
+      if (reason === "route_unavailable") {
+        return {
+          kind: "unavailable",
+          retryable: true,
+          message:
+            "The provider cannot serve this model right now. Try again later or choose another model.",
+        } as const;
+      }
+      if (reason === "model_not_found") {
+        return {
+          kind: "unavailable",
+          message: "The provider does not offer this model. Choose another model.",
+        } as const;
+      }
+      throw error;
+    });
+    if ("kind" in resolved) {
+      return resolved;
+    }
     if (!resolved.model) {
       return { kind: "unavailable", message: unavailable };
     }
