@@ -8,7 +8,10 @@ import { createTestConfigSnapshot } from "../test-runtime-config-helpers.js";
 import { runChannelsAddWizardFlow } from "./add-wizard.js";
 
 const persisted = vi.hoisted(() => [] as OpenClawConfig[]);
-const inspector = vi.hoisted(() => ({ owner: "plugin" }));
+const inspector = vi.hoisted(() => ({
+  owner: "plugin" as "plugin" | "bundled",
+  account: {} as Record<string, unknown>,
+}));
 const channels = {
   telegram: {
     name: "Support",
@@ -31,19 +34,14 @@ vi.mock("../../flows/channel-setup.js", async (importOriginal) => ({
       ...base,
       config: {
         ...base.config,
-        ...(inspector.owner === "plugin"
-          ? {
-              inspectAccount: (current: OpenClawConfig) => ({
-                name: current.channels?.telegram?.name,
-              }),
-            }
-          : {}),
+        ...(inspector.owner === "plugin" ? { inspectAccount: () => inspector.account } : {}),
         resolveAccount: () => {
-          throw new Error("channels.telegram.botToken: unresolved SecretRef");
+          if (inspector.account.tokenStatus === "configured_unavailable") {
+            throw new Error("channels.telegram.botToken: unresolved SecretRef");
+          }
+          return {};
         },
-        describeAccount: () => {
-          throw new Error("needs a resolved account");
-        },
+        describeAccount: () => ({ accountId: "default", name: "Support" }),
       },
       setup: {
         applyAccountConfig: ({ cfg: current }) => current,
@@ -58,8 +56,8 @@ vi.mock("../../flows/channel-setup.js", async (importOriginal) => ({
 }));
 vi.mock("../../channels/read-only-account-inspect.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../channels/read-only-account-inspect.js")>()),
-  inspectReadOnlyChannelAccount: async ({ cfg }: { cfg: OpenClawConfig }) =>
-    inspector.owner === "bundled" ? { name: cfg.channels?.telegram?.name } : null,
+  inspectReadOnlyChannelAccount: async () =>
+    inspector.owner === "bundled" ? inspector.account : null,
 }));
 vi.mock("./plugin-config-persistence.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./plugin-config-persistence.js")>()),
@@ -69,24 +67,30 @@ vi.mock("./plugin-config-persistence.js", async (importOriginal) => ({
   },
 }));
 
-it.each(["plugin", "bundled"])(
-  "names an account whose protected token cannot be read during setup (%s inspector)",
-  async (owner) => {
-    inspector.owner = owner;
-    persisted.length = 0;
-    const text = vi.fn(async () => "Help desk");
-    await runChannelsAddWizardFlow({
-      writeSnapshot: { snapshot: createTestConfigSnapshot({ channels }), writeOptions: {} },
-      runtime: createNonExitingRuntime(),
-      prompter: createWizardPrompter({
-        confirm: vi.fn(async ({ message }) => message.startsWith("Name these")),
-        text,
-      }),
-    });
-    expect(text).toHaveBeenCalledWith(expect.objectContaining({ initialValue: "Support" }));
-    expect(persisted.at(-1)?.channels?.telegram).toEqual({
-      ...channels.telegram,
-      name: "Help desk",
-    });
-  },
-);
+const locked = { configured: true, tokenStatus: "configured_unavailable" };
+const readable = { configured: true, tokenStatus: "available" };
+
+it.each([
+  ["locked token, plugin inspector", "plugin", { ...locked, name: "Support" }, "Support"],
+  ["locked token, bundled inspector", "bundled", { ...locked, name: "Support" }, "Support"],
+  ["locked token, no current name", "plugin", locked, undefined],
+  ["readable token, status-only inspector", "plugin", readable, "Support"],
+] as const)("names an account during setup (%s)", async (_label, owner, account, initialValue) => {
+  inspector.owner = owner;
+  inspector.account = account;
+  persisted.length = 0;
+  const text = vi.fn(async () => "Help desk");
+  await runChannelsAddWizardFlow({
+    writeSnapshot: { snapshot: createTestConfigSnapshot({ channels }), writeOptions: {} },
+    runtime: createNonExitingRuntime(),
+    prompter: createWizardPrompter({
+      confirm: vi.fn(async ({ message }) => message.startsWith("Name these")),
+      text,
+    }),
+  });
+  expect(text).toHaveBeenCalledWith(expect.objectContaining({ initialValue }));
+  expect(persisted.at(-1)?.channels?.telegram).toEqual({
+    ...channels.telegram,
+    name: "Help desk",
+  });
+});

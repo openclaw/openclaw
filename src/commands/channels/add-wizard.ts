@@ -11,6 +11,7 @@ import {
   describeChannelAccount,
   resolveChannelAccount,
 } from "../../channels/account-resolution.js";
+import { hasConfiguredUnavailableCredentialStatus } from "../../channels/account-snapshot-fields.js";
 import { getChannelPlugin, getLoadedChannelPlugin } from "../../channels/plugins/index.js";
 import { resolveChannelSetupExecutionAdapter } from "../../channels/plugins/setup-contract.js";
 import type { ChannelSetupPlugin } from "../../channels/plugins/setup-wizard-types.js";
@@ -271,9 +272,9 @@ export async function runChannelsAddWizardFlow(params: ChannelsAddWizardFlowPara
           let existingName: string | undefined;
           if (plugin) {
             const inspected = await inspectChannelAccount({ plugin, cfg: nextConfig, accountId });
-            if (isRecord(inspected)) {
-              existingName = typeof inspected.name === "string" ? inspected.name : undefined;
-            } else {
+            if (isRecord(inspected) && typeof inspected.name === "string") {
+              existingName = inspected.name;
+            } else if (!hasConfiguredUnavailableCredentialStatus(inspected)) {
               const account = await resolveChannelAccount({ plugin, cfg: nextConfig, accountId });
               const snapshot = await describeChannelAccount({ plugin, account, cfg: nextConfig });
               existingName = snapshot?.name ?? (account as { name?: string } | undefined)?.name;
