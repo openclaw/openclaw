@@ -215,6 +215,8 @@ describe("ClawRouter native speech", () => {
       const provider = speech(cfg);
       const model = "openai/gpt-4o-mini-tts";
       catalog.model = "gpt-4o-mini-tts";
+      // Resolve cold auth and catalog dependencies before the first synthesis deadline starts.
+      expect(await provider.isConfiguredAsync!(request({ model }))).toBe(true);
       for (const [base, talkProviderConfig] of [
         [{ model }, { modelId: " " }],
         [{ model: "", modelId: model }, {}],
