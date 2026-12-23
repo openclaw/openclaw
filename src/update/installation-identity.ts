@@ -4,7 +4,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { UpdateRunParams } from "../../packages/gateway-protocol/src/index.js";
 import { formatCliCommand } from "../cli/command-format.js";
-import { isConfiguredLocalGateway } from "../config/io.factory.js";
+import { mayConfigureLocalGateway } from "../config/io.factory.js";
 import { resolveStateDir } from "../config/paths.js";
 import { resolveNodeService } from "../daemon/node-service.js";
 import { mergeGatewayServiceEnv } from "../daemon/service-env-merge.js";
@@ -134,7 +134,7 @@ export async function isNodeOnlyUpdateInstallation(
     .catch(ig);
   return (
     ((await resolveNodeService().hasInstalledDefinition?.({ env }).catch(ig)) === true ||
-      (savedNode && !(await isConfiguredLocalGateway(env)))) &&
+      (savedNode && !(await mayConfigureLocalGateway(env)))) &&
     (await readActiveGatewayLockIdentity({ env, requireInspection: true, timeoutMs: 10_000 })
       .then((owner) => !owner)
       .catch(ig)) === true

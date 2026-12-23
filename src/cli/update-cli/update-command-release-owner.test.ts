@@ -280,6 +280,25 @@ it("routes a stopped foreground node package installation through its package in
   await expect(fs.stat(resolvePrefix())).rejects.toMatchObject({ code: "ENOENT" });
 });
 
+it.each([
+  { label: "no config file", raw: undefined, nodeOwned: true },
+  { label: "no gateway.mode", raw: "{}", nodeOwned: true },
+  { label: "gateway.mode=remote", raw: '{"gateway":{"mode":"remote"}}', nodeOwned: true },
+  { label: "gateway.mode=local", raw: '{"gateway":{"mode":"local"}}', nodeOwned: false },
+  { label: "an invalid config", raw: '{"gateway":', nodeOwned: false },
+])("identifies a saved foreground node with $label", async ({ raw, nodeOwned }) => {
+  facts.gateway = false;
+  facts.node = false;
+  saveForegroundNodeTarget();
+  const configPath = path.join(home.home, ".openclaw", "openclaw.json");
+  if (raw === undefined) {
+    await expect(fs.stat(configPath)).rejects.toMatchObject({ code: "ENOENT" });
+  } else {
+    await fs.writeFile(configPath, raw);
+  }
+  await expect(isNodeOnlyUpdateInstallation()).resolves.toBe(nodeOwned);
+});
+
 it("keeps a saved foreground node target behind Gateway service and lock checks", async () => {
   facts.gateway = false;
   facts.node = false;
