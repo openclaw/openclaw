@@ -533,16 +533,27 @@ it("cancels a yielded prompt without following late session messages", async () 
   expect(request.mock.calls.map(([name]) => name)).not.toContain("agent.wait");
 });
 
-it.each(["visible", "empty", "silent", "evicted", "pending"])(
+it.each(["visible", "unavailable", "empty", "silent", "evicted", "pending"])(
   "holds a live child until the %s reconnect result is applied",
   async (outcome) => {
     const messages: unknown[] = [];
+    const visible = outcome === "visible" || outcome === "unavailable";
+    const hasTool = outcome === "empty" || outcome === "silent";
+    let failParentRead = false;
+    let completionsAtHandoff: number | undefined;
     const predecessor = createDeferred<Record<string, unknown>>();
     const successor = createDeferred<Record<string, unknown>>();
     const { active, chat, event, agent, request, sessionUpdate } = createPromptScenario({
       request: (method, params) => {
         if (method === "chat.history") {
+          if (failParentRead) {
+            failParentRead = false;
+            throw new Error("history unavailable");
+          }
           return { messages };
+        }
+        if (hasTool && method === "agent.wait" && params?.runId === "resume") {
+          completionsAtHandoff = completedTools();
         }
         return method === "agent.wait"
           ? params?.runId === "resume"
@@ -551,9 +562,23 @@ it.each(["visible", "empty", "silent", "evicted", "pending"])(
           : {};
       },
     });
+    const completedTools = (): number =>
+      sessionUpdate.mock.calls.filter(
+        ([{ update }]) =>
+          update.sessionUpdate === "tool_call_update" &&
+          update.toolCallId === "call" &&
+          update.status === "completed",
+      ).length;
     const { runId, result, settlement } = await active();
-    if (outcome === "visible") {
+    if (visible) {
       await chat(runId, { state: "delta", message: answer(runId, "Waiting") });
+    }
+    if (hasTool) {
+      await event("agent", {
+        runId,
+        stream: "tool",
+        data: { phase: "start", name: "read", toolCallId: "call" },
+      });
     }
     messages.push(spawn(runId, "a"));
     await chat(runId, { yielded: true });
@@ -564,6 +589,9 @@ it.each(["visible", "empty", "silent", "evicted", "pending"])(
       agent.handleGatewayDisconnect("socket closed");
       if (outcome === "visible") {
         messages.push(answer(runId, "Waiting for the result."));
+      }
+      if (hasTool) {
+        messages.push(...readTool(runId, "Only tool narration"));
       }
       agent.handleGatewayReconnect();
       await vi.waitFor(() =>
@@ -576,6 +604,7 @@ it.each(["visible", "empty", "silent", "evicted", "pending"])(
       const startedEarly = request.mock.calls.some(
         ([method, args]) => method === "agent.wait" && args?.runId === "resume",
       );
+      failParentRead = outcome === "unavailable";
       predecessor.resolve(
         outcome === "pending"
           ? { status: "pending" }
@@ -584,8 +613,7 @@ it.each(["visible", "empty", "silent", "evicted", "pending"])(
             : {
                 status: "ok",
                 yielded: true,
-                terminalReply:
-                  outcome === "visible" ? { disposition: "visible" } : { disposition: outcome },
+                terminalReply: visible ? { disposition: "visible" } : { disposition: outcome },
               },
       );
       await nextEventLoopTurn();
@@ -597,9 +625,21 @@ it.each(["visible", "empty", "silent", "evicted", "pending"])(
       successor.resolve({ status: "ok" });
       await expect(result).resolves.toEqual({ stopReason: "end_turn" });
       expect(messageChunks(sessionUpdate)).toEqual(
-        outcome === "visible" ? ["Waiting", " for the result.", "done"] : ["done"],
+        outcome === "unavailable"
+          ? [
+              "Waiting",
+              "[OpenClaw interruption] Full reply recovery unavailable (history-request-failed). Check the session history.",
+              "done",
+            ]
+          : visible
+            ? ["Waiting", " for the result.", "done"]
+            : ["done"],
       );
       expect(startedEarly).toBe(false);
+      if (hasTool) {
+        expect(completionsAtHandoff).toBe(1);
+        expect(completedTools()).toBe(1);
+      }
     } finally {
       if (outcome === "pending") {
         vi.useRealTimers();

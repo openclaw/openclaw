@@ -1130,17 +1130,12 @@ export class AcpTranslatorPromptStream {
       pending.yieldWait === wait &&
       this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) === pending;
     let successor: string | undefined;
-    const resume = (message?: unknown) => {
+    let missedReply: string | undefined;
+    const match = (message: unknown) => {
       successor ??= takeYieldSuccessor(children, message);
-      if (!successor) {
-        return false;
-      }
-      // Subscription restoration precedes agent.wait. Keep just the matched
-      // run until reconciliation has delivered the parent's saved suffix.
-      if (pending.disconnectContext) {
-        return true;
-      }
-      const runId = successor;
+      return Boolean(successor);
+    };
+    const resume = (runId: string) => {
       pending.yieldWait = undefined;
       pending.run = createPromptRun(runId, yieldedBy);
       pending.sentText = undefined;
@@ -1156,7 +1151,6 @@ export class AcpTranslatorPromptStream {
       // An approval can precede its receipt or the reconnect history read.
       // Only now can we associate the request with this prompt.
       void this.agentEvents.recoverPendingApprovals(pending);
-      return true;
     };
     let queued = 0;
     let interrupted = false;
@@ -1172,45 +1166,56 @@ export class AcpTranslatorPromptStream {
         if (parent) {
           pending.disconnectContext = undefined;
         }
-        if ((message && (resume(message) || !interrupted)) || pending.disconnectContext) {
+        // A receipt can arrive while agent.wait is still reconciling the
+        // parent. Keep the matched run until its tools and text are settled.
+        if ((message && !match(message) && !interrupted) || pending.disconnectContext) {
           return;
         }
         try {
-          // A live receipt can win even when paging fails. Recover the
-          // parent's suffix before either path can clear its stream prefix.
-          if (parent?.terminalReply?.disposition === "visible") {
-            const { unavailable } = await this.emitCommittedReplyRemainder(pending, parent);
-            if (unavailable) {
-              this.log(`yielded parent update unavailable: ${unavailable}`);
-            }
+          if (parent?.terminalReply) {
+            await pending.recoverToolResults;
             if (!active() || pending.disconnectContext) {
               return;
             }
+            // Silent and empty replies suppress text, but can have saved tool results.
+            const reply = await this.emitCommittedReplyRemainder(pending, parent);
+            if (!active() || pending.disconnectContext) {
+              return;
+            }
+            missedReply = reply.unavailable;
           }
-          if (successor) {
-            resume();
-            return;
+          if (!successor) {
+            const messages = await readYieldHistory(
+              this.gateway,
+              pending.sessionKey,
+              pending.idempotencyKey,
+              signal,
+            );
+            if (!active() || pending.disconnectContext) {
+              return;
+            }
+            if (finishWithoutChildren) {
+              recordYieldedChildren(children, pending.run, messages);
+            }
+            if (!children.size) {
+              pending.yieldWait = undefined;
+              return finishWithoutChildren?.();
+            }
+            pending.yieldedChildren = children;
+            interrupted = false;
+            if (!messages.some(match) && message) {
+              match(message);
+            }
           }
-          const messages = await readYieldHistory(
-            this.gateway,
-            pending.sessionKey,
-            pending.idempotencyKey,
-            signal,
-          );
-          if (!active() || pending.disconnectContext) {
-            return;
+          if (missedReply) {
+            await this.emitInterruption(
+              pending,
+              `Full reply recovery unavailable (${missedReply}). Check the session history.`,
+            );
+            missedReply = undefined;
           }
-          if (finishWithoutChildren) {
-            recordYieldedChildren(children, pending.run, messages);
-          }
-          if (!children.size) {
-            pending.yieldWait = undefined;
-            return finishWithoutChildren?.();
-          }
-          pending.yieldedChildren = children;
-          interrupted = false;
-          if (!messages.some(resume) && message) {
-            resume(message);
+          if (successor && active() && !pending.disconnectContext) {
+            resume(successor);
           }
         } catch (error) {
           // A live completion can invalidate a paged read while waiting on
