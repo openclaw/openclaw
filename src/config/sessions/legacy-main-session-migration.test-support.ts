@@ -107,6 +107,35 @@ export function readClaim(params: ClaimTarget) {
   }, claimScope(params));
 }
 
+export function readRecoveryState(params: ClaimTarget) {
+  return agentDb.runOpenClawAgentWriteTransaction(
+    ({ db }) =>
+      ["session_nodes", "session_windows", "session_transcript_archives"].map((table) =>
+        db.prepare(`SELECT * FROM ${table} WHERE session_key = ?`).all(params.key),
+      ),
+    claimScope(params),
+  );
+}
+
+export function holdRecoveryKey(
+  params: ClaimTarget,
+  holder: "a retained transcript window" | "a transcript archive",
+) {
+  agentDb.runOpenClawAgentWriteTransaction(({ db }) => {
+    if (holder === "a retained transcript window") {
+      db.prepare("UPDATE session_nodes SET entry_json = '{}' WHERE session_key = ?").run(
+        params.key,
+      );
+      return;
+    }
+    db.prepare(
+      "INSERT INTO session_transcript_archives (session_id, generation, session_key, reason, encoding, archive_blob, archive_sha256, archive_name, created_at, published_at) SELECT current_session_id, 'generation', session_key, 'deleted', 'identity', x'00', ?, 'archived.jsonl', 1, 1 FROM session_nodes WHERE session_key = ?",
+    ).run("0".repeat(64), params.key);
+    db.prepare("DELETE FROM session_nodes WHERE session_key = ?").run(params.key);
+  }, claimScope(params));
+  return readRecoveryState(params);
+}
+
 export function outcomeKinds(result: Awaited<ReturnType<typeof migrateLegacyMainSessionKeys>>) {
   return result.outcomes.map((outcome) => outcome.kind);
 }

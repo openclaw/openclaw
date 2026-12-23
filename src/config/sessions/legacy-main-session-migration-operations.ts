@@ -15,6 +15,7 @@ import {
   type OpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
 import { isSameOpenClawAgentDatabasePath } from "../../state/openclaw-agent-db.paths.js";
+import { readStoredRecoveryKeys } from "./legacy-main-recovery-keys.js";
 import {
   claimFullyCopied,
   claimUnchanged,
@@ -32,10 +33,7 @@ import {
   runSqliteSessionDeletionTransaction,
   withSqliteSessionDeletions,
 } from "./session-accessor.sqlite-deletion.js";
-import {
-  deleteLegacySessionEntryRows,
-  readExactSessionEntryRow,
-} from "./session-accessor.sqlite-entry-store.js";
+import { deleteLegacySessionEntryRows } from "./session-accessor.sqlite-entry-store.js";
 import { deleteSessionEntryLifecycle } from "./session-accessor.sqlite-lifecycle.js";
 import { runExclusiveSqliteSessionWrite } from "./session-accessor.sqlite-scope.js";
 import {
@@ -292,24 +290,28 @@ function quarantineClaim(params: {
       if (!fresh || !claimUnchanged(fresh, params.claim)) {
         return undefined;
       }
-      let quarantineKey: string;
-      for (let index = 1; ; index += 1) {
-        const candidate = `agent:${params.ownerAgentId}:legacy-main-conflict-${index}`;
-        const occupiedElsewhere = params.stores.some((store) => {
-          if (samePhysicalStore(store, params.claim.store)) {
-            return false;
+      const reserved = new Set(
+        readStoredRecoveryKeys(database, params.ownerAgentId).map(({ index }) => index),
+      );
+      for (const store of params.stores) {
+        if (samePhysicalStore(store, params.claim.store)) {
+          continue;
+        }
+        const result = withOpenClawAgentDatabaseReadOnly(
+          (other) => readStoredRecoveryKeys(other, params.ownerAgentId),
+          { agentId: store.databaseAgentId, env: params.env, path: store.path },
+        );
+        if (result.found) {
+          for (const { index } of result.value) {
+            reserved.add(index);
           }
-          const result = withOpenClawAgentDatabaseReadOnly(
-            (other) => readExactSessionEntryRow(other, candidate) !== undefined,
-            { agentId: store.databaseAgentId, env: params.env, path: store.path },
-          );
-          return result.found && result.value;
-        });
-        if (!occupiedElsewhere && !readExactSessionEntryRow(database, candidate)) {
-          quarantineKey = candidate;
-          break;
         }
       }
+      let index = 1;
+      while (reserved.has(index)) {
+        index += 1;
+      }
+      const quarantineKey = `agent:${params.ownerAgentId}:legacy-main-conflict-${index}`;
       writeSessionClaimForRepair(database, quarantineKey, params.claim.entry);
       deleteLegacySessionEntryRows(database, [params.claim.key], quarantineKey, {
         rehomeMembers: true,

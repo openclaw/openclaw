@@ -19,9 +19,11 @@ import { migrateLegacyMainSessionKeys } from "./legacy-main-session-migration.js
 import {
   assignHumanOwner,
   databasePath,
+  holdRecoveryKey,
   humanOwner,
   outcomeKinds,
   readClaim,
+  readRecoveryState,
   recordHarnessDeletions,
   seedClaim,
   setupLegacyMainSessionMigrationTests,
@@ -122,6 +124,53 @@ describe("legacy main session migration", () => {
         complete: true,
         warnings: [],
       });
+    },
+  );
+
+  it.each([
+    ["a retained transcript window in the current store", "scribe", "a retained transcript window"],
+    ["a retained transcript window in its own store", "former", "a retained transcript window"],
+    ["a transcript archive in the current store", "scribe", "a transcript archive"],
+  ] as const)("skips a recovery key held by %s", async (_name, directory, holder) => {
+    const fixture = createFixture({ agents: { entries: { scribe: {} } } });
+    const source = claim("scribe", databasePath(fixture.stateDir, "former"), "agent:main:chat");
+    const destination = claim("scribe", databasePath(fixture.stateDir, "scribe"));
+    const occupied = claim(
+      "scribe",
+      databasePath(fixture.stateDir, directory),
+      "agent:scribe:legacy-main-conflict-1",
+    );
+    seedClaim({ ...destination, entry: { sessionId: "current", updatedAt: 300 } });
+    seedClaim({ ...occupied, entry: { sessionId: "retained", updatedAt: 200 } });
+    const retained = holdRecoveryKey(occupied, holder);
+    seedClaim({ ...source, entry: { sessionId: "historical", updatedAt: 100 } });
+    const original = readClaim(source);
+
+    await expect(migrate(fixture, "doctor-fix")).resolves.toMatchObject({ complete: true });
+
+    expect(readRecoveryState(occupied)).toEqual(retained);
+    expect(readClaim({ ...source, key: "agent:scribe:legacy-main-conflict-2" })).toEqual(original);
+  });
+
+  it.each(["agent:main:legacy-main-conflict-1", "legacy-main-conflict-1"])(
+    "does not allocate the key that stored row %s resolves to",
+    async (storedKey) => {
+      const fixture = createFixture({ agents: { entries: { scribe: {} } } });
+      const source = claim("scribe", databasePath(fixture.stateDir, "former"), "agent:main:chat");
+      const destination = claim("scribe", databasePath(fixture.stateDir, "scribe"));
+      seedClaim({ ...destination, entry: { sessionId: "current", updatedAt: 300 } });
+      seedClaim({
+        ...claim("scribe", destination.databasePath, storedKey),
+        entry: { sessionId: "earlier", updatedAt: 200 },
+      });
+      seedClaim({ ...source, entry: { sessionId: "historical", updatedAt: 100 } });
+      const original = readClaim(source);
+
+      await expect(migrate(fixture, "doctor-fix")).resolves.toMatchObject({ complete: true });
+
+      expect(readClaim({ ...source, key: "agent:scribe:legacy-main-conflict-2" })).toEqual(
+        original,
+      );
     },
   );
 

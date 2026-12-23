@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { migrateLegacyMainSessionKeys } from "../config/sessions/legacy-main-session-migration.js";
 import {
   databasePath,
+  holdRecoveryKey,
   readClaim,
+  readRecoveryState,
   seedClaim,
 } from "../config/sessions/legacy-main-session-migration.test-support.js";
 import {
@@ -79,6 +81,98 @@ describe("doctor canonical session-key repair", () => {
             readClaim,
           ),
         ).toEqual(expected);
+      });
+    },
+  );
+
+  const recoveryKey = (index: number) => `agent:scribe:legacy-main-conflict-${index}`;
+  const scribeClaim = (stateDir: string, directory: string, key: string) => ({
+    databaseAgentId: "scribe",
+    databasePath: databasePath(stateDir, directory),
+    key,
+  });
+
+  async function withFormerStores(
+    run: (fixture: {
+      claim: (directory: string, index: number) => ReturnType<typeof scribeClaim>;
+      repair: () => ReturnType<typeof repairCanonicalSessionKeys>;
+    }) => Promise<void>,
+  ) {
+    await withStateDirEnv("openclaw-doctor-shared-recovery-", async ({ stateDir }) => {
+      const cfg = { agents: { entries: { scribe: {} } } };
+      const env = { ...process.env, OPENCLAW_AGENT_DIR: undefined };
+      await run({
+        claim: (directory, index) => scribeClaim(stateDir, directory, recoveryKey(index)),
+        repair: () => {
+          closeOpenClawAgentDatabasesForTest();
+          return repairCanonicalSessionKeys({ apply: true, cfg, env });
+        },
+      });
+    });
+  }
+
+  it("keeps recovery sessions that already share a key distinct", async () => {
+    await withFormerStores(async ({ claim, repair }) => {
+      seedClaim({ ...claim("scribe", 1), entry: { sessionId: "current", updatedAt: 100 } });
+      seedClaim({ ...claim("former", 1), entry: { sessionId: "historical", updatedAt: 300 } });
+      seedClaim({ ...claim("former", 2), entry: { sessionId: "other", updatedAt: 200 } });
+      const expected = [
+        readClaim(claim("scribe", 1)),
+        readClaim(claim("former", 2)),
+        readClaim(claim("former", 1)),
+      ];
+
+      await repair();
+
+      expect([1, 2, 3].map((index) => readClaim(claim("scribe", index)))).toEqual(expected);
+      expect([1, 2].map((index) => readClaim(claim("former", index)))).toEqual([
+        undefined,
+        undefined,
+      ]);
+      await expect(repair()).resolves.toMatchObject({ foundGroups: 0 });
+    });
+  });
+
+  it("keeps recovery sessions from two former directories distinct", async () => {
+    await withFormerStores(async ({ claim, repair }) => {
+      seedClaim({ ...claim("earlier", 1), entry: { sessionId: "earlier", updatedAt: 100 } });
+      seedClaim({ ...claim("former", 1), entry: { sessionId: "former", updatedAt: 300 } });
+      const expected = [readClaim(claim("earlier", 1)), readClaim(claim("former", 1))];
+
+      await repair();
+
+      expect([1, 2].map((index) => readClaim(claim("scribe", index)))).toEqual(expected);
+    });
+  });
+
+  it("merges one recovery session copied into both stores", async () => {
+    await withFormerStores(async ({ claim, repair }) => {
+      const entry = { sessionId: "copied", updatedAt: 100 };
+      seedClaim({ ...claim("scribe", 1), entry });
+      seedClaim({ ...claim("former", 1), entry });
+      const expected = readClaim(claim("scribe", 1));
+
+      await repair();
+
+      expect(readClaim(claim("scribe", 1))).toEqual(expected);
+      expect(readClaim(claim("scribe", 2))).toBeUndefined();
+      expect(readClaim(claim("former", 1))).toBeUndefined();
+    });
+  });
+
+  it.each(["a retained transcript window", "a transcript archive"] as const)(
+    "moves a historical recovery session past %s holding its key",
+    async (holder) => {
+      await withFormerStores(async ({ claim, repair }) => {
+        seedClaim({ ...claim("scribe", 1), entry: { sessionId: "retained", updatedAt: 100 } });
+        const retained = holdRecoveryKey(claim("scribe", 1), holder);
+        seedClaim({ ...claim("former", 1), entry: { sessionId: "historical", updatedAt: 300 } });
+        const historical = readClaim(claim("former", 1));
+
+        await repair();
+
+        expect(readClaim(claim("scribe", 2))).toEqual(historical);
+        expect(readRecoveryState(claim("scribe", 1))).toEqual(retained);
       });
     },
   );
