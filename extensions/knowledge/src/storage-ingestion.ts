@@ -610,51 +610,44 @@ export class StorageIngestion extends StorageLifecycle {
       if (new Set(records.map((record) => record.path)).size !== records.length) {
         throw new Error("Batch record path collision.");
       }
-      const current = corrections.length
-        ? this.store.withDatabase((db) =>
-            eligible(data, withdrawnIds(db, this.retrievalBinding(access)), false),
-          )
-        : [];
-      const retired = new Set<string>();
+      const activeIds = (scan: typeof data) => {
+        const withdrawn = this.store.withDatabase((db) =>
+          withdrawnIds(db, this.retrievalBinding(access)),
+        );
+        return new Set(eligible(scan, withdrawn, false).map((r) => r.id));
+      };
+      const remaining = corrections.length ? activeIds(data) : new Set<string>();
       const changes = corrections.map(({ target, by, byHash }) => {
         const before = assertLifecycleTarget(data.records, target, true);
-        if (
-          before.kind !== "claim" ||
-          retired.has(before.id) ||
-          !current.some((r) => r.id === before.id)
-        ) {
+        if (before.kind !== "claim" || !remaining.delete(before.id)) {
           throw new Error("Each correction must target a distinct current claim.");
         }
         if (byHash && !data.records.some((r) => r.id === by && r.hash === byHash)) {
           throw new Error("The saved outcome changed. Read it again before correcting.");
         }
-        retired.add(before.id);
         return { before, after: lifecycleRecord(before, "superseded", target, actor, by) };
       });
       const preview = await vault.scan({
         records: changes.length ? [...records, ...changes.map((c) => c.after)] : records,
         artifacts,
       });
-      const invalid = records.flatMap((record, i) => (record.valid ? [] : [drafts[i]!.key]));
-      if (invalid.length) {
-        const invalidPaths = new Set(records.filter((record) => !record.valid).map((r) => r.path));
+      const invalid = new Map<string, string>();
+      for (const [i, record] of records.entries()) {
+        if (!record.valid) {
+          invalid.set(record.path, drafts[i]!.key);
+        }
+      }
+      if (invalid.size) {
         throw new InvalidBatchRecords(
-          invalid,
+          [...invalid.values()],
           preview.issues
-            .filter((issue) => invalidPaths.has(issue.path))
+            .filter((issue) => invalid.has(issue.path))
             .map(({ code, message }) =>
               code === "invalid-temporal" ? `${code}: ${message}` : code,
             ),
         );
       }
-      const active = this.store.withDatabase(
-        (db) =>
-          new Set(
-            eligible(preview, withdrawnIds(db, this.retrievalBinding(access)), false).map(
-              (r) => r.id,
-            ),
-          ),
-      );
+      const active = activeIds(preview);
       if (corrections.some(({ by }) => !active.has(by))) {
         throw new Error("A correction must leave its replacement current.");
       }

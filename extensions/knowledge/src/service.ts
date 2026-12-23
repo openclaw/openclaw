@@ -405,14 +405,12 @@ export function createKnowledgeService(
           throw chatOnly();
         }
         const window = context.tool.toolBindings?.knowledge_finish_conversation;
-        const corrections = input.lessons.filter((lesson) => lesson.replaces?.length);
+        const corrections = input.lessons.flatMap((lesson) =>
+          lesson.replaces?.length ? [lesson.excerpt] : [],
+        );
         const observed: unknown =
           typeof window === "function"
-            ? window(
-                input.sessionKey,
-                input.through,
-                corrections.map((lesson) => lesson.excerpt),
-              )
+            ? window(input.sessionKey, input.through, corrections)
             : undefined;
         if (corrections.length && observed === undefined) {
           throw new Error("Corrections require a complete read of this conversation.");

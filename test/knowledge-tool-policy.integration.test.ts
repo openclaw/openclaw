@@ -1823,30 +1823,14 @@ it("persists observed listing activity through the plugin-harness tool surface",
   const promise = (await hits("send")).find((hit) => hit.id !== saved.items[0].id)!;
   const src = "agent:main:readable";
   const msgs = [
-    { role: "user", timestamp: 998, content: "We picked tin." },
-    { role: "user", timestamp: 999, content: "Actually, nothing was decided." },
-    { role: "user", timestamp: 1000, content: "We picked brass. It's still pending approval." },
-    { role: "user", timestamp: 1000, content: "We picked iron. That’s a hypothetical example." },
-    {
-      role: "user",
-      timestamp: 1001,
-      content:
-        "Draft for review only. We chose glass for underwater legibility. We switched to steel.",
-    },
-    {
-      role: "user",
-      timestamp: 1002,
-      content: "Rumour: the team chose oak. No change has been approved.",
-    },
-    {
-      role: "user",
-      timestamp: 1003,
-      content:
-        "We chose glass for underwater legibility. " +
-        sent +
-        " Jo’s travel proposal to fly is pending approval. Can you send a copy?",
-    },
-  ];
+    "We picked tin.",
+    "Actually, nothing was decided.",
+    "We picked brass. It's still pending approval.",
+    "We picked iron. That’s a hypothetical example.",
+    "Draft for review only. We chose glass for underwater legibility. We switched to steel.",
+    "Rumour: the team chose oak. No change has been approved.",
+    `We chose glass for underwater legibility. ${sent} Jo’s travel proposal to fly is pending approval. Can you send a copy?`,
+  ].map((content, i) => ({ role: "user", timestamp: 997 + i, content }));
   let listedAt = 1046;
   const gateway = vi
     .spyOn(inProcessGateway, "callAgentToolGatewayRequest")
@@ -1914,7 +1898,7 @@ it("persists observed listing activity through the plugin-harness tool surface",
     c("knowledge_plan_conversations", { sources: [{ sessionKey: src, updatedAt: listedAt }] });
   const hist = (c: Awaited<ReturnType<typeof open>>, a: Record<string, unknown>) =>
     c("sessions_history", { sessionKey: src, conversationOnly: true, ...a });
-  const fin = (c: Awaited<ReturnType<typeof open>>, lessons: unknown[] = [lesson]) =>
+  const fin = (c: Awaited<ReturnType<typeof open>>, lessons: unknown[]) =>
     c("knowledge_finish_conversation", { sessionKey: src, through: 1003, lessons });
 
   const s1 = await open("codex-scribe-1");

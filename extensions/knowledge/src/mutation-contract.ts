@@ -406,6 +406,21 @@ export const CorrectAgentInput = Type.Object(
   { additionalProperties: false },
 );
 
+export function correctionRequest(input: Static<typeof CorrectAgentInput>): CorrectToolInput {
+  if (input.correctionRef === undefined && Check(CorrectToolInput, input)) {
+    return input;
+  }
+  const { correctionRef, requestId: request, reason, replacement, ...fields } = input;
+  if (
+    !correctionRef ||
+    Object.keys(fields).length ||
+    !Check(CorrectToolInput.properties.replacement, replacement)
+  ) {
+    throw new Error(invalidCorrectionRef);
+  }
+  return { ...correctionTarget(correctionRef, request, reason), replacement };
+}
+
 const invalidCorrectionRef =
   "Copy one active hit’s correctionRef unchanged, without id or expected fields, or supply the explicit fields from one verified record.";
 const CorrectionTarget = Type.Omit(CorrectToolInput, ["replacement"]);
@@ -432,20 +447,6 @@ export function correctionTarget(ref: string, request: string, reason: string) {
     throw new Error(invalidCorrectionRef);
   }
   return value;
-}
-
-export function correctionRequest(input: Static<typeof CorrectAgentInput>): CorrectToolInput {
-  if (input.correctionRef === undefined && Check(CorrectToolInput, input)) {
-    return input;
-  }
-  const { correctionRef, requestId: request, reason, replacement, ...fields } = input;
-  if (correctionRef !== undefined && !Object.keys(fields).length) {
-    const value = { ...correctionTarget(correctionRef, request, reason), replacement };
-    if (Check(CorrectToolInput, value)) {
-      return value;
-    }
-  }
-  throw new Error(invalidCorrectionRef);
 }
 
 export function correctInputErrors(input: unknown): string[] {
