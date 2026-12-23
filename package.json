@@ -2107,6 +2107,7 @@
     "perf:redaction": "node --import ./scripts/tsx.mjs scripts/bench-redaction-prefilters.ts",
     "perf:web-fetch": "node --import ./scripts/tsx.mjs scripts/bench-web-fetch.ts",
     "perf:write-diff": "node --import ./scripts/tsx.mjs scripts/bench-write-diff.ts",
+    "perf:plugin-state-expiry-plan": "node --import ./scripts/tsx.mjs scripts/perf/plugin-state-expiry-delete-plan.ts",
     "perf:qa": "node --import ./scripts/tsx.mjs extensions/qa-lab/src/performance-cli.mts",
     "perf:source:summary": "node --import ./scripts/tsx.mjs scripts/openclaw-performance-source-summary.mts",
     "plugin-sdk:api:diff": "node --max-old-space-size=8192 --import ./scripts/tsx.mjs scripts/plugin-sdk-api-diff.mts",
