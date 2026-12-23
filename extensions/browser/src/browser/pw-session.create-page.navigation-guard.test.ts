@@ -580,7 +580,6 @@ describe("pw-session guarded browser navigation interception cleanup", () => {
     });
     const task = pwAi
       .navigateViaPlaywright({
-        cdpPolicy: {},
         cdpUrl,
         url: publicUrl,
         timeoutMs: 1000,

@@ -41,9 +41,7 @@ it.runIf(process.platform === "win32")(
       const root = state.workspaceDir;
       const peerPath = path.join(root, "warm-process-peer.mjs");
       await writeFile(peerPath, PEER);
-      const config: OpenClawConfig = {
-        agents: { defaults: { cliLiveSessionMinFreeMiB: 0 } },
-      };
+      const config: OpenClawConfig = {};
       const env: Record<string, string> = {
         HOME: root,
         USERPROFILE: root,

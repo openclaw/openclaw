@@ -165,7 +165,7 @@ describe.skipIf(!isLiveTestEnabled())(
       const { page, targetId } = await open(sourceUrl, deniedUrl, "srcdoc");
       deniedRequests = 0;
       try {
-        await pressKeyViaPlaywright({ cdpPolicy: {}, cdpUrl, targetId, key: "a", ...strictPolicy });
+        await pressKeyViaPlaywright({ cdpUrl, targetId, key: "a", ...strictPolicy });
         await sleep(delayMs * 3);
         expect(deniedRequests).toBe(0);
       } finally {
@@ -176,7 +176,7 @@ describe.skipIf(!isLiveTestEnabled())(
     it("lets a sandboxed srcdoc iframe load an allowed document between actions", async () => {
       const { page, targetId } = await open(sourceUrl, `${sourceUrl}/?arrived=1`, "srcdoc");
       try {
-        await pressKeyViaPlaywright({ cdpPolicy: {}, cdpUrl, targetId, key: "a", ...strictPolicy });
+        await pressKeyViaPlaywright({ cdpUrl, targetId, key: "a", ...strictPolicy });
         await expect
           .poll(() => page.frames().some((frame) => frame.url() === `${sourceUrl}/?arrived=1`), {
             timeout: 5_000,

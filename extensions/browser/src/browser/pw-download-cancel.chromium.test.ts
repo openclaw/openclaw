@@ -251,13 +251,13 @@ describe.runIf(runChromiumProof)("managed Chromium action and download cancellat
     const port = await listen(server);
     cleanup.push(async () => await closeServer(server));
     const { cdpUrl, targetId } = await createDownloadPage(rootDir, `http://localhost:${port}/`);
-    const controlled = await getPageForTargetId({ cdpUrl, targetId, cdpPolicy: {} });
+    const controlled = await getPageForTargetId({ cdpUrl, targetId });
     const browser = controlled.context().browser();
     if (!browser) {
       throw new Error("expected a browser connection");
     }
     Object.assign(browser, { newBrowserCDPSession: () => new Promise<never>(() => {}) });
-    const snapshot = await snapshotRoleViaPlaywright({ cdpUrl, targetId, cdpPolicy: {} });
+    const snapshot = await snapshotRoleViaPlaywright({ cdpUrl, targetId });
     const ref = Object.entries(snapshot.refs).find(([, entry]) => entry.name === "Download proof");
     if (!ref) {
       throw new Error("Missing download ref");

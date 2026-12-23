@@ -382,7 +382,7 @@ it("retains an existing receipt when ordinary lossless removal cannot proceed", 
   await deferWorktreeCleanup(process.env, {
     observed: record,
     reason: "nested-repository",
-    retry: { stage: "nested-repository", elapsedMs: 0, attempts: 1, retryAt: null },
+    retry: { stage: "nested-repository", elapsedMs: 0, attempts: 1, retryAt: Date.now() + day },
   });
   await expect(service.removeIfLossless(record.id)).resolves.toBe(false);
   expect(registry()?.runEndCleanup).toEqual(previous);
@@ -433,7 +433,14 @@ it.each(["node_modules", "dirty", "unpublished", "hidden", "nested", "protected"
         observed: record,
         reason: "branch-moved",
         ...(state === "retry-stop"
-          ? { retry: { stage: "nested-repository", elapsedMs: 0, attempts: 1, retryAt: null } }
+          ? {
+              retry: {
+                stage: "nested-repository",
+                elapsedMs: 0,
+                attempts: 1,
+                retryAt: Date.now() + day,
+              },
+            }
           : {}),
       });
     }

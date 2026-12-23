@@ -387,7 +387,7 @@ describe("media-understanding runtime", () => {
     mocks.describeImageWithModel.mockResolvedValue({ text: ` ${prefix}🦞tail `, model: "vision" });
     const result = await describePreparedImageWithModel({
       ...IMAGE_MODEL_DEFAULTS,
-      image: { buffer: Buffer.from("image"), mime: "image/png" },
+      image: { buffer: Buffer.from("image"), mime: "image/png", fileName: "image.png" },
       cfg: {
         tools: {
           media: {

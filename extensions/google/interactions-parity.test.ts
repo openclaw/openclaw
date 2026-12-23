@@ -92,7 +92,8 @@ describe("Google Interactions provider parity", () => {
     ["gemini-4-neon", false, false, "https://proxy.example/v1beta"],
     ["gemini-flash-lite-latest", false, false],
     ["gemini-flash-lite-latest", true, false],
-  ] as const)("gates streamed arguments for %s (plan=%s)", async (id, plan, enabled, baseUrl) => {
+  ] as const)("gates streamed arguments for %s (plan=%s)", async (...args) => {
+    const [id, plan, enabled, baseUrl] = args;
     const fetch = vi.fn<typeof globalThis.fetch>(async () => success());
     vi.stubGlobal("fetch", fetch);
     const requestModel = { ...model, id, baseUrl: baseUrl ?? model.baseUrl };

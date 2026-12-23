@@ -216,6 +216,7 @@ describe("compaction runtime context", () => {
         sessionKey,
         provider: "fixture",
         modelId: "chat",
+        thinkLevel: "off",
       },
     });
     expect(afterTurn).toMatchObject(policy);
