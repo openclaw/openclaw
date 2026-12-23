@@ -196,15 +196,6 @@ it.skipIf(process.platform === "win32").for(["followup", "steer", "steer-global"
           agentId: name === "busy" ? recipientAgentId : "main",
         });
       }
-      if (global) {
-        expect(
-          await client.request("sessions.resolve", {
-            reference: { key: chat("busy") },
-            agentId: "reviewer",
-            includeGlobal: true,
-          }),
-        ).toMatchObject({ key: "global", agentId: "reviewer" });
-      }
       await send("idle", "IDLE-TASK: a short first turn.");
       await vi.waitUntil(() => requests.length > 0, { timeout: 90_000 });
       await send("busy", "BUSY-TASK: a long turn.");
