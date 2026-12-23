@@ -10,6 +10,11 @@ import {
   bindInProcessSubagentResume,
   readInProcessSubagentResume,
 } from "../../gateway/in-process-subagent-resume.js";
+import {
+  queuedChatInputAdmission,
+  readQueuedChatInputAdmission,
+  type QueuedChatInputAdmission,
+} from "../../gateway/queued-chat-input-admission.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
@@ -496,6 +501,43 @@ describe("request-shaped in-process Gateway dispatch", () => {
       expectNoTransport();
     },
   );
+
+  it("keeps call-time queued input across a bound caller snapshot without leaking it", async () => {
+    const request = bindAgentToolGatewayRequest();
+    const admission: QueuedChatInputAdmission = {
+      target: {
+        agentId: "main",
+        storePath: "/test/agent.sqlite",
+        sessionKey: "agent:main:recipient",
+        sessionId: "recipient",
+        inputId: "pending-input",
+        runId: "pending-run",
+        message: { role: "user", content: [{ type: "text", text: "Guidance" }], timestamp: 1 },
+        requestHash: "accepted-input-hash",
+      },
+      reclaimCancelledSourceTurn: true,
+    };
+    mocks.dispatch.mockImplementation(async () => ({
+      input: readQueuedChatInputAdmission(admission.target.runId),
+    }));
+    const send = (bound = request) =>
+      bound({
+        method: "agent",
+        params: {
+          sessionKey: admission.target.sessionKey,
+          idempotencyKey: admission.target.runId,
+          message: "Guidance",
+        },
+      });
+    await expect(queuedChatInputAdmission.run(admission, send)).resolves.toEqual({
+      input: admission,
+    });
+    const retainedCaller = queuedChatInputAdmission.run(admission, () =>
+      bindAgentToolGatewayRequest(),
+    );
+    await expect(send(retainedCaller)).resolves.toEqual({ input: undefined });
+    expectNoTransport();
+  });
 
   it("retains local-embedded transport for hosted-only operation bindings", async () => {
     const context = { localEmbedded: true } as GatewayRequestContext;

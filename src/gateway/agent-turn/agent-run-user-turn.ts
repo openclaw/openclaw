@@ -40,6 +40,7 @@ import {
   settleUserTurnPendingInput,
 } from "../../sessions/user-turn-transcript-processing.js";
 import {
+  buildPersistedUserTurnMessage,
   buildRunUserTurnIdempotencyKey,
   createUserTurnTranscriptRecorder,
   type UserTurnTranscriptRecorder,
@@ -53,6 +54,11 @@ import {
   type OffloadedRef,
 } from "../chat-attachments.js";
 import { captureOrdinaryOperatorRecoverySource } from "../operator-run-recovery-source.js";
+import {
+  readQueuedChatInputAdmission,
+  readQueuedSessionsSendDelivery,
+  withQueuedSessionsSendDelivery,
+} from "../queued-chat-input-admission.js";
 import type { AgentRunRequest } from "../server-methods/agent-request-types.js";
 import { resolveSessionRuntimeCwd } from "../server-methods/agent-session-reset.js";
 import { gatewayClientSenderFields } from "../server-methods/gateway-client-identity.js";
@@ -65,6 +71,7 @@ import type { AgentTurnContext, AgentTurnIo, AgentTurnPrincipal } from "./types.
 
 export type PreparedAgentRunUserTurn = {
   privateCompletion?: true;
+  queuedInputUnavailable?: true;
   replyExpectation?: ReplyExpectation;
   bashElevated?: ExecElevatedDefaults;
   claimedExecApprovalFollowupHandoffId?: string;
@@ -88,7 +95,7 @@ export function reconcileAgentRunUserTurnCompletion(
   io: AgentTurnIo,
 ): Promise<void> | undefined {
   const completion = userTurn.recorder?.getProcessingCompletion?.();
-  if (!completion) {
+  if (!completion && !userTurn.queuedInputUnavailable) {
     return undefined;
   }
   return cleanupPreaccept().then(() => {
@@ -97,10 +104,10 @@ export function reconcileAgentRunUserTurnCompletion(
         true,
         {
           ...accepted,
-          status: completion.status,
-          summary: completion.reason,
-          ...(completion.stopReason ? { stopReason: completion.stopReason } : {}),
-          ...(completion.reason === "completed" ? { inputProcessingCompleted: true } : {}),
+          status: completion?.status ?? "ok",
+          summary: completion?.reason ?? "Queued input is no longer pending",
+          ...(completion?.stopReason ? { stopReason: completion.stopReason } : {}),
+          ...(completion?.reason === "completed" ? { inputProcessingCompleted: true } : {}),
         },
         undefined,
       ],
@@ -181,6 +188,18 @@ export async function prepareAgentRunUserTurn(params: {
 }): Promise<PreparedAgentRunUserTurn> {
   const caller = params.client?.internal?.agentToolCaller;
   const operatorAuthority = params.client?.internal?.operatorRunAuthority;
+  const queuedInput = readQueuedChatInputAdmission(params.runId);
+  if (
+    queuedInput &&
+    (queuedInput.target.agentId !== params.activeSessionAgentId ||
+      queuedInput.target.sessionKey !== params.resolvedSessionKey ||
+      queuedInput.target.sessionId !== params.admittedSessionId ||
+      !readQueuedSessionsSendDelivery(queuedInput.target.message) ||
+      (!queuedInput.reclaimCancelledSourceTurn && !queuedInput.target.messageJson))
+  ) {
+    throw new Error("Queued peer input no longer matches its admitted target");
+  }
+  let queuedInputUnavailable = false;
   let requesterOrigin = caller
     ? captureRequesterOrigin(caller)
     : operatorAuthority ||
@@ -191,6 +210,17 @@ export async function prepareAgentRunUserTurn(params: {
             operatorAuthority?.profileId ?? params.client?.authenticatedUserProfile?.profileId,
         })
       : undefined;
+  if (queuedInput) {
+    requesterOrigin = captureRequesterOrigin({
+      requesterOrigin: queuedInput.target.message["__openclaw"]?.requesterOrigin,
+    });
+    if (
+      requesterOrigin?.operatorProfileId &&
+      requesterOrigin.operatorProfileId !== params.admittedOperatorAuthority?.profileId
+    ) {
+      throw new Error("Queued peer input requester does not match its admitted operator");
+    }
+  }
   const execApprovalFollowupHandoffClaimId = randomUUID();
   let claimedExecApprovalFollowupHandoffId: string | undefined;
   let createdMediaIds: string[] = [];
@@ -294,6 +324,7 @@ export async function prepareAgentRunUserTurn(params: {
               entry: params.sessionEntry,
               storePath: params.freshChildStorePath,
               store: undefined,
+              readSource: undefined,
             }
           : await loadGatewaySessionEntryReadOnlyInWorker({
               cfg: params.cfgForAgent ?? params.cfg,
@@ -303,6 +334,13 @@ export async function prepareAgentRunUserTurn(params: {
               excludeInternalEffects: true,
             });
         params.assertCurrent();
+        if (
+          queuedInput &&
+          queuedInput.target.storePath !== loaded.storePath &&
+          queuedInput.target.storePath !== loaded.readSource?.path
+        ) {
+          throw new Error("Queued peer input store changed before admission");
+        }
         const latestEntry = loaded.entry;
         const loadedSessionId = latestEntry?.sessionId?.trim();
         if (
@@ -380,7 +418,28 @@ export async function prepareAgentRunUserTurn(params: {
         ...(media.length > 0 ? { media } : {}),
         ...(slots.length > 0 ? { mediaImageLayout: { slots } } : {}),
       };
+      const peerSend =
+        inputProvenance?.kind === "inter_session" && inputProvenance.sourceTool === "sessions_send";
+      const recoverySource = peerSend
+        ? captureOrdinaryOperatorRecoverySource(params.admittedOperatorAuthority)
+        : undefined;
+      const senderPermissionMode = caller?.senderPermissionMode;
       recorder = createUserTurnTranscriptRecorder({
+        ...(queuedInput
+          ? {
+              message: queuedInput.target.message,
+              pendingInputRequestFingerprint: queuedInput.requestFingerprint,
+              reclaimCancelledSourceTurn: queuedInput.reclaimCancelledSourceTurn,
+            }
+          : peerSend
+            ? {
+                message: withQueuedSessionsSendDelivery(
+                  buildPersistedUserTurnMessage(input),
+                  params.request,
+                  caller?.agentId,
+                ),
+              }
+            : {}),
         trackInputCompletion: trackRequesterCompletion || peerDelivery !== undefined,
         pendingInputReplaySourceSessionKeys: settleWakeReplay?.sourceSessionKeys,
         input,
@@ -397,6 +456,9 @@ export async function prepareAgentRunUserTurn(params: {
             : { onMessagePersisted: () => params.onTranscriptCommitted?.(params.runId) }
           : {}),
         beforeMessageWrite: (writeContext) => {
+          if (queuedInput) {
+            return writeContext.message;
+          }
           const preparedMessage = runAgentHarnessBeforeMessageWriteHook(writeContext);
           params.assertCurrent();
           return preparedMessage;
@@ -407,37 +469,53 @@ export async function prepareAgentRunUserTurn(params: {
           );
         },
       });
-      if (
-        !(await recorder.stageApproved!({
-          runId: params.runId,
-          recoverySource:
-            settleWakeReplay &&
-            completionTarget?.sessionEntry &&
-            !restartResumeSkipReason(completionTarget.sessionKey, completionTarget.sessionEntry)
-              ? captureOrdinaryOperatorRecoverySource(params.admittedOperatorAuthority)
-              : undefined,
-          retryCancelled: trackRequesterCompletion,
-          storageTarget: params.freshChildStorePath
-            ? {
-                agentId: params.activeSessionAgentId,
-                sessionId: params.admittedSessionId,
-                sessionKey: params.resolvedSessionKey,
-                storePath: params.freshChildStorePath,
-              }
+      const staged = await recorder.stageApproved!({
+        runId: params.runId,
+        recoverySource: recoverySource
+          ? senderPermissionMode
+            ? { ...recoverySource, permissionCeiling: senderPermissionMode }
+            : recoverySource
+          : settleWakeReplay &&
+              completionTarget?.sessionEntry &&
+              !restartResumeSkipReason(completionTarget.sessionKey, completionTarget.sessionEntry)
+            ? captureOrdinaryOperatorRecoverySource(params.admittedOperatorAuthority)
             : undefined,
-          assertCurrent: () => {
-            params.assertCurrent();
-            settleWakeReplay?.assertCurrent();
-          },
-          assertAdmittedCurrent: params.assertCurrent,
-          assertCompletionCurrent: params.assertCompletionCurrent,
-        })) &&
-        !recorder.getProcessingCompletion?.()
-      ) {
-        throw new Error("agent turn was not durably admitted");
+        ...(queuedInput && !queuedInput.reclaimCancelledSourceTurn
+          ? {
+              recoverQueuedInput: {
+                input_id: queuedInput.target.inputId,
+                request_hash: queuedInput.target.requestHash,
+                message_json: queuedInput.target.messageJson!,
+              },
+            }
+          : {}),
+        retryCancelled: !queuedInput?.reclaimCancelledSourceTurn && trackRequesterCompletion,
+        storageTarget: params.freshChildStorePath
+          ? {
+              agentId: params.activeSessionAgentId,
+              sessionId: params.admittedSessionId,
+              sessionKey: params.resolvedSessionKey,
+              storePath: params.freshChildStorePath,
+            }
+          : undefined,
+        assertCurrent: () => {
+          params.assertCurrent();
+          settleWakeReplay?.assertCurrent();
+        },
+        assertAdmittedCurrent: params.assertCurrent,
+        assertCompletionCurrent: params.assertCompletionCurrent,
+      });
+      if (!staged && !recorder.getProcessingCompletion?.()) {
+        if (queuedInput) {
+          queuedInputUnavailable = true;
+        } else {
+          throw new Error("agent turn was not durably admitted");
+        }
       }
-      if (settleWakeReplay) {
-        inputProvenance = normalizeInputProvenance(recorder.getPendingInputMessage?.()?.provenance);
+      if (settleWakeReplay || queuedInput) {
+        inputProvenance = normalizeInputProvenance(
+          recorder.getPendingInputMessage?.()?.provenance ?? queuedInput?.target.message.provenance,
+        );
       }
       requesterOrigin = readUserTurnRequesterOrigin(recorder) ?? requesterOrigin;
     }
@@ -482,6 +560,7 @@ export async function prepareAgentRunUserTurn(params: {
       }
     }
     return {
+      ...(queuedInputUnavailable ? { queuedInputUnavailable: true as const } : {}),
       ...(params.privateCompletion ? { privateCompletion: true as const } : {}),
       replyExpectation: params.replyExpectation,
       ...(releaseProcessingAbortObserver ? { releaseProcessingAbortObserver } : {}),

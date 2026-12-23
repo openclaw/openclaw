@@ -20,10 +20,10 @@ const chat = (name: string) => `agent:main:${name}`;
 const WAITING = "MESSAGE-THAT-WAITED";
 const STARTED = "MESSAGE-WHOSE-TURN-STARTED";
 
-it.skipIf(process.platform === "win32")(
-  "tells the sending chat once when its queued message is not delivered after a restart",
+it.skipIf(process.platform === "win32").each([false, true])(
+  "recovers a queued message or reports its missing legacy source (legacy=%s)",
   { timeout: 600_000 },
-  async () => {
+  async (legacy) => {
     const release = createDeferred();
     let holding = true;
     let step = 0;
@@ -178,11 +178,40 @@ it.skipIf(process.platform === "win32")(
 
       await client.stopAndWait({ timeoutMs: 5_000 }).catch(() => {});
       await instance.stopGateway();
+      if (legacy) {
+        const database = openNodeSqliteDatabase(
+          path.join(instance.stateDir, "agents", "main", "agent", "openclaw-agent.sqlite"),
+        );
+        try {
+          database
+            .prepare(
+              "UPDATE session_pending_inputs SET origin_source_json = NULL WHERE instr(message_json, ?) > 0",
+            )
+            .run(WAITING);
+        } finally {
+          database.close();
+        }
+      }
       const before = requests.length;
       holding = false;
       release.resolve();
       await instance.startGateway();
       client = await connect();
+      if (!legacy) {
+        await vi.waitUntil(
+          () =>
+            requests.slice(before).some((entry) => entry.waiting === 1) &&
+            inputs().every((input) => input.kind !== "waited"),
+          { timeout: 60_000 },
+        );
+        expect(requests.slice(before).every((entry) => entry.waiting <= 1)).toBe(true);
+        expect(inputs().filter((input) => input.kind === "waited")).toEqual([]);
+        expect(await undeliveredNotices()).toEqual([]);
+        expect(
+          Math.max(...requests.slice(before).map((entry) => entry.started), 0),
+        ).toBeLessThanOrEqual(1);
+        return;
+      }
       // Recovery has settled once the dropped row is cancelled and the busy chat has run again.
       await vi.waitUntil(
         () =>

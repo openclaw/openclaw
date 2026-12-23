@@ -379,10 +379,11 @@ only the wait for the reply. The Gateway RPC `sessions.send` is different: its `
 limits how long the receiver runs. See
 [`gateway call --timeout`](/cli/gateway/query#gateway-call-%3Cmethod%3E).
 
-A steered message is withdrawn if the run it joined is canceled, fails, or is cut off by a
-restart. After a restart, the Gateway delivers other unread messages again when both
-sessions still exist and access still allows it. `endpoint-replaced` means that the target
-session was replaced.
+Accepted agent-authored `steer`/`followup` messages to children or peers survive restart
+under the original requester’s current access. Consumed input is not queued again. Stopped
+or reset work stays stopped; other failures withdraw unread steering. See
+[Restart recovery](/gateway/restart-recovery#automatic-resume). `endpoint-replaced` means
+the target was replaced.
 
 ### Authority
 

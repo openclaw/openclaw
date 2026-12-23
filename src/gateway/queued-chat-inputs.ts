@@ -2,6 +2,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { captureOwedRequesterTarget, wakeOwedExec } from "../agents/bash-tools.exec-notify.js";
+import { resolveNestedAgentLaneForSession } from "../agents/lanes.js";
 import type { ScriptWakeOrigin } from "../auto-reply/reply/session-event-contract.js";
 import { readMessageClientSources } from "../chat/message-client-source.js";
 import { readTranscriptSenderIdentity } from "../chat/sender-identity.js";
@@ -40,7 +41,11 @@ import { getResidentUserProfileDisplay } from "../state/user-profile-list.js";
 import { isBrowserCopilotClient } from "../utils/message-channel.js";
 import { decodeQueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import { restoreGatewayQueuedOperatorRecovery } from "./operator-run-recovery.js";
-import { queuedChatInputAdmission } from "./queued-chat-input-admission.js";
+import {
+  queuedChatInputAdmission,
+  readQueuedSessionsSendDelivery,
+  readQueuedSessionsSendSource,
+} from "./queued-chat-input-admission.js";
 import { dispatchGatewayRequestInProcess } from "./server-in-process-dispatch.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
@@ -57,19 +62,15 @@ async function noticeUndeliveredSend(
   row: SessionPendingInputRow,
   assertCurrent: () => void,
 ) {
-  const provenance = parseSessionPendingInputMessage(row.message_json).provenance;
-  const sourceSessionKey = provenance?.sourceSessionKey;
-  // An owner's request relayed through sessions_send is external_user and is not this chat's send.
-  if (
-    provenance?.kind !== "inter_session" ||
-    provenance.sourceTool !== "sessions_send" ||
-    !sourceSessionKey
-  ) {
+  const source = readQueuedSessionsSendSource(parseSessionPendingInputMessage(row.message_json));
+  if (!source) {
     return;
   }
+  const sourceSessionKey = source.sessionKey;
   const sender = await resolveGatewaySessionStoreTargetInWorker({
     cfg: context.getRuntimeConfig(),
     key: sourceSessionKey,
+    agentId: source.agentId,
     assertActive: assertCurrent,
     projection: "full",
   });
@@ -446,33 +447,62 @@ export async function continueSessionQueuedInputs(
       ) {
         throw new Error("Queued helper result requires its original delivery owner");
       }
-      if (sender?.type !== "profile") {
+      const peerDelivery = readQueuedSessionsSendDelivery(message);
+      const peerSource = peerDelivery ? readQueuedSessionsSendSource(message) : undefined;
+      if (peerDelivery && !peerSource) {
+        throw new Error("Queued peer input has no original sending session");
+      }
+      if (!peerDelivery && sender?.type !== "profile") {
         throw new Error("Queued input sender has no current human principal");
       }
       if (!row.origin_source_json) {
         throw new Error("Queued input has no original operator source; submit a new request.");
       }
       // A person's message never waits for older command results: each of those can take a turn.
+      const source = decodeQueuedOperatorRecoverySource(JSON.parse(row.origin_source_json));
       admitted = await restoreGatewayQueuedOperatorRecovery({
         agentId: target.agentId,
         context,
-        source: decodeQueuedOperatorRecoverySource(JSON.parse(row.origin_source_json)),
+        source,
         assertCurrent,
       });
       const { authority } = admitted;
-      if (authority.profileId !== sender.id) {
+      if (
+        peerDelivery
+          ? message["__openclaw"]?.requesterOrigin?.operatorProfileId &&
+            message["__openclaw"].requesterOrigin.operatorProfileId !== authority.profileId
+          : authority.profileId !== sender?.id
+      ) {
         throw new Error("Queued input operator source does not match its sender.");
       }
-      const profile = getResidentUserProfileDisplay(authority.profileId);
+      const profile = peerDelivery ? undefined : getResidentUserProfileDisplay(authority.profileId);
       const client = createSyntheticPluginRuntimeClient({
         authenticatedUserProfile: admitted.authenticatedUserProfile,
         operatorRoleActor: { kind: "operator", profileId: authority.profileId },
         operatorRunAuthority: authority,
         scopes: [...authority.scopes],
+        ...(peerSource
+          ? {
+              agentToolCaller: {
+                agentId: peerSource.agentId,
+                sessionKey: peerSource.sessionKey,
+                requesterOrigin: message["__openclaw"]?.requesterOrigin,
+                senderPermissionMode: source.permissionCeiling,
+              },
+            }
+          : {}),
       });
       let execution: Promise<void> | undefined;
       try {
         dispatchAttempted = true;
+        const dispatchOptions = {
+          context,
+          client,
+          signal: options.signal,
+          onExecution: (pending: Promise<void>) => {
+            execution = pending;
+          },
+        };
         await queuedChatInputAdmission.run(
           {
             target: {
@@ -480,20 +510,43 @@ export async function continueSessionQueuedInputs(
               inputId: row.input_id,
               runId: row.run_id,
               message,
+              messageJson: row.message_json,
               requestHash: row.request_hash,
             },
             requestFingerprint: row.request_hash.startsWith("request:")
               ? row.request_hash.slice(8)
-              : row.request_hash,
+              : peerDelivery
+                ? undefined
+                : row.request_hash,
             operatorAuthority: authority,
-            requesterProfile: {
+            requesterProfile: profile && {
               id: authority.profileId,
               displayName: profile.displayName,
               isCurrent: () => true,
             },
           },
-          () =>
-            dispatchGatewayRequestInProcess(
+          () => {
+            if (peerDelivery) {
+              return dispatchGatewayRequestInProcess(
+                "agent",
+                {
+                  ...peerDelivery,
+                  agentId: target.agentId,
+                  sessionKey: target.sessionKey,
+                  expectedExistingSessionId: target.sessionId,
+                  idempotencyKey: row.run_id,
+                  lane: resolveNestedAgentLaneForSession(target.sessionKey),
+                  inputProvenance: message.provenance,
+                  message:
+                    extractTextFromChatContent(message.content, {
+                      joinWith: "\n",
+                      normalizeText: (value) => value,
+                    }) || MEDIA_ONLY_USER_TEXT,
+                },
+                dispatchOptions,
+              );
+            }
+            return dispatchGatewayRequestInProcess(
               "chat.send",
               {
                 agentId: target.agentId,
@@ -519,15 +572,9 @@ export async function continueSessionQueuedInputs(
                 ...(message["__openclaw"]?.widgetPrompt === true ? { widgetPrompt: true } : {}),
                 queueMode: "followup",
               },
-              {
-                context,
-                client,
-                signal: options.signal,
-                onExecution: (pending) => {
-                  execution = pending;
-                },
-              },
-            ),
+              dispatchOptions,
+            );
+          },
         );
       } finally {
         const release = admitted.release;

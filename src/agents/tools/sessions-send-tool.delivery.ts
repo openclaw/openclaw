@@ -3,11 +3,18 @@ import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion"
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionPermissionMode } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import { appendSessionTranscriptReport } from "../../config/sessions/session-accessor.js";
+import { preparePendingInputRequest } from "../../config/sessions/session-accessor.pending-input-request.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import { captureOwnedTranscriptSenderAssertion } from "../../config/sessions/transcript-write-context.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readAgentSelfHeldRefusal } from "../../gateway/agent-turn/agent-admission-refusal.js";
 import type { McpCurrentConversationOrigin } from "../../gateway/mcp-grant-store.js";
+import { captureOrdinaryOperatorRecoverySource } from "../../gateway/operator-run-recovery-source.js";
+import {
+  queuedChatInputAdmission,
+  withQueuedSessionsSendDelivery,
+  type QueuedChatInputAdmission,
+} from "../../gateway/queued-chat-input-admission.js";
 import { runWithInProcessGatewaySessionMutation } from "../../gateway/server-plugin-in-process-dispatch.js";
 import type { GatewaySessionStoreTarget } from "../../gateway/session-utils-store.types.js";
 import { withSystemEventOwner } from "../../infra/system-event-ownership.js";
@@ -22,16 +29,24 @@ import {
   annotateInterSessionPromptText,
   type InputProvenance,
 } from "../../sessions/input-provenance.js";
-import { getSessionControllerOperation } from "../../sessions/session-controller.js";
+import {
+  getSessionControllerOperation,
+  registerReplyOperationSuccessorBarrier,
+} from "../../sessions/session-controller.js";
 import {
   steerSessionControllerOperation,
   type SessionControllerSteerResult,
 } from "../../sessions/session-controller.steer.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { isCronRunSessionKey, parseAgentSessionKey } from "../../sessions/session-key-utils.js";
+import type { UserTurnInput } from "../../sessions/user-turn-input.types.js";
+import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
+import { settleUserTurnPendingInput } from "../../sessions/user-turn-transcript-processing.js";
 import {
+  buildPersistedUserTurnMessage,
   buildRunUserTurnIdempotencyKey,
   createUserTurnTranscriptRecorder,
+  type UserTurnTranscriptRecorder,
 } from "../../sessions/user-turn-transcript.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
@@ -173,6 +188,11 @@ type SessionsSendDeliveryParams = {
     agentId: string;
     inputProvenance: InputProvenance;
     sourceReplyDeliveryMode: "automatic" | "message_tool_only";
+    deliver?: boolean;
+    channel?: string;
+    to?: string;
+    accountId?: string;
+    threadId?: string | number;
   };
   sessionKey: string;
   sessionStoreTarget: Pick<GatewaySessionStoreTarget, "agentId" | "canonicalKey" | "storePath">;
@@ -194,6 +214,7 @@ type SessionsSendDeliveryParams = {
   mode?: "steer" | "followup";
   /** Mode of a restricted sender whose request the target must run within. */
   senderPermissionMode?: SessionPermissionMode;
+  rejectedSteerInput?: QueuedChatInputAdmission;
 };
 
 export type SessionsSendStart =
@@ -224,9 +245,17 @@ export async function trySessionsSendActiveRunDelivery(
   params: SessionsSendDeliveryParams,
   ownChild: boolean,
   childReport?: true,
-): Promise<SessionsSendStart | { fallbackSessionKey?: string }> {
+): Promise<
+  SessionsSendStart | { fallbackSessionKey?: string; rejectedSteerInput?: QueuedChatInputAdmission }
+> {
   const caller = getGatewayToolCallerIdentity();
   const admittedCaller = Boolean(caller?.operationalRunInstance);
+  let recorder: UserTurnTranscriptRecorder | undefined;
+  let accepted = false;
+  let releaseCleanup: (() => void) | undefined;
+  let cleanupSignal: AbortSignal | undefined;
+  let deliveryError: unknown;
+  let retainSettlement: (() => void) | undefined;
   try {
     const selection = resolveGatewayToolOperatorSelection({ requireRequesterOrigin: true });
     selection.assertCurrent();
@@ -257,7 +286,6 @@ export async function trySessionsSendActiveRunDelivery(
       if (!requesterOrigin && params.currentConversationOrigin !== "server-session") {
         return {};
       }
-      let accepted = false;
       let assertSenderWrite =
         inputProvenance.sourceSessionKey &&
         inputProvenance.sourceSessionKey !== params.sessionStoreTarget.canonicalKey
@@ -279,8 +307,91 @@ export async function trySessionsSendActiveRunDelivery(
         assertSenderWrite,
       );
       assertInputCurrent();
-      const steerTarget = () =>
-        steerSessionControllerOperation({
+      const durablePeer =
+        !childReport &&
+        inputProvenance.kind === "inter_session" &&
+        inputProvenance.sourceTool === "sessions_send";
+      const input: UserTurnInput = {
+        text: messageText,
+        provenance: inputProvenance,
+        ...(params.workerMessageOwner
+          ? {
+              sender: {
+                id: params.workerMessageOwner,
+                identity: { type: "profile", id: params.workerMessageOwner },
+              },
+            }
+          : {}),
+        ...(requesterOrigin ? { requesterOrigin } : {}),
+        ...(inputProvenance.sourceRole === "subagent" ? { display: false as const } : {}),
+        idempotencyKey: buildRunUserTurnIdempotencyKey(params.runId),
+      };
+      const originalMessage = buildPersistedUserTurnMessage(input);
+      const message = durablePeer
+        ? withQueuedSessionsSendDelivery(originalMessage, params.sendParams, caller?.agentId)
+        : originalMessage;
+      const inputRecorder = createUserTurnTranscriptRecorder({
+        assertOriginalInputCommit: assertInputCurrent,
+        input,
+        ...(durablePeer ? { message } : {}),
+        target: {
+          sessionId: activeRunSessionId,
+          expectedSessionId: activeRunSessionId,
+          sessionKey: params.sessionStoreTarget.canonicalKey,
+          sessionEntry: undefined,
+          agentId: params.sessionStoreTarget.agentId,
+          storePath: params.sessionStoreTarget.storePath,
+          config: params.cfg,
+        },
+      });
+      if (durablePeer) {
+        recorder = inputRecorder;
+        cleanupSignal = activeOperation.abortSignal;
+      }
+      const steerTarget = async (): Promise<SessionControllerSteerResult> => {
+        if (durablePeer) {
+          const recoverySource = captureOrdinaryOperatorRecoverySource(selection.operatorAuthority);
+          if (
+            !(await inputRecorder.stageApproved!({
+              runId: params.runId,
+              recoverySource:
+                recoverySource && params.senderPermissionMode
+                  ? { ...recoverySource, permissionCeiling: params.senderPermissionMode }
+                  : recoverySource,
+              assertCurrent: assertInputCurrent,
+              assertAdmittedCurrent: () => activeOperation.abortSignal.throwIfAborted(),
+            }))
+          ) {
+            if (inputRecorder.isPendingInputConsumed?.()) {
+              await settleUserTurnPendingInput(inputRecorder);
+              return { status: "accepted" as const };
+            }
+            throw new Error("Peer steering input was not durably admitted");
+          }
+          let settlement: Promise<void> | undefined;
+          const settle = () =>
+            (settlement ??= settleUserTurnPendingInput(
+              inputRecorder,
+              activeOperation.abortSignal,
+              activeOperation.result?.kind === "failed" ? activeOperation.result.cause : undefined,
+              false,
+              "cancelled",
+              accepted,
+            ));
+          releaseCleanup = activeOperation.registerExecutionCleanup(settle);
+          retainSettlement = () =>
+            registerReplyOperationSuccessorBarrier({
+              operation: activeOperation,
+              sessionId: activeRunSessionId,
+              sessionKeys: [params.sessionStoreTarget.canonicalKey],
+              deferUntilClear: true,
+              start: async () => {
+                await settle();
+                releaseCleanup?.();
+              },
+            });
+        }
+        return steerSessionControllerOperation({
           operation: activeOperation,
           text: messageText,
           abortOnUnconfirmedTranscript: false,
@@ -296,35 +407,10 @@ export async function trySessionsSendActiveRunDelivery(
             },
             ...(guarded ? { assertCurrent: assertInputCurrent } : {}),
             waitForTranscriptCommit: false,
-            userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
-              assertOriginalInputCommit: assertInputCurrent,
-              input: {
-                text: messageText,
-                provenance: inputProvenance,
-                ...(params.workerMessageOwner
-                  ? {
-                      sender: {
-                        id: params.workerMessageOwner,
-                        identity: { type: "profile", id: params.workerMessageOwner },
-                      },
-                    }
-                  : {}),
-                ...(requesterOrigin ? { requesterOrigin } : {}),
-                ...(inputProvenance.sourceRole === "subagent" ? { display: false as const } : {}),
-                idempotencyKey: buildRunUserTurnIdempotencyKey(params.runId),
-              },
-              target: {
-                sessionId: activeRunSessionId,
-                expectedSessionId: activeRunSessionId,
-                sessionKey: params.sessionStoreTarget.canonicalKey,
-                sessionEntry: undefined,
-                agentId: params.sessionStoreTarget.agentId,
-                storePath: params.sessionStoreTarget.storePath,
-                config: params.cfg,
-              },
-            }),
+            userTurnTranscriptRecorder: inputRecorder,
           },
         });
+      };
       const queue = () =>
         assertSenderWrite ? runWithoutOwnedSessionTranscriptWrites(steerTarget) : steerTarget();
       const steer = selection.operatorAuthority
@@ -342,6 +428,7 @@ export async function trySessionsSendActiveRunDelivery(
           )
         : await queue();
       if (steer.status === "accepted") {
+        accepted = true;
         return {
           ok: true,
           runId: params.runId,
@@ -350,14 +437,31 @@ export async function trySessionsSendActiveRunDelivery(
         };
       }
       if (steer.status === "indeterminate") {
+        accepted = true;
         throw new Error(steer.errorMessage);
       }
+      const pendingInput = durablePeer
+        ? getUserTurnTranscriptAdmissionOwner(inputRecorder)?.pendingInput()
+        : undefined;
+      const rejectedSteerInput: QueuedChatInputAdmission | undefined = pendingInput && {
+        target: {
+          agentId: params.sessionStoreTarget.agentId,
+          storePath: params.sessionStoreTarget.storePath,
+          sessionKey: params.sessionStoreTarget.canonicalKey,
+          sessionId: activeRunSessionId,
+          inputId: pendingInput.inputId,
+          runId: params.runId,
+          message,
+          requestHash: preparePendingInputRequest({ message, runId: params.runId }).requestHash,
+        },
+        reclaimCancelledSourceTurn: true,
+      };
       if (
         params.allowActiveRunQueueDelivery &&
         !isCronRunSessionKey(params.requestedSessionKey ?? params.sessionKey) &&
         FALLBACK_STEER_REJECTIONS.has(steer.reason)
       ) {
-        return {};
+        return { rejectedSteerInput };
       }
       fallbackSessionKey = ownChild
         ? undefined
@@ -371,10 +475,19 @@ export async function trySessionsSendActiveRunDelivery(
           `queue_message_failed reason=${steer.reason} sessionId=${activeRunSessionId} gatewayHealth=live${errorPart}`,
         );
       }
+      return { fallbackSessionKey, ...(fallbackSessionKey ? {} : { rejectedSteerInput }) };
     }
     return { fallbackSessionKey };
   } catch (error) {
+    deliveryError = error;
     return deliveryFailure(params, error);
+  } finally {
+    if (accepted) {
+      retainSettlement?.();
+    } else {
+      releaseCleanup?.();
+      await settleUserTurnPendingInput(recorder, cleanupSignal, deliveryError);
+    }
   }
 }
 
@@ -472,10 +585,7 @@ export async function startSessionsSendAgentRun(
       : undefined;
     const assertSendCurrent = fallback?.assertCurrent ?? params.assertSendCurrent;
     assertSendCurrent?.();
-    const responsePromise = (fallback?.callGateway ?? params.callGateway)<{
-      runId: string;
-      admissionPending?: boolean;
-    }>({
+    const request: Parameters<AgentToolGatewayRequestCaller>[0] = {
       method: "agent",
       ...(caller && (selection.requesterOrigin || params.workerMessageOwner)
         ? {
@@ -515,7 +625,16 @@ export async function startSessionsSendAgentRun(
             },
           }
         : {}),
-    });
+    };
+    const dispatch = () =>
+      (fallback?.callGateway ?? params.callGateway)<{
+        runId: string;
+        admissionPending?: boolean;
+      }>(request);
+    const responsePromise =
+      params.rejectedSteerInput && !fallbackSessionKey
+        ? queuedChatInputAdmission.run(params.rejectedSteerInput, dispatch)
+        : dispatch();
     const response = await (accepted
       ? Promise.race([accepted.promise, responsePromise])
       : responsePromise);

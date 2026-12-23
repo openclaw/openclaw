@@ -75,7 +75,8 @@ message ran. Work from before you first set a token also ends.
 - Stop, archive, and reset work as usual during a resumed turn.
 - If a session cannot resume, it shows a notice. Fix the reported error, then send a new message. Archived and deleted sessions are skipped.
 - Queued messages that cannot run end with `restart-unrecoverable` (sign-in not saved) or `revoked` (access removed).
-- A restart can drop a message one chat sent another with `sessions_send` that was still waiting to run, even after the sender was told `accepted`. The sending chat gets one note naming the chat the message was for; its agent sees the note on its next turn and can send the message again. The note does not start a turn. If the sending chat no longer exists, the drop is only in the Gateway log.
+- Ordinary agent-authored `sessions_send` messages to a child or peer are saved before acceptance, including steering messages. Unread messages run as follow-ups under their original requester’s current access. Messages already consumed are not delivered again.
+- If a saved `sessions_send` message has no recoverable requester, its sending chat gets one note naming the destination, if that chat can still be identified. Its agent sees the note on its next turn and can send the message again. The note does not start a turn. Otherwise, the drop is only in the Gateway log.
 
 ### Subagents
 
@@ -102,7 +103,7 @@ agent continues only if it was still running when the Gateway stopped. See
 - Scheduled runs and external harness work, which follow their own rules
 - Terminals and background processes
 - Live `sessions_send` exchanges between agents: a sender waiting for an answer stops waiting
-- `sessions_send` messages between chats that were still waiting to run. The sending chat is told, as described in [Automatic resume](#automatic-resume).
+- `sessions_send` messages whose original requester cannot be recovered. The sending chat is told, as described in [Automatic resume](#automatic-resume).
 
 The conversation stays available. Send a new message to continue, and check anything the
 agent may already have done.

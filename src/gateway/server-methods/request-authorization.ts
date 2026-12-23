@@ -24,7 +24,10 @@ import {
 import type { ExpectedProfileBinding } from "../expected-profile.js";
 import type { GatewayMethodRegistryView } from "../methods/descriptor.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "../operator-role-enforcement.js";
-import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
+import {
+  readQueuedChatInputAdmission,
+  readQueuedSessionsSendDelivery,
+} from "../queued-chat-input-admission.js";
 import {
   prepareGatewaySessionAccessAuthority,
   type GatewaySessionAccessAuthority,
@@ -160,14 +163,16 @@ export async function authorizeGatewayRequestPreDispatch(params: {
     if (getGatewayToolCallerIdentity()?.operationalRunInstance) {
       return null;
     }
-    return !(
-      params.method === "chat.send" &&
-      readQueuedChatInputAdmission(
-        readSessionSharingStringParam(params.requestParams, "idempotencyKey") ?? "",
-      )
-    )
-      ? unavailableDuringStartup()
-      : null;
+    const queuedInput = readQueuedChatInputAdmission(
+      readSessionSharingStringParam(params.requestParams, "idempotencyKey") ?? "",
+    );
+    return queuedInput &&
+      (params.method === "chat.send" ||
+        (params.method === "agent" &&
+          queuedInput.target.messageJson &&
+          readQueuedSessionsSendDelivery(queuedInput.target.message)))
+      ? null
+      : unavailableDuringStartup();
   };
   let assertChatRoutingCurrent: (() => void) | undefined;
   while (true) {
