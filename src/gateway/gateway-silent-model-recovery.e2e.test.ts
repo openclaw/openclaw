@@ -153,7 +153,7 @@ async function startSuite() {
       ...base,
       baseUrl: `http://127.0.0.1:${claim.port}`,
       api: "anthropic-messages" as const,
-      models: base.models.map((model) => ({ ...model, api: "anthropic-messages" as const })),
+      models: [{ ...base.models[0], api: "anthropic-messages" as const }],
     };
   };
   const params = { params: { transport: "sse", openaiWsWarmup: false } } as const;
