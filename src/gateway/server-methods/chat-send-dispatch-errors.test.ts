@@ -35,6 +35,8 @@ import {
   getTerminalSessionWorkAdmissionRelease,
 } from "../../sessions/session-controller.lifecycle.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
+import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import { createTestUserTurnTranscriptTarget } from "../../sessions/user-turn-transcript.test-support.js";
 import {
   AgentDatabaseAdmissionError,
   createAgentDatabaseInspectionRefusal,
@@ -51,6 +53,7 @@ import {
   createChatSendDispatchErrorLifecycle,
   handleChatSendSetupError,
 } from "./chat-send-dispatch-errors.js";
+import { createChatSendInjectionDisposition } from "./chat-send-message-injection.js";
 import {
   createActiveRpcSourceForTest,
   registerRpcSourceForTest,
@@ -692,15 +695,47 @@ describe("createChatSendDispatchErrorLifecycle", () => {
     { reason: new Error("restart interrupted dispatch"), stopReason: undefined },
     { reason: createAgentRunRestartAbortError(), stopReason: "restart" },
     { reason: createAgentRunDirectAbortError("reset"), stopReason: "aborted" },
+    { reason: createAgentRunDirectAbortError("reset"), stopReason: "aborted", refusal: "settled" },
+    { reason: createAgentRunDirectAbortError("reset"), stopReason: undefined, refusal: "failed" },
   ])(
-    "classifies dispatch rejection from typed cancellation: $stopReason",
-    async ({ reason, stopReason }) => {
+    "classifies dispatch rejection from typed cancellation: $stopReason, refusal: $refusal",
+    async ({ reason, stopReason, refusal }) => {
       const registration = registerRpcSourceForTest({
         runId: "signal-only-dispatch-rejection",
         sessionId: "sess-main",
         sessionKey: "agent:main:main",
         agentId: "main",
       });
+      const recorder = createUserTurnTranscriptRecorder({
+        target: createTestUserTurnTranscriptTarget(),
+        message: { role: "user", content: "Please continue.", timestamp: 1 },
+      });
+      const settle = vi.fn(async () => {
+        if (refusal === "failed") {
+          throw new Error("pending input write failed");
+        }
+      });
+      recorder.waitForPendingInputSettlement = settle;
+      const injectionDisposition = createChatSendInjectionDisposition(
+        {
+          controllerInput: registration.entry.input,
+          turnAdoptionLifecycle: {
+            onAdopted: () => registration.controller.signal.throwIfAborted(),
+          },
+          userTurnTranscriptRecorder: recorder,
+        },
+        { collaborativeSteeringFallback: "reject" },
+      );
+      if (refusal) {
+        await injectionDisposition.observe({
+          targetRunId: "other-turn",
+          acceptance: Promise.resolve(false),
+          outcome: Promise.resolve({
+            status: "rejected",
+            reason: "collaborative_steering_disabled",
+          }),
+        });
+      }
       registration.controller.abort(reason);
       const chatRunState = createChatRunState();
       const dedupe = new Map();
@@ -733,11 +768,13 @@ describe("createChatSendDispatchErrorLifecycle", () => {
           rawSessionKey: "agent:main:main",
           sessionKey: "agent:main:main",
         },
-        userTurnRecorder: { hasPersisted: () => true, isBlocked: () => false },
+        injectionDisposition,
+        userTurnRecorder: recorder,
       });
 
       await lifecycle.handleError(new Error("operator source authority is no longer active"));
       await lifecycle.finalize();
+      expect(settle).toHaveBeenCalledTimes(refusal ? 1 : 0);
 
       expect(dedupe.get("chat:signal-only-dispatch-rejection")).toMatchObject({
         ok: stopReason !== undefined,

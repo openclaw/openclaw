@@ -482,9 +482,12 @@ export function createChatSendDispatchErrorLifecycle(params: {
 
   const handleError = async (dispatchError: unknown) => {
     let err = dispatchError;
+    let refusalFailed = false;
     try {
       await params.injectionDisposition?.settleRefusal();
     } catch (settlementError) {
+      const signal = activeRunAbort.controller.signal;
+      refusalFailed = !signal.aborted || settlementError !== signal.reason;
       err = new AggregateError([err, settlementError], "Refused input custody could not settle");
     }
     const notices = resolveChatSendErrorNotices(err);
@@ -579,9 +582,10 @@ export function createChatSendDispatchErrorLifecycle(params: {
     ) {
       const cancelled =
         terminationFields.stopReason === "restart" ||
-        isAgentRunResetAbortReason(
-          signalTermination.stopReason ? activeRunAbort.controller.signal.reason : err,
-        );
+        (!refusalFailed &&
+          isAgentRunResetAbortReason(
+            signalTermination.stopReason ? activeRunAbort.controller.signal.reason : err,
+          ));
       if (agentTerminalOwnedAtDispatchReject && !cancelled && !terminationFields.aborted) {
         await recordCommittedFailure();
       }
