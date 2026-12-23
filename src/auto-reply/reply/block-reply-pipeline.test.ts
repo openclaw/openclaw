@@ -1,6 +1,7 @@
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { waitForAbortSignal as waitForAbort } from "../../infra/abort-signal.js";
+import * as logger from "../../logger.js";
 import {
   getReplyPayloadMetadata,
   setReplyPayloadMetadata,
@@ -342,5 +343,43 @@ describe("createBlockReplyPipeline content coverage dedup", () => {
 
     expect(pipeline.isAborted()).toBe(true);
     setTimeoutSpy.mockRestore();
+  });
+
+  it("releases delivery custody and warns when a block reply times out", async () => {
+    vi.useFakeTimers();
+    const logWarnSpy = vi.spyOn(logger, "logWarn");
+    const pipeline = createBlockReplyPipeline({
+      onBlockReply: async (_payload, options) => {
+        await waitForAbort(options?.abortSignal);
+      },
+      timeoutMs: 1,
+    });
+
+    pipeline.enqueue(
+      indexedReply("First paragraph.", 0, [0, 18]),
+      indexedReply("Second paragraph.", 0, [18, 38]),
+      indexedReply("Third paragraph.", 0, [38, 58]),
+    );
+    const flushing = pipeline.flush({ force: true });
+    await vi.advanceTimersByTimeAsync(1);
+    await flushing;
+
+    expect(pipeline.isAborted()).toBe(true);
+    expect(
+      logWarnSpy.mock.calls.some(([message]) =>
+        String(message).includes("block reply delivery timed out"),
+      ),
+    ).toBe(true);
+    // Without custody release the final payload would be suppressed whole,
+    // silently truncating the reply (see #230957). Mirrors the real flow,
+    // where buildReplyPayloads asks with the unindexed full reply text.
+    expect(
+      pipeline.isFinalPayloadRetryBlocked?.(
+        sourceReply("First paragraph.\n\nSecond paragraph.\n\nThird paragraph.", {
+          blockSourceText: "First paragraph.\n\nSecond paragraph.\n\nThird paragraph.",
+        }),
+      ),
+    ).toBe(false);
+    logWarnSpy.mockRestore();
   });
 });

@@ -4,6 +4,7 @@ import {
   resolveSendableOutboundReplyParts,
 } from "openclaw/plugin-sdk/reply-payload";
 import { logVerbose } from "../../globals.js";
+import { logWarn } from "../../logger.js";
 import { runAbortableTimeout } from "../../node-host/with-timeout.js";
 import {
   copyReplyPayloadMetadata,
@@ -410,8 +411,10 @@ export function createBlockReplyPipeline(params: {
       .catch((err: unknown) => {
         if (timeoutSignal?.aborted) {
           aborted = true;
-          logVerbose(
-            `block reply delivery timed out after ${timeoutMs}ms; skipping remaining block replies to preserve ordering`,
+          attempt.outcome = "failed-deliver";
+          attempt.pending = false;
+          logWarn(
+            `block reply delivery timed out after ${timeoutMs}ms; skipping remaining block replies to preserve ordering; the remaining reply text may not be delivered`,
           );
           return;
         }
@@ -587,7 +590,9 @@ export function createBlockReplyPipeline(params: {
       const text = normalizeSource(reply.trimmedText);
       const textOnly = !hasOutboundReplyContent({ ...payload, text: undefined });
       for (const attempts of matchingTerminalAttempts(payload)) {
-        const blocked = attempts.filter(hasBlockReplyDeliveryCustody);
+        const blocked = attempts.filter(
+          (attempt) => attempt.pending === true && attempt.outcome === "cancelled",
+        );
         const sourcePrefix = combinedSource(attempts);
         if (
           blocked.some((attempt) => attempt.contentKey === contentKey) ||
