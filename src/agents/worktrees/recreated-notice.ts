@@ -4,7 +4,7 @@ import {
 } from "../../sessions/session-lifecycle-events.js";
 import { resolveGlobalMap } from "../../shared/global-singleton.js";
 
-export const WORKTREE_RECREATED_NOTICE =
+const WORKTREE_RECREATED_NOTICE =
   "This session's workspace was recreated because its previous checkout was gone. Uncommitted files may be missing. Check the workspace before you continue, and tell the user if work is missing.";
 
 type NoticeFragment = { kind: "runtime-instruction"; text: string };
