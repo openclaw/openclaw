@@ -346,7 +346,6 @@ export function createBrowserStopOrder() {
     const receipt: BrowserReceipt = effect
       ? { effect, independentRead: policy.independentRead }
       : browserQueueReceipt(request.method, params, getConfig);
-    // Activity must follow earlier starts, but it does not change the queue a scoped Stop targets.
     const canPassActivity = policy.interrupt && receipt.key !== undefined;
     const dependencies =
       effect === "read"
