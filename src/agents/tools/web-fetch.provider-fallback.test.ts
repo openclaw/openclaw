@@ -218,6 +218,7 @@ describe("web_fetch", () => {
       tool!.execute("call-provider-fallback", { url: "https://example.com" }),
     ).rejects.toMatchObject({
       name: "SecretSurfaceUnavailableError",
+      message: expect.stringContaining("If the browser tool is available this turn"),
       code: "SECRET_SURFACE_UNAVAILABLE",
       ownerKind: "capability",
       ownerId: "web-fetch:firecrawl",
@@ -423,7 +424,9 @@ describe("web_fetch", () => {
     const headers = { "content-type": type, ...extra };
     global.fetch = withFetchPreconnect(vi.fn(async () => new Response(body, { headers })));
     const tool = fallbackTool({ provider: undefined, cacheTtlMinutes: 0 });
-    await expect(execute(tool, path)).rejects.toThrow(/document.*tools\.web\.fetch\.provider/);
+    await expect(execute(tool, path)).rejects.toThrow(
+      /document.*browser tool.*could not be read.*set up a fetch provider/,
+    );
     setProvider(async () => ({ text: "Quarterly revenue: 42" }), "custom-docs");
     expect(
       (await execute(fallbackTool({ provider: "custom-docs", cacheTtlMinutes: 0 }), path)).details,
@@ -698,7 +701,7 @@ describe("web_fetch", () => {
         config: { tools: { web: { fetch: { provider: "test-fetch", cacheTtlMinutes: 0 } } } },
       });
       await expect(execute(tool, "redirected-document")).rejects.toThrow(
-        /cannot extract text from this document locally\.$/,
+        /cannot extract text from this document locally\. If the browser tool.*tell the user the page could not be read\.$/,
       );
       expect(lookup.mock.calls.map(([host]) => host)).toEqual([
         "example.com",

@@ -139,5 +139,5 @@ export function formatThinContentWarning(
 ): string | undefined {
   return reason === "short-text"
     ? undefined
-    : `This page appears to need JavaScript to render.${providerHint} The browser tool can render it if available.`;
+    : `This page appears to need JavaScript to render.${providerHint}`;
 }

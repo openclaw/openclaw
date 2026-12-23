@@ -111,7 +111,6 @@ describe("formatThinContentWarning", () => {
     expect(formatThinContentWarning("empty-app-root")).toContain("JavaScript");
     expect(formatThinContentWarning("js-placeholder")).toContain("JavaScript");
     expect(formatThinContentWarning("noscript-only")).toContain("JavaScript");
-    expect(formatThinContentWarning("js-placeholder")).toContain("browser tool");
     expect(formatThinContentWarning("short-text")).toBeUndefined();
   });
 });

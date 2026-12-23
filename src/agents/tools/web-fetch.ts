@@ -21,6 +21,7 @@ import {
 import { containsAsciiControlCharacter } from "@openclaw/normalization-core/string-normalization";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { Type, type Static } from "typebox";
+import { resolveControlUiSessionLinkBase } from "../../config/control-ui-link-base.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import type { GuardedFetchResult } from "../../infra/net/fetch-guard.js";
@@ -179,6 +180,7 @@ const WebFetchOutputSchema = Type.Object(
     tookMs: Type.Integer({ minimum: 0 }),
     text: Type.String(),
     warning: Type.Optional(Type.String()),
+    nextStep: Type.Optional(Type.String()),
     cached: Type.Optional(Type.Literal(true)),
   },
   { additionalProperties: false },
@@ -237,6 +239,22 @@ function isDirectOnlyHostname(host: string, policy?: SsrFPolicy): boolean {
     isBlockedHostnameOrIp(host) ||
     Boolean(policy?.allowedHostnames?.some((trusted) => normalizeHostname(trusted) === host))
   );
+}
+
+function unreadablePageNextStep(
+  config: OpenClawConfig | undefined,
+  canSuggestProvider: boolean,
+): string {
+  const action =
+    "If the browser tool is available this turn, use it to open the page first. If it is unavailable or cannot read the page, tell the user the page could not be read";
+  if (!canSuggestProvider) {
+    return action + ".";
+  }
+  const base = resolveControlUiSessionLinkBase(config);
+  const location = base
+    ? `Plugins, Web category (${base}/plugins?category=web)`
+    : "Plugins, Web category";
+  return `${action} and they can set up a fetch provider in ${location}.`;
 }
 
 function looksLikeHtml(value: string): boolean {
@@ -591,21 +609,22 @@ export function createWebFetchTool(options?: {
           const resolveDns: LookupFn = lookupFn ?? lookup;
           const directAnswers = new Map<string, ReturnType<LookupFn>[]>();
           let receivedResponse = false;
-          const directLookup: LookupFn | undefined =
-            explicitProvider && !domainPolicy
-              ? (host, opts) => {
-                  const answers = resolveDns(host, opts);
-                  const previous = directAnswers.get(host);
-                  if (previous) {
-                    previous.push(answers);
-                  } else {
-                    directAnswers.set(host, [answers]);
-                  }
-                  return answers;
+          const directLookup: LookupFn | undefined = !domainPolicy
+            ? (host, opts) => {
+                const answers = resolveDns(host, opts);
+                const previous = directAnswers.get(host);
+                if (previous) {
+                  previous.push(answers);
+                } else {
+                  directAnswers.set(host, [answers]);
                 }
-              : lookupFn;
+                return answers;
+              }
+            : lookupFn;
           let finalUrl = url;
           let unavailableFallbackHint = "";
+          let canSuggestProvider = false;
+          const nextStep = () => unreadablePageNextStep(config, canSuggestProvider);
           async function fetchProviderPayload(
             urlToFetch: string,
             accept?: (providerText: string) => boolean,
@@ -626,44 +645,64 @@ export function createWebFetchTool(options?: {
             ) {
               return null;
             }
+            async function hasPublicTargets(allowNewLookup: boolean): Promise<boolean> {
+              if (!allowNewLookup && [...hosts].some((host) => !directAnswers.has(host))) {
+                return false;
+              }
+              const deadline = buildTimeoutAbortSignal({
+                signal,
+                timeoutMs: timeoutSeconds * 1000,
+              });
+              try {
+                for (const host of hosts) {
+                  const { addresses } = await resolvePinnedHostnameWithPolicy(host, {
+                    lookupFn: async (name, opts) => {
+                      const answers = directAnswers.get(name);
+                      return answers ? (await Promise.all(answers)).flat() : resolveDns(name, opts);
+                    },
+                    signal: deadline.signal,
+                  });
+                  if (!addresses.every((address) => isIP(address))) {
+                    return false;
+                  }
+                }
+                return true;
+              } catch {
+                throwIfFetchAborted(signal);
+                return false;
+              } finally {
+                deadline.cleanup();
+              }
+            }
             const tookMs = Date.now() - start;
             if (explicitProvider) {
-              unavailableFallbackHint = ` Fetch provider ${explicitProvider} is unavailable.`;
-              assertSecretOwnerAvailable(
-                "capability",
-                runtimeWebSecretOwnerId("fetch", explicitProvider),
-              );
+              try {
+                assertSecretOwnerAvailable(
+                  "capability",
+                  runtimeWebSecretOwnerId("fetch", explicitProvider),
+                );
+              } catch (error) {
+                canSuggestProvider = await hasPublicTargets(false);
+                if (error instanceof Error) {
+                  error.message += `\n${nextStep()}`;
+                }
+                throw error;
+              }
             }
             const { resolveWebFetchDefinition } = await loadWebFetchRuntime();
             const providerFallback = resolveWebFetchDefinition({ config, runtimeWebFetch });
             throwIfFetchAborted(signal);
-            if (!explicitProvider || !providerFallback) {
-              if (!explicitProvider) {
-                unavailableFallbackHint =
-                  " For public URLs, select a provider with tools.web.fetch.provider.";
-              }
+            canSuggestProvider = await hasPublicTargets(
+              Boolean(explicitProvider && providerFallback),
+            );
+            if (!canSuggestProvider) {
               return null;
             }
-            const deadline = buildTimeoutAbortSignal({ signal, timeoutMs: timeoutSeconds * 1000 });
-            try {
-              unavailableFallbackHint = "";
-              for (const host of hosts) {
-                const { addresses } = await resolvePinnedHostnameWithPolicy(host, {
-                  lookupFn: async (name, opts) => {
-                    const answers = directAnswers.get(name);
-                    return answers ? (await Promise.all(answers)).flat() : resolveDns(name, opts);
-                  },
-                  signal: deadline.signal,
-                });
-                if (!addresses.every((address) => isIP(address))) {
-                  return null;
-                }
-              }
-            } catch {
-              throwIfFetchAborted(signal);
+            if (!explicitProvider || !providerFallback) {
+              unavailableFallbackHint = explicitProvider
+                ? ` Fetch provider ${explicitProvider} is unavailable.`
+                : "";
               return null;
-            } finally {
-              deadline.cleanup();
             }
             unavailableFallbackHint = ` Fetch provider ${explicitProvider} returned no usable content.`;
             let rawPayload: unknown;
@@ -675,7 +714,7 @@ export function createWebFetchTool(options?: {
             } catch (error) {
               throwIfFetchAborted(signal);
               throw new Error(
-                `Fetch provider ${explicitProvider} failed: ${error instanceof Error ? error.message : String(error)}`,
+                `Fetch provider ${explicitProvider} failed: ${error instanceof Error ? error.message : String(error)}\n${nextStep()}`,
                 { cause: error },
               );
             }
@@ -696,6 +735,8 @@ export function createWebFetchTool(options?: {
               reportedFinalUrl &&
               isDirectOnlyHostname(normalizeHostname(reportedFinalUrl.hostname), ssrfPolicy)
             ) {
+              canSuggestProvider = false;
+              unavailableFallbackHint = "";
               throw new SsrFBlockedError(
                 "Fetch provider returned a private/internal/special-use final URL.",
               );
@@ -744,7 +785,10 @@ export function createWebFetchTool(options?: {
             if (payload) {
               return payload;
             }
-            throw error;
+            throw new Error(
+              `${error instanceof Error ? error.message : String(error)}\n${nextStep()}`,
+              { cause: error },
+            );
           }
 
           const { response: res, release, signal: extractionSignal = signal } = directFetch;
@@ -772,12 +816,13 @@ export function createWebFetchTool(options?: {
                 }
                 detail = truncateWebFetchText(errorText.trim(), DEFAULT_ERROR_MAX_CHARS).text;
               }
+              const guidance = nextStep();
               const wrappedDetail = wrapWebFetchContent(
                 detail || res.statusText,
-                DEFAULT_ERROR_MAX_CHARS - unavailableFallbackHint.length,
+                DEFAULT_ERROR_MAX_CHARS - unavailableFallbackHint.length - guidance.length - 1,
               );
               throw new Error(
-                `Web fetch failed (${res.status}): ${wrappedDetail.text}${unavailableFallbackHint}`,
+                `Web fetch failed (${res.status}): ${wrappedDetail.text}${unavailableFallbackHint} ${guidance}`,
               );
             }
 
@@ -809,11 +854,7 @@ export function createWebFetchTool(options?: {
                 return payload;
               }
               throw new Error(
-                "Web fetch cannot extract text from this document locally." +
-                  unavailableFallbackHint +
-                  (unavailableFallbackHint
-                    ? " The browser tool may be able to open it if available."
-                    : ""),
+                `Web fetch cannot extract text from this document locally.${unavailableFallbackHint} ${nextStep()}`,
               );
             }
 
@@ -842,7 +883,7 @@ export function createWebFetchTool(options?: {
                   return payload;
                 }
                 throw new Error(
-                  "Web fetch extraction failed: Readability disabled." + unavailableFallbackHint,
+                  `Web fetch extraction failed: Readability disabled.${unavailableFallbackHint} ${nextStep()}`,
                 );
               }
               let extracted = await extractReadableContent({
@@ -868,11 +909,14 @@ export function createWebFetchTool(options?: {
                 });
                 if (!basic?.text) {
                   throw new Error(
-                    "Web fetch extraction failed: Readability and basic HTML cleanup returned no content." +
-                      unavailableFallbackHint,
+                    `Web fetch extraction failed: Readability and basic HTML cleanup returned no content.${unavailableFallbackHint} ${nextStep()}`,
                   );
                 }
                 extracted = { ...basic, extractor: "raw-html" };
+                const reason = detectThinHtmlContent({ html: body, text: basic.text });
+                if (reason) {
+                  extractionWarning = formatThinContentWarning(reason, unavailableFallbackHint);
+                }
               } else {
                 const thinReason = detectThinHtmlContent({ html: body, text: extracted.text });
                 if (thinReason) {
@@ -929,7 +973,7 @@ export function createWebFetchTool(options?: {
                 "The response contained no readable text." + unavailableFallbackHint;
             }
 
-            return await buildWebFetchPayload({
+            const result = await buildWebFetchPayload({
               payload: {
                 finalUrl,
                 status: res.status,
@@ -948,6 +992,7 @@ export function createWebFetchTool(options?: {
               tookMs: Date.now() - start,
               output: fetchOutput,
             });
+            return extractionWarning ? { ...result, canSuggestProvider } : result;
           } finally {
             if (!res.bodyUsed) {
               void res.body?.cancel().catch(() => undefined);
@@ -1010,7 +1055,10 @@ export function createWebFetchTool(options?: {
           }
           return payload;
         };
-        const result = await runWebFetch();
+        const { canSuggestProvider, ...result } = await runWebFetch();
+        if (typeof canSuggestProvider === "boolean") {
+          result.nextStep = unreadablePageNextStep(config, canSuggestProvider);
+        }
         const {
           extractor: _extractor,
           length: _length,
