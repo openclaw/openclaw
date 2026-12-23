@@ -61,7 +61,7 @@ import { createMiniMaxWebSearchProvider } from "./src/minimax-web-search-provide
 import {
   isMinimaxEffortModel,
   isMinimaxLegacyThinkingModel,
-  MINIMAX_M4_MODEL_ID,
+  isMinimaxM4ModelId,
   resolveMinimaxEffort,
 } from "./thinking.js";
 import { buildMinimaxVideoGenerationProvider } from "./video-generation-provider.js";
@@ -69,12 +69,13 @@ import { buildMinimaxVideoGenerationProvider } from "./video-generation-provider
 function wrapMinimaxProviderStream(ctx: ProviderWrapStreamFnContext): StreamFn {
   const underlying = ctx.streamFn ?? streamSimple;
   return (model, context, options) => {
-    const isM4 = model.id.trim().toLowerCase() === MINIMAX_M4_MODEL_ID.toLowerCase();
+    const isM4 = isMinimaxM4ModelId(model.id);
+    const rowDefault = asOptionalRecord(model.compat)?.defaultThinkingLevel;
     if ((ctx.sourceApi ?? model.api) !== "anthropic-messages") {
-      // The shared transport falls back to high, but M4 defaults to max.
+      // The shared transport falls back to high; use the model row's default instead.
       const defaultEffort =
         isM4 && model.reasoning && options?.reasoning === undefined
-          ? { reasoning: resolveMinimaxEffort(ctx.thinkingLevel) }
+          ? { reasoning: resolveMinimaxEffort(model.id, ctx.thinkingLevel, rowDefault) }
           : undefined;
       return underlying(model, context, defaultEffort ? { ...options, ...defaultEffort } : options);
     }
@@ -93,7 +94,7 @@ function wrapMinimaxProviderStream(ctx: ProviderWrapStreamFnContext): StreamFn {
       !isMinimaxLegacyThinkingModel(model.id) &&
       ((ctx.thinkingLevel === undefined && options?.reasoning === undefined) ||
         (ctx.thinkingLevel === "adaptive" &&
-          asOptionalRecord(model.compat)?.defaultThinkingLevel === "adaptive" &&
+          rowDefault === "adaptive" &&
           (options?.reasoning === undefined || options.reasoning === "high")))
     ) {
       return underlying(model, context, {
@@ -119,7 +120,7 @@ function wrapMinimaxProviderStream(ctx: ProviderWrapStreamFnContext): StreamFn {
       requested === "high" && (ctx.thinkingLevel === "xhigh" || ctx.thinkingLevel === "max")
         ? ctx.thinkingLevel
         : requested;
-    const effort = resolveMinimaxEffort(thinkingLevel);
+    const effort = resolveMinimaxEffort(model.id, thinkingLevel, rowDefault);
     const resolvedModel =
       model.maxTokens < MINIMAX_RECOMMENDED_MAX_TOKENS
         ? { ...model, maxTokens: MINIMAX_RECOMMENDED_MAX_TOKENS }

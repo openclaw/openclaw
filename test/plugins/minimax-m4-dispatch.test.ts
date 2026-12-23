@@ -119,8 +119,9 @@ async function captureM4Request(
   model: ProviderRuntimeModel,
   level?: "low" | "medium" | "high" | "xhigh" | "max" | "off",
   maxTokens?: number,
+  hook: "wrapStreamFn" | "wrapSimpleCompletionStreamFn" = "wrapStreamFn",
 ) {
-  const wrapped = provider.wrapStreamFn?.({
+  const wrapped = provider[hook]?.({
     provider: provider.id,
     modelId: model.id,
     thinkingLevel: level,
@@ -217,6 +218,28 @@ it("sends every advertised M4 effort on the OpenAI-compatible route", async () =
     expect(await captureM4Request(apiProvider, model, level)).toMatchObject({
       reasoning_effort: level,
     });
+  }
+});
+
+it.each([
+  ["minimax", undefined],
+  ["minimax-portal", undefined],
+  ["minimax", openAIEndpoint],
+] as const)("honors a configured M4 default on %s (endpoint: %o)", async (providerId, endpoint) => {
+  const provider = providerId === "minimax" ? apiProvider : portalProvider;
+  const { model } = await discoverM4(provider, [{ id: "MiniMax-M4" }], endpoint);
+  const configured: ProviderRuntimeModel = {
+    ...model,
+    compat: { ...model.compat, defaultThinkingLevel: "medium" },
+  };
+  const sent = (effort: string) =>
+    endpoint ? { reasoning_effort: effort } : { output_config: { effort } };
+  for (const hook of ["wrapStreamFn", "wrapSimpleCompletionStreamFn"] as const) {
+    const capture = (level?: "low" | "max") =>
+      captureM4Request(provider, configured, level, undefined, hook);
+    expect(await capture()).toMatchObject(sent("medium"));
+    expect(await capture("low")).toMatchObject(sent("low"));
+    expect(await capture("max")).toMatchObject(sent("max"));
   }
 });
 

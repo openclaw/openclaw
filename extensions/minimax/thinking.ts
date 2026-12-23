@@ -9,14 +9,26 @@ export const MINIMAX_M4_MODEL_ID = "MiniMax-M4";
 const ADAPTIVE_THINKING_LEVELS = ["off", "adaptive"] as const;
 export const MINIMAX_EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
 
-export function resolveMinimaxEffort(requested?: string) {
-  return (
-    MINIMAX_EFFORT_LEVELS.find((level) => level === requested) ??
-    expectDefined(
-      MINIMAX_M31_FLASH_DEFAULT_THINKING_LEVELS.get(MINIMAX_M31_MODEL_ID),
-      MINIMAX_M31_MODEL_ID,
-    )
-  );
+export const MINIMAX_M4_DEFAULT_EFFORT = "max";
+
+const asMinimaxEffort = (value: unknown) => MINIMAX_EFFORT_LEVELS.find((level) => level === value);
+
+export function isMinimaxM4ModelId(modelId: string): boolean {
+  return modelId.trim().toLowerCase() === MINIMAX_M4_MODEL_ID.toLowerCase();
+}
+
+/** M4's default belongs to its model row; Flash's comes from its generated profile. */
+export function resolveMinimaxEffort(modelId: string, requested?: string, rowDefault?: unknown) {
+  const effort = asMinimaxEffort(requested);
+  if (effort) {
+    return effort;
+  }
+  return isMinimaxM4ModelId(modelId)
+    ? (asMinimaxEffort(rowDefault) ?? MINIMAX_M4_DEFAULT_EFFORT)
+    : expectDefined(
+        MINIMAX_M31_FLASH_DEFAULT_THINKING_LEVELS.get(MINIMAX_M31_MODEL_ID),
+        MINIMAX_M31_MODEL_ID,
+      );
 }
 
 export function isMinimaxEffortModel(modelId: string): boolean {
@@ -37,7 +49,7 @@ export function resolveMinimaxThinkingProfile(
   if (isMinimaxEffortModel(modelId)) {
     return {
       levels: MINIMAX_EFFORT_LEVELS.map((id) => ({ id })),
-      defaultLevel: resolveMinimaxEffort(),
+      defaultLevel: resolveMinimaxEffort(modelId),
     };
   }
   if (/^MiniMax-M3(\b|[-.])/i.test(modelId)) {

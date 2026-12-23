@@ -3,6 +3,7 @@ import {
   MINIMAX_EFFORT_LEVELS,
   MINIMAX_M31_MODEL_ID,
   MINIMAX_M31_PREVIEW_MODEL_ID,
+  MINIMAX_M4_DEFAULT_EFFORT,
   MINIMAX_M4_MODEL_ID,
 } from "./thinking.js";
 
@@ -33,7 +34,7 @@ export const MINIMAX_TEXT_MODEL_CATALOG = {
       thinkingLevels: MINIMAX_EFFORT_LEVELS.slice(),
       // The OpenAI-compatible route sends these as reasoning_effort.
       supportedReasoningEfforts: MINIMAX_EFFORT_LEVELS.slice(),
-      defaultThinkingLevel: "max",
+      defaultThinkingLevel: MINIMAX_M4_DEFAULT_EFFORT,
     },
   },
   [MINIMAX_M31_MODEL_ID]: {
