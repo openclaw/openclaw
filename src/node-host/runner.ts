@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { CloudflareAccessCredentials } from "../../packages/gateway-client/src/cloudflare-access.js";
 import { startGatewayClientWhenEventLoopReady } from "../../packages/gateway-client/src/readiness.js";
@@ -21,11 +22,14 @@ import { isTruthyEnvValue } from "../infra/env.js";
 import { throwCollectedErrors } from "../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { getMachineDisplayName } from "../infra/machine-name.js";
+import { NODE_UPDATE_COMMAND } from "../infra/node-commands.js";
 import { logInfo } from "../logger.js";
 import { redactRegisteredSecretValues } from "../logging/secret-redaction-registry.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { VERSION } from "../version.js";
+import type { NodeHostAutoUpdater } from "./auto-update.js";
+import { createNodeInvokeResponder } from "./client.js";
 import {
   configureNodeHost,
   loadNodeHostConfig,
@@ -45,12 +49,15 @@ import {
   coerceNodeInvokeInputPayload,
   coerceNodeInvokePayload,
 } from "./invoke-payload.js";
+import type { NodeInvokeRequestPayload } from "./invoke-types.js";
 import {
   isNodeHostLauncherChild,
   notifyNodeHostLauncherReady,
+  onNodeHostLauncherUpdateOutcome,
   setNodeHostLauncherRestartArguments,
   watchNodeHostParentStdin,
 } from "./launcher-client.js";
+import { buildNodeEventParams } from "./node-event-params.js";
 import {
   dialableNodeHostOpenClawIdTarget,
   sameNodeHostOpenClawIdScope,
@@ -59,6 +66,8 @@ import { prepareNodeHostRuntime } from "./runtime.js";
 import { ensureNodeHostStateReady } from "./startup-state-readiness.js";
 
 type NodeHostRunOptions = {
+  /** The command used up its target file or join link, so repeating it cannot connect. */
+  targetConsumed?: boolean;
   preparedRuntime?: Awaited<ReturnType<typeof prepareNodeHostRuntime>>;
   gatewayTarget?: NodeHostGatewayConfig;
   gatewayHost: string;
@@ -350,7 +359,8 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
   let consecutivePermanentGatewayRejections = 0;
   const autoUpdateAbort = new AbortController();
   let autoUpdateStart: Promise<void> | undefined;
-  let autoUpdater: { stop: () => Promise<void>; wake: () => void } | undefined;
+  let canRepeatCommand = !opts.targetConsumed;
+  let autoUpdater: NodeHostAutoUpdater | undefined;
   const persistWinningGateway = (winningGateway: NodeHostGatewayConfig) => {
     if (resumeConfig || gateway.kind === "openclaw-id") {
       return;
@@ -472,6 +482,13 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
         return;
       }
       const payload = coerceNodeInvokePayload(evt.payload);
+      if (
+        payload?.command === NODE_UPDATE_COMMAND &&
+        preparedRuntime.manifest.commands.includes(NODE_UPDATE_COMMAND)
+      ) {
+        void requestUpdate(payload);
+        return;
+      }
       if (payload) {
         void activeRuntime.invoke(payload);
       }
@@ -526,12 +543,25 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
         info.detailCode !== null && NODE_HOST_EXIT_ON_RECONNECT_PAUSE_CODES.has(info.detailCode);
       const detail = info.detailCode ? ` detail=${info.detailCode}` : "";
       const reason = info.reason.trim() || "no close reason";
-      const action = shouldExit ? "exiting for supervisor restart" : "waiting for operator action";
+      // The Gateway no longer speaks this node's protocol; only a newer release can reconnect.
+      const updating =
+        info.detailCode === ConnectErrorDetailCodes.PROTOCOL_MISMATCH &&
+        canAutoUpdate() &&
+        (canRepeatCommand || tunnel !== undefined);
+      const action = shouldExit
+        ? "exiting for supervisor restart"
+        : updating
+          ? "checking for a compatible release"
+          : "waiting for operator action";
       writeStderrLine(
         `node host gateway reconnect paused after close (${info.code}): ${reason}${detail}; ${action}`,
       );
       if (shouldExit) {
         void finish(1).finally(() => requestExitAfterOneShotOutput(undefined, 1));
+      } else if (updating) {
+        void updateRefusedNode().catch((error: unknown) => {
+          writeStderrLine(`node host update check failed: ${String(error)}`);
+        });
       }
     },
     onClose: (code, reason) => {
@@ -550,11 +580,37 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
     },
   });
 
+  function canAutoUpdate(): boolean {
+    return (
+      isNodeHostLauncherChild() &&
+      !opts.ephemeral &&
+      !opts.stopAfterFirstConnect &&
+      !autoUpdateAbort.signal.aborted
+    );
+  }
+
+  async function updateRefusedNode(): Promise<void> {
+    // An OpenClaw ID target is saved before the first connection, and joining again is refused.
+    // Other targets may still need the pairing code in their original command.
+    if (tunnel) {
+      await saveRestartArguments();
+    }
+    await startAutoUpdate();
+  }
+
   async function announceLauncherReady(url: string, tlsFingerprint?: string) {
-    if (!isNodeHostLauncherChild() || opts.ephemeral || autoUpdateAbort.signal.aborted) {
+    if (!canAutoUpdate()) {
       return;
     }
-    const endpoint = tunnel ? undefined : new URL(url);
+    await saveRestartArguments(tunnel ? undefined : new URL(url), tlsFingerprint);
+    if (autoUpdateAbort.signal.aborted) {
+      return;
+    }
+    await notifyNodeHostLauncherReady(VERSION);
+    await startAutoUpdate();
+  }
+
+  async function saveRestartArguments(endpoint?: URL, tlsFingerprint?: string): Promise<void> {
     const args = [
       "node",
       "run",
@@ -595,16 +651,34 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
       args.push("--parent-stdin");
     }
     await setNodeHostLauncherRestartArguments(args);
-    if (autoUpdateAbort.signal.aborted) {
-      return;
+    canRepeatCommand = true;
+  }
+
+  async function requestUpdate(frame: NodeInvokeRequestPayload): Promise<void> {
+    const responder = createNodeInvokeResponder(client, frame);
+    const targetVersion = safeParseJsonRecord(frame.paramsJSON ?? "")?.targetVersion;
+    const requestId = autoUpdater?.request(
+      typeof targetVersion === "string" ? targetVersion : undefined,
+    );
+    if (requestId) {
+      await responder.json({ requestId });
+    } else {
+      await responder.error(
+        "UNAVAILABLE",
+        "This device is starting, restarting or stopping. Try again in a moment.",
+      );
     }
-    await notifyNodeHostLauncherReady(VERSION);
+  }
+
+  async function startAutoUpdate(): Promise<void> {
     autoUpdateStart ??= import("./auto-update.js").then(({ startNodeHostAutoUpdate }) => {
       if (!autoUpdateAbort.signal.aborted) {
         autoUpdater = startNodeHostAutoUpdate({
           runtime: activeRuntime,
           signal: autoUpdateAbort.signal,
           log: writeStderrLine,
+          sendStatus: (status) =>
+            client.request("node.event", buildNodeEventParams("node.update.status", status)),
           onRestartAccepted: () => {
             void finish(0);
           },
@@ -613,6 +687,22 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
     });
     await autoUpdateStart;
     autoUpdater?.wake();
+  }
+
+  if (canAutoUpdate()) {
+    onNodeHostLauncherUpdateOutcome(({ requestId, version, error }) => {
+      void startAutoUpdate().then(
+        () =>
+          autoUpdater?.reportOutcome({
+            requestId,
+            phase: error && version !== VERSION ? "failed" : "done",
+            targetVersion: version,
+            ...(error ? { reason: error } : {}),
+          }),
+        (cause: unknown) =>
+          writeStderrLine(`node host update result failed: ${formatErrorMessage(cause)}`),
+      );
+    });
   }
 
   let stopping = false;

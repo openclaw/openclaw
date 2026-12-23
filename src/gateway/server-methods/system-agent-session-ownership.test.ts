@@ -305,7 +305,9 @@ describe("openclaw.chat session ownership", () => {
 
     expect(sessions.get("github-rename")?.ownerKey).toBe("user:profile-account-a");
     expect(resumed.ok).toBe(true);
-    expect(handle).toHaveBeenCalledWith("continue");
+    expect(handle).toHaveBeenCalledWith("continue", {
+      assertCurrent: expect.any(Function),
+    });
   });
 
   it("rejects pending GitHub ownership and binds only the attached canonical profile", async () => {

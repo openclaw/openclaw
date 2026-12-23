@@ -33,6 +33,7 @@ import { copyToolGrant } from "../../tool-policy-shared.js";
 import { resolveLiveToolResultMaxChars } from "../../tool-result-limits.js";
 import { createToolTerminalObserver } from "../../tool-terminal-outcome.js";
 import { preparePluginHarnessWorkspace, resolveHarnessWorkspace } from "../../workspace-sandbox.js";
+import { appendRecreatedNotice, settleRecreatedNotice } from "../../worktrees/recreated-notice.js";
 import { log } from "../logger.js";
 import { remapExplicitSkillSelectionPath, remapSkillReferencePaths } from "../sandbox-skills.js";
 import { preparePluginHarnessSkills } from "../skill-runtime.js";
@@ -305,6 +306,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   assertRequiredPlacementSandbox(sessionId, Boolean(nativePlacement?.sandbox));
   assertActiveRun();
   const pluginWorkspace = placement?.workspace;
+  const runtimeContextFragments = appendRecreatedNotice(params, pluginWorkspace?.workspaceNotice);
   const continuationRetryCount = createAttemptContinuationRetryCount(
     params,
     runtime,
@@ -444,7 +446,6 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
           assertCurrent: preparedSessionTargetScope.assertCurrent,
         }
       : undefined;
-  const memoryScribe = terminalRetryState.completionCheck?.memoryScribe;
   const attemptBase = {
     ...(resumeAfterEngineCompaction && { resumeAfterEngineCompaction }),
     modelCallSequence: (runInput.modelCallSequence ??= { value: 0 }),
@@ -492,13 +493,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     gatewayUiCommandTarget: params.gatewayUiCommandTarget,
     mcpRequesterProfileId: params.mcpRequesterProfileId,
     pinnedWidgetAuthoring: params.pinnedWidgetAuthoring,
-    toolBindings: memoryScribe
-      ? {
-          ...params.toolBindings,
-          knowledge_memory_import_progress: memoryScribe.observe,
-          knowledge_memory_import_report: memoryScribe.formatReport,
-        }
-      : params.toolBindings,
+    toolBindings: params.toolBindings,
     chatType: params.chatType,
     agentAccountId: params.agentAccountId,
     conversationRoutePeerId: params.conversationRoutePeerId,
@@ -667,7 +662,14 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     deferTerminalLifecycle: params.deferTerminalLifecycle ?? params.deferTerminalLifecycleEnd,
     onDeferredLifecycleOwner: params.onDeferredLifecycleOwner,
     onDeferredLifecycleAbort: params.onDeferredLifecycleAbort,
-    onExecutionPhase: params.onExecutionPhase,
+    onExecutionPhase: pluginWorkspace
+      ? (info) => {
+          if (info.phase === "turn_accepted" || info.phase === "model_call_started") {
+            settleRecreatedNotice(params.sessionKey, { ...params, runtimeContextFragments });
+          }
+          params.onExecutionPhase?.(info);
+        }
+      : params.onExecutionPhase,
     ...promptAdditions,
     extraSystemPromptTurnContext: params.extraSystemPromptTurnContext,
     preparedTtsPreferences: params.preparedTtsPreferences,
@@ -726,7 +728,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     forceMessageTool: params.forceMessageTool,
     requireExplicitMessageTarget: params.requireExplicitMessageTarget,
     internalEvents: params.internalEvents,
-    runtimeContextFragments: params.runtimeContextFragments,
+    runtimeContextFragments,
     bootstrapPromptWarningSignaturesSeen: input.bootstrapPromptWarningSignaturesSeen,
     bootstrapPromptWarningSignature: input.bootstrapPromptWarningSignaturesSeen.at(-1),
     suppressNextUserMessagePersistence,

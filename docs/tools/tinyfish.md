@@ -10,7 +10,7 @@ title: "TinyFish"
 
 ## Search without a key
 
-Ask your agent to **install TinyFish** and click **Install** on the official `@tiny-fish` card. If web search is enabled but unavailable and the free provider is the only ready choice, OpenClaw selects it. If you already use a search provider, the agent offers to switch instead.
+Ask your agent to **install TinyFish** and click **Install** on the official `@tiny-fish` card. TinyFish becomes your web search provider unless web search is disabled. If it replaced another provider, the agent names it and can switch back if you ask. With `TINYFISH_API_KEY` already set, the install selects the keyed `tinyfish` provider for search and fetch instead of the free one.
 
 To install the plugin (`@tiny-fish/openclaw-plugin`) and select free search from the CLI:
 

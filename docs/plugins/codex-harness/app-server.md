@@ -1,9 +1,9 @@
 ---
-summary: "App-server transport, approval posture, auth order, and environment isolation"
+summary: "Verified Codex setup, approval posture, and scheduled app access"
 read_when:
-  - You are choosing an app-server transport or approval posture
-  - You need the Codex auth selection order
-  - You are isolating the Codex app-server environment
+  - You are choosing an approval posture
+  - Ask OpenClaw cannot verify your Codex executable
+  - An automation uses Codex apps
 title: "Codex app-server policy"
 sidebarTitle: "App-server policy"
 ---
@@ -53,9 +53,9 @@ When execution identity collection is enabled, [`openclaw audit --run <run-id> -
 
 See [Auth and environment isolation](/plugins/codex-harness/auth#auth-and-environment-isolation) for credential selection, usage limits, and API-key handling.
 
-### Short isolated completions
+<a id="short-isolated-completions" />
 
-System-owned short text completions, such as titles, can share one private Codex process. Each request gets its own temporary thread and directory. The process exits after five idle minutes. See [Background text completions](/plugins/codex-harness/runtime-behavior#background-text-completions).
+For short system-owned completions such as titles, see [Background text completions](/plugins/codex-harness/runtime-behavior#background-text-completions).
 
 ## Scheduled app authority
 

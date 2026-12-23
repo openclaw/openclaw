@@ -43,6 +43,7 @@ import { isInternalMessageChannel, normalizeMessageChannel } from "../../utils/m
 import { isReasoningTagProvider } from "../../utils/provider-utils.js";
 import { bindCommandOwnerAuthority, getCommandOwnerAuthority } from "../command-owner-authority.js";
 import { getCommandSenderAuthority } from "../command-sender-authority.js";
+import { readChannelCommandSource } from "../command-source.js";
 import { shouldHandleTextCommands } from "../commands-text-routing.js";
 import { getGroupThreadTurn } from "../group-thread-context.js";
 import { getRequesterProfile, transferRequesterProfile } from "../requester-profile.js";
@@ -75,6 +76,7 @@ import {
 import { bindQueuedGroupHistory, type InternalFollowupRun } from "./queue/types.js";
 import { bindQueuedMessageRefresh } from "./queued-message-refresh.js";
 import { replyCallbackCustody } from "./reply-callback-custody.js";
+import { recordReplyPreparationFailure } from "./reply-operation-run-state.js";
 import { readReplySourceInput } from "./reply-source-binding.js";
 import { resolveReplySteeringIntent } from "./reply-steering-intent.js";
 import { resolveReplyToMode } from "./reply-threading.js";
@@ -386,6 +388,7 @@ export async function executePreparedReplyRun(
     userTurnTranscriptText !== undefined || userTurnMediaForPersistence.length > 0
       ? {
           text: userTurnTranscriptText,
+          externalReply: sessionCtx.ExternalReply,
           senderIsOwner: command.senderIsOwner,
           requesterOrigin,
           ...(inputIdempotencyKey ? { idempotencyKey: inputIdempotencyKey } : {}),
@@ -434,6 +437,12 @@ export async function executePreparedReplyRun(
       userTurnTranscriptRecorder,
       readReplySourceInput(opts)?.abortSignal,
     );
+  }
+  if (params.workspaceRestoreError) {
+    await userTurnTranscriptRecorder?.persistApproved();
+    params.typing.cleanup();
+    recordReplyPreparationFailure(opts, params.workspaceRestoreError);
+    return { text: params.workspaceRestoreError.message, isError: true };
   }
   const replyPolicyChannel =
     (replyRoute.channel as OriginatingChannelType | undefined) ??
@@ -491,6 +500,23 @@ export async function executePreparedReplyRun(
         ? { ...groupParticipation, promptComponentByMode: assessedConversationContextByMode }
         : undefined,
     prompt: queuedBody,
+    voiceTranscript:
+      sourceTurnId &&
+      !opts?.userTurnTranscriptRecorder &&
+      !opts?.internalEventExecution &&
+      ctx.SourceModality === "voice" &&
+      !readChannelCommandSource(sessionCtx)?.text.trim() &&
+      replyRoute.chatType === "direct" &&
+      !ctx.rawText?.trim() &&
+      !ctx.RawBody?.trim() &&
+      !ctx.CommandBody?.trim() &&
+      ctx.Transcript &&
+      userTurnMediaForPersistence.length === 1 &&
+      userTurnMediaForPersistence[0]?.source !== "quote" &&
+      queuedBody === prefixedCommandBody &&
+      transcriptBody === transcriptCommandBody
+        ? ctx.Transcript
+        : undefined,
     readAdmissionConfig,
     sourceTurnId: resolveReplySourceTurnId({
       sourceTurnId,

@@ -157,6 +157,7 @@ export type LocalWorkspaceStore = {
     row: LocalWorkspaceProjection,
     action: LocalWorkspaceManifestAction,
     assertOperationCurrent?: () => void,
+    nextProbe?: () => LocalWorkspaceManifestAction,
   ) => Promise<LocalWorkspaceManifestValue>;
   create: (
     row: Omit<LocalWorkspaceProjection, "revision" | "rejectedResult">,
@@ -510,7 +511,9 @@ export function withLocalWorkspaceStore<T>(
                   previous,
                   action,
                   assertOperationCurrent,
+                  nextProbe,
                 ) => {
+                  let firstRead = true;
                   const assertReadCurrent = () => {
                     assertCurrent();
                     assertOperationCurrent?.();
@@ -523,6 +526,7 @@ export function withLocalWorkspaceStore<T>(
                     {
                       type: "workspace.manifest.local",
                       input: {
+                        pairProbes: Boolean(nextProbe),
                         owner: JSON.stringify([
                           context.admission.coordinationKey,
                           params.worktreeId,
@@ -533,6 +537,8 @@ export function withLocalWorkspaceStore<T>(
                       signal: lease.signal,
                       assertCurrent: assertReadCurrent,
                       readWorkspaceManifest: async (knownTreeRoot, { signal }) => {
+                        const requested = !firstRead && nextProbe ? nextProbe() : action;
+                        firstRead = false;
                         const result = await executeExistingOpenClawStateRead(
                           { path: context.admission.databasePath, env: context.environment },
                           {
@@ -540,7 +546,7 @@ export function withLocalWorkspaceStore<T>(
                             input: {
                               id: params.worktreeId,
                               revision: previous.revision,
-                              action,
+                              action: requested,
                               knownTreeRoot,
                             },
                           },

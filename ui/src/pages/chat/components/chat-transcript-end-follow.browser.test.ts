@@ -456,14 +456,22 @@ it.each([
   [{ deltaY: 120 }, 11, true],
   [{ deltaY: -120 }, 11, false],
   [{ deltaX: 120 }, 11, true],
+  ["tap", 0, true],
 ] as const)(
-  "preserves wheel intent through late growth (%j, %i px above the viewport)",
-  async (wheel, earlierGrowth, follows) => {
+  "preserves scroll intent through late growth (%j, %i px above the viewport)",
+  async (input, earlierGrowth, follows) => {
     const { host, thread, extent, row, dock, distance } = await mountFollowingFixture(true);
 
     await new Promise<void>((resolve) => {
       setTimeout(() => {
-        thread.dispatchEvent(new WheelEvent("wheel", wheel));
+        if (input === "tap") {
+          const touches = [new Touch({ identifier: 1, target: row })];
+          const init = { bubbles: true, changedTouches: touches };
+          row.dispatchEvent(new TouchEvent("touchstart", { ...init, touches }));
+          row.dispatchEvent(new TouchEvent("touchend", init));
+        } else {
+          thread.dispatchEvent(new WheelEvent("wheel", input));
+        }
         const earlier = host.querySelector<HTMLElement>('[data-virtual-row-key="earlier"] > div')!;
         earlier.style.height = `${400 + earlierGrowth}px`;
         (row.firstElementChild as HTMLElement).style.height = "1100px";

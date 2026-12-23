@@ -95,6 +95,7 @@ extension OpenClawChatViewModel {
         to replacement: OpenClawChatViewModel) -> @MainActor () -> OpenClawChatViewModel?
     {
         replacement.input = self.input
+        replacement.sessionPresence.mentionPicks = self.composerMentionPicks
         let resolve = replacement.composerModelResolver()
         self.composerDraftSync.replacementComposer = resolve
         return resolve
@@ -572,9 +573,12 @@ extension OpenClawChatViewModel {
         self.composerDraftStorage.positions = positions
         self.composerDraftKey = key
         if text != typed {
+            let picks = history.isRecalling ? history.stashedPicks : self.composerMentionPicks
+            let offset = text.utf16.count - typed.utf16.count
             history.resetNavigation()
             self.inputHistoriesBySession[key] = history
             self.applyComposerDraft(text: text, attachments: loaded + typedAttachments)
+            self.sessionPresence.mentionPicks = picks.map { $0.shifted(by: offset) }
         } else {
             self.applyComposerDraft(text: self.input, attachments: loaded + typedAttachments)
         }

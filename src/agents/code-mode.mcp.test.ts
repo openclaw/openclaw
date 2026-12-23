@@ -1287,7 +1287,7 @@ describe("Code Mode participant cells under QuickJS", () => {
     expect(nodes.execute).not.toHaveBeenCalled();
   });
 
-  it("refuses participant store and load without touching the owner's saved values", async () => {
+  it("keeps participant store and load separate from the owner's saved values", async () => {
     const participant = participantCells([], ["fixture_allowed"]);
     const { owner } = participant;
     const manager = SessionManager.inMemory();
@@ -1296,12 +1296,17 @@ describe("Code Mode participant cells under QuickJS", () => {
     expect(await owner.complete('await store("note", "owner secret"); return true;')).toMatchObject(
       { status: "completed", value: true },
     );
-    const refusal = "store/load is unavailable on a participant's turn";
-    const loaded = await participant(attempt('load("note")'));
-    expect(loaded.value).toEqual({ error: expect.stringContaining(refusal) });
+    const loaded = await participant('return (await load("note")) ?? "missing";');
+    expect(loaded).toMatchObject({ status: "completed", value: "missing" });
     expect(JSON.stringify(loaded)).not.toContain("owner secret");
-    const stored = await participant(attempt('store("note", "participant")'));
-    expect(stored.value).toEqual({ error: expect.stringContaining(refusal) });
+    expect(await participant('await store("note", "participant"); return true;')).toMatchObject({
+      status: "completed",
+      value: true,
+    });
+    expect(await participant('return await load("note");')).toMatchObject({
+      status: "completed",
+      value: "participant",
+    });
     expect(await owner.complete('return await load("note");')).toMatchObject({
       status: "completed",
       value: "owner secret",

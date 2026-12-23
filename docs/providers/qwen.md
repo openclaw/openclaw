@@ -6,7 +6,7 @@ read_when:
 title: "Qwen"
 ---
 
-Qwen Cloud is an official external OpenClaw provider plugin with primary id `qwen`. It targets Qwen Cloud / Alibaba DashScope Standard and Coding Plan endpoints, exposes Token Plan as `qwen-token-plan`, keeps `modelstudio` as a compatibility alias, and independently owns Alibaba's documented `bailian-token-plan` custom-provider id.
+The official `qwen` plugin connects OpenClaw to Qwen Cloud (Alibaba DashScope) with three plan types: Coding Plan, Standard pay-as-you-go, and Token Plan.
 
 | Property               | Value                                      |
 | ---------------------- | ------------------------------------------ |
@@ -26,8 +26,6 @@ The older Coding Plan does not include these models. `qwen3.7-max` and
 
 ## Install plugin
 
-`qwen` ships as an official external plugin, not bundled with core. Install it:
-
 ```bash
 openclaw plugins install @openclaw/qwen-provider
 ```
@@ -37,7 +35,8 @@ on the next startup. See [Apply changes and inspect](/plugins/manage-plugins#app
 
 ## Getting started
 
-Choose your plan type and follow the setup steps.
+In **Settings → Models**, connect **Qwen Cloud** and choose the plan and region that match your key.
+For command-line setup, follow the steps for your plan below.
 
 If you supply only `QWEN_API_KEY` (or `MODELSTUDIO_API_KEY` / `DASHSCOPE_API_KEY`),
 without `models.providers.qwen.baseUrl`, OpenClaw uses the Global Coding Plan
@@ -88,18 +87,16 @@ configuration takes precedence; use the matching plan and regional key.
     </Steps>
 
     <Note>
-    Legacy `modelstudio-*` auth-choice ids and `modelstudio/...` model refs still
-    work as compatibility aliases, but new setup flows should prefer the current
-    `qwen-*` auth-choice ids and `qwen/...` model refs. If you define an exact
-    custom `models.providers.modelstudio` entry with another `api` value, that
-    custom provider owns `modelstudio/...` refs instead of the Qwen compatibility
-    alias.
+    Older `modelstudio-*` auth choices and `modelstudio/...` model refs still
+    work, but use `qwen-*` and `qwen/...` for new setups. A custom
+    `models.providers.modelstudio` entry with a different `api` value takes over
+    the `modelstudio/...` refs.
     </Note>
 
   </Tab>
 
   <Tab title="Standard (pay-as-you-go)">
-    **Best for:** pay-as-you-go access through the Standard Model Studio endpoint, including `qwen3.8-max` and `qwen3.8-flash`, which are not available on the older Coding Plan.
+    **Best for:** pay-as-you-go access through the Standard Model Studio endpoint, including `qwen3.8-max` and `qwen3.8-flash`.
 
     <Steps>
       <Step title="Get your API key">
@@ -136,15 +133,6 @@ configuration takes precedence; use the matching plan and regional key.
       </Step>
     </Steps>
 
-    <Note>
-    Legacy `modelstudio-*` auth-choice ids and `modelstudio/...` model refs still
-    work as compatibility aliases, but new setup flows should prefer the current
-    `qwen-*` auth-choice ids and `qwen/...` model refs. If you define an exact
-    custom `models.providers.modelstudio` entry with another `api` value, that
-    custom provider owns `modelstudio/...` refs instead of the Qwen compatibility
-    alias.
-    </Note>
-
   </Tab>
 
   <Tab title="Token Plan (Team Edition)">
@@ -177,10 +165,9 @@ configuration takes precedence; use the matching plan and regional key.
 
     <Note>
     Alibaba's OpenClaw guide uses `bailian-token-plan` for a manual custom
-    provider. The plugin registers that id as a compatibility owner, but new
-    configs should use `qwen-token-plan`. An exact custom
-    `models.providers.bailian-token-plan` entry keeps ownership of its configured
-    transport and catalog; it is never merged into the OpenAI catalog.
+    provider. That id still works, and an existing
+    `models.providers.bailian-token-plan` entry keeps its own endpoint and
+    models. Use `qwen-token-plan` for new configs.
     </Note>
 
     <Warning>
@@ -207,9 +194,9 @@ keys and are not converted; create a new API key and follow the steps above.
 | Token Plan (Team Edition)  | China  | `qwen-token-plan-cn`       | `token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1`     |
 | Token Plan (Team Edition)  | Global | `qwen-token-plan`          | `token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1` |
 
-The provider auto-selects the endpoint based on your auth choice. Current
-choices use the `qwen-*` family; `modelstudio-*` remains compatibility-only.
-Override with a custom `baseUrl` in config.
+Your auth choice selects the endpoint. Override it with a custom `baseUrl` in
+config. If a Coding Plan endpoint returns an "unsupported model" error, switch
+to a Standard or Token Plan endpoint and its dedicated key.
 
 <Tip>
 **Manage keys:** [home.qwencloud.com/api-keys](https://home.qwencloud.com/api-keys) |
@@ -218,14 +205,9 @@ Override with a custom `baseUrl` in config.
 
 ## Built-in catalog
 
-Setup keeps connection settings and model aliases, including `modelstudio` aliases, without copying generated catalog rows into your config.
-Explicit `models.mode: "replace"` keeps catalog seeding enabled; custom model rows stay intact.
-
-OpenClaw discovers models from the configured endpoint's authenticated `/models`
-API. The plugin keeps the following seed metadata for offline discovery and for
-endpoints that return only model IDs. Coding Plan configs omit models that are
-not included in that plan; a Standard model listing does not establish Token
-Plan or Coding Plan access.
+OpenClaw discovers models from the configured endpoint. When discovery is
+unavailable, it uses the built-in list below. Coding Plan setups omit models
+that the plan does not include.
 
 | Model ref                   | Input       | Context   | Notes                   |
 | --------------------------- | ----------- | --------- | ----------------------- |
@@ -245,83 +227,67 @@ Plan or Coding Plan access.
 | `qwen/kimi-k2.5`            | text, image | 262,144   | Moonshot AI via Alibaba |
 
 <Note>
-Availability can still vary by endpoint and billing plan even when a model is
-present in the seed catalog. Additional chat models returned by the endpoint can
-appear without a plugin update. For locally hosted models, use the
-[Ollama](/providers/ollama) or [LM Studio](/providers/lmstudio) discovery flow.
+Availability varies by endpoint and billing plan, even for models in this
+table. For locally hosted models, use [Ollama](/providers/ollama) or
+[LM Studio](/providers/lmstudio).
 </Note>
 
 ### Token Plan catalog
 
-Token Plan uses a separate exact-string allowlist. The built-in catalog shows
-Alibaba's currently recommended plan models. Other allowlisted model IDs remain
-available as custom model refs. Image-generation-only plan models are not
-included here because they use different APIs.
+The table shows Alibaba's recommended plan models. You can use other model IDs
+your plan allows as custom model refs. Image-generation models are not included.
 
-| Model ref                       | Input       | Context   | Picker status |
-| ------------------------------- | ----------- | --------- | ------------- |
-| `qwen-token-plan/qwen3.7-plus`  | text, image | 1,000,000 | visible       |
-| `qwen-token-plan/qwen3.8-max`   | text, image | 1,000,000 | visible       |
-| `qwen-token-plan/qwen3.8-flash` | text, image | 1,000,000 | visible       |
-| `qwen-token-plan/qwen3.6-plus`  | text, image | 1,000,000 | visible       |
-| `qwen-token-plan/kimi-k2.5`     | text, image | 262,144   | visible       |
-| `qwen-token-plan/glm-5`         | text        | 202,752   | visible       |
-| `qwen-token-plan/MiniMax-M2.5`  | text        | 196,608   | visible       |
+| Model ref                       | Input       | Context   |
+| ------------------------------- | ----------- | --------- |
+| `qwen-token-plan/qwen3.7-plus`  | text, image | 1,000,000 |
+| `qwen-token-plan/qwen3.8-max`   | text, image | 1,000,000 |
+| `qwen-token-plan/qwen3.8-flash` | text, image | 1,000,000 |
+| `qwen-token-plan/qwen3.6-plus`  | text, image | 1,000,000 |
+| `qwen-token-plan/kimi-k2.5`     | text, image | 262,144   |
+| `qwen-token-plan/glm-5`         | text        | 202,752   |
+| `qwen-token-plan/MiniMax-M2.5`  | text        | 196,608   |
 
 ## Thinking controls
 
-Agent runs and standalone completions use the same model-specific thinking
-controls, including Token Plan tool-choice and reasoning-replay requirements.
+Levels a model does not support map to the nearest one it does.
 
-`qwen4-max` supports `off`, `low`, `high`, and `xhigh`, with `high` as
-the default. `minimal` maps to `low`, `medium` to `high`, and `max` to
-`xhigh`. Standard and Token Plan requests preserve the selected effort in
-`reasoning_effort`; `off` disables thinking and omits effort. See the
-[Qwen4-Max API reference](https://help.aliyun.com/zh/model-studio/qwen4-max).
+| Models                                                         | Levels                                                          | Default |
+| -------------------------------------------------------------- | --------------------------------------------------------------- | ------- |
+| `qwen4-max`                                                    | `off`, `low`, `high`, `xhigh`                                   | `high`  |
+| `qwen3.8-max`, `qwen3.8-flash`                                 | `off`, `low`, `medium`, `xhigh`                                 | `xhigh` |
+| `qwen3.7-max`, `qwen3.7-plus`, `qwen3.6-flash`, `qwen3.6-plus` | on or off; any level other than `off` turns thinking on         |         |
+| Token Plan `kimi-k2.7-code`, `MiniMax-M2.5`                    | always on, even with `/think off`                               |         |
+| Token Plan DeepSeek V4                                         | `high` (for `minimal` to `high`), `max` (for `xhigh` and `max`) |         |
+| Token Plan GLM 5.2                                             | `minimal` through `max`                                         | `high`  |
+| Token Plan GLM 5.1, GLM 5                                      | `minimal` through `xhigh`                                       | `high`  |
 
-`qwen3.8-max` and `qwen3.8-flash` support `off`, `low`, `medium`, and `xhigh`
-thinking, with `xhigh` as the default. `minimal` maps to `low`; `high` and `max`
-map to `xhigh`. This applies to Standard and Token Plan. Both models support
-131,072 output tokens. OpenClaw preserves returned reasoning in its separate
-`reasoning_content` replay field during tool use, rather than placing it in
-visible answer text.
+For `qwen3.8-*`, `high` maps to `xhigh`, not `medium`. Both models support
+131,072 output tokens.
 
-An explicit `thinking_budget` in request parameters takes precedence over the
-mapped `reasoning_effort`: Qwen rejects requests containing both. See the
+An explicit `thinking_budget` in request parameters replaces the mapped
+`reasoning_effort`, because Qwen rejects requests with both. See the
 [Qwen thinking reference](https://docs.qwencloud.com/developer-guides/text-generation/thinking).
 
-`qwen3.7-max`, `qwen3.7-plus`, `qwen3.6-flash`, and `qwen3.6-plus` are
-reasoning-enabled in the built-in catalog. For reasoning models on the `qwen`
-family, the provider maps OpenClaw thinking levels to DashScope's top-level
-`enable_thinking` request flag: disabled thinking sends `enable_thinking: false`,
-any other level sends `enable_thinking: true`. Custom models can opt into an
-alternate chat-template thinking payload by setting
-`compat.thinkingFormat: "qwen-chat-template"` on the model entry. Declaring
-`compat.supportedReasoningEfforts: ["low", "medium", "xhigh"]` with
-`compat.reasoningEffortMap: { "high": "xhigh" }` also sends
-`chat_template_kwargs.reasoning_effort` with the Qwen 3.8 tier mapping above
-when a turn, session, or configuration selects a thinking level. With no selection,
-OpenClaw omits the nested effort and preserves the server template default.
+For a custom model that takes thinking controls through its chat template, set
+these on the model entry:
 
-Token Plan models are also marked reasoning-capable. `kimi-k2.7-code` and
-`MiniMax-M2.5` are thinking-only, so OpenClaw keeps thinking enabled even when
-the session requests `/think off`. DeepSeek V4 maps `minimal` through `high` to
-the service's `high` effort and maps `xhigh` or `max` to `max`. GLM 5.2 accepts
-the full `minimal` through `max` range; GLM 5.1 and GLM 5 accept through
-`xhigh`, and all three default to `high`. Other hybrid models follow the
-requested on/off state.
+| Key                                | Value                        | Effect                                                 |
+| ---------------------------------- | ---------------------------- | ------------------------------------------------------ |
+| `compat.thinkingFormat`            | `"qwen-chat-template"`       | Sends the thinking switch in the chat-template payload |
+| `compat.supportedReasoningEfforts` | `["low", "medium", "xhigh"]` | Also sends the selected effort (with the map below)    |
+| `compat.reasoningEffortMap`        | `{ "high": "xhigh" }`        | Maps OpenClaw levels to levels the model accepts       |
+
+With no thinking level selected, OpenClaw sends no effort and the server's
+template default applies.
 
 ## Multimodal add-ons
 
-The `qwen` plugin exposes multimodal capabilities on the **Standard** DashScope
-endpoints only, not the Coding Plan endpoints:
+These work on **Standard** DashScope endpoints only, not Coding Plan:
 
-- **Image and video understanding** via `qwen3.6-plus`
+- **Image and video understanding** via `qwen3.6-plus`. No extra config is needed.
 - **Wan video generation** via `wan2.6-t2v` (default), `wan2.6-i2v`, `wan2.6-r2v`, `wan2.6-r2v-flash`, `wan2.7-r2v`
 
-Media understanding is auto-resolved from the configured Qwen auth; no extra
-config is needed. Make sure you are on a Standard (pay-as-you-go) endpoint for
-media understanding to work.
+The plugin does not provide image generation, speech, embeddings, or reranking.
 
 ### Video generation
 
@@ -338,10 +304,8 @@ provider:
 }
 ```
 
-With exactly one reference image and no video, `wan2.6-t2v` automatically
-uses `wan2.6-i2v`; the result reports the resolved model. This routing applies
-only when a same-generation image-to-video sibling exists in the known model
-catalog. Other requests use the selected model's mode:
+With exactly one reference image and no video, `wan2.6-t2v` automatically uses
+`wan2.6-i2v`. Other requests use the selected model's mode:
 
 | Mode                         | Models                           | Reference limits                      | Max duration | Supported controls                                                   |
 | ---------------------------- | -------------------------------- | ------------------------------------- | ------------ | -------------------------------------------------------------------- |
@@ -350,17 +314,11 @@ catalog. Other requests use the selected model's mode:
 | Reference-to-video (Wan 2.6) | `wan2.6-r2v`, `wan2.6-r2v-flash` | 5 total images/videos; up to 3 videos | 10 s         | `size`, `aspectRatio`, `resolution`, `audio`, `watermark`            |
 | Reference-to-video (Wan 2.7) | `wan2.7-r2v`                     | 5 total images/videos; up to 3 videos | 10 s         | `size`, `aspectRatio`, `resolution`, `watermark`; audio is always on |
 
-Wan 2.6 text/reference models translate `resolution` plus `aspectRatio` to the
-documented exact `size`. Wan 2.6 image-to-video sends the `resolution` tier and
-uses the input image's aspect ratio. Wan 2.7 reference-to-video sends
-`media`, `resolution`, and `ratio` and always generates audio.
+Wan 2.6 image-to-video keeps the input image's aspect ratio.
 
 Image-to-video and Wan 2.7 reference images accept local files or remote
-`http(s)` URLs. Local images are sent as base64 data URIs with a maximum of
-20 MB per image before encoding, matching the [Wan image input
-limit](https://www.alibabacloud.com/help/en/model-studio/image-to-video-api-reference).
-Reference videos and Wan 2.6 reference-to-video images still require remote
-`http(s)` URLs.
+`http(s)` URLs. Local images can be up to 20 MB each. Reference videos and
+Wan 2.6 reference-to-video images must be remote `http(s)` URLs.
 
 <Note>
 See [Video generation](/tools/video-generation) for shared tool parameters, provider selection, and failover behavior.
@@ -369,57 +327,13 @@ See [Video generation](/tools/video-generation) for shared tool parameters, prov
 ## Advanced configuration
 
 <AccordionGroup>
-  <Accordion title="Qwen model availability">
-    `qwen3.7-plus` and `qwen3.6-plus` are available on Coding Plan and Standard endpoints. For `qwen3.8-max`, `qwen3.8-flash`, `qwen3.7-max`, or `qwen3.6-flash`, use Standard or Token Plan. The Standard (pay-as-you-go) endpoints are:
-
-    - China: `dashscope.aliyuncs.com/compatible-mode/v1`
-    - Global: `dashscope-intl.aliyuncs.com/compatible-mode/v1`
-
-    OpenClaw omits these models from Coding Plan catalogs. If a Coding Plan
-    endpoint returns an "unsupported model" error, switch to the matching
-    Standard or Token Plan endpoint and its dedicated key.
-
-  </Accordion>
 
   <Accordion title="Video generation region routing">
-    OpenClaw maps the configured Qwen region to the matching DashScope AIGC host
-    before submitting a video job:
+    Video jobs use the DashScope host for your configured region, even when
+    `models.providers.qwen.baseUrl` points at a Coding Plan host:
 
     - Global/Intl: `https://dashscope-intl.aliyuncs.com`
     - China: `https://dashscope.aliyuncs.com`
-
-    A normal `models.providers.qwen.baseUrl` pointing at either the Coding Plan
-    or Standard Qwen hosts still routes video generation to the matching
-    regional DashScope video endpoint.
-
-  </Accordion>
-
-  <Accordion title="Streaming usage compatibility">
-    Native Qwen endpoints advertise streaming usage compatibility on the shared
-    `openai-completions` transport, so DashScope-compatible custom provider ids
-    targeting the same native hosts inherit the same behavior without requiring
-    the built-in `qwen` provider id specifically. This applies to Coding Plan,
-    Standard, and Token Plan endpoints:
-
-    - `https://coding.dashscope.aliyuncs.com/v1`
-    - `https://coding-intl.dashscope.aliyuncs.com/v1`
-    - `https://dashscope.aliyuncs.com/compatible-mode/v1`
-    - `https://dashscope-intl.aliyuncs.com/compatible-mode/v1`
-    - `https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1`
-    - `https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1`
-
-  </Accordion>
-
-  <Accordion title="Capability plan">
-    Which parts of the Qwen Cloud surface the `qwen` plugin covers today:
-
-    - **Text/chat models:** available through the plugin
-    - **Tool calling, structured output, thinking:** inherited from the OpenAI-compatible transport
-    - **Image/video understanding:** available through the plugin on the Standard endpoint
-    - **Video generation:** available through the plugin through the shared video-generation capability
-    - **Image generation:** not exposed by the plugin
-    - **Speech/audio:** not exposed by the plugin
-    - **Memory embeddings/reranking:** not exposed by the plugin
 
   </Accordion>
 

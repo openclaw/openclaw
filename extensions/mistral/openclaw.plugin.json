@@ -1,6 +1,9 @@
 {
   "id": "mistral",
   "categories": ["models"],
+  "homepage": "https://mistral.ai/products/studio/",
+  "privacyPolicyUrl": "https://legal.mistral.ai/terms/privacy-policy/",
+  "termsOfServiceUrl": "https://legal.mistral.ai/terms/commercial-terms-of-service/",
   "capabilityCatalogEntry": "./capability-catalog.ts",
   "activation": {
     "onStartup": false
