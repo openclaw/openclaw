@@ -1745,6 +1745,20 @@ describe("talk realtime gateway relay", () => {
     expect(fixture.sendUserMessage).not.toHaveBeenCalled();
   });
 
+  it("speaks forced finals after native cancellation", async () => {
+    const fixture = await createForcedConsultFixture(["native-original"]);
+    const interruption = fixture.cancel("barge-in");
+    providerEvent(fixture.bridgeRequest, "response.cancelled");
+    await interruption;
+    providerEvent(fixture.bridgeRequest, "tool.call.cancelled", { itemId: "native-original" });
+    const relay = expectDefined(relaySessions.get(fixture.session.relaySessionId), "relay");
+    expect(relay.toolCalls.isProviderCompleted("native-original")).toBe(true);
+    await fixture.submit({ result: "The original task is complete." });
+    expect(fixture.sendUserMessage).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("The original task is complete."),
+    );
+  });
+
   it("satisfies late native forced calls without suppression or duplicate speech", async () => {
     const fixture = await createForcedConsultFixture([]);
     await fixture.submit({ result: "checked" });
@@ -2200,14 +2214,14 @@ describe("talk realtime gateway relay", () => {
       })?.runId,
       "fixture has a current Talk-owned source",
     ).toBe("run-1");
-    let text = "";
+    let accumulatedText = "";
     const segment = (itemId: string, progressText: string) => {
-      const delta = (text ? "\n\n" : "") + progressText;
-      text += delta;
+      const delta = (accumulatedText ? "\n\n" : "") + progressText;
+      accumulatedText += delta;
       emitAgentEvent({
         runId: "run-1",
         stream: "assistant",
-        data: { itemId: "assistant-1", text, delta },
+        data: { itemId: "assistant-1", text: accumulatedText, delta },
       });
       emitAgentEvent({
         runId: "run-1",
@@ -2260,12 +2274,16 @@ describe("talk realtime gateway relay", () => {
     request?.onAudio(Buffer.from("answer audio"));
     const interrupted = fixture.cancel("barge-in");
     expect(fixture.abortController.signal.aborted).toBe(false);
-    expect(fixture.eventsOf("clear").at(-1)?.talkEvent?.type).toBe("output.audio.done");
+    expect(fixture.eventsOf("clear").at(-1)).toMatchObject({
+      talkEvent: { type: "output.audio.done" },
+    });
     providerEvent(request, "response.cancelled", { responseId: "answer-response" });
     await interrupted;
     const stopped = fixture.cancel("user");
     expect(fixture.abortController.signal.aborted).toBe(true);
-    expect(fixture.eventsOf("clear").at(-1)?.talkEvent?.type).toBe("turn.cancelled");
+    expect(fixture.eventsOf("clear").at(-1)).toMatchObject({
+      talkEvent: { type: "turn.cancelled" },
+    });
     providerEvent(request, "response.cancelled");
     await stopped;
   });
