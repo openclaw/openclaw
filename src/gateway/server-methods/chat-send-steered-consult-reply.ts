@@ -6,8 +6,11 @@ import {
 } from "../../agents/agent-run-terminal-outcome.js";
 import type { RuntimeMsgContext } from "../../auto-reply/templating.js";
 import { isSilentReplyText } from "../../auto-reply/tokens.js";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { onAgentEventForRun, type AgentEventPayload } from "../../infra/agent-events.js";
 import type { InputProvenance } from "../../sessions/input-provenance.js";
+import { renderClassifiedAssistantRequestFailureCopy } from "../../shared/provider-run-failure-presentation.js";
+import { RUN_FAILURE_FALLBACK_SUMMARY } from "../../shared/run-failure-notice.js";
 import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../talk/agent-consult-tool.js";
 import { buildRealtimeVoiceAgentCancelProviderResult } from "../../talk/agent-run-control-shared.js";
 import { resolveClientVoiceRunBinding } from "../../talk/client-voice-session.js";
@@ -18,6 +21,8 @@ import {
 } from "../talk/relay/operations.js";
 
 export const STEERED_CONSULT_REPLY_TIMEOUT_MS = 90_000;
+export const STEERED_CONSULT_DELIVERY_ERROR =
+  "The voice call didn't accept the reply. Check the conversation for it.";
 
 type SteeredConsultReply =
   | { kind: "text"; text: string }
@@ -152,11 +157,18 @@ function observe(watch: ActiveRunWatch, evt: AgentEventPayload): void {
     settleAll(watch, { kind: "aborted" });
     return;
   }
+  const { errorMessage = RUN_FAILURE_FALLBACK_SUMMARY } = projectPublicLifecycleChatError(
+    data,
+    outcome.error ?? data.error,
+    "speech",
+  );
+  const timeoutMessage =
+    classification === "timeout" && errorMessage === RUN_FAILURE_FALLBACK_SUMMARY
+      ? renderClassifiedAssistantRequestFailureCopy({ reason: "timeout" })
+      : undefined;
   const error: SteeredConsultReply = {
     kind: "error",
-    errorMessage:
-      projectPublicLifecycleChatError(data, outcome.error ?? data.error, "speech").errorMessage ??
-      "OpenClaw run failed",
+    errorMessage: timeoutMessage ?? errorMessage,
   };
   if (isDefinitiveRunLifecycle({ phase: data.phase, data })) {
     settleAll(watch, error);
@@ -227,7 +239,8 @@ function deliver(watch: ActiveRunWatch, rawText: string, openedAt: number, runEn
 }
 
 export type SteeredConsultReplyHandle = {
-  submitReply: (abortSignal: AbortSignal) => Promise<void>;
+  /** Resolves after the provider took the reply, or with a public message if it refused. */
+  submitReply: (abortSignal: AbortSignal) => Promise<string | undefined>;
   cancel: () => void;
 };
 
@@ -257,9 +270,9 @@ export function beginSteeredConsultReply(params: {
       const settled = await reply;
       abortSignal.removeEventListener("abort", cancel);
       if (abortSignal.aborted || settled.kind === "ended") {
-        return;
+        return undefined;
       }
-      submitTalkRealtimeRelayRunResult({
+      const submission = submitTalkRealtimeRelayRunResult({
         connId,
         runId: consultRunId,
         result:
@@ -272,6 +285,16 @@ export function beginSteeredConsultReply(params: {
           ? { spoken: { activeRunId: steeredRunId, text: settled.text } }
           : {}),
       });
+      // A provider may hold the reply while it reconnects; Stop must not wait for that.
+      const accepted = await racePromiseWithAbortSignal(submission, abortSignal).catch(
+        (error: unknown) => {
+          if (abortSignal.aborted) {
+            return true;
+          }
+          throw error;
+        },
+      );
+      return accepted ? undefined : STEERED_CONSULT_DELIVERY_ERROR;
     },
   };
 }

@@ -470,6 +470,22 @@ export function createChatSendDispatchErrorLifecycle(params: {
     }
   };
 
+  /** Fails only this chat run: its input was accepted and the session keeps running. */
+  const publishDeliveryError = (errorMessage: string) => {
+    setGatewayDedupeEntry({
+      dedupe: context.dedupe,
+      key: `chat:${clientRunId}`,
+      session: captureJobSession(),
+      entry: {
+        ts: Date.now(),
+        ok: false,
+        payload: { runId: clientRunId, status: "error", summary: errorMessage },
+        error: errorShape(ErrorCodes.UNAVAILABLE, errorMessage),
+      },
+    });
+    broadcastError({ errorMessage });
+  };
+
   const recordCommittedFailure = async () => {
     if (!suppressLifecycle) {
       await recordInputFailure(userTurnRecorder, params.pendingInput);
@@ -789,6 +805,7 @@ export function createChatSendDispatchErrorLifecycle(params: {
     classifyFailure,
     finalize,
     handleError,
+    publishDeliveryError,
     recordCommittedFailure,
     recordUnstartedFailure,
     settleTerminalPersistence,

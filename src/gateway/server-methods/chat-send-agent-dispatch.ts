@@ -690,7 +690,11 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
         ) {
           await persistGatewayUserTurnTranscriptBestEffort();
           admission.sourceRef.adapter.pendingReplyAfterAdoption = true;
-          await handle.submitReply(activeRunAbort.controller.signal);
+          const deliveryError = await handle.submitReply(activeRunAbort.controller.signal);
+          if (deliveryError && !context.chatRunState.hasAbortMarker(clientRunId)) {
+            dispatchErrorLifecycle.publishDeliveryError(deliveryError);
+            return;
+          }
         } else {
           handle.cancel();
         }

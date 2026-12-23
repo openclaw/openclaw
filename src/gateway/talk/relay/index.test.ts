@@ -1662,12 +1662,11 @@ describe("talk realtime gateway relay", () => {
   ) {
     consultCall(request, "item-steered", "steered-call", "And the photos?");
     await registerRun(session, "steered-call", "run-steered");
-    submitSteeredReply(text, activeRunId);
-    await nextEventLoopTurn();
+    return await submitSteeredReply(text, activeRunId);
   }
 
   function submitSteeredReply(text: string, activeRunId: string) {
-    submitTalkRealtimeRelayRunResult({
+    return submitTalkRealtimeRelayRunResult({
       connId: "conn-1",
       runId: "run-steered",
       result: { result: text },
@@ -1804,7 +1803,7 @@ describe("talk realtime gateway relay", () => {
       expect(hasTalkRealtimeRelayRunCall("conn-1", "run-steered")).toBe(true);
       expect(hasTalkRealtimeRelayRunCall("conn-2", "run-steered")).toBe(false);
 
-      submitSteeredReply("Photos are added.", "run-active");
+      void submitSteeredReply("Photos are added.", "run-active");
       const pending = submitResult(fixture.session, callId, { result: "" });
       acceptance.resolve();
       await pending;
@@ -1847,7 +1846,7 @@ describe("talk realtime gateway relay", () => {
       }
       await registerRun(session, "steered", "run-steered");
       const reply = "a".repeat(length);
-      submitSteeredReply(reply, "run-1");
+      await submitSteeredReply(reply, "run-1");
       await nextEventLoopTurn();
 
       await submitResult(session, "call-1", { result: `${reply}\n\nStorage is fine.` });
@@ -1865,7 +1864,9 @@ describe("talk realtime gateway relay", () => {
     submitToolResult.mockRejectedValueOnce(new Error("offline"));
     const { captured, session } = await createRunRelay({ submitToolResult });
     consultCall(captured.request, "call-1", "call-1", "Check the storage");
-    await speakSteeredReply(session, captured.request, "Photos are added.", "run-1");
+    await expect(
+      speakSteeredReply(session, captured.request, "Photos are added.", "run-1"),
+    ).resolves.toBe(false);
 
     await submitResult(session, "steered-call", { result: "" });
     await submitResult(session, "call-1", { result: "Photos are added." });
@@ -1874,6 +1875,30 @@ describe("talk realtime gateway relay", () => {
       ["steered-call", { result: "" }, undefined],
       ["call-1", { result: "Photos are added." }, undefined],
     ]);
+  });
+
+  it.each([
+    { label: "after a hang-up", end: "hang-up", expected: true },
+    { label: "after a turn cancellation", end: "cancel", expected: true },
+    { label: "after a provider failure closed the call", end: "failure", expected: false },
+  ])("settles a rejected run result $label", async ({ end, expected }) => {
+    const acceptance = createDeferred();
+    const submitToolResult = vi.fn<RealtimeVoiceBridge["submitToolResult"]>();
+    submitToolResult.mockReturnValueOnce(acceptance.promise);
+    const { captured, session } = await createRunRelay({ submitToolResult });
+    const submission = speakSteeredReply(session, captured.request, "Photos are added.", "run-1");
+    await vi.waitFor(() => expect(submitToolResult).toHaveBeenCalledOnce());
+
+    if (end === "hang-up") {
+      void stopRelay(relayTarget(session));
+    } else if (end === "cancel") {
+      void cancelTurn(session, ensureActiveRelayTurnId(session.relaySessionId), "user");
+    } else {
+      captured.request?.onClose?.("error");
+    }
+    acceptance.reject(new Error("offline"));
+
+    await expect(submission).resolves.toBe(expected);
   });
 
   it.each([
@@ -1905,7 +1930,7 @@ describe("talk realtime gateway relay", () => {
     if (cancel === "before") {
       void cancelTurn(session, ensureActiveRelayTurnId(session.relaySessionId), "user");
     }
-    submitSteeredReply("Photos are added.", "run-1");
+    void submitSteeredReply("Photos are added.", "run-1");
     if (cancel === "pending") {
       void cancelTurn(session, ensureActiveRelayTurnId(session.relaySessionId), "user");
     } else if (cancel === "reset") {

@@ -360,14 +360,15 @@ export function hasTalkRealtimeRelayRunCall(connId: string, runId: string): bool
   return relayCallsForRun(connId, runId).length > 0;
 }
 
-export function submitTalkRealtimeRelayRunResult(params: {
+/** Resolves once the provider settled every call; false if a live relay rejected one. */
+export async function submitTalkRealtimeRelayRunResult(params: {
   connId: string;
   runId: string;
   result: unknown;
   spoken?: { activeRunId: string; text: string };
-}): void {
+}): Promise<boolean> {
   const { connId, spoken } = params;
-  for (const { session, callId } of relayCallsForRun(connId, params.runId)) {
+  const submissions = relayCallsForRun(connId, params.runId).map(async ({ session, callId }) => {
     const epoch = session.toolResultEpoch;
     const superseded =
       session.pendingFinalToolResults.has(callId) || session.toolCalls.hasCancelled(callId);
@@ -375,33 +376,36 @@ export function submitTalkRealtimeRelayRunResult(params: {
     const cut =
       isForcedConsultCall(session, callId) &&
       (spoken?.text.length ?? 0) > FORCED_CONSULT_RESULT_MAX_CHARS;
-    const submit = async () => {
+    try {
       await submitTalkRealtimeRelayToolResult({
         relaySessionId: session.id,
         connId,
         callId,
         result: params.result,
       });
-      if (
-        spoken &&
-        !cut &&
-        !superseded &&
-        session.toolResultEpoch === epoch &&
-        session.toolCalls.isAgentCompleted(callId)
-      ) {
-        const replies = (session.spokenSteeredReplies ??= new Map<string, Set<string>>());
-        replies.set(
-          spoken.activeRunId,
-          (replies.get(spoken.activeRunId) ?? new Set<string>()).add(spoken.text),
-        );
-      }
-    };
-    void submit().catch((error: unknown) => {
+    } catch (error) {
       session.context.logGateway.warn(
         `failed to submit steered consult reply to realtime relay: ${formatError(error)}`,
       );
-    });
-  }
+      // A hung-up call or a cancelled turn no longer expects this reply.
+      return session.closing?.reason === "completed" || session.toolResultEpoch !== epoch;
+    }
+    if (
+      spoken &&
+      !cut &&
+      !superseded &&
+      session.toolResultEpoch === epoch &&
+      session.toolCalls.isAgentCompleted(callId)
+    ) {
+      const replies = (session.spokenSteeredReplies ??= new Map<string, Set<string>>());
+      replies.set(
+        spoken.activeRunId,
+        (replies.get(spoken.activeRunId) ?? new Set<string>()).add(spoken.text),
+      );
+    }
+    return true;
+  });
+  return (await Promise.all(submissions)).every(Boolean);
 }
 
 function submitRelayToolResult(params: RelayToolResultParams): void | Promise<void> {

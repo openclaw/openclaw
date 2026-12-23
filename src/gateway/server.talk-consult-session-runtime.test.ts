@@ -21,6 +21,7 @@ import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-co
 import { getReplyFromConfig } from "../auto-reply/reply/get-reply.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import {
@@ -793,6 +794,66 @@ it.each([{ forced: false }, { forced: true }])(
     }
   },
 );
+
+it("ends a steered consult's chat run only after the provider took the reply", async () => {
+  await prepare({});
+  relay = await openRelay();
+  const acceptance = createDeferredCore();
+  relay.submitToolResult.mockReturnValueOnce(acceptance.promise);
+  const active = await startActiveTurn("CLI_FINAL_REPORT");
+  try {
+    const steered = await steerVoiceConsult("STEERED_QUESTION", active.writes);
+    emitText(active.runId, "m2", "STEERED_INTERIM_REPLY");
+    emitActive(active.runId, "tool", { phase: "start", name: "read" });
+    await vi.waitFor(() =>
+      expect(providerResults(steered)).toEqual([{ result: "STEERED_INTERIM_REPLY" }]),
+    );
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50);
+    });
+    expect(chatEvents(steered)).toEqual([]);
+    expect(context.dedupe.get(`chat:${steered}`)?.payload).not.toMatchObject({ status: "ok" });
+
+    acceptance.resolve();
+    await vi.waitFor(() => expect(chatEvents(steered)).toEqual([EMPTY_FINAL]));
+  } finally {
+    await active.finish();
+  }
+});
+
+it("reports a rejected steered reply without failing the session or the active run", async () => {
+  await prepare({});
+  relay = await openRelay();
+  relay.submitToolResult.mockRejectedValueOnce(new Error("PRIVATE_PROVIDER_ERROR"));
+  const active = await startActiveTurn("CLI_FINAL_REPORT");
+  try {
+    const steered = await steerVoiceConsult("STEERED_QUESTION", active.writes);
+    emitText(active.runId, "m2", "STEERED_INTERIM_REPLY");
+    emitActive(active.runId, "tool", { phase: "start", name: "read" });
+    await vi.waitFor(() =>
+      expect(chatEvents(steered)).toEqual([{ state: "error", text: undefined }]),
+    );
+    await vi.waitFor(() =>
+      expect(getRpcSourceForGateway(steered, context.resolveGatewayContext)).toBeUndefined(),
+    );
+    expect(chatEvents(steered)).toHaveLength(1);
+    await expect(rpc("agent.wait", { runId: steered, timeoutMs: 0 })).resolves.toMatchObject({
+      status: "error",
+    });
+    expect(JSON.stringify(vi.mocked(context.broadcast).mock.calls)).not.toContain(
+      "PRIVATE_PROVIDER_ERROR",
+    );
+    expect(loadSessionEntry({ storePath, sessionKey })?.status).not.toBe("failed");
+    expect(
+      getRpcSourceForGateway(active.consultRunId, context.resolveGatewayContext),
+    ).toBeDefined();
+  } finally {
+    await active.finish();
+  }
+  expect(context.dedupe.get(`chat:${active.consultRunId}`)?.payload).toMatchObject({
+    status: "ok",
+  });
+});
 
 it("ends a steered consult without a relay session at once", async () => {
   await prepare({});
