@@ -80,6 +80,7 @@ Each key under `agents.entries` is a stable agent id. Settings here override `ag
 | `tts`              | Object                                                                         | Merged over global `tts`. Set only what differs, such as the voice. See [per-agent voice](/tools/tts#per-agent-voice-overrides).                                  |
 
 A message or session setting wins over the agent's thinking, reasoning, fast mode, and verbose defaults.
+For hidden native sub-agents, see [how spawning sets the session level](#sub-agents-and-other-agents).
 
 ### Identity, workspace, and skills
 
@@ -110,6 +111,27 @@ The `default` key is retired. With several agents, use a binding, an `agentId` s
 
 - A sandboxed session cannot spawn an agent that would run without a sandbox.
 - If you delete an agent, run `openclaw doctor --fix` to remove it from `allowAgents`.
+
+For hidden native sub-agents, `sessions_spawn` takes the first available thinking level in this order.
+
+1. The call's `thinking` argument.
+2. The requesting agent's `subagents.thinking`.
+3. The target agent's `subagents.thinking`.
+4. `agents.defaults.subagents.thinking`.
+5. The caller's selected or configured thinking level.
+
+Even without a `/think` command, the caller can supply a level through
+`agents.entries.<id>.thinkingDefault`, the current model's `params.thinking`
+(on the caller or under `agents.defaults.models`), or `agents.defaults.thinkingDefault`,
+in that order. An automatic model default alone does not carry over.
+
+The selected level becomes a session override. For example, a caller using `/think high`
+can spawn a child at `high` even when the target's `thinkingDefault` is `off`.
+Pass `thinking: "off"` for that spawn, or set `subagents.thinking: "off"`
+on the target if the requester has no `subagents.thinking` setting.
+
+With `visible: true`, pass `thinking` explicitly to set the new session's level.
+The caller's level and `subagents.thinking` do not carry over.
 
 ### Remembered native runtime permission
 
