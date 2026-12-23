@@ -1,4 +1,3 @@
-// Launchd label tests keep lifecycle, handoff, update, and discovery resolution aligned.
 import { describe, expect, it } from "vitest";
 import { resolveLaunchAgentLabel } from "./launchd-label.js";
 

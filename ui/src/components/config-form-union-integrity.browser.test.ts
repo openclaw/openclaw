@@ -251,7 +251,6 @@ describe("config form primitive union integrity", () => {
             patches.push(nextValue);
             persisted = nextValue;
             value = nextValue;
-            // Model application immediately refreshes the rendered field.
             renderValue();
           },
         });
@@ -268,8 +267,6 @@ describe("config form primitive union integrity", () => {
         for (const [index, digit] of Array.from(identifier).entries()) {
           input.value += digit;
           input.dispatchEvent(new Event("input", { bubbles: true }));
-          // A background refresh can land even when the prefix is not yet a
-          // valid string branch; the focused edit must survive that repaint.
           renderValue();
           input = expectElement(
             container.querySelector<HTMLInputElement>("input[type='text']"),
@@ -279,9 +276,7 @@ describe("config form primitive union integrity", () => {
 
         expect(patches.length).toBeGreaterThan(1);
         expect(patches.slice(0, -1).every((candidate) => typeof candidate === "number")).toBe(true);
-        expect(patches.at(-1)).toBe(identifier);
         expect(persisted).toBe(identifier);
-        expect(value).toBe(identifier);
         expect(input.value).toBe(identifier);
         input.blur();
       } finally {

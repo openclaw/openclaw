@@ -64,7 +64,6 @@ export function parseAgentCommandModelRef(
   if (!parsed || !allowsPluginModelNormalization({ cfg, ...parsed })) {
     return parsed ?? null;
   }
-  // Parsing already applied manifest aliases; the runtime hook only refines that identity.
   return {
     provider: parsed.provider,
     model:

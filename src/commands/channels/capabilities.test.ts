@@ -359,6 +359,7 @@ describe("channelsCapabilitiesCommand", () => {
       rawChannel: "slack",
       agentId: "ops",
       allowInstall: true,
+      json: false,
     });
     expect(installArgs.cfg).toEqual(sourceConfig);
 
@@ -385,4 +386,40 @@ describe("channelsCapabilitiesCommand", () => {
     );
     expectReport("Probe: linked", "Team: team");
   });
+
+  it.each([
+    { label: "JSON", options: { channel: "telegram", json: true }, expectedJson: true },
+    { label: "headless", options: { channel: "telegram" }, expectedJson: false },
+  ])(
+    "keeps missing explicit channel installation out of $label output",
+    async ({ options, expectedJson }) => {
+      mocks.resolveInstallableChannelPlugin.mockResolvedValue({
+        cfg: { channels: {} },
+        channelId: "telegram",
+        catalogEntry: { id: "telegram" },
+        plugin: undefined,
+        configChanged: false,
+      });
+      const message =
+        'Channel plugin "telegram" is not installed. Run openclaw channels add --channel telegram first.';
+      const failure = channelsCapabilitiesCommand(options, runtime);
+
+      await expect(failure).rejects.toBeInstanceOf(ExpectedCliError);
+      await expect(failure).rejects.toMatchObject({
+        message,
+        humanOutput: message,
+        machineOutput: message,
+      });
+      expect(mocks.resolveInstallableChannelPlugin).toHaveBeenCalledWith(
+        expect.objectContaining({
+          rawChannel: "telegram",
+          allowInstall: true,
+          json: expectedJson,
+        }),
+      );
+      expect(logs).toStrictEqual([]);
+      expect(errors).toStrictEqual([]);
+      expect(mocks.replaceConfigFile).not.toHaveBeenCalled();
+    },
+  );
 });

@@ -9,6 +9,7 @@ import { materializeSkill } from "../../skills/loading/skill-materializer.js";
 import type { SkillSnapshot } from "../../skills/types.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { hasModelFallbackStop } from "../failover-error.js";
 import { createAgentCleanupScope } from "../run-cleanup-timeout.js";
 import {
@@ -159,14 +160,10 @@ describe("generic plugin-owned live session registry", () => {
   it.each([{ agentAccountId: "telegram-account" }, { authProfileId: "different-profile" }])(
     "retires one conversation's conflicting process before replacement: %j",
     async (scope) => {
-      const entered = createDeferred();
-      const held = createDeferred();
+      const enteredGate = createEnteredGate();
       const original = await registeredOwner({
         ...scope,
-        cleanup: async () => {
-          entered.resolve();
-          await held.promise;
-        },
+        cleanup: enteredGate.wait,
       });
       const next = await createOwner({ sessionId: original.sessionId });
 
@@ -176,10 +173,10 @@ describe("generic plugin-owned live session registry", () => {
         expect(next.capability.fingerprint).not.toBe(original.session.fingerprint);
         expect(() => next.capability.activate(original.session)).toThrow("admitted run");
         restarting = next.capability.restart();
-        await entered.promise;
+        await enteredGate.entered;
         expect(() => next.register()).toThrow("cleanup has not settled");
       } finally {
-        held.resolve();
+        enteredGate.release();
         await restarting;
       }
       next.register();
@@ -270,14 +267,10 @@ describe("generic plugin-owned live session registry", () => {
   it.each(["current", "signal"] as const)(
     "honors cancellation after cross-route process cleanup (%s)",
     async (revoked) => {
-      const entered = createDeferred();
-      const held = createDeferred();
+      const enteredGate = createEnteredGate();
       const owner = await registeredOwner({
         agentAccountId: "telegram-account",
-        cleanup: async () => {
-          entered.resolve();
-          await held.promise;
-        },
+        cleanup: enteredGate.wait,
       });
       const restarting = await createOwner({ sessionId: owner.sessionId });
       const run = restarting.capability.restart();
@@ -286,13 +279,13 @@ describe("generic plugin-owned live session registry", () => {
         (error: unknown) => error,
       );
       try {
-        await entered.promise;
+        await enteredGate.entered;
         expect(() => restarting.register()).toThrow("cleanup has not settled");
         if (revoked === "signal") {
           restarting.controller.abort();
         }
       } finally {
-        held.resolve();
+        enteredGate.release();
       }
       expect(await observed).toEqual(
         revoked === "signal" ? expect.objectContaining({ name: "AbortError" }) : "restarted",
@@ -558,7 +551,6 @@ describe("generic plugin-owned live session registry", () => {
       expect(fails ? rejected : completed).toHaveBeenCalledOnce();
       if (fails) {
         expect(rejected).toHaveBeenCalledWith(failure);
-        // The joined turn saw the failure; a later turn can start a replacement.
         await restartCliLiveSession(successor.context);
         successor.register();
         expect(successor.capability.current()).toBe(successor.session);

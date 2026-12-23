@@ -33,7 +33,6 @@ export type PostgresGatewayRecovery = {
   lease: RecoveryLease | null;
 };
 
-/** Lease inspection can outlive an application schema; destructive recovery cannot. */
 export function assertPostgresGatewayRecoveryMutationSupported(
   recovery: PostgresGatewayRecovery,
 ): void {

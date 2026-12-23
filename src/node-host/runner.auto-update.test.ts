@@ -1,9 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { fingerprint } from "../../packages/openclaw-id-protocol/src/index.js";
+import { buildWorld } from "../../packages/openclaw-id-protocol/src/testing/world.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { VERSION } from "../version.js";
 import type { PreparedNodeRuntimeUpdate } from "./auto-update-install.js";
 import "./auto-update.js";
+import * as nodeTunnel from "./openclaw-id-transport.js";
 import {
   expectCalls,
   mocks,
@@ -202,6 +205,111 @@ describe("node runner auto-update handoff", () => {
       );
     },
   );
+
+  it("checks for a release again when the Gateway reconnects", async () => {
+    updateMocks.discover.mockResolvedValueOnce({ version: VERSION });
+    await withRunningNodeHost({}, async () => {
+      receiveHello(undefined, 1);
+      await expectCalls(updateMocks.discover);
+      await updateMocks.discover.mock.results[0]?.value;
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+      expect(updateMocks.prepare).not.toHaveBeenCalled();
+
+      receiveHello(undefined, 1);
+      await vi.waitFor(() => expect(updateMocks.prepare).toHaveBeenCalledOnce());
+      expect(updateMocks.discover).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it("updates a node whose protocol the Gateway refuses", async () => {
+    await withRunningNodeHost({}, async () => {
+      mocks.capturedGatewayClientOptions[0]?.onReconnectPaused?.({
+        code: 1002,
+        reason: "protocol mismatch",
+        detailCode: "PROTOCOL_MISMATCH",
+      });
+      await vi.waitFor(() =>
+        expect(updateMocks.send).toHaveBeenCalledWith(
+          expect.objectContaining({ type: "openclaw.node.restart", version: candidate.version }),
+          expect.any(Function),
+        ),
+      );
+      expect(updateMocks.send.mock.calls.map(([message]) => message)).not.toContainEqual(
+        expect.objectContaining({ type: "openclaw.node.ready" }),
+      );
+    });
+  });
+
+  it("resumes a joined OpenClaw ID node instead of joining again after a refused protocol", async () => {
+    const world = await buildWorld();
+    const tunnel = vi.spyOn(nodeTunnel, "startNodeTunnelTransport").mockResolvedValue({
+      url: "ws://127.0.0.1:12345/fixture",
+      peerKey: "iroh:fixture",
+      formatDiagnostic: (message: string) => message,
+      close: async () => {},
+    });
+    onTestFinished(() => tunnel.mockRestore());
+    const gatewayTarget = {
+      kind: "openclaw-id" as const,
+      openclawId: {
+        hostname: world.binding.body.hostname,
+        relayUrl: "https://relay.example/",
+        discoveryUrl: "https://discovery.example",
+        pin: {
+          claw_id: world.binding.body.claw_id,
+          root_fp: await fingerprint(world.rootPub),
+          binding_seq: 1,
+        },
+        evidence: { root_pub: world.rootPub, binding: world.binding },
+      },
+    };
+    await withRunningNodeHost({ gatewayTarget }, async () => {
+      mocks.capturedGatewayClientOptions[0]?.onReconnectPaused?.({
+        code: 1002,
+        reason: "protocol mismatch",
+        detailCode: "PROTOCOL_MISMATCH",
+      });
+      await vi.waitFor(() =>
+        expect(updateMocks.send).toHaveBeenCalledWith(
+          expect.objectContaining({ type: "openclaw.node.restart" }),
+          expect.any(Function),
+        ),
+      );
+      const messages = updateMocks.send.mock.calls.map(([message]) => message);
+      expect(messages[0]).toEqual({
+        type: "openclaw.node.restart-args",
+        argv: expect.arrayContaining(["node", "run", "--node-id"]),
+      });
+      expect(messages[0]).not.toEqual(
+        expect.objectContaining({ argv: expect.arrayContaining(["--host"]) }),
+      );
+    });
+  });
+
+  it("waits when the Gateway refuses a node whose connect target is used up", async () => {
+    await withRunningNodeHost({ targetConsumed: true }, async () => {
+      const refuse = () =>
+        mocks.capturedGatewayClientOptions[0]?.onReconnectPaused?.({
+          code: 1002,
+          reason: "protocol mismatch",
+          detailCode: "PROTOCOL_MISMATCH",
+        });
+      const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+      onTestFinished(() => stderr.mockRestore());
+      refuse();
+      expect(stderr).toHaveBeenCalledWith(expect.stringContaining("waiting for operator action"));
+      expect(updateMocks.send).not.toHaveBeenCalled();
+
+      receiveHello(undefined, 1);
+      await expectCalls(updateMocks.discover);
+      refuse();
+      expect(stderr).toHaveBeenCalledWith(
+        expect.stringContaining("checking for a compatible release"),
+      );
+    });
+  });
 
   it("does not schedule updates for service enrollment", async () => {
     await withRunningNodeHost({ stopAfterFirstConnect: true }, async ({ running, stop }) => {

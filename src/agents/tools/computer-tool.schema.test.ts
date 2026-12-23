@@ -87,8 +87,6 @@ function expectUnavailable(
   expect(result.content[0]).toEqual({ type: "text", text: JSON.stringify(refusal) });
 }
 
-// Frozen from v2026.9.4 src/plugins/computer-use-contract.ts, including actionObject fields.
-// Keep independent of the current schema so mixed-version regressions remain visible.
 const releasedWindowStateSchema = Type.Object(
   {
     action: Type.Enum(["get_window_state"], { type: "string" }),
@@ -449,7 +447,7 @@ describe("createComputerTool v2 execution", () => {
   );
 
   it("maps browser observations and opaque refs through the public tool", async () => {
-    useActions(["get_browser_state", "browser_pointer", "browser_type"]);
+    useActions(["screenshot", "get_browser_state", "browser_pointer", "browser_type"]);
     mockComputerAct((params) => ({
       payload:
         params?.action === "get_browser_state"
@@ -490,10 +488,33 @@ describe("createComputerTool v2 execution", () => {
       elementRef: "element-1",
       destinationElementRef: "element-2",
     });
+
+    // A delivered desktop frame must not become the frame for browser CSS coordinates.
+    await tool.execute("desktop", { action: "screenshot" });
+    await tool.execute("drag-browser-coordinates", {
+      action: "browser_pointer",
+      ...refs,
+      observationId: "browser-observation-1",
+      pointerAction: "drag",
+      inputRoute: "trusted",
+      coordinate: [12, 34],
+      destinationCoordinate: [56, 78],
+    });
+    expect(readLastComputerActParams("browser_pointer")).toEqual({
+      action: "browser_pointer",
+      ...refs,
+      observationId: "browser-observation-1",
+      pointerAction: "drag",
+      inputRoute: "trusted",
+      x: 12,
+      y: 34,
+      toX: 56,
+      toY: 78,
+    });
   });
 
   it("routes current element refs without coordinates and rejects stale semantic refs before dispatch", async () => {
-    useActions(["get_window_state", "left_click", "set_value"]);
+    useActions(["screenshot", "get_window_state", "left_click", "set_value"]);
     mockComputerAct((params) => ({
       payload:
         params?.action === "get_window_state"
@@ -514,6 +535,22 @@ describe("createComputerTool v2 execution", () => {
       screenIndex: 0,
       refWidth: EFFECTIVE_REF_WIDTH,
       ...refs,
+    });
+    await tool.execute("desktop", { action: "screenshot" });
+    await tool.execute("coordinates", {
+      action: "left_click",
+      windowRef: refs.windowRef,
+      observationId: refs.observationId,
+      coordinate: [12, 34],
+    });
+    expect(readLastComputerActParams("left_click")).toEqual({
+      action: "left_click",
+      screenIndex: 0,
+      refWidth: EFFECTIVE_REF_WIDTH,
+      windowRef: refs.windowRef,
+      observationId: refs.observationId,
+      x: 12,
+      y: 34,
     });
     for (const value of ["  hello\t\n", " \t\n", ""]) {
       await tool.execute("observe", { action: "get_window_state", windowRef: refs.windowRef });
@@ -658,7 +695,6 @@ describe("createComputerTool schema", () => {
     expect(tool.description).not.toContain("the Gateway desktop");
     const prefix = definition(tool);
 
-    // Omitting the selector still resolves the sole paired desktop end to end.
     const screenshot = await tool.execute("paired", { action: "screenshot" });
     expect(screenshot.details).toMatchObject({ node: "mac-1" });
     expect(definition(tool)).toBe(prefix);

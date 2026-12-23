@@ -146,7 +146,6 @@ describe("SQLite active transcript event projection", () => {
       const pool = await import("./session-transcript-reconcile-pool.js");
       const runOperation = pool.runSessionTranscriptReconcileOperation;
       const operationSpy = vi.spyOn(pool, "runSessionTranscriptReconcileOperation");
-      // Observe dirty state before the real deferred owner can claim the projection.
       operationSpy.mockImplementationOnce((run, owner, operationSignal) =>
         runOperation(
           async (operation) => {
@@ -342,7 +341,6 @@ describe("SQLite active transcript event projection", () => {
         idempotencyKey: "later:user",
       }),
     ]);
-    // An upgraded transcript keeps its original rows until a payload write.
     runOpenClawAgentWriteTransaction(
       (database) => clearHistoryNavigation(database, scope.sessionId),
       { agentId: scope.agentId, env: scope.env },
@@ -413,6 +411,10 @@ describe("SQLite active transcript event projection", () => {
     const reads = observeSqliteReadSql(requireNodeSqlite().StatementSync.prototype);
     try {
       const page = readTailPage(scope, options);
+      expect(eventIds(page.events)).toEqual(["small"]);
+      expect(
+        reads.queries.some((query) => query.includes('from "transcript_events" as "event"')),
+      ).toBe(false);
       const withoutOmissionCheck = reads.queries.length;
       reads.queries.length = 0;
       expect(
@@ -441,6 +443,10 @@ describe("SQLite active transcript event projection", () => {
     expect(
       readTailPage(scope, { ...options, oversizedMessageCheck: { roles: ["user"] } }),
     ).toMatchObject({ hasOversizedMessages: false });
+    expect(eventIds(readTailPage(scope, { ...options, maxBytes: 20_000 }).events)).toEqual([
+      "small",
+      "oversized",
+    ]);
     expect(
       readTailPage(scope, {
         ...options,
@@ -448,6 +454,58 @@ describe("SQLite active transcript event projection", () => {
         oversizedMessageCheck: { roles: ["assistant"], includeEarlier: true },
       }),
     ).toMatchObject({ hasOversizedMessages: true, scannedMessages: 0 });
+  });
+
+  it("bounds recent usage by active ancestry when a side branch was written out of order", async () => {
+    await persistMessages([makeMessage("old", null, "assistant", "old")]);
+    const compact = (id: string, parentId: string) => ({
+      type: "compaction" as const,
+      id,
+      parentId,
+      timestamp: "2026-07-22T00:01:00.000Z",
+      summary: "summary",
+      firstKeptEntryId: parentId,
+      tokensBefore: 10,
+    });
+    runOpenClawAgentWriteTransaction((db) => {
+      appendTranscriptEventsInTransaction(db, scope, [
+        {
+          type: "message",
+          id: "after",
+          parentId: "last",
+          appendMode: "side",
+          message: { role: "assistant", content: "after" },
+        },
+        { ...compact("last", "middle"), appendMode: "side" },
+        {
+          type: "message",
+          id: "middle",
+          parentId: "first",
+          appendMode: "side",
+          message: { role: "assistant", content: "middle" },
+        },
+        compact("first", "old"),
+        { type: "leaf", id: "pick", parentId: "first", targetId: "after" },
+        { ...compact("inactive", "old"), appendMode: "side" },
+      ]);
+    }, agentOptions());
+    await reconcile();
+    expect(eventIds(readRecent(10, 10, 1024).events)).toEqual(["old", "middle", "after"]);
+    const recent = () =>
+      readRecentSessionTranscriptMessageEvents(scope, {
+        maxMessages: 10,
+        maxLines: 10,
+        maxBytes: 1024,
+        sinceUsageBoundary: true,
+      });
+    expect(eventIds(recent().events)).toEqual(["after"]);
+
+    // An imported prefix may lack identities. The most recent active boundary
+    // still wins when the older one has an index row and the newer one does not.
+    sessionSql("DELETE FROM transcript_event_identities WHERE session_id = ? AND seq <= 3").run(
+      scope.sessionId,
+    );
+    expect(eventIds(recent().events)).toEqual(["after"]);
   });
 
   it("projects reset kept-tail positions and invalidates the window after a branch change", async () => {
@@ -682,7 +740,6 @@ describe("SQLite active transcript event projection", () => {
         eventJson: JSON.stringify({ id: scope.sessionId, type: "session", version: 3 }),
         createdAt: 0,
       });
-      // Cardinality and parent links drive this bound; keep unrelated payload bytes minimal.
       for (let index = 1; index <= 100_000; index += 1) {
         const eventId = `m${index}`;
         const parentId = index === 1 ? null : `m${index - 1}`;
@@ -699,7 +756,6 @@ describe("SQLite active transcript event projection", () => {
       ).run(scope.sessionId);
     });
 
-    // Parse sentinel: any accidental full materialization fails before reaching the bounded tail.
     sessionSql(
       "UPDATE transcript_events SET event_json = '{' WHERE session_id = ? AND seq = 1",
     ).run(scope.sessionId);

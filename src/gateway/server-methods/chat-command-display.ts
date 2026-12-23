@@ -2,7 +2,6 @@ import { prepareCommandTranscriptReply } from "../../config/sessions/command-tra
 import { projectAssistantDisplayContent } from "../../shared/assistant-display-content.js";
 import { PRIVATE_COMMAND_DISPLAY_FIELD } from "../../shared/private-command-display.js";
 
-/** Project command output once, before it reaches either transcript or shared chat delivery. */
 export function redactChatCommandContent(
   content: readonly Record<string, unknown>[] | undefined,
   commandText: string,

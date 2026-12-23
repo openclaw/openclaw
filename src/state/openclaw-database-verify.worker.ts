@@ -36,7 +36,6 @@ export async function verifyOpenClawDatabase(target: {
         integrity.assertSqliteIntegrity(reader, target.label, { check: target.check });
         reader.exec("ROLLBACK;");
       } catch (error) {
-        // Preserve the check's classification if the source reader also fails to close.
         result = failed(error);
       }
     });
@@ -48,7 +47,6 @@ export async function verifyOpenClawDatabase(target: {
   return result;
 }
 
-// Synchronous admission waits for native close without opening a source reader in its process.
 if (process.argv[2] === "--openclaw-database-verify-sync" && process.argv[3]) {
   const pathname = process.argv[3];
   void verifyOpenClawDatabase({ path: pathname, label: pathname, check: "full" })

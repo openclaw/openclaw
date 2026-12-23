@@ -123,7 +123,6 @@ suite.define(() => {
       expect.soft(updateDescribes).toBe(0);
       expect(await tasks.count()).toBe(4);
 
-      // Details owns the complete child roster, including later launches.
       const added = childRow(4, "Worker 5, unrelated launch", 13);
       children = [...children, added];
       const beforeMember = (await gateway.getRequests("sessions.describe")).length;

@@ -10,7 +10,6 @@ import {
 const declarationKey = "openclaw.test.postgresPoolRoots";
 const rootChannel = "openclaw.postgres.pool.self-root";
 const inherited: unknown = getEnvironmentData(declarationKey);
-// jsdom supplies different constructors; native brands preserve the shared registry.
 if (
   inherited !== undefined &&
   (!isInt32Array(inherited) || !isSharedArrayBuffer(inherited.buffer))
@@ -20,8 +19,6 @@ if (
 const declarations = inherited ?? new Int32Array(new SharedArrayBuffer(65_536 * 4));
 setEnvironmentData(declarationKey, declarations);
 
-// The config creates this shared registry before Vitest starts its native threads.
-// Forks create their own registry, which their native fixture children inherit.
 export function declarePostgresTestRoot(id = threadId): void {
   if (id === 0) {
     return;
@@ -59,7 +56,6 @@ export function installPostgresTestRootGuard(): void {
     return;
   }
   const broadcast = new BroadcastChannel(rootChannel);
-  // Keep listening through worker retirement; late undeclared events still fail Vitest.
   broadcast.unref();
   broadcast.addEventListener("message", ({ data }) =>
     assertDeclaredPostgresTestRoot(data as { threadId: number; owner: string }),
@@ -68,6 +64,5 @@ export function installPostgresTestRootGuard(): void {
   diagnostic.subscribe((event) =>
     assertDeclaredPostgresTestRoot(event as { threadId: number; owner: string }),
   );
-  // Bun's channel registry holds weak references, including subscribed channels.
   shared[guardKey] = { broadcast, diagnostic };
 }

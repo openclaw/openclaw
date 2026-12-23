@@ -17,7 +17,6 @@ suite.define(() => {
       { viewport: { width: 1280, height: 900 }, colorScheme: "light", acceptDownloads: false },
       async ({ page }) => {
         const sessionKey = "agent:main:dashboard:widget-download";
-        // Older stored documents have no snapshot bridge, so the real exporter times out.
         const html =
           "<!doctype html><title>Weekly check-in</title><h2>Weekly check-in</h2><p>Three decisions ready for review.</p>";
         const gateway = await installMockGateway(page, {

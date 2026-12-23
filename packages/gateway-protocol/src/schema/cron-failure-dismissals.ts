@@ -13,8 +13,6 @@ export function cronFailureTimestamp(job: {
   const state = job.state;
   const disabledAtMs = state?.autoDisabled?.atMs;
   if ((state?.lastRunStatus ?? state?.lastStatus) === "error") {
-    // One row acknowledges both failure causes. Older failures without a
-    // run timestamp keep a stable identity across schedule edits.
     return Math.max(state?.lastRunAtMs ?? 0, disabledAtMs ?? 0);
   }
   return disabledAtMs;

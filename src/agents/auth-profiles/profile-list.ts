@@ -2,7 +2,6 @@ import { uniqueStrings } from "@openclaw/normalization-core/string-normalization
 import { resolveProviderIdForAuth } from "../provider-auth-aliases.js";
 import type { AuthProfileStore } from "./types.js";
 
-/** Deduplicates profile ids while preserving first-seen order. */
 export const dedupeProfileIds: (profileIds: string[]) => string[] = uniqueStrings;
 
 export function listProfilesForProvider(store: AuthProfileStore, provider: string): string[] {

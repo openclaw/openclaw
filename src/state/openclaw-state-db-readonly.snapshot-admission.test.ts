@@ -72,7 +72,6 @@ vi.mock("../infra/sqlite-snapshot-source.js", async (importOriginal) => ({
 }));
 vi.mock("../infra/sqlite-readonly-location-cleanup.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/sqlite-readonly-location-cleanup.js")>()),
-  // Preparation is mocked; this fixture has no private directory to retain.
   retainSnapshotTempDirectory: () => () => {},
 }));
 
@@ -85,6 +84,7 @@ vi.mock("./openclaw-state-read-worker.js", () =>
   createReadWorkerFixture(mocks.read, async () => {}),
 );
 
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { isStateDatabaseReadAdmissionInvalidatedError as isInvalidated } from "./openclaw-state-db-async-lifecycle.js";
 import {
   executeExistingOpenClawStateRead as readExisting,
@@ -367,13 +367,9 @@ it("rechecks source admission after lazy materialization and cleans rejected byt
 it("joins lazy preparation close after caller cancellation", async () => {
   const caller = new AsyncWorkScope();
   const started = createDeferredCore();
-  const closing = createDeferredCore();
-  const finishClose = createDeferredCore();
+  const closingGate = createEnteredGate();
   const cancelled = new Error("caller cancelled lazy preparation");
-  mocks.closePreparation.mockImplementation(async () => {
-    closing.resolve();
-    await finishClose.promise;
-  });
+  mocks.closePreparation.mockImplementation(closingGate.wait);
   mocks.start.mockImplementation((_pathname, value) => {
     const { signal } = value as { signal: AbortSignal };
     const retained = preparation(() => {
@@ -402,10 +398,10 @@ it("joins lazy preparation close after caller cancellation", async () => {
   await started.promise;
   caller.beginClose(cancelled);
   try {
-    await closing.promise;
+    await closingGate.entered;
     expect(settled).toBe(false);
   } finally {
-    finishClose.resolve();
+    closingGate.release();
   }
   expect(await result).toEqual({ error: cancelled });
   await caller.drain();
@@ -598,7 +594,6 @@ it.each([false, true])(
   },
 );
 
-// Escaped continuations retain ALS, but admission ends before private bytes are removed.
 async function expectRetiredAdmission() {
   const attempts = {
     fork: () => forkSnapshot(options),

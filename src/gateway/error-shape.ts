@@ -1,6 +1,7 @@
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
 import { renderStorageFailureSummary } from "../agents/failover/assistant-request-failure-copy.js";
+import { isFailoverError } from "../agents/failover/error.js";
 import { isSandboxProvisioningError } from "../agents/sandbox/provisioning-error.js";
 import { ConfigReadOnlyError } from "../config/config-write-guard.js";
 import { copyErrorDiagnostic } from "../infra/error-diagnostics.js";
@@ -18,7 +19,24 @@ import {
 } from "../state/agent-database-admission.js";
 import { IncognitoSessionEndedError } from "../state/incognito-session-error.js";
 
-/** Preserve typed refusals while allowing each surface's existing error message. */
+function readProviderAuthoredDisplayMessage(candidates: unknown[]): string | undefined {
+  for (const candidate of candidates) {
+    if (!isFailoverError(candidate)) {
+      continue;
+    }
+    // The first FailoverError owns the presentation decision (PR #209947): an unmarked
+    // fallback summary keeps the whole-chain failure instead of a nested leg's copy.
+    if (
+      candidate.providerAuthoredUserMessage === true &&
+      typeof candidate.userMessage === "string"
+    ) {
+      return candidate.userMessage.trim() || undefined;
+    }
+    return undefined;
+  }
+  return undefined;
+}
+
 export function errorShapeFromError(
   code: Parameters<typeof errorShape>[0],
   error: unknown,
@@ -75,14 +93,14 @@ export function errorShapeFromError(
                 ? `StateDatabaseAccessError: ${held instanceof StateDatabaseAdmissionPendingError ? "Schema lock" : "Offline maintenance"} (holder PID ${held.holderPid}). Wait for it to finish before trying again.`
                 : isSandboxProvisioningError(error)
                   ? formatErrorMessageWithCode(error)
-                  : (message ?? formatErrorMessageWithCode(error)),
+                  : (message ??
+                    readProviderAuthoredDisplayMessage(candidates) ??
+                    formatErrorMessageWithCode(error)),
               metadata,
             );
   if (outcomeUnknown) {
     shape.retryable = false;
   }
-  // Native in-process callers need the original typed failure; it must never
-  // become part of the wire response or serialized dedupe payload.
   if (error instanceof Error) {
     Object.defineProperty(shape, "cause", { value: error });
   }

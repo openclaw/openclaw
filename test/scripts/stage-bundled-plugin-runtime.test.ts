@@ -1,4 +1,3 @@
-// Stage Bundled Plugin Runtime tests cover stage bundled plugin runtime script behavior.
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";

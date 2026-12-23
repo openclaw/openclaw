@@ -38,6 +38,7 @@ type RegisterApnsParams = {
   environment?: unknown;
   expectedPairingGeneration?: string;
   assertCurrent?: () => void;
+  admitCandidate?: (registration: ApnsRegistration) => void;
   baseDir?: string;
 } & (
   | { transport?: "direct"; token: string }
@@ -333,6 +334,7 @@ export async function registerApnsRegistration(
           }
           context.admission.assertCurrent();
           assertCurrent?.();
+          params.admitCandidate?.(candidate);
           grant();
         }),
       }),
@@ -342,6 +344,31 @@ export async function registerApnsRegistration(
     throw new ApnsRegistrationPairingChangedError();
   }
   return result.registration;
+}
+
+const relaySources = new WeakMap<
+  ApnsRegistration,
+  {
+    stateDir: string;
+    databasePath: string;
+    isCurrent: () => boolean;
+  }
+>();
+export function apnsRelayReadSource(registration: ApnsRegistration) {
+  return relaySources.get(registration);
+}
+function bindRelayRead(
+  registration: ApnsRegistration | null,
+  context: ReturnType<typeof captureOpenClawStateWorkerContext>,
+) {
+  if (registration?.transport === "relay") {
+    const { admission, environment } = context;
+    relaySources.set(registration, {
+      stateDir: environment.OPENCLAW_STATE_DIR,
+      databasePath: admission.databasePath,
+      isCurrent: admission.isCurrent,
+    });
+  }
 }
 
 export async function loadApnsRegistration(
@@ -354,10 +381,12 @@ export async function loadApnsRegistration(
   }
   const context = captureOpenClawStateWorkerContext(apnsStateDatabaseOptions(baseDir));
   const { executeOpenClawStateWorker } = await import("../state/openclaw-state-worker-store.js");
-  return executeOpenClawStateWorker(context, {
+  const registration = await executeOpenClawStateWorker(context, {
     type: "apns.registration.read",
     input: normalizedNodeId,
   });
+  bindRelayRead(registration, context);
+  return registration;
 }
 
 export function readApnsRegistrationFromDatabase(
@@ -374,7 +403,6 @@ export function readApnsRegistrationFromDatabase(
   return row ? apnsRegistrationFromRow(row) : null;
 }
 
-/** Loads normalized APNs registrations for the requested node ids, preserving request order. */
 export async function loadApnsRegistrations(
   nodeIds: readonly string[],
   baseDir?: string,
@@ -397,11 +425,11 @@ export async function loadApnsRegistrations(
   });
   return normalizedByInput.flatMap(({ nodeId, normalizedNodeId }) => {
     const registration = registrations.get(normalizedNodeId);
+    bindRelayRead(registration ?? null, context);
     return registration ? [{ nodeId, registration }] : [];
   });
 }
 
-/** Decode each bounded query before advancing to the next requested chunk. */
 export function readApnsRegistrationsFromDatabase(
   db: OpenClawStateDatabase["db"],
   uniqueNodeIds: readonly string[],
@@ -431,7 +459,6 @@ export function readApnsRegistrationsFromDatabase(
   return registrations;
 }
 
-/** Clears a registration only if storage still contains the caller's observed value. */
 export async function clearApnsRegistrationIfCurrent(params: {
   nodeId: string;
   registration: ApnsRegistration;

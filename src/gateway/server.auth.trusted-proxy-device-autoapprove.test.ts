@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { afterAll, afterEach, assert, beforeEach, describe, expect, test, vi } from "vitest";
 import { WebSocket } from "ws";
 import { buildDeviceAuthPayloadV3 } from "../../packages/gateway-client/src/device-auth.js";
 import {
@@ -39,6 +40,7 @@ import { ensureCanonicalUserProfileForEmail } from "../state/user-profile-writes
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { captureGatewayAuthPolicy } from "./auth-policy.js";
 import { CONTROL_UI_OPERATOR_SCOPES } from "./control-ui-bootstrap-contract.js";
+import { verifyHttpOperatorDeviceToken } from "./http-operator-device-token.js";
 import { useAuthIdentityFixture } from "./server.auth.identity-fixture.test-support.js";
 import {
   BROWSER_ORIGIN,
@@ -103,7 +105,6 @@ async function closeSharedProxyGateway(): Promise<void> {
 }
 
 async function sharedProxyPort() {
-  // Authentication is fixed; each handshake reads the case's current auto-approval policy.
   sharedProxyGateway ??= await createGatewaySuiteHarness();
   return sharedProxyGateway.port;
 }
@@ -500,10 +501,15 @@ describe("trusted-proxy operator device auto-approval", () => {
     await expectApprovedScopes(requestedIdentity.deviceId, READ);
   });
 
-  test("auto-approves same-key scope upgrades on existing devices", async () => {
+  test("issues a usable native HTTP credential and auto-approves a same-key scope upgrade", async () => {
     const client = NATIVE_UI_CLIENT;
     const { identityPath, identity } = await prepareAutoApproval(READ_WRITE);
-    await expectConnected(connectSharedUi(identityPath, { client, scopes: READ }));
+    const connected = await connectSharedUi(identityPath, { client, scopes: READ });
+    const token = asOptionalRecord(connected.payload?.auth)?.deviceToken;
+    assert(typeof token === "string", "Expected a device token from native sign-in");
+    expect(
+      await verifyHttpOperatorDeviceToken(token, undefined, READ, "operator@example.com"),
+    ).toMatchObject({ scopes: READ });
     await expectConnected(connectSharedUi(identityPath, { client, scopes: READ_WRITE }));
 
     expect(await pendingFor(identity.deviceId)).toHaveLength(0);
@@ -606,7 +612,6 @@ describe("trusted-proxy operator device auto-approval", () => {
     ).toEqual([]);
   });
 
-  // OCF-495 restores revoked access only on the OpenClaw ID lane.
   test("keeps a revoked token's same-access reconnect on the owner approval path", async () => {
     const { identityPath, identity } = await prepareAutoApproval(READ_WRITE);
     await expectConnected(connectSharedUi(identityPath, { scopes: READ_WRITE }));
@@ -627,7 +632,6 @@ describe("trusted-proxy operator device auto-approval", () => {
     });
 
     await expectConnected(connectSharedUi(identityPath, { scopes: READ }));
-    // A valid signature from a foreign key must not inherit the paired deviceId's authority.
     await withBrowserWs(await sharedProxyPort(), trustedProxyHeaders(), async (ws) => {
       const response = await connectReq(ws, {
         skipDefaultAuth: true,
@@ -899,7 +903,6 @@ describe("trusted-proxy narrowToDeviceGrant", () => {
   };
   const TUI_SCOPES = ["operator.admin", "operator.read", "operator.write", "operator.approvals"];
 
-  // An administrator approved this device for session scopes only, as for a team guest.
   async function approveSessionOnlyDevice(
     client: ConnectParams["client"],
     narrow: boolean,

@@ -7,8 +7,10 @@ import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { createAssistantMessageEventStream, type Model } from "openclaw/plugin-sdk/llm";
 import type {
   OpenClawPluginApi,
+  OpenClawPluginService,
   ProviderWrapStreamFnContext,
 } from "openclaw/plugin-sdk/plugin-entry";
+import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { createCapturedPluginRegistration } from "openclaw/plugin-sdk/plugin-test-runtime";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import {
@@ -17,6 +19,7 @@ import {
 } from "openclaw/plugin-sdk/provider-transport-runtime";
 import { useAutoCleanupTempDirTracker, withServer } from "openclaw/plugin-sdk/test-env";
 import { makeAgentAssistantMessage } from "openclaw/plugin-sdk/test-fixtures";
+import { withMockedPlatform } from "openclaw/plugin-sdk/test-node-mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -29,6 +32,7 @@ const mocks = vi.hoisted(() => ({
   inspectRuntime: vi.fn(),
   genericCreate: vi.fn(),
   detectHardware: vi.fn(),
+  startDirectIoProbe: vi.fn(),
 }));
 
 vi.mock("./src/hardware.js", async (importOriginal) => ({
@@ -59,11 +63,17 @@ vi.mock("./src/external-server/discovery.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./src/external-server/discovery.js")>()),
   discoverLlamaServer: mocks.discoverServer,
 }));
+vi.mock("./src/direct-io-default.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./src/direct-io-default.js")>()),
+  startDirectIoProbe: mocks.startDirectIoProbe,
+}));
 
 import llamaCppPlugin from "./index.js";
 import {
   DEFAULT_LLAMA_CPP_EMBEDDING_CACHE_FILE as CACHE_FILE,
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL as DEFAULT_MODEL,
+  DEFAULT_LLAMA_CPP_MODEL_REVISION,
+  DEFAULT_LLAMA_CPP_MODEL_URI,
   LLAMA_CPP_PROVIDER_ID as PROVIDER_ID,
   resolveLegacyLlamaCppModelCacheDir,
 } from "./src/defaults.js";
@@ -108,6 +118,21 @@ it.each([
   const provider = registerTextProvider();
   expect(provider.classifyFailoverReason?.({ errorMessage })).toBeUndefined();
   expect(provider.formatUserFacingError?.({ errorMessage })).toBeUndefined();
+});
+
+it("starts the load mode probe with the signal that ends with its Gateway service", async () => {
+  const services: OpenClawPluginService[] = [];
+  llamaCppPlugin.register(
+    createTestPluginApi({ registerService: (service) => services.push(service as never) }),
+  );
+  const probe = services.find(({ id }) => id === "llama-cpp-load-mode-probe");
+  const { signal } = new AbortController();
+  await withMockedPlatform("linux", () =>
+    probe?.start({ config: fixture.config, scheduler: { signal } } as never),
+  );
+  await vi.waitFor(() =>
+    expect(mocks.startDirectIoProbe).toHaveBeenCalledWith(fixture.providerConfig, signal),
+  );
 });
 
 function createFixture() {
@@ -189,6 +214,67 @@ describe("llama.cpp provider plugin", () => {
         providerConfig,
       }),
     ).resolves.toBeUndefined();
+    expect(mocks.discoverServer).not.toHaveBeenCalled();
+  });
+
+  it("uses the managed recipe source for size before the first stream", () => {
+    const normalize = expectDefined(registerTextProvider().normalizeResolvedModel, "model hook");
+    const { config, model, providerConfig } = fixture;
+    const base = { provider: PROVIDER_ID, modelId: model.id, config };
+    const selected = {
+      ...model,
+      compat: undefined,
+      params: { modelPath: DEFAULT_LLAMA_CPP_MODEL_URI },
+    };
+    const configured = { ...base, model: selected, phase: "configured" as const };
+    const count = () => normalize(configured)?.parameterCount;
+
+    expect(count()).toBe(7_518_069_290);
+    expect(selected).not.toHaveProperty("parameterCount");
+    const pinnedDefault = `${DEFAULT_LLAMA_CPP_MODEL_URI}#${DEFAULT_LLAMA_CPP_MODEL_REVISION}`;
+    selected.params.modelPath = pinnedDefault;
+    expect(count()).toBe(7_518_069_290);
+    expect(selected.params.modelPath).toBe(pinnedDefault);
+    selected.params.modelPath = pinnedDefault.replace("hf:", "hf://");
+    expect(count()).toBe(7_518_069_290);
+    selected.params.modelPath = DEFAULT_LLAMA_CPP_MODEL_URI.replace("hf:", "hf://");
+    expect(count()).toBeUndefined();
+    expect(modelCatalog.resolveLlamaCppCatalogArtifact(pinnedDefault)).toBeUndefined();
+    selected.params.modelPath = `${DEFAULT_LLAMA_CPP_MODEL_URI}#main`;
+    expect(count()).toBeUndefined();
+    selected.params.modelPath = `${DEFAULT_LLAMA_CPP_MODEL_URI}#${"0".repeat(40)}`;
+    expect(count()).toBeUndefined();
+    selected.params.modelPath = "/models/chat.gguf";
+    expect(count()).toBeUndefined();
+    selected.params.modelPath =
+      "hf:unsloth/Qwen3.5-4B-GGUF/Qwen3.5-4B-Q4_K_M.gguf#e87f176479d0855a907a41277aca2f8ee7a09523";
+    const pinned = selected.params.modelPath;
+    for (const prefix of ["hf:", "hf://", "huggingface:", "huggingface://"]) {
+      const uri = pinned.replace("hf:", prefix);
+      selected.params.modelPath = uri;
+      expect(count()).toBe(4_205_751_296);
+      expect(selected.params.modelPath).toBe(uri);
+    }
+    selected.params.modelPath = pinned.replace(/#.*$/u, "");
+    expect(count()).toBeUndefined();
+
+    selected.params.modelPath = DEFAULT_LLAMA_CPP_MODEL_URI;
+    expect(normalize({ ...base, model: selected })).toBeUndefined();
+    for (const override of [
+      { params: { parameterCount: 123 } },
+      { api: "openai-responses" as const },
+      { baseUrl: "http://127.0.0.1:9001/v1" },
+      { parameterCount: 123 },
+    ]) {
+      expect(normalize({ ...configured, model: { ...selected, ...override } })).toBeUndefined();
+    }
+    const service = expectDefined(providerConfig.localService, "local service");
+    service.args = [];
+    expect(count()).toBeUndefined();
+    delete providerConfig.localService;
+    expect(count()).toBeUndefined();
+    expect(mocks.ensureModel).not.toHaveBeenCalled();
+    expect(mocks.ensureChat).not.toHaveBeenCalled();
     expect(mocks.discoverServer).not.toHaveBeenCalled();
   });
 

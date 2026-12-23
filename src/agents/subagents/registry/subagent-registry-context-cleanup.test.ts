@@ -35,6 +35,7 @@ import { AsyncWorkScope, trackAsyncWork } from "../../../shared/async-work-scope
 import { removeInternalSessionEffectsSession } from "../../internal-session-effects.js";
 import { loadAgentRuntimePluginRegistryHandle } from "../../runtime-plugins.js";
 import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
+import * as requesterSessions from "../announce/subagent-announce-delivery.runtime.js";
 import { resolveSubagentSessionAttachmentRootDir } from "../subagent-attachment-paths.js";
 import { createSubagentRegistryContextCleanup } from "./subagent-registry-context-cleanup.js";
 import { createSubagentTestGate } from "./subagent-registry-lifecycle-controller.test-support.js";
@@ -105,7 +106,6 @@ describe("subagent registry context cleanup", () => {
       retained: true,
     });
     const { registry, cleanup, warn } = createCleanup({ async onSubagentEnded() {} });
-    // The real loader reads plugin registrations through their instances.
     vi.mocked(loadAgentRuntimePluginRegistryHandle).mockImplementation(() =>
       instance.run(() => registry),
     );
@@ -247,7 +247,6 @@ describe("subagent registry context cleanup", () => {
       });
       const instance = getPluginInstance(record)!;
       vi.mocked(getRuntimeConfig).mockReturnValue(config);
-      // Registry acquisition runs plugin code: the path the finished turn's scope refused.
       vi.mocked(loadAgentRuntimePluginRegistryHandle).mockImplementation(() =>
         instance.run(() => builder.registry),
       );
@@ -293,12 +292,22 @@ describe("subagent registry context cleanup", () => {
       const cleanupFinished = createDeferred();
       const onSubagentEnded = vi.fn();
       const dispose = vi.fn(() => disposalGate.wait());
-      vi.mocked(loadSubagentSessionEntry).mockResolvedValue({
+      const childSession = {
         sessionId: "swept-session",
         lifecycleRevision: "swept-revision",
         updatedAt: Date.now(),
-      });
+      };
+      vi.mocked(loadSubagentSessionEntry).mockResolvedValue(childSession);
+      using childReads = vi
+        .spyOn(requesterSessions, "loadRequesterSessionEntry")
+        .mockImplementation(async (sessionKey, agentId) => ({
+          cfg: getRuntimeConfig(),
+          agentId: agentId ?? "main",
+          canonicalKey: sessionKey,
+          entry: childSession,
+        }));
       const entry = createArchivedSubagentSweeperRun({
+        childSessionIdentity: childSession,
         cleanup: "keep",
         spawnMode: "session",
         cleanupCompletedAt: Date.now(),
@@ -336,16 +345,17 @@ describe("subagent registry context cleanup", () => {
       });
       try {
         await caller.drain();
-        // Fake timers need the async context a real Node timer captures when armed.
         await timerContext(() => vi.advanceTimersByTimeAsync(6 * 60_000));
         await vi.dynamicImportSettled();
         expect(getActiveGatewayRootWorkHolders()).toEqual([
           mode === "session tail" ? "subagents:sweeper-cleanup" : "subagents:sweeper",
         ]);
-        // The session tail must resolve its engine after the tick has already returned.
         engineGate.release();
         await awaitGate(disposalGate.entered, cleanupFinished.promise, "early return");
         expect(warn).not.toHaveBeenCalled();
+        if (mode === "inline collector") {
+          expect(childReads).toHaveBeenCalledWith(entry.childSessionKey, "main");
+        }
         expect(onSubagentEnded).toHaveBeenCalledExactlyOnceWith({
           childSessionKey: entry.childSessionKey,
           reason: "swept",

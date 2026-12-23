@@ -122,7 +122,6 @@ async function handleDiscordComponentEvent(params: {
     consumed.kind === "select" && params.values?.length === 1
       ? params.values[0]?.trim()
       : undefined;
-  // A marked value is the conversation agent's, whichever presentation form produced it.
   const agentText =
     consumed.callbackDataKind === "command"
       ? undefined
@@ -144,8 +143,6 @@ async function handleDiscordComponentEvent(params: {
       return;
     }
   }
-  // Command actions opt into synthetic command fallback. Opaque callback actions
-  // are plugin data only; falling through as slash commands would execute data.
   const commandFallback =
     consumed.kind === "button" && consumed.callbackDataKind !== "callback"
       ? consumed.callbackData?.trim()

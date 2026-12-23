@@ -8,13 +8,10 @@ import {
   closeHttpServer,
   listenLoopback,
 } from "../../test/helpers/gateway-integration-fixtures.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { runQaGatewayTestFixture } from "../../test/helpers/qa-gateway-test-lifetime.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import {
   closeMinimalGatewayServer,
   parseMinimalGatewayRequestFrame,
@@ -43,7 +40,6 @@ vi.mock("../test-utils/ports.js", async (importOriginal) => ({
 
 const scenarios = new Set<Promise<void>>();
 afterEach(async () => {
-  // The test wrapper can time out first; peer/state ownership must settle before mocks reset.
   await Promise.allSettled(scenarios);
   scenarios.clear();
   acquisitionFixture.start.mockReset();
@@ -150,14 +146,12 @@ function withPeerState(
             const peer = await createAcquisitionPeer();
             await runQaGatewayFixture(
               async () => {
-                // Non-cancelable setup may finish after timeout; do not admit another producer then.
                 context.signal.throwIfAborted();
                 await body(peer);
               },
               () => lifetime.verifyCleanup(peer[Symbol.asyncDispose]),
             );
           } catch (reason) {
-            // The state owner must see hasUnjoinedWork before deciding whether removal is safe.
             callbackFailure = { reason };
             throw reason;
           }
@@ -185,7 +179,6 @@ function mockPeerGateway(peer: AcquisitionPeer, close = peer.close) {
     getTailscaleIngressEndpoint: () => undefined,
   } satisfies import("./server.js").GatewayServer;
   acquisitionFixture.port = peer.port;
-  // The peer owns the listener; reserve without binding it again.
   acquisitionFixture.reserve.mockResolvedValue({
     port: peer.port,
     start: async (run: () => Promise<unknown>) => run(),
@@ -194,7 +187,6 @@ function mockPeerGateway(peer: AcquisitionPeer, close = peer.close) {
   return acquisitionFixture.start.mockResolvedValue(server);
 }
 
-// The disposable fork imports the same assertions without registering sibling cases.
 export async function verifyCompositeAcquisition(
   shutdown: "joined" | "rejected",
   context: TestContext,
@@ -203,7 +195,7 @@ export async function verifyCompositeAcquisition(
     context,
     "composite-acquisition",
     async (peer) => {
-      const closing = createDeferred();
+      const closing = createTestCheckpoint();
       const release = createDeferred();
       peer.releaseOnCleanup(release.resolve);
       const closeError = new Error("synthetic server close failure");
@@ -222,11 +214,7 @@ export async function verifyCompositeAcquisition(
       const acquisition = peer.track(started).catch((error: unknown) => error);
       try {
         await withinTest(
-          awaitGateBeforeSettlement(
-            closing.promise,
-            started,
-            "Acquisition ended before server shutdown",
-          ),
+          closing.waitBefore(started, "Acquisition ended before server shutdown"),
           context.signal,
         );
         expect(process.env.OPENCLAW_GATEWAY_TOKEN).toBe("synthetic-owned-token");
@@ -257,7 +245,6 @@ export async function verifyCompositeAcquisition(
 }
 
 describe("raw Gateway helper acquisition ownership", async () => {
-  // Prepare during collection; each isolated child keeps its own shutdown deadline.
   const fixtureWorkers = createVitestWorkerRun(process.env, undefined, "runtime");
   afterAll(() => fixtureWorkers.dispose());
   try {
@@ -298,7 +285,6 @@ describe("raw Gateway helper acquisition ownership", async () => {
     "retains server ownership after authentication failure and %s shutdown",
     async (shutdown, context) => {
       if (shutdown === "rejected") {
-        // Rejected close retains its owner; it needs a fresh native worker.
         await runRetainedAcquisitionFork(
           context,
           (_repoRoot, root) => `

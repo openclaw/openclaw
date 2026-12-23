@@ -21,7 +21,6 @@ type KernelSample = {
   sched?: number[];
 };
 
-/** Capture live kernel evidence without waiting for the main thread or blocking the observer. */
 export function createStallKernelRecorder(
   warn: (message: string) => void,
   packageRoot: string | null,
@@ -76,7 +75,6 @@ export function createStallKernelRecorder(
     take(stall?: { startedAt: number; endedAt: number }) {
       const samples: KernelSample[] = [];
       let received: ReturnType<typeof receiveMessageOnPort>;
-      // Drain synchronously: the health timer can run before queued worker message callbacks.
       while ((received = receiveMessageOnPort(port1))) {
         const sample: KernelSample = received.message;
         if (
@@ -92,7 +90,6 @@ export function createStallKernelRecorder(
       if (!samples.length) {
         return "";
       }
-      // Preserve all state/wchan observations; shed counter detail before exceeding the log budget.
       let result = JSON.stringify(samples);
       for (const key of ["psi", "io", "ctxt", "rssKb", "stack", "sched"] as const) {
         if (Buffer.byteLength(result) <= 1_400) {

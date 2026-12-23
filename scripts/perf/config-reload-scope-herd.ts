@@ -1,15 +1,3 @@
-/**
- * Real isolated Gateway + N simulated UI subscribers + config.patch.
- * Seed with team-shape-fixture.ts; never accepts a live URL or operator state.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/config-reload-scope-herd.ts \
- *   --state-dir <synthetic-fixture> --output <new.json> --clients 14
- * --baseline-dir loads the original server and UI owners into the same source graph.
- * Run A/A then interleaved baseline/candidate processes, at least five pairs.
- * --allocations and --cpu-profile are separate diagnostic runs. Counts include
- * simulated subscriptions; explicit models.list probes are reported separately.
- * Every process warms each burst kind before timing. --controls-only measures
- * duplicate no-op/model controls for A/A. Start below 8 one-minute load.
- */
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";
@@ -60,7 +48,6 @@ const replaced = [
       : undefined,
   ),
 );
-// Register before importing the subscriber: both arms must exercise their own UI predicate.
 const { isConversationConfigChange } = await import("../../src/config/read-dependencies.js");
 const configPath = path.join(root, "openclaw.json");
 process.env = createGatewayBenchEnv(path.join(root, "home"), configPath, {
@@ -151,7 +138,6 @@ const { server, databaseStartup } = await withAgentDatabaseStartupAdmission(asyn
   databaseStartup: admission,
 }));
 await server.startupSettled;
-// Exclude the owner's deferred startup maintenance from warm reload measurements.
 const startupDeadline = Date.now() + 120_000;
 while (
   !/startup (?:phase|trace): post-ready\.startup-maintenance \d/.test(readFileSync(logPath, "utf8"))
@@ -288,9 +274,7 @@ try {
       await client.request(method, params(client, method));
     }
   }
-  // Lazy reads can schedule full integrity verification after startupSettled.
   await databaseStartup.pendingPreparation;
-  // The fixture's transcript pass runs independently of startup maintenance.
   let progress = "";
   let progressDeadline = Date.now() + 120_000;
   while (true) {
@@ -322,7 +306,6 @@ try {
   const bursts = [
     ["control-1", { browser: { profiles: {} } }],
     ["control-2", { browser: { profiles: {} } }],
-    // Compare model invalidation before browser writes can warm only the baseline's rebuilds.
     ["model", { agents: { defaults: { model: { primary: "fixture/second" } } } }],
     ["create", { browser: { profiles: { temporary: { cdpPort: 18801 } } } }],
     ["remove", { browser: { profiles: { temporary: null } } }],
@@ -402,7 +385,6 @@ try {
     };
   }
   const resetModel = { agents: { defaults: { model: { primary: "fixture/first" } } } };
-  // Exercise the real callbacks and all read/write worker classes before timing.
   for (const [label, patch] of bursts) {
     await runBurst(label, patch, false);
   }

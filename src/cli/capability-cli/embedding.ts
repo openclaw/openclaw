@@ -65,7 +65,11 @@ export function registerEmbeddingCapabilityCommands(capability: Command): void {
           fallback: "none",
           model: modelRef?.model ?? configuredMemory?.model ?? "",
           ...(configuredMemory
-            ? { remote: configuredMemory.remote, local: configuredMemory.local }
+            ? {
+                remote: configuredMemory.remote,
+                local: configuredMemory.local,
+                outputDimensionality: configuredMemory.outputDimensionality,
+              }
             : {}),
         });
         if (!result.provider) {
@@ -77,7 +81,6 @@ export function registerEmbeddingCapabilityCommands(capability: Command): void {
         try {
           embeddings = await provider.embedBatch(texts, { inputType: "document", signal });
         } catch (err) {
-          // Cleanup failure must not replace the embedding error.
           await Promise.resolve()
             .then(() => provider.close?.())
             .catch(() => {});

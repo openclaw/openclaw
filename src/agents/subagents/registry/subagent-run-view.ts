@@ -1,9 +1,7 @@
-/** Canonical ordering and visibility for numbered subagent lists and targets. */
 import { matchesSubagentChildSessionOwner } from "./subagent-child-owner-match.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { isRetainedUnendedSubagentRun, isYieldedSubagentRun } from "./subagent-run-liveness.js";
 
-/** Keep display indices and command targets on the same latest-run/liveness policy. */
 export function buildSubagentRunView(params: {
   runs: readonly SubagentRunRecord[];
   recentMinutes: number;

@@ -79,7 +79,7 @@ async function create(name: string) {
       authority,
     ),
   ).toMatchObject({ kind: "committed" });
-  return { target, binding, run: <T>(run: () => T) => runWithSessionActorStorage(binding, run) };
+  return { target, binding };
 }
 async function withCommitRevocation(
   target: SessionTranscriptRuntimeTarget,
@@ -342,7 +342,6 @@ it("refuses synchronous SDK writes before view mutation or tool-result hooks", a
 });
 
 type DeltaParams = Parameters<typeof readSessionTranscriptVisibleMessageDelta>[0];
-// Drains every visible-delta page the way a context engine would.
 async function drainVisible(params: DeltaParams) {
   const ids: string[] = [];
   let cursor = params.cursor;
@@ -396,11 +395,9 @@ it("drains incognito reset windows with retained tool pairs and reports later re
   await manager.appendResetBoundaryAsync("idle", kept);
   const current = await append(makeUserMessage("current question", 5));
 
-  // The default start is unchanged and still includes pre-reset history.
   await expect(drainVisible({ ...target, maxMessages: 3 })).resolves.toMatchObject({
     ids: [oldUser, oldAnswer, kept, call, paired, orphan, summary, current],
   });
-  // The retained tail keeps the paired tool result and drops the orphan.
   const windowed = await drainVisible({ ...target, maxMessages: 2, start: "reset-window" });
   expect(windowed.ids).toEqual([kept, call, paired, summary, current]);
 
@@ -435,7 +432,6 @@ it("records the replaced entry id on repeated incognito rewrites", async () => {
   const markers = async () => {
     const visible = await readVisibleSessionTranscriptMessageEntries(target);
     const delta = await drainVisible(target);
-    // Both plugin read paths project the same marker.
     expect(delta.ids).toEqual(visible.map((entry) => entry.entryId));
     return visible.map((entry) => [entry.entryId, entry.supersedesEntryId]);
   };
@@ -461,7 +457,6 @@ it("records the replaced entry id on repeated incognito rewrites", async () => {
     [tailCopy, tailId],
   ]);
 
-  // A reopened view matches its committed rows, so a later rewrite chains from the copy.
   const reopened = await SessionManager.openAsync(target);
   const [toolSecond, tailSecond] = await rewriteTool(
     reopened,

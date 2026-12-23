@@ -1,11 +1,10 @@
-/** Configured provider rows own exact model ids before plugin normalization. */
 import {
   findNormalizedProviderValue,
   normalizeProviderId,
 } from "@openclaw/model-catalog-core/provider-id";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { stripRedundantProviderPrefix } from "../shared/model-key.js";
+import { modelKey, stripRedundantProviderPrefix } from "../shared/model-key.js";
 
 type ConfiguredProviderModelParams = {
   cfg?: OpenClawConfig;
@@ -17,7 +16,6 @@ type ConfiguredModelIdLookup = ConfiguredProviderModelParams & {
   allowShortened?: boolean;
 };
 
-/** Find the first configured provider without rediscovering its normalized key. */
 function findConfiguredModelProvider(
   cfg: OpenClawConfig | undefined,
   provider: string,
@@ -27,7 +25,6 @@ function findConfiguredModelProvider(
     : undefined;
 }
 
-/** Exact configured model rows must survive provider-owned alias rewriting. */
 export function hasExactConfiguredProviderModel(params: ConfiguredProviderModelParams): boolean {
   const model = params.model.trim();
   return Boolean(
@@ -36,6 +33,19 @@ export function hasExactConfiguredProviderModel(params: ConfiguredProviderModelP
       (entry) => entry.id.trim() === model,
     ),
   );
+}
+
+// Resolved IDs can start with their own provider. Only a declared literal
+// owns the doubled key. Keep transport-added prefixes on the normal path.
+export function configuredModelKey(
+  cfg: OpenClawConfig | undefined,
+  provider: string,
+  model: string,
+): string {
+  const key = modelKey(provider, model);
+  return key === model.trim() && hasExactConfiguredProviderModel({ cfg, provider, model })
+    ? `${provider.trim()}/${key}`
+    : key;
 }
 
 export function hasConfiguredProviderModelRef(
@@ -65,7 +75,6 @@ function findConfiguredModelId({ cfg, provider, model, allowShortened }: Configu
     if (id === model) {
       return id;
     }
-    // models list may omit the outer provider when the literal ID starts with it.
     if (
       allowShortened &&
       shortenedMatch === undefined &&
@@ -77,13 +86,11 @@ function findConfiguredModelId({ cfg, provider, model, allowShortened }: Configu
   return shortenedMatch;
 }
 
-/** A configured self-prefixed ID must survive both legacy prefix and provider alias normalization. */
 export function resolveConfiguredSelfPrefixedModelId(params: ConfiguredModelIdLookup) {
   const id = findConfiguredModelId(params);
   return id?.toLowerCase().startsWith(params.provider + "/") ? id : undefined;
 }
 
-/** Authored API routes and exact model rows own their IDs before runtime aliases. */
 export function allowsPluginModelNormalization(params: ConfiguredProviderModelParams): boolean {
   const provider = findConfiguredModelProvider(params.cfg, params.provider);
   if (!provider) {

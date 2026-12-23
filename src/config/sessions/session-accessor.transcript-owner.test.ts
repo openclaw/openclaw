@@ -7,6 +7,7 @@ import { captureThrown } from "../../../test/helpers/capture-thrown.js";
 import { AgentSelectionRequiredError } from "../../agents/agent-scope-config.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { retainLegacyDefaultAgentId } from "../legacy.default-agent-owner.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 import {
@@ -18,6 +19,11 @@ import {
   replaceSessionEntry,
 } from "./session-accessor.js";
 import { replaceSessionEntrySync } from "./session-accessor.sqlite-entry.js";
+import {
+  resolveSqliteTranscriptScope,
+  toDatabaseOptions,
+} from "./session-accessor.sqlite-scope.js";
+import { assertLockedTranscriptWriteAllowed } from "./session-accessor.sqlite-transcript-write-guard.js";
 import {
   appendTranscriptEventSync,
   replaceTranscriptEventsSync,
@@ -101,7 +107,6 @@ it.each([
           messages: [
             {
               ...append,
-              // Keep the async selection boundary distinct from the transaction guard.
               shouldAppend: async () => revokeAt("selection"),
               shouldAppendInTransaction: () => revokeAt("transaction"),
             },
@@ -129,7 +134,6 @@ it("completes committed custody before a queued cancellation can interrupt the r
         {
           ...message("notice", "committed", "assistant"),
           shouldAppendInTransaction: () => {
-            // Cancellation runs at the first async boundary after SQLite commit.
             queueMicrotask(() => controller.abort(new Error("cancelled after commit")));
             return true;
           },
@@ -270,6 +274,31 @@ it("completes a pathless injected write before a later failure", () =>
     expect(await loadEvents({ ...scope, storePath: configuredStorePath })).toContainEqual(
       expect.objectContaining({ id: "injected-first" }),
     );
+  }));
+
+it("checks the current transcript writer without loading session snapshots", () =>
+  withTempHome(async (home) => {
+    const scope = makeScope(home, "main", "agent:main:main");
+    const expectedOwner = {
+      lifecycleRevision: "current-revision",
+      activeWriterRunId: "current-run",
+    };
+    const skillsSnapshot = { prompt: "retained skills", skills: [] };
+    await seed(scope, { ...expectedOwner, skillsSnapshot });
+    const target = resolveSqliteTranscriptScope(scope);
+    const database = openOpenClawAgentDatabase(toDatabaseOptions(target));
+    const check = (owner: typeof expectedOwner) =>
+      assertLockedTranscriptWriteAllowed(database, target, { ...scope, expectedOwner: owner });
+    const entry = check(expectedOwner);
+    expect(entry).toMatchObject({
+      sessionId: scope.sessionId,
+      lifecycleRevision: "current-revision",
+    });
+    expect(entry).not.toHaveProperty("skillsSnapshot");
+    expect(() => check({ ...expectedOwner, activeWriterRunId: "another-run" })).toThrow(
+      SessionTranscriptWriterClaimReboundError,
+    );
+    expect(loadSessionEntry(scope)?.skillsSnapshot).toEqual(skillsSnapshot);
   }));
 
 it.each(["writer", "lifecycle"] as const)(

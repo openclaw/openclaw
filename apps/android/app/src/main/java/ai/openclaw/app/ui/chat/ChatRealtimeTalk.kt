@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.MainViewModel
+import ai.openclaw.app.chat.SelectedTalkTarget
 import ai.openclaw.app.gatewayTalkSetupDescriptionText
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.resolveNativeTextResource
@@ -22,8 +23,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.semantics
@@ -96,13 +99,26 @@ internal fun rememberChatRealtimeTalkLauncher(viewModel: MainViewModel): () -> U
     )
   }
   val scope = rememberCoroutineScope()
+  val pendingSession = rememberSaveable(viewModel) { mutableStateOf<SelectedTalkTarget?>(null) }
   val requestMicPermission =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+      val requested = pendingSession.value
+      pendingSession.value = null
       // An empty result is a canceled prompt. Only an explicit denial can offer Settings.
       when (result[Manifest.permission.RECORD_AUDIO]) {
-        true -> if (currentTalkSetup.requiresSetup) showSetupMessage() else viewModel.setTalkModeEnabled(true)
-        false -> scope.launch { viewModel.showSettingsForPermanentDenials(result) }
-        null -> Unit
+        true -> {
+          if (requested != null && requested == viewModel.selectedTalkTarget()) {
+            if (currentTalkSetup.requiresSetup) showSetupMessage() else viewModel.startTalkAfterPermission(requested)
+          }
+        }
+
+        false -> {
+          scope.launch { viewModel.showSettingsForPermanentDenials(result) }
+        }
+
+        null -> {
+          return@rememberLauncherForActivityResult
+        }
       }
     }
 
@@ -113,9 +129,20 @@ internal fun rememberChatRealtimeTalkLauncher(viewModel: MainViewModel): () -> U
         requiresSetup = talkSetupReadiness.launch.requiresSetup,
       )
     ) {
-      ChatRealtimeTalkLaunch.RequestPermission -> requestMicPermission.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
-      ChatRealtimeTalkLaunch.ShowSetupMessage -> showSetupMessage()
-      ChatRealtimeTalkLaunch.StartTalk -> viewModel.setTalkModeEnabled(true)
+      ChatRealtimeTalkLaunch.RequestPermission -> {
+        if (pendingSession.value == null) {
+          pendingSession.value = viewModel.selectedTalkTarget()
+          requestMicPermission.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+        }
+      }
+
+      ChatRealtimeTalkLaunch.ShowSetupMessage -> {
+        showSetupMessage()
+      }
+
+      ChatRealtimeTalkLaunch.StartTalk -> {
+        viewModel.setTalkModeEnabled(true)
+      }
     }
   }
 }

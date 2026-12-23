@@ -4,7 +4,6 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 export const WIKI_RELATED_START_MARKER = "<!-- openclaw:wiki:related:start -->";
 export const WIKI_RELATED_END_MARKER = "<!-- openclaw:wiki:related:end -->";
 
-// An odd backslash run escapes the opening bracket; pairs leave a live link.
 const OBSIDIAN_LINK_PATTERN = /(?<!\\)(?:\\\\)*\[\[([^\]|]+)(?:\|[^\]]+)?\]\]/g;
 const RELATED_BLOCK_PATTERN = new RegExp(
   `${WIKI_RELATED_START_MARKER}[\\s\\S]*?${WIKI_RELATED_END_MARKER}`,
@@ -15,7 +14,6 @@ function normalizeMarkdownLinkTarget(sourceRelativePath: string, target: string)
   return path.posix.normalize(path.posix.join(path.posix.dirname(sourceRelativePath), target));
 }
 
-// Link destinations are URLs: `plan%20notes.md` names `plan notes.md`.
 function decodeMarkdownLinkPath(value: string): string {
   try {
     return decodeURIComponent(value);
@@ -67,7 +65,6 @@ export function forEachMarkdownCodeRange(
 }
 
 export function maskMarkdownCode(markdown: string, keepUnclosedFences = false): string {
-  // An extra heading exposes fences that would swallow a local Notes slot.
   const source = keepUnclosedFences ? `${markdown}\n\n#` : markdown;
   return maskMarkdownLiteralRanges(markdown, fromMarkdown(source));
 }
@@ -96,7 +93,6 @@ function maskMarkdownLiteralRanges(
 }
 
 export function extractWikiLinks(markdown: string, sourceRelativePath: string): string[] {
-  // Masking cannot add brackets, and both supported link forms require one.
   if (!markdown.includes("[")) {
     return [];
   }
@@ -111,10 +107,14 @@ export function extractWikiLinks(markdown: string, sourceRelativePath: string): 
     }
   }
   const visit = (node: MarkdownAstNode): void => {
-    // Reference links remain outside the wiki's supported inline-link syntax.
     if (node.type === "link" || node.type === "image") {
       const rawTarget = node.url?.trim();
-      if (rawTarget && !rawTarget.startsWith("#") && !/^[a-z]+:/i.test(rawTarget)) {
+      if (
+        rawTarget &&
+        !rawTarget.startsWith("#") &&
+        !rawTarget.startsWith("//") &&
+        !/^[a-z][a-z0-9+.-]*:/i.test(rawTarget)
+      ) {
         const target = decodeMarkdownLinkPath(rawTarget.split("#")[0]?.split("?")[0] ?? "")
           .replace(/\\/g, "/")
           .trim();

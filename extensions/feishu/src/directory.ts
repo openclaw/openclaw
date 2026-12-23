@@ -41,7 +41,6 @@ async function listFeishuDirectoryLive<TItem, TEntry extends DirectoryEntry>(
     const entries: TEntry[] = [];
     const requestedLimit = params.limit ?? 50;
     const limit = requestedLimit > 0 ? requestedLimit : Number.POSITIVE_INFINITY;
-    // Canonical forms compare equal here; directory entries keep their original spelling.
     const q = normalizeLowercaseStringOrEmpty(params.query).normalize("NFC");
     const peers = options.kind === "peer";
     const pageSize = peers && q ? 50 : Math.min(limit, peers ? 50 : 100);
@@ -64,8 +63,6 @@ async function listFeishuDirectoryLive<TItem, TEntry extends DirectoryEntry>(
           entries.push(entry);
         }
         if (entries.length >= limit) {
-          // Peer lookup accepts the limit before examining continuation; groups
-          // retain their page-token validation even when the result limit is met.
           if (peers) {
             return entries;
           }

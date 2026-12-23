@@ -27,13 +27,16 @@ export type SessionWorktreeObservation = {
   record: ManagedWorktreeRecord | undefined;
   missing?: true;
   freshRestorable?: true;
+  storageUnavailable?: true;
 };
 
-/** Lifecycle availability is shared by session projections and turn admission. */
 export function sessionWorktreeAvailability(
   observation: SessionWorktreeObservation | null | undefined,
   sessionKey?: string,
 ): SessionWorktreeAvailability | undefined {
+  if (observation?.storageUnavailable) {
+    return undefined;
+  }
   const record = observation?.record;
   if (!record && sessionKey && captureAgentWorkspaceReadiness(sessionKey)?.isReady?.() === false) {
     return undefined;
@@ -55,25 +58,29 @@ class SessionWorktreeUnavailableError extends SessionWorkStartInvalidatedError {
     id: string,
     label: string | undefined,
     availability: Exclude<SessionWorktreeAvailability, "ready">,
+    storageUnavailable: boolean,
   ) {
-    // Parents usually hit this on a child lane the person never opened, so name the session.
-    // The label is capped because the chat error keeps only the first 240 characters.
     const session = label
       ? `Session "${truncateWithMarker(label, 40, { marker: "…", reserve: 1, trimEnd: true })}": its`
       : "This session's";
     super(
-      availability === "unavailable"
-        ? `${session} worktree was removed. OpenClaw can't restore it automatically. Ask an admin to recover the original workspace, or start a new session.`
-        : `${session} worktree was removed. Agents can't restore it. Its creator or an admin can open ${label ? "that" : "this"} session and choose Restore workspace (admins: Settings > Worktrees), or start a new session.`,
+      storageUnavailable
+        ? `${session} worktree storage is temporarily unavailable. Reconnect or mount the original storage, then retry. The registered checkout is retained.`
+        : availability === "unavailable"
+          ? `${session} worktree was removed. OpenClaw can't restore it automatically. Ask an admin to recover the original workspace, or start a new session.`
+          : `${session} worktree was removed. Agents can't restore it. Its creator or an admin can open ${label ? "that" : "this"} session and choose Restore workspace (admins: Settings > Worktrees), or start a new session.`,
     );
     log.warn("Session worktree unavailable", {
       worktreeId: id,
-      reason: availability === "unavailable" ? "unavailable" : "restore-required",
+      reason: storageUnavailable
+        ? "storage-unavailable"
+        : availability === "unavailable"
+          ? "unavailable"
+          : "restore-required",
     });
   }
 }
 
-/** Observe missing directories once at the lifecycle boundary, then publish the removal fact. */
 export async function reconcileSessionWorktreeAvailability(
   record: ManagedWorktreeRecord | undefined,
   env: NodeJS.ProcessEnv,
@@ -82,10 +89,21 @@ export async function reconcileSessionWorktreeAvailability(
 ): Promise<SessionWorktreeObservation> {
   if (record && record.removedAt === undefined && !(await worktreePathExists(record.path))) {
     assertCurrent();
-    // A protected projection keeps its registry row and unique bytes, but cannot supply a checkout.
+    const { hasLocalWorkspaceProjection } =
+      await import("../../gateway/worker-environments/local-workspace-store.js");
+    const protectedByProjection = await hasLocalWorkspaceProjection(record.id, env);
+    assertCurrent();
+    if (protectedByProjection) {
+      return { record, missing: true };
+    }
+    const retirement = await retireMissingRegistryWorktree(env, record, Date.now(), assertCurrent);
+    if (retirement.protection === "checkout-reappeared") {
+      return { record: retirement.record };
+    }
     return {
-      record: (await retireMissingRegistryWorktree(env, record, Date.now(), assertCurrent)).record,
+      record: retirement.record,
       missing: true,
+      ...(retirement.protection === "storage-unavailable" ? { storageUnavailable: true } : {}),
     };
   }
   if (!record && recoveryTarget) {
@@ -106,10 +124,8 @@ export async function reconcileSessionWorktreeAvailability(
   return { record };
 }
 
-/** Turns and passive Review refuse removed checkouts; only explicit restore provisions them. */
 export async function resolveSessionWorktree(params: {
   binding: NonNullable<SessionEntry["worktree"]>;
-  /** The session's list name (label or display name), shown in the refusal. */
   label: string | undefined;
   sessionKey: string;
   createdAt?: number;
@@ -139,7 +155,6 @@ export async function resolveSessionWorktree(params: {
   if (!worktree && params.turn) {
     const readiness = captureAgentWorkspaceReadiness(sessionKey);
     if (readiness?.isReady?.() === false) {
-      // The admitted creation owns this unpublished checkout and gates workspace effects.
       readiness.assertCurrent();
       return undefined;
     }
@@ -175,13 +190,13 @@ export async function resolveSessionWorktree(params: {
   const availability = sessionWorktreeAvailability(observation);
   if (!worktree || availability !== "ready") {
     if (observation.missing && worktree?.removedAt === undefined) {
-      // Retirement could not publish a removal; refresh the existing conversation projection.
       emitSessionLifecycleEvent({ sessionKey, reason: "workspace" });
     }
     throw new SessionWorktreeUnavailableError(
       binding.id,
       params.label,
       availability && availability !== "ready" ? availability : "unavailable",
+      observation.storageUnavailable === true,
     );
   }
   return { worktree, assertCurrent, context };

@@ -109,6 +109,38 @@ describe("speech provider registry", () => {
     expect(await resolveTtsProviderAsync(config, "/unused", registry, {})).toBe("fallback");
   });
 
+  it("orders normalized speech-eligible providers once for status", () => {
+    const inventory = [
+      provider("google", { autoSelectOrder: 50, models: ["google-speech"] }),
+      provider("openai", { autoSelectOrder: 10, models: ["gpt-4o-mini-tts"] }),
+      provider("elevenlabs", {
+        autoSelectOrder: 20,
+        models: ["eleven_multilingual_v2", "eleven_flash_v2"],
+        parseDirectiveToken: ({ value }) => ({
+          handled: true,
+          overrides: {
+            modelId:
+              value === "eleven_monolingual_v1" ? "eleven_multilingual_v2" : "eleven_flash_v2",
+          },
+        }),
+      }),
+    ];
+    const voiceModel = {
+      primary: "google/google-speech",
+      fallbacks: [
+        "openai/gpt-4o-transcribe",
+        "elevenlabs/eleven_monolingual_v1",
+        "elevenlabs/eleven_turbo_v2",
+      ],
+    };
+    const cfg = { agents: { defaults: { voiceModel } } };
+    expect(resolveTtsProviderOrder("google", cfg, inventory)).toEqual([
+      "google",
+      "elevenlabs",
+      "openai",
+    ]);
+  });
+
   it("canonicalizes a voice-model alias omitted from the supplied inventory", () => {
     const inventory = [provider("openai")];
     const cfg = {

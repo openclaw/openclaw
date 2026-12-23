@@ -40,7 +40,6 @@ export type SidebarAttentionStore = ReturnType<typeof createSidebarAttentionStor
 export function createSidebarAttentionStore(sources: SidebarAttentionStoreSources) {
   const listeners = createChangeListeners();
   let owner: SidebarAttentionStoreOwner | null = null;
-  // Reconcile account state before any lazy Inbox source can publish the new snapshot.
   const stopGateway = sources.gateway.subscribe(() => owner?.syncDismissals());
   return {
     get entries() {

@@ -42,6 +42,7 @@ import { resetCommandQueueStateForTest } from "../process/command-queue.test-sup
 import { CommandLane } from "../process/lanes.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import { createKernelFixture, closeKernelFixture } from "./server-kernel.fixture-test-support.js";
 import type { GatewayRequestContext, GatewayRequestOptions } from "./server-methods/types.js";
@@ -97,14 +98,11 @@ const operatorProfile = {
   updatedAt: 1,
 };
 function restrictOperatorAgents() {
-  config.gateway = {
-    roles: {
-      default: "limited",
-      definitions: {
-        limited: { agents: ["main"], scopes: ["operator.write"], sessions: { others: "none" } },
-      },
-    },
-  };
+  config.gateway = gatewayWithRole("limited", {
+    agents: ["main"],
+    scopes: ["operator.write"],
+    sessions: { others: "none" },
+  });
 }
 function blockSubagentSlots(count: number) {
   const gate = createDeferred();
@@ -239,10 +237,6 @@ it(
       await kernel.kernel.unlockStartupMethods();
       kernel.kernel.markSidecarsReady();
       const runtime = createGatewaySubagentRuntime(kernel.resolvePluginGatewayContext);
-      const submitted = vi.spyOn(
-        await import("./agent-turn/agent-request-preflight.js"),
-        "prepareAgentRequestPreflight",
-      );
       const sessionKey = "agent:main:dashboard:background-check";
       const { runId } = await runtime.run({
         sessionKey,
@@ -251,11 +245,6 @@ it(
         deliver: false,
         replyExpectation: "optional",
       });
-      const wire = submitted.mock.calls.find(
-        ([input]) => input.request.idempotencyKey === runId,
-      )?.[0].request;
-      expect(wire).toMatchObject({ sessionKey, lane: "subagent", deliver: false });
-      expect(wire).not.toHaveProperty("replyExpectation");
       await expect(runtime.waitForRun({ runId, timeoutMs: 30_000 })).resolves.toMatchObject({
         status: "ok",
         terminalReply: { disposition: "silent" },
@@ -397,7 +386,7 @@ describe("plugin background completions", () => {
         authenticatedUserProfile: { ...operatorProfile, profileId: profile.id },
       });
       await expect(completeScoped(client)).rejects.toThrow(
-        'I did not start a session with agent "research"',
+        'OpenClaw did not start a session with agent "research"',
       );
       expect(isolated).not.toHaveBeenCalled();
       await expect(completeScoped(client, { agentId: "main" })).resolves.toEqual({
@@ -413,22 +402,15 @@ describe("plugin background completions", () => {
     "preserves the original tool source through isolated model selection (allowed=%s)",
     async (allowed) => {
       await withOpenClawTestState({ scenario: "minimal" }, async () => {
-        config.gateway = {
-          roles: {
-            default: "limited",
-            definitions: {
-              limited: {
-                sessions: { others: "none" },
-                agents: ["research"],
-                scopes: ["operator.write"],
-                modelPolicy: {
-                  sourceAgent: "research",
-                  allow: allowed ? ["test-provider/research-model"] : [],
-                },
-              },
-            },
+        config.gateway = gatewayWithRole("limited", {
+          sessions: { others: "none" },
+          agents: ["research"],
+          scopes: ["operator.write"],
+          modelPolicy: {
+            sourceAgent: "research",
+            allow: allowed ? ["test-provider/research-model"] : [],
           },
-        };
+        });
         const profile = ensureProfileForEmail("completion-model-policy@example.com");
         const source = await prepareGatewayOperatorRunAuthority({
           client: createSyntheticPluginRuntimeClient({

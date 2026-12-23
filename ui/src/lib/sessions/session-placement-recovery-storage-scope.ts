@@ -1,10 +1,6 @@
 const RECOVERY_STORAGE_PREFIX = "openclaw.new-session.session-placement-recovery.v1:";
-// Released readers delete unknown targets and clear their entire v1 scope.
-// Required placement must survive returning to those versions in the same tab.
 const REQUIRED_RECOVERY_STORAGE_PREFIX = "openclaw.new-session.required-placement-recovery.v1:";
 
-// Web Storage keys are JS strings, so frame UTF-16 code units directly.
-// This keeps every component unambiguous without rejecting lone surrogates.
 export function sessionPlacementRecoveryScopeStoragePrefix(
   gatewayUrl: string,
   recoveryScope: string,
@@ -14,7 +10,6 @@ export function sessionPlacementRecoveryScopeStoragePrefix(
   return `${prefix}${gatewayUrl.length}:${gatewayUrl}:${recoveryScope.length}:${recoveryScope}:`;
 }
 
-// Enumerate scope ownership without loading payload validators into the startup graph.
 export function listSessionPlacementRecoveryStorageKeys(
   gatewayUrl: string,
   recoveryScope: string,

@@ -115,6 +115,7 @@ export function createAgentViewTestProps(
     },
     agentFiles: {
       listRead: null,
+      listLoading: false,
       ...inertAgentFileControls,
     },
     agentIdentityById: {},
@@ -165,6 +166,7 @@ export function createAgentViewTestProps(
       runtimeSessionMatchesSelectedAgent: false,
       onProfileChange: () => undefined,
       onOverridesChange: () => undefined,
+      onMachinesChange: () => true,
     },
     pinnedAgentIds: [],
     onRefresh: () => undefined,
@@ -172,6 +174,7 @@ export function createAgentViewTestProps(
     onSelectPanel: () => undefined,
     onConfigRetry: () => undefined,
     onSetDefault: async () => undefined,
+    deletingAgent: false,
     onDeleteAgent: () => undefined,
     onTogglePinnedAgent: () => undefined,
     onOpenMemoryImport: () => undefined,

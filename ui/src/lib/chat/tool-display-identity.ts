@@ -8,7 +8,6 @@ import { resolveToolDisplayIcon } from "./tool-display-icon.ts";
 
 const TOOL_MAP: Record<string, ToolDisplaySpec> = TOOL_DISPLAY_BASE.tools;
 
-/** Labels and icons do not need the argument-detail parsers. */
 export function resolveToolDisplayIdentity(toolName?: string) {
   const name = normalizeToolDisplayName(toolName);
   const spec = TOOL_MAP[name.toLowerCase()];

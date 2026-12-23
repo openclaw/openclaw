@@ -33,8 +33,6 @@ export function buildSessionEntryWindowUpsert(
     .values(rows)
     .onConflict((conflict) =>
       conflict.column("session_id").doUpdateSet((eb) => ({
-        // Logical nodes can share a physical window. Only creation or a
-        // generation change claims it; metadata updates retain its owner.
         ...(retainOwner ? {} : { session_key: eb.ref("excluded.session_key") }),
         previous_session_id: eb.ref("excluded.previous_session_id"),
         reason: eb.ref("excluded.reason"),
@@ -105,7 +103,6 @@ export function buildSessionEntryNodeUpsert(
     );
 }
 
-// Cache fixed SQL shapes only; every write binds fresh rows through the normal executor.
 export const getSessionEntryWriteQueries = createSqliteQueryCache((database: EngineConnection) => {
   const db = getSessionKysely(database);
   const window = (
@@ -272,7 +269,6 @@ export const getSessionEntryWriteQueries = createSqliteQueryCache((database: Eng
         parameter((row) => row.sessionId),
       );
   return {
-    // The private Archive Undo marker shares the entry write transaction; it is never session metadata.
     archiveUndo: {
       clear: prepareSqliteQuerySync<{ key: string }>(database, (parameter) =>
         db

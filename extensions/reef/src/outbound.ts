@@ -9,7 +9,7 @@ import type {
 } from "openclaw/plugin-sdk/channel-send-result";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { sanitizeAssistantVisibleText } from "openclaw/plugin-sdk/text-chunking";
-import { canonicalBytes, REEF_MAX_PLAINTEXT_BYTES } from "../protocol/index.js";
+import { canonicalBytes, PipelineError, REEF_MAX_PLAINTEXT_BYTES } from "../protocol/index.js";
 import { normalizeReefTarget } from "./config-schema.js";
 import { isPermanentReefOutboundRejection, prepareReefMessageId } from "./flow.js";
 import { getActiveReef } from "./runtime.js";
@@ -34,7 +34,6 @@ function assertAtomicReefMessageFits(params: {
 }
 
 function reefChunkFits(text: string, maxBytes: number): boolean {
-  // Reserve both optional ids so the same chunk is valid with replies and threads.
   return (
     canonicalBytes({ text, replyTo: MAX_REEF_BODY_ID, thread: MAX_REEF_BODY_ID }).length <= maxBytes
   );
@@ -60,8 +59,6 @@ function chunkReefText(text: string, limit: number): string[] {
       break;
     }
     let low = startIndex + 1;
-    // Every complete code point costs at least one canonical byte, so no fitting
-    // chunk can extend past this bounded search window.
     let high = Math.min(boundaries.length - 1, startIndex + maxBytes);
     let bestIndex = startIndex;
     while (low <= high) {
@@ -103,8 +100,6 @@ async function send({
   let id: string;
   try {
     if (preparedMessageId) {
-      // Correlated turns cannot be split after reserving one transport id. Check
-      // here so response prefixes and other send-time transforms are included.
       assertAtomicReefMessageFits({ text, threadId, replyToId });
     }
     const flow = getActiveReef().flow;
@@ -121,7 +116,9 @@ async function send({
     if (cause instanceof PlatformMessageNotDispatchedError) {
       throw cause;
     }
-    const permanent = isPermanentReefOutboundRejection(cause);
+    const permanent =
+      isPermanentReefOutboundRejection(cause) ||
+      (!preparedMessageId && cause instanceof PipelineError && cause.reviewOutcome === "pending");
     if (permanent || !platformDispatchMarked) {
       throw new PlatformMessageNotDispatchedError(
         cause instanceof Error ? cause.message : String(cause),
@@ -139,13 +136,11 @@ async function send({
 }
 
 export const reefOutboundAdapter: ChannelOutboundAdapter = {
-  // The encrypted flow belongs to the Gateway account lifecycle; other processes must delegate.
   deliveryMode: "gateway",
   textChunkLimit: REEF_MAX_PLAINTEXT_BYTES,
   chunker: chunkReefText,
   sanitizeText: ({ text }) => sanitizeAssistantVisibleText(text),
   prepareConversationTurnMessageId: ({ text, threadId }) => {
-    // Runs in Gateway correlation setup before the operation and queue row exist.
     assertAtomicReefMessageFits({ text, threadId });
     return prepareReefMessageId();
   },

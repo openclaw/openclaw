@@ -48,7 +48,6 @@ export function guardCancel<T>(
   return value;
 }
 
-/** Summarizes existing config values before onboarding overwrites or reuses them. */
 export function summarizeExistingConfig(config: OpenClawConfig): string {
   const rows: string[] = [];
   const defaults = config.agents?.defaults;
@@ -114,14 +113,11 @@ function formatGatewayBind(value: string | undefined): string | undefined {
   return value === "lan" ? "LAN" : normalizeOptionalString(value);
 }
 
-/** Normalizes gateway token prompts while rejecting JS stringification sentinels. */
 export function normalizeGatewayTokenInput(value: unknown): string {
   if (typeof value !== "string") {
     return "";
   }
   const trimmed = value.trim();
-  // Reject the literal string "undefined" — a common bug when JS undefined
-  // gets coerced to a string via template literals or String(undefined).
   if (isInvalidGatewaySecret(trimmed)) {
     return "";
   }
@@ -146,7 +142,6 @@ export async function printWizardHeader(runtime: RuntimeEnv): Promise<void> {
   await printClawBanner(runtime);
 }
 
-/** Records wizard provenance metadata on config writes. */
 export function applyWizardMetadata(
   cfg: OpenClawConfig,
   params: { command: string; mode: OnboardMode },
@@ -188,7 +183,6 @@ export function formatControlUiSshHint(params: {
   ].join("\n");
 }
 
-/** Ensures workspace bootstrap files and session transcript directories exist. */
 export async function ensureWorkspaceAndSessions(
   workspaceDir: string,
   runtime: RuntimeEnv,
@@ -230,11 +224,8 @@ async function assertFullResetPreservesOnboardingLock(workspaceDir: string): Pro
   }
 }
 
-/** Deletes onboarding-managed state according to the selected reset scope. */
 export async function handleReset(scope: ResetScope, workspaceDir: string, runtime: RuntimeEnv) {
   if (scope === "full") {
-    // Validate before moving config or credentials so an unsafe full reset has
-    // no partial destructive effects and cannot discard its own lock sidecar.
     await assertFullResetPreservesOnboardingLock(workspaceDir);
   }
   const failures: string[] = [];
@@ -316,7 +307,6 @@ function runOnboardingGatewayProbe(
   });
 }
 
-/** Runs a single lightweight gateway probe for onboarding readiness checks. */
 export async function probeGatewayReachable(
   params: OnboardingGatewayProbeParams,
 ): Promise<{ ok: boolean; detail?: string }> {
@@ -337,7 +327,6 @@ export type GatewayConfiguredModelProbeResult =
   | "reachable-unverified"
   | "unreachable";
 
-/** Reads only Gateway config and classifies whether its default agent has inference. */
 export async function probeGatewayConfiguredModel(
   params: OnboardingGatewayProbeParams,
 ): Promise<GatewayConfiguredModelProbeResult> {
@@ -374,11 +363,8 @@ export async function probeGatewayConfiguredModel(
 
 export async function waitForGatewayReachable(
   params: Omit<OnboardingGatewayProbeParams, "timeoutMs"> & {
-    /** Total time to wait before giving up. */
     deadlineMs?: number;
-    /** Per-probe timeout for the hello-only readiness check. */
     probeTimeoutMs?: number;
-    /** Delay between probes. */
     pollMs?: number;
   },
 ): Promise<{ ok: boolean; detail?: string }> {
@@ -425,5 +411,4 @@ function summarizeError(err: unknown): string {
   return line.length > 120 ? `${truncateUtf16Safe(line, 119)}…` : line;
 }
 
-/** Default workspace path shown by onboarding prompts. */
 export const DEFAULT_WORKSPACE = DEFAULT_AGENT_WORKSPACE_DIR;
