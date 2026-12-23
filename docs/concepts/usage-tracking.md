@@ -28,6 +28,8 @@ Quota windows show as `X% left`. Providers without resettable windows show a sum
 
 Since v2026.5.7, `openclaw channels list` no longer prints provider usage.
 
+In chat channels and the TUI, the **Last 30d** total in `/usage cost` starts at midnight 29 days ago in the Gateway's local time.
+
 ## Account-scoped quotas
 
 The chat composer shows quota only for the session's selected auth profile. When the
