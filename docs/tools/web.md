@@ -172,8 +172,8 @@ type WebSearchOutput =
 Provider-specific fields such as scores and excerpts are dropped; use the provider's own tool when
 you need them.
 
-Provider text is marked as untrusted external content. Results share a 20,000-character budget;
-cut output sets `truncated: true`.
+Provider text is marked as untrusted external content. Managed search results share a budget that
+defaults to 20,000 characters (`tools.web.outputBudget.maxChars`); cut output sets `truncated: true`.
 
 If a provider signs in through a model auth profile (for example Grok through xAI OAuth) and the
 sign-in expires, send `/login <id>` from a private chat or Control UI session, or run
@@ -320,66 +320,28 @@ work behind fake-IP proxies such as Surge, Clash, and sing-box. For `web_fetch` 
 }
 ```
 
-| Key                                | Default     | Description                                                                                                                                        |
-| ---------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `tools.web.search.enabled`         | `true`      | `false` disables managed and native search.                                                                                                        |
-| `tools.web.search.provider`        | auto-detect | Provider id, matched case-insensitively. Must be declared by an installed plugin; typos such as `"brvae"` fail validation.                         |
-| `tools.web.search.cacheTtlMinutes` | `15`        | Local result cache. `0` bypasses reads and writes; a longer TTL does not extend existing entries.                                                  |
-| `tools.web.outputBudget.maxChars`  | `20000`     | Character budget shared by structured `web_search` results and answers. Results are trimmed one by one; `truncated: true` reports dropped content. |
+| Key                                | Default     | Description                                                                                              |
+| ---------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------- |
+| `tools.web.search.enabled`         | `true`      | `false` disables managed and native search.                                                              |
+| `tools.web.search.provider`        | auto-detect | Provider id, matched case-insensitively. Must be declared by an installed plugin; typos fail validation. |
+| `tools.web.search.cacheTtlMinutes` | `15`        | Local result cache. `0` bypasses it; a longer TTL does not extend existing entries.                      |
+| `tools.web.outputBudget.maxChars`  | `20000`     | Managed `web_search` budget for structured results and answers; sets `truncated: true` when cut.         |
 
-If a configured provider's plugin was uninstalled but its
-`plugins.entries.<plugin>` block remains, startup continues with a warning;
-reinstall the plugin or run `openclaw doctor --fix`.
+`tools.web.outputBudget.maxChars` bounds the structured `web_search` output returned by managed
+providers (default `20000`). Result URLs and sanitized prose share it, results are trimmed one by
+one, and the payload reports `truncated: true` when the budget drops content. The native Claude CLI
+route keeps the default because it normalizes its results separately. The compatibility path used
+when a provider returns an unrecognized shape also keeps its own separate `20000`-character cap on
+the serialized text.
 
-`tools.web.outputBudget.maxChars` is the character budget for the structured
-`web_search` results and answers returned to the model (default `20000`). Result
-URLs and sanitized prose share it, results are trimmed one by one, and the
-payload reports `truncated: true` when the budget drops content. Lower it when
-long search pages crowd out the conversation window; raise it when you want more
-snippet text at a higher token cost.
+If startup warns that a configured provider's plugin is missing, reinstall it or run `openclaw doctor --fix`.
 
-The setting covers structured results and answers. Code Mode reads the same
-budgeted payload, so the structured value it sees is trimmed by this budget too.
-The setting does not bound the compatibility path used when a provider returns
-an unrecognized shape, which keeps its own separate `20000`-character cap on the
-serialized text before wrapping.
-
-`tools.web` is a strict object, so `outputBudget` is a core-owned namespace that
-never fell through the `tools.web.search` catchall. Nothing saved under
-`tools.web.search` changes meaning: an `outputMaxChars` or
-`normalizedOutputMaxChars` value written by an earlier release, including a
-positive integer such as `1` or an extension record, keeps loading unchanged and
-stays inert.
-
-`tools.web.search.cacheTtlMinutes` controls OpenClaw's local search-result
-caches. Set it to `0` to bypass reads and writes, even for previously cached
-queries. A shorter positive TTL limits reuse by entry age; a longer TTL does
-not extend an entry's original expiry. Provider-side caching is separate.
-
-Provider-specific config (API keys, base URLs, modes) lives under
-`plugins.entries.<plugin>.config.webSearch.*`. Gemini uses its search API key,
-then `GEMINI_API_KEY`, then `models.providers.google.apiKey`, then a Google AI
-Ultra plan sign-in; both can reuse `models.providers.google.baseUrl` (see
-[Gemini search](/tools/gemini-search)). Grok can reuse an xAI OAuth profile from
-`openclaw models auth login --provider xai --method oauth`, with API-key config
-as the fallback.
-
-`web_fetch` provider selection is separate: set `tools.web.fetch.provider` or let
-OpenClaw auto-detect the first ready [fetch provider](/tools/web-fetch).
-
-Sandboxed agents need [permission to use each tool](/gateway/config-tools/tool-policy).
-Once allowed, `web_search` and `web_fetch` use the same provider selection and
-fallback rules as in non-sandboxed sessions.
-
-Choosing **Kimi** in `openclaw onboard` or `openclaw configure --section web` can
-also ask for the Moonshot region (`https://api.moonshot.ai/v1` or
-`https://api.moonshot.cn/v1`). `plugins.entries.moonshot.config.webSearch.model`
-is deprecated and ignored. See [Kimi search](/tools/kimi-search).
-
-For `x_search`, configure `plugins.entries.xai.config.xSearch.*`; it uses the
-same xAI credentials as Grok. `openclaw doctor --fix` migrates legacy
-`tools.web.x_search.*` config. Choosing Grok during setup also offers optional
-`x_search` setup with the same credential.
+- Provider settings (API keys, base URLs, modes) live under `plugins.entries.<plugin>.config.webSearch.*`.
+- Gemini can reuse `models.providers.google.apiKey` and `models.providers.google.baseUrl` (see [Gemini search](/tools/gemini-search)).
+- Grok can reuse an xAI OAuth profile from `openclaw models auth login --provider xai --method oauth`.
+- For Kimi, `plugins.entries.moonshot.config.webSearch.model` is deprecated and ignored. Setup can also ask for the Moonshot region (`https://api.moonshot.ai/v1` or `https://api.moonshot.cn/v1`). See [Kimi search](/tools/kimi-search).
+- `web_fetch` provider selection is separate: set `tools.web.fetch.provider` or let OpenClaw auto-detect a [fetch provider](/tools/web-fetch).
+- Sandboxed agents need [permission to use each tool](/gateway/config-tools/tool-policy).
 
 ### Storing API keys
 
