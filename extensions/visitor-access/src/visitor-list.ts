@@ -11,7 +11,6 @@ import { listSchema } from "./visitor-input.js";
 
 const LIST_MAX_CHARS = 12_000;
 
-// Called on the active service's queue; only reads and projects its existing owners.
 export async function listVisitors(
   raw: unknown,
   {
@@ -45,8 +44,6 @@ export async function listVisitors(
   const unmanaged = policyTargets
     .filter((target) => !managed.has(visitorTargetKey(target)))
     .toSorted((left, right) => visitorTargetKey(left).localeCompare(visitorTargetKey(right)));
-  // Bind offsets to the ordered inventory, not mutable access/metadata or service-local state.
-  // A changed roster must restart instead of silently skipping or repeating shifted rows.
   const inventory = createHash("sha256")
     .update(JSON.stringify([entries.map(({ key }) => key), unmanaged.map(visitorTargetKey)]))
     .digest("hex");
@@ -105,7 +102,6 @@ export async function listVisitors(
     const gatewayAccess = access.describe(target);
     const githubLogin = access.githubLogin(target);
     const github = `Verified GitHub: ${githubLogin ? `@${githubLogin}` : "unavailable"}`;
-    // Grants recorded before onboarding metadata have no welcome progress until first sign-in.
     const welcome = grant.onboarding && {
       state: grant.onboarding.state,
       ...(grant.onboarding.welcomeSessionKey

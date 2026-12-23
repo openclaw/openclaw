@@ -1,10 +1,7 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { mountSolid } from "../../test-helpers/solid-render.tsx";
 import { SettingsSelect } from "./settings-select.tsx";
-
-let cleanup: (() => void) | undefined;
-afterEach(() => cleanup?.());
 
 describe("SettingsSelect", () => {
   it("retains the native control while options, selection, and handlers change", () => {
@@ -19,10 +16,6 @@ describe("SettingsSelect", () => {
       options,
       onChange: first,
     });
-    cleanup = () => {
-      view.dispose();
-      view.container.remove();
-    };
     const select = view.container.querySelector("select")!;
     expect(select.classList.contains("settings-select")).toBe(true);
     expect(select.classList.contains("local-hook")).toBe(true);

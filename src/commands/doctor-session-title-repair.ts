@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { INTERNAL_WAKE_TRANSCRIPT_PROMPTS } from "../auto-reply/heartbeat.js";
 import {
   isSessionTranscriptProjectionUnavailableError,
   patchSessionEntryCore,
@@ -22,12 +23,15 @@ import { getActiveOpenClawStateDatabaseReadSnapshotAsync } from "../state/opencl
 import { runDoctorAgentDatabaseOperation } from "./doctor-agent-database-operation.js";
 import type { DoctorSqliteMaintenanceAuthority } from "./doctor-sqlite-maintenance-lock.js";
 
+const legacyWakeTitles = new Set<string>([
+  ...Object.values(INTERNAL_WAKE_TRANSCRIPT_PROMPTS),
+  "[OpenClaw exec completion] Disable automatic completion…",
+]);
+
 function readLegacySessionTitle(
   scope: Parameters<typeof readSessionTranscriptBoundedMessageTailPage>[0],
 ) {
   try {
-    // Read-only: a writer open records the agent database's admission and registration in
-    // the state database, so every candidate would write even when it yields no title.
     const { totalMessages } = readSessionTranscriptMessageEventPage(scope, {
       maxMessages: 0,
       offset: 0,
@@ -42,7 +46,6 @@ function readLegacySessionTitle(
       offset: Math.max(0, totalMessages - 100),
       readOnly: true,
     });
-    // A skipped first message must not let a later task become the session title.
     if (head.totalMessages !== totalMessages || head.events.length !== head.scannedMessages) {
       return undefined;
     }
@@ -66,7 +69,6 @@ function readLegacySessionTitle(
   }
 }
 
-/** Derive missing historical titles while Doctor owns session maintenance. */
 export async function repairLegacySessionTitles(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -103,19 +105,20 @@ export async function repairLegacySessionTitles(params: {
       agentId: target.agentId,
       path: target.sqlitePath,
       run: () => {
-        const sessions: Array<{ sessionKey: string; sessionId: string }> = [];
+        const sessions: Array<{ sessionKey: string; sessionId: string; wakeTitle: boolean }> = [];
         scanDoctorSessionEntriesTolerant(
           scope,
           ({ entry, sessionKey, recoveredFromProjections }) => {
+            const wakeTitle = legacyWakeTitles.has(entry.displayName ?? "");
             if (
               !recoveredFromProjections &&
               !entry.incognito &&
+              !entry.titleFallbackReady &&
               !isIncognitoSessionKey(sessionKey) &&
-              // Spawn owns child labels; its first user message is a runtime task envelope.
               !isSubagentSessionKey(sessionKey) &&
-              !hasExplicitSessionName(entry)
+              !hasExplicitSessionName(wakeTitle ? { ...entry, displayName: undefined } : entry)
             ) {
-              sessions.push({ sessionKey, sessionId: entry.sessionId });
+              sessions.push({ sessionKey, sessionId: entry.sessionId, wakeTitle });
             }
           },
         );
@@ -125,21 +128,20 @@ export async function repairLegacySessionTitles(params: {
     if (!scan.ok) {
       continue;
     }
-    for (const { sessionKey, sessionId } of scan.value) {
+    for (const { sessionKey, sessionId, wakeTitle } of scan.value) {
       if (params.apply) {
         assertRepairAuthority();
       }
       try {
         const session = { ...scope, sessionKey, sessionId };
         const title = readLegacySessionTitle(session);
-        if (!title) {
+        if (!title && !wakeTitle) {
           continue;
         }
         report.found++;
         if (!params.apply) {
           continue;
         }
-        // Offline Doctor owns these stores; concurrent title changes are best effort.
         await patchSessionEntryCore(session, () => ({ displayName: title }), {
           preserveActivity: true,
           skipMaintenance: true,

@@ -4,10 +4,11 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { registerAgentWorkspaceAccess } from "../../agents/workspace-access.js";
+import { formatErrorMessage } from "../../infra/errors.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import { buildWorkspaceSkillStatus, prepareWorkspaceSkillStatus } from "../discovery/status.js";
 import { installSkill } from "./install.js";
-import { installSkillFromSource } from "./source-install.js";
+import { installSkillFromSource, isSkillSourceInstallSpec } from "./source-install.js";
 
 async function writeSkill(
   dir: string,
@@ -143,6 +144,14 @@ describe("installSkillFromSource", () => {
     },
   );
 
+  it("rejects a workspace-root source before creating the skills directory", async () => {
+    await writeSkill(workspaceDir, { name: "workspace-demo" });
+    await expect(install({ spec: workspaceDir })).rejects.toThrow(
+      "Put the skill in its own folder and install from there.",
+    );
+    expect(await fs.readdir(workspaceDir)).toEqual(["SKILL.md"]);
+  });
+
   it("rejects an invalid explicit slug before inspecting malformed source content", async () => {
     await fs.mkdir(sourceDir);
     await fs.writeFile(path.join(sourceDir, "SKILL.md"), "description: unfenced\n");
@@ -210,6 +219,19 @@ describe("installSkillFromSource", () => {
       await expect(fs.access(path.join(workspaceDir, "skills", slug))).rejects.toThrow();
     },
   );
+
+  it("copies a skill installed through a directory symlink", async () => {
+    await writeSkill(sourceDir);
+    const alias = path.join(root, "skill-alias");
+    await fs.symlink(sourceDir, alias, "junction");
+
+    const { targetDir } = await install({ spec: alias });
+
+    expect((await fs.lstat(targetDir)).isDirectory()).toBe(true);
+    expect(await fs.readFile(path.join(targetDir, "SKILL.md"), "utf8")).toBe(
+      await fs.readFile(path.join(sourceDir, "SKILL.md"), "utf8"),
+    );
+  });
 
   it("installs a valid SKILL.md that is hardlinked to another file", async () => {
     await writeSkill(sourceDir, { name: "linked-skill" });
@@ -409,6 +431,31 @@ describe("installSkillFromSource", () => {
     ).rejects.toThrow();
   });
 
+  it("reports a missing path without the raw system error", async () => {
+    const spec = path.join(root, "missing-skill");
+    const error: unknown = await install({ spec }).catch((caught: unknown) => caught);
+    expect(formatErrorMessage(error)).toBe(`Skill path not found: ${spec}`);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "keeps ENOTDIR when a parent of the skill path is a file",
+    async () => {
+      await fs.writeFile(sourceDir, "not a directory");
+      const spec = path.join(sourceDir, "child");
+      const error: unknown = await install({ spec }).catch((caught: unknown) => caught);
+      expect(formatErrorMessage(error)).toContain("ENOTDIR");
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "keeps the system error when a path cannot be read for another reason",
+    async () => {
+      const spec = path.join(root, "x".repeat(300));
+      const error: unknown = await install({ spec }).catch((caught: unknown) => caught);
+      expect(formatErrorMessage(error)).toContain("ENAMETOOLONG");
+    },
+  );
+
   it.each(["missing path", "git option injection"] as const)(
     "rejects a source spec containing %s",
     async (kind) => {
@@ -423,4 +470,19 @@ describe("installSkillFromSource", () => {
       );
     },
   );
+
+  it.each([
+    [".\\demo", true],
+    ["..\\package-probe\\demo", true],
+    ["~\\skills\\demo", true],
+    ["./demo", true],
+    ["../demo", true],
+    ["~/demo", true],
+    [".", true],
+    ["..", true],
+    ["demo", false],
+    ["@scope/demo", false],
+  ])("recognizes Windows and POSIX relative source install specs: %s -> %s", (spec, expected) => {
+    expect(isSkillSourceInstallSpec(spec)).toBe(expected);
+  });
 });

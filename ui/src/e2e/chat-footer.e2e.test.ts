@@ -1,7 +1,7 @@
 import type { CDPSession, Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { waitForLayoutSettled } from "../pages/chat/chat-layout.browser.test-support.ts";
-import { CHAT_TRANSCRIPT_END_THRESHOLD_PX } from "../pages/chat/scroll.ts";
+import { CHAT_TRANSCRIPT_END_THRESHOLD_PX } from "../pages/chat/components/chat-transcript-scroll-events.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { closeChatDetails, openChatTaskProgress } from "./chat-details.test-support.ts";
 import {
@@ -157,8 +157,6 @@ async function verifyFooter(page: Page, width: number, height: number, touch: bo
     .poll(() => chatThreadDistanceFromBottom(page))
     .toBeLessThanOrEqual(CHAT_TRANSCRIPT_END_THRESHOLD_PX);
   await waitForChatScrollIdle(page);
-  // The transcript runs under the composer's rounded top corners instead of
-  // stopping above them, while the latest turn still ends above the composer.
   const boundary = await thread.evaluate((element) => {
     const shell = document.querySelector(".chat-footer .agent-chat__composer-shell")!;
     const input = shell.querySelector(".agent-chat__input")!;
@@ -233,6 +231,19 @@ async function verifyFooter(page: Page, width: number, height: number, touch: bo
     await activate(latest, false);
     await waitForChatScrollIdle(page);
     await queue(["Review narrow footer", "Check short canvas"]);
+    const queueList = page.locator('.chat-queue__scroll[data-scrollable="true"]');
+    const queueOffset = () => queueList.evaluate((element) => element.scrollTop);
+    await queueList.hover();
+    await page.mouse.wheel(0, 160);
+    await expect.poll(queueOffset).toBeGreaterThan(0);
+    await waitForChatScrollIdle(page);
+    const beforeQueueScroll = await thread.evaluate((element) => element.scrollTop);
+    for (let step = 0; step < 3; step++) {
+      await page.mouse.wheel(0, -160);
+      await expect.poll(queueOffset).toBe(0);
+    }
+    await waitForChatScrollIdle(page);
+    expect(await thread.evaluate((element) => element.scrollTop)).toBe(beforeQueueScroll);
     await composer.fill(draft);
     for (const paneHeight of [248, 200]) {
       await page.setViewportSize({ width, height: paneHeight });

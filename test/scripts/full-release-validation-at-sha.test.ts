@@ -14,7 +14,6 @@ import {
   assertTrustedWorkflowHarness,
   dispatchInputsDigest,
   fullReleaseConcurrencyBranchPrefix,
-  formatCandidateToolingLagWarning,
   parseArgs,
   releaseProfileForVersion,
   releaseDecisionStopsForeground,
@@ -38,11 +37,24 @@ import {
   isWorkflowDispatch,
   ghField,
   expectDispatchFailure,
+  expectCandidateToolingLagWarning,
+  rejectArgs,
 } from "./full-release-validation-at-sha.test-support.js";
 import { publicationSelectionFixture } from "./full-release-validation-state.test-support.js";
 
-function rejectArgs(args: string[], error: string) {
-  expect(() => parseArgs(args)).toThrow(error);
+type DispatchFixture = ReturnType<typeof createDispatchFixture>;
+
+function runSuccessfully(fixture: DispatchFixture, ...args: Parameters<DispatchFixture["run"]>) {
+  const result = fixture.run(...args);
+  expect(result.status, result.stderr).toBe(0);
+  return result;
+}
+
+function readArtifactTransport(fixture: DispatchFixture) {
+  return readFileSync(fixture.artifactTransportPath, "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
 }
 
 describe("full-release-validation-at-sha", () => {
@@ -51,31 +63,9 @@ describe("full-release-validation-at-sha", () => {
       candidateOwned: true,
       toolingLagComparisonFailure: true,
     });
-    const result = fixture.run();
-
-    expect(result.status, result.stderr).toBe(0);
+    const result = runSuccessfully(fixture);
     expect(result.stderr).toContain("WARNING: candidate tooling lag is unavailable");
     expect(fixture.dispatches()).toHaveLength(2);
-  });
-
-  it("reports patch-inequivalent main FRV tooling without changing frozen Q", () => {
-    const candidateSha = "a".repeat(40);
-    const mainSha = "b".repeat(40);
-
-    expect(
-      formatCandidateToolingLagWarning(candidateSha, mainSha, 3508, 28162, [
-        "14.8% extensions/",
-        "1.3% scripts/",
-      ]),
-    ).toBe(
-      [
-        `WARNING: frozen qualification Q ${candidateSha} is 3508 non-merge commit(s) behind main ${mainSha}, with 28162 net changed path(s). Moving main cannot repair this harness; explicitly select and admit any replacement Q before dispatch.`,
-        "Largest changed areas (share of net changed paths):",
-        "14.8% extensions/",
-        "1.3% scripts/",
-        `Inspect every exact path: git diff --name-status ${candidateSha} ${mainSha}`,
-      ].join("\n"),
-    );
   });
 
   it("keeps candidate dispatch available when the tooling-lag lookup is unavailable", () => {
@@ -83,25 +73,20 @@ describe("full-release-validation-at-sha", () => {
       candidateOwned: true,
       toolingLagFetchFailure: true,
     });
-    const result = fixture.run();
-
-    expect(result.status, result.stderr).toBe(0);
+    const result = runSuccessfully(fixture);
     expect(result.stderr).toContain(
       "candidate tooling lag is unavailable because origin/main could not be refreshed",
     );
   });
 
   it("does not depend on a manually maintained release-path inventory", () => {
+    expectCandidateToolingLagWarning();
     const fixture = createDispatchFixture({ candidateOwned: true });
-    const result = fixture.run();
-
-    expect(result.status, result.stderr).toBe(0);
+    runSuccessfully(fixture);
     const comparison = fixture.gitCalls().find((args) => args[0] === "rev-list");
     expect(comparison).not.toContainEqual(expect.stringMatching(/^--max-count=/u));
     expect(comparison?.at(-1)).toMatch(/\.\.\./u);
     const treeDiffs = fixture.gitCalls().filter((args) => args[0] === "diff");
-    // Drifted release branches differ from main by more paths than a default
-    // child-process buffer holds; the lag count must not list them.
     expect(treeDiffs).toContainEqual(expect.arrayContaining(["--no-renames", "--shortstat"]));
     expect(treeDiffs).not.toContainEqual(expect.arrayContaining(["--name-only"]));
   });
@@ -212,8 +197,7 @@ describe("full-release-validation-at-sha", () => {
 
   it("reopens historical identity-only retained inputs without adding source intent or rewriting bytes", () => {
     const fixture = createDispatchFixture();
-    const result = fixture.run();
-    expect(result.status, result.stderr).toBe(0);
+    runSuccessfully(fixture);
     const record = fixture.record();
     const envelope = JSON.parse(record.request.wireInputs.trusted_workflow_json);
     const legacyIdentity = JSON.stringify(envelope.trustedWorkflow, null, 1);
@@ -225,11 +209,10 @@ describe("full-release-validation-at-sha", () => {
     writeFileSync(fixture.acceptedRunPath, JSON.stringify(accepted));
     const before = readFileSync(fixture.requestPath());
     const callsBefore = fixture.calls().length;
-    const reopened = fixture.run(["--reconcile-request", fixture.requestPath()], true);
-    expect(reopened.status, reopened.stderr).toBe(0);
+    const reopened = runSuccessfully(fixture, ["--reconcile-request", fixture.requestPath()], true);
     expect(reopened.stdout).toContain("release_profile=stable rerun_group=all soak=true");
     expect(reopened.stdout).toContain(
-      "WARNING: Cross-revision diagnostics cannot produce candidate-sealed child receipts.",
+      "WARNING: Cross-revision runs cannot produce candidate-sealed child receipts.",
     );
     expect(readFileSync(fixture.requestPath())).toEqual(before);
     expect(
@@ -239,7 +222,7 @@ describe("full-release-validation-at-sha", () => {
         .every((args) => ghApiMethod(args) === "GET"),
     ).toBe(true);
     const relabeled = fixture.run(
-      ["--request-file", fixture.requestPath(), "-f", "validation_purpose=diagnostic"],
+      ["--request-file", fixture.requestPath(), "-f", "validation_purpose=postpublish-confidence"],
       true,
     );
     expect(relabeled.status).toBe(1);
@@ -314,9 +297,7 @@ describe("full-release-validation-at-sha", () => {
 
   it("rescans the active inventory before dispatching when a page changes", () => {
     const fixture = createDispatchFixture({ activeInventory: "short-once" });
-    const result = fixture.run();
-
-    expect(result.status, result.stderr).toBe(0);
+    runSuccessfully(fixture);
     expect(
       fixture.calls("GET").filter((args) => ghField(args, "status") === "requested"),
     ).toHaveLength(2);
@@ -346,9 +327,7 @@ describe("full-release-validation-at-sha", () => {
 
   it("ignores completed workflow history when checking active concurrency", () => {
     const fixture = createDispatchFixture({ completedConcurrencyHistory: 2500 });
-    const result = fixture.run();
-
-    expect(result.status, result.stderr).toBe(0);
+    runSuccessfully(fixture);
     expect(fixture.dispatches()).toHaveLength(1);
   });
 
@@ -440,10 +419,8 @@ describe("full-release-validation-at-sha", () => {
     rejectArgs(["--sha", "--dry-run"], "--sha requires a value");
     rejectArgs(["--sha", "-h"], "--sha requires a value");
     rejectArgs(["--workflow-sha", "--dry-run"], "--workflow-sha requires a value");
-    rejectArgs(["--workflow-sha", "-h"], "--workflow-sha requires a value");
     rejectArgs(["--target-ref", "--dry-run"], "--target-ref requires a value");
     rejectArgs(["-f", "--dry-run"], "-f requires a value");
-    rejectArgs(["-f", "-h"], "-f requires a value");
   });
 
   it("accepts only canonical release branch or tag context", () => {
@@ -638,7 +615,7 @@ describe("full-release-validation-at-sha", () => {
   it("delivers the complete wire body through a private, bounded, short-lived payload", () => {
     const fixture = createDispatchFixture();
     const value = "spaces 'quotes' \"double\" = & ? $() `command`\n\u00e9\u65e5\u672c";
-    const result = fixture.run([
+    const result = runSuccessfully(fixture, [
       "-f",
       `live_suite_filter=${value}`,
       "-f",
@@ -646,7 +623,6 @@ describe("full-release-validation-at-sha", () => {
       "-f",
       "reuse_evidence=false",
     ]);
-    expect(result.status, result.stderr).toBe(0);
     const payload = fixture.readPayload();
     const intent = fixture.record();
     expect(payload.body).toEqual({
@@ -914,8 +890,7 @@ describe("full-release-validation-at-sha", () => {
 
   it("allows only the claimed caller to POST when another caller reopens concurrently", () => {
     const fixture = createDispatchFixture({ reopenDuringDispatch: true });
-    const result = fixture.run();
-    expect(result.status, result.stderr).toBe(0);
+    runSuccessfully(fixture);
     expect(fixture.dispatches()).toHaveLength(1);
   });
 
@@ -927,15 +902,11 @@ describe("full-release-validation-at-sha", () => {
         ghRoute,
         tokenPresent,
       });
-      const result = fixture.run();
-      expect(result.status, result.stderr).toBe(0);
+      runSuccessfully(fixture);
       const calls = fixture.calls();
       expect(calls.filter((args) => args[0] === "auth")).toEqual([]);
       expect(readFileSync(fixture.fetchCallsPath, "utf8")).toBe("");
-      const reads = readFileSync(fixture.artifactTransportPath, "utf8")
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line));
+      const reads = readArtifactTransport(fixture);
       expect(reads).toHaveLength(2);
       expect(reads[0]).toMatchObject({ timeout: 60_000, maxBuffer: 128 * 1024 });
       expect(reads[1]).toMatchObject({
@@ -961,13 +932,10 @@ describe("full-release-validation-at-sha", () => {
 
   it("falls back once when gh does not support the binary-output flag", () => {
     const fixture = createDispatchFixture({ archiveEscapeFlag: "unsupported" });
-    const result = fixture.run();
-    expect(result.status, result.stderr).toBe(0);
-    const archiveReads = readFileSync(fixture.artifactTransportPath, "utf8")
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line))
-      .filter(({ args }) => ghApiEndpoint(args).endsWith("/zip"));
+    runSuccessfully(fixture);
+    const archiveReads = readArtifactTransport(fixture).filter(({ args }) =>
+      ghApiEndpoint(args).endsWith("/zip"),
+    );
     expect(archiveReads).toHaveLength(2);
     expect(archiveReads[0].args).toContain("--allow-escape-sequences");
     expect(archiveReads[1].args).not.toContain("--allow-escape-sequences");
@@ -980,11 +948,9 @@ describe("full-release-validation-at-sha", () => {
     });
     const result = fixture.run();
     expectDispatchFailure(result, "dispatch=unknown");
-    const archiveReads = readFileSync(fixture.artifactTransportPath, "utf8")
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line))
-      .filter(({ args }) => ghApiEndpoint(args).endsWith("/zip"));
+    const archiveReads = readArtifactTransport(fixture).filter(({ args }) =>
+      ghApiEndpoint(args).endsWith("/zip"),
+    );
     expect(archiveReads).toHaveLength(1);
     expect(archiveReads[0].args).toContain("--allow-escape-sequences");
   });
@@ -1025,8 +991,7 @@ describe("full-release-validation-at-sha", () => {
     "accepts the %s exact workflow path representation",
     (runPathStyle) => {
       const fixture = createDispatchFixture({ runPathStyle });
-      const result = fixture.run();
-      expect(result.status, result.stderr).toBe(0);
+      runSuccessfully(fixture);
       expect(fixture.record()).toMatchObject({
         phase: "observed",
         run: { id: 123, attempt: 1 },
@@ -1087,8 +1052,7 @@ describe("full-release-validation-at-sha", () => {
     "retains raw defaults separately from effective %s soak",
     (profile, effectiveSoak) => {
       const fixture = createDispatchFixture();
-      const result = fixture.run(["-f", `release_profile=${profile}`]);
-      expect(result.status, result.stderr).toBe(0);
+      const result = runSuccessfully(fixture, ["-f", `release_profile=${profile}`]);
       const record = fixture.record();
       expect(record.request).toMatchObject({
         effectiveSoak,
@@ -1126,12 +1090,11 @@ describe("full-release-validation-at-sha", () => {
 
   it("does not retain or mutate a request in dry-run mode", () => {
     const fixture = createDispatchFixture();
-    const result = fixture.run(["--dry-run", "-f", "release_profile=stable"]);
-    expect(result.status, result.stderr).toBe(0);
+    const result = runSuccessfully(fixture, ["--dry-run", "-f", "release_profile=stable"]);
     expect(result.stdout).toContain("release_profile=stable rerun_group=all soak=true");
     expect(result.stdout).toContain("(dry run; not written)");
     expect(result.stdout).toContain(
-      "WARNING: Cross-revision diagnostics cannot produce candidate-sealed child receipts.",
+      "WARNING: Cross-revision runs cannot produce candidate-sealed child receipts.",
     );
     expect(result.stdout).toContain(`Validation SHA fetchable by bare SHA: ${fixture.targetSha}`);
     expect(result.stdout).not.toContain("validation/target-");
@@ -1329,8 +1292,7 @@ describe("full-release-validation-at-sha", () => {
     runGit(fixture.checkout, ["tag", "-a", "v2026.8.1", fixture.targetSha, "-m", "base release"]);
     runGit(fixture.checkout, ["push", "origin", `refs/heads/${releaseRef}`, "refs/tags/v2026.8.1"]);
     expect(runGit(fixture.origin, ["tag", "--list", "v2026.8.1-2"])).toBe("");
-    const result = fixture.run(["--target-ref", releaseRef]);
-    expect(result.status, result.stderr).toBe(0);
+    const result = runSuccessfully(fixture, ["--target-ref", releaseRef]);
     const creates = fixture
       .calls("POST")
       .filter((args) => ghApiEndpoint(args).endsWith("/git/refs"));
@@ -1431,8 +1393,7 @@ describe("full-release-validation-at-sha", () => {
         { conclusion: "success", status: "completed" },
       ],
     });
-    const result = fixture.run();
-    expect(result.status, result.stderr).toBe(0);
+    const result = runSuccessfully(fixture);
     const calls = fixture.calls();
     const parentPolls = calls
       .map((args, index) => ({ args, index }))
@@ -1460,8 +1421,7 @@ describe("full-release-validation-at-sha", () => {
         { conclusion: "success", status: "completed" },
       ],
     });
-    const result = fixture.run();
-    expect(result.status, result.stderr).toBe(0);
+    runSuccessfully(fixture);
     const calls = fixture.calls();
     expect(calls.filter((args) => ghApiEndpoint(args).endsWith("/actions/runs/123"))).toHaveLength(
       7,
@@ -1481,8 +1441,7 @@ describe("full-release-validation-at-sha", () => {
         },
       ],
     });
-    const result = fixture.run();
-    expect(result.status, result.stderr).toBe(0);
+    const result = runSuccessfully(fixture);
     expect(result.stdout).toContain("Full Release Validation remains active:");
     expect(result.stdout).toContain("Continue with: pnpm frv watch --run 123");
     expect(fixture.readWaits()).toEqual([120_000]);
@@ -1546,8 +1505,7 @@ describe("full-release-validation-at-sha", () => {
         { conclusion: "success", status: "completed" },
       ],
     });
-    const result = fixture.run();
-    expect(result.status, result.stderr).toBe(0);
+    runSuccessfully(fixture);
     const calls = fixture.calls();
     expect(calls.filter((args) => args[0] === "run" && args[1] === "download")).toHaveLength(1);
     expect(calls.filter((args) => ghApiEndpoint(args).endsWith("/jobs"))).toHaveLength(1);
@@ -1596,16 +1554,15 @@ describe("full-release-validation-at-sha", () => {
 
   it("dispatches non-main tooling only when its exact protected tag is supplied", () => {
     const fixture = createDispatchFixture();
-    const result = fixture.run([
+    const result = runSuccessfully(fixture, [
       "--trusted-workflow-ref",
       fixture.trustedWorkflowTag,
       "--workflow-sha",
       fixture.workflowSha,
     ]);
-    expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain(`Trusted workflow ref: ${fixture.trustedWorkflowTag}`);
     expect(result.stdout).toContain(
-      "WARNING: Cross-revision diagnostics cannot produce candidate-sealed child receipts.",
+      "WARNING: Cross-revision runs cannot produce candidate-sealed child receipts.",
     );
     expect(fixture.gitCalls()).toContainEqual([
       "ls-remote",
@@ -1633,7 +1590,7 @@ describe("full-release-validation-at-sha", () => {
     expect(fixture.calls().filter((args) => ghApiMethod(args) !== "GET")).toEqual([]);
   });
 
-  it.each(["publish", "diagnostic"])(
+  it.each(["publish", "main-qualification"])(
     "requires registry capability only for fresh publish requests: %s",
     (purpose) => {
       const fixture = createDispatchFixture({

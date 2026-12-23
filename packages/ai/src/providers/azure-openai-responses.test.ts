@@ -1,8 +1,11 @@
 import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { configureAiTransportHost, getAiTransportHost } from "../host.js";
-import { createAssistantOutput } from "../transports/assistant-output.js";
-import { buildProviderReplayContext } from "../transports/provider-replay-context.js";
+import {
+  PROVIDER_CONTEXT_HANDOFF,
+  PROVIDER_MODEL_INPUT,
+  type ProviderContext,
+} from "../provider-types.js";
 import type { Context, Model } from "../types.js";
 import { isOpenAICompatibleAzureResponsesBaseUrl } from "./azure-openai-responses-client-compat.js";
 import {
@@ -158,42 +161,90 @@ describe("azure-openai-responses", () => {
     },
   );
 
-  it("fences compaction replay by the resolved Azure endpoint", async () => {
-    const routeA = "https://route-a.openai.azure.com/openai/v1";
-    const routeB = "https://route-b.openai.azure.com/openai/v1";
-    const sessionId = "azure-replay-session";
-    const replayContext = buildProviderReplayContext({ ...model, baseUrl: routeA }, { sessionId });
-    if (!replayContext.baseUrlHash) {
-      throw new Error("expected Azure replay route hash");
-    }
-    const replayMessages = {
+  it("honors a different Azure resource for an ordinary turn on a model that accepts audio", async () => {
+    const handoff = Object.assign(
+      vi.fn(async () => context),
+      { hasAudio: () => false },
+    );
+    vi.stubEnv("AZURE_OPENAI_BASE_URL", "https://different.openai.azure.com/openai/v1");
+    await run({ [PROVIDER_MODEL_INPUT]: ["text", "audio"], [PROVIDER_CONTEXT_HANDOFF]: handoff });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.url.hostname).toBe("different.openai.azure.com");
+    expect(requests[0]?.body.input).toMatchObject([
+      { role: "user", content: [{ type: "input_text", text: "hello" }] },
+    ]);
+  });
+
+  it("does not materialize or send an admitted recording to a different Azure resource", async () => {
+    const handoff = vi.fn(async () => ({
       messages: [
         {
-          ...createAssistantOutput(model),
-          content: [{ type: "text", text: "earlier" }],
-          providerReplay: {
-            v: 1,
-            type: "openai-responses-compaction",
-            data: "opaque-compaction-route-a",
-            ...replayContext,
-            baseUrlHash: replayContext.baseUrlHash,
-          },
+          role: "user" as const,
+          timestamp: 1,
+          content: [{ type: "audio" as const, mimeType: "audio/wav", data: "UklGRg==" }],
+        },
+      ],
+    }));
+    vi.stubEnv("AZURE_OPENAI_BASE_URL", "https://different.openai.azure.com/openai/v1");
+    const result = await run({
+      [PROVIDER_MODEL_INPUT]: ["text", "audio"],
+      [PROVIDER_CONTEXT_HANDOFF]: handoff,
+    });
+    expect(handoff).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(0);
+    expect(result.errorMessage).toContain("recording");
+  });
+
+  it("serializes input_audio on Azure Responses only when audio input is admitted", async () => {
+    const audioContext: ProviderContext = {
+      messages: [
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "listen" },
+            { type: "audio", mimeType: "audio/wav", data: "UklGRg==" },
+          ],
           timestamp: 1,
         },
-        { role: "user", content: "continue", timestamp: 2 },
       ],
-    } satisfies Context;
-    for (const azureBaseUrl of [routeA, routeB]) {
-      await run({ azureBaseUrl, sessionId }, replayMessages, model);
-    }
-    const inputs = requests.map(({ body }) => body.input ?? []);
+    };
+    const handoff = vi.fn(async () => audioContext);
 
-    expect(inputs[0]).toContainEqual(
-      expect.objectContaining({
-        type: "compaction",
-        encrypted_content: "opaque-compaction-route-a",
-      }),
+    await run(
+      {
+        [PROVIDER_MODEL_INPUT]: ["text", "audio"],
+        [PROVIDER_CONTEXT_HANDOFF]: handoff,
+      } as Parameters<typeof stream>[2],
+      context,
     );
-    expect(inputs[1]).not.toContainEqual(expect.objectContaining({ type: "compaction" }));
+    expect(handoff).toHaveBeenCalledTimes(1);
+    expect(requests[0]?.body.input).toEqual([
+      {
+        type: "message",
+        role: "user",
+        content: [
+          { type: "input_text", text: "listen" },
+          { type: "input_audio", input_audio: { data: "UklGRg==", format: "wav" } },
+        ],
+      },
+    ]);
+
+    requests = [];
+    handoff.mockClear();
+    await run(
+      {
+        [PROVIDER_MODEL_INPUT]: ["text", "image"],
+        [PROVIDER_CONTEXT_HANDOFF]: handoff,
+      } as Parameters<typeof stream>[2],
+      context,
+    );
+    expect(handoff).not.toHaveBeenCalled();
+    expect(requests[0]?.body.input).toEqual([
+      {
+        type: "message",
+        role: "user",
+        content: [{ type: "input_text", text: "hello" }],
+      },
+    ]);
   });
 });

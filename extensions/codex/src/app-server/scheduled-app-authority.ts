@@ -5,6 +5,10 @@ import {
   type EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
+  createExactToolMatcher,
+  type ToolGrantOptions,
+} from "openclaw/plugin-sdk/agent-harness-tool-runtime";
+import {
   asOptionalRecord,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -53,7 +57,6 @@ export type ScheduledCodexAppCreatorAuth =
   | { kind: "prepared-profile"; profileId: string; accountId: string }
   | { kind: "configured-app-server"; connectionFingerprint: string };
 
-/** Hashes stable configured endpoint identity without retaining credentials or endpoint details. */
 export function buildScheduledCodexAppServerConnectionIdentity(
   appServer: Pick<
     CodexAttemptConnection["appServer"],
@@ -227,7 +230,6 @@ type CodexScheduledAppPolicyRequest = (
   params: Record<string, unknown>,
 ) => Promise<unknown>;
 
-/** Reads current account policy and connector-backed tool metadata under one caller deadline. */
 export async function readCurrentCodexScheduledAppPolicy(params: {
   request: CodexScheduledAppPolicyRequest;
   configCwd?: string;
@@ -251,7 +253,6 @@ export async function readCurrentCodexScheduledAppPolicy(params: {
   };
 }
 
-/** Captures only apps callable on the exact active Codex client/thread. */
 export async function captureScheduledCodexAppAuthority(params: {
   client: Pick<CodexAppServerClient, "request">;
   threadId: string;
@@ -332,34 +333,44 @@ export async function captureScheduledCodexAppAuthority(params: {
   const callableIds = new Set(
     installed.apps.filter((app) => app.enabled && app.callable).map((app) => app.id),
   );
-  const apps = Object.entries(params.policyContext.apps)
-    .filter(([id]) => callableIds.has(id) && currentPolicy.toolsByApp.has(id))
-    .map(([id, policy]) =>
-      Object.assign(
-        {
-          id,
-          allowDestructiveActions: policy.allowDestructiveActions,
-          allowOpenWorld: policy.allowOpenWorld !== false,
-          destructiveApprovalMode: defaultApprovalMode(policy),
-          tools: Object.fromEntries(
-            [...(currentPolicy.toolsByApp.get(id)?.keys() ?? [])]
-              .toSorted()
-              .map((toolName) => [
-                toolName,
-                readCurrentToolPolicy(
-                  currentPolicy.config,
-                  id,
-                  toolName,
-                  currentPolicy.toolsByApp.get(id)?.get(toolName),
-                  appApprovalCeiling(defaultApprovalMode(policy)),
-                ).approvalMode,
-              ]),
-          ),
-        },
-        policy.readOnlyTools !== undefined ? { readOnly: true } : {},
-      ),
-    )
-    .toSorted((left, right) => left.id.localeCompare(right.id));
+  const apps: ScheduledCodexAppAuthorityPayload["apps"] = [];
+  for (const [id, policy] of Object.entries(params.policyContext.apps)) {
+    const runtimeTools = currentPolicy.toolsByApp.get(id);
+    if (!callableIds.has(id) || !runtimeTools) {
+      continue;
+    }
+    const destructiveApprovalMode = defaultApprovalMode(policy);
+    const ceiling = appApprovalCeiling(destructiveApprovalMode);
+    const toolNames = [...runtimeTools.keys()].toSorted();
+    const canOmitDefaults =
+      destructiveApprovalMode !== "ask" &&
+      toolNames.every((name) => normalizeOptionalString(name) === name);
+    const tools: [string, CodexAppToolApprovalMode][] = [];
+    for (const toolName of toolNames) {
+      const { approvalMode } = readCurrentToolPolicy(
+        currentPolicy.config,
+        id,
+        toolName,
+        runtimeTools.get(toolName),
+        ceiling,
+      );
+      if (
+        !canOmitDefaults ||
+        approvalMode !== ceiling ||
+        Object.hasOwn(Object.prototype, toolName)
+      ) {
+        tools.push([toolName, approvalMode]);
+      }
+    }
+    apps.push({
+      id,
+      allowDestructiveActions: policy.allowDestructiveActions,
+      allowOpenWorld: policy.allowOpenWorld !== false,
+      destructiveApprovalMode,
+      tools: Object.fromEntries(tools),
+      ...(policy.readOnlyTools !== undefined ? { readOnly: true } : {}),
+    });
+  }
   if (apps.length === 0) {
     return undefined;
   }
@@ -370,7 +381,7 @@ export async function captureScheduledCodexAppAuthority(params: {
     payload: {
       version: 1,
       auth,
-      apps,
+      apps: apps.toSorted((left, right) => left.id.localeCompare(right.id)),
     },
   };
 }
@@ -403,7 +414,6 @@ function appApprovalCeiling(mode: CodexPluginDestructiveApprovalMode): CodexAppT
   return mode === "ask" ? "prompt" : "auto";
 }
 
-/** Intersects a stored app-ID cap with current policy without admitting new apps. */
 export function intersectCodexPluginThreadConfigWithScheduledAuthority(
   config: CodexPluginThreadConfig,
   authority: EmbeddedRunAttemptParams["scheduledRuntimeAuthority"],
@@ -480,8 +490,6 @@ export function intersectCodexPluginThreadConfigWithScheduledAuthority(
       continue;
     }
     if (currentApp.destructiveApprovalMode === "ask") {
-      // Captured ask can tighten today's policy. Pin the link reviewer too;
-      // per-tool prompt ceilings below do not override native account reviewers.
       Object.assign(
         appPatch,
         buildCodexAppApprovalOverrides(currentPolicy.config, {
@@ -492,8 +500,6 @@ export function intersectCodexPluginThreadConfigWithScheduledAuthority(
     }
     const storedAppCeiling = appApprovalCeiling(captured.destructiveApprovalMode);
     const currentAppCeiling = appApprovalCeiling(defaultApprovalMode(currentApp));
-    // Current inventory owns existence; captured modes only cap tools that
-    // still exist (and tools added later within the already-authorized app).
     const tools = currentPolicy.toolsByApp.get(appId) ?? new Map<string, CodexAppRuntimeTool>();
     appPatch.tools = {
       ...(isJsonObject(appPatch.tools) ? appPatch.tools : {}),
@@ -573,8 +579,6 @@ export function assertScheduledCodexAppAuthorityRuntime(
     );
   }
   if (scheduledAuth.kind === "configured-app-server") {
-    // Configured jobs belong to the endpoint, not its current ChatGPT account.
-    // Removal or fingerprint rotation rejects before prewarm; cron records the failure.
     const connectionFingerprint = buildScheduledCodexAppServerConnectionIdentity(
       connection.appServer,
     );
@@ -606,17 +610,20 @@ export function buildLegacyScheduledCodexAppRecoveryPrompt(
     | "scheduledRuntimeAuthorityRecoveryRequired"
     | "toolsAllow"
     | "disableTools"
-  >,
+  > &
+    ToolGrantOptions,
 ): string | undefined {
-  const matches = toolPolicy.createToolPolicyMatcher({ allow: params.toolsAllow });
+  const names = params.exactToolGrant?.allow ?? params.toolsAllow;
+  const matches = params.exactToolGrant
+    ? createExactToolMatcher(params.exactToolGrant)
+    : toolPolicy.createToolPolicyMatcher({ allow: names });
   if (
     params.trigger !== "cron" ||
     !params.scheduledRuntimeAuthorityRecoveryRequired ||
     params.scheduledRuntimeAuthority ||
     params.disableTools ||
-    params.toolsAllow?.every((name) => {
+    names?.every((name) => {
       const normalized = name.trim().toLowerCase();
-      // Complete each namespace with the cap's suffix so suffix globs also use runtime matching.
       const suffix = normalized.slice(normalized.indexOf("*") + 1).replaceAll("*", "");
       return ["codex_apps.", "codex_apps__", "mcp__codex_apps.", "mcp__codex_apps__"].every(
         (prefix) => !matches(normalized.startsWith(prefix) ? normalized : prefix + suffix),
@@ -628,7 +635,6 @@ export function buildLegacyScheduledCodexAppRecoveryPrompt(
   return "Scheduled Codex app access is unavailable because this automation predates runtime-specific app authority capture. Tell the operator to recreate or reauthorize it from a fresh authenticated Codex owner turn; do not claim an app action succeeded.";
 }
 
-/** Makes stored-cap identity part of thread reuse admission, including cap removal. */
 export function buildScheduledCodexAppAuthorityInputFingerprint(
   baseFingerprint: string,
   authority: EmbeddedRunAttemptParams["scheduledRuntimeAuthority"],

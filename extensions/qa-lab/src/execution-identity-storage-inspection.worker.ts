@@ -18,7 +18,6 @@ type QaExecutionIdentityDatabase = {
 
 const nativeRunSchema = z.preprocess(
   (stored) => {
-    // Private completions are wrapped so released readers cannot deliver them publicly.
     const parentCompletion = asOptionalRecord(asOptionalRecord(stored)?.parentCompletion);
     return parentCompletion?.completionTarget === "parent" ? parentCompletion : stored;
   },

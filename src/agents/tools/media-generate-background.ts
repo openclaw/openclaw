@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import type { InboundEventKind } from "../../channels/inbound-event/kind.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { SubsystemLogger } from "../../logging/subsystem.js";
@@ -48,11 +49,11 @@ export type MediaGenerateToolOptions = {
   agentSessionKey?: string;
   sandboxSessionKey?: string;
   sandboxAgentId?: string;
-  /** Durable requester transcript key; task ownership stays on agentSessionKey. */
   requesterRunSessionKey?: string;
   requesterAgentId?: string;
   requesterOrigin?: DeliveryContext;
   inputProvenance?: InputProvenance;
+  inboundEventKind?: InboundEventKind;
   workspaceDir?: string;
   spawnWorkspaceDir?: string;
   skillsSnapshot?: SkillSnapshot;
@@ -61,6 +62,7 @@ export type MediaGenerateToolOptions = {
   preparedModelRuntime?: PreparedModelRuntimeSnapshot;
   sandbox?: MediaToolSandbox;
   fsPolicy?: ToolFsPolicy;
+  mediaHostReadAllowed?: boolean;
 };
 
 const GENERATION_LABELS = {
@@ -124,7 +126,6 @@ export function resolveMediaGenerateToolContext<K extends keyof typeof GENERATIO
         if (!sandboxSessionKey) {
           throw new Error("The requesting sandbox session is unavailable");
         }
-        // Detached generation outlives the originating turn's workspace projection.
         const { resolveSandboxContext } = await import("../sandbox/context.js");
         const sandbox = await resolveSandboxContext({
           config: getRuntimeConfig(),
@@ -175,13 +176,11 @@ export function resolveMediaGenerateToolContext<K extends keyof typeof GENERATIO
   };
 }
 
-/** Transferred resources belong to queued work through actual generation and persistence. */
 type MediaGenerationTaskResources = {
   run: <T>(run: () => T | Promise<T>) => Promise<T>;
   release: () => Promise<void>;
 };
 
-/** Preflight retains resources until a duplicate result releases them or task admission takes over. */
 export async function prepareMediaGenerationTask<
   Resources extends (MediaGenerationTaskResources & { assertOpen: () => void }) | undefined,
 >(params: {
@@ -222,7 +221,6 @@ export async function prepareMediaGenerationTask<
           providers: [],
         })
       : null;
-  // Only the tool can identify a duplicate from its complete prepared inputs.
   const prompt = readToolStringParam(params.args, "prompt", { required: true });
   signal?.throwIfAborted();
   const resources = await params.acquire(
@@ -248,7 +246,9 @@ export async function prepareMediaGenerationTask<
         providers: params.resolveProviders(resources),
       }));
     if (!modelConfig) {
-      throw new ToolInputError(`No ${generationLabel}-generation model configured.`);
+      throw new ToolInputError(
+        `No ${generationLabel}-generation model configured. Use action=list to choose a provider/model and pass it as model.`,
+      );
     }
     const effectiveCfg = applyAgentDefaultModelConfig(cfg, generationLabel, modelConfig) ?? cfg;
     signal?.throwIfAborted();
@@ -276,6 +276,7 @@ export async function prepareMediaGenerationTask<
   return runMediaGenerationTask({
     ...prepared.params,
     inputProvenance: options?.inputProvenance,
+    inboundEventKind: options?.inboundEventKind,
     requesterRunSessionKey: options?.requesterRunSessionKey,
     generationLabel: params.generationLabel,
     resources,
@@ -294,6 +295,7 @@ export async function runMediaGenerationTask(params: {
   requesterAgentId?: string;
   requesterOrigin?: DeliveryContext;
   inputProvenance?: InputProvenance;
+  inboundEventKind?: InboundEventKind;
   prompt: string;
   requestKey: string;
   deliveryMode?: "review";
@@ -345,6 +347,7 @@ export async function runMediaGenerationTask(params: {
       requesterAgentId: params.requesterAgentId,
       requesterOrigin: params.requesterOrigin,
       inputProvenance: params.inputProvenance ?? { kind: "external_user" },
+      inboundEventKind: params.inboundEventKind,
       prompt: params.prompt,
       providerId: params.providerId,
       deliveryMode: params.deliveryMode,
@@ -384,7 +387,7 @@ export async function runMediaGenerationTask(params: {
                     "Review-before-delivery is enabled. Produced candidates remain private until an exact-task delivery decision; do not send them automatically.",
                   ]
                 : []),
-              `Background task started for ${generationLabel} generation (${handle.taskId}). Do not call ${toolName} again for this request. Do not wait, poll, or yield for it: end this turn (a short acknowledgement at most); ${params.deliveryMode === "review" ? "a later review turn inspects the saved candidate before an explicit delivery decision." : `the completion arrives as a later turn and sends the finished ${generationLabel} here.`}`,
+              `Background task started for ${generationLabel} generation (${handle.taskId}). Do not call ${toolName} again for this request. No need to wait, poll, or yield; ${params.deliveryMode === "review" ? "a later review turn inspects the saved candidate before an explicit delivery decision." : `the completion arrives as a later turn and sends the finished ${generationLabel} here.`}`,
               ...(params.messages ?? []),
             ]
               .filter((entry): entry is string => Boolean(entry))
@@ -417,7 +420,6 @@ export async function runMediaGenerationTask(params: {
       throw error;
     }
   } catch (error) {
-    // Admission or scheduling can fail before the callback owns the resource claim.
     if (resources && !resourcesTransferred) {
       return rethrowAfterMediaCleanup(
         error,

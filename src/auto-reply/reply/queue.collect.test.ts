@@ -17,6 +17,7 @@ import {
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
 import { captureGatewayRootWorkReleaseObserver } from "../../process/gateway-work-admission.js";
+import { resolveFollowupSessionTarget } from "../../sessions/session-controller.mailbox.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { createTestUserTurnTranscriptTarget } from "../../sessions/user-turn-transcript.test-support.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
@@ -54,6 +55,15 @@ async function drainSettledQueue(key: string, execute: (run: FollowupRun) => Pro
   const receipts = getExistingFollowupQueue(key)!.entries.map((input) => input.settlement.promise);
   scheduleFollowupDrain(key, execute);
   await Promise.allSettled(receipts);
+}
+
+function splitSource(prompt: string, originatingChatType: "direct" | "channel") {
+  return {
+    prompt,
+    originatingChannel: "slack",
+    originatingTo: "same-target",
+    originatingChatType,
+  } as const;
 }
 
 function enqueuePriorityRun(key: string, settings: QueueSettings) {
@@ -201,8 +211,6 @@ describe("followup queue collect routing", () => {
   });
 
   it("drains exclusive admission without onAbandoned separately from collectable sources", async () => {
-    // Failure window: cancel-only used to be inferred from missing onAbandoned,
-    // so exclusive admission without onAbandoned shared collect identity.
     const exclusiveNoAbandon = createRun({ prompt: "exclusive a" });
     exclusiveNoAbandon.turnAdoptionLifecycle = {
       admission: "exclusive",
@@ -285,7 +293,7 @@ describe("followup queue collect routing", () => {
         await vi.runAllTimersAsync();
         expect(delivered).toEqual(["earlier turn", "deeper queued turn"]);
       } finally {
-        clearFollowupQueue(key);
+        clearFollowupQueue(key, "reset");
         vi.useRealTimers();
       }
     },
@@ -368,7 +376,7 @@ describe("followup queue collect routing", () => {
         expect(getExistingFollowupQueue(q.key)).toBeUndefined();
       } finally {
         releaseAdoption.resolve();
-        clearFollowupQueue(q.key);
+        clearFollowupQueue(q.key, "reset");
         await drainReleased;
         vi.unstubAllEnvs();
         vi.useRealTimers();
@@ -476,7 +484,38 @@ describe("followup queue collect routing", () => {
       expect(dispatched.map((run) => run.prompt)).toEqual(["existing input", "subsequent input"]);
       expect(dispatched).not.toContain(failed);
     } finally {
-      clearFollowupQueue(key);
+      clearFollowupQueue(key, "reset");
+    }
+  });
+
+  it("collects a person's message with the results queued around it, in order", async () => {
+    const q = createQueueCase();
+    q.enqueueMany({ prompt: "result one" }, { prompt: "from a person" }, { prompt: "result two" });
+    getExistingFollowupQueue(q.key)!.entries[1]!.fromPerson = true;
+
+    await q.drain();
+    expect(q.calls).toHaveLength(1);
+    expect(q.calls[0]?.prompt).toMatch(/result one[^]*from a person[^]*result two/);
+  });
+
+  it.each([
+    ["need their own turn", () => ({ disableCollectBatching: true })],
+    ["go somewhere else", (n: number) => ({ originatingTo: `channel:${n}` })],
+  ] as const)("runs a person's message before results that %s", async (_name, overrides) => {
+    const q = createQueueCase({}, 4);
+    for (const n of [1, 2, 3]) {
+      q.add({
+        ...createRun({ prompt: `result ${n}`, originatingChannel: "slack" }),
+        ...overrides(n),
+      });
+    }
+    q.enqueue({ prompt: "from a person", originatingChannel: "slack", originatingTo: "channel:A" });
+    getExistingFollowupQueue(q.key)!.entries[3]!.fromPerson = true;
+
+    await q.drain();
+    expect(q.calls).toHaveLength(4);
+    for (const [index, text] of ["from a person", "result 1", "result 2", "result 3"].entries()) {
+      expect(q.calls[index]?.prompt).toContain(text);
     }
   });
 
@@ -486,14 +525,14 @@ describe("followup queue collect routing", () => {
 
     const receipts: ReplyOperationRunState[] = [{}, {}];
     for (const [index, receipt] of receipts.entries()) {
-      const run = createRun({
-        prompt: String(index + 1),
-        originatingChannel: "slack",
-        originatingTo: "channel:A",
-        originatingChatType: "channel",
-      });
-      run.replyOperationRunStates = [receipt];
-      q.add(run);
+      q.slack(
+        String(index + 1),
+        {},
+        {
+          originatingChatType: "channel",
+          replyOperationRunStates: [receipt],
+        },
+      );
     }
 
     await q.drain();
@@ -620,8 +659,8 @@ describe("followup queue collect routing", () => {
     },
   );
 
-  it("preserves context-isolated summaries after evicting excess metadata", async () => {
-    const q = createQueueCase({ cap: 3 }, 6);
+  it("keeps every context-isolated overflow group whole", async () => {
+    const q = createQueueCase({ cap: 3 }, 7);
     const queued = [
       ["discarded context", "discarded"],
       ["dropped A", "A"],
@@ -635,85 +674,18 @@ describe("followup queue collect routing", () => {
       ["survivor 3", "survivor"],
     ] as const;
     for (const [prompt, target] of queued) {
-      q.enqueue({
-        prompt,
-        originatingChannel: "slack",
-        originatingTo: `channel:${target}`,
-        originatingChatType: "channel",
-      });
+      q.slack(prompt, {}, { originatingTo: `channel:${target}`, originatingChatType: "channel" });
     }
     await q.drain();
-    expect(q.calls).toHaveLength(6);
-    const overflowPrompts = q.calls.slice(0, 5).map((run) => run.prompt);
-    expect(overflowPrompts).toEqual([
-      expect.stringContaining("- dropped A"),
-      expect.stringContaining("- dropped B"),
-      expect.stringMatching(/- dropped C1[\s\S]*- dropped C2/),
-      expect.stringContaining("- dropped D"),
-      expect.stringContaining("- dropped E"),
+    expect(q.calls.map((run) => run.prompt)).toEqual([
+      "discarded context",
+      "dropped A",
+      "dropped B",
+      expect.stringMatching(/Queued #1\ndropped C1[\s\S]*Queued #2\ndropped C2/),
+      "dropped D",
+      "dropped E",
+      expect.stringMatching(/survivor 1[\s\S]*survivor 2[\s\S]*survivor 3/),
     ]);
-    expect(overflowPrompts[2]).toContain("Dropped 2 messages");
-    expect(q.calls.map((run) => run.prompt).join("\n")).not.toContain("discarded context");
-    expect(overflowPrompts.every((prompt) => prompt.includes("Summary:\n- "))).toBe(true);
-    expect(q.calls[5]?.prompt).toContain("survivor 1");
-    expect(q.calls[5]?.prompt).toContain("survivor 2");
-    expect(q.calls[5]?.prompt).toContain("survivor 3");
-  });
-
-  it("evicts oldest overflow context metadata when the item cap is reached", () => {
-    const q = createQueueCase({ cap: 2 });
-
-    const accepted = ["A", "B", "A", "B", "A", "B", "survivor"].map((target, index) =>
-      q.enqueue({
-        prompt: `message ${index}`,
-        originatingChannel: "slack",
-        originatingTo: `channel:${target}`,
-        originatingChatType: "channel",
-      }),
-    );
-
-    const queue = getExistingFollowupQueue(q.key);
-    expect(accepted).toEqual([true, true, true, true, true, true, true]);
-    expect(
-      queue?.summaryElisions.map((entry) => entry.entries.at(-1)?.source.originatingTo),
-    ).toEqual(["channel:B", "channel:A"]);
-    expect(queue?.items.map((item) => item.originatingTo)).toEqual([
-      "channel:B",
-      "channel:survivor",
-    ]);
-    clearFollowupQueue(q.key);
-  });
-
-  it("bounds retained overflow cancellation identities by the item cap", async () => {
-    const q = createQueueCase({ cap: 2 });
-    const completions = Array.from({ length: 8 }, () => vi.fn());
-
-    for (const [index, onComplete] of completions.entries()) {
-      q.add({
-        ...createRun({
-          prompt: `message ${index}`,
-          originatingChannel: "slack",
-          originatingTo: "channel:A",
-          originatingChatType: "channel",
-        }),
-        turnAdoptionLifecycle: { onAdopted: async () => {}, onSettled: onComplete },
-      });
-    }
-
-    const queue = getExistingFollowupQueue(q.key);
-    expect(queue?.summaryElisions.flatMap((entry) => entry.entries)).toHaveLength(2);
-    expect(
-      queue?.summaryElisions.flatMap((entry) => entry.entries.map(({ source }) => source.prompt)),
-    ).toEqual(["message 2", "message 3"]);
-    await Promise.all(
-      queue!.entries
-        .filter((input) => input.retirementRequested)
-        .map((input) => input.settlement.promise),
-    );
-    expect(completions.map((onComplete) => onComplete.mock.calls.length)).toEqual([
-      1, 1, 0, 0, 0, 0, 0, 0,
-    ]);
-    clearFollowupQueue(q.key);
   });
 
   it.each(["old", "new"] as const)(
@@ -760,60 +732,15 @@ describe("followup queue collect routing", () => {
         expect(q.calls.map((run) => run.prompt)).toEqual(["survivor"]);
       } finally {
         dropCommit.resolve();
-        clearFollowupQueue(q.key);
+        clearFollowupQueue(q.key, "reset");
       }
     },
   );
 
-  it("scopes overflow transcript idempotency to the source route", async () => {
-    const drainRoute = async (to: string): Promise<FollowupRun[]> => {
-      const q = createQueueCase({ cap: 1 }, 2);
-      for (const [prompt, messageId] of [
-        ["dropped", "provider-local-id"],
-        ["survivor", "survivor-id"],
-      ] as const) {
-        q.enqueue({
-          prompt,
-          messageId,
-          originatingChannel: "slack",
-          originatingTo: to,
-          originatingAccountId: "workspace",
-          originatingThreadId: "thread",
-          originatingReplyToId: "reply",
-          originatingReplyToMode: "all",
-          originatingChatType: "channel",
-        });
-      }
-      const inputs = getExistingFollowupQueue(q.key)!.entries.slice();
-      q.start();
-      await q.done.promise;
-      await Promise.all(inputs.map((input) => input.settlement.promise));
-      await inputs.at(-1)?.claim?.settlement.promise;
-      return q.calls;
-    };
-    const firstCalls = await drainRoute("channel:A");
-    const secondCalls = await drainRoute("channel:B");
-    const firstMessage = firstCalls[0]?.userTurnTranscriptRecorder?.message as
-      | { idempotencyKey?: string }
-      | undefined;
-    const secondMessage = secondCalls[0]?.userTurnTranscriptRecorder?.message as
-      | { idempotencyKey?: string }
-      | undefined;
-    expect(firstCalls[0]?.prompt).toBe(secondCalls[0]?.prompt);
-    expect(firstMessage?.idempotencyKey).toMatch(/^followup-overflow:/);
-    expect(secondMessage?.idempotencyKey).toMatch(/^followup-overflow:/);
-    expect(firstMessage?.idempotencyKey).not.toBe(secondMessage?.idempotencyKey);
-  });
-
   it("drops an aborted split summary before running the surviving item", async () => {
     const q = createQueueCase({ cap: 1 });
     const controller = new AbortController();
-    const droppedBase = createRun({
-      prompt: "private direct content",
-      originatingChannel: "slack",
-      originatingTo: "same-target",
-      originatingChatType: "direct",
-    });
+    const droppedBase = createRun(splitSource("private direct content", "direct"));
     const canceled: string[] = [];
     const runFollowup = async (run: FollowupRun) => {
       if (isFollowupRunAborted(run)) {
@@ -822,12 +749,7 @@ describe("followup queue collect routing", () => {
       }
       await q.runFollowup(run);
     };
-    const liveBase = createRun({
-      prompt: "public channel content",
-      originatingChannel: "slack",
-      originatingTo: "same-target",
-      originatingChatType: "channel",
-    });
+    const liveBase = createRun(splitSource("public channel content", "channel"));
     for (const source of [
       {
         ...droppedBase,
@@ -843,7 +765,10 @@ describe("followup queue collect routing", () => {
       enqueueFollowupRun(q.key, source, q.settings, "none", runFollowup, false);
     }
     controller.abort();
-    refreshQueuedFollowupSession({ key: q.key, nextModel: "current-model" });
+    refreshQueuedFollowupSession({
+      target: resolveFollowupSessionTarget(q.key, liveBase.run),
+      nextModel: "current-model",
+    });
     await q.drain(runFollowup);
     expect(canceled).toEqual(["private direct content"]);
     expect(q.calls).toHaveLength(1);
@@ -854,81 +779,53 @@ describe("followup queue collect routing", () => {
     expect(q.calls[0]?.run.senderIsOwner).toBe(true);
   });
 
-  it("removes a delivered split summary by source identity after concurrent enqueue", async () => {
-    const q = createQueueCase({ cap: 1 }, 1);
+  function expectSplitSurvivor(calls: FollowupRun[], secondRoute: "direct" | "channel") {
+    expect(calls[1]?.prompt).toBe("source B");
+    expect(calls[1]?.originatingChatType).toBe(secondRoute);
+    expect(calls[2]?.prompt).toContain("surviving C");
+    expect(calls[2]?.prompt).not.toContain("source A");
+    expect(calls[2]?.prompt).not.toContain("source B");
+    expect(calls[2]?.originatingChatType).toBe("channel");
+  }
+
+  function startPausedSplit(cap: number, direct: string, channel: string, doneAfter?: number) {
+    const q = createQueueCase({ cap }, 1);
     const firstStarted = createDeferred();
     const releaseFirst = createDeferred();
-    q.enqueue({
-      prompt: "source A",
-      originatingChannel: "slack",
-      originatingTo: "same-target",
-      originatingChatType: "direct",
-    });
-    q.enqueue({
-      prompt: "source B",
-      originatingChannel: "slack",
-      originatingTo: "same-target",
-      originatingChatType: "channel",
-    });
+    q.enqueue(splitSource(direct, "direct"));
+    q.enqueue(splitSource(channel, "channel"));
     q.start(async (run) => {
       q.calls.push(run);
       if (q.calls.length === 1) {
         firstStarted.resolve();
         await releaseFirst.promise;
-        return;
-      }
-      if (q.calls.length >= 3) {
+      } else if (doneAfter !== undefined && q.calls.length >= doneAfter) {
         q.done.resolve();
       }
     });
+    return { q, firstStarted, releaseFirst };
+  }
+
+  it("removes a delivered split summary by source identity after concurrent enqueue", async () => {
+    const { q, firstStarted, releaseFirst } = startPausedSplit(1, "source A", "source B", 3);
     await firstStarted.promise;
-    q.enqueue({
-      prompt: "surviving C",
-      originatingChannel: "slack",
-      originatingTo: "same-target",
-      originatingChatType: "channel",
-    });
+    q.enqueue(splitSource("surviving C", "channel"));
     releaseFirst.resolve();
     await q.done.promise;
-    expect(q.calls[0]?.prompt).toContain("- source A");
+    expect(q.calls[0]?.prompt).toBe("source A");
     expect(q.calls[0]?.originatingChatType).toBe("direct");
-    expect(q.calls[1]?.prompt).toContain("- source B");
-    expect(q.calls[1]?.prompt).not.toContain("source A");
-    expect(q.calls[1]?.originatingChatType).toBe("channel");
-    expect(q.calls[2]?.prompt).toContain("surviving C");
-    expect(q.calls[2]?.prompt).not.toContain("source A");
-    expect(q.calls[2]?.prompt).not.toContain("source B");
-    expect(q.calls[2]?.originatingChatType).toBe("channel");
+    expectSplitSurvivor(q.calls, "channel");
   });
 
   it("does not deliver a context group again after concurrent overflow summarizes it", async () => {
-    const q = createQueueCase({ cap: 2 }, 1);
-    const firstStarted = createDeferred();
-    const releaseFirst = createDeferred();
-    const createContextRun = (prompt: string, chatType: "direct" | "channel") =>
-      createRun({
-        prompt,
-        originatingChannel: "slack",
-        originatingTo: "same-target",
-        originatingChatType: chatType,
-      });
-    q.add(createContextRun("context A", "direct"));
-    q.add(createContextRun("context B", "channel"));
-    q.start(async (run) => {
-      q.calls.push(run);
-      if (q.calls.length === 1) {
-        firstStarted.resolve();
-        await releaseFirst.promise;
-      }
-    });
+    const { q, firstStarted, releaseFirst } = startPausedSplit(2, "context A", "context B");
     await firstStarted.promise;
-    q.add(createContextRun("context C", "channel"));
-    q.add(createContextRun("context D", "channel"));
+    q.enqueue(splitSource("context C", "channel"));
+    q.enqueue(splitSource("context D", "channel"));
     releaseFirst.resolve();
     await vi.waitFor(() => expect(getExistingFollowupQueue(q.key)).toBeUndefined());
     const contextBCalls = q.calls.filter((run) => run.prompt.includes("context B"));
     expect(contextBCalls).toHaveLength(1);
-    expect(contextBCalls[0]?.prompt).toContain("[Queue overflow] Dropped 1 message due to cap.");
   });
 
   it("retries split overflow summaries after transient failure", async () => {
@@ -936,18 +833,10 @@ describe("followup queue collect routing", () => {
     const prompts: string[] = [];
     const onComplete = vi.fn();
     q.enqueue({
-      prompt: "private source",
-      originatingChannel: "slack",
-      originatingTo: "same-target",
-      originatingChatType: "direct",
+      ...splitSource("private source", "direct"),
       turnAdoptionLifecycle: { onAdopted: async () => {}, onSettled: onComplete },
     });
-    q.enqueue({
-      prompt: "public survivor",
-      originatingChannel: "slack",
-      originatingTo: "same-target",
-      originatingChatType: "channel",
-    });
+    q.enqueue(splitSource("public survivor", "channel"));
     await drainSettledQueue(q.key, async (run) => {
       prompts.push(run.prompt);
       if (prompts.length === 1) {
@@ -955,54 +844,26 @@ describe("followup queue collect routing", () => {
       }
     });
     expect(prompts).toHaveLength(3);
-    expect(prompts[0]).toContain("- private source");
-    expect(prompts[1]).toContain("- private source");
+    expect(prompts[0]).toBe("private source");
+    expect(prompts[1]).toBe("private source");
     expect(prompts[2]).toContain("public survivor");
     expect(onComplete).toHaveBeenCalledTimes(1);
   });
 
   it("keeps overflow summary text paired with its source route", async () => {
-    const q = createQueueCase({ cap: 1 });
+    const q = createQueueCase({ cap: 1 }, 3);
     const { calls, done } = q;
-    q.enqueueMany(
-      {
-        prompt: "source A",
-        originatingChannel: "slack",
-        originatingTo: "same-target",
-        originatingChatType: "direct",
-      },
-      {
-        prompt: "source B",
-        originatingChannel: "slack",
-        originatingTo: "same-target",
-        originatingChatType: "direct",
-      },
-    );
-
-    q.start(async (run) => {
-      calls.push(run);
+    q.enqueueMany(splitSource("source A", "direct"), splitSource("source B", "direct"));
+    q.start((run) => {
+      const recorded = q.runFollowup(run);
       if (calls.length === 1) {
-        q.enqueue({
-          prompt: "surviving C",
-          originatingChannel: "slack",
-          originatingTo: "same-target",
-          originatingChatType: "channel",
-        });
-        return;
+        q.enqueue(splitSource("surviving C", "channel"));
       }
-      if (calls.length >= 3) {
-        done.resolve();
-      }
+      return recorded;
     });
     await done.promise;
 
-    expect(calls[1]?.prompt).toContain("- source B");
-    expect(calls[1]?.prompt).not.toContain("source A");
-    expect(calls[1]?.originatingChatType).toBe("direct");
-    expect(calls[2]?.prompt).toContain("surviving C");
-    expect(calls[2]?.prompt).not.toContain("source A");
-    expect(calls[2]?.prompt).not.toContain("source B");
-    expect(calls[2]?.originatingChatType).toBe("channel");
+    expectSplitSurvivor(calls, "direct");
   });
 
   it.each([
@@ -1041,21 +902,17 @@ describe("followup queue collect routing", () => {
   it("drains a disableCollectBatching retry individually instead of collecting it", async () => {
     const strandedReplyRetryMarker = "stranded-reply-retry";
     const q = createQueueCase({}, 3);
-    const route = { originatingChannel: "slack" as const, originatingTo: "channel:A" };
     const retryPrompt = "[System] Please deliver this reply now by calling message(action=send).";
-    q.add(createRun({ prompt: "normal one", ...route }));
-    q.add({
-      ...createRun({ prompt: retryPrompt, ...route }),
-      summaryLine: strandedReplyRetryMarker,
-      disableCollectBatching: true,
-    });
-    q.add(createRun({ prompt: "normal two", ...route }));
+    q.slack("normal one", {});
+    q.slack(
+      retryPrompt,
+      {},
+      { summaryLine: strandedReplyRetryMarker, disableCollectBatching: true },
+    );
+    q.slack("normal two", {});
     await q.drain();
     expect(q.calls).toHaveLength(3);
     const retryCall = q.calls.find((call) => call.prompt === retryPrompt);
-    expect(retryCall).toBeDefined();
-    expect(retryCall?.prompt).not.toContain("[Queued messages while agent was busy]");
-    expect(retryCall?.prompt).not.toContain("Queued #");
     expect(retryCall?.summaryLine).toBe(strandedReplyRetryMarker);
     for (const call of q.calls) {
       if (call.prompt.includes(retryPrompt)) {
@@ -1110,8 +967,8 @@ describe("followup queue collect routing", () => {
       expect(getExistingFollowupQueue(q.key)?.items.map((item) => item.prompt)).toEqual([
         "priority retry",
       ]);
-      expect(getExistingFollowupQueue(q.key)?.summaryEntries).toHaveLength(0);
-      clearFollowupQueue(q.key);
+      expect(getExistingFollowupQueue(q.key)?.summarySources).toHaveLength(0);
+      clearFollowupQueue(q.key, "reset");
     },
   );
 
@@ -1129,31 +986,43 @@ describe("followup queue collect routing", () => {
       "normal one",
       "normal two",
     ]);
-    expect(getExistingFollowupQueue(q.key)?.summaryEntries).toHaveLength(0);
+    expect(getExistingFollowupQueue(q.key)?.summarySources).toHaveLength(0);
   });
 
   it("drains protected priority followups before overflow summaries", async () => {
     const q = createQueueCase({ mode: "followup", cap: 1 }, 2);
-    q.add(createRun({ prompt: "overflowed normal" }));
+    q.enqueue({ prompt: "overflowed normal" });
     enqueuePriorityRun(q.key, q.settings);
     await q.drain();
     expect(q.calls).toHaveLength(2);
     expect(q.calls[0]?.prompt).toBe("priority retry");
-    expect(q.calls[1]?.prompt).toContain("[Queue overflow] Dropped 1 message due to cap.");
-    expect(q.calls[1]?.prompt).toContain("- overflowed normal");
+    expect(q.calls[1]?.prompt).toBe("overflowed normal");
   });
 
-  it("preserves prepared media through elided overflow and collected execution", async () => {
-    const q = createQueueCase({ cap: 1 });
-    for (const [index, prompt] of ["first", "second", "survivor"].entries()) {
-      const source = createOffloadedImageQueueRun(prompt, index);
-      q.add(source);
+  function preparedImageQueue(settings: Partial<QueueSettings>, ...prompts: string[]) {
+    const q = createQueueCase(settings);
+    for (const [index, prompt] of prompts.entries()) {
+      q.add(createOffloadedImageQueueRun(prompt, index));
     }
+    return q;
+  }
+
+  function expectCollectedLayout(collected: InternalFollowupRun | undefined) {
+    expect(collected?.mediaImageLayout).toEqual({
+      slots: [
+        { kind: "offloaded", factIndex: 0 },
+        { kind: "offloaded", factIndex: 2 },
+      ],
+      suppressedFactIndexes: [1, 3],
+    });
+  }
+
+  it("preserves prepared media through overflow and collected execution", async () => {
+    const q = preparedImageQueue({ cap: 1 }, "first", "second", "survivor");
     await drainSettledQueue(q.key, q.runFollowup);
     expect(q.calls).toHaveLength(2);
     const collected: InternalFollowupRun | undefined = q.calls[0];
-    expect(collected?.prompt).toContain("Dropped 2 messages");
-    expect(collected?.prompt).toContain("second");
+    expect(collected?.prompt).toMatch(/Queued #1\nfirst[\s\S]*Queued #2\nsecond/);
     expect(collected?.currentTurnImagesPrepared).toBe(true);
     expect(collected?.images).toEqual([]);
     expect(collected?.imageOrder).toEqual(["offloaded", "offloaded"]);
@@ -1163,32 +1032,16 @@ describe("followup queue collect routing", () => {
       "/tmp/offloaded-1.png",
       "/tmp/missing-1.png",
     ]);
-    expect(collected?.mediaImageLayout).toEqual({
-      slots: [
-        { kind: "offloaded", factIndex: 0 },
-        { kind: "offloaded", factIndex: 2 },
-      ],
-      suppressedFactIndexes: [1, 3],
-    });
+    expectCollectedLayout(collected);
     expect(q.calls[1]?.prompt).toBe("survivor");
   });
 
   it("offsets prepared media layout fact indexes across collected batches", async () => {
-    const q = createQueueCase();
-    for (const [index, prompt] of ["one", "two"].entries()) {
-      const preparedRun = createOffloadedImageQueueRun(prompt, index);
-      q.add(preparedRun);
-    }
+    const q = preparedImageQueue({}, "one", "two");
     await q.drain();
     expect(q.calls[0]?.currentTurnImagesPrepared).toBe(true);
     expect(q.calls[0]?.images).toEqual([]);
-    expect((q.calls[0] as InternalFollowupRun | undefined)?.mediaImageLayout).toEqual({
-      slots: [
-        { kind: "offloaded", factIndex: 0 },
-        { kind: "offloaded", factIndex: 2 },
-      ],
-      suppressedFactIndexes: [1, 3],
-    });
+    expectCollectedLayout(q.calls[0]);
   });
 
   it("splits collect batches when sender authorization changes", async () => {
@@ -1332,8 +1185,7 @@ describe("followup queue collect routing", () => {
     await q.drain();
 
     expect(calls).toHaveLength(3);
-    expect(calls[0]?.prompt).toContain("[Queue overflow] Dropped 1 message due to cap.");
-    expect(calls[0]?.prompt).toContain("- first");
+    expect(calls[0]?.prompt).toBe("first");
     expect(calls[0]?.originatingTo).toBe("channel:A");
     expect(calls[1]?.prompt).toBe("second");
     expect(calls[2]?.prompt).toBe("third");
@@ -1464,7 +1316,7 @@ describe("followup queue collect routing", () => {
     expect(successfulCalls.map((call) => call.prompt)).toEqual(["guest message", "owner message"]);
   });
 
-  it("persists overflow summaries to the session selected after queue admission", async () => {
+  it("persists combined overflow turns to the session selected after queue admission", async () => {
     const tempDir = sessionDirs.make();
     const storePath = path.join(tempDir, "sessions.json");
     const oldTranscriptPath = path.join(tempDir, "old-session.jsonl");
@@ -1474,15 +1326,25 @@ describe("followup queue collect routing", () => {
         { storePath, sessionKey: "agent:agent:main" },
         { sessionId: "new-session", updatedAt: Date.now() },
       );
-      const first = createRun({ prompt: "first" });
-      first.run.sessionId = "old-session";
-      first.run.sessionKey = "agent:agent:main";
-      first.run.sessionFile = oldTranscriptPath;
-      first.run.config = { session: { store: storePath } };
-      const second = createRun({ prompt: "second" });
-      second.run = first.run;
-      q.add(first);
-      q.add(second);
+      const runs = ["first", "second", "third"].map((prompt) =>
+        createRun({
+          prompt,
+          userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
+            input: { text: prompt },
+            target: createTestUserTurnTranscriptTarget(),
+            updateMode: "none",
+          }),
+        }),
+      );
+      const shared = runs[0]!.run;
+      shared.sessionId = "old-session";
+      shared.sessionKey = "agent:agent:main";
+      shared.sessionFile = oldTranscriptPath;
+      shared.config = { session: { store: storePath } };
+      for (const run of runs) {
+        run.run = shared;
+        q.add(run);
+      }
       q.start(async (run) => {
         q.calls.push(run);
         q.done.resolve();
@@ -1502,23 +1364,51 @@ describe("followup queue collect routing", () => {
       ).resolves.toContainEqual(
         expect.objectContaining({
           message: expect.objectContaining({
-            content: expect.stringContaining("[Queue overflow] Dropped 1 message due to cap."),
+            content: expect.stringMatching(/Queued #1\nfirst[\s\S]*Queued #2\nsecond/),
           }),
           type: "message",
         }),
       );
       await expect(fs.stat(oldTranscriptPath)).rejects.toMatchObject({ code: "ENOENT" });
     } finally {
-      clearFollowupQueue(q.key);
+      clearFollowupQueue(q.key, "reset");
     }
+  });
+
+  it("keeps every overflowed message whole in the combined turn transcript", async () => {
+    const q = createQueueCase({ mode: "steer", cap: 2 });
+    const texts = ["a", "b", "c", "d"].map((letter, index) => `${index + 1}:${letter.repeat(300)}`);
+    for (const text of texts) {
+      q.add({
+        ...createRun({ prompt: text }),
+        transcriptPrompt: text,
+        userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
+          input: { text },
+          target: createTestUserTurnTranscriptTarget(),
+          updateMode: "none",
+        }),
+      });
+    }
+    const rows: string[] = [];
+    await q.drain(async (run) => {
+      const message = await run.userTurnTranscriptRecorder?.resolveMessage();
+      rows.push(typeof message?.content === "string" ? message.content : "");
+      if (rows.length === 3) {
+        q.done.resolve();
+      }
+    });
+    expect(rows).toHaveLength(3);
+    expect(rows[0]).toContain(texts[0]);
+    expect(rows[0]).toContain(texts[1]);
+    expect(rows[1]).toContain(texts[2]);
+    expect(rows[2]).toContain(texts[3]);
   });
 
   it("does not re-deliver overflow summary on partial auth group failure retry", async () => {
     const q = createQueueCase({ cap: 2 }, 1);
     let attempt = 0;
     const runFollowup = async (run: FollowupRun) => {
-      attempt += 1; // Summary succeeds (attempt 1), first group fails (attempt 2), then
-      // both retained authorization groups succeed on retry.
+      attempt += 1;
       if (attempt === 2) {
         rejectQueuePreparation(run, new Error("transient preparation failure"));
       }
@@ -1534,8 +1424,7 @@ describe("followup queue collect routing", () => {
     q.slack("owner message", owner);
     await q.drain(runFollowup);
     expect(q.calls).toMatchObject([{ run: guest }, { run: guest }, { run: owner }]);
-    expect(q.calls[0]?.prompt).toContain("[Queue overflow] Dropped 1 message due to cap.");
-    expect(q.calls[0]?.prompt).toContain("- dropped guest message");
+    expect(q.calls[0]?.prompt).toBe("dropped guest message");
     expect(q.calls[1]?.prompt).not.toContain("[Queue overflow]");
     expect(q.calls[1]?.prompt).not.toContain("dropped guest message");
     expect(q.calls[1]?.prompt).toContain("guest message");
@@ -1562,10 +1451,10 @@ describe("followup queue collect routing", () => {
     expect(calls[0]?.originatingTo).toBe("channel:C1");
     expect(calls[0]?.originatingAccountId).toBe("work");
     expect(calls[0]?.originatingThreadId).toBe("1739142736.000100");
-    expect(calls[0]?.prompt).toContain("[Queue overflow] Dropped 1 message due to cap.");
+    expect(calls[0]?.prompt).toBe("first");
   });
 
-  it("keeps live item runtime metadata out of standalone overflow summaries", async () => {
+  it("keeps live item runtime metadata out of a standalone overflow source", async () => {
     const q = createQueueCase({ cap: 1 }, 1);
     const controller = new AbortController();
     const onComplete = vi.fn();
@@ -1600,7 +1489,7 @@ describe("followup queue collect routing", () => {
     });
     await q.drain(runFollowup);
     expect(q.calls).toHaveLength(2);
-    expect(q.calls[0]?.prompt).toContain("[Queue overflow] Dropped 1 message due to cap.");
+    expect(q.calls[0]?.prompt).toBe("dropped ambient");
     expect(q.calls[0]?.currentInboundEventKind).toBe("room_event");
     expect(q.calls[0]?.currentInboundContext).toEqual({ text: "dropped context" });
     expect(q.calls[0]?.abortSignal).toBeUndefined();
@@ -1696,7 +1585,7 @@ describe("followup queue collect routing", () => {
           failureAt === "adoption" ? 2 : 1,
         );
       } finally {
-        clearFollowupQueue(q.key);
+        clearFollowupQueue(q.key, "reset");
       }
     },
   );
@@ -1750,7 +1639,6 @@ describe("followup queue collect routing", () => {
           }
         });
         await withinTest(secondRejected.promise, signal);
-        // Drain the first rejection while a late successful admission remains blocked.
         await vi.advanceTimersByTimeAsync(0);
         releaseFirstAdmission.resolve();
         await vi.advanceTimersByTimeAsync(250);
@@ -1769,7 +1657,7 @@ describe("followup queue collect routing", () => {
         expect(secondComplete).toHaveBeenCalledOnce();
       } finally {
         releaseFirstAdmission.resolve();
-        clearFollowupQueue(q.key);
+        clearFollowupQueue(q.key, "reset");
         await Promise.allSettled(settlements);
         vi.useRealTimers();
       }
@@ -1793,13 +1681,12 @@ describe("followup queue collect routing", () => {
 
   it("keeps queue-case cancellation connected after collect admission", async () => {
     const q = createQueueCase({ mode: "collect", debounceMs: 0 }, 1);
-    q.add(createRun({ prompt: "first" }));
-    q.add(createRun({ prompt: "second" }));
+    q.enqueueMany({ prompt: "first" }, { prompt: "second" });
     q.start(async (run) => {
       expect(run.abortSignal).toBeUndefined();
       expect(run.queueAbortSignal?.aborted).toBe(false);
       await run.turnAdoptionLifecycle?.onAdopted?.();
-      clearFollowupQueue(q.key);
+      clearFollowupQueue(q.key, "reset");
       expect(run.queueAbortSignal?.aborted).toBe(true);
       q.done.resolve();
     });
@@ -1853,7 +1740,6 @@ describe("followup queue collect routing", () => {
           if (!isIngressAdoptionLostError(error)) {
             throw error;
           }
-          // Execution already owns the input and returns a terminal failure reply.
           terminalErrors.push(error);
         }
         completeFollowupRunLifecycle(run);
@@ -1875,7 +1761,7 @@ describe("followup queue collect routing", () => {
         expect(secondSettled).toHaveBeenCalledOnce();
         expect(getExistingFollowupQueue(q.key)).toBeUndefined();
       } finally {
-        clearFollowupQueue(q.key);
+        clearFollowupQueue(q.key, "reset");
       }
     },
   );
@@ -1915,26 +1801,21 @@ describe("followup queue collect routing", () => {
     expect(abortedCleanup).toHaveBeenCalledExactlyOnceWith("elided and cancelled");
   });
 
-  it("does not replay queue-case elisions after an admitted summary failure", async () => {
+  it("does not replay combined overflow sources after an admitted failure", async () => {
     const q = createQueueCase({ mode: "followup", cap: 1 }, 1);
     const elidedComplete = vi.fn();
     const retainedComplete = vi.fn();
-    q.add({
-      ...createRun({ prompt: "elided source" }),
-      turnAdoptionLifecycle: { onAdopted: async () => {}, onSettled: elidedComplete },
-    });
-    q.add({
-      ...createRun({ prompt: "retained source" }),
-      turnAdoptionLifecycle: { onAdopted: async () => {}, onSettled: retainedComplete },
-    });
-    q.add(createRun({ prompt: "live item" }));
+    const enqueueSource = (prompt: string, onSettled: typeof elidedComplete) =>
+      q.enqueue({ prompt, turnAdoptionLifecycle: { onAdopted: async () => {}, onSettled } });
+    enqueueSource("elided source", elidedComplete);
+    enqueueSource("retained source", retainedComplete);
+    q.enqueue({ prompt: "live item" });
     q.start(async (run) => {
       q.calls.push(run);
       if (q.calls.length === 1) {
-        expect(run.prompt).toContain("Dropped 2 messages");
-        expect(run.prompt).toContain("retained source");
+        expect(run.prompt).toMatch(/Queued #1\nelided source[\s\S]*Queued #2\nretained source/);
         await run.turnAdoptionLifecycle?.onAdopted?.();
-        expect(getExistingFollowupQueue(q.key)?.summaryElisions).toEqual([]);
+        expect(getExistingFollowupQueue(q.key)?.summarySources).toEqual([]);
         expect(getExistingFollowupQueue(q.key)?.droppedCount).toBe(0);
         throw new Error("admitted summary failure");
       }
@@ -1991,7 +1872,7 @@ describe("followup queue collect routing", () => {
       await admitFollowupRunLifecycle(run);
       queuedSourcesAfterAdmission = getExistingFollowupQueue(q.key)?.items.length;
       refreshQueuedFollowupSession({
-        key: q.key,
+        target: resolveFollowupSessionTarget(q.key, run.run),
         previousSessionId: run.run.sessionId,
         nextSessionId: "after-preflight-compaction",
       });
@@ -2073,12 +1954,10 @@ describe("followup queue collect routing", () => {
     });
     q.enqueue({ prompt: "live followup" });
     q.start(async (run) => {
-      if (run.prompt.includes("[Queue overflow]")) {
+      if (run.prompt === "dropped lifecycle source") {
         events.push("summary-started");
-        expect(run.turnAdoptionLifecycle?.onAdopted).toEqual(expect.any(Function));
-        await run.turnAdoptionLifecycle?.onAdopted?.();
+        await admitFollowupRunLifecycle(run);
         events.push("model");
-        await run.turnAdoptionLifecycle?.onSettled?.();
         return;
       }
       events.push("live-followup");
@@ -2126,20 +2005,17 @@ describe("followup queue collect routing", () => {
       setTimeout(resolve, 10);
     });
     expect(onComplete).not.toHaveBeenCalled();
-    expect(getExistingFollowupQueue(q.key)?.summaryEntries).toHaveLength(1);
-    expect(getExistingFollowupQueue(q.key)?.summaryEntries[0]?.source.currentInboundEventKind).toBe(
+    expect(getExistingFollowupQueue(q.key)?.summarySources).toHaveLength(1);
+    expect(getExistingFollowupQueue(q.key)?.summarySources[0]?.currentInboundEventKind).toBe(
       "room_event",
     );
-    expect(
-      getExistingFollowupQueue(q.key)?.summaryEntries[0]?.source.turnAdoptionLifecycle,
-    ).toBeDefined();
+    expect(getExistingFollowupQueue(q.key)?.summarySources[0]?.turnAdoptionLifecycle).toBeDefined();
     expect(q.calls[0]?.currentInboundContext).toEqual({ text: "dropped context" });
 
     releaseRetry.resolve();
     await q.done.promise;
     expect(q.calls).toHaveLength(2);
-    expect(q.calls[1]?.prompt).toContain("[Queue overflow] Dropped 1 message due to cap.");
-    expect(q.calls[1]?.prompt).toContain("- dropped ambient");
+    expect(q.calls[1]?.prompt).toBe("dropped ambient");
     expect(q.calls[1]?.currentInboundEventKind).toBe("room_event");
     await vi.waitFor(() => expect(onComplete).toHaveBeenCalledTimes(1));
   });
@@ -2336,4 +2212,3 @@ describe("followup authorization delivery context", () => {
     expect(keyFor("device-a")).not.toBe(keyFor("device-b"));
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

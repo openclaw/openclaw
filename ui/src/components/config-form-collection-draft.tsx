@@ -27,10 +27,6 @@ export type ConfigCollectionDraftHandle = {
   openDraft(): void;
 };
 
-/**
- * Draft source identity for a collection: an edit of one of its existing entries
- * keeps the unfinished add draft, while any other source change still resets it.
- */
 export function createCollectionDraftSource(source: () => unknown) {
   let localEdit: { expected: unknown; retained: unknown } | undefined;
   let sourceRevision = 0;
@@ -40,13 +36,10 @@ export function createCollectionDraftSource(source: () => unknown) {
     if (localEdit && configValuesEqual(current, localEdit.expected)) {
       return localEdit.retained;
     }
-    // Returning to the pre-edit value is still an external context change.
-    // Keep its reset distinct from the retained source, without changing draft ownership.
     if (localEdit) {
       sourceRevision += 1;
       localEdit = undefined;
     }
-    // Unset collections use a symbol, which cannot survive JSON equality in a cloned wrapper.
     if (
       !sourceSnapshot ||
       !Object.is(sourceSnapshot.source, current) ||
@@ -60,7 +53,6 @@ export function createCollectionDraftSource(source: () => unknown) {
     draftSource,
     editEntry<T>(expected: unknown, dispatch: () => T): T {
       const previous = localEdit;
-      // The parent may synchronously render; record this exact local result before dispatch.
       localEdit = { expected, retained: draftSource() };
       const accepted = dispatch();
       if (accepted === false) {
@@ -118,8 +110,6 @@ function parseValue(
       if (typeof coerced === "number") {
         return { ok: true, value: coerced };
       }
-      // JSON.parse has already rounded unsafe integer spellings. Preserve
-      // the source text only when the union accepts it as a string.
       return stringNumberUnion && isSupportedConfigValueValid(schema, draftValue)
         ? { ok: true, value: draftValue }
         : { ok: false, message: t("configForm.invalidNumber") };
@@ -142,7 +132,6 @@ export function ConfigCollectionDraft(
   let keyInput: HTMLInputElement | undefined;
   let valueInput: HTMLInputElement | HTMLTextAreaElement | undefined;
   const scope = createMemo(() => [props.identity, props.sourceIdentity] as const, {
-    // Autosave acknowledgements clone unchanged values; keep their in-progress draft.
     equals: (previous, next) =>
       previous[0] === next[0] &&
       (Object.is(previous[1], next[1]) || configValuesEqual(previous[1], next[1])),
@@ -251,7 +240,7 @@ export function ConfigCollectionDraft(
             valueInput?.focus();
           });
           return (
-            <div class="settings-row settings-row--stacked cfg-collection-draft">
+            <div class="settings-row settings-row--stacked cfg-collection-draft" data-settings-info>
               <div class="settings-row__control">
                 <div class="cfg-collection-draft__controls">
                   <Show when={props.existingKeys}>

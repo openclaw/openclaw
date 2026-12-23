@@ -22,6 +22,8 @@ export type SessionStatus = {
   totalTokensFresh: boolean;
   cacheRead?: number;
   cacheWrite?: number;
+  /** Input and cache writes from calls without a cache read measurement. */
+  cacheUnmeasuredInput?: number;
   remainingTokens: number | null;
   percentUsed: number | null;
   model: string | null;

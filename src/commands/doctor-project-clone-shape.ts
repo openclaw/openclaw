@@ -27,10 +27,6 @@ async function listClonedProjects(cfg: OpenClawConfig, env: NodeJS.ProcessEnv) {
   return (await listProjectRegistry(cfg, { env })).filter((project) => project.source === "cloned");
 }
 
-/**
- * Read-only: whether repair would fetch history for a shallow cloned project. The project
- * registry lives in the state database, so it decides only while a connection holds it.
- */
 export async function checkProjectCloneShapePending(
   cfg: OpenClawConfig,
   options: CloneShapeOptions = {},
@@ -114,7 +110,6 @@ export async function collectProjectCloneShapeHealthFindings(
               },
             },
           );
-          // A shallow origin can make --unshallow exit zero with incomplete history.
           const stillShallow = (await fs.readdir(gitDir)).includes("shallow");
           report({
             severity: stillShallow ? "warning" : "info",

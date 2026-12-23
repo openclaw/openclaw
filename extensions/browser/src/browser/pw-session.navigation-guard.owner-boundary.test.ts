@@ -27,7 +27,7 @@ it("aborts and drains an in-flight document policy check at the guard owner boun
   const page = Object.assign(new EventEmitter(), {
     url: () => "about:blank",
     isClosed: () => false,
-    context: () => ({ newCDPSession: async () => session }),
+    context: () => ({ browser: () => null, newCDPSession: async () => session }),
   }) as unknown as Page;
   const controller = new AbortController();
   const abortReason = new Error("caller aborted during policy check");

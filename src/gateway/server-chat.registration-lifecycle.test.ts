@@ -62,6 +62,23 @@ describe("chat run registration lifecycle", () => {
   });
 
   it.each([false, true])(
+    "marks bounded history when WebChat gets a separate notice (%s)",
+    async (webchatCompactionNotices) => {
+      const h = createHarness();
+      const runId = "webchat-bounded";
+      const sessionKey = "agent:main:bounded";
+      h.register(runId, sessionKey, "client-bounded");
+      registerAgentRunContext(runId, { sessionKey });
+      registerAgentRunContext(runId, { sessionKey, webchatCompactionNotices });
+      const data = { phase: "context_bounded", message: "Older history is omitted." };
+      await h.emit(runId, "compaction", data);
+      expect(h.agent().map(([, payload]) => payload.data)).toEqual([
+        webchatCompactionNotices ? { ...data, webchatNotice: true } : data,
+      ]);
+    },
+  );
+
+  it.each([false, true])(
     "delivers hidden compaction lifecycle only to its session subscribers (completed=%s)",
     async (completed) => {
       const h = createHarness();
@@ -371,7 +388,6 @@ describe("chat run registration lifecycle", () => {
         chatRunState.registry.remove(runId, runId);
       }
 
-      // Drain pending persistence or legacy grace after the dispatch owner's action.
       await vi.runAllTimersAsync();
 
       const terminals = chatBroadcastCalls(broadcast);

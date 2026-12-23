@@ -2,7 +2,6 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { showChatAnnotationEditor } from "./chat-annotation-editor.tsx";
 import { handleChatSelectionPointerUp, removeChatSelectionPopup } from "./chat-selection-popup.tsx";
 
-// JSDOM ranges have no layout; give the popup a fixed anchor.
 beforeAll(() => {
   Object.defineProperty(Range.prototype, "getBoundingClientRect", {
     configurable: true,
@@ -103,7 +102,11 @@ describe("chat selection popup", () => {
     sibling.className = "chat-bubble";
     sibling.textContent = "Second message";
     selectRange(thread.querySelector(".chat-text")!.firstChild as Text, 0, 6);
+    await pointerUp(thread);
+    expect(popup()).not.toBeNull();
     window.getSelection()!.getRangeAt(0).setEnd(sibling.firstChild!, 6);
+    document.dispatchEvent(new Event("selectionchange"));
+    expect(popup()).toBeNull();
     await pointerUp(thread);
     expect(popup()).toBeNull();
   });
@@ -127,11 +130,47 @@ describe("chat selection popup", () => {
     expect(popup()).toBeNull();
   });
 
+  it("adds the current passage and its offsets after the toolbar opens", async () => {
+    const thread = selection("Review the deployment checklist.", 6);
+    const onAddToChat = vi.fn();
+    await pointerUp(thread, { onAddToChat });
+    selectRange(thread.querySelector(".chat-text")!.firstChild as Text, 0, 21);
+    document.dispatchEvent(new Event("selectionchange"));
+    popup()!.querySelector<HTMLButtonElement>('[aria-label="Add to chat"]')!.click();
+    expect(onAddToChat.mock.lastCall?.[0]).toMatchObject({
+      text: "Review the deployment",
+      start: 0,
+      end: 21,
+    });
+  });
+
+  it("passes the selected range to Home without starting a side chat", async () => {
+    const thread = selection("send to home agent", 12);
+    const onAddToHomeAgent = vi.fn();
+    const onAddToChat = vi.fn();
+    await pointerUp(thread, { onAddToChat, onAddToHomeAgent });
+    const buttons = [...popup()!.querySelectorAll("button")];
+    expect(buttons.map((button) => button.textContent)).toEqual([
+      "Add to chat",
+      "Add to Home agent",
+      "Ask in side chat",
+      "New session",
+    ]);
+    buttons[1]!.click();
+    expect(onAddToHomeAgent).toHaveBeenCalledWith(
+      { text: "send to home", start: 0, end: 12, messageId: "assistant-1", entryId: "entry-1" },
+      expect.objectContaining({ top: 100, left: 100 }),
+    );
+    expect(onAskSideChatSpy).not.toHaveBeenCalled();
+    expect(onAddToChat).not.toHaveBeenCalled();
+    expect(popup()).toBeNull();
+    expect(window.getSelection()?.isCollapsed).toBe(true);
+  });
+
   it("routes New session to the new-session launcher", async () => {
     const thread = selection("route this passage", 5);
     await pointerUp(thread);
     const buttons = [...popup()!.querySelectorAll("button")];
-    // This fixture has no composer, so Add to chat is not offered.
     expect(buttons.map((button) => button.textContent)).toEqual([
       "Ask in side chat",
       "New session",
@@ -149,14 +188,18 @@ describe("chat selection popup", () => {
     expect(window.getSelection()?.isCollapsed).toBe(true);
   });
 
-  it.each(["scroll", "collapse"])("dismisses the toolbar on %s", async (action) => {
+  it.each(["scroll", "collapse", "whitespace"])("dismisses the toolbar on %s", async (action) => {
     const thread = selection("dismiss me later", 7);
     await pointerUp(thread);
     expect(popup()).not.toBeNull();
     if (action === "scroll") {
       scrollTranscript();
     } else {
-      window.getSelection()?.removeAllRanges();
+      if (action === "whitespace") {
+        selectRange(thread.querySelector(".chat-text")!.firstChild as Text, 7, 8);
+      } else {
+        window.getSelection()?.removeAllRanges();
+      }
       document.dispatchEvent(new Event("selectionchange"));
     }
     expect(popup()).toBeNull();
@@ -183,7 +226,7 @@ describe("chat selection popup", () => {
 });
 
 describe("chat annotation editor", () => {
-  function editor(options: Partial<Parameters<typeof showChatAnnotationEditor>[0]> = {}) {
+  function editor(options: Partial<Parameters<typeof showChatAnnotationEditor>[0]>) {
     const callbacks = { onSave: vi.fn(), onCancel: vi.fn() };
     showChatAnnotationEditor({
       paneId: "pane-a",

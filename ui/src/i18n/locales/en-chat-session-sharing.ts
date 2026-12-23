@@ -62,6 +62,14 @@ const catalog = {
       publicConfirmEnable: "Make public",
       publicEnabled: "Public access enabled. Copy the public link from session sharing.",
       publicDisabled: "Public access disabled.",
+      workStopUnconfirmed:
+        "Access updated. Some previously started commands may still be running. Check the paired worker in Devices.",
+      toolGrantsHeading: "Allowed for this session",
+      toolGrantBy: "allowed by {name}",
+      revokeToolGrant: "Revoke",
+      revokeToolGrantLabel: "Revoke {tool} for {name}",
+      makeToolGrantsPermanent: "Make permanent…",
+      makeToolGrantsPermanentLabel: "Make {name}’s session tools permanent with a role",
     },
   },
 } satisfies TranslationMap;

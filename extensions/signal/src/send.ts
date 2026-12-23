@@ -41,7 +41,6 @@ export type SignalSendOpts = {
   replyToId?: string | null;
   replyToAuthor?: string | null;
   replyToBody?: string | null;
-  /** Revalidate the originating request before every daemon mutation. */
   assertDirectAdapterHandoff?: () => void;
 };
 
@@ -96,8 +95,6 @@ function assertSignalRecipientDelivery(
       hasSuccessfulRecipient = true;
     }
   }
-  // Group sends fan out per member; retrying an already delivered partial
-  // success would duplicate the post for every successful recipient.
   if (failures.length === 0 || (target.type === "group" && hasSuccessfulRecipient)) {
     return;
   }
@@ -141,9 +138,6 @@ function buildTargetParams(target: SignalTarget) {
   return { username: [target.username] };
 }
 
-// signal-cli answers a media send only after the upload finishes, so the default 10 s RPC deadline
-// reports a failure for a send that still completes (and a retry would deliver it twice). Allow the
-// largest permitted attachment to upload at a conservative 256 KiB/s on top of a 30 s base.
 function resolveSignalMediaSendTimeoutMs(maxBytes: number): number {
   return 30_000 + Math.ceil(maxBytes / (256 * 1024)) * 1000;
 }

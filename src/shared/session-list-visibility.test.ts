@@ -52,6 +52,8 @@ describe("session display visibility", () => {
       [{ key: "agent:main:main:active-memory:abcdef123456" }, true],
       [{ key: "agent:main:dashboard:conversation:active-memory:abcdef123456" }, true],
       [{ key: "agent:main:active-memory:abcdef123456" }, true],
+      [{ key: "  AGENT:MAIN:ACTIVE-MEMORY:ABCDEF123456  " }, true],
+      [{ key: "agent:main:dashboard:01234567-89ab-cdef-0123-456789abcdef" }, false],
       [
         {
           key: "agent:main:main:active-memory:abcdef123456",

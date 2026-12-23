@@ -1,4 +1,3 @@
-// Runtime boundary for provider discovery through plugin entrypoints.
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { sortUniqueStrings } from "../../packages/normalization-core/src/string-normalization.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -15,13 +14,17 @@ import {
   prefersBuiltPluginArtifacts,
   resolvePluginRuntimeArtifactPreference,
 } from "./plugin-runtime-artifact-selection.js";
-import { getPluginSetupModuleLoader } from "./plugin-setup-module.js";
+import {
+  getPluginSetupModuleLoader,
+  PluginSetupPreparationRequiredError,
+} from "./plugin-setup-module.js";
 import { pluginProviderAuthUnavailable } from "./provider-auth-scope.js";
 import { buildEffectiveManifestProviderConfig } from "./provider-catalog.js";
 import type {
   ProviderDiscoveryPlan,
   ResolveRuntimePluginDiscoveryProvidersParams,
 } from "./provider-discovery.js";
+import { bindProviderManifestModelDefaults } from "./provider-manifest-defaults.js";
 import { getProviderOwnerIndex } from "./provider-owner-index.js";
 import { resolveDiscoveredProviderPluginIds } from "./providers.js";
 import { resolvePluginProvidersCore } from "./providers.runtime.js";
@@ -75,8 +78,6 @@ function normalizeDiscoveryModule(value: ProviderDiscoveryModule): ProviderPlugi
 function loadProviderDiscoveryProviders(manifest: PluginManifestRecord): ProviderPlugin[] {
   const registry = getPluginRuntimeGenerationRegistry();
   const loadContext = getPluginRuntimeLoadContext(registry);
-  // Lightweight entries share the prepared registry's artifact policy, but must
-  // not alias its runtime entry or turn standalone source discovery into a build load.
   const { source, rootDir } = registry
     ? resolvePluginRuntimeArtifact({
         pluginId: manifest.id,
@@ -101,16 +102,17 @@ function loadProviderDiscoveryProviders(manifest: PluginManifestRecord): Provide
         loadModule,
       ),
     ).map((provider) =>
-      Object.assign({}, provider, { pluginId: manifest.id, pluginRoot: rootDir }),
+      bindProviderManifestModelDefaults(
+        Object.assign({}, provider, { pluginId: manifest.id, pluginRoot: rootDir }),
+        manifest.manifestModelDefaults,
+      ),
     );
   if (
-    // Native bundled libraries do not bind callbacks; their setup inventory owns SDK resolution.
     !(manifest.origin === "bundled" && isJavaScriptModulePath(source)) &&
     registry &&
     getPluginRegistryForContext() === registry &&
     resolvePluginRuntimeRecord({ pluginRoot: rootDir, pluginId: manifest.id })?.status === "loaded"
   ) {
-    // Discovery belongs to the selected generation, including its captured lazy imports.
     return load(source, () =>
       loadValidatedPublicSurfaceModule({
         modulePath: source,
@@ -161,6 +163,10 @@ function hasProviderAuthEnvCredential(
   });
 }
 
+function needsRuntimeCatalog(discovery: string | undefined): boolean {
+  return discovery === "runtime" || discovery === "refreshable";
+}
+
 function prepareManifestCatalogDiscovery(
   pluginRecords: readonly PluginManifestRecord[],
   config: OpenClawConfig,
@@ -174,28 +180,33 @@ function prepareManifestCatalogDiscovery(
     runtimeManifestCatalogProviders.set(pluginId, providerIds);
   };
   for (const plugin of pluginRecords) {
-    if (!plugin.modelCatalog) {
+    const catalog = plugin.modelCatalog;
+    if (!catalog) {
       continue;
     }
     const ownedProviders = new Set(
       plugin.providers.map((provider) => normalizeProviderId(provider)),
     );
-    for (const [provider, discovery] of Object.entries(plugin.modelCatalog.discovery ?? {})) {
-      if (
-        (discovery === "runtime" || discovery === "refreshable") &&
-        ownedProviders.has(normalizeProviderId(provider))
-      ) {
+    for (const [provider, discovery] of Object.entries(catalog.discovery ?? {})) {
+      if (needsRuntimeCatalog(discovery) && ownedProviders.has(normalizeProviderId(provider))) {
         requireRuntimeProvider(plugin.id, provider);
       }
     }
-    if (!plugin.modelCatalog.providers) {
+    const required = runtimeManifestCatalogProviders.get(plugin.id);
+    if (
+      !catalog.providers ||
+      (required &&
+        Object.keys(catalog.providers).every((key) => {
+          const id = normalizeProviderId(key);
+          return required.has(id) && needsRuntimeCatalog(catalog.discovery?.[id]);
+        }))
+    ) {
       continue;
     }
-    // Static rows and runtime coverage must come from the same effective catalog.
     const plan = planEffectiveModelCatalogRows({ registry: { plugins: [plugin] }, config });
     const authScopes = getProviderOwnerIndex({ plugins: [plugin], diagnostics: [] }).authScopes;
     for (const entry of plan.entries) {
-      if (entry.discovery === "runtime" || entry.discovery === "refreshable") {
+      if (needsRuntimeCatalog(entry.discovery)) {
         requireRuntimeProvider(plugin.id, entry.provider);
         continue;
       }
@@ -247,7 +258,9 @@ function resolveProviderDiscoveryEntryPlugins(
   const pluginRecords = manifestRegistry.plugins.filter((plugin) => pluginIdSet.has(plugin.id));
   const { providers: manifestProviders, runtimeManifestCatalogProviders } =
     prepareManifestCatalogDiscovery(
-      pluginRecords,
+      params.discoveryEntriesOnly === true && params.includeManifestModelCatalogProviders === false
+        ? []
+        : pluginRecords,
       params.config ?? {},
       params.includeManifestModelCatalogProviders !== false,
     );
@@ -257,8 +270,6 @@ function resolveProviderDiscoveryEntryPlugins(
   for (const pluginId of manifestProviders.map((provider) => provider.pluginId)) {
     if (pluginId) {
       manifestEntryPluginIds.add(pluginId);
-      // Mixed static/runtime catalogs are useful for entries-only discovery, but
-      // they are not complete coverage; the runtime plugin must fill the rest.
       if (!runtimeManifestCatalogProviders.has(pluginId)) {
         entryPluginIds.add(pluginId);
       }
@@ -286,20 +297,21 @@ function resolveProviderDiscoveryEntryPlugins(
   const providers: ProviderPlugin[] = [];
   for (const manifest of entryRecords) {
     try {
-      // Deferred discovery fills and retires with its snapshot, even outside the producer's scope.
       providers.push(
         ...withPluginCache(getPluginMetadataSnapshotCache(metadataSnapshot), () =>
           loadProviderDiscoveryProviders(manifest),
         ),
       );
-    } catch {
-      // Entry loading is all-or-nothing: discarded results no longer cover their owners.
-      // Keep static manifest coverage for the scope-aware full-loader fallback.
+    } catch (error) {
+      if (
+        params.prepareDiscoveryEntries === true &&
+        error instanceof PluginSetupPreparationRequiredError
+      ) {
+        throw error;
+      }
       return { ...result, complete: false, entryPluginIds: manifestEntryPluginIds };
     }
   }
-  // A live descriptor covers only its own provider. Mixed plugins still need
-  // full registration when another runtime catalog has no discovery entry.
   for (const provider of providers) {
     if (provider.pluginId && hasLiveProviderDiscoveryHook(provider)) {
       const required = runtimeManifestCatalogProviders.get(provider.pluginId);
@@ -351,15 +363,15 @@ export function planPluginDiscoveryRuntime(
         (typeof provider.resolveSyntheticAuth === "function" ||
           typeof provider.prepareSyntheticAuth === "function")),
   );
+  if (params.discoveryEntriesOnly === true) {
+    return { kind: "entries", providers: entryProviders };
+  }
   const runtimeEntryProviders = resolveRuntimeEntryProviders(entryResult);
   const authProviders = params.includeSyntheticAuthProviders
     ? entryProviders.filter(
         (provider) => provider.resolveSyntheticAuth || provider.prepareSyntheticAuth,
       )
     : [];
-  if (params.discoveryEntriesOnly === true) {
-    return { kind: "entries", providers: entryProviders };
-  }
   if (
     entryResult.providers.length > 0 &&
     entryResult.complete &&
@@ -374,8 +386,6 @@ export function planPluginDiscoveryRuntime(
   let fullPluginIds = params.onlyPluginIds;
   let retainedProviders: ProviderPlugin[] | undefined;
   if (runtimeEntryProviders.length > 0 || entryResult.runtimeManifestCatalogProviders.size > 0) {
-    // Runtime manifest owners do not cover siblings without discovery entries.
-    // Preserve the selected scope; unscoped discovery stays credential-bounded.
     fullPluginIds = sortUniqueStrings([
       ...entryResult.pluginRecords
         .filter(
@@ -392,8 +402,6 @@ export function planPluginDiscoveryRuntime(
         providers: retainSyntheticAuthProviders(runtimeEntryProviders, authProviders),
       };
     }
-    // Replace catalogs by provider id below, not by plugin: a mixed owner can
-    // expose a native discovery entry alongside a different runtime provider.
     retainedProviders = runtimeEntryProviders;
   } else if (entryProviders.length > 0) {
     const entryPluginIds = sortUniqueStrings(
@@ -419,14 +427,14 @@ export function resolvePluginDiscoveryProvidersRuntime(
   if (plan.kind === "entries" && params.discoveryEntriesOnly === true) {
     return plan.providers;
   }
-  // Entry coverage avoids loading plugins, but existing runtime catalogs still own replacement.
   const onlyPluginIds =
     plan.kind === "entries"
       ? (params.onlyPluginIds ??
         sortUniqueStrings(plan.providers.flatMap(({ pluginId }) => (pluginId ? [pluginId] : []))))
       : plan.pluginIds;
+  const { prepareDiscoveryEntries: _prepare, ...providerParams } = params;
   const fullProviders = resolvePluginProvidersCore({
-    ...params,
+    ...providerParams,
     env: params.env ?? process.env,
     ...(onlyPluginIds ? { onlyPluginIds } : {}),
     ...(plan.kind === "entries" ? { registryScope: "loaded" } : {}),
@@ -439,8 +447,6 @@ export function resolvePluginDiscoveryProvidersRuntime(
     const index = entryIndices.get(normalizeProviderId(provider.id));
     const entry = index === undefined ? undefined : providers[index];
     if (index !== undefined && entry && entry.pluginId === provider.pluginId) {
-      // Runtime owns catalog replacement and its auth pair. A lightweight-only
-      // auth contribution survives without keeping a superseded catalog hook.
       providers[index] =
         !params.includeSyntheticAuthProviders ||
         provider.resolveSyntheticAuth ||

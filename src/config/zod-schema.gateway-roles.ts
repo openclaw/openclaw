@@ -36,7 +36,6 @@ export const OperatorScopeSchema = z.enum([
 export const GatewayOperatorRoleDefinitionSchema = z.strictObject({
   sessions: z
     .strictObject({
-      /** Maximum access to another person's sessions without explicit membership. */
       others: z.enum(["none", "invited", "view", "suggest", "write"]),
       maxInvitedAccess: z.enum(["read", "suggest", "send"]).optional(),
       invitedPermission: z.enum(["read-only", "guarded", "workspace", "full"]).optional(),
@@ -44,16 +43,24 @@ export const GatewayOperatorRoleDefinitionSchema = z.strictObject({
       invitedAlsoAllow: z.array(z.string().trim().min(1)).transform(uniqueValues).optional(),
     })
     .refine(
-      (sessions) => sessions.invitedPermission === undefined || sessions.others === "invited",
+      (sessions) =>
+        sessions.invitedPermission === undefined ||
+        sessions.others === "invited" ||
+        sessions.maxInvitedAccess !== undefined,
       {
-        message: 'invitedPermission requires sessions.others to be "invited"',
+        message:
+          'invitedPermission requires sessions.others "invited" or sessions.maxInvitedAccess',
         path: ["invitedPermission"],
       },
     )
     .refine(
-      (sessions) => sessions.maxInvitedAccess === undefined || sessions.others === "invited",
+      (sessions) =>
+        sessions.maxInvitedAccess === undefined ||
+        sessions.others === "invited" ||
+        sessions.others === "view" ||
+        sessions.others === "suggest",
       {
-        message: 'maxInvitedAccess requires sessions.others to be "invited"',
+        message: 'maxInvitedAccess requires sessions.others to be "invited", "view", or "suggest"',
         path: ["maxInvitedAccess"],
       },
     )
@@ -79,22 +86,17 @@ export const GatewayOperatorRoleDefinitionSchema = z.strictObject({
           "sessions policy cannot set both invitedTools and invitedAlsoAllow in the same scope (merge invitedAlsoAllow into invitedTools, or remove invitedTools and use defaults + invitedAlsoAllow)",
       },
     ),
-  /** Require sandbox isolation for newly created sessions, or inherit agent policy by default. */
   sandbox: z.enum(["inherit", "required"]).optional(),
-  /** Agent IDs available for session creation and runs, or all agents when set to "*". */
   agents: z.union([
     z.literal("*"),
     z
       .array(z.string().trim().min(1).refine(isValidAgentId, "Invalid agent id"))
       .transform((agents) => uniqueValues(agents.map(normalizeAgentId))),
   ]),
-  /** Registered project IDs this role may use beyond public repositories, or every project with "*". */
   projects: z
     .union([z.literal("*"), z.array(z.string().trim().min(1)).transform(uniqueValues)])
     .optional(),
-  /** Cloud profiles this role may explicitly dispatch its own sessions to. */
   workerProfiles: z.array(z.string().trim().min(1)).transform(uniqueValues).optional(),
-  /** Optional model ceiling for this role; defaults to the source agent's primary and fallbacks. */
   modelPolicy: z
     .strictObject({
       sourceAgent: z
@@ -108,7 +110,6 @@ export const GatewayOperatorRoleDefinitionSchema = z.strictObject({
       deny: z.array(z.string().trim().min(1)).optional(),
     })
     .optional(),
-  /** Explicit Access ceiling; omission uses admin authority or Standard for restricted roles. */
   accessPrograms: z
     .strictObject({
       cyber: z
@@ -116,8 +117,6 @@ export const GatewayOperatorRoleDefinitionSchema = z.strictObject({
         .transform((programs) => uniqueValues(programs)),
     })
     .optional(),
-  /** Ceiling applied to the authenticated profile's granted operator scopes. */
   scopes: z.array(OperatorScopeSchema).transform((scopes) => uniqueValues(scopes)),
-  /** Required access-policy plugin; availability is checked at admission, not config parsing. */
   accessPolicyPlugin: z.string().trim().min(1).max(128).optional(),
 });

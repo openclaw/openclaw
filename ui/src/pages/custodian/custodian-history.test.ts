@@ -3,25 +3,38 @@
 import type { SystemChangesListResult } from "@openclaw/gateway-protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import * as uuid from "../../lib/uuid.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
-import { createContext, mountPage } from "./custodian-page.test-harness.ts";
+import { createContext, mountPage, pageHooks } from "./custodian-page.test-harness.ts";
 
 function button(page: HTMLElement, selector: string) {
   return page.querySelector<HTMLButtonElement>(selector)!;
 }
 
 describe("custodian change history", () => {
-  beforeEach(() => {
-    localStorage.clear();
-    vi.spyOn(uuid, "generateUUID").mockReturnValue("00000000-0000-4000-8000-000000000001");
-    window.history.replaceState({}, "", "/");
-  });
+  beforeEach(pageHooks.setup);
+  afterEach(pageHooks.teardownWithStorage);
 
-  afterEach(() => {
-    localStorage.clear();
-    document.body.replaceChildren();
-    vi.restoreAllMocks();
+  it("shows changes alongside setup when no model is configured", async () => {
+    const entry = {
+      id: "config-audit:setup",
+      at: 1_700_000_000_000,
+      kind: "config-write",
+      source: "config-rpc",
+      summary: "Updated the default model",
+    };
+    const request = vi.fn(async (method: string) =>
+      method === "openclaw.changes.list" ? { entries: [entry] } : undefined,
+    );
+    const { context } = createContext(request, ["openclaw.chat", "openclaw.changes.list"], {
+      agentsList: { defaultId: "main", mainKey: "main", scope: "global", agents: [{ id: "main" }] },
+    });
+    const { page } = await mountPage(context, { onboarding: false });
+    await waitForFast(() => expect(page.querySelector(".custodian__setup-actions")).not.toBeNull());
+    button(page, ".custodian__history-toggle").click();
+    await waitForFast(() => expect(page.textContent).toContain(entry.summary));
+    expect(page.querySelectorAll(".custodian__change-card")).toHaveLength(1);
+    expect(request).toHaveBeenCalledExactlyOnceWith("openclaw.changes.list", { limit: 50 });
+    expect(page.querySelector(".custodian__setup-actions")).not.toBeNull();
   });
 
   it("retains expanded change cards through a failed delayed read and retries", async () => {

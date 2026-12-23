@@ -67,7 +67,6 @@ function isProgressCardStaleForRun(card: ProgressCard, startedAt?: number): bool
   return runStart !== undefined && cardUpdate !== undefined && cardUpdate < runStart;
 }
 
-/** A session outcome only describes a plan written during that same run. */
 function progressCardRunOutcome(
   card: ProgressCard | null | undefined,
   sessionStatus?: SessionRunStatus,
@@ -126,7 +125,6 @@ function parseProgressMarkup(sanitizedHtml: string) {
   return { template, bars: template.content.querySelectorAll("progress") };
 }
 
-/** Compact previews share the full note parser but omit progress-bar fallback text. */
 export function progressCardNoteSummary(sanitizedHtml: string): string {
   const { template, bars } = parseProgressMarkup(sanitizedHtml);
   for (const bar of bars) {
@@ -135,7 +133,6 @@ export function progressCardNoteSummary(sanitizedHtml: string): string {
   return template.content.textContent?.replace(/\s+/gu, " ").trim() ?? "";
 }
 
-/** Commentary-only surfaces keep the note copy and drop its progress bars. */
 export function removeProgressBars(sanitizedHtml: string): string {
   const { template, bars } = parseProgressMarkup(sanitizedHtml);
   for (const bar of bars) {
@@ -167,10 +164,6 @@ export function progressCardPresentation(
   const validEndedAt = asDateTimestampMs(endedAt);
   const validUpdatedAt = asDateTimestampMs(card.updatedAt);
   const runOutcome = progressCardRunOutcome(card, sessionStatus, startedAt, endedAt);
-  // A refreshed snapshot written after a run ended belongs to the new status
-  // check, not that run’s old completion time or outcome.
-  // A later run does not own durable progress last updated before it starts.
-  // Queued runs can retain the previous run's timestamps, but do not own its progress.
   const hasCurrentRunActivity =
     runtime?.connected !== false &&
     runtime?.known !== false &&

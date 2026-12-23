@@ -1,7 +1,7 @@
 import "../test-utils/prepare-compiled-subprocesses.js";
 import http from "node:http";
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import {
   listenLoopback,
   closeHttpServer,
@@ -41,7 +41,6 @@ import { revokeMcpLoopbackClientGrant } from "./mcp-grant-store.js";
 import { closeMcpLoopbackServer, ensureMcpLoopbackServer } from "./mcp-http.js";
 import * as mcp from "./mcp-http.test-support.js";
 
-// Guidance past the old 1,200-character metadata cap must still reach Claude.
 const PROBE_INSTRUCTIONS = "Probe usage guidance. ".repeat(80) + "PROBE_TAIL: one word per call.";
 
 type ProbeMessage = {
@@ -93,18 +92,15 @@ function probeResult(message: ProbeMessage): Record<string, unknown> {
   }
 }
 
-/** Real streamable-HTTP MCP server with tools, resources and prompts. */
 async function startProbeServer() {
   const counts: Record<string, number> = {};
   const state: { onToolsList?: () => Promise<void> } = {};
   const streams = new Set<http.ServerResponse>();
-  // Client responses to server-initiated pings, keyed by request id.
   const pendingPings = new Map<string, () => void>();
   let pingId = 0;
   const server = http.createServer((request, response) => {
     void (async () => {
       if (request.method === "GET") {
-        // Standalone SSE stream for server-initiated notifications.
         response.writeHead(200, { "content-type": "text/event-stream" });
         response.flushHeaders();
         streams.add(response);
@@ -117,7 +113,6 @@ async function startProbeServer() {
       }
       const message = JSON.parse(await readRequestText(request)) as ProbeMessage;
       if (message.method === undefined) {
-        // Response to a server-initiated request.
         pendingPings.get(String(message.id))?.();
         response.writeHead(202).end();
         return;
@@ -142,11 +137,6 @@ async function startProbeServer() {
     port,
     counts,
     state,
-    /**
-     * Server-initiated tools/list_changed: the next call starts background refresh.
-     * A ping follows on each stream; a client handles stream messages in order,
-     * so every ping reply proves that client consumed the notification.
-     */
     notifyToolsChanged: async () => {
       expect(streams.size).toBeGreaterThan(0);
       await Promise.all(
@@ -176,7 +166,7 @@ let state: OpenClawTestState;
 let config: OpenClawConfig;
 let probe: Awaited<ReturnType<typeof startProbeServer>>;
 let scheduler: ReturnType<typeof createTestGatewayScheduler>;
-let resetWorkshopPlugin: (() => void) | undefined;
+let workshopPlugin: Awaited<ReturnType<typeof activateWorkshopPluginForTest>>;
 const contexts: PreparedCliRunContext[] = [];
 const admissions: PreparedAgentRunAdmission[] = [];
 
@@ -196,9 +186,7 @@ beforeAll(async () => {
       },
       entries: {
         main: { workspace: state.workspaceDir },
-        // Same workspace, but every session runs sandboxed.
         sbx: { workspace: state.workspaceDir, sandbox: { mode: "all" } },
-        // Sandboxed, with Workshop named in the sandbox tool policy.
         sbxw: {
           workspace: state.workspaceDir,
           sandbox: { mode: "all" },
@@ -242,11 +230,11 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
-  resetWorkshopPlugin = (await activateWorkshopPluginForTest(config)).reset;
+  workshopPlugin = await activateWorkshopPluginForTest(config, state.workspaceDir);
 });
 
 afterEach(async () => {
-  resetWorkshopPlugin?.();
+  workshopPlugin?.reset();
   await closeSkillsWatchers(true);
 });
 
@@ -266,13 +254,19 @@ afterAll(async () => {
   await state?.cleanup();
 });
 
-/** Prepares a real CLI turn and returns a client bound to its loopback grant. */
 async function prepareTurn(
   name: string,
   completion: boolean,
   signal: AbortSignal,
-  skillLibraryAuthoring?: SkillLibraryAuthoringCapability,
-  agentId = "main",
+  {
+    skillLibraryAuthoring,
+    agentId = "main",
+    toolsAllow,
+  }: {
+    skillLibraryAuthoring?: SkillLibraryAuthoringCapability;
+    agentId?: string;
+    toolsAllow?: string[];
+  } = {},
 ) {
   const sessionId = "configured-" + name;
   const sessionKey = "agent:" + agentId + ":" + sessionId;
@@ -318,6 +312,7 @@ async function prepareTurn(
     model: "sonnet",
     modelHasVision: false,
     prompt: "Use the probe server.",
+    toolsAllow,
     skillsSnapshot: { prompt: "", skills: [] },
     senderIsOwner: true,
     ...(skillLibraryAuthoring ? { skillLibraryAuthoring } : {}),
@@ -357,11 +352,10 @@ async function prepareTurn(
   return {
     rpc,
     call,
-    // The real grant store revokes the minted token.
+    preparedToolNames: context.params.cliToolAvailability?.openClaw,
     revoke: async () => {
       expect(revokeMcpLoopbackClientGrant(token)).toBe(true);
     },
-    // The child's persisted completion lineage moves to a different requester.
     reassign: async () => {
       await replaceSessionEntry(
         { agentId, sessionKey: childSessionKey },
@@ -395,6 +389,57 @@ async function workshopDefinition(
   expect(listed.status).toBe(200);
   return expectDefined(listed.body.result?.tools, "MCP catalog").find((tool) => tool.name === name);
 }
+
+it("skips unrelated plugin factories when the CLI mints an empty MCP grant", async ({ signal }) => {
+  const workshop = expectDefined(
+    workshopPlugin.registry.tools.find((entry) => entry.names.includes("skill_workshop")),
+    "registered Workshop tool",
+  );
+  using factory = vi.spyOn(workshop, "factory");
+  const { port, runtime } = await mcp.startLoopbackServerForTest();
+  const uncapped = await mcp.sendRaw({
+    port,
+    token: runtime.ownerToken,
+    signal,
+    headers: mcp.jsonHeaders({ "x-session-key": "agent:main:uncapped-probe" }),
+    body: mcp.mcpToolsListBody(),
+  });
+  mcp.expectMcpToolNames(await mcp.readOkMcpPayload(uncapped), ["skill_workshop"]);
+  expect(factory).toHaveBeenCalled();
+
+  const allowed = await prepareTurn("probe-only", false, signal, { toolsAllow: ["probe__echo"] });
+  factory.mockClear();
+  const listed = await allowed.rpc("tools/list");
+  expect(listed.body.result?.tools).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        name: "probe__echo",
+        inputSchema: expect.objectContaining({ properties: { word: { type: "string" } } }),
+      }),
+      expect.objectContaining({ name: "skill_workshop" }),
+    ]),
+  );
+  expect(await allowed.call("probe__echo", { word: "granted" })).toEqual({
+    isError: false,
+    text: expect.stringContaining("probe:granted"),
+  });
+  expect((await allowed.call("skill_workshop", { action: "list" })).isError).toBe(true);
+  expect(factory).toHaveBeenCalled();
+
+  const emptyGrant = await prepareTurn("empty-grant", false, signal, { toolsAllow: [] });
+  expect(emptyGrant.preparedToolNames).toEqual([]);
+  factory.mockClear();
+  const upstreamCalls = probe.counts["tools/call"];
+  const empty = await emptyGrant.rpc("tools/list");
+  expect(empty.status).toBe(200);
+  expect(empty.body.result?.tools).toEqual([]);
+  expect(await emptyGrant.call("probe__echo", { word: "denied" })).toEqual({
+    isError: true,
+    text: "Tool not available: probe__echo",
+  });
+  expect(probe.counts["tools/call"]).toBe(upstreamCalls);
+  expect(factory).not.toHaveBeenCalled();
+});
 
 it("serves complete configured-server instructions", async ({ signal }) => {
   const turn = await prepareTurn("allowed", false, signal);
@@ -466,27 +511,29 @@ it.for(["personal", "workspace"] as const)(
       },
     };
     const name = "workshop-" + defaultTarget;
-    const humanTurn = await prepareTurn(name, false, signal, human);
+    const humanTurn = await prepareTurn(name, false, signal, { skillLibraryAuthoring: human });
     const humanDefinitions = {
       library: await workshopDefinition(humanTurn, "skill_library"),
       workshop: await workshopDefinition(humanTurn),
     };
-    const completionTurn = await prepareTurn(name, true, signal);
     expect(humanDefinitions.library).toBeDefined();
-    expect(humanDefinitions.workshop !== undefined).toBe(defaultTarget === "workspace");
-    // Same definitions on the completion turn keep Claude's cached prefix.
+    expect(humanDefinitions.workshop).toBeDefined();
+    if (defaultTarget === "personal") {
+      expect((await humanTurn.call("skill_workshop", { action: "list" })).text).toContain(
+        "authors only their personal library",
+      );
+    }
+    const completionTurn = await prepareTurn(name, true, signal);
     expect({
       library: await workshopDefinition(completionTurn, "skill_library"),
       workshop: await workshopDefinition(completionTurn),
     }).toEqual(humanDefinitions);
-    // Personal-library calls need a fresh human message; the live grant is not reached.
     expect(await completionTurn.call("skill_library", { action: "list" })).toEqual({
       isError: true,
       text: expect.stringContaining("needs a fresh message from the person"),
     });
     expect(personalCalls).toEqual([]);
     if (defaultTarget === "workspace") {
-      // Unsandboxed workspace Workshop calls keep the ordinary no-grant rule.
       expect((await completionTurn.call("skill_workshop", { action: "list" })).isError).toBe(false);
     }
   },
@@ -519,11 +566,11 @@ it.for([
         .toSorted();
     const before = await snapshot();
     const name = "workshop-" + agentId;
+    const toolsAllow = ["skill_workshop", "skill_library"];
     const humanDefinition = await workshopDefinition(
-      await prepareTurn(name, false, signal, human, agentId),
+      await prepareTurn(name, false, signal, { skillLibraryAuthoring: human, agentId, toolsAllow }),
     );
-    const completionTurn = await prepareTurn(name, true, signal, undefined, agentId);
-    // The plugin withholds Workshop in sandboxed runs even when tool policy allows it.
+    const completionTurn = await prepareTurn(name, true, signal, { agentId, toolsAllow });
     expect(await workshopDefinition(completionTurn)).toEqual(humanDefinition);
     expect(humanDefinition).toBeUndefined();
     expect(await completionTurn.call("skill_workshop", create)).toEqual({

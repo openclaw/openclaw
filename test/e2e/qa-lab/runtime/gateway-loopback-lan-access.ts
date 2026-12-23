@@ -1,4 +1,3 @@
-// Produces QA evidence for real Gateway loopback isolation and LAN exposure.
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import http from "node:http";
@@ -9,7 +8,7 @@ import { pathToFileURL } from "node:url";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { WebSocket, type RawData } from "ws";
 import { PROTOCOL_VERSION } from "../../../../packages/gateway-protocol/src/index.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../../../../src/config/config.js";
+import { clearRuntimeConfigSnapshot } from "../../../../src/config/config.js";
 import { clearSessionStoreCacheForTest } from "../../../../src/config/sessions/store-writer-state.js";
 import { pickPrimaryLanIPv4 } from "../../../../src/gateway/net.js";
 import { startGatewayServer, type GatewayServer } from "../../../../src/gateway/server.js";
@@ -115,7 +114,6 @@ export function assertGatewayLoopbackLanProof(proof: GatewayLoopbackLanProof): v
 function resetGatewayTestState(): void {
   resetAgentEventsForTest({ preserveListeners: true });
   clearRuntimeConfigSnapshot();
-  clearConfigCache();
   clearSessionStoreCacheForTest();
 }
 
@@ -159,9 +157,7 @@ function waitForFrame(
         if (predicate(frame)) {
           finish(undefined, frame);
         }
-      } catch {
-        // Ignore unrelated non-JSON frames while waiting for the selected response.
-      }
+      } catch {}
     };
     const onClose = (code: number) => finish(new Error(`Gateway WebSocket closed (${code})`));
     const onError = (error: Error) => finish(error);
@@ -269,7 +265,6 @@ async function probeHttpHealth(params: {
   localAddress?: string;
   port: number;
 }): Promise<number> {
-  // Measure the owned listener, not an ambient proxy's response for its address.
   const agent = new http.Agent();
   try {
     return await new Promise((resolve, reject) => {
@@ -311,8 +306,6 @@ async function probeTcpUnreachable(params: {
       resolve(unreachable);
     };
     socket.once("connect", () => {
-      // Linux can connect an ephemeral socket to itself on the probed address.
-      // Identical endpoints do not mean a listener accepted LAN traffic.
       const selfConnected =
         socket.localAddress === socket.remoteAddress && socket.localPort === socket.remotePort;
       finish(selfConnected);
@@ -328,8 +321,6 @@ async function startGateway(port: number, bind: "lan" | "loopback", token: strin
     controlUiEnabled: false,
     sidecarStartup: "defer",
   });
-  // HTTP attachment precedes mandatory sidecar settlement. Network probes own
-  // a fully admitted generation, not the intentional startup-unavailable phase.
   await server.startupSettled;
   return server;
 }

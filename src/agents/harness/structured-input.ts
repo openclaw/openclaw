@@ -45,7 +45,6 @@ type FieldMetadata = {
   otherQuestionId?: string;
 };
 
-/** Wraps already bounded protocol questions in the shared execution plan. */
 export function compileStructuredInputQuestions(params: {
   questions: readonly AgentHarnessUserInputQuestion[];
   intro: string;
@@ -63,7 +62,6 @@ export function compileStructuredInputQuestions(params: {
   return { kind: "ready", plan: { kind: "form", intro: params.intro, fields } };
 }
 
-/** Compiles a bounded object schema into Gateway questions plus answer decoders. */
 export function compileStructuredInputForm(params: {
   schema: unknown;
   message: string | undefined;
@@ -99,7 +97,7 @@ export function compileStructuredInputForm(params: {
   const intro = readStructuredInputText(
     params.message ?? params.fallbackMessage,
     richDisplay ? STRUCTURED_INPUT_MAX_TEXT_CHARS : MAX_MESSAGE_TEXT,
-    richDisplay,
+    richDisplay ? "rich-form" : "plain-form",
   );
   if (!intro) {
     return unsupported(
@@ -158,10 +156,17 @@ export function compileStructuredInputForm(params: {
   if (fields.length === 0 && propertyEntries.length > 0) {
     return unsupported(`OpenClaw cannot show a ${protocol} form containing only synthetic fields.`);
   }
-  return { kind: "ready", plan: { kind: "form", intro, fields } };
+  return {
+    kind: "ready",
+    plan: {
+      kind: "form",
+      intro,
+      message: params.message === undefined ? undefined : intro,
+      fields,
+    },
+  };
 }
 
-/** Keeps browser navigation separate from confirmation that the external step is complete. */
 export function compileStructuredInputUrl(params: {
   url: unknown;
   elicitationId: unknown;
@@ -209,7 +214,6 @@ export function compileStructuredInputUrl(params: {
       question: {
         id: "continue",
         header: "Browser step",
-        // Native clients without URL actions still need the literal destination.
         question: `${message}\n\n${url}\n\nOpen the link and complete the step in your browser. Then select "${STRUCTURED_INPUT_URL_COMPLETED_LABEL}".`,
         url,
         isOther: false,

@@ -1,16 +1,15 @@
-import { afterEach, beforeEach, expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished } from "vitest";
 import type { GatewaySessionRow } from "../../../api/types.ts";
+import { nativeMessage } from "../chat-thread-fixtures.test-support.ts";
 import { createTestTranscript } from "../chat-view.test-helpers.ts";
 import { createChatThreadHarness } from "./chat-message-native.test-support.tsx";
 import {
   flushDeferredRowPrune,
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
   threadProps,
+  useTranscriptDom,
 } from "./chat-transcript.test-support.ts";
 
-beforeEach(installTranscriptDomMocks);
-afterEach(resetTranscriptTestDom);
+useTranscriptDom();
 
 it.each([
   { metadata: { classification: "subagent" as const }, hideAvatars: true },
@@ -26,9 +25,18 @@ it.each([
           role: "user",
           content: "Inspect the workspace",
           timestamp: 1_000,
-          __openclaw: { senderId: "viewer", senderIdentity: { type: "profile", id: "viewer" } },
+          __openclaw: { senderId: "agent:main" },
+          provenance: {
+            kind: "inter_session",
+            sourceTool: "sessions_spawn",
+            sourceSessionKey: "agent:main:parent",
+          },
         },
         { role: "assistant", content: "Workspace inspected", timestamp: 2_000 },
+        nativeMessage("user", "What did you find?", 3_000, {
+          senderId: "viewer",
+          senderIdentity: { type: "profile", id: "viewer" },
+        }),
       ],
     );
     props.userId = "viewer";
@@ -51,7 +59,6 @@ it.each([
     };
     await rerender();
     transcript.start();
-    // Navigation ancestry alone also describes human-created forks.
     expect(container.querySelector(".chat-avatar.user")).not.toBeNull();
     props.selectedSession = { ...row, ...metadata };
     await rerender();
@@ -60,7 +67,9 @@ it.each([
     } else {
       expect(container.querySelector(".chat-avatar.user")).not.toBeNull();
     }
-    expect(container.querySelector(".chat-group.user .chat-sender-name")).toBeNull();
+    expect(container.textContent).toContain("What did you find?");
+    const userNames = container.querySelectorAll(".chat-group.user .chat-sender-name");
+    expect(Array.from(userNames, (name) => name.textContent)).toEqual(["Molty"]);
     expect(container.querySelector(".chat-group.assistant .chat-sender-name")?.textContent).toBe(
       "Molty",
     );
@@ -69,8 +78,11 @@ it.each([
   },
 );
 
-it("hides avatars for a subagent key before its session row loads", async () => {
-  const props = threadProps("spawn-key", "agent:main:subagent:child");
+it("hides avatars and the unknown sender label before a subagent row loads", async () => {
+  const props = threadProps("spawn-key", "agent:main:subagent:child", [
+    { role: "user", content: "Inspect the workspace", timestamp: 1_000 },
+    { role: "assistant", content: "Workspace inspected", timestamp: 2_000 },
+  ]);
   props.userId = "viewer";
   props.userName = "Example User";
   const transcript = createTestTranscript();
@@ -81,11 +93,10 @@ it("hides avatars for a subagent key before its session row loads", async () => 
   transcript.update();
   transcript.start();
   await flushDeferredRowPrune();
-  expect(container.querySelectorAll(".chat-group").length).toBeGreaterThan(0);
+  const userGroup = container.querySelector(".chat-group.user");
+  expect(userGroup?.textContent).toContain("Inspect the workspace");
   expect(container.querySelector(".chat-avatar, .chat-author-avatar")).toBeNull();
-  expect(container.querySelector(".chat-group.user .chat-sender-name")?.textContent).toBe(
-    "Message",
-  );
+  expect(userGroup?.querySelector(".chat-sender-name")).toBeNull();
   expect(container.querySelector(".chat-group.assistant .chat-sender-name")?.textContent).toBe(
     "Molty",
   );

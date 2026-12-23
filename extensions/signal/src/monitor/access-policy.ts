@@ -56,7 +56,6 @@ function normalizeSignalUuidEntry(entry: string): string | null {
 
 const signalIngressIdentity = defineStableChannelIngressIdentity({
   key: "stable",
-  // signal-cli reports the sender from the decrypted, sender-certified envelope.
   authentication: "verified",
   normalizeEntry: () => null,
   aliases: [
@@ -88,8 +87,6 @@ const signalIngressIdentity = defineStableChannelIngressIdentity({
 });
 
 function signalSubjectInput(params: { sender: SignalSender; groupId?: string }) {
-  // signal-cli may learn a phone/UUID mapping after pairing. Keep both
-  // identifiers on the shared ingress subject or the existing entry stops matching.
   return {
     stableId: formatSignalSenderId(params.sender),
     aliases: {
@@ -109,6 +106,7 @@ export async function resolveSignalAccessState(params: {
   sender: SignalSender;
   groupId?: string;
   isGroup?: boolean;
+  isReaction?: boolean;
   cfg?: Pick<OpenClawConfig, "accessGroups" | "commands">;
   hasControlCommand?: boolean;
   readStoreAllowFrom?: () => Promise<string[]>;
@@ -140,7 +138,7 @@ export async function resolveSignalAccessState(params: {
       id: isGroup ? (params.groupId ?? "unknown") : params.sender.raw,
     },
     contextBinding: params.contextBinding,
-    ...(isGroup ? { event: { mayPair: false } } : {}),
+    event: { mayPair: !isGroup && !params.isReaction },
     dmPolicy: params.dmPolicy,
     groupPolicy: params.groupPolicy,
     policy: { groupAllowFromFallbackToAllowFrom: true },

@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../../../test/helpers/promise.js";
 import {
   readMemoryHostResponseTextSnippet as snippet,
   readResponseJsonWithLimit as json,
 } from "./response-snippet.js";
-import { createPendingResponse } from "./response-snippet.test-harness.js";
+import {
+  expectPendingResponseAbort,
+  streamingTextResponse,
+} from "./response-snippet.test-harness.js";
 
 function read(kind: "snippet" | "json", response: Response, signal: AbortSignal) {
   return kind === "snippet"
@@ -40,15 +42,12 @@ describe("readMemoryHostResponseTextSnippet", () => {
     "settles %s reads while a response clone remains open",
     async (kind) => {
       const cancel = vi.fn();
-      const response = new Response(
-        new ReadableStream<Uint8Array>({
-          start(controller) {
-            controller.enqueue(new TextEncoder().encode("abcdefgh"));
-          },
-          cancel,
-        }),
-        { headers: kind === "length" ? { "content-length": "16" } : {} },
-      );
+      const response = streamingTextResponse({
+        body: "abcdefgh",
+        status: 200,
+        headers: kind === "length" ? { "content-length": "16" } : {},
+        onCancel: cancel,
+      });
       const capture = response.clone();
       const parent = new AbortController();
       const expected = new Error("reader aborted");
@@ -90,14 +89,9 @@ describe("readMemoryHostResponseTextSnippet", () => {
 
   it("does not wait for another chunk after reading the byte cap exactly", async () => {
     const cancel = vi.fn();
-    const stream = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(new TextEncoder().encode("abcd"));
-      },
-      cancel,
-    });
+    const response = streamingTextResponse({ body: "abcd", status: 200, onCancel: cancel });
 
-    await expect(snippet(new Response(stream), { maxBytes: 4, maxChars: 100 })).resolves.toBe(
+    await expect(snippet(response, { maxBytes: 4, maxChars: 100 })).resolves.toBe(
       "abcd... [truncated]",
     );
     expect(cancel).toHaveBeenCalledOnce();
@@ -109,32 +103,14 @@ describe("readMemoryHostResponseTextSnippet", () => {
     ["json", '{"ok":true}'],
   ] as const)(
     "cancels %s body reads when the caller aborts (prefix: %s)",
-    async ([kind, prefix], { signal }) => {
-      const fixture = createPendingResponse({ prefix });
-      const controller = new AbortController();
-      const expected = new Error(`${kind} aborted`);
-      const operation = read(kind, fixture.response, controller.signal);
-      const settled = operation.then(
-        () => undefined,
-        (error: unknown) => error,
-      );
-      try {
-        await withinTest(
-          awaitGateBeforeSettlement(fixture.readStarted, operation, "read did not start"),
-          signal,
-        );
-        expect(fixture.response.body?.locked).toBe(true);
-        controller.abort(expected);
-
-        await expect(withinTest(settled, signal)).resolves.toBe(expected);
-        expect(fixture.cancel).toHaveBeenCalledOnce();
-        expect(fixture.response.body?.locked).toBe(false);
-      } finally {
-        controller.abort(expected);
-        fixture.dispose();
-        await settled;
-      }
-    },
+    ([kind, prefix], { signal }) =>
+      expectPendingResponseAbort({
+        prefix,
+        reason: new Error(`${kind} aborted`),
+        notStartedMessage: "read did not start",
+        testSignal: signal,
+        start: (response, callerSignal) => read(kind, response, callerSignal),
+      }),
   );
 
   it("rejects a JSON body with invalid UTF-8 bytes", async () => {

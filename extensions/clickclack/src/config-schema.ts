@@ -71,10 +71,6 @@ const ClickClackConfigSchema = buildMultiAccountChannelSchema(
 
 export type ClickClackConfigInput = z.input<typeof ClickClackConfigSchema>;
 
-/**
- * Config schema exported to core so `openclaw doctor` and config validation
- * understand both default and named ClickClack accounts.
- */
 export const clickClackConfigSchema = buildChannelConfigSchema(ClickClackConfigSchema, {
   uiHints: {
     requireMentionInBotThreads: {

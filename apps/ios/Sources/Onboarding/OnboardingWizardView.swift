@@ -1,4 +1,3 @@
-import Combine
 import OpenClawKit
 import PhotosUI
 import SwiftUI
@@ -28,6 +27,7 @@ struct OnboardingWizardView: View {
     @State private var manualPortText: String = "18789"
     @State private var manualTLS: Bool = true
     @State private var manualContextPath: String?
+    @State private var proxyLoginTarget: GatewayProxyLoginDestination?
     @State private var gatewayAuthFields = GatewayConnectionController.ManualAuthOverride.Fields()
     @State private var connectMessage: String?
     @State private var localConnectionFailure: String?
@@ -44,7 +44,6 @@ struct OnboardingWizardView: View {
     @State private var pendingTargetSuppression = GatewayPendingTargetSuppression()
     @State private var selectedPhoto: PhotosPickerItem?
     @State private var showGatewayProblemDetails: Bool = false
-    @State private var lastPairingAutoResumeAttemptAt: Date?
     @State private var stagedGatewaySetupLink: GatewayConnectDeepLink?
     @State private var qrCodeCompletion = OnboardingQRCodeCompletion()
     @State private var setupCode: String = ""
@@ -52,7 +51,6 @@ struct OnboardingWizardView: View {
     @State private var setupAttemptID: GatewaySetupAttempt?
     @State private var manualConnectGeneration: UInt64 = 0
     @FocusState private var focusedField: OnboardingFocusedField?
-    private static let pairingAutoResumeTicker = Timer.publish(every: 2.0, on: .main, in: .common).autoconnect()
 
     @State private var showNewUserGuide: Bool = false
     let allowSkip: Bool
@@ -126,10 +124,6 @@ struct OnboardingWizardView: View {
             .onChange(of: self.scenePhase) { _, newValue in
                 guard newValue == ScenePhase.active else { return }
                 self.applyPendingGatewaySetupLinkIfNeeded()
-                self.attemptAutomaticPairingResumeIfNeeded()
-            }
-            .onReceive(Self.pairingAutoResumeTicker) { _ in
-                self.attemptAutomaticPairingResumeIfNeeded()
             }
     }
 
@@ -146,7 +140,6 @@ struct OnboardingWizardView: View {
                     self.welcomeStep
                 }
             }
-            .tint(OpenClawBrand.activationPrimaryAction)
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: OnboardingStep.self) { step in
@@ -198,6 +191,18 @@ struct OnboardingWizardView: View {
             content: {
                 self.qrScannerSheet
             })
+        .sheet(item: self.$proxyLoginTarget) { destination in
+            NavigationStack {
+                GatewayProxyLoginSettingsView(destination: destination)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button { self.proxyLoginTarget = nil } label: {
+                                Text("Close").font(OpenClawType.body)
+                            }
+                        }
+                    }
+            }
+        }
         .sheet(isPresented: self.$showNewUserGuide) {
             OnboardingNewUserGuideSheet()
         }
@@ -385,7 +390,6 @@ struct OnboardingWizardView: View {
         .scrollContentBackground(.hidden)
         .background(Color(uiColor: .systemGroupedBackground))
         .scrollDismissesKeyboard(.interactively)
-        .tint(OpenClawBrand.activationPrimaryAction)
         .navigationTitle(self.dynamicTypeSize.isAccessibilitySize ? "" : step.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -520,7 +524,8 @@ struct OnboardingWizardView: View {
             onConnect: {
                 Task { await self.connectStagedGatewaySetupLink() }
             },
-            onUseManualSetup: self.clearStagedGatewaySetupLink)
+            onUseManualSetup: self.clearStagedGatewaySetupLink,
+            onProxyLogin: link.tls ? { self.proxyLoginTarget = GatewayProxyLoginDestination(link: link) } : nil)
     }
 
     @ViewBuilder
@@ -543,6 +548,7 @@ struct OnboardingWizardView: View {
             self.onboardingTextField("Port", text: self.manualPortTextBinding, focusedField: .manualPort)
                 .keyboardType(.numberPad)
             ManualGatewaySecurityRows(presentation: self.manualTransport, useTLS: self.manualTLSBinding)
+            self.manualProxyLoginButton
             self.manualConnectButton
         } header: {
             Text("Developer Local")
@@ -762,10 +768,21 @@ extension OnboardingWizardView {
                     text: self.gatewayCredentialBinding(\.password),
                     focusedField: .gatewayPassword)
             }
+            self.manualProxyLoginButton
             self.manualConnectButton
         } header: {
             Text(title)
                 .font(OpenClawType.footnoteSemiBold)
+        }
+    }
+
+    @ViewBuilder
+    private var manualProxyLoginButton: some View {
+        if let destination = self.manualProxyLoginDestination {
+            Button { self.proxyLoginTarget = destination } label: {
+                Text("Proxy login").font(OpenClawType.subheadSemiBold)
+            }
+            .accessibilityIdentifier("Onboarding.ProxyLogin")
         }
     }
 
@@ -890,14 +907,9 @@ extension OnboardingWizardView {
         let link = await self.gatewayController.selectReachableSetupLink(parsedLink)
         guard self.setupAttemptID == attemptID else { return }
 
-        guard await self.applyGatewayLink(link) else { return }
         self.setupCode = ""
-        self.setupCodeStatus = "Setup code applied. Connecting…"
-        self.connectMessage = "Connecting via setup code…"
-        self.statusLine = "Setup code loaded. Connecting to \(link.host):\(link.port)…"
         await self.prepareFocusedFieldForStepTransition()
-        self.navigate(to: .connect)
-        await self.connectManual(setupAttemptID: attemptID)
+        self.stageGatewaySetupLink(link)
     }
 
     private func queueScannedResult(_ result: QRScannerResult, scanID: UInt64) {
@@ -936,16 +948,15 @@ extension OnboardingWizardView {
         }
         let link = await self.gatewayController.selectReachableSetupLink(parsedLink)
         guard self.setupAttemptID == attemptID else { return }
-        guard await self.applyGatewayLink(link) else { return }
-        self.qrCodeCompletion.stage(link)
-        self.connectMessage = "Connecting via setup code…"
-        self.statusLine = "Setup code loaded. Connecting to \(link.host):\(link.port)…"
-        self.navigate(to: .connect)
-        await self.connectManual(setupAttemptID: attemptID)
+        self.stageGatewaySetupLink(link)
     }
 
     private func applyPendingGatewaySetupLinkIfNeeded() {
         guard let link = self.appModel.consumePendingGatewaySetupLink() else { return }
+        self.stageGatewaySetupLink(link)
+    }
+
+    private func stageGatewaySetupLink(_ link: GatewayConnectDeepLink) {
         self.qrCodeCompletion.cancel()
         self.showQRScanner = false
         self.scannerResultHandoff.cancel()
@@ -982,6 +993,7 @@ extension OnboardingWizardView {
         await self.appModel.resetGatewaySessionsForTargetSwitch()
         guard self.stagedGatewaySetupLink == link else { return }
         guard await self.applyGatewayLink(link, disconnectExistingGatewayForBootstrap: false) else { return }
+        self.qrCodeCompletion.stage(link)
         self.stagedGatewaySetupLink = nil
         self.setupCodeStatus = "Setup link applied. Connecting…"
         self.issue = .none
@@ -1078,36 +1090,11 @@ extension OnboardingWizardView {
         self.showQRScanner = true
     }
 
-    private func resumeAfterPairingApproval(silent: Bool = false) {
-        // We intentionally stop reconnect churn while unpaired to avoid generating multiple pending requests.
-        // The forced reconnect below leaves the pause and allows reconnects when it commits; resuming
-        // here too would let the waiting loops attempt first and send a second pairing request.
-        // Pairing state is sticky to prevent UI flip-flop during reconnect churn.
-        // Once the user explicitly resumes after approving, clear the sticky issue
-        // so new status/auth errors can surface instead of being masked as pairing.
-        if !silent {
-            self.issue = .none
-            self.connectMessage = "Retrying after approval…"
-            self.statusLine = "Retrying after approval…"
-        }
-        Task { await self.retryLastAttempt(silent: silent) }
-    }
-
-    private func attemptAutomaticPairingResumeIfNeeded() {
-        guard self.scenePhase == .active else { return }
-        guard self.step == .auth else { return }
-        guard self.issue.needsPairing else { return }
-        guard self.connectingGateway == nil else { return }
-        // The view's pairing issue is sticky; retry automatically only while every live pause is a
-        // pairing approval, never alongside a rate limit or rejected credential.
-        guard self.appModel.connection.isPausedOnlyForPairing else { return }
-
-        let now = Date()
-        if let last = lastPairingAutoResumeAttemptAt, now.timeIntervalSince(last) < 6 {
-            return
-        }
-        self.lastPairingAutoResumeAttemptAt = now
-        self.resumeAfterPairingApproval(silent: true)
+    private func resumeAfterPairingApproval() {
+        self.issue = .none
+        self.connectMessage = "Retrying after approval…"
+        self.statusLine = "Retrying after approval…"
+        Task { await self.retryLastAttempt() }
     }
 
     private func updateConnectionIssue(problem: GatewayConnectionProblem?, statusText: String) {
@@ -1295,6 +1282,18 @@ extension OnboardingWizardView {
         }
     }
 
+    private var manualProxyLoginDestination: GatewayProxyLoginDestination? {
+        guard let stableID = self.currentManualGatewayStableID,
+              let port = self.resolvedManualPort(host: self.manualHost),
+              let url = self.gatewayController.buildGatewayURL(
+                  host: self.manualHost,
+                  port: port,
+                  useTLS: self.manualTransport.effectiveTLS,
+                  contextPath: self.manualContextPath)
+        else { return nil }
+        return GatewayProxyLoginDestination(url: url, stableID: stableID)
+    }
+
     private var currentManualGatewayStableID: String? {
         let host = self.manualHost.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !host.isEmpty, let port = self.resolvedManualPort(host: host) else { return nil }
@@ -1463,14 +1462,12 @@ extension OnboardingWizardView {
         }
     }
 
-    private func retryLastAttempt(silent: Bool = false) async {
-        self.connectingGateway = silent ? .retryAutomatically : .retry
+    private func retryLastAttempt() async {
+        self.connectingGateway = .retry
         self.localConnectionFailure = nil
         // Keep current auth/pairing issue sticky while retrying to avoid Step 3 UI flip-flop.
-        if !silent {
-            self.connectMessage = "Retrying…"
-            self.statusLine = "Retrying last connection…"
-        }
+        self.connectMessage = "Retrying…"
+        self.statusLine = "Retrying last connection…"
         defer { self.connectingGateway = nil }
 
         switch self.gatewayController.pendingGatewayRetryKind ?? GatewaySettingsStore.activeGatewayEntry()?.kind {
@@ -1490,20 +1487,27 @@ extension OnboardingWizardView {
                 await self.connectCurrentManualGateway(host: host, port: port, forceReconnect: true)
                 return
             }
-            if !silent {
-                self.setConnectionFailure("No connection to retry. Check the gateway host and port.")
-            }
+            self.setConnectionFailure("No connection to retry. Check the gateway host and port.")
         }
     }
 
     private func gatewayProblemPrimaryActionTitle(_ problem: GatewayConnectionProblem) -> String? {
-        GatewayProblemPrimaryAction.title(
+        if problem.kind == .proxyLoginRequired || problem.kind == .proxyAccessRejected {
+            return String(localized: "Edit proxy login")
+        }
+        return GatewayProblemPrimaryAction.title(
             for: problem,
             retryTitle: "Retry connection",
             resetTitle: "Scan QR again")
     }
 
     private func handleGatewayProblemPrimaryAction(_ problem: GatewayConnectionProblem) async {
+        if problem.kind == .proxyLoginRequired || problem.kind == .proxyAccessRejected {
+            self.showGatewayProblemDetails = false
+            self.proxyLoginTarget = self.stagedGatewaySetupLink.flatMap(GatewayProxyLoginDestination.init(link:))
+                ?? self.manualProxyLoginDestination
+            return
+        }
         if problem.suggestsOnboardingReset {
             await GatewayOnboardingReset.reset(appModel: self.appModel, instanceId: self.instanceId)
             self.gatewayAuthFields = .init()
@@ -1523,7 +1527,7 @@ extension OnboardingWizardView {
             _ = await self.gatewayController.trustRotatedGatewayCertificate(from: problem)
             return
         }
-        if GatewayProblemPrimaryAction.handleProtocolMismatchIfNeeded(problem) {
+        if GatewayProblemPrimaryAction.handleProtocolMismatchIfNeeded(problem, toasts: self.appModel.toasts) {
             return
         }
         guard problem.retryable else { return }

@@ -20,8 +20,6 @@ describe.skipIf(!isLiveTestEnabled())(
     const server = createServer((req, res) => {
       res.writeHead(200, { "Content-Type": "text/html", "Cache-Control": "no-store" });
       if (req.url === "/source") {
-        // The page removes its frame while the frame's document request is
-        // paused for policy, so Chromium retires that interception id.
         res.end(
           '<title>Source</title><iframe id="frame" src="/child"></iframe><script>' +
             "window.cancelFrame = () => document.getElementById('frame').remove();</script>",
@@ -31,7 +29,6 @@ describe.skipIf(!isLiveTestEnabled())(
       res.end("<title>Child</title>");
     });
 
-    /** Hold each policy check until Chromium reports the paused document cancelled. */
     const holdPolicyUntilCancelled = (page: Page, path: string) => {
       const cancelled = new Promise<void>((resolve) => {
         page.on("requestfailed", (request) => {

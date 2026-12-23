@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/crabbox-provider",
-  "version": "2026.11.10",
+  "version": "2026.12.17",
   "private": true,
   "description": "OpenClaw cloud worker provider backed by the Crabbox CLI",
   "type": "module",
@@ -8,7 +8,10 @@
     "./cli-runtime-api.js": "./cli-runtime-api.ts"
   },
   "devDependencies": {
-    "@openclaw/plugin-sdk": "workspace:*"
+    "@openclaw/gateway-protocol": "workspace:*",
+    "@openclaw/plugin-sdk": "workspace:*",
+    "@solidjs/compiler": "2.0.4",
+    "esbuild": "0.28.2"
   },
   "openclaw": {
     "extensions": [
@@ -19,8 +22,25 @@
         {
           "source": "./assets/openclaw-worker-wallpaper.png",
           "output": "assets/openclaw-worker-wallpaper.png"
+        },
+        {
+          "source": "./assets/console.svg",
+          "output": "assets/console.svg"
         }
       ]
+    },
+    "controlUi": "./browser/index.tsx",
+    "assetScripts": {
+      "build": "cd ../.. && node --import ./scripts/tsx.mjs scripts/build-plugin-control-ui.mts extensions/crabbox",
+      "copy": "cd ../.. && node --import ./scripts/tsx.mjs scripts/build-plugin-control-ui.mts extensions/crabbox --copy",
+      "buildOutputs": [
+        "dist/openclaw.plugin.json"
+      ]
     }
+  },
+  "dependencies": {
+    "@solidjs/web": "2.0.5",
+    "solid-js": "2.0.5",
+    "yaml": "2.9.1"
   }
 }

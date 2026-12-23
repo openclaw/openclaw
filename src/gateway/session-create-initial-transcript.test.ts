@@ -8,6 +8,7 @@ import {
 } from "../config/sessions/session-accessor.js";
 import { resolveFreshSessionTotalTokens } from "../config/sessions/types.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { expectRpcFailure } from "./rpc-frame.test-support.js";
 import { createGatewaySession } from "./session-create-service.js";
 
 const message = buildAssistantMessage({
@@ -69,10 +70,7 @@ it("commits the initial assistant with the new session before publication and pr
         },
       },
     });
-    expect(collision).toMatchObject({
-      ok: false,
-      error: { message: expect.stringContaining("requires a new session") },
-    });
+    expectRpcFailure(collision, { message: expect.stringContaining("requires a new session") });
     expect(
       await loadTranscriptEvents({ sessionKey: key, sessionId: created.entry.sessionId }),
     ).toEqual(events);

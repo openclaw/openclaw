@@ -3,7 +3,8 @@ import type {
   SessionsPatchParams,
   SessionsPatchManyParams,
 } from "../../../packages/gateway-protocol/src/schema/sessions-patch.js";
-import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint, createEnteredGate } from "../../agents/entered-gate.test-support.js";
+import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
@@ -23,7 +24,6 @@ import { setTranscriptActivity } from "../../config/sessions/session-cold-storag
 import { waitForSessionTranscriptIndexReconcile } from "../../config/sessions/session-transcript-reconcile.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import {
   closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
@@ -96,6 +96,7 @@ async function invokePatchSession(
 ) {
   const responses: Parameters<RespondFn>[] = [];
   await sessionMutationHandlers[method]?.({
+    req: { type: "req", id: method, method, params },
     params,
     client: requestClient,
     context: {
@@ -116,14 +117,76 @@ it.aroundEach((runTest) =>
     await runTest();
   }),
 );
+it("rejects a cycle and a stale drag out after another client moves the chat", async () => {
+  const key = "agent:main:dashboard:source",
+    parent = "agent:main:dashboard:target",
+    child = "agent:main:dashboard:child";
+  await seedSession(key);
+  await seedSession(parent);
+  await seedSession(child, { parentSessionKey: key });
+  const move = await invokePatchSession({
+    ...organizationTarget(key),
+    sidebarParentKey: parent,
+    expectedSidebarParentKey: null,
+  });
+  expect(move[0]?.[0]).toBe(true);
+  expectChanged(
+    await invokePatchSession({ ...organizationTarget(parent), sidebarParentKey: child }),
+  );
+  expectChanged(
+    await invokePatchSession({
+      ...organizationTarget(key),
+      expectedSidebarParentKey: null,
+      sidebarRoot: true,
+    }),
+  );
+  expect(readSession(key)?.$sidebarParentKey).toBe(parent);
+  expect(readSession(parent)?.$sidebarParentKey).toBeUndefined();
+});
+
+it("rejects stale category-only filing per target until the moved chat is promoted", async () => {
+  const key = "agent:main:dashboard:moved";
+  const parent = "agent:main:dashboard:parent";
+  const root = "agent:main:dashboard:root";
+  await seedSession(key);
+  await seedSession(parent);
+  await seedSession(root);
+  const target = { key, expectedSessionId: key };
+  const patch = { category: "Projects" };
+  expect((await invokePatchSession({ ...target, sidebarParentKey: parent }))[0]?.[0]).toBe(true);
+  expect((await invokePatchSession({ ...target, ...patch }))[0]?.[0]).toBe(false);
+  const batch = await invokePatchSession(
+    { targets: [target, { key: root, expectedSessionId: root }], patch },
+    client(),
+    "sessions.patchMany",
+  );
+  expect(batch[0]?.[1]).toMatchObject({
+    outcomes: [
+      { key, ok: false },
+      { key: root, ok: true },
+    ],
+  });
+  expect(readSession(key)?.category).toBeUndefined();
+  expect(readSession(key)?.$sidebarParentKey).toBe(parent);
+  expect(readSession(root)?.category).toBe(patch.category);
+  const retry = await invokePatchSession({
+    ...target,
+    ...patch,
+    sidebarRoot: true,
+    expectedSidebarParentKey: parent,
+  });
+  expect(retry[0]?.[0]).toBe(true);
+  expect(readSession(key)?.category).toBe(patch.category);
+  expect(readSession(key)?.$sidebarParentKey).toBeUndefined();
+});
+
 it("drains an archive behind an unrelated writer, then commits after that writer settles", async ({
   signal,
 }) => {
   const key = "agent:main:dashboard:archive-writer-wait";
   await seedSession(key, { sessionId: "archive-writer-wait" });
-  const entered = createDeferredCore();
-  const resume = createDeferredCore();
-  const drained = createDeferredCore();
+  const gate = createEnteredGate();
+  const drained = createTestCheckpoint();
   let writer: Promise<void> | undefined;
   const prepareOwner = archivePreparation.prepareSessionPatchArchives;
   const drainOwner = lifecycleDrain.prepareSessionLifecycleDrain;
@@ -133,11 +196,10 @@ it("drains an archive behind an unrelated writer, then commits after that writer
       writer = runOpenClawAgentWriteAdmission(
         { agentId: "main", path: params.targets[0]!.initialTarget.readSource!.path },
         async () => {
-          entered.resolve();
-          await resume.promise;
+          await gate.hold();
         },
       );
-      await entered.promise;
+      await gate.entered;
       return prepareOwner(params);
     });
   const drain = vi
@@ -153,16 +215,13 @@ it("drains an archive behind an unrelated writer, then commits after that writer
     expectedSessionId: "archive-writer-wait",
   });
   try {
-    await withinTest(
-      awaitGateBeforeSettlement(drained.promise, patch, "Archive settled before draining"),
-      signal,
-    );
+    await drained.waitBefore(patch, "Archive settled before draining", signal);
     expect(readSession(key)?.archivedAt).toBeUndefined();
-    resume.resolve();
+    gate.release();
     expect((await patch)[0]?.[0]).toBe(true);
     expect(readSession(key)?.archivedAt).toEqual(expect.any(Number));
   } finally {
-    resume.resolve();
+    gate.release();
     await Promise.allSettled([patch, ...(writer ? [writer] : [])]);
     prepare.mockRestore();
     drain.mockRestore();
@@ -193,7 +252,6 @@ it.each([
     expect(operation.abortSignal.aborted).toBe(false);
     expect(readSession(key)).toEqual(before);
 
-    // Advance metadata after archive preview but before ingress closure and cancellation.
     await replaceSessionEntry(scopeFor(key), entry);
     let racedEntry: Awaited<ReturnType<typeof upsertSessionEntryCore>> = null;
     drain.mockImplementationOnce(async (params) => {
@@ -369,6 +427,54 @@ it("returns per-target batch outcomes without acquiring independently archived r
   expect(readSession(keys[1]!)?.archivedAt).toEqual(expect.any(Number));
 });
 
+it("prepares an idle archive without traversing unrelated subagent history", async () => {
+  const key = "agent:main:idle-archive";
+  await seedSession(key);
+  const history = Array.from({ length: 64 }, (_, index) => ({
+    runId: `unrelated-history-${index}`,
+    requesterSessionKey: `agent:main:unrelated-owner-${index}`,
+    requesterAgentId: "main",
+    requesterDisplayKey: "Unrelated owner",
+    childSessionKey: `agent:main:subagent:unrelated-history-${index}`,
+    task: "Completed synthetic work",
+    cleanup: "keep" as const,
+    createdAt: 1,
+    execution: { status: "terminal" as const, startedAt: 1, endedAt: 2 },
+  }));
+  for (const run of history) {
+    subagentRuns.set(run.runId, run);
+  }
+  const prepare = lifecycleDrain.prepareSessionLifecycleDrain;
+  const drain = vi.spyOn(lifecycleDrain, "prepareSessionLifecycleDrain");
+  const values = subagentRuns.values.bind(subagentRuns);
+  let visited = 0;
+  drain.mockImplementationOnce(async (params) => {
+    const traversal = vi.spyOn(subagentRuns, "values").mockImplementation(function* () {
+      for (const entry of values()) {
+        visited++;
+        yield entry;
+      }
+      return undefined;
+    });
+    try {
+      return await prepare(params);
+    } finally {
+      traversal.mockRestore();
+    }
+  });
+  try {
+    await patchSession(key);
+    expect(readSession(key)?.archivedAt).toEqual(expect.any(Number));
+    expect(drain).toHaveBeenCalledTimes(1);
+    expect(visited).toBe(0);
+  } finally {
+    drain.mockRestore();
+    for (const run of history) {
+      subagentRuns.delete(run.runId);
+    }
+  }
+});
+
 it("archives only the selected conversation, preserving nested and promoted child work", async () => {
   const parent = "agent:main:dashboard:archive-parent";
   await seedSession(parent, { sessionId: "parent" });
@@ -476,4 +582,55 @@ it("archives through an alias with attribution", async () => {
   } finally {
     projection.dispose();
   }
+});
+
+it("rejects a cycle when clearing promotion would restore a moved descendant", async () => {
+  const a = "agent:main:dashboard:a",
+    b = "agent:main:dashboard:b";
+  await seedSession(a);
+  await seedSession(b, { parentSessionKey: a, sidebarRoot: true });
+  expect(
+    (await invokePatchSession({ key: a, expectedSessionId: a, sidebarParentKey: b }))[0]?.[0],
+  ).toBe(true);
+  expectChanged(await invokePatchSession({ key: b, expectedSessionId: b, sidebarRoot: false }));
+  expect(readSession(b)?.sidebarRoot).toBe(true);
+});
+
+it.each([true, false])(
+  "validates simultaneous restores against their combined placement (cycle=%s)",
+  async (cycle) => {
+    const a = "agent:main:dashboard:a",
+      b = "agent:main:dashboard:b",
+      c = "agent:main:dashboard:c",
+      d = "agent:main:dashboard:d";
+    await seedSession(a, { $sidebarParentKey: d });
+    await seedSession(b, { sidebarRoot: true, parentSessionKey: a });
+    await seedSession(c, cycle ? { $sidebarParentKey: b } : {});
+    await seedSession(d, { sidebarRoot: true, parentSessionKey: c });
+    const result = await invokePatchSession(
+      {
+        targets: [b, d].map((key) => ({ key, expectedSessionId: key })),
+        patch: { sidebarRoot: false },
+      },
+      client(),
+      "sessions.patchMany",
+    );
+    expect(result[0]?.[1]).toMatchObject({ outcomes: [{ ok: !cycle }, { ok: !cycle }] });
+    for (const key of [b, d]) {
+      expect(readSession(key)?.sidebarRoot === true).toBe(cycle);
+    }
+  },
+);
+
+it("accepts a surviving chat but not its deleted parent as a destination", async () => {
+  const key = "agent:main:dashboard:source",
+    survivor = "agent:main:dashboard:survivor",
+    missing = "agent:main:dashboard:deleted";
+  await seedSession(key);
+  await seedSession(survivor, { $sidebarParentKey: missing });
+  const move = (sidebarParentKey: string) =>
+    invokePatchSession({ key, expectedSessionId: key, sidebarParentKey });
+  expect((await move(missing))[0]?.[0]).toBe(false);
+  expect((await move(survivor))[0]?.[0]).toBe(true);
+  expect(readSession(key)?.$sidebarParentKey).toBe(survivor);
 });

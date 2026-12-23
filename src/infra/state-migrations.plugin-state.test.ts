@@ -74,7 +74,6 @@ describe("legacy migration plan failure isolation", () => {
   ] as const)(
     "defers shared-source cleanup ($failure, cleanupFirst=$cleanupFirst)",
     async ({ failure, cleanupFirst }) => {
-      // iMessage derives a durable short-id counter and an expiring cache from one JSONL file.
       const original = "legacy reply cache\n";
       const sourcePath = await state.writeText("reply-cache.jsonl", original);
       const unrelatedPath = await state.writeText("unrelated.txt", "independent artifact\n");

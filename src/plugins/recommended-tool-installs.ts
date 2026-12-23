@@ -1,4 +1,3 @@
-// Loads the bundled, presentation-only onboarding install catalog.
 import recommendedToolInstalls from "../../scripts/lib/recommended-tool-installs.json" with { type: "json" };
 import { normalizeSetupPresentationHttpsUrl } from "./setup-presentation-url.js";
 

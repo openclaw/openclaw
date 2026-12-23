@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import OpenClawChatUI
 
-private struct CatalogProjectionTransport: OpenClawChatTransport {
+private struct CatalogProjectionTransport: ChatTransportStub {
     var catalog = OpenClawChatModelCatalogSnapshot(choices: [], availabilityIsSessionScoped: false)
 
     func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload {
@@ -14,14 +14,6 @@ private struct CatalogProjectionTransport: OpenClawChatTransport {
         attachments: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
     {
         .init(runId: idempotencyKey, status: "started")
-    }
-
-    func requestHealth(timeoutMs: Int) async throws -> Bool {
-        true
-    }
-
-    func events() -> AsyncStream<OpenClawChatTransportEvent> {
-        AsyncStream { $0.finish() }
     }
 
     func loadModelCatalog(sessionKey _: String, agentID _: String?) async throws -> OpenClawChatModelCatalogSnapshot {
@@ -105,7 +97,7 @@ struct ChatCatalogProjectionTests {
         let model = try self.viewModel(#"{"id":"choice","name":"Choice","provider":"fixture"}"#)
         #expect(model.composerPhoneEffortLockReason == nil)
         model.pendingRuns.insert("r")
-        #expect(model.hasActiveRunForComposerSettings)
+        #expect(model.pendingRunCount == 1)
         #expect(model.composerPhoneEffortLockReason == nil)
         #expect(!model.composerModelChoicesLocked)
     }
@@ -176,12 +168,14 @@ struct ChatCatalogProjectionTests {
         #expect(request.params["includeDetails"]?.value as? Bool == true)
     }
 
-    @Test func `failed catalog refresh preserves supplied rows without a picker warning`() throws {
+    @Test func `failed catalog refresh preserves supplied rows without a picker warning`() async throws {
         let catalog = try OpenClawChatGatewayPayloadCodec.decodeModelCatalog(Data(
             #"{"models":[{"id":"choice","name":"Choice","provider":"fixture"}],"refreshFailed":true}"#.utf8))
         #expect(catalog.refreshFailed)
         #expect(catalog.choices.map(\.selectionID) == ["fixture/choice"])
-        #expect(catalog.message == nil)
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: CatalogProjectionTransport(catalog: catalog))
+        await model.fetchModels()
+        #expect(model.modelCatalogMessage == nil)
     }
 
     @Test(arguments: [false, true])
@@ -202,7 +196,7 @@ struct ChatCatalogProjectionTests {
         await model.fetchModels()
 
         #expect(model.modelSelectionID == OpenClawChatViewModel.defaultModelSelectionID)
-        #expect(model.isSelectedModel(OpenClawChatViewModel.defaultModelSelectionID))
+        #expect(model.canonicalModelSelectionID == OpenClawChatViewModel.defaultModelSelectionID)
         #expect(model.composerInlineModelLabel == (hasDefault ? "Allowed" : "Default"))
         #expect(model.selectedModelChoice(for: model.sessions.first)?
             .selectionID == (hasDefault ? "fixture/allowed" : nil))

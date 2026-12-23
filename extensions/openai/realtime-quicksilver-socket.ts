@@ -19,7 +19,6 @@ import {
   type QuicksilverSocketMessage,
 } from "./realtime-quicksilver-socket.shared.js";
 
-/** A local socket-shaped control adapter, not a second media transport. */
 export class OpenAIQuicksilverWorkerSocket extends EventEmitter implements QuicksilverMediaSocket {
   static create(
     this: void,
@@ -67,7 +66,6 @@ export class OpenAIQuicksilverWorkerSocket extends EventEmitter implements Quick
     private readonly telephony: boolean,
   ) {
     super();
-    // Capture is still raw here, including odd-length mu-law chunks.
     this.pending = new OpenAIQuicksilverPendingAudio(telephony ? 40_000 : 240_000, 1);
     worker.on("message", (message: QuicksilverSocketMessage) => this.receive(message));
     worker.on("error", () => {
@@ -155,8 +153,6 @@ export class OpenAIQuicksilverWorkerSocket extends EventEmitter implements Quick
     this.readyState = 2;
     this.closing = { code, reason };
     this.scheduleCloseDeadline();
-    // Stop admission now, but preserve the bounded FIFO already accepted by
-    // send(). The worker's send acknowledgement precedes transport close.
     this.flushSends();
   }
 
@@ -182,7 +178,6 @@ export class OpenAIQuicksilverWorkerSocket extends EventEmitter implements Quick
     if (this.exited) {
       return;
     }
-    // Node Worker has no browser targetOrigin. Audio has a single credited batch.
     this.worker.postMessage(command, transfer);
   }
 
@@ -286,8 +281,6 @@ export class OpenAIQuicksilverWorkerSocket extends EventEmitter implements Quick
     try {
       this.emit("error", new Error("GPT-Live media worker transport failed"));
     } finally {
-      // A transport failure cannot acknowledge the pending FIFO. Abort it
-      // rather than waiting for credits that will never arrive.
       this.stopAudio();
       this.readyState = 2;
       this.sends.length = 0;

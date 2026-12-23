@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 
 const loaders = vi.hoisted(() => ({
   loadPluginRegistryHandle: vi.fn(),
@@ -37,7 +38,6 @@ import {
 import { createPluginRuntime } from "../plugins/runtime/index.js";
 import { setPluginRuntimeLoadContext } from "../plugins/runtime/load-context.js";
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import { createChannelTestPluginBase } from "../test-utils/channel-plugins.js";
 import { loadPreparedInboundPluginRegistry } from "./prepared-model-runtime.inbound-registry.js";
 import {
@@ -256,23 +256,21 @@ describe("prepared channel runtime ownership", () => {
     async (change) => {
       const owners = prepareOwners();
       const { gateway, live, selected } = owners;
-      const entered = createDeferredCore();
-      const resume = createDeferredCore();
+      const gate = createEnteredGate();
       const inspected = inspection(selected);
       loaders.acquirePluginRegistryForInspection.mockImplementation(async () => {
-        entered.resolve();
-        await resume.promise;
+        await gate.hold();
         return inspected;
       });
       const outcome = expect(acquire(owners)).rejects.toThrow("Channel runtime owner changed");
-      await entered.promise;
+      await gate.entered;
       if (change === "retired") {
         markPluginRegistryRetired(live.registry);
       } else {
         const replacement = createChannelOwner("replacement transport", gateway);
         setActivePluginRegistry(replacement.registry);
       }
-      resume.resolve();
+      gate.release();
       await outcome;
       expect(live.send).not.toHaveBeenCalled();
       expect(selected.send).not.toHaveBeenCalled();

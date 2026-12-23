@@ -1,8 +1,10 @@
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
+import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import type { Frame, Page } from "playwright-core";
 import { BROWSER_ACTION_NAVIGATION_GRACE_MS } from "./act-policy.js";
+import type { CurrentDocumentPolicy } from "./cdp-page-session.js";
 import {
   assertBrowserNavigationResultAllowed,
   type BrowserNavigationPolicyOptions,
@@ -21,16 +23,10 @@ import {
 } from "./pw-session.js";
 import { toAIFriendlyError } from "./pw-tools-core.shared.js";
 
-export type InteractionTargetOptions = {
+export type InteractionTargetOptions = CurrentDocumentPolicy & {
   cdpUrl: string;
+  cdpPolicy: SsrFPolicy;
   browserFilesystemLocal?: boolean;
-  /**
-   * Extension-backed uploads take the byte-payload branch because Store-installed
-   * extensions cannot read gateway-local paths, but the user's browser still runs
-   * on this machine. At or above the relay-safe payload bound (files whose base64
-   * form would not fit a single extension-relay WebSocket message), keep the local
-   * path handoff that file-access extensions accept instead of rejecting the upload.
-   */
   uploadPathsFallbackOnPayloadLimit?: boolean;
   targetId?: string;
   assertCurrent?: () => void | Promise<void>;
@@ -64,11 +60,9 @@ export function assertInteractionCurrent(
   opts: Pick<InteractionTargetOptions, "assertCurrent">,
 ): void | Promise<void> {
   const reject = (error: unknown): never => {
-    // Authority loss is fatal even inside a batch configured to continue on errors.
     throw new BrowserInteractionAuthorityError(error);
   };
   try {
-    // Preserve a resident assertion's synchronous fence through native action dispatch.
     const assertion = opts.assertCurrent?.();
     return assertion ? assertion.catch(reject) : undefined;
   } catch (error) {
@@ -146,8 +140,6 @@ export async function runGuardedPageInteraction<T>(
   opts: GuardedInteractionOptions,
   action: () => Promise<T>,
 ): Promise<T> {
-  // Keep the navigation guard alive after foreground interruption until the
-  // underlying native operation settles.
   return await awaitNavigationGuardedInteraction(
     {
       action,
@@ -173,8 +165,6 @@ export async function runCancellablePageInteraction<T>(
   const cancellation = new AbortController();
   const interruption = new AbortController();
   const onAbort = () => {
-    // Dialogs interrupt the foreground call while the native action and its
-    // navigation guard remain live. Caller cancellation must join the native call.
     const controller = isBrowserObservedDialogBlockedError(opts.signal?.reason)
       ? interruption
       : cancellation;
@@ -215,24 +205,13 @@ export async function runCancellablePageInteraction<T>(
   }
 }
 
-// Returns true only when the URL change indicates a cross-document navigation
-// (i.e., a real network fetch occurred). Same-document hash-only mutations —
-// anchor clicks and history.pushState/replaceState that change only the
-// fragment — do not cause a network request and must not trigger SSRF checks.
 function didCrossDocumentUrlChange(page: { url(): string }, previousUrl: string): boolean {
   const currentUrl = page.url();
   return currentUrl !== previousUrl && !isHashOnlyNavigation(currentUrl, previousUrl);
 }
 
-// Returns true when a framenavigated event represents only a hash-only
-// same-document mutation (no network request). Used in event-driven checks
-// where the event itself is the navigation signal — unlike URL polling, we
-// cannot use identical URLs as a "no navigation" sentinel because same-URL
-// reloads and form submits also fire framenavigated with an unchanged URL.
 function isHashOnlyNavigation(currentUrl: string, previousUrl: string): boolean {
   if (currentUrl === previousUrl) {
-    // Exact same URL + framenavigated firing = reload or form submit, not a
-    // fragment hop. Must run SSRF checks.
     return false;
   }
   const prev = URL.parse(previousUrl);
@@ -264,7 +243,6 @@ export function createInteractionFrameListener(
         subframes.push(frameUrl);
       }
     } else if (!isHashOnlyNavigation(page.url(), previousUrl)) {
-      // The event itself proves navigation, including same-URL reloads.
       onMainFrameNavigation();
     }
   };
@@ -367,10 +345,6 @@ async function assertInteractionNavigationCompletedSafely<T>(
   if (!hasInteractionNavigationPolicy(navigationPolicy)) {
     return await opts.action();
   }
-  // Phase 1: keep a framenavigated listener alive for the entire duration of the
-  // action so navigations triggered mid-click or mid-evaluate are not missed.
-  // Using a fixed pre-action timer would expire before the action finishes for
-  // slow interactions, silently bypassing the SSRF guard.
   let navigatedDuringAction = false;
   const subframeNavigationsDuringAction: string[] = [];
   const onFrameNavigated = createInteractionFrameListener(
@@ -403,8 +377,6 @@ async function assertInteractionNavigationCompletedSafely<T>(
       },
     },
     async () => {
-      // A delayed policy denial wins over the action error. Successful calls
-      // replace the previous page guard; failed actions keep their own observer.
       const observed = await observeDelayedInteractionNavigation(
         opts.page,
         opts.previousUrl,
@@ -439,7 +411,6 @@ export async function awaitActionWithAbort<T>(
       toErrorObject(reason ?? new Error("aborted"), "Non-Error rejection"),
     );
   } catch (err) {
-    // If abort wins the race, the action may reject later; avoid unhandled rejections.
     void actionPromise.then(
       () => onActionResolvedAfterAbort?.(),
       () => {},
@@ -485,8 +456,6 @@ async function awaitNavigationGuardedInteraction<T>(
       );
       activePolicyChecks.add(tracked);
       void tracked.then((outcome) => {
-        // Keep failures until this interaction settles so an abort cannot race
-        // between a denied decision and its route-handler continuation.
         if (outcome.state === "allowed") {
           activePolicyChecks.delete(tracked);
         }
@@ -512,7 +481,6 @@ async function awaitNavigationGuardedInteraction<T>(
           signal: policySignal,
           action: async () => {
             try {
-              // Preserve native dispatch ordering for callers without an authority check.
               const assertion = assertInteractionCurrent(opts);
               if (assertion) {
                 await assertion;
@@ -528,15 +496,11 @@ async function awaitNavigationGuardedInteraction<T>(
         });
       } finally {
         if (hasNavigationPolicy && actionSettledAtMs !== undefined) {
-          // The canonical post-check can settle on the first safe navigation.
-          // Keep request interception for the full grace after the raw action.
           const elapsedMs = Math.max(0, performance.now() - actionSettledAtMs);
           const remainingMs = Math.max(0, BROWSER_ACTION_NAVIGATION_GRACE_MS - elapsedMs);
           if (remainingMs > 0) {
             await sleepWithAbort(remainingMs);
           }
-          // The canonical observer can settle on an earlier safe navigation.
-          // Recheck the final committed URL before releasing request routing.
           await assertPageNavigationCompletedSafely({
             cdpUrl: opts.cdpUrl,
             page: opts.page,
@@ -572,9 +536,6 @@ async function awaitNavigationGuardedInteraction<T>(
       )?.error;
     }
     if (observedPolicyError !== undefined) {
-      // Once policy denial is observed, keep the route and source-state owner
-      // alive until the raw action settles; otherwise an aborted caller could
-      // select a page before a later preservation failure is quarantined.
       await guardedAction;
       throw toErrorObject(observedPolicyError, "Non-Error thrown");
     }
