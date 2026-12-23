@@ -8,7 +8,7 @@ export { AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION } from "./openclaw-schema-ver
 const BEGIN_MARKER = "-- BEGIN CONTINUATION LINEAGE AGENT\n";
 const END_MARKER = "-- END CONTINUATION LINEAGE AGENT";
 
-const AGENT_CONTINUATION_LINEAGE_TABLES = [
+export const AGENT_CONTINUATION_LINEAGE_TABLES = [
   "session_transition_journal",
   "agent_delivery_leases",
   "agent_staged_delivery_inputs",

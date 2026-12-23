@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { loadAgentPortDescriptor } from "../infra/database-engine/agent-port-descriptor.js";
+import { loadStatePortDescriptor } from "../infra/database-engine/state-port-descriptor.js";
 import { agentEngineSchema } from "./openclaw-agent-db-engine.js";
 import { stateEngineSchema } from "./openclaw-state-db-engine.js";
 
@@ -23,6 +25,19 @@ describe("PostgreSQL history before continuation lineage", () => {
     for (const fragment of fromSchema.postgresFragments ?? []) {
       expect(fragment.sql, fragment.tables.join(",")).not.toMatch(CONTINUATION_NAMES);
     }
+  });
+
+  it.each([
+    ["agent", 49, loadAgentPortDescriptor],
+    ["agent", 48, loadAgentPortDescriptor],
+    ["agent", 28, loadAgentPortDescriptor],
+    ["state", 42, loadStatePortDescriptor],
+    ["state", 28, loadStatePortDescriptor],
+  ] as const)("backs up %s v%i without continuation names", async (_id, version, load) => {
+    const { sqlite, preData, postData, tables, expectedCatalog, fragments } = await load(version);
+    expect(
+      JSON.stringify({ sqlite, preData, postData, tables, expectedCatalog, fragments }),
+    ).not.toMatch(CONTINUATION_NAMES);
   });
 
   it("agent v50 adds every foreign key its generated schema declares", () => {

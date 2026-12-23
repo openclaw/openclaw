@@ -16,6 +16,10 @@ import {
 import { withoutAgentPostgresColdArchiveChunks } from "../../state/openclaw-agent-cold-archive-chunks-schema.js";
 import { withoutAgentPostgresColdNavigation } from "../../state/openclaw-agent-cold-navigation-schema.js";
 import {
+  AGENT_CONTINUATION_LINEAGE_TABLES,
+  withoutAgentContinuationLineagePostgresSchema,
+} from "../../state/openclaw-agent-continuation-lineage-schema.js";
+import {
   AGENT_CREATION_OPERATIONS_SCHEMA_VERSION,
   withoutAgentPostgresCreationOperations,
 } from "../../state/openclaw-agent-creation-operations-schema.js";
@@ -276,6 +280,7 @@ export async function loadAgentPortDescriptor(
         46,
         47,
         AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION,
+        AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
       ].includes(sourceVersion)
     ) {
       throw new DatabasePortDataError(
@@ -297,6 +302,9 @@ export async function loadAgentPortDescriptor(
   const legacyTrajectory = sourceVersion < 30;
   const hasRecipientAuthority = sourceVersion >= AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION;
   const legacyTrajectoryArchive = sourceVersion < AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION;
+  const legacyLineage = sourceVersion < AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION;
+  const laterLineageTable = (name: string) =>
+    legacyLineage && AGENT_CONTINUATION_LINEAGE_TABLES.some((table) => table === name);
   const laterArchiveTable = (name: string) =>
     legacyTrajectoryArchive &&
     (name === "trajectory_archive_runs" || name === "trajectory_archive_state");
@@ -305,6 +313,8 @@ export async function loadAgentPortDescriptor(
     .filter(
       (fact) =>
         (hasRecipientAuthority || fact.table !== RECIPIENT_AUTHORITY_TABLE) &&
+        !laterLineageTable(fact.table) &&
+        !(legacyLineage && isColumn(fact) && fact.value.name === "owner_lineage_id") &&
         !laterArchiveTable(fact.table) &&
         !(
           legacyArchiveUndo &&
@@ -355,6 +365,7 @@ export async function loadAgentPortDescriptor(
         .filter(({ name }) => hasRecipientAuthority || name !== RECIPIENT_AUTHORITY_TABLE)
         .filter(
           ({ name }) =>
+            !laterLineageTable(name) &&
             !laterArchiveTable(name) &&
             !(legacyToolUsage && name === "agent_tool_usage") &&
             !(legacyColdArchive && name === "session_transcript_cold_archive_chunks") &&
@@ -603,9 +614,10 @@ export async function loadAgentPortDescriptor(
   }
   const legacyRevision = sourceVersion < AGENT_MEMORY_REVISION_SCHEMA_VERSION;
   // A source below the authority step has no authority table, matching its expected catalog.
+  const beforeLineage = withoutAgentContinuationLineagePostgresSchema(descriptor.preData);
   const preData = hasRecipientAuthority
-    ? descriptor.preData
-    : withoutSessionRecipientAuthorityPostgresSchema(descriptor.preData);
+    ? beforeLineage
+    : withoutSessionRecipientAuthorityPostgresSchema(beforeLineage);
   const withoutLegacyColdArchive = (sql: string) =>
     legacyColdArchive ? withoutAgentPostgresColdArchiveChunks(sql) : sql;
   const withoutLaterSchema = (sql: string) => {
@@ -631,6 +643,7 @@ export async function loadAgentPortDescriptor(
   let postData = legacyRevision
     ? withLegacyAgentPostgresMemoryRevisionTriggers(descriptor.postData)
     : descriptor.postData;
+  postData = withoutAgentContinuationLineagePostgresSchema(postData);
   if (sourceVersion < 36) {
     postData = withLegacyAgentPostgresMemoryPaths(postData);
   }
