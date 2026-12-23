@@ -6,11 +6,7 @@ import {
   managedLabelSpecs,
   runBarnacleAutoResponse,
 } from "../../scripts/github/barnacle-auto-response.mjs";
-import {
-  PROOF_OVERRIDE_LABEL,
-  PROOF_SUFFICIENT_LABEL,
-} from "../../scripts/github/real-behavior-proof-policy.mjs";
-
+const PROOF_SUFFICIENT_LABEL = "proof: sufficient";
 const clawSweeperProofSuppliedLabel = "proof: supplied";
 const blankTemplateBody = readFileSync(
   new URL("../../.github/pull_request_template.md", import.meta.url),
@@ -19,10 +15,6 @@ const blankTemplateBody = readFileSync(
 
 function pr(title: string, body = blankTemplateBody) {
   return { title, body };
-}
-
-function prContextBody(evidence: string) {
-  return `## What Problem This Solves\n\nGateway status did not report the Discord channel as ready.\n\n## Evidence\n\n${evidence}`;
 }
 
 function file(filename: string, status = "modified", previousFilename?: string) {
@@ -290,11 +282,14 @@ describe("barnacle-auto-response", () => {
     const labels = classifyPullRequestCandidateLabels(pr("Add test coverage"), [
       file("src/gateway/foo.test.ts"),
     ]);
-    expect(labels).toEqual([
-      candidateLabels.blankTemplate,
-      candidateLabels.needsPrContext,
-      candidateLabels.testOnlyNoBug,
+    expect(labels).toEqual([candidateLabels.testOnlyNoBug]);
+  });
+
+  it("keeps issue links in headings as context for test-only changes", () => {
+    const labels = classifyPullRequestCandidateLabels(pr("Add test coverage", "## Related #123"), [
+      file("src/gateway/foo.test.ts"),
     ]);
+    expect(labels).toEqual([]);
   });
 
   it("classifies only changes confined to newly added ordinary skill roots for the ClawHub close", () => {
@@ -475,51 +470,38 @@ describe("barnacle-auto-response", () => {
 
     const calls = await runBarnacle(new ActionsContext(), broadFiles());
     expect(calls.addLabels).toStrictEqual([
-      expectedAddLabels(123, [
-        candidateLabels.blankTemplate,
-        candidateLabels.needsPrContext,
-        candidateLabels.refactorOnly,
-        candidateLabels.dirtyCandidate,
-      ]),
+      expectedAddLabels(123, [candidateLabels.refactorOnly, candidateLabels.dirtyCandidate]),
     ]);
     expectNoActions(calls, ["createComment", "update"]);
   });
 
-  it("removes stale context labels without changing ClawSweeper proof labels", async () => {
-    const calls = await runBarnacle(
-      barnacleContext(
-        {
-          body: prContextBody("pnpm test passed."),
-        },
-        [
-          candidateLabels.needsPrContext,
-          "triage: mock-only-proof",
-          clawSweeperProofSuppliedLabel,
-          PROOF_SUFFICIENT_LABEL,
-          PROOF_OVERRIDE_LABEL,
-        ],
-      ),
-      [file("src/gateway/server.ts")],
-    );
-    expect(calls.removeLabel).toStrictEqual([
-      expectedRemoveLabel(123, candidateLabels.needsPrContext),
+  it.each([
+    ["empty", ""],
+    ["untouched template", blankTemplateBody],
+    ["plain prose", "The window keeps its position when a message arrives."],
+    [
+      "nested headings",
+      "## Evidence\n\nChecked scrolling.\n\n### How It Was Tested\n\n<!-- prompt -->",
+    ],
+  ])("ignores PR formatting on an ordinary change (%s)", async (_, body) => {
+    const calls = await runBarnacle(barnacleContext({ title: "Keep the chat position", body }), [
+      file("src/gateway/server.ts"),
     ]);
-    expectNoActions(calls, ["addLabels", "update"]);
+    expectNoActions(calls, ["addLabels", "removeLabel", "createComment", "update"]);
   });
 
-  it("keeps context labels when sufficient proof is already present", async () => {
+  it("retires old template labels without closing the PR or changing review labels", async () => {
+    const retired = ["triage: blank-template", "triage: needs-pr-context"];
     const calls = await runBarnacle(
       barnacleContext(
-        {},
-        [PROOF_SUFFICIENT_LABEL, candidateLabels.needsPrContext],
-        labelEvent("status: ready for maintainer look", "openclaw-clawsweeper[bot]", "Bot"),
+        { title: "Keep the chat position", body: "" },
+        [...retired, clawSweeperProofSuppliedLabel, PROOF_SUFFICIENT_LABEL, "proof: override"],
+        labelEvent("triage: needs-pr-context"),
       ),
       [file("src/gateway/server.ts")],
     );
-    expect(calls.removeLabel).toEqual([]);
-    expect(calls.addLabels.flatMap((call) => call.labels)).not.toContain(
-      candidateLabels.needsPrContext,
-    );
+    expect(calls.removeLabel).toEqual(retired.map((label) => expectedRemoveLabel(123, label)));
+    expectNoActions(calls, ["addLabels", "createComment", "update"]);
   });
 
   it("does not let Barnacle veto ClawSweeper's sufficient proof label add", async () => {
@@ -572,6 +554,6 @@ describe("barnacle-auto-response", () => {
       [file("src/gateway/foo.test.ts")],
     );
     expect(calls.removeLabel).toStrictEqual([expectedRemoveLabel(123, "trigger-response")]);
-    expectClosed(calls, 123, "lacks a clear problem statement or evidence");
+    expectClosed(calls, 123, "only changes tests without a linked bug");
   });
 });

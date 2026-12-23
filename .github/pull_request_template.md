@@ -3,11 +3,10 @@ Optional linked context:
 Add a visible `Closes #<issue-number>` or `Related: #<issue-number>` line
 below this comment.
 
-Write for users, maintainers and contributors scanning open PRs. Make the
-whole description understandable without reading the diff or following a link.
-Use plain language. Omit review-bot instructions, scores, commit lists and
-internal workflow notes. Describe private examples without naming private
-repositories, linking to them or exposing identifying details.
+Use the headings below as a guide. Adapt them to the change.
+Write for people scanning open PRs who haven’t read the diff or linked issue.
+Keep private repositories, identifying details, review-bot output and routine
+test logs out of the description.
 
 Required PR title:
 type: <what changes for the person affected>
@@ -28,18 +27,11 @@ For fork branch edits, follow CONTRIBUTING.md.
 ## What Problem This Solves
 
 <!--
-Describe the concrete user, product, or operational problem.
-For a reported problem, start in the person's own words:
-what were they trying to do, what did they notice, and how did it affect them?
-Only describe thoughts or feelings they shared. Save technical explanations
-and measurements for the sections below.
+What was someone trying to do? What happened, and how did it affect them?
+For example, “When I scrolled up to read earlier messages, the chat jumped
+back to the bottom and I lost my place.”
 
-Good: "I scrolled back to catch up on the chat, but it kept jumping. I lost
-my place and couldn't follow the conversation."
-Symptom alone: "Messages briefly disappear when scrolling back."
-
-For features, preventive changes, or internal work, name the task or risk
-that prompted the change without inventing an incident.
+For new features or preventive work, describe the need or risk.
 -->
 
 ## What Changed
@@ -56,16 +48,9 @@ readers would otherwise miss.
 What can people do now? Call out any steps they need to take, compatibility
 changes, risks or limits. For internal work, describe whose workflow changes
 and how. If nothing changes for users, say so.
--->
 
-## How It Was Tested
-
-<!--
-What did you try, what happened, and what remains unverified? For a fix,
-describe how the original failure behaved before and after the change.
-Keep the results that help readers judge the change. Link longer public
-logs or recordings after removing sensitive details. If you only inspected
-the code or ran automated tests, say so.
+Include an observation or testing gap when it helps readers judge the change.
+Run the required checks before submitting. Leave routine results in CI.
 
 For visual changes, follow the PR visual-proof standard:
 https://github.com/openclaw/openclaw/blob/main/.agents/skills/openclaw-pr-maintainer/references/media.md#pr-visual-proof

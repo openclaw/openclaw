@@ -416,13 +416,7 @@ export const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
     [npmPostpublish, "openclaw-npm-extended-stable-workflow", packageAcceptance],
   ],
   [
-    new RegExp(
-      [
-        "^\\.github\\/workflows\\/(?:auto-response|clawsweeper-dispatch|labeler|",
-        "real-behavior-proof|stale)\\.yml$",
-      ].join(""),
-      "u",
-    ),
+    /^\.github\/workflows\/(?:auto-response|clawsweeper-dispatch|labeler|stale)\.yml$/u,
     [workflowGuards],
   ],
   [

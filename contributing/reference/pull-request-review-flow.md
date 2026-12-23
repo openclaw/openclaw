@@ -90,11 +90,12 @@ checkouts without adding fork workflows, labels, or repository configuration.
 
 ### Report the actual review
 
-Keep the PR description focused on the change and its validation. Record the
+Keep the PR description focused on the problem, change and impact. Record the
 review tool, reviewed range or snapshot, coverage, outcome and unresolved
 findings in the review record. If readers need those details, link a public
 review or summarize them in the discussion. Describe any remaining risk in
 the PR itself.
+
 A smoke run, filtered result, failed run, or incomplete review is not a clean
 review of the complete change. Describe unavailable tools and remaining gaps
 instead of claiming success. Never switch tools to hide findings or bypass a refusal.
@@ -116,8 +117,6 @@ cases and responds with labels, comments, or closures.
 
 Barnacle may act when:
 
-- a PR body is mostly empty or missing problem context;
-- a PR has no useful evidence;
 - a docs-only, test-only, refactor-only, CI-only, or infra change lacks linked
   maintainer context;
 - a change looks like it belongs in ClawHub or a plugin instead of core;
@@ -187,8 +186,8 @@ next-step checklist for the PR.
 1. Read ClawSweeper's `Rank-up moves:` and `Proof guidance:` as the action list
    for that PR. Ratings and labels are review signals, not fixed merge targets.
 2. Push the requested code or docs change, and update the PR description when
-   the problem, solution, user impact, or evidence has changed.
-3. Add the requested proof, using evidence that matches the change.
+   the problem, solution, user impact or known limitations have changed.
+3. Answer verification questions in the discussion or link the relevant CI result.
 4. Resolve addressed review conversations yourself. Reply and leave a
    conversation open only when you need maintainer or reviewer judgment.
 5. Ask for a re-review only when needed and after the branch, PR description,
@@ -330,7 +329,7 @@ Before asking for help, check:
 
 - the PR description is current;
 - the latest commit contains the requested change;
-- CI has finished, or the PR body explains why any remaining failure is
+- CI has finished, or the discussion explains why any remaining failure is
   unrelated to the PR;
 - the latest review request was made as a PR comment:
   `@clawsweeper re-review`;

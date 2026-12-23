@@ -61,7 +61,7 @@ Worker prompt must include:
 - issue URL, title, body, labels.
 - `SOURCE_REPO`, `PUSH_REPO`, `BASE_BRANCH`, `PUSH_REMOTE`, fork mode.
 - target branch `fix/issue-<n>`.
-- required proof and PR body.
+- checks to run and the issue reference to include in the PR.
 - the result-delivery instructions for the selected mode from `SKILL.md`, including the requested destination for cron notifications.
 
 Worker instructions:
@@ -70,12 +70,12 @@ Worker instructions:
 Use gh and git.
 Checkout/create fix/issue-<n> from BASE_BRANCH.
 Implement minimal fix.
-Run relevant tests.
+Reproduce the problem when possible. Run relevant tests and check the result before submitting.
 Commit with conventional message.
 Push to PUSH_REMOTE.
 Open PR against SOURCE_REPO BASE_BRANCH.
-Follow the target repository’s PR template. For OpenClaw, use What Problem This Solves, What Changed, User Impact and How It Was Tested. Include a visible Fixes SOURCE_REPO#<n>.
-Report PR URL or failure reason.
+Include a visible Fixes SOURCE_REPO#<n>. Summarize the problem, change and impact in plain language. Link the issue for details. Mention material limits or useful before-and-after observations. Keep routine test logs and review-bot output out of the PR.
+Report the PR URL or failure reason to the requester, along with checks run and any gaps.
 Deliver that terminal result as specified in the worker prompt.
 ```
 
@@ -86,5 +86,6 @@ Poll workers with `process` or task registry. Report:
 - issue number + title.
 - status: PR opened, skipped, failed, timed out.
 - PR URL or reason.
+- checks run and any important gaps.
 
 This collection step is for interactive mode. Cron workers own their requested completion notifications.

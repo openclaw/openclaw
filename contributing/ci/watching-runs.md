@@ -278,20 +278,10 @@ bypass it or dispatch another full suite hoping to replace its status.
 
 ## PR context and evidence
 
-External contributor PRs run a PR context and evidence gate from
-`.github/workflows/real-behavior-proof.yml`. The workflow checks out the
-trusted workflow revision (`github.workflow_sha`) and evaluates the PR body
-only; it does not execute code from the contributor branch.
-
-The gate applies to PR authors who are not repository owners, members,
-collaborators, or bots. It passes when the PR body contains authored
-`What Problem This Solves` and `How It Was Tested` sections. The previous
-`Evidence` heading still works. Evidence can be a focused
-test, CI result, screenshot, recording, terminal output, live observation,
-redacted log, or artifact link. The body provides intent and useful validation;
-reviewers inspect the code, tests, and CI to assess correctness.
-
-When the check fails, update the PR body instead of pushing another code commit.
+Use the [PR template](../../.github/pull_request_template.md) as writing guidance.
+CI checks the change. Reviewers judge whether the description explains the
+problem and its impact. You can link a relevant result without copying the
+test log into the PR.
 
 ## Adaptive test observations
 

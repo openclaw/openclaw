@@ -34,15 +34,15 @@ Start from this routing map before creating GitHub items:
 | New feature, architecture change, or product improvement | [Feature request](https://github.com/openclaw/openclaw/issues/new?template=feature_request.yml) or Discord first | Problem, proposed solution, alternatives, impact, examples or prior art                                             |
 | Onboarding, setup help, or general support question      | [Official OpenClaw support](https://community.openclaw.ai/)                                                      | Do not open a GitHub issue unless there is a concrete product defect or docs gap                                    |
 | Security vulnerability                                   | See [Report a Vulnerability](#report-a-vulnerability) below                                                      | Do not file public issues for private security reports                                                              |
-| PR for an existing or newly filed issue                  | Use the [PR template](.github/pull_request_template.md)                                                          | Visible `Closes #<issue>` or `Related: #<issue>`, problem, shipped solution, user impact, validation evidence       |
+| PR for an existing or newly filed issue                  | Use the [PR template](.github/pull_request_template.md)                                                          | Visible `Closes #<issue>` or `Related: #<issue>`, problem, what changed and user impact                             |
 
-For agent-authored or otherwise non-trivial work, create or reuse the issue first, then open the PR against it. Bugs and very small fixes may go straight to PR when they meet the rule below, but still link existing context when it exists and fill out the PR template.
+For agent-authored or otherwise non-trivial work, create or reuse the issue first, then open the PR against it. Bugs and very small fixes may go straight to PR when they meet the rule below, but link any existing context and explain the change in your own words.
 
 ### Fix problems people actually hit
 
 A bug-fix PR needs one of:
 
-- **A real failure:** an issue from someone who hit it, or your own report with the OpenClaw version, steps, and logs or output from a real run. A linked issue is not evidence by itself; reviewers judge the report inside it.
+- **A real failure:** link an issue that describes what happened, or describe the affected version, steps and observed result yourself. If the issue already explains the failure, link it once and summarize the impact. Share redacted diagnostics when they help someone reproduce the problem.
 - **A maintainer-accepted issue:** for problems you can't show failing in a real run, such as ones found by reading code ("this could truncate an emoji", "this input is not validated"), open an issue and wait for a maintainer to accept it before opening the PR.
 
 How you found the bug doesn't matter; whether it fails for real does. PRs with neither are closed without review, however correct the code is.
@@ -98,14 +98,13 @@ must declare their own development dependencies rather than rely on hoisting.
 - Local tests and `pnpm dev` use the pinned OpenClaw Bun fork. See [local development tools](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/local.md#openclaw-bun-fork) for supported platforms, automatic staging, runtime/tool overrides, and fallbacks, and [CI runtime selection](https://github.com/openclaw/openclaw/blob/main/contributing/ci/pipeline.md#test-runtime-selection) for CI policy.
 - Test locally with your OpenClaw instance
 - An explicit maintainer repair-and-land request covers internal database scheduling, admission, and lifecycle decisions. The implementer owns the design and its verification. Get separate design acceptance when changing public contracts, schemas, durability, retention, or permissions; see the [database schema review checkpoint](docs/reference/database-schemas.md#review-checkpoint-for-material-changes).
-- Follow the [PR template](.github/pull_request_template.md). Write for maintainers and contributors who haven’t read the diff. Explain the problem, what changed, what readers need to do, and how you checked the result. Explain a design tradeoff only when it helps readers understand the change.
-- External PRs need an authored problem and test results. The previous **Evidence** heading still works. Keep relevant risks and gaps visible. Omit private repository details, review-bot output and internal process notes.
+- Use the [PR template](.github/pull_request_template.md) as a guide. Write for maintainers and contributors who haven’t read the diff. Explain the problem, what changed and who it affects. Mention tradeoffs only when they help readers understand a decision.
+- Run the relevant checks before submitting. Leave routine results in CI. Include observations, limitations or screenshots that help readers assess the change. Keep private repository details, automated review reports and internal process notes out of the description.
 
   Internal-only example:
   - **What Problem This Solves** — Release operators open each job log to find which package failed.
   - **What Changed** — The release check now names the failed package in the job summary.
   - **User Impact** — Operators can go straight to the relevant log. This doesn’t affect people running OpenClaw.
-  - **How It Was Tested** — I forced a local failure and saw the right package in the summary. I haven’t run the hosted job.
 
 - When a review uncovers missing context, update the description so future readers can understand the change without following the discussion.
 - Keep PRs takeover-ready: open them from a branch maintainers can push to. For fork PRs, leave GitHub's **Allow edits by maintainers** option enabled so maintainers can finish urgent fixes or merge prep when needed. If GitHub shows **Allow edits and access to secrets by maintainers**, enable it only when that workflow/secrets access is acceptable and say so in the PR.
@@ -251,9 +250,9 @@ validation requirements.
 
 Built with Codex, Claude, or other AI tools? **Welcome!** No AI-assistance label or disclosure is required.
 
-Please include in your PR:
+Before submitting:
 
-- [ ] In **How It Was Tested**, describe what you tried, what happened, and any important gaps.
+- [ ] Run the relevant checks and explain any limitations that affect the change.
 - [ ] Confirm you understand what the code does
 - [ ] Follow the [local review route](https://github.com/openclaw/openclaw/blob/main/contributing/reference/pull-request-review-flow.md#local-review-before-a-pr), address actionable findings, and record the outcome or unavailable-tool gap
 - [ ] Follow the [pull request review flow](https://github.com/openclaw/openclaw/blob/main/contributing/reference/pull-request-review-flow.md) after Barnacle, ClawSweeper, or maintainer feedback
