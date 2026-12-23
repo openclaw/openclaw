@@ -199,6 +199,15 @@ it.each<{
       }
       return access(file, mode);
     });
+    if (test.inaccessible) {
+      const realpath = fs.realpath.bind(fs);
+      vi.spyOn(fs, "realpath").mockImplementation(async (file) => {
+        if (file === prefix) {
+          throw error;
+        }
+        return realpath(file);
+      });
+    }
     vi.stubGlobal("process", { ...process, platform: test.windows ? "win32" : "linux" });
     const result = await preflight({
       runningRoot: state.root,
