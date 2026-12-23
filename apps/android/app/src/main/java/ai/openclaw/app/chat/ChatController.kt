@@ -7417,6 +7417,7 @@ class ChatController internal constructor(
         if (eventKey == _sessionKey.value && "label" in eventObject) rememberSelectedManualTitle(entry, entry.key, eventOwner)
         upsertSessionEntry(
           entry = if (ownedEntry.ownerAgentId == eventOwner) ownedEntry else ownedEntry.copy(ownerAgentId = eventOwner),
+          replaceRunActivity = authoritativeSessionSettings && (isFullSessionSnapshot(payload) || isFullSessionSnapshot(eventObject)),
           clearedFields = parseExplicitSessionClears(eventObject),
           authoritativeSessionSettings = authoritativeSessionSettings,
           publishRunState = !settlesSelectedRun,
@@ -7440,13 +7441,15 @@ class ChatController internal constructor(
         else -> false
       }
 
+  private fun isFullSessionSnapshot(value: JsonObject): Boolean = "permissionMode" in value && "permissionModePending" in value
+
   private fun eventSessionObject(payload: JsonObject): JsonObject? =
     payload["session"].asObjectOrNull()
       ?: payload.takeIf {
         it["key"].asStringOrNull() != null ||
           // Full flattened snapshots carry both fields; identity-only invalidations
           // must still refresh instead of clearing omitted settings.
-          (it["sessionKey"].asStringOrNull() != null && "permissionMode" in it && "permissionModePending" in it)
+          (it["sessionKey"].asStringOrNull() != null && isFullSessionSnapshot(it))
       }
 
   // The gateway sends explicit JSON null for cleared display metadata on session

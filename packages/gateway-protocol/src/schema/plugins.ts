@@ -403,6 +403,7 @@ export const PluginDiscoveryCatalogFactsSchema = closedObject({
 
 export const PluginDiscoveryLocalFactsSchema = closedObject({
   present: Type.Boolean(),
+  publishedOnlyCapabilityMatch: Type.Optional(Type.Literal(true)),
   installed: Type.Boolean(),
   enabled: Type.Boolean(),
   state: PluginCatalogEntrySchema.properties.state,
@@ -427,6 +428,7 @@ export const PluginsCatalogBrowseParamsSchema = closedObject({
   query: Type.Optional(Type.String({ maxLength: 200 })),
   searchSource: Type.Optional(Type.Literal("openclaw-control-ui")),
   intent: Type.Optional(PluginDiscoveryIntentSchema),
+  capabilities: Type.Optional(Type.String({ maxLength: 2048 })),
   category: Type.Optional(
     Type.String({ minLength: 1, maxLength: 64, pattern: "^[a-z][a-z0-9-]*$" }),
   ),
@@ -449,6 +451,9 @@ export const PluginsCatalogBrowseResultSchema = closedObject({
   categories: Type.Optional(Type.Array(PluginDiscoveryCategorySchema)),
   nextCursor: Type.Optional(Type.String({ minLength: 1, maxLength: 4096 })),
   remoteError: Type.Optional(Type.String()),
+  retryAfterMs: Type.Optional(Type.Integer({ minimum: 0 })),
+  capabilityFilterIncomplete: Type.Optional(stringLiteralUnion(["unsupported", "unavailable"])),
+  manualContinuation: Type.Optional(Type.Literal(true)),
 });
 
 export const PluginsCatalogCategoriesParamsSchema = closedObject({});

@@ -90,7 +90,7 @@ Automatic resets that keep prior context do not clear the card.
 ## Where the card appears
 
 - **Control UI chat and Details:** open **Details** from the desktop header, or tap the conversation title on mobile. If a run ends with unfinished steps, they show as paused.
-- **Android chat:** if a saved card says a step is in progress but no related work is active, that step shows a paused marker. The saved checklist stays unchanged.
+- **Android chat:** unfinished steps stay active while confirmed work is queued or running in that chat, even when the checklist is from earlier work. Once the chat and its workers finish, unfinished steps show a paused marker. The saved checklist stays unchanged.
 - **Dashboard widget and session hovercard:** read-only. Hover a session row or link to see the current step and the note.
 - **Channels:** live previews show the plan or note, subject to preview settings. Telegram uses native checkboxes with `channels.telegram.richMessages: true`. See [Streaming and chunking](/concepts/streaming#progress-draft-rendering).
 

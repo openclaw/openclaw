@@ -832,12 +832,12 @@ openclaw-toast-host[data-toast-placement="shell"] .app-toast-lane--top-center {
     scale 140ms ease;
 }
 
-openclaw-toast-host .app-toast > .app-toast__dismiss {
-  position: relative;
-  inset: auto;
-  flex: none;
-  margin-block: -8px -12px;
-  margin-inline-end: -8px;
+openclaw-toast-host .app-toast:has(> .app-toast__dismiss) {
+  padding-right: var(--settings-touch-control-height, 22px);
+
+  .shell--embed-settings & {
+    padding-right: var(--settings-control-height);
+  }
 }
 
 .app-toast__dismiss::after {
@@ -1406,6 +1406,7 @@ openclaw-tooltip:last-child > .refresh-button,
   line-height: 1.5;
   position: relative;
   user-select: text;
+  overflow-wrap: break-word;
 }
 
 .callout--dismissible,
@@ -2245,16 +2246,6 @@ openclaw-tooltip:last-child > .refresh-button,
 .data-table {
   --data-table-row-bg: var(--card);
   --data-table-hover-bg: color-mix(in srgb, var(--text) var(--surface-hover-amount), var(--card));
-  --data-table-selected-bg: color-mix(
-    in srgb,
-    var(--text) var(--surface-selected-amount),
-    var(--card)
-  );
-  --data-table-selected-hover-bg: color-mix(
-    in srgb,
-    var(--text) var(--surface-selected-hover-amount),
-    var(--card)
-  );
   width: 100%;
   border-collapse: separate;
   border-spacing: 0;
@@ -2276,14 +2267,6 @@ openclaw-tooltip:last-child > .refresh-button,
   user-select: none;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-}
-
-.data-table th[data-sortable] {
-  transition: color var(--duration-fast) ease;
-}
-
-.data-table th[data-sortable]:hover {
-  color: var(--text);
 }
 
 .channels-item__detail,

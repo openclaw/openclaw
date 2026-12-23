@@ -18,11 +18,13 @@ import {
   assertWorktreeRemovalAvailable,
   updateRegistryWorktree,
 } from "../agents/worktrees/registry.js";
+import { resolveRegisteredRepository } from "../agents/worktrees/repository-paths.js";
 import { captureWorktreeRunEndContext } from "../agents/worktrees/run-end-lifecycle.js";
 import {
   classifyWorktreeRemovalError,
   ManagedWorktreeService,
 } from "../agents/worktrees/service.js";
+import { assertSessionWorktreeRecoverable } from "../agents/worktrees/session-recovery.js";
 import type { ManagedWorktreeRecord, WorktreeWorkerAuthority } from "../agents/worktrees/types.js";
 import type { SessionAccessScope } from "../config/sessions/session-accessor.js";
 import {
@@ -187,7 +189,11 @@ export async function restoreSessionWorktree(params: {
     params.commitGuard?.();
     params.assertRestoreAllowed?.("validate");
   });
-  const accept = captureWorktreeRegistryReadGuard(context, "session-owner");
+  const accept = captureWorktreeRegistryReadGuard(context, "session-owner", {
+    id,
+    ownerKind: "session",
+    ownerId: scope.sessionKey,
+  });
   const record = await readRegistryWorktree(context, id);
   const assertWorktreeCurrent = accept(record);
   const assertSessionMatches = (
@@ -276,10 +282,29 @@ export async function restoreSessionWorktree(params: {
     };
     assertRestoreCurrent();
     if (!record || (record.removedAt !== undefined && !record.snapshotRef)) {
-      throw new SessionWorktreeLifecycleError(
-        "Session worktree snapshot is missing or expired. The conversation is preserved; start a new worktree task from the source repository to continue.",
-        "restore-failed",
-      );
+      params.assertRestoreAllowed?.("recreate");
+      const binding = entry.worktree!;
+      try {
+        if (record) {
+          await resolveRegisteredRepository(record.repoRoot);
+        } else {
+          await assertSessionWorktreeRecoverable(
+            { sessionKey: scope.sessionKey, binding },
+            scope.env,
+            assertRestoreCurrent,
+          );
+        }
+      } catch (error) {
+        assertRestoreCurrent();
+        throw new SessionWorktreeLifecycleError(
+          existsSync(binding.repoRoot)
+            ? `Session worktree cannot be recreated: ${formatErrorMessage(error)}. The conversation is preserved.`
+            : "Session worktree source repository is missing. Restore the original repository, then retry; otherwise start a new worktree task. The conversation is preserved.",
+          "restore-failed",
+        );
+      }
+      assertRestoreCurrent();
+      return assertCurrent;
     }
     if (record.removedAt !== undefined) {
       params.assertRestoreAllowed?.("recreate");

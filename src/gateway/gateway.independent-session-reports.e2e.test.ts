@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, expect, it, vi } from "vitest";
@@ -27,6 +27,7 @@ import {
   visibleAnswers,
   waitForProofRun,
 } from "./gateway.sessions-send-provenance.test-support.js";
+import { initializeRepository } from "./server.sessions.create.projects.test-support.js";
 
 enableProofSessionOrchestrator("research");
 
@@ -41,6 +42,53 @@ it("keeps the agent named by the worker-messages startup option", async () => {
     agents: expect.arrayContaining([expect.objectContaining({ id: "research" })]),
   });
   expect(gatewayContext.isSessionOrchestrator?.("research")).toBe(true);
+});
+
+it("starts a worker in a new worktree of the project it picks", async () => {
+  const marker = "PROVENANCE_SOURCE_project";
+  const sessionKey = "agent:research:dashboard:project";
+  const root = path.dirname(resolveAgentWorkspaceDir(gatewayContext.getRuntimeConfig(), "main"));
+  const repo = await initializeRepository(root, "widget");
+  const project = await gateway.client.request<{ id: string }>("projects.register", {
+    path: repo,
+    name: "Widget",
+  });
+  let listed: Record<string, unknown> | undefined;
+  let created: Record<string, unknown> | undefined;
+  registerProofModelScript(marker, ({ tools, result }) => {
+    if (!tools.length || created) {
+      return { text: "Done" };
+    }
+    if (listed) {
+      created = result;
+      return { text: "Done" };
+    }
+    if (result) {
+      listed = result;
+      assert(Array.isArray(result.projects));
+      return {
+        tool: {
+          name: "sessions_create",
+          args: { agentId: "main", label: "Widget task", projectId: result.projects[0].id },
+        },
+      };
+    }
+    return { tool: { name: "session_project", args: { action: "list" } } };
+  });
+  await gateway.client.request("sessions.create", { key: sessionKey, agentId: "research" });
+  await start(sessionKey, marker);
+  expect(created).toMatchObject({ runStarted: false });
+  assert(typeof created?.sessionKey === "string");
+  const worker = loadSessionEntry({ agentId: "main", sessionKey: created.sessionKey });
+  expect(worker).toMatchObject({
+    createdVia: "operator",
+    createdActor: { type: "human", source: "profile" },
+    projectId: project.id,
+    worktree: { repoRoot: repo, branch: expect.stringMatching(/^openclaw\/widget-task-/) },
+  });
+  assert(worker?.spawnedCwd);
+  expect(worker.spawnedCwd).not.toBe(repo);
+  expect(await readFile(path.join(worker.spawnedCwd, "README.md"), "utf8")).toBe("widget\n");
 });
 
 it.each(["before", "after"])(
@@ -197,12 +245,13 @@ it("lets the trusted agent create and message workers as the owner however its t
   const issued = new Set<string>();
   const results = new Map<string, Record<string, unknown> | undefined>();
   const tools = new Map<string, string[]>();
+  const parameters = new Map<string, Record<string, unknown>>();
   const prompts = new Map<string, string>();
   let wakeStep = 0;
   const guidance = `${marker}_GUIDANCE`;
   registerProofModelScript(
     marker,
-    async ({ prompt, modelInput, result, output, tools: available, sessionCreateParameters }) => {
+    async ({ prompt, modelInput, result, output, tools: available, toolParameters }) => {
       if (!available.length) {
         return { text: "Worker session" };
       }
@@ -210,7 +259,10 @@ it("lets the trusted agent create and message workers as the owner however its t
       tools.set(step, available);
       prompts.set(step, modelInput);
       if (step === "CREATE" || step === "PEER") {
-        expect(sessionCreateParameters).not.toHaveProperty("properties.asUser");
+        expect(toolParameters.sessions_create).not.toHaveProperty("properties.asUser");
+      }
+      if (step === "CREATE" || step === "RELAY") {
+        parameters.set(step, toolParameters);
       }
       if (step === "OPEN" || step === "MANUAL") {
         return { text: "Worker started" };
@@ -413,6 +465,20 @@ it("lets the trusted agent create and message workers as the owner however its t
   await vi.waitFor(() => expect(prompts.has("NEXT")).toBe(true), { timeout: 20_000 });
   await expectProofIdle();
   await start(restricted, `${marker}_RELAY`);
+  const coordinator = parameters.get("CREATE");
+  const peer = parameters.get("RELAY");
+  expect(coordinator).toHaveProperty("sessions_send.properties.mode");
+  expect(coordinator).toHaveProperty("sessions_yield.properties.message");
+  for (const field of [
+    "sessions_create.properties.message",
+    "sessions_send.properties.timeoutSeconds",
+    "sessions_send.properties.label",
+    "sessions_send.properties.agentId",
+    "sessions_yield.properties.waitFor",
+  ]) {
+    expect(coordinator).not.toHaveProperty(field);
+    expect(peer).toHaveProperty(field);
+  }
   const correct = start(orchestrator, `${marker}_CORRECT`);
   await correct;
   expect(results.get("CHANGE")).toMatchObject({

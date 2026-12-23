@@ -61,3 +61,15 @@ export function scheduledKnowledgeScribeBindings(
     ? { knowledge_scribe: "conversations" as const }
     : undefined;
 }
+
+export function scribeStatusLine(text: string) {
+  return text
+    .split(/\n|(?<=[.!?])\s+(?=[*_`>]*scribe status\b)/i)
+    .map((line) =>
+      line
+        .replace(/[*\x60>]/g, "")
+        .trim()
+        .replace(/^_+|_+$/g, ""),
+    )
+    .findLast((line) => /^Scribe status\s*:\s*(?:on|done|failed|needs[ -]attention)\b/i.test(line));
+}

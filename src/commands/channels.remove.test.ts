@@ -73,6 +73,9 @@ vi.mock("../gateway/call.js", () => ({
 }));
 
 const prompterMocks = vi.hoisted(() => ({
+  intro: vi.fn(),
+  select: vi.fn(),
+  outro: vi.fn(),
   confirm: vi.fn(async () => true),
 }));
 
@@ -144,11 +147,42 @@ describe("channelsRemoveCommand", () => {
     );
     registryRefreshMocks.refreshPluginRegistryAfterConfigMutation.mockClear();
     gatewayMocks.callGateway.mockClear();
+    prompterMocks.select.mockReset();
+    prompterMocks.outro.mockClear();
     prompterMocks.confirm.mockClear();
     terminalMocks.isTerminalInteractive.mockReset().mockReturnValue(true);
     gatewayMocks.callGateway.mockResolvedValue({ stopped: true });
     setActivePluginRegistry(createTestRegistry());
   });
+
+  it.each([false, true])(
+    "skips empty removal pickers (channel present: %s)",
+    async (hasChannel) => {
+      configMocks.readConfigFileSnapshot.mockResolvedValue(createTestConfigSnapshot({}));
+      if (hasChannel) {
+        const plugin = createExternalChatDeletePlugin();
+        plugin.config.listAccountIds = () => [];
+        setActivePluginRegistry(
+          createTestRegistry([{ pluginId: plugin.id, plugin, source: "test" }]),
+        );
+        prompterMocks.select.mockResolvedValueOnce(plugin.id);
+      }
+
+      vi.stubEnv("OPENCLAW_PROFILE", "default");
+      await channelsRemoveCommand({}, runtime, { hasFlags: false });
+
+      expect(prompterMocks.select).toHaveBeenCalledTimes(hasChannel ? 1 : 0);
+      expect(prompterMocks.outro).toHaveBeenCalledWith(
+        expect.stringContaining(hasChannel ? "No accounts available" : "No channels available"),
+      );
+      expect(prompterMocks.outro).toHaveBeenCalledWith(
+        expect.stringContaining("openclaw --profile default channels list"),
+      );
+      expect(prompterMocks.confirm).not.toHaveBeenCalled();
+      expect(gatewayMocks.callGateway).not.toHaveBeenCalled();
+      expect(configMocks.writeConfigFile).not.toHaveBeenCalled();
+    },
+  );
 
   it("asks users to add an external channel plugin before removing its account", async () => {
     configMocks.readConfigFileSnapshot.mockResolvedValue(

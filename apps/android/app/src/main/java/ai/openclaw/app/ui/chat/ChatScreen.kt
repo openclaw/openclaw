@@ -47,7 +47,6 @@ import ai.openclaw.app.chat.SessionBranch
 import ai.openclaw.app.chat.VoiceNoteRecorderState
 import ai.openclaw.app.chat.chatOutboxQueueFailureText
 import ai.openclaw.app.chat.desktopHandoffQuestion
-import ai.openclaw.app.chat.isSessionRunActive
 import ai.openclaw.app.chat.isTranscriptOnlyOpenClawAssistant
 import ai.openclaw.app.chat.questionsForSession
 import ai.openclaw.app.chat.queuedRenameTitle
@@ -3270,10 +3269,8 @@ internal fun progressCardIsPaused(
   session: ChatSessionEntry?,
 ): Boolean =
   card.steps.any { it.status == ChatPlanStepStatus.InProgress } &&
-    (
-      (card.updatedAt > 0L && (session?.startedAt ?: 0L) > card.updatedAt) ||
-        ((!isSessionRunActive(hasActiveRun, session?.status) || session?.status == "queued") && session?.hasActiveSubagentRun != true)
-    )
+    !hasActiveRun &&
+    session?.hasActiveSubagentRun != true
 
 @Composable
 private fun ProgressCardPill(

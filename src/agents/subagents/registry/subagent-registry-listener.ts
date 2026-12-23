@@ -8,6 +8,7 @@ import {
   isGatewayRestartDraining,
   runWithGatewayIndependentRootWorkContinuation,
 } from "../../../process/gateway-work-admission.js";
+import { emitSessionLifecycleEvent } from "../../../sessions/session-lifecycle-events.js";
 import { sessionChanges } from "../../../sessions/session-row-changes.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "../../agent-run-terminal-outcome.js";
@@ -23,7 +24,10 @@ import {
   prepareSubagentTerminalObservation,
 } from "./subagent-registry-completion-runtime.js";
 import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
-import { getSubagentRunsForRequesterSession } from "./subagent-registry-memory.js";
+import {
+  getSubagentRunsForChildSession,
+  getSubagentRunsForRequesterSession,
+} from "./subagent-registry-memory.js";
 import { createPendingLifecycleScheduler } from "./subagent-registry-pending-lifecycle.js";
 import {
   assertSubagentRegistryWriteSourceCurrent,
@@ -59,6 +63,24 @@ export function createSubagentRegistryListener(config: {
     const stopSession = sessionChanges.subscribe((evt) => {
       if ("all" in evt || evt.scope !== "runtime" || isGatewayRestartDraining()) {
         return;
+      }
+      const parents = new Map<string, { sessionKey: string; agentId: string }>();
+      for (const child of getSubagentRunsForChildSession(evt.sessionKey, evt.agentId)) {
+        if (
+          child.collect &&
+          child.swarmRequesterSessionKey &&
+          child.requesterAgentId &&
+          child.groupId
+        ) {
+          const target = {
+            sessionKey: child.swarmRequesterSessionKey,
+            agentId: child.requesterAgentId,
+          };
+          parents.set(JSON.stringify([target.sessionKey, target.agentId]), target);
+        }
+      }
+      for (const target of parents.values()) {
+        emitSessionLifecycleEvent({ ...target, reason: "subagent-status", scope: "runtime" });
       }
       void runWithGatewayIndependentRootWorkContinuation(async () => {
         for (const child of getSubagentRunsForRequesterSession(evt.sessionKey)) {

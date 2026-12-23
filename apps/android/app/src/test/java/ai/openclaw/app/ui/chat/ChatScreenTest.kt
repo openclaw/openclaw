@@ -73,19 +73,16 @@ class ChatScreenTest {
     assertFalse(progressCardIsPaused(note, hasActiveRun = false, session = null))
     assertFalse(progressCardIsPaused(completed, hasActiveRun = false, session = null))
 
-    val session = ChatSessionEntry(key = "agent:main:main", updatedAtMs = 2L, startedAt = 1L, hasActiveSubagentRun = true)
+    val session = ChatSessionEntry(key = "agent:main:main", updatedAtMs = 2L, status = "done", startedAt = 2L, hasActiveSubagentRun = true)
     assertFalse(progressCardIsPaused(paused, hasActiveRun = false, session = session))
-    assertTrue(progressCardIsPaused(paused, hasActiveRun = true, session = session.copy(startedAt = 2L)))
-    assertFalse(progressCardIsPaused(paused.copy(updatedAt = 2L), hasActiveRun = true, session = session.copy(startedAt = 2L)))
-    assertFalse(progressCardIsPaused(paused.copy(updatedAt = 0L), hasActiveRun = true, session = session.copy(startedAt = 2L)))
+    assertFalse(progressCardIsPaused(paused, hasActiveRun = false, session = session.copy(status = "queued")))
 
     val submitted = session.copy(status = "done", hasActiveSubagentRun = false)
-    assertTrue(progressCardIsPaused(paused, hasActiveRun = true, session = submitted))
-    assertTrue(progressCardIsPaused(paused, hasActiveRun = true, session = submitted.copy(status = "queued")))
+    assertFalse(progressCardIsPaused(paused, hasActiveRun = true, session = submitted))
+    assertFalse(progressCardIsPaused(paused, hasActiveRun = true, session = submitted.copy(status = "queued")))
+    assertTrue(progressCardIsPaused(paused, hasActiveRun = false, session = submitted.copy(status = "queued")))
     val running = submitted.copy(status = "running", startedAt = 2L)
-    assertTrue(progressCardIsPaused(paused, hasActiveRun = true, session = running))
-    assertFalse(progressCardIsPaused(paused.copy(updatedAt = 2L), hasActiveRun = true, session = running))
-    assertFalse(progressCardIsPaused(paused, hasActiveRun = true, session = submitted.copy(hasActiveSubagentRun = true)))
+    assertFalse(progressCardIsPaused(paused, hasActiveRun = true, session = running))
   }
 
   @Test

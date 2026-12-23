@@ -334,6 +334,7 @@ function reserveOrJoinSessionControllerSource(
   const mailbox = getSessionControllerMailbox(key, target);
   const cancellation = new AbortController();
   const injectionOrder = createDeferredCore<boolean>();
+  const injectionSubmission = createDeferredCore();
   let injectionOrderResolved = false;
   const signals = [
     cancellation.signal,
@@ -363,7 +364,10 @@ function reserveOrJoinSessionControllerSource(
       settle(consumed) {
         injectionOrderResolved = true;
         injectionOrder.resolve(consumed);
+        injectionSubmission.resolve();
       },
+      submitted: injectionSubmission.promise,
+      submit: () => injectionSubmission.resolve(),
     },
     phase: "preparing",
     withdrawalHolds: 0,
