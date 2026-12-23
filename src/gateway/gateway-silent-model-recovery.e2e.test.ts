@@ -307,9 +307,6 @@ async function startSuite() {
         lastBody: requests.at(-1)?.body ?? "",
         effects: (await readFile(effects, "utf8")).trim().split("\n"),
       };
-      console.log(
-        `[model-recovery] ${JSON.stringify({ ...next, status, models: outcome.models, effects: outcome.effects, answered: shown.includes(ANSWER), refused: shown.includes("The provider refused this request") })}`,
-      );
       return outcome;
     },
   };
