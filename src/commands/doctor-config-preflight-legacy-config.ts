@@ -1,8 +1,7 @@
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { note } from "../../packages/terminal-core/src/note.js";
-import { formatCliCommand } from "../cli/command-format.js";
-import { formatUnparseableConfigNextSteps as formatBackupSteps } from "../cli/config-recovery-hints.js";
+import { formatUnparseableConfigNextSteps } from "../cli/config-recovery-hints.js";
 import {
   getDeferredPluginMigrationConfigFacts,
   preserveDeferredPluginMigrationConfig,
@@ -84,10 +83,6 @@ export async function migrateLegacyDoctorConfig(params: {
     note(changes.map((entry) => `- ${entry}`).join("\n"), "Doctor changes");
   }
   return changes.length > 0;
-}
-
-export function formatUnparseableConfigNextSteps(): string {
-  return `Inspect the exact parse error with ${formatCliCommand("openclaw config validate")}, then hand-edit the file; or move it aside and run ${formatCliCommand("openclaw onboard")} to generate a fresh config.`;
 }
 
 export async function hasDoctorConfigRecoveryWork(snapshot: ConfigFileSnapshot): Promise<boolean> {
@@ -215,7 +210,7 @@ export async function prepareDoctorConfigRecovery(params: {
       !parseConfigJson5(snapshot.raw).ok
     ) {
       throw new Error(
-        `Config at ${snapshot.path} is not parseable and cannot be repaired automatically. The file remains unchanged. ${formatBackupSteps(snapshot.path, true)}`,
+        `Config at ${snapshot.path} is not parseable and cannot be repaired automatically. The file remains unchanged. ${formatUnparseableConfigNextSteps(snapshot.path, true)}`,
       );
     }
   }

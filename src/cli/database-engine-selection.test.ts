@@ -62,37 +62,32 @@ describe("one-shot CLI engine selection", () => {
     ["setup", "--wizard"],
     ["crestodian"],
     ["triage", "--non-interactive"],
-  ])(
-    "selects the config-directed target for %j without opening a database",
-    async (...args) => {
-      await withState(
-        async (state) => {
-          const target = state.path("selected.json");
-          await fs.writeFile(target, JSON.stringify({ database, plugins: { enabled: false } }));
-          await state.writeConfig({
-            env: { vars: { OPENCLAW_CONFIG_PATH: target } },
-            plugins: { enabled: false },
-          });
-          delete process.env.OPENCLAW_CONFIG_PATH;
-          await prepare(...args);
-          expect(process.env.OPENCLAW_CONFIG_PATH).toBe(target);
-          expect(getDatabaseEngineSelection()).toMatchObject({
-            effectiveEngines: { state: "postgres", agent: "postgres" },
-            postgres: {
-              connection: "postgresql://127.0.0.1:1/test",
-              schemaPrefix: "cli_selection",
-            },
-          });
-          await expect(
-            fs.access(state.statePath("state", "openclaw.sqlite")),
-          ).rejects.toMatchObject({
-            code: "ENOENT",
-          });
-        },
-        { OPENCLAW_TEST_CLI_DSN: "postgresql://127.0.0.1:1/test" },
-      );
-    },
-  );
+  ])("selects the config-directed target for %j without opening a database", async (...args) => {
+    await withState(
+      async (state) => {
+        const target = state.path("selected.json");
+        await fs.writeFile(target, JSON.stringify({ database, plugins: { enabled: false } }));
+        await state.writeConfig({
+          env: { vars: { OPENCLAW_CONFIG_PATH: target } },
+          plugins: { enabled: false },
+        });
+        delete process.env.OPENCLAW_CONFIG_PATH;
+        await prepare(...args);
+        expect(process.env.OPENCLAW_CONFIG_PATH).toBe(target);
+        expect(getDatabaseEngineSelection()).toMatchObject({
+          effectiveEngines: { state: "postgres", agent: "postgres" },
+          postgres: {
+            connection: "postgresql://127.0.0.1:1/test",
+            schemaPrefix: "cli_selection",
+          },
+        });
+        await expect(fs.access(state.statePath("state", "openclaw.sqlite"))).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+      },
+      { OPENCLAW_TEST_CLI_DSN: "postgresql://127.0.0.1:1/test" },
+    );
+  });
 
   it.each<[string, string[]?, string?, string?]>([
     ["root"],
@@ -214,11 +209,19 @@ describe("one-shot CLI engine selection", () => {
   );
 
   it.each([
-    { args: ["--non-interactive"], offersFix: true },
-    { args: ["--fix", "--non-interactive"], offersFix: false },
-  ])("tells Doctor $args how to leave an unparseable config", async ({ args, offersFix }) => {
+    { source: "root", fix: false },
+    { source: "root", fix: true },
+    { source: "include", fix: false },
+  ])("guides Doctor recovery for a broken $source (fix=$fix)", async ({ source, fix }) => {
     await withState(async (state) => {
-      const raw = '{\n  "gateway": { "port": 18789 }\n';
+      const args = fix ? ["--fix", "--non-interactive"] : ["--non-interactive"];
+      const broken = '{"gateway":{"mode":"local" "port":18789}}';
+      const raw = source === "include" ? '// settings\n{"$include":"broken.json"}' : broken;
+      if (source === "include") {
+        await fs.writeFile(state.statePath("broken.json"), broken);
+      } else {
+        await fs.writeFile(`${state.configPath}.bak`, '{"gateway":{"mode":"local","port":18789}}');
+      }
       await fs.writeFile(state.configPath, raw);
       const writes: string[] = [];
       vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
@@ -238,8 +241,9 @@ describe("one-shot CLI engine selection", () => {
         .join("")
         .replaceAll(/[│◇├└┌╮╯─]/gu, " ")
         .replaceAll(/\s+/gu, " ");
-      expect(output.includes("doctor --fix")).toBe(offersFix);
-      if (!offersFix) {
+      expect(output).not.toContain("doctor --fix");
+      expect(output).toContain(source === "include" ? "broken.json" : ".bak");
+      if (fix) {
         expect(output).toContain("Doctor cannot repair this file automatically");
         expect(output).toContain("openclaw onboard");
       }
