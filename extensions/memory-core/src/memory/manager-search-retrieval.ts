@@ -353,7 +353,7 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
       [bodyResults.map((entry) => Object.assign(entry, { pathScore: 0 })), pathResults],
       exactPathQuery,
     );
-    const results = this.limitKeywordSearchHits(merged, limit, true);
+    const results = this.limitKeywordSearchHits(merged, limit);
     return result.recallData ? this.applyRecallMetadata(results, result.recallData) : results;
   }
 
@@ -427,7 +427,6 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
   private limitKeywordSearchHits(
     results: KeywordSearchHit[],
     nonExactLimit: number,
-    preserveOrderingCandidates = false,
   ): KeywordSearchHit[] {
     const ranked = results.toSorted(compareKeywordSearchHits);
     const exactBody = ranked
@@ -449,7 +448,7 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
     );
     const nonExact = ranked.filter((entry) => entry.exactPathSpecificity === 0);
     return exact.concat(
-      preserveOrderingCandidates && nonExact.some((entry) => entry.orderingScore !== undefined)
+      nonExact.some((entry) => entry.orderingScore !== undefined)
         ? nonExact
         : nonExact.slice(0, nonExactLimit),
     );

@@ -466,7 +466,7 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         opts?.onDebug?.({ backend: "builtin", effectiveMode: "keyword-only" });
       }
       const loadKeywordResults = async (
-        preferWholeWords = keywordOnly && this.settings.store.fts.tokenizer === "trigram",
+        preferWholeWords = keywordOnly === true && this.settings.store.fts.tokenizer === "trigram",
       ) => {
         const initialResult =
           keywordOptions.preferWholeWords === preferWholeWords ? preparedKeyword : undefined;
