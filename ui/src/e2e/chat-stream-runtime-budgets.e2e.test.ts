@@ -17,7 +17,11 @@ import {
   createControlUiE2eContextOptions,
   holdModuleResponse,
 } from "./control-ui-e2e-suite.test-support.ts";
-import { waitForCommittedComposerDraft, waitForCommittedState } from "./settle.test-support.ts";
+import {
+  waitForChatMenuWarmup,
+  waitForCommittedComposerDraft,
+  waitForCommittedState,
+} from "./settle.test-support.ts";
 import { captureTopVisibleVirtualRow } from "./virtual-row-anchor.test-support.ts";
 
 const suite = createChatFlowE2eSuite();
@@ -536,10 +540,7 @@ suite.define(() => {
         .waitFor({ state: "visible" });
       await page.keyboard.press("Escape");
       await pane.evaluate((element: ChatPaneElement) => element.updateComplete);
-      // Chat-next finishes menu warmup before the idle owner preloads the new-session route.
-      await page
-        .locator('link[rel="modulepreload"][href*="/new-session-page-entry-"]')
-        .waitFor({ state: "attached" });
+      await waitForChatMenuWarmup(page);
       await waitForChatScrollIdle(page);
       await installRenderProbe(page);
       await resetRenderProbe(page);
