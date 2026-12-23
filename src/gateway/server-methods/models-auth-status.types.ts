@@ -51,6 +51,7 @@ export type ModelAuthStatusProvider = {
   profileOrder?: string[];
   profileOrderStored?: boolean;
   profileOrderLocked?: "auth-config" | "provider-config";
+  apiKeyPasteRefusal?: string;
   apiKey?: {
     source: "config" | "env";
     envVar?: string;

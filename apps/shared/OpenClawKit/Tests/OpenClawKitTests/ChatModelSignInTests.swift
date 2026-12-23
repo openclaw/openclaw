@@ -6,6 +6,30 @@ import Testing
 
 @MainActor
 struct ChatModelSignInTests {
+    @Test func `key saves retain owner warnings and definite errors`() async throws {
+        var fail = false
+        let context = OpenClawChatModelSignInContext(
+            agentID: "work", canSetAPIKey: true,
+            request: { method, params in
+                if method == "models.authStatus" {
+                    return Data(#"{"providers":[{"provider":"fixture","displayName":"Fixture","status":"static"}],"providerCapabilities":[{"provider":"fixture","apiKeySupported":true}]}"#.utf8)
+                }
+                #expect(method == "models.authSetApiKey")
+                #expect(params["agentId"]?.stringValue == "work")
+                #expect(params["apiKey"]?.stringValue == "synthetic-private-key")
+                #expect(params["provider"]?.stringValue == "fixture")
+                if fail {
+                    throw GatewayResponseError(method: method, code: "INVALID_REQUEST", message: "Choose the agent model first.", details: nil)
+                }
+                return Data(#"{"provider":"fixture","profileId":"fixture:manual","warning":"Saved, but selection has not been applied."}"#.utf8)
+            }, isCurrent: { true })
+        let model = ChatModelSignInModel(context: context, onAuthChanged: {})
+        await model.refresh()
+        #expect(await model.setAPIKey(provider: "fixture", key: "synthetic-private-key") == "Saved, but selection has not been applied.")
+        fail = true
+        #expect(await model.setAPIKey(provider: "fixture", key: "synthetic-private-key") == "Choose the agent model first.")
+    }
+
     @Test func `lost connection retires sign-in even when captured cleanup cannot run`() async throws {
         var current = true
         var statusReads = 0

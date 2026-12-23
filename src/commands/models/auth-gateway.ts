@@ -1,20 +1,14 @@
 import { addAbortSignal } from "node:stream";
 import type { ModelsAuthSetApiKeyParams } from "../../../packages/gateway-protocol/src/schema/models-auth.js";
+import { formatRecoveryCommand } from "../../cli/command-format.js";
 import type { OwnerRequest } from "../../cli/local-state-owner.js";
-import { readConfigFileSnapshot } from "../../config/config.js";
-import {
-  createInvalidConfigError,
-  formatInvalidConfigDetails,
-} from "../../config/io.invalid-config.js";
 import type { ModelAuthStatusResult } from "../../gateway/server-methods/models-auth-status.types.js";
 import { registerSecretValueForRedaction } from "../../logging/secret-redaction-registry.js";
 import { ExitError } from "../../runtime.js";
 import { normalizeSecretInput } from "../../utils/normalize-secret-input.js";
 import { createClackPrompter } from "../../wizard/clack-prompter.js";
 import { WizardCancelledError } from "../../wizard/prompts.js";
-import { assertApiKeyPasteAllowed, needsApiKeyPastePreflight } from "./auth-api-key-input.js";
 import { normalizeManualAuthProvider, readPipedStdin } from "./auth-manual-input.js";
-import { resolveModelsTargetAgent } from "./shared.js";
 
 export async function preflightGatewayApiKeyPaste(
   opts: { provider?: string; agent?: string; profileId?: string },
@@ -25,39 +19,22 @@ export async function preflightGatewayApiKeyPaste(
     return;
   }
   const provider = normalizeManualAuthProvider(opts.provider ?? "");
-  const snapshot = await readConfigFileSnapshot({
-    observe: false,
-    isolateEnv: true,
-    skipPluginValidation: true,
-  });
-  signal.throwIfAborted();
-  if (!snapshot.valid) {
-    throw createInvalidConfigError(snapshot.path, formatInvalidConfigDetails(snapshot.issues));
-  }
-  const config = snapshot.runtimeConfig;
-  const target = {
-    config,
-    provider,
-    ...resolveModelsTargetAgent(config, opts.agent, { kind: "mutation" }),
-  };
-  if (!needsApiKeyPastePreflight(target)) {
-    return;
-  }
   const status = await requestOwner<ModelAuthStatusResult>("models.authStatus", {
-    agentId: target.agentId,
+    agentId: opts.agent,
   });
   signal.throwIfAborted();
   if (status.unavailable) {
     throw new Error(status.unavailable.message);
   }
-  const profiles = status.providers.flatMap((entry) => entry.profiles);
-  assertApiKeyPasteAllowed({
-    ...target,
-    profileIds: profiles
-      .filter((profile) => profile.source !== "external" && !profile.externallyManaged)
-      .map((profile) => profile.profileId),
-    reservedProfileIds: profiles.map((profile) => profile.profileId),
-  });
+  const refusal = status.providers.find((entry) => entry.provider === provider)?.apiKeyPasteRefusal;
+  if (refusal) {
+    throw new Error(
+      refusal
+        .split("\n")
+        .map((line) => formatRecoveryCommand(line))
+        .join("\n"),
+    );
+  }
 }
 
 export async function readGatewayApiKeyParams(

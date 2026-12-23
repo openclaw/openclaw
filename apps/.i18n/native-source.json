@@ -5387,7 +5387,6 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatModelSignIn.swift","kind":"ui-call","surface":"apple","id":"native.apple.6a3cc8c86d06c26c","source":"Open sign-in page"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatModelSignIn.swift","kind":"ui-call","surface":"apple","id":"native.apple.015be2a8dd3954a0","source":"Option"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatModelSignIn.swift","kind":"ui-call","surface":"apple","id":"native.apple.49cddeb3a7c08ae5","source":"Refresh"},
-    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatModelSignIn.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.c31ecf5b9aab44fe","source":"API key saved, but some provider settings couldn’t be updated."},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatModelSignIn.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.a7f8d575d3e4cd61","source":"API key saved."},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatModelSignIn.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.43fd41794a7334e9","source":"Account status is not ready. Refresh after setup finishes."},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatModelSignIn.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.1a65312aef821cab","source":"Cancellation is not confirmed. Check the connection and try Cancel again."},

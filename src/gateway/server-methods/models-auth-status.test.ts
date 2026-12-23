@@ -598,6 +598,55 @@ describe("models.authStatus", () => {
     expect(provider?.profiles[0]?.logoutSupported).toBeUndefined();
   });
 
+  it.each(["literal", "reference", "bound", "external"] as const)(
+    "provides applied private-key recovery for a %s binding",
+    async (kind) => {
+      const config: OpenClawConfig = {
+        agents: { entries: { main: {}, writer: { model: "openai/gpt-4o-mini" } } },
+        models: {
+          providers: {
+            openai: {
+              baseUrl: "https://example.test/v1",
+              models: [],
+              auth: "api-key",
+              apiKey:
+                kind === "reference"
+                  ? { source: "env", provider: "default", id: "SYNTHETIC_CONFIG_KEY" }
+                  : kind === "bound" || kind === "external"
+                    ? "openai:shared"
+                    : "synthetic-config-key",
+            },
+          },
+        },
+      };
+      mocks.getRuntimeConfig.mockReturnValue(config);
+      mocks.listAgentIds.mockReturnValue(["main", "writer"]);
+      setPreparedAuthStore({
+        version: 1,
+        profiles: {
+          "openai:shared": { type: "api_key", provider: "openai", key: "synthetic-shared-key" },
+          "openai:writer-private": {
+            type: "api_key",
+            provider: "openai",
+            key: "synthetic-reserved-key",
+          },
+        },
+        ...(kind === "external" ? { runtimeExternalProfileIds: ["openai:shared"] } : {}),
+      });
+      await useRealHealth();
+      const result = await readAuthStatus({ agentId: "writer" });
+      const provider = result.providers.find((entry) => entry.provider === "openai");
+      if (kind === "bound") {
+        expect(provider?.apiKeyPasteRefusal).toBeUndefined();
+      } else {
+        expect(provider?.apiKeyPasteRefusal).toContain("--profile-id 'openai:writer-private-2'");
+        expect(provider?.apiKeyPasteRefusal).toContain(
+          "openai/gpt-4o-mini@openai:writer-private-2",
+        );
+      }
+    },
+  );
+
   it("distinguishes key bindings for providers sharing an endpoint", async () => {
     const baseUrl = "https://example.com/v1";
     mocks.getRuntimeConfig.mockReturnValue({

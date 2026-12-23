@@ -3,10 +3,16 @@ import {
   findNormalizedProviderKey,
   normalizeProviderId,
 } from "@openclaw/model-catalog-core/provider-id";
+import { resolveMutableAgentEntry } from "../../agents/agent-scope-config.js";
+import {
+  resolveAgentModelFallbacksOverride,
+  setAgentEffectiveModelPrimary,
+} from "../../agents/agent-scope.js";
 import {
   ensureAuthProfileStoreWithoutExternalProfilesAsync,
   isProfileInCooldown,
   resolveAuthProfileOrder,
+  resolveExplicitAuthOrderSelection,
   resolvePersistedAuthProfileOwnerAgentDirAsync,
 } from "../../agents/auth-profiles.js";
 import {
@@ -24,6 +30,8 @@ import {
   resolveProviderConfigSecretInput,
   resolveProviderEntryApiKeyProfileReference,
 } from "../../agents/model-auth-provider-config.js";
+import { resolveConfiguredModelFallbacks } from "../../agents/model-selection-config.js";
+import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import { formatRecoveryCommand } from "../../cli/command-format.js";
 import {
   captureBillingRoutesBeforeAuthStoreWrite,
@@ -41,7 +49,12 @@ import { captureGatewayRootWorkAdmissionContinuationScope } from "../../process/
 import { AuthProfileCredentialPublicationPendingError } from "../../state/user-model-account-authority.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { normalizeSecretInput } from "../../utils/normalize-secret-input.js";
-import { assertApiKeyPasteAllowed } from "./auth-api-key-input.js";
+import {
+  apiKeyPasteRefusal,
+  apiKeySelectionCommands,
+  apiKeySelectionModel,
+  assertApiKeyPasteAllowed,
+} from "./auth-api-key-input.js";
 import {
   normalizeManualAuthProvider,
   validateOpenAICodexApiKeyInput,
@@ -54,6 +67,7 @@ export async function saveModelProviderApiKey(params: {
   provider: string;
   apiKey: string;
   profileId?: string;
+  refusePinnedKey?: true;
   agentId: string;
   agentDir: string;
   assertCurrent?: () => void;
@@ -127,12 +141,17 @@ export async function saveModelProviderApiKey(params: {
     configuredReference?.kind === "profile" || configuredReference?.kind === "profile-incompatible"
       ? configuredReference.profileId
       : undefined;
-  assertApiKeyPasteAllowed({
-    ...params,
-    config,
-    provider,
-    profileIds: Object.keys(store.profiles),
-  });
+  const target = { ...params, config, provider, profileIds: Object.keys(store.profiles) };
+  const pinned = apiKeyPasteRefusal(target);
+  const selectedModel = pinned ? apiKeySelectionModel(target) : undefined;
+  if (pinned && params.refusePinnedKey) {
+    assertApiKeyPasteAllowed(target);
+  }
+  if (pinned && !selectedModel) {
+    throw new Error(
+      `A shared key is set for ${JSON.stringify(provider)}. Nothing was saved. Choose a ${provider} model for ${JSON.stringify(params.agentId)}, then save its private key.`,
+    );
+  }
   const profileId =
     params.profileId ??
     configuredProfileId ??
@@ -230,6 +249,7 @@ export async function saveModelProviderApiKey(params: {
   );
   let configChanged = false;
   let modelAccess: string | undefined;
+  let selectionWarning: string | undefined;
   await updateConfig(
     (current) =>
       withCurrentCredentials(() => {
@@ -244,6 +264,14 @@ export async function saveModelProviderApiKey(params: {
         ) {
           throw new Error(
             "The provider connection changed during the key update. Reopen the connection and save the key again",
+          );
+        }
+        if (
+          selectedModel &&
+          apiKeySelectionModel({ ...target, config: current }) !== selectedModel
+        ) {
+          throw new Error(
+            "The agent model changed during the key update. Reopen Models before selecting the saved key.",
           );
         }
         let next = applyAuthProfileConfig(current, {
@@ -265,8 +293,45 @@ export async function saveModelProviderApiKey(params: {
           };
         }
         next = structuredClone(next);
+        if (selectedModel) {
+          const fallbacks = resolveConfiguredModelFallbacks({
+            cfg: current,
+            agentId: params.agentId,
+          });
+          const inherited =
+            resolveAgentModelFallbacksOverride(current, params.agentId) === undefined;
+          setAgentEffectiveModelPrimary(next, params.agentId, `${selectedModel}@${profileId}`, {
+            forceAgent: true,
+          });
+          const agent = resolveMutableAgentEntry(next, params.agentId);
+          if (agent && inherited && fallbacks.length > 0) {
+            agent.model = { primary: `${selectedModel}@${profileId}`, fallbacks };
+          }
+        }
         modelAccess = allowProviderModelsInConfig(next, params.agentId, provider);
         configChanged = !isDeepStrictEqual(current, next);
+        const { order } = resolveExplicitAuthOrderSelection({
+          storeOrder: store.order,
+          configuredOrder: next.auth?.order,
+          providerKey: provider,
+          providerAuthKey: resolveProviderIdForAuth(provider, { config: next }),
+        });
+        if (
+          !sharedWrite &&
+          !selectedModel &&
+          !configuredProfileId &&
+          order &&
+          !order.includes(profileId)
+        ) {
+          const commands = apiKeySelectionCommands(
+            { config: next, provider, agentId: params.agentId },
+            profileId,
+          );
+          selectionWarning = [
+            `API key saved, but the account order for ${JSON.stringify(provider)} leaves it out. To use it for ${JSON.stringify(params.agentId)}, run ${commands.length === 1 ? "this command:" : "these commands, choosing <provider/model> from the list:"}`,
+            ...commands,
+          ].join("\n\n");
+        }
         return next;
       }),
     undefined,
@@ -280,10 +345,11 @@ export async function saveModelProviderApiKey(params: {
       { cause: error },
     );
   });
-  const warning =
+  const applicationWarning =
     configChanged && !(application.claimed && (await application.result) === "applied")
       ? `API key saved, but the Gateway has not confirmed applying the provider settings. Run \`${formatRecoveryCommand("openclaw gateway restart")}\` to apply them.`
       : undefined;
+  const warning = [selectionWarning, applicationWarning].filter(Boolean).join("\n\n");
   return {
     profileId,
     ...(warning ? { warning } : {}),

@@ -17,10 +17,11 @@ const mocks = vi.hoisted(() => ({
     valid: true,
     runtimeConfig: { agents: { entries: { main: {} } } },
   })),
-  gateway: vi.fn(async (_opts: CallGatewayOptions): Promise<unknown> => ({
-    provider: "openai",
-    profileId: "openai:manual",
-  })),
+  gateway: vi.fn(async (opts: CallGatewayOptions): Promise<unknown> =>
+    opts.method === "models.authStatus"
+      ? { ts: 1, providers: [] }
+      : { provider: "openai", profileId: "openai:manual" },
+  ),
   readKey: vi.fn(async (opts?: { provider?: string; agent?: string; profileId?: string }) => ({
     provider: opts?.provider ?? "openai",
     apiKey: "synthetic-api-key",
@@ -299,7 +300,7 @@ it("delegates paste-api-key --profile-id to the live owner with profile-id capab
 
 it("delegates paste-api-key to the live owner without local credential admission", async () => {
   await runAuth("auth paste-api-key --provider openai");
-  expect(mocks.gateway.mock.calls[0]?.[0]).toMatchObject({
+  expect(mocks.gateway.mock.calls[1]?.[0]).toMatchObject({
     method: "models.authSetApiKey",
     params: {
       provider: "openai",
@@ -317,45 +318,20 @@ it("delegates paste-api-key to the live owner without local credential admission
   expectNoLocalAdmission();
 });
 
-it.each(["literal", "reference", "bound", "external", "unavailable"] as const)(
-  "preflights a private-agent %s key through the owner before input",
+it.each(["allowed", "refused", "unavailable"] as const)(
+  "uses the live owner’s %s decision before key input without reading saved config",
   async (kind) => {
-    mocks.readConfig.mockResolvedValueOnce({
-      valid: true,
-      runtimeConfig: {
-        agents: { entries: { main: {}, work: { model: "openai/gpt-4o-mini" } } },
-        models: {
-          providers: {
-            openai: {
-              baseUrl: "http://127.0.0.1:9/v1",
-              models: [],
-              auth: "api-key",
-              apiKey:
-                kind === "reference"
-                  ? { source: "env", provider: "default", id: "SYNTHETIC_CONFIG_KEY" }
-                  : kind === "bound" || kind === "external"
-                    ? "openai:shared"
-                    : "synthetic-config-key",
-            },
-          },
-        },
-      },
-    });
+    const refusal =
+      "This agent needs a private OpenAI key.\n\nopenclaw models list --agent work --provider openai";
+    vi.stubEnv("OPENCLAW_PROFILE", "default");
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
     mocks.gateway.mockResolvedValueOnce({
       ts: 1,
       providers: [
         {
           provider: "openai",
-          profiles: [
-            {
-              profileId: "openai:shared",
-              type: "api_key",
-              source: kind === "external" ? "external" : "saved",
-              ...(kind === "external" ? { externallyManaged: true } : { shared: true }),
-            },
-            { profileId: "openai:work-private", type: "api_key", source: "saved", shared: true },
-          ],
-          profileOrderLocked: "provider-config",
+          profiles: [],
+          ...(kind === "refused" ? { apiKeyPasteRefusal: refusal } : {}),
         },
       ],
       ...(kind === "unavailable"
@@ -367,7 +343,7 @@ it.each(["literal", "reference", "bound", "external", "unavailable"] as const)(
       throw new ExitError(code);
     });
     const run = runAuth("auth paste-api-key --provider openai --agent work");
-    if (kind === "bound") {
+    if (kind === "allowed") {
       await run;
       expect(mocks.readKey).toHaveBeenCalledOnce();
       expect(mocks.gateway.mock.calls[1]?.[0]).toMatchObject({
@@ -378,24 +354,13 @@ it.each(["literal", "reference", "bound", "external", "unavailable"] as const)(
       await expect(run).rejects.toMatchObject({ code: 1 });
       expect(mocks.readKey).not.toHaveBeenCalled();
       expect(mocks.gateway).toHaveBeenCalledTimes(1);
-      const output = error.mock.calls.flat().join("\n");
-      expect(output).toContain(
-        kind === "unavailable" ? "Authentication status unavailable" : 'shared key for "openai"',
+      expect(error.mock.calls.flat().join("\n")).toContain(
+        kind === "refused"
+          ? "openclaw --profile default models list --agent work --provider openai"
+          : "Authentication status unavailable",
       );
-      if (kind !== "unavailable") {
-        expect(output).toContain(
-          "--agent 'work' --provider 'openai' --profile-id 'openai:work-private-2'",
-        );
-        expect(output).toContain(
-          "'agents.entries.work.model.primary' 'openai/gpt-4o-mini@openai:work-private-2'",
-        );
-      }
     }
-    expect(mocks.readConfig).toHaveBeenCalledWith({
-      observe: false,
-      isolateEnv: true,
-      skipPluginValidation: true,
-    });
+    expect(mocks.readConfig).not.toHaveBeenCalled();
     expect(mocks.gateway.mock.calls[0]?.[0]).toMatchObject({
       method: "models.authStatus",
       params: { agentId: "work" },
@@ -411,6 +376,7 @@ it.each(["literal", "reference", "bound", "external", "unavailable"] as const)(
 it("prints the live owner's billing-route notices once beside its profile line", async () => {
   const notice =
     "Billing route changed for agents.entries.main.model.primary (agent main): openai/gpt via subscription/OAuth profile openai:account -> openai/gpt via metered API-key profile openai:manual.";
+  mocks.gateway.mockResolvedValueOnce({ ts: 1, providers: [] });
   mocks.gateway.mockResolvedValueOnce({
     provider: "openai",
     profileId: "openai:manual",
@@ -499,7 +465,9 @@ it.each([
     (input ? mocks.readKey : mocks.gateway).mockRejectedValueOnce(error);
     await expect(runAuth("auth paste-api-key --provider openai")).rejects.toMatchObject(expected);
     if (input) {
-      expect(mocks.gateway).not.toHaveBeenCalled();
+      expect(mocks.gateway.mock.calls.map(([options]) => options.method)).toEqual([
+        "models.authStatus",
+      ]);
     }
     expectNoLocalAdmission();
   },

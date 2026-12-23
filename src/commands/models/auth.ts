@@ -477,6 +477,7 @@ async function pasteManualAuthCredential(
     ({ profileId, warning, modelAccess } = await saveModelProviderApiKey({
       provider,
       apiKey: input,
+      refusePinnedKey: true,
       agentId,
       agentDir,
       profileId: normalizeOptionalString(opts.profileId),

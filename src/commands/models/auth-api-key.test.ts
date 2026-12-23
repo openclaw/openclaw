@@ -304,12 +304,19 @@ it.each([
     auth: { profiles: { "sample:plan": signIn }, ...(order ? { order } : {}) },
   });
 
-  await save();
+  const saved = await save();
 
   expect((await readConfig()).auth).toEqual({
     profiles: { "sample:plan": signIn, "sample:manual": profileConfig },
     ...(order ? { order } : {}),
   });
+  if (order) {
+    expect(saved.warning).toContain("account order");
+    expect(saved.warning).toContain("--agent 'writer' --provider 'sample'");
+    expect(saved.warning).toContain("'<provider/model>@sample:manual'");
+  } else {
+    expect(saved.warning).not.toContain("account order");
+  }
 });
 
 it.each(["unconfigured", "bound", "ordered"] as const)(
@@ -369,6 +376,11 @@ it.each(["inline", "reference"] as const)(
         ? "shared-config-key"
         : { source: "env" as const, provider: "default", id: "SAMPLE_CONFIG_KEY" };
     writeConfig({
+      agents: {
+        ownership: "explicit",
+        defaults: { model: { primary: "other/model", fallbacks: ["other/backup"] } },
+        entries: { main: {}, writer: {} },
+      },
       models: { providers: { sample: { ...connection, auth: "api-key", apiKey } } },
     });
     const before = configBytes();
@@ -377,15 +389,27 @@ it.each(["inline", "reference"] as const)(
 
     vi.stubEnv("OPENCLAW_PROFILE", "default");
     vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
-    const refused = save();
+    const refused = save("synthetic-private-key", undefined, { refusePinnedKey: true });
     await expect(refused).rejects.toThrow('shared key for "sample"');
     await expect(refused).rejects.toThrow(
       "openclaw --profile default models list --agent 'writer' --provider 'sample' --plain",
     );
-    await expect(refused).rejects.toThrow("'<provider/model>@sample:writer-private'");
+    const selectionBatch = JSON.stringify([
+      {
+        path: "agents.entries.writer.model.primary",
+        value: "<provider/model>@sample:writer-private",
+      },
+      { path: "agents.entries.writer.model.fallbacks", value: ["other/backup"] },
+    ]);
+    await expect(refused).rejects.toThrow(
+      `openclaw --profile default config set --batch-json '${selectionBatch}'`,
+    );
 
     expect(configBytes()).toBe(before);
     expect(profiles(null)).toEqual(shared);
+    expect(profiles()).toEqual(local);
+    await expect(save("synthetic-private-key")).rejects.toThrow("Choose a sample model");
+    expect(configBytes()).toBe(before);
     expect(profiles()).toEqual(local);
     if (kind === "inline") {
       await expect(
@@ -396,6 +420,43 @@ it.each(["inline", "reference"] as const)(
         }),
       ).resolves.toMatchObject({ apiKey: "shared-config-key" });
     }
+    const config = await readConfig();
+    if (kind === "inline") {
+      config.agents!.entries!.writer!.model = {
+        primary: "sample/model-a",
+        fallbacks: ["other/backup"],
+      };
+    } else {
+      config.agents!.defaults!.model = { primary: "sample/model-a", fallbacks: ["other/backup"] };
+    }
+    writeConfig(config);
+    expect(resolveAgentModelFallbacksOverride(await readConfig(), "writer")).toEqual(
+      kind === "inline" ? ["other/backup"] : undefined,
+    );
+    const result = await save("synthetic-private-key");
+    const selectedConfig = await readConfig();
+    expect(selectedConfig.models).toEqual(config.models);
+    expect(selectedConfig.agents?.defaults).toEqual(config.agents?.defaults);
+    expect(selectedConfig.agents?.entries?.main).toEqual(config.agents?.entries?.main);
+    expect(resolveAgentModelFallbacksOverride(selectedConfig, "writer")).toEqual(["other/backup"]);
+    expect(profiles(null)).toEqual(shared);
+    const selection = await resolveSessionAuthSelection({
+      cfg: selectedConfig,
+      provider: "sample",
+      modelId: "model-a",
+      agentId: "writer",
+      agentDir: agentDir("writer"),
+      isNewSession: true,
+    });
+    expect(selection?.profileId).toBe(result.profileId);
+    await expect(
+      resolveApiKeyForProviderCore({
+        cfg: selectedConfig,
+        provider: "sample",
+        agentDir: agentDir("writer"),
+        profileId: selection?.profileId,
+      }),
+    ).resolves.toMatchObject({ apiKey: "synthetic-private-key" });
   },
 );
 

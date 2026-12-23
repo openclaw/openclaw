@@ -415,12 +415,12 @@ final class ChatModelSignInModel {
                 self.onSignedIn?(provider)
                 await self.onAuthChanged()
             }
-            let saved = receipt.warning?.trimmedNonEmpty != nil
-                ? String(localized: "API key saved, but some provider settings couldn’t be updated.")
-                : String(localized: "API key saved.")
+            let saved = receipt.warning?.trimmedNonEmpty ?? String(localized: "API key saved.")
             // Billing-route notices come from the Gateway and describe a successful save.
             let notices = (receipt.billingRouteWarnings ?? []).compactMap(\.trimmedNonEmpty)
             return ([saved] + notices).joined(separator: "\n")
+        } catch let error as GatewayResponseError {
+            return error.message
         } catch {
             return String(localized: "Couldn’t confirm whether the API key was saved. Refresh before trying again.")
         }

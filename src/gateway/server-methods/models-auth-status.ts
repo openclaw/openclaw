@@ -40,6 +40,7 @@ import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js"
 import { resolveProviderDisplayName } from "../../agents/provider-display-name.js";
 import { signInNeedsApiKeyForVoice } from "../../agents/voice-sign-in-policy.js";
 import { formatRecoveryCommand } from "../../cli/command-format.js";
+import { apiKeyPasteRefusal } from "../../commands/models/auth-api-key-input.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { resolveUsageProviderId } from "../../infra/provider-usage.shared.js";
@@ -359,6 +360,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         provider,
         apiKey: params.apiKey,
         ...(requestedProfileId ? { profileId: requestedProfileId } : {}),
+        ...(expectedOwnerId !== undefined ? { refusePinnedKey: true } : {}),
         agentId: scope.agentId,
         agentDir: scope.agentDir,
         assertCurrent,
@@ -848,6 +850,20 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         usageRefreshAt,
       };
       if (includeProfileIdentity) {
+        const profileIds = Object.keys(store.profiles).filter((id) => !externalProfileIds.has(id));
+        for (const entry of providers) {
+          const refusal = apiKeyPasteRefusal({
+            config: cfg,
+            provider: entry.provider,
+            agentId,
+            agentDir,
+            profileIds,
+            reservedProfileIds: Object.keys(store.profiles),
+          });
+          if (refusal) {
+            entry.apiKeyPasteRefusal = refusal;
+          }
+        }
         result.sharedApiKeyProviders = sharedStore
           ? "all"
           : Object.keys(cfg.models?.providers ?? {}).map(normalizeProviderId);
