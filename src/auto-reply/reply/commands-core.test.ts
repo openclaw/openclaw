@@ -44,6 +44,7 @@ describe("emitResetCommandHooks", () => {
     cfg: HandleCommandsParams["cfg"] = {
       agents: { entries: { main: {} } },
     },
+    privateSession?: true,
   ) {
     const command = {
       surface: "discord",
@@ -62,6 +63,7 @@ describe("emitResetCommandHooks", () => {
       sessionKey,
       previousSessionEntry: {
         sessionId: "prev-session",
+        privateSession,
       } as HandleCommandsParams["previousSessionEntry"],
       storePath: "/tmp/openclaw-agent.sqlite",
       workspaceDir: "/tmp/openclaw-workspace",
@@ -83,6 +85,12 @@ describe("emitResetCommandHooks", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("tells before_reset when the session is private", async () => {
+    expect(await runBeforeResetContext("agent:main:private:x", undefined, true)).toMatchObject({
+      privateSession: true,
+    });
   });
 
   it("uses the configured default when the reset hook has no session key", async () => {

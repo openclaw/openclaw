@@ -4,6 +4,7 @@ import { root as fsRoot, FsSafeError } from "../infra/fs-safe.js";
 import { createFsAccessError } from "./agent-tools.read.operations.js";
 import { writeHostFile, type HostFileMutationPreparer } from "./host-file-write.js";
 import { toRelativeWorkspacePath } from "./path-policy.js";
+import type { FileWriteGuard } from "./private-memory-write.js";
 import { expandOsHomePrefix } from "./sessions/tools/path-utils.js";
 import {
   prepareWorkspaceToolRoot,
@@ -19,6 +20,7 @@ export type HostWorkspaceMutationOptions = {
   strictWorkspaceRoot?: boolean;
   abortSignal?: AbortSignal;
   prepareHostFileMutation?: HostFileMutationPreparer;
+  fileWriteGuard?: FileWriteGuard;
 };
 
 function resolveHostPath(filePath: string): string {

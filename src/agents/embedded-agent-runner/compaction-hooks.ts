@@ -170,6 +170,7 @@ type CompactionHookParams = {
   sessionAgentId: string;
   workspaceDir: string;
   messageProvider?: string;
+  privateSession?: boolean;
   assertActive?: () => void;
   onHookMessages?: CompactEmbeddedAgentSessionParams["onCompactionHookMessages"];
 } & (
@@ -246,6 +247,7 @@ export async function runCompactionHooks(params: CompactionHookParams): Promise<
         sessionKey: params.sessionKey,
         workspaceDir: params.workspaceDir,
         messageProvider: params.messageProvider,
+        ...(params.privateSession ? { privateSession: true } : {}),
       };
       if (params.phase === "before") {
         await params.hookRunner.runBeforeCompaction?.(

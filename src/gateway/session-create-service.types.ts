@@ -142,6 +142,7 @@ export type CreateGatewaySessionParams = {
   pendingProjectGitUrl?: string;
   pendingWorktree?: InternalSessionEntry["pendingWorktree"];
   incognito?: boolean;
+  privateSession?: true;
   visibility?: SessionVisibility;
   defaultVisibility?: SessionVisibility;
   catalogTarget?: TrustedCatalogSessionTarget;

@@ -489,6 +489,7 @@ every agent on the Gateway, including other people's transcripts.
 - `agent` does not include children owned by another agent.
 - An agent's `tools.agentToAgent.send` list allows sending only, not reading.
 - Incognito sessions are hidden from all session tools.
+- A [private session](/concepts/private-sessions) is hidden from every session except itself and the subagents it started.
 
 A sandboxed session can reach only the sessions it spawned. There is one exception. When a
 signed-in person who is not the owner or an admin asks from a **Draft** session, the

@@ -514,7 +514,9 @@ export async function runSessionSideFork(
           ...hostAttempt
         } = params;
         const toolCalls =
-          params.readOnly || (params.tools.length === 0 && !params.optionalTools?.length)
+          params.readOnly ||
+          params.sessionEntry.privateSession ||
+          (params.tools.length === 0 && !params.optionalTools?.length)
             ? ("deny" as const)
             : undefined;
         const host = createAgentHarnessHostCapabilities({

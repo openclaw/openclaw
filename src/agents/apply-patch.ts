@@ -92,6 +92,7 @@ export function createApplyPatchTool(
     containmentSource?: ApplyPatchContainmentSource;
     abortSignal?: AbortSignal;
     prepareHostFileMutation?: ApplyPatchFileOptions["prepareHostFileMutation"];
+    fileWriteGuard?: ApplyPatchFileOptions["fileWriteGuard"];
   } = {},
 ): AgentTool<typeof applyPatchSchema, ApplyPatchToolDetails> {
   const cwd = options.cwd ?? process.cwd();
@@ -127,6 +128,7 @@ export function createApplyPatchTool(
           workspaceOnly,
           strictWorkspaceRoot: options.strictWorkspaceRoot,
           prepareHostFileMutation: options.prepareHostFileMutation,
+          fileWriteGuard: options.fileWriteGuard,
           signal: executionSignal,
         });
       } catch (error) {

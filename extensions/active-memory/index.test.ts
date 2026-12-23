@@ -2734,6 +2734,28 @@ describe("active-memory plugin", () => {
     ).rejects.toMatchObject({ code: "ENOENT" });
   });
 
+  it("marks private session recall helpers private and never exports their transcripts", async () => {
+    registerPluginConfig({ persistTranscripts: true, mode: "always" });
+    const sessionKey = "agent:main:private:recall";
+    hoisted.sessionStore[sessionKey] = {
+      sessionId: "private-parent",
+      updatedAt: 0,
+      privateSession: true,
+    };
+
+    await runRecall(sessionKey);
+
+    expect(hoisted.prepareSessionEntryPatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionKey: lastRecallSessionKey(),
+        fallbackEntry: expect.objectContaining({ privateSession: true }),
+      }),
+    );
+    await expect(
+      fs.stat(path.join(stateDir, "plugins", "active-memory", "transcripts")),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("caps the active-memory cache size and evicts the oldest entries", () => {
     vi.useFakeTimers();
     const key = (index: number) => `cache-cap-${index}`;

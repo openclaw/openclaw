@@ -382,6 +382,7 @@ export async function persistAgentSessionPhase(
         storePath: params.storePath,
         sessionFile: undefined,
         agentId: params.sessionAgentId,
+        privateSession: params.entry?.privateSession,
         workspaceDir: params.entry?.spawnedWorkspaceDir,
         reason:
           freshness?.staleReason ??
@@ -415,6 +416,7 @@ export async function persistAgentSessionPhase(
       storePath: params.storePath,
       sessionFile: undefined,
       agentId: params.sessionAgentId,
+      privateSession: sessionEntry?.privateSession,
     });
   }
   if (isDeliveryDenied(sessionEntry)) {

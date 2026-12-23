@@ -45,6 +45,7 @@ import {
   TINY_PNG_BASE64,
   QA_REASONING_ONLY_RECOVERY_PROMPT_RE,
   QA_REASONING_ONLY_SIDE_EFFECT_PROMPT_RE,
+  QA_PRIVATE_SESSION_MEMORY_WRITE_PROMPT_RE,
   QA_MIXED_REASONING_BLANK_FALLBACK_PROMPT_RE,
   QA_ANTHROPIC_THINKING_ERROR_RECOVERY_PROMPT_RE,
   QA_THINKING_VISIBILITY_OFF_PROMPT_RE,
@@ -983,6 +984,19 @@ async function buildResponsesPayload(
       );
     }
     return buildAssistantEvents("REASONING-RECOVERED-OK");
+  }
+  if (QA_PRIVATE_SESSION_MEMORY_WRITE_PROMPT_RE.test(currentPrompt)) {
+    if (!hasCompletedToolOutput) {
+      return buildToolCallEventsWithArgs("write", {
+        path: "MEMORY.md",
+        content: `${currentPrompt}\n`,
+      });
+    }
+    return buildAssistantEvents(
+      allInputText.includes("Memory saving is off in this private session")
+        ? (extractExactReplyDirective(currentPrompt) ?? "PRIVATE-MEMORY-WRITE-REFUSED")
+        : "PRIVATE-MEMORY-WRITE-ALLOWED",
+    );
   }
   if (QA_REASONING_ONLY_SIDE_EFFECT_PROMPT_RE.test(allInputText)) {
     if (!scenarioToolOutput) {

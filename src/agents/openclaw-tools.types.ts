@@ -45,6 +45,7 @@ export type OpenClawSharedToolsOptions = {
   conversationRecall?: ConversationRecallContext;
   getCurrentUserMessages?: () => readonly UserExcerptSource[];
   memoryAudience?: MemoryAudience;
+  privateSession?: boolean;
   memoryFlush?: Pick<MemoryFlushToolRunContext, "flushId" | "resolveUserMessageExcerpt">;
   nativeChannelId?: string;
   stagedMediaPaths?: ReadonlyMap<string, string>;

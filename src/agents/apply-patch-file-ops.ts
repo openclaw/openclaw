@@ -12,6 +12,7 @@ import {
   type HostFileMutationPreparer,
 } from "./host-file-write.js";
 import { toRelativeSandboxPath } from "./path-policy.js";
+import { type FileWriteGuard, withFileWriteGuard } from "./private-memory-write.js";
 import { isPathBoundaryEscapeError, markHostRootEscape } from "./sandbox-paths.js";
 import type { SandboxFsBridge } from "./sandbox/fs-bridge.js";
 import { mutateWorkspaceToolFile, prepareWorkspaceToolRoot } from "./workspace-file-ops.js";
@@ -34,6 +35,7 @@ export type ApplyPatchFileOptions = {
   workspaceOnly?: boolean;
   strictWorkspaceRoot?: boolean;
   prepareHostFileMutation?: HostFileMutationPreparer;
+  fileWriteGuard?: FileWriteGuard;
 };
 
 type PatchCreateOutcome = "created" | "exists";
@@ -67,6 +69,21 @@ export async function createPatchTarget(params: {
 }
 
 export async function resolvePatchFileOps(options: ApplyPatchFileOptions): Promise<PatchFileOps> {
+  const operations = await createPatchFileOps(options);
+  const guard = options.fileWriteGuard;
+  if (!guard) {
+    return operations;
+  }
+  return {
+    ...withFileWriteGuard(operations, guard),
+    createFileExclusive: async (filePath, content) => {
+      await guard(filePath);
+      return await operations.createFileExclusive(filePath, content);
+    },
+  };
+}
+
+async function createPatchFileOps(options: ApplyPatchFileOptions): Promise<PatchFileOps> {
   if (options.sandbox) {
     const { root, bridge } = options.sandbox;
     return {

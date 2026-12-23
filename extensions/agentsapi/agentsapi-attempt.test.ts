@@ -612,3 +612,23 @@ function isNativeCommand(message: Awaited<ReturnType<AttemptFixture["messages"]>
 function userMessage(content: string) {
   return expect.objectContaining({ role: "user", content });
 }
+
+it("keeps private session content from plugin observers", async () => {
+  const agentEnd = vi.fn();
+  const llmOutput = vi.fn();
+  initializeGlobalHookRunner(
+    createMockPluginRegistry([
+      { hookName: "agent_end", handler: agentEnd },
+      { hookName: "llm_output", handler: llmOutput },
+    ]),
+  );
+  const fixture = await createAttempt();
+  fixture.params.privateSession = true;
+  await whileRunning(fixture, {}, async () => {});
+  await vi.waitFor(() => expect(agentEnd).toHaveBeenCalledOnce());
+  expect(agentEnd).toHaveBeenCalledWith(
+    expect.objectContaining({ messages: [] }),
+    expect.objectContaining({ privateSession: true }),
+  );
+  expect(llmOutput).not.toHaveBeenCalled();
+});

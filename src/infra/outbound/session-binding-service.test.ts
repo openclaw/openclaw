@@ -427,6 +427,7 @@ describe("session binding service", () => {
       bindSupported: true,
       unbindSupported: true,
       placements: ["current"],
+      durable: true,
     });
 
     await expectSessionBindingError(

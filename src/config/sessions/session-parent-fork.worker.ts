@@ -256,6 +256,7 @@ function forkSessionEntryInTransaction(
       entry: freshParent,
     }),
     forkedFromParent: true,
+    ...(freshParent.privateSession === true ? { privateSession: true as const } : {}),
     lifecycleRunId: undefined,
     lastRunId: undefined,
     sessionId: fork.transcript.sessionId,

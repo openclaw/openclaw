@@ -3,8 +3,14 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { MemoryProviderHandle } from "./memory-provider-runtime-types.js";
 
 export type MemoryAudience =
-  | { kind: "owner-private"; agentId: string }
-  | { kind: "conversation"; agentId: string; sessionKey: string; sessionId: string };
+  | { kind: "owner-private"; agentId: string; privateSession?: true }
+  | {
+      kind: "conversation";
+      agentId: string;
+      sessionKey: string;
+      sessionId: string;
+      privateSession?: true;
+    };
 
 export type MemoryCallerAuthority =
   | { kind: "operator"; scopes: readonly string[]; connId?: string }

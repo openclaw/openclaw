@@ -414,6 +414,7 @@ export function createSessionStatusTool(opts?: {
           const visibleSession = await resolveVisibleSessionReference({
             action: "status",
             resolvedSession,
+            cfg,
             requesterSessionKey: effectiveRequesterKey,
             requesterAgentId,
             restrictToSpawned: opts?.sandboxed === true,

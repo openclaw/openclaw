@@ -5,6 +5,7 @@ import {
   validateUsersPersonalFileSetParams,
   type UsersPersonalFileGetResult,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { PRIVATE_SESSION_MEMORY_WRITE_REFUSAL } from "../../plugins/memory-audience.js";
 import { assertAdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import { stringEnum } from "../schema/string-enum.js";
 import type { AnyAgentTool } from "./common.js";
@@ -24,7 +25,10 @@ const PersonalInstructionsSchema = Type.Object(
   { additionalProperties: false },
 );
 
-export function createPersonalInstructionsTool(agentId: string): AnyAgentTool {
+export function createPersonalInstructionsTool(
+  agentId: string,
+  privateSession = false,
+): AnyAgentTool {
   return {
     name: "personal_instructions",
     label: "Personal Instructions",
@@ -49,6 +53,12 @@ export function createPersonalInstructionsTool(agentId: string): AnyAgentTool {
           : validateUsersPersonalFileSetParams(params))
       ) {
         throw new ToolInputError("Use get, or set with content and the hash returned by get.");
+      }
+      if (action === "set" && privateSession) {
+        return jsonResult({
+          status: "blocked",
+          message: PRIVATE_SESSION_MEMORY_WRITE_REFUSAL,
+        });
       }
       const caller = getGatewayToolCallerIdentity();
       const authority = caller?.operatorAuthority;

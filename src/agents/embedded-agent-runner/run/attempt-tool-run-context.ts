@@ -4,6 +4,7 @@ import {
   freezeDiagnosticTraceContext,
   type DiagnosticTraceContext,
 } from "../../../infra/diagnostic-trace-context.js";
+import { isPrivateMemoryRun } from "../../../plugins/memory-audience.js";
 import { getCurrentSessionControllerOwner } from "../../../sessions/session-controller.context.js";
 import { readRunOperatorAuthority } from "../../admitted-run-context.js";
 import type { EmbeddedRunTrigger } from "../../run-trigger.js";
@@ -42,6 +43,8 @@ type AttemptToolRunFacts = Pick<
   | "conversationId"
   | "scheduledToolPolicy"
   | "approvalReviewerDeviceId"
+  | "memoryAudience"
+  | "privateSession"
   | "currentChannelId"
   | "currentMessagingTarget"
   | "currentThreadTs"
@@ -117,6 +120,7 @@ export function buildEmbeddedAttemptToolRunContext(
     scheduledToolPolicy: params.scheduledToolPolicy,
     pluginExecutionAuthority: readRunOperatorAuthority(params),
     approvalReviewerDeviceId: params.approvalReviewerDeviceId,
+    privateSession: isPrivateMemoryRun(params),
     currentChannelId: params.currentChannelId,
     currentMessagingTarget: params.currentMessagingTarget,
     currentThreadTs: params.currentThreadTs,

@@ -349,6 +349,27 @@ describe("runCliAgent before_agent_reply seam", () => {
     },
   );
 
+  it.each([
+    ["its session entry", { privateSession: true }, {}, true],
+    ["the dispatching run", {}, { privateSession: true }, true],
+    ["neither", {}, {}, undefined],
+  ] as const)(
+    "tells before_agent_reply the session is private from %s",
+    async (_source, entry, run, expected) => {
+      hasHooksMock.mockImplementation((hookName) => hookName === "before_agent_reply");
+      replyMock.mockResolvedValue({ handled: true, reply: { text: "hook result" } });
+
+      await runCliAgent({
+        trigger: "user",
+        sessionEntry: { sessionId: runParams.sessionId, updatedAt: 1, ...entry },
+        ...run,
+      });
+
+      expect(replyMock).toHaveBeenCalledOnce();
+      expect(replyMock.mock.calls[0]?.[1]?.privateSession).toBe(expected);
+    },
+  );
+
   it("attributes terminal run and harness spans to the resolved execution owner", async () => {
     const runId = "run-owner-attribution";
     const events: DiagnosticEventPayload[] = [];

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { isPrivateOrIncognitoEntry } from "../config/sessions/private-session.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
@@ -55,7 +56,7 @@ export function createMentionInputRecorder(params: {
     if (
       !resolved ||
       resolved.entry.sessionId !== input.sessionId ||
-      resolved.entry.incognito === true ||
+      isPrivateOrIncognitoEntry(resolved.entry) ||
       isIncognitoSessionKey(resolved.canonicalKey)
     ) {
       log.debug("Skipped mention delivery because its committed session changed.");

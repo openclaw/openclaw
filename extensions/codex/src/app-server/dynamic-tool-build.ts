@@ -528,6 +528,8 @@ export function shouldEnableCodexAppServerHostedWebSearchSurface(
     params.requireWorkspaceOnly === true ||
     params.pluginHarnessToolPolicyRestricted === true ||
     isCodexMemoryFlushRun(params) ||
+    params.privateSession === true ||
+    params.memoryAudience?.privateSession === true ||
     params.oneShotCliRun === true
   ) {
     return false;

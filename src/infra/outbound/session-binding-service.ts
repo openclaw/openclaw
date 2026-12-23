@@ -117,6 +117,7 @@ function resolveAdapterCapabilities(
     bindSupported,
     unbindSupported: adapter.capabilities?.unbindSupported ?? Boolean(adapter.unbind),
     placements: bindSupported ? resolveAdapterPlacements(adapter) : [],
+    ...(adapter.capabilities?.durable ? { durable: true as const } : {}),
   };
 }
 

@@ -375,6 +375,7 @@ function prepareStream(
     runId: attempt.runId,
     sessionId: attempt.sessionId,
     sessionKey: attempt.sessionKey,
+    privateSession: attempt.privateSession,
     lifecycleGeneration: attempt.lifecycleGeneration,
     initialReplayState: attempt.initialReplayState,
     assistantErrorTranscript: attempt.assistantErrorTranscript,

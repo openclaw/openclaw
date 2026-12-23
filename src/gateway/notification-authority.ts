@@ -1,5 +1,8 @@
 import { buildControlUiSessionPath } from "@openclaw/session-url-contract";
-import type { NotificationSessionScope } from "../../packages/gateway-protocol/src/schema/push.js";
+import type {
+  NotificationSessionScope,
+  WebPushDetailLevel,
+} from "../../packages/gateway-protocol/src/schema/push.js";
 import { resolveAgentIdentity } from "../agents/identity.js";
 import { sessionCreatorProfileId } from "../config/sessions/session-entry-provenance.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -26,6 +29,19 @@ export type NotificationAuthoritySnapshot = {
   cfg: OpenClawConfig;
   sessions: Map<string, PreparedSessionMutationFacts>;
 };
+
+export function resolveNotificationDetailLevel(
+  intent: Pick<NotificationIntent, "sessionKeys">,
+  snapshot: NotificationAuthoritySnapshot,
+  detailLevel: WebPushDetailLevel,
+): WebPushDetailLevel {
+  return detailLevel === "detailed" &&
+    intent.sessionKeys.some(
+      (sessionKey) => snapshot.sessions.get(sessionKey)?.target?.entry.privateSession === true,
+    )
+    ? "identified"
+    : detailLevel;
+}
 
 export type NotificationSessionFacts = {
   read: (cfg: OpenClawConfig) => Map<string, PreparedSessionMutationFacts>;

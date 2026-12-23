@@ -2,6 +2,11 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../plugins/hook-runner-global.js";
+import { createMockPluginRegistry } from "../plugins/hooks.test-fixtures.js";
 import { listSessionStateEventsSince } from "../sessions/session-state-events.js";
 import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
@@ -202,4 +207,27 @@ describe("compaction handlers", () => {
       );
     },
   );
+});
+
+it("tells compaction hooks when the session is private", async () => {
+  const before = vi.fn();
+  const after = vi.fn();
+  initializeGlobalHookRunner(
+    createMockPluginRegistry([
+      { hookName: "before_compaction", handler: before },
+      { hookName: "after_compaction", handler: after },
+    ]),
+  );
+  try {
+    const ctx = createCompactionContext([assistant()]);
+    Object.assign(ctx.params, { privateSession: true });
+    handleCompactionStart(ctx, { type: "compaction_start", reason: "threshold" });
+    void handleCompactionEnd(ctx, endEvent());
+    await vi.waitFor(() => expect(after).toHaveBeenCalledOnce());
+    for (const hook of [before, after]) {
+      expect(hook.mock.calls[0]?.[1]).toMatchObject({ privateSession: true });
+    }
+  } finally {
+    resetGlobalHookRunner();
+  }
 });

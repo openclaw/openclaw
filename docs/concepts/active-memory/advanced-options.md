@@ -72,5 +72,5 @@ quickly on busy sessions, especially in `full` query mode. Turn the setting off
 when you finish debugging.
 </Warning>
 
-Incognito conversations never save transcripts, even with `persistTranscripts`
-on.
+Incognito conversations and [private sessions](/concepts/private-sessions) never
+save transcripts, even with `persistTranscripts` on.

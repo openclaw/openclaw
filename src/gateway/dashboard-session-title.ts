@@ -543,7 +543,11 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
 
   const run = async (markStarted: (started?: boolean) => void) => {
     const entry = await readSessionEntryReadOnlyInWorker(scope, assertMemoryCurrent);
-    if (entry?.sessionId !== params.sessionId || hasExplicitSessionName(entry)) {
+    if (
+      entry?.sessionId !== params.sessionId ||
+      entry.privateSession === true ||
+      hasExplicitSessionName(entry)
+    ) {
       return false;
     }
     const deferred = Boolean(params.openingReply);

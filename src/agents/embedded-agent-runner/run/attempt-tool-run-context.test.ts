@@ -116,3 +116,10 @@ it("captures host-owned audio for the matching turn without lending it to detach
     operation.complete();
   }
 });
+
+it.each([
+  ["the run", { privateSession: true as const }, true],
+  ["neither", {}, false],
+])("carries the private session fact from %s", (_source, facts, expected) => {
+  expect(buildEmbeddedAttemptToolRunContext(facts).privateSession).toBe(expected);
+});

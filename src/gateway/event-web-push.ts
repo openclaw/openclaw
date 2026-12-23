@@ -27,6 +27,7 @@ import {
   isNotificationSessionInScope,
   currentNotificationRecipientProfileId,
   readNotificationAgentName,
+  resolveNotificationDetailLevel,
   resolveNotificationPath,
   type NotificationAuthoritySnapshot,
 } from "./notification-authority.js";
@@ -209,7 +210,14 @@ export function createWebPushNotificationDestination(
                   };
                 }
                 recipients.push({
-                  preferences,
+                  preferences: {
+                    ...preferences,
+                    detailLevel: resolveNotificationDetailLevel(
+                      intent,
+                      authority,
+                      preferences.detailLevel,
+                    ),
+                  },
                   sessionLabel: sessionLabel?.value,
                   subscription: target.subscription,
                   viaOpenClawId: Boolean(target.principal),

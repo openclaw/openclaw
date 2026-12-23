@@ -58,10 +58,23 @@ vi.mock("../state/user-preferences.js", async (importOriginal) => ({
 }));
 
 // mock-isolation: Approval routing uses synthetic session facts without opening session stores.
+let approvalSessionPrivate = false;
 vi.mock("./session-sharing-preparation.js", () => ({
-  prepareSessionMutationFacts: async () => ({
+  prepareSessionMutationFacts: async ({ sessionKey }: { sessionKey: string }) => ({
     prepareRead: () => undefined,
-    readCurrent: () => ({ target: null, membership: new Set<string>() }),
+    readCurrent: () => ({
+      target: approvalSessionPrivate
+        ? {
+            agentId: "main",
+            canonicalKey: sessionKey,
+            storeKey: sessionKey,
+            storeKeys: [sessionKey],
+            storePath: "/sessions/main.sqlite",
+            entry: { sessionId: "private", updatedAt: 1, privateSession: true },
+          }
+        : null,
+      membership: new Set<string>(),
+    }),
     release: () => {},
   }),
 }));
@@ -174,6 +187,7 @@ type DeliveryPreparation = Parameters<
 >[0];
 
 beforeEach(() => {
+  approvalSessionPrivate = false;
   vi.clearAllMocks();
   vi.useRealTimers();
   mocks.pairings.mockReturnValue({ pending: [], paired: [] });
@@ -247,6 +261,26 @@ it.each(["identified", "private"] as const)(
         expect(call.payload).not.toHaveProperty("icon");
       }
     }
+  },
+);
+
+it.each([false, true])(
+  "leaves the command out of a Detailed approval from a private session: %s",
+  async (privateSession) => {
+    approvalSessionPrivate = privateSession;
+    const subscription = boundSubscription("detail-device", null, { detailLevel: "detailed" });
+    bindSubscriptions(subscription);
+    mocks.send.mockResolvedValue([success(subscription)]);
+    const record = createRecord("exec:private-detail", {
+      command: "echo private-detail",
+      agentId: "main",
+      sessionKey: "agent:main:private:one",
+    });
+
+    expect(await (await createDelivery()).handleRequested(record)).toBe(true);
+
+    const body: string = mocks.send.mock.calls[0]?.[0].payload.body;
+    expect(body.includes("echo private-detail")).toBe(!privateSession);
   },
 );
 

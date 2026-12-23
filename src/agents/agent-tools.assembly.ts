@@ -3,6 +3,7 @@ import { createRuntimeConfigReader } from "../config/runtime-snapshot.js";
 import { readScheduledToolTargets } from "../cron/execution-context-registry.js";
 import { resolveEventSessionRoutingPolicy } from "../infra/event-session-routing.js";
 import { mergeGatewayAgentCliPath } from "../infra/openclaw-cli-shim.js";
+import { isPrivateMemoryRun } from "../plugins/memory-audience.js";
 import { appendRuntimePluginToolGrant } from "../plugins/tool-grant-allowlist.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { readSessionForkSource } from "../sessions/input-provenance.js";
@@ -63,6 +64,8 @@ import { gateToolsByClientCaps } from "./openclaw-tools.client-caps.js";
 import { holdParticipationTool } from "./participation-access-hold.js";
 import { filterParticipationTools } from "./participation-ceiling.js";
 import { prepareCoreToolPolicy } from "./prepared-tool-surface.js";
+import { createPrivateMemoryWriteGuard } from "./private-memory-write.js";
+import { resolveSandboxFileIdentity } from "./sandbox/file-mutation-identity.js";
 import { createEmbeddedMessageInvocationPolicy } from "./scheduled-message-invocation.js";
 import { resolveScheduledToolCallerContext } from "./scheduled-tool-policy.js";
 import { resolveSessionPlacementComputer } from "./session-placement-computer.js";
@@ -184,6 +187,20 @@ export function* assembleOpenClawCodingTools(
   const codingRoot = sandboxRoot ?? runtimeRoot;
   const permissionRoot = participationCeiling?.source?.root ?? sessionPermissionPolicy?.root;
   const containmentRoot = sandboxRoot ?? permissionRoot ?? codingRoot;
+  const fileWriteGuard = isPrivateMemoryRun(options)
+    ? createPrivateMemoryWriteGuard({
+        root: sandboxRoot ?? workspaceRoot,
+        resolvePath: sandboxFsBridge
+          ? (filePath) =>
+              resolveSandboxFileIdentity({
+                bridge: sandboxFsBridge,
+                filePath,
+                cwd: sandboxRoot,
+                signal: options?.abortSignal,
+              })
+          : undefined,
+      })
+    : undefined;
   const includeCoreTools = options?.includeCoreTools !== false;
   const toolConstructionPlan = options?.toolConstructionPlan ?? {
     includeBaseCodingTools: includeCoreTools,
@@ -231,6 +248,7 @@ export function* assembleOpenClawCodingTools(
             abortSignal: options?.abortSignal,
             spillOwner,
             prepareHostFileMutation: options?.prepareHostFileMutation,
+            fileWriteGuard,
             attachmentReadRoot,
             codingRoot,
             containmentRoot,

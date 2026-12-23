@@ -26,6 +26,7 @@ export type SessionTranscriptCorpusEntry = {
   updatedAtMs?: number;
   generatedByDreamingNarrative?: boolean;
   generatedByCronRun?: boolean;
+  memoryExcluded?: boolean;
   sessionKind?: MemorySessionKind;
 };
 

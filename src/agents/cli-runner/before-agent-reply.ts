@@ -34,6 +34,9 @@ export async function runCliBeforeAgentReply(
             sessionId: params.sessionId,
             workspaceDir: params.workspaceDir,
             trigger: params.trigger,
+            ...(params.privateSession || params.sessionEntry?.privateSession
+              ? { privateSession: true }
+              : {}),
             inputProvenance: params.inputProvenance,
             ...buildAgentHookContextChannelFields(params),
             ...buildAgentHookContextIdentityFields(params),

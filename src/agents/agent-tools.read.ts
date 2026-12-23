@@ -36,6 +36,7 @@ import {
   resolveContainerPathCandidate,
   resolveSandboxPathMapping,
 } from "./path-policy.js";
+import { type FileWriteGuard, withFileWriteGuard } from "./private-memory-write.js";
 import type { AgentTool, AgentToolResult } from "./runtime/index.js";
 import type { SandboxFsBridge } from "./sandbox/fs-bridge.js";
 import {
@@ -533,6 +534,7 @@ type SandboxToolParams = {
   abortSignal?: AbortSignal;
   root: string;
   bridge: SandboxFsBridge;
+  fileWriteGuard?: FileWriteGuard;
   modelContextWindowTokens?: number;
   imageSanitization?: ImageSanitizationLimits;
   modelHasVision?: boolean;
@@ -608,7 +610,10 @@ export function createSandboxedReadTool(params: SandboxToolParams) {
 export function createSandboxedWriteTool(params: SandboxToolParams) {
   const base = eraseSessionFileTool(
     createWriteTool(params.root, {
-      operations: createSandboxMutationOperations(params),
+      operations: withFileWriteGuard(
+        createSandboxMutationOperations(params),
+        params.fileWriteGuard,
+      ),
     }),
   );
   return withSandboxToolAbortSignal(
@@ -620,7 +625,10 @@ export function createSandboxedWriteTool(params: SandboxToolParams) {
 export function createSandboxedEditTool(params: SandboxToolParams) {
   const base = eraseSessionFileTool(
     createEditTool(params.root, {
-      operations: createSandboxMutationOperations(params),
+      operations: withFileWriteGuard(
+        createSandboxMutationOperations(params),
+        params.fileWriteGuard,
+      ),
     }),
   );
   return withSandboxToolAbortSignal(
@@ -634,7 +642,10 @@ function createHostWorkspaceMutationTool(
   root: string,
   options?: HostWorkspaceMutationOptions,
 ) {
-  const operations = createHostMutationOperations(options?.containmentRoot ?? root, options);
+  const operations = withFileWriteGuard(
+    createHostMutationOperations(options?.containmentRoot ?? root, options),
+    options?.fileWriteGuard,
+  );
   const base =
     kind === "write"
       ? eraseSessionFileTool(createWriteTool(root, { operations }))

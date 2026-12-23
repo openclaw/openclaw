@@ -1827,6 +1827,7 @@ async function prepareCliRunContextWithinReadFence(
         ? { skillUsagePaths: preparedSkills.usagePaths }
         : { skillsSnapshot: preparedSkills.skillsSnapshot ?? params.skillsSnapshot },
       ...(turnAudience.memoryAudience ? { memoryAudience: turnAudience.memoryAudience } : {}),
+      ...(turnAudience.privateSession ? { privateSession: true as const } : {}),
       preparedBackend: preparedBackendFinal,
       ...((mintProcessGrant && preparedBackend.renderRecoveryOverlay) || nativeSkills.claim
         ? {

@@ -65,7 +65,7 @@ Selecting a notification opens its approval, question, conversation, or automati
 | **Names only** | The session's label, or the agent's name. May also name the person, device, task, or automation.                                                           |
 | **Detailed**   | Adds a short description: a one- or two-sentence summary of the reply, the question, an excerpt of the message that mentions you, or the approval command. |
 
-OpenClaw redacts secrets from detailed text. Summaries come from your [utility model](/gateway/config-agents/models). If it does not answer within 4 seconds, you get the **Names only** text. At **Detailed**, approval commands can appear on your lock screen.
+OpenClaw redacts secrets from detailed text. Summaries come from your [utility model](/gateway/config-agents/models). If it does not answer within 4 seconds, you get the **Names only** text. A [private session](/concepts/private-sessions) always gets the **Names only** text at this level. At **Detailed**, approval commands can appear on your lock screen.
 
 ### Receive human mention alerts
 

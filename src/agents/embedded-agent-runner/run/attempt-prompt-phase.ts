@@ -544,6 +544,7 @@ export async function runEmbeddedAttemptPromptPhase(
                         sessionAgentId,
                         workspaceDir: effectiveWorkspace,
                         messageProvider: attempt.messageProvider,
+                        privateSession: attempt.privateSession,
                         onHookMessages: async ({ phase, messages }) => {
                           const visible = messages.filter((message) => message.trim());
                           if (visible.length) {

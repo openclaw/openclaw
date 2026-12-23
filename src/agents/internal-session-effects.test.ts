@@ -96,6 +96,20 @@ describe("internal session effects", () => {
     expect(reopened).toEqual(target);
   });
 
+  it.each([true, undefined] as const)(
+    "keeps the source session's private flag on the hidden copy (%s)",
+    async (privateSession) => {
+      const target = await prepareInternalSessionEffectsSession({
+        ...scope(),
+        runId: `private-copy-${privateSession ?? "off"}`,
+        source: await prepare("private-source"),
+        privateSession,
+      });
+
+      expect(loadExactSessionEntry(target)?.entry.privateSession).toBe(privateSession);
+    },
+  );
+
   it("escapes the reserved prefix for a durable internal-effects run id", async () => {
     const target = await prepare("incognito-not-private");
 

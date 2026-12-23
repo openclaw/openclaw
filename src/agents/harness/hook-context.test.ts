@@ -22,3 +22,14 @@ it("gives harness hooks the host's currency check for their memory audience", as
     );
   });
 });
+
+it("tells harness hooks a session is private without a memory audience", () => {
+  expect(
+    buildAgentHookContext({ sessionKey: "agent:main:private:x", privateSession: true }),
+  ).toMatchObject({
+    privateSession: true,
+  });
+  expect(buildAgentHookContext({ sessionKey: "agent:main:main" })).not.toHaveProperty(
+    "privateSession",
+  );
+});

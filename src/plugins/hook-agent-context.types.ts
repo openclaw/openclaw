@@ -35,6 +35,7 @@ export type PluginHookAgentContext = PluginHookContextWindow & {
   sessionId?: string;
   memoryAudience?: MemoryAudience;
   assertMemoryAudienceCurrent?: () => void;
+  privateSession?: boolean;
   sandboxed?: boolean;
   readOnly?: boolean;
   workspaceDir?: string;

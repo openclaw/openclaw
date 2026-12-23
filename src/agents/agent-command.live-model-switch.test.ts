@@ -1763,6 +1763,34 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
     },
   );
 
+  it.each([
+    ["ACP", true],
+    ["ACP", undefined],
+    ["embedded", true],
+    ["embedded", undefined],
+  ] as const)(
+    "tells the hidden %s copy whether its source session is private (%s)",
+    async (runtime, privateSession) => {
+      if (runtime === "ACP") {
+        setupAcpSession();
+      } else {
+        setupSuccessfulAttempt();
+      }
+      const { entry } = setupStoredSession({ privateSession });
+      state.sessionEntryMock = entry;
+
+      await agentCommand({
+        message: "hello",
+        sessionKey: "agent:main:main",
+        sessionEffects: "internal",
+      });
+
+      expect(state.prepareInternalSessionEffectsSessionMock).toHaveBeenCalledWith(
+        expect.objectContaining({ privateSession }),
+      );
+    },
+  );
+
   it("persists structured transcript media for ACP turns", async () => {
     setupAcpSession();
 

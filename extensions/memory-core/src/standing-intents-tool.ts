@@ -97,9 +97,16 @@ export function createStandingIntentExecutor(options: {
   provider?: string;
   accountId?: string;
   senderId?: string;
+  privateSession?: boolean;
 }): AnyAgentTool["execute"] {
   return async (_toolCallId, rawParams) => {
     const params = (rawParams ?? {}) as Record<string, unknown>;
+    if (params.action === "create" && options.privateSession) {
+      return jsonResult({
+        status: "blocked",
+        message: "Memory saving is off in this private session (/private off)",
+      });
+    }
     if (params.action === "create") {
       const provider = options.provider?.trim();
       const senderId = options.senderId?.trim();

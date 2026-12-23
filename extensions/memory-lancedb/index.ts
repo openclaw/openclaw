@@ -50,6 +50,7 @@ import {
   projectMemorySearchResult,
   shouldCapture,
 } from "./memory-policy.js";
+import { isMemoryWriteBlocked, resolveMemoryStoreRefusal } from "./memory-write-refusal.js";
 import {
   createEmbeddingHealthTracker,
   createLanceDbMemoryProviderRuntime,
@@ -353,12 +354,9 @@ export default definePluginEntry({
       async execute(_toolCallId, params) {
         assertRetainedToolEnabled(agentId, ctx.getRuntimeConfig);
         const currentCfg = resolveCurrentHookConfig();
-        if (isIncognitoSessionKey(ctx.sessionKey)) {
-          return textResult("Memory was not stored because this is an incognito session.", {
-            action: "rejected",
-            reason: "incognito_session",
-            status: "blocked",
-          });
+        const refusal = resolveMemoryStoreRefusal(ctx);
+        if (refusal) {
+          return refusal;
         }
         const { text, category = "other" } = params as {
           text: string;
@@ -582,7 +580,7 @@ export default definePluginEntry({
         !ctx.agentId?.trim() ||
         (!event.success && captureAllowed) ||
         !event.messages?.length ||
-        isIncognitoSessionKey(ctx.sessionKey)
+        isMemoryWriteBlocked(ctx)
       ) {
         return;
       }

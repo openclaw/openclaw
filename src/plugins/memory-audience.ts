@@ -137,6 +137,20 @@ function assertRecordCurrent(record: AudienceRecord): void {
   }
 }
 
+export const PRIVATE_SESSION_MEMORY_WRITE_REFUSAL =
+  "Memory saving is off in this private session (/private off)";
+
+export function isPrivateMemoryRun(options?: {
+  privateSession?: boolean;
+  memoryAudience?: { privateSession?: true };
+}): boolean {
+  return options?.privateSession === true || options?.memoryAudience?.privateSession === true;
+}
+
+function privateSessionFact(lineagePrivate: boolean): { privateSession?: true } {
+  return lineagePrivate ? { privateSession: true } : {};
+}
+
 function mintMemoryAudience(
   audience: MemoryAudience,
   sessionKey: string,
@@ -186,6 +200,7 @@ export async function resolveMemoryAudienceFromEntry(
   const seen = new Set<string>();
   const record: AudienceRecord = { leases: [], state: "current", holders: 0 };
   let childCreatedAt: number | undefined;
+  let lineagePrivate = false;
   const scheduledOwnerCap = params.scheduledParent?.senderIsOwner;
   const deny = (kind: MemoryAudienceDenialKind, reason: string): MemoryAudienceResolution => {
     releaseRecordLeases(record);
@@ -240,6 +255,7 @@ export async function resolveMemoryAudienceFromEntry(
       }
       record.leases.push(lease);
       childCreatedAt = entry.createdAt;
+      lineagePrivate ||= entry.privateSession === true;
 
       const parent = depth === 0 ? params.scheduledParent : undefined;
       if (parent?.sessionKey === sessionKey) {
@@ -290,7 +306,11 @@ export async function resolveMemoryAudienceFromEntry(
       if (entry.chatType === "direct" && senderIsOwner === true && scheduledOwnerCap !== false) {
         return {
           status: "granted",
-          ...mintMemoryAudience({ kind: "owner-private", agentId }, params.sessionKey, record),
+          ...mintMemoryAudience(
+            { kind: "owner-private", agentId, ...privateSessionFact(lineagePrivate) },
+            params.sessionKey,
+            record,
+          ),
         };
       }
       if (crossedAgents) {
@@ -307,7 +327,13 @@ export async function resolveMemoryAudienceFromEntry(
         return {
           status: "granted",
           ...mintMemoryAudience(
-            { kind: "conversation", agentId, sessionKey, sessionId: entry.sessionId },
+            {
+              kind: "conversation",
+              agentId,
+              sessionKey,
+              sessionId: entry.sessionId,
+              ...privateSessionFact(lineagePrivate),
+            },
             params.sessionKey,
             record,
           ),

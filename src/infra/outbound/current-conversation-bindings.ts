@@ -290,6 +290,7 @@ export function getGenericCurrentConversationBindingCapabilities(
     bindSupported: true,
     unbindSupported: true,
     placements: ["current"],
+    durable: true,
   };
 }
 
@@ -352,7 +353,11 @@ export function resolveGenericCurrentConversationBinding(
     return null;
   }
   const record = resolveCurrentConversationBindingRecord(ref);
-  return record?.bindingId.startsWith(CURRENT_BINDINGS_ID_PREFIX) ? record : null;
+  return record && isGenericCurrentConversationBindingRecord(record) ? record : null;
+}
+
+export function isGenericCurrentConversationBindingRecord(record: SessionBindingRecord): boolean {
+  return record.bindingId.startsWith(CURRENT_BINDINGS_ID_PREFIX);
 }
 
 export function listGenericCurrentConversationBindingsBySession(

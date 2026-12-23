@@ -38,6 +38,7 @@ export function emitGatewaySessionEndPluginHook(params: {
   storePath: string;
   sessionFile?: string;
   agentId: string;
+  privateSession?: boolean;
   workspaceDir?: string;
   reason: PluginHookSessionEndReason;
   archivedTranscripts?: ArchivedSessionTranscript[];
@@ -109,7 +110,11 @@ export function emitGatewaySessionEndPluginHook(params: {
       : params.reason === "new"
         ? { available: false as const, reason: "no-stable-cutoff" as const }
         : { available: false as const, reason: "unsupported-source" as const });
-  const payload = buildSessionEndHookPayload({ ...hookParams, endedTranscript });
+  const payload = buildSessionEndHookPayload({
+    ...hookParams,
+    privateSession: params.privateSession,
+    endedTranscript,
+  });
   void runWithSessionControllerCleanup(() =>
     runWithGatewayDetachedWorkContinuation(async () => {
       await hookRunner.runSessionEnd(payload.event, payload.context);
@@ -126,6 +131,7 @@ export function emitGatewaySessionStartPluginHook(params: {
   storePath?: string;
   sessionFile?: string;
   agentId: string;
+  privateSession?: boolean;
 }): void {
   if (!params.sessionId) {
     return;
@@ -137,6 +143,7 @@ export function emitGatewaySessionStartPluginHook(params: {
       storePath: params.storePath,
       sessionFile: params.sessionFile,
       agentId: params.agentId,
+      privateSession: params.privateSession,
     });
   }
   const hookRunner = getGlobalHookRunner();
@@ -196,6 +203,7 @@ export async function emitGatewayBeforeResetPluginHook(params: {
         sessionKey,
         sessionId,
         workspaceDir,
+        ...(params.entry?.privateSession ? { privateSession: true } : {}),
       },
     )
     .catch((err: unknown) => {

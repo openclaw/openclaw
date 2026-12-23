@@ -67,6 +67,7 @@ export type RunEmbeddedAgentParams = Pick<
 > & {
   awaitSessionDiffBaseline?: () => Promise<void>;
   memoryAudience?: import("../../../plugins/memory-provider-types.js").MemoryAudience;
+  privateSession?: true;
   sessionPersistence?: "durable" | "detached";
   promptCacheKeepWarm?: import("../../../config/sessions/types.js").SessionEntry["promptCacheKeepWarm"];
   providerStateScope?: ProviderStateScope;

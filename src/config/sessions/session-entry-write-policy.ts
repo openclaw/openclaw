@@ -84,6 +84,9 @@ export function applySessionEntryWritePolicy(
       normalizedEntry = { ...normalizedEntry, skillLibraryAuthoringPresentation: previous };
     }
   }
+  if (canonicalPreviousEntry?.privateSession) {
+    normalizedEntry = { ...normalizedEntry, privateSession: true };
+  }
   if (sameSession && canonicalPreviousEntry.compactionQualityDegraded) {
     normalizedEntry = { ...normalizedEntry, compactionQualityDegraded: true };
   }

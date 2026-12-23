@@ -69,6 +69,11 @@ export const CODEX_DIRECT_TOOL_ENDPOINT_THREAD_CONFIG: JsonObject = {
   "features.code_mode": { enabled: false },
 };
 
+const CODEX_PRIVATE_SESSION_THREAD_CONFIG: JsonObject = {
+  "features.memories": false,
+  "memories.generate_memories": false,
+};
+
 const CODEX_NO_PROJECT_DOCS_CONFIG: JsonObject = {
   project_doc_max_bytes: 0,
 };
@@ -157,6 +162,8 @@ export type CodexThreadConfigurationContext = CodexThreadPromptContext &
     | "scheduledRuntimeAuthority"
     | "requireWorkspaceOnly"
     | "trigger"
+    | "memoryAudience"
+    | "privateSession"
   >;
 
 export function buildCodexThreadConfiguration(
@@ -497,6 +504,9 @@ export function buildCodexRuntimeThreadConfigForRun(
             "orchestrator.mcp.enabled": false,
             "skills.bundled.enabled": false,
           }
+        : undefined,
+      params.privateSession || params.memoryAudience?.privateSession
+        ? CODEX_PRIVATE_SESSION_THREAD_CONFIG
         : undefined,
       buildCodexSafeDenyThreadConfigPatch(params.pluginHarnessToolPolicySafeDeniedTools),
       messageOnlySourceReply ||

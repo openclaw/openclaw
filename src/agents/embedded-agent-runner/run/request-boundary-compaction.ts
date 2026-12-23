@@ -136,6 +136,7 @@ export function createRequestBoundaryCompaction(params: {
     | "sessionAgentId"
     | "workspaceDir"
     | "messageProvider"
+    | "privateSession"
     | "hookRunner"
     | "onHookMessages"
   >;

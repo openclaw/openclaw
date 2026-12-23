@@ -64,6 +64,17 @@ describe("session ingestion", () => {
     expect(corpusSource({ sessionKind: "unknown", transcriptSource: "sqlite" })).toBeNull();
   });
 
+  it("excludes private sessions from ingestion", () => {
+    expect(
+      corpusSource({
+        sessionFile: "agent:main:private:sealed",
+        sessionId: "private-thread",
+        transcriptSource: "sqlite",
+        memoryExcluded: true,
+      }),
+    ).toBeNull();
+  });
+
   it("preserves file-backed scope identity for a session id ending in .jsonl", () => {
     const source = corpusSource();
     expect({ scope: source?.scope, sessionOrigin: source?.sessionOrigin }).toEqual({
