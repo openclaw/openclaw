@@ -30,7 +30,6 @@ import {
 import {
   beginHistoryRequest,
   chatHistoryRequests,
-  invalidateChatInputHistory,
   ownsChatInputHistory,
   ownsHistoryRequest,
   acceptsHistoryResult,
@@ -328,9 +327,11 @@ export async function hydrateChatHistory(
       }
     }
     const nextSessionId = historySessionId(response);
-    if (requests.windowReset?.isCurrent() || (!isHistoryCursor(response) && response.windowReset)) {
-      invalidateChatInputHistory(state);
-    } else if (!nextSessionId || nextSessionId !== state.chatInputRecall?.sessionId) {
+    if (
+      !nextSessionId ||
+      nextSessionId !== state.chatInputRecall?.sessionId ||
+      (!isHistoryCursor(response) && response.windowReset)
+    ) {
       state.resetChatInputHistoryNavigation?.();
     }
     retireInitialChatSnapshot(state);

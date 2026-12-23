@@ -151,6 +151,10 @@ it.each(["branch switch", "window reset"])("rejects delayed recall during a %s",
     change.resolve({});
     await (switching ?? load());
   }
+  if (reason === "window reset") {
+    expect(state.handleChatInputHistoryKey(up)).toBe(true);
+    expect(state.chatMessage).toBe("Previous version");
+  }
   expect(state.handleChatInputHistoryKey(up)).toBe(true);
   expect(state.chatMessage).toBe("message 1");
 });
@@ -179,6 +183,10 @@ it.each([
     expect(state.chatMessage).toBe(edited ? "My newer edit" : "Ask @Sam");
     expect(state.chatMentions).toEqual(edited ? [] : [{ profileId: "sam", start: 4, end: 8 }]);
     expect(state.handleChatInputHistoryKey(down)).toBe(false);
+    if (sessionId === "current") {
+      expect(state.handleChatInputHistoryKey(up)).toBe(true);
+      expect(state.chatMessage).toBe("Discarded prompt");
+    }
     expect(state.handleChatInputHistoryKey(up)).toBe(true);
     expect(state.chatMessage).toBe("message 3");
   },
