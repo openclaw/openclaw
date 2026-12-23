@@ -216,9 +216,7 @@ function parseCatalogPackage(
             parseClawHubPluginCapabilities({ contracts: value.contracts }).contracts,
           ),
         }
-      : value.capabilities != null
-        ? { capabilities: readClawHubStringArrayField(value, "capabilities", context) }
-        : {}),
+      : {}),
     ...display,
     ...(iconUrl ? { iconUrl } : {}),
     ...(verificationTier ? { verificationTier } : {}),

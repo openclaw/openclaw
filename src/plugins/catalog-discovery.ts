@@ -136,12 +136,7 @@ export function joinClawHubPluginCatalog(params: {
   const matches = (slugs?: readonly string[]) =>
     !params.capabilities?.length || params.capabilities.every((slug) => slugs?.includes(slug));
   const remote = params.remote
-    .filter((plugin) =>
-      matches(
-        plugin.capabilities ??
-          localIndex.get(normalizedAlias(plugin.packageName) ?? "")?.capabilities,
-      ),
-    )
+    .filter((plugin) => plugin.capabilities === undefined || matches(plugin.capabilities))
     .map((plugin) => {
       const localPlugin = localIndex.get(normalizedAlias(plugin.packageName) ?? "");
       const categories = [

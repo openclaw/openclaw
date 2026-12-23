@@ -497,7 +497,7 @@ it("loads bounded pages only on expansion and preserves category pin ordering", 
   expect(read().result?.items.slice(0, 3)).toEqual([pinned, official, popular]);
   expect(request).toHaveBeenCalledExactlyOnceWith(
     "plugins.catalog.browse",
-    { intent: "all", category: "tools", capabilities: "web-fetch,tools", pageSize: 100 },
+    { intent: "all", category: "tools", capabilities: "tools,web-fetch", pageSize: 100 },
     expect.anything(),
   );
   await discovery.loadMore();
@@ -509,7 +509,7 @@ it("loads bounded pages only on expansion and preserves category pin ordering", 
     {
       intent: "all",
       category: "tools",
-      capabilities: "web-fetch,tools",
+      capabilities: "tools,web-fetch",
       cursor: "catalog-page-2",
       pageSize: 100,
     },

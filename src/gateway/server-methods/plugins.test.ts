@@ -670,7 +670,7 @@ describe("plugin management Gateway handlers", () => {
     expect(managementMocks.list).not.toHaveBeenCalled();
   });
 
-  it("requires every known capability for both bundled and hosted results", async () => {
+  it("keeps server-filtered summaries and requires every capability when declarations are available", async () => {
     const capabilities = ["web-fetch", "web-search"];
     inventory([
       { ...memoryBundle, capabilities, enabled: false },
@@ -681,13 +681,17 @@ describe("plugin management Gateway handlers", () => {
       items: [
         { ...remote, capabilities },
         { ...remote, packageName: "search-only", capabilities: ["web-search"] },
-        { ...remote, packageName: "unverified" },
+        { ...remote, packageName: "server-filtered", displayName: "Published Reader" },
       ],
     });
     await expectBrowse(
       { capabilities: "web-search,unknown,web-fetch" },
       {
-        items: [{ catalog: { name: "Memory Plus" } }, { catalog: { name: "Memory Bundle" } }],
+        items: [
+          { catalog: { name: "Memory Plus" } },
+          { catalog: { name: "Memory Bundle" } },
+          { catalog: { name: "Published Reader" } },
+        ],
       },
     );
     expect(catalogMocks.browse).toHaveBeenCalledWith(

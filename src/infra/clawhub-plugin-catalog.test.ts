@@ -210,7 +210,7 @@ it("browses the combined plugin endpoint with an opaque cursor", async () => {
         packageName: "memory-plus",
         downloads: 42,
         installs: 7,
-        capabilities: ["web-fetch", "tools"],
+        capabilities: ["tools", "web-fetch"],
       },
     ],
     nextCursor: "pkgplugins:{opaque}",
