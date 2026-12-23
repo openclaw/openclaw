@@ -12,6 +12,7 @@ import {
 } from "../agents/run-termination.js";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
+import { createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
@@ -36,6 +37,14 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { rotateAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
+import { attachSessionControllerInputOperation } from "../sessions/session-controller.mailbox-claim.js";
+import {
+  bindSessionControllerSource,
+  releaseSessionControllerClaim,
+} from "../sessions/session-controller.mailbox.js";
+import { createReplyOperation } from "../sessions/session-controller.operation.js";
+import { captureSessionTarget } from "../sessions/session-controller.target.js";
+import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   readAgentDatabaseAdmissionRefusal,
@@ -54,6 +63,7 @@ import {
 } from "./operator-run-recovery.test-support.js";
 import { continueSessionQueuedInputs } from "./queued-chat-inputs.js";
 import * as gatewayDispatch from "./server-in-process-dispatch.js";
+import { registerRpcSourceForTest } from "./server-methods/rpc-source-fixtures.test-support.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
 import * as restartSelection from "./session-restart-resume-selection.js";
@@ -787,6 +797,75 @@ it.each([
       await operation.ownerSettlement;
     }
   }),
+);
+
+it.each([false, true])(
+  "recovers an unstarted WebChat turn only from its queue (prior writer: %s)",
+  (prior) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({});
+      const scope = {
+        agentId: "main",
+        sessionKey: "agent:main:dashboard:before-writer",
+        sessionId: "before-writer",
+        storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+      };
+      const runId = "waiting-chat";
+      const entry = {
+        sessionId: scope.sessionId,
+        updatedAt: 100,
+        ...(prior
+          ? {
+              status: "done" as const,
+              lastRunId: "previous",
+              activeWriterRunId: "previous",
+              endedAt: 100,
+            }
+          : {}),
+      };
+      replaceSessionEntrySync(scope, entry);
+      const recorder = createUserTurnTranscriptRecorder({
+        input: { text: "Follow up", timestamp: 200, idempotencyKey: runId + ":user" },
+        target: { ...scope, sessionEntry: entry },
+      });
+      const target = captureSessionTarget({
+        ...scope,
+        incarnation: scope.sessionId,
+        storeScope: scope.storePath,
+      });
+      const operation = createReplyOperation({ ...scope, target, resetTriggered: false });
+      const registration = registerRpcSourceForTest({
+        ...scope,
+        runId,
+        storeScope: scope.storePath,
+      });
+      const { input, adapter } = registration.entry;
+      adapter.kind = "chat-send";
+      const source = createQueueTestRun(
+        { prompt: "Follow up", userTurnTranscriptRecorder: recorder },
+        scope,
+      );
+      bindSessionControllerSource(input, source);
+      attachSessionControllerInputOperation(source, operation);
+      const claim = input.claim!;
+      try {
+        expect(await recorder.stageApproved!({ runId, assertCurrent() {} })).toBe(true);
+        await persistRunningSessionsForRestart({ cfg: {} });
+        expect(loadExactSessionEntry(scope)?.entry.resumeAfterRestart).toBeUndefined();
+        recorder.finishPendingInput?.("interrupted", "failed");
+        await recorder.waitForPendingInputSettlement?.();
+        expect((await listSessionPendingInputs(scope)).items).toMatchObject([
+          { runId, state: "queued" },
+        ]);
+      } finally {
+        recorder.finishPendingInput?.("cancelled", "failed");
+        await recorder.waitForPendingInputSettlement?.();
+        operation.complete();
+        releaseSessionControllerClaim(claim);
+        await claim.settlement.promise;
+        registration.cleanup();
+      }
+    }),
 );
 
 it("clears a staged turn's restart marker without replacing the previous result", () =>

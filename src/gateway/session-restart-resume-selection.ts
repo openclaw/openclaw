@@ -41,7 +41,9 @@ import {
   activeSessionOperations,
   getOperationBackendRunIds,
   hasCommittedReplyOperationOutcome,
+  hasReplyOperationExecutionStarted,
 } from "../sessions/session-controller.state.js";
+import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.types.js";
 import { resolveExplicitIncognitoAgentSqliteTarget } from "../state/openclaw-agent-db.paths.js";
 import { captureSessionRestartOperatorSource } from "./session-restart-requester-source.js";
 import type { createRestartResumeSummary } from "./session-restart-resume-log.js";
@@ -65,6 +67,7 @@ export type SessionIdentity = {
   liveChild?: boolean;
   directChat?: boolean;
   interruptedOperation?: ReplyOperation;
+  chatRecorder?: UserTurnTranscriptRecorder;
   independentRuns?: Map<string, IndependentExecution>;
   completionInput?: true;
   operatorSource?: NonNullable<InternalSessionEntry["resumeAfterRestart"]>["operatorSource"];
@@ -75,7 +78,25 @@ export function resolveRestartSelectionForWrite(
   entry: InternalSessionEntry,
 ): SessionIdentity {
   const operation = session.interruptedOperation;
-  if (!operation || !isAgentRunResetAbortReason(operation.abortSignal.reason)) {
+  if (!operation) {
+    return session;
+  }
+  if (!isAgentRunResetAbortReason(operation.abortSignal.reason)) {
+    const recorder = session.chatRecorder;
+    if (
+      recorder &&
+      !entry.lifecycleRunId &&
+      !entry.resumeAfterRestart &&
+      !session.liveChild &&
+      !session.independentRuns?.size &&
+      !hasReplyOperationExecutionStarted(operation) &&
+      !getOperationBackendRunIds(operation)?.size &&
+      recorder.getPendingInputMessage?.() &&
+      !recorder.isPendingInputConsumed?.() &&
+      !recorder.hasPersisted()
+    ) {
+      return { ...session, needsResume: false };
+    }
     return session;
   }
   const writer = entry.activeWriterRunId;
@@ -220,6 +241,7 @@ export async function selectLiveRestartResumeSessions(
     if (independentSource && input.needsResume !== false) {
       selected.operatorSource = operatorSource;
       selected.interruptedOperation = input.interruptedOperation;
+      selected.chatRecorder = input.chatRecorder;
       selected.completionInput = input.completionInput;
       independentRoots.add(key);
     } else if (!independentRoots.has(key) && root.sourceChildRunId) {
@@ -260,6 +282,10 @@ export async function selectLiveRestartResumeSessions(
       (!provenance || provenance.kind === "external_user")
         ? input.protocolRunId
         : undefined;
+    const sourceRunId =
+      claim?.inputs.length === 1 && claim.sources.length <= 1 && !claim.releaseRequested
+        ? chatInputRunId
+        : undefined;
     const directChat =
       parseAgentSessionKey(operation.key)?.rest.startsWith("dashboard:") &&
       (chatInputRunId ||
@@ -275,10 +301,8 @@ export async function selectLiveRestartResumeSessions(
       sessionId: operation.sessionId,
       storePath: target?.physicalStorePath ?? target?.storeScope,
       operatorSource: captureSessionRestartOperatorSource(operation),
-      sourceRunId:
-        claim?.inputs.length === 1 && claim.sources.length <= 1 && !claim.releaseRequested
-          ? chatInputRunId
-          : undefined,
+      sourceRunId,
+      chatRecorder: sourceRunId ? claim?.sources[0]?.userTurnTranscriptRecorder : undefined,
       interruptedOperation: operation,
       ...(input?.continuationCaller ||
       isSubagentCompletionSourceId(input?.sourceTurnId) ||
