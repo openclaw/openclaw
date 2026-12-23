@@ -19,7 +19,7 @@ export type RowObservation = {
       offered: string[];
       default: string | null;
       labels?: Record<string, string>;
-      selectedDefault?: string;
+      catalogSelection?: string;
       inherited?: Record<string, { level: string; supported: boolean }>;
     }
   >;
@@ -79,7 +79,7 @@ function flattenRun(run: ReleaseRun): Map<string, unknown> {
     for (const [runtime, profile] of Object.entries(row.profiles ?? {})) {
       put(row.model, NO_LEVEL, `${runtime}.offered`, profile.offered);
       put(row.model, NO_LEVEL, `${runtime}.default`, profile.default);
-      put(row.model, NO_LEVEL, `${runtime}.selectedDefault`, profile.selectedDefault);
+      put(row.model, NO_LEVEL, `${runtime}.catalogSelection`, profile.catalogSelection);
       for (const [level, label] of Object.entries(profile.labels ?? {})) {
         put(row.model, level, `${runtime}.label`, label);
       }
@@ -129,7 +129,7 @@ const rowDefaults = new Set([
   "catalog.default",
   "catalog.profileDefault",
   "openclaw.default",
-  "openclaw.selectedDefault",
+  "openclaw.catalogSelection",
   "codex.default",
 ]);
 
@@ -168,5 +168,12 @@ export function formatReport(
       );
     }
   }
-  return lines.join("\n");
+  return lines
+    .map((line) =>
+      line.replace(
+        /[\p{Cc}\p{Bidi_Control}]/gu,
+        (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
+      ),
+    )
+    .join("\n");
 }

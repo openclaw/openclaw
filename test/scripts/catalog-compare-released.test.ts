@@ -56,10 +56,21 @@ describe("catalog compare released diff", () => {
     expect(diffRuns(run([kimiRow("high")]), run([kimiRow("high")]))).toEqual([]);
   });
 
-  it("shows declared and runtime defaults when a whole row is listed or dropped", () => {
+  it("keeps catalog keys intact in the data and on one line in the text report", () => {
+    const key = "tier\nname";
+    const entry = (level: string) =>
+      run([{ model: "a/b", catalogEntry: { [key]: level }, requests: {} }]);
+    const changes = diffRuns(entry("low"), entry("high"));
+    expect(changes[0]?.field).toBe(`catalog.entry.${key}`);
+    const report = formatReport([{ release: "fixture", label: "latest", changes }]);
+    expect(report.split("\n")).toHaveLength(2);
+    expect(report).toContain("catalog.entry.tier\\u000aname");
+  });
+
+  it("shows declared and reader defaults when a whole row is listed or dropped", () => {
     const row = { ...kimiRow("low"), catalogDefault: "low", catalogProfileDefault: "low" };
     assert(row.profiles);
-    row.profiles.openclaw.selectedDefault = "low";
+    row.profiles.openclaw.catalogSelection = "low";
     const listed = run([row]);
     for (const [before, after, expected] of [
       [run([]), listed, '(absent) → "low"'],
@@ -70,7 +81,7 @@ describe("catalog compare released diff", () => {
       expect(report).toContain(`catalog.default: ${expected}`);
       expect(report).toContain(`catalog.profileDefault: ${expected}`);
       expect(report).toContain(`openclaw.default: ${expected}`);
-      expect(report).toContain(`openclaw.selectedDefault: ${expected}`);
+      expect(report).toContain(`openclaw.catalogSelection: ${expected}`);
       expect(report).toContain(`codex.default: ${expected}`);
       expect(report).toContain("row:");
       expect(report).not.toContain("request.body");
@@ -213,7 +224,9 @@ describe("catalog compare released report", () => {
         const supported = levels.includes(level);
         return { level: supported ? level : "low", supported };
       }
-      function resolveModelAsync() { return {}; }
+      function resolveModelAsync(provider) {
+        return { model: { provider, id: "backing", compat: { defaultThinkingLevel: "medium" } } };
+      }
       function mapThinkingLevelForProvider(level) { return level; }
       function mapThinkingLevel(level) { return level; }
       function applyExtraParamsToAgent() {}
@@ -269,6 +282,12 @@ describe("catalog compare released report", () => {
         fs.readFileSync(path.join(root, `${version}-candidate.json`), "utf8"),
       ) as ReleaseRun;
       const typed = dump.rows.find((row) => row.model === "fixture/decision-only");
+      const chat = dump.rows.find((row) => row.model === "fixture/team/model");
+      expect(chat?.runtimeModel).toMatchObject({
+        id: "backing",
+        compat: { defaultThinkingLevel: "medium" },
+      });
+      expect(chat?.profiles?.openclaw.catalogSelection).toBe(hasProfile ? "low" : undefined);
       expect(typed).toMatchObject({ requests: {}, catalogEntry: { inference: { chat: false } } });
       expect(typed).not.toHaveProperty("runtimeModel");
       expect(typed).not.toHaveProperty("source");
@@ -283,7 +302,7 @@ describe("catalog compare released report", () => {
         unavailable: [
           ...(hasSelector ? [] : ["inherited thinking selection"]),
           ...(hasSelector && !hasNormalizer ? ["host-only thinking preferences"] : []),
-          ...(hasSelector && hasProfile ? [] : ["prepared thinking default"]),
+          ...(hasSelector && hasProfile ? [] : ["prepared catalog selection"]),
           ...(hasOrigin ? [] : ["catalog default origin"]),
         ],
       });
@@ -307,7 +326,9 @@ describe("catalog compare released report", () => {
         after: "low",
       });
       const origin = report.changes.find((change) => change.field === "catalog.profileDefault");
-      const selected = report.changes.find((change) => change.field === "openclaw.selectedDefault");
+      const selected = report.changes.find(
+        (change) => change.field === "openclaw.catalogSelection",
+      );
       if (hasProfile) {
         expect(selected).toMatchObject({ model, before: savedLevel, after: "low" });
         expect(report.changes.some((change) => change.field === "openclaw.default")).toBe(false);

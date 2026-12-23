@@ -673,7 +673,7 @@ for (const entry of catalog) {
         levels.flatMap(({ id, label }) => (label && label !== id ? [[id, label] as const] : [])),
       ),
       default: reader.resolveThinkingDefaultForModel(params) ?? null,
-      selectedDefault: prepareProfile ? select?.(selectionParams).level : undefined,
+      catalogSelection: prepareProfile ? select?.(selectionParams).level : undefined,
       inherited:
         select &&
         Object.fromEntries(
@@ -720,7 +720,7 @@ const run: ReleaseRun = {
       : []),
     ...(reader.resolveThinkingSelectionForModel && prepareProfile
       ? []
-      : ["prepared thinking default"]),
+      : ["prepared catalog selection"]),
     ...(reader.hasProfileDefaultOrigin ? [] : ["catalog default origin"]),
   ],
   rows,
