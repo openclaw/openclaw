@@ -296,7 +296,7 @@ export async function tryRunSystemServicePackageUpdate(
 export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<void> {
   const startedAt = Date.now();
   if (!opts.firstDevSwitch && (await delegateInstalledPackageUpdate(opts))) {
-    return defaultRuntime.exit(process.exitCode ?? 0);
+    return defaultRuntime.exit(Number(process.exitCode ?? 0));
   }
   const deadline: ReleaseUpdateDeadline = {
     at: startedAt + (opts.timeoutMs ?? RUN_DEADLINE_MS),
