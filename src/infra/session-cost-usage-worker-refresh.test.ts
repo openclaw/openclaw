@@ -751,3 +751,65 @@ it("times an appended reply against a flat transcript's cursor", async () => {
   expect(latencySamples(exact)).toEqual([2_000]);
   expect(exact.rollup.lastUserTimestamp).toBe(timestamp);
 });
+
+it("replays a rewrite at an unchanged maxSeq and computes exact counts when stats reuse a checkpoint", async () => {
+  const initialRows = [
+    { seq: 0, event: stamp(makeRow(0, "a0", null, 10).event, 0) },
+    { seq: 1, event: stamp(makeRow(1, "a1", "a0", 20).event, 1) },
+  ];
+  const baseline = await scan(initialRows, undefined, "gen-1");
+  expect(baseline.checkpoint.kind).toBe("sqlite");
+  if (baseline.checkpoint.kind !== "sqlite") {
+    throw new Error("expected sqlite checkpoint");
+  }
+  const rewrittenRows = [
+    { seq: 0, event: stamp(makeRow(0, "a0", null, 10).event, 0) },
+    { seq: 1, event: stamp(makeRow(1, "a1", "a0", 90).event, 1) },
+  ];
+  const scope = { agentId: "main", storePath: "/tmp/store.json", sessionId: "s-rewrite-same-seq" };
+  const filePath = `sqlite:${scope.agentId}:${scope.storePath}:${scope.sessionId}`;
+  const rewrittenFile = {
+    kind: "sqlite" as const,
+    filePath,
+    sourcePath: filePath,
+    size: baseline.checkpoint.size,
+    mtimeMs: baseline.checkpoint.mtimeMs,
+    eventCount: baseline.checkpoint.eventCount,
+    maxSeq: baseline.checkpoint.maxSeq,
+    generation: "gen-2",
+    rewriteUpdatedAtMs: 2_000,
+  };
+  const { isUsageCostRollupFresh } = await import("./session-cost-usage-rollup-codec.js");
+  expect(isUsageCostRollupFresh({ checkpoint: baseline.checkpoint, file: rewrittenFile })).toBe(
+    false,
+  );
+  const replayed = await scanUsageCostRollupInWorker({
+    file: rewrittenFile,
+    previous: baseline,
+    pricingFingerprint: "test",
+    resolveCosts: async (pairs) => pairs.map(() => undefined),
+    sqliteRollup: { kind: "quarters" },
+    readGeneration: async () => "gen-2",
+    readRows: async (_marker, afterSeq, throughSeq, consume) => {
+      let last = afterSeq;
+      for (const row of rewrittenRows) {
+        if (row.seq > afterSeq && row.seq <= throughSeq) {
+          const json = JSON.stringify(row.event);
+          consume(row.seq, row.event, undefined, undefined, Buffer.byteLength(json));
+          last = row.seq;
+        }
+      }
+      return last;
+    },
+  });
+  const fromScratch = await scan(rewrittenRows, undefined, "gen-2");
+  expect(replayed.rollup.totals).toEqual(fromScratch.rollup.totals);
+  expect(replayed.checkpoint.kind).toBe("sqlite");
+  if (replayed.checkpoint.kind === "sqlite") {
+    const expectedSize =
+      rewrittenRows.reduce((sum, r) => sum + Buffer.byteLength(JSON.stringify(r.event)), 0) +
+      (rewrittenRows.length - 1);
+    expect(replayed.checkpoint.eventCount).toBe(2);
+    expect(replayed.checkpoint.size).toBe(expectedSize);
+  }
+});

@@ -196,7 +196,10 @@ export type UsageCostFreshnessCheckpoint =
       UsageCostJsonlCheckpoint,
       "kind" | "observedSize" | "observedMtimeMs" | "device" | "inode" | "undecodable"
     >
-  | Pick<UsageCostSqliteCheckpoint, "kind" | "maxSeq" | "eventCount" | "size" | "mtimeMs">;
+  | Pick<
+      UsageCostSqliteCheckpoint,
+      "kind" | "maxSeq" | "eventCount" | "size" | "mtimeMs" | "generation" | "rewriteUpdatedAtMs"
+    >;
 
 export function readUsageCostDeferredMetadata(
   envelope: Pick<UsageCostRollupEnvelope, "checkpoint" | "scannedAt">,
@@ -387,7 +390,11 @@ export function isUsageCostRollupFresh(params: {
     checkpoint.size === params.file.size &&
     checkpoint.mtimeMs === params.file.mtimeMs &&
     checkpoint.eventCount === params.file.eventCount &&
-    checkpoint.maxSeq === params.file.maxSeq
+    checkpoint.maxSeq === params.file.maxSeq &&
+    (params.file.generation === undefined ||
+      (checkpoint.generation ?? null) === params.file.generation) &&
+    (params.file.rewriteUpdatedAtMs === undefined ||
+      checkpoint.rewriteUpdatedAtMs === params.file.rewriteUpdatedAtMs)
   );
 }
 

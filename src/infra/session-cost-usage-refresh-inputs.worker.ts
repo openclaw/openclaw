@@ -265,6 +265,21 @@ export function createUsageCostCollectionAccess(params: {
         (candidate.appliedSeq ?? candidate.maxSeq) <= currentHeader.maxSeq &&
         candidate.maxSeq < currentHeader.maxSeq,
       );
+    // When a persisted checkpoint already exists for a live (non-cold) transcript, skip
+    // pageSummary recounting: freshness and append-vs-replay are decided from header facts,
+    // and scanSqliteUsageRollup computes exact eventCount and sizeBytes from the rows it reads.
+    if (header.coldCount === null && checkpoint !== undefined) {
+      const empty = header.maxSeq === null;
+      return {
+        eventCount: empty ? 0 : Math.max(1, checkpoint.eventCount),
+        sizeBytes: empty ? 0 : checkpoint.size,
+        maxSeq: header.maxSeq ?? 0,
+        lastMutationAtMs: header.mtimeMs ?? 0,
+        generation: header.generation,
+        rewriteUpdatedAtMs: header.rewriteUpdatedAtMs ?? undefined,
+        cold: false,
+      };
+    }
     // A rewrite or archival can invalidate pages between reads. Restart only this transcript once.
     for (let attempt = 0; attempt < 2; attempt++) {
       const currentHeader = header;
@@ -476,7 +491,7 @@ export function createUsageCostCollectionAccess(params: {
           }
           scanned.set(key, facts);
           transcriptFacts.set(key, facts);
-          if (facts.lastMutationAtMs > 0) {
+          if (facts.lastMutationAtMs > 0 && (facts.cold || checkpoint === undefined)) {
             transcriptStatsCache.set(key, {
               eventCount: facts.eventCount,
               maxSeq: facts.maxSeq,
