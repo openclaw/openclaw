@@ -27,6 +27,12 @@ const NOTICE = /Exec (?:completed|failed) \(/;
 
 const ENDED_NOTICE = "This turn yielded, but no registered continuation can resume it.";
 
+/** The parts of a model request that carry a notice, without the rest of the chat. */
+function noticeItems(body: string) {
+  const { input } = JSON.parse(body) as { input: unknown[] };
+  return input.map((item) => JSON.stringify(item)).filter((item) => NOTICE.test(item));
+}
+
 function readNotice(body: string) {
   if (!body.includes("Exec failed (")) {
     return body.includes("answer 42") ? "result" : "empty result";
@@ -60,6 +66,8 @@ it.for([
       async (fixture) => {
         const release = path.join(fixture.state.workspaceDir, "release");
         const finished = path.join(fixture.state.workspaceDir, "finished");
+        const workdir = path.join(fixture.state.workspaceDir, "old-chat-folder");
+        await fs.mkdir(workdir);
         const waiting = createDeferred();
         const commands = scenario.includes("both results") ? 2 : 1;
         let launched = 0;
@@ -79,10 +87,11 @@ it.for([
                 const timer = setInterval(() => {
                   if (fs.existsSync(${JSON.stringify(release)})) {
                     clearInterval(timer);
-                    console.log("answer " + (6 * 7 + ${launched - 1}));
+                    console.log("answer " + (6 * 7 + ${launched - 1}) + " old-chat-output");
                     fs.writeFileSync(${JSON.stringify(finished)}, "");
                   }
-                }, 50);`),
+                }, 50); /* old-chat-command */`),
+                workdir,
                 yieldMs: 10,
                 timeoutSeconds: 120,
               });
@@ -282,6 +291,14 @@ it.for([
           return;
         }
         await vi.waitFor(() => expect(notices).toEqual(expected), 30_000);
+        if (pastLimit) {
+          // The chat may have been reset since, so the notice must not carry anything from it.
+          expect(lastTurn).toContain("old-chat-command");
+          expect(lastTurn).toContain("old-chat-folder");
+          const delivered = noticeItems(lastTurn);
+          expect(delivered).toHaveLength(1);
+          expect(delivered[0], "the delivered notice must stay general").not.toContain("old-chat-");
+        }
         if (!restarts) {
           await fixture.restart();
         }

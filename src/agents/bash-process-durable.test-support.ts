@@ -1356,6 +1356,8 @@ for (const [room, expected] of [
         const release = path.join(state.workspaceDir, "release");
         const reports = async () =>
           (await listSessionPendingInputs({ agentId: "main", sessionKey, sessionId })).items;
+        const cwd = path.join(state.workspaceDir, "old-chat-folder");
+        await fs.mkdir(cwd);
         await initializeDurableProcesses();
         const tool = createExecTool({
           host: "gateway",
@@ -1366,10 +1368,10 @@ for (const [room, expected] of [
           sessionKey,
           sessionId,
           scopeKey: sessionKey,
-          cwd: state.workspaceDir,
+          cwd,
           notifyOnExit: true,
         });
-        const command = `while [ ! -f '${release}' ]; do sleep 0.05; done; echo "result $((6 * 7))"`;
+        const command = `while [ ! -f '${release}' ]; do sleep 0.05; done; echo "result $((6 * 7)) old-chat-output"; : old-chat-command`;
         const launched = await tool.execute("ordinary-launch", { command, yieldMs: 10 });
         assert.ok(launched.details?.status === "running", JSON.stringify(launched));
         const session = getSession(launched.details.sessionId!)!;
@@ -1438,6 +1440,17 @@ for (const [room, expected] of [
             (text, index) => text ?? JSON.stringify(found[index]!.message),
           );
           assert.equal(texts.filter((text) => expected.test(text)).length, 1);
+          if (room === "never has room") {
+            // The chat may have been reset since, so the notice must not carry anything from it.
+            assert.match(session.command, /old-chat-command/);
+            assert.match(session.aggregated, /old-chat-output/);
+            assert.equal(session.cwd, cwd);
+            assert.doesNotMatch(
+              JSON.stringify([found, texts]),
+              /old-chat-/,
+              "the saved notice must stay general",
+            );
+          }
           assert.equal(
             texts.filter((text) => text.includes("outcome is unknown")).length,
             reported === 2 || room === "never has room" ? 1 : 0,
