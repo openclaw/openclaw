@@ -22,6 +22,7 @@ import { classifyFailoverSignal } from "../../failover/classify.js";
 import { getFailoverErrorCode } from "../../failover/error.js";
 import { resolveRetryAfterMs } from "../../failover/retry-evidence.js";
 import type { FailoverReason } from "../../failover/signal.js";
+import { AgentHarnessModelRequestPolicyError } from "../../harness/errors.js";
 import { LiveSessionModelSwitchError } from "../../live-model-switch-error.js";
 import { shouldSwitchToLiveModel, clearLiveModelSwitchPending } from "../../live-model-switch.js";
 import { observeReplyDelivery } from "../../reply-completion.js";
@@ -156,6 +157,9 @@ export async function recoverEmbeddedRunAttempt(input: {
     timedOutByRunBudget,
     idleTimedOut,
   } = terminal;
+  if (promptError instanceof AgentHarnessModelRequestPolicyError) {
+    throw promptError;
+  }
   const terminalInterrupted = isEmbeddedRunTerminalInterrupted(terminalState.outcome);
   const currentAttemptReplaySafe = isCurrentAttemptReplaySafe(attempt);
   const boundaryCompacted =
@@ -252,13 +256,20 @@ export async function recoverEmbeddedRunAttempt(input: {
     !runtime.pluginHarnessOwnsTransport &&
     !promptError &&
     canContinueSettledTranscript(attempt, settledEvidence, allowSettledAsync);
+  const modelWentSilent =
+    idleTimedOut &&
+    !externalAbort &&
+    !terminalState.signalOwnedInterruption &&
+    !timedOutDuringCompaction &&
+    !timedOutDuringToolExecution &&
+    !isEmbeddedRunTimeoutFinal(attempt);
   const canRetryPrompt =
     !attempt.yieldDetected &&
     !attempt.clientToolCalls &&
     (!promptError || promptErrorSource === "prompt");
   const canContinueToolResults =
     !runtime.pluginHarnessOwnsTransport &&
-    !terminalInterrupted &&
+    (!terminalInterrupted || modelWentSilent) &&
     canRetryPrompt &&
     toolsAllowContinuation;
   const canRecoverSettledToolResults =
@@ -534,6 +545,18 @@ export async function recoverEmbeddedRunAttempt(input: {
     }
     stoppedOutputDeclined = `reply_${reply}`;
   }
+  const runContext = getAgentRunContext(params.runId);
+  const canFallback =
+    runInput.fallbackConfigured &&
+    params.isFinalFallbackAttempt === false &&
+    runContext !== undefined;
+  const canHandOffSilentTurn =
+    modelWentSilent &&
+    canFallback &&
+    settledRunTools &&
+    canContinueTranscript &&
+    canContinueToolResults &&
+    attempt.itemLifecycle.activeCount === 0;
   const recoveryReason = outputLimitFailure ? "output_limit" : failureReason;
   const retryCode = promptError ? getFailoverErrorCode(promptError) : assistantSignal?.code;
   const retryMessage = promptError ? formatErrorMessage(promptError) : assistantSignal?.message;
@@ -569,7 +592,8 @@ export async function recoverEmbeddedRunAttempt(input: {
         ? resolveRetryAfterMs(retryMessage, Date.now(), promptError)
         : assistantSignal?.retryAfterMs,
       maxRetryDelayMs: attempt.providerRetryMaxDelayMs,
-      failoverEligible: currentAttemptReplaySafe,
+      idleTimedOut,
+      failoverEligible: currentAttemptReplaySafe || canHandOffSilentTurn,
       connectionFailureReplaySafe:
         isConnectionFailureCode(retryCode) &&
         currentAttemptReplaySafe &&
@@ -681,24 +705,20 @@ export async function recoverEmbeddedRunAttempt(input: {
     );
   }
   let keepPromptFailureOnModel = false;
-  const runContext = getAgentRunContext(params.runId);
-  const canFallback =
-    runInput.fallbackConfigured &&
-    params.isFinalFallbackAttempt === false &&
-    runContext !== undefined;
-  const quotaHandoff =
-    canFallback && (failureReason === "rate_limit" || failureReason === "billing");
+  const modelHandoff =
+    canFallback &&
+    (failureReason === "rate_limit" || failureReason === "billing" || modelWentSilent);
   if (
     !currentAttemptReplaySafe ||
     !attempt.replayMetadata.replaySafe ||
-    (quotaHandoff && settledRunTools && canContinueTranscript && canContinueToolResults)
+    (modelHandoff && settledRunTools && canContinueTranscript && canContinueToolResults)
   ) {
     const canRepairCurrentStep =
       currentAttemptReplaySafe &&
       failureReason !== "rate_limit" &&
       (Boolean(promptError) || attemptAssistant?.stopReason === "error");
     const canRecoverRejection =
-      quotaHandoff ||
+      modelHandoff ||
       (!promptError &&
         (failureReason === "auth" || failureReason === "billing") &&
         (canFallback || Boolean(runtime.lastProfileId || runtime.runtimeAuthState)));
@@ -738,7 +758,7 @@ export async function recoverEmbeddedRunAttempt(input: {
       });
     }
     recordRecoveryDecision("accepted", "settled_tools_fallback");
-    if (!promptError) {
+    if (!promptError || (modelWentSilent && canFallback)) {
       return {
         action: "proceed",
         settledToolContinuation: canFallback ? "model_fallback" : "same_model",

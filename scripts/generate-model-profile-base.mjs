@@ -426,9 +426,19 @@ const profileSources = /** @type {const} */ ([
     { provider: "kimi", model: ["k3.1-pro", "k3.1-pro-highspeed"], scope: "catalog" },
   ],
   [
+    "KIMI_K3_2_FLASH",
+    "extensions/kimi-coding/model-profiles/k3-2-flash.yml",
+    { provider: "kimi", model: "k3.2-flash", scope: "catalog" },
+  ],
+  [
+    "KIMI_K2_8_PREVIEW",
+    "extensions/kimi-coding/model-profiles/k2-8-preview.yml",
+    { provider: "kimi", model: "kimi-for-coding", scope: "catalog" },
+  ],
+  [
     "KIMI_CODING",
     "extensions/kimi-coding/model-profiles/coding.yml",
-    { selector: { canonicalModelId: ["kimi-for-coding", "kimi-for-coding-highspeed"] } },
+    { selector: { canonicalModelId: "kimi-for-coding-highspeed" } },
   ],
   [
     "OLLAMA_CLOUD_THINKING",

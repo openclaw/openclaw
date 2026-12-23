@@ -28,6 +28,7 @@ import { bindAgentToolAvailability } from "./agent-tool-availability.js";
 import { reserveServiceSlot } from "./bash-process-adopted.js";
 import { markBackgrounded } from "./bash-process-registry.js";
 import { describeExecTool } from "./bash-tools.descriptions.js";
+import { reportExecFileReads } from "./bash-tools.exec-file-reads.js";
 import { processGatewayAllowlist } from "./bash-tools.exec-host-gateway.js";
 import { executeNodeHostCommand, reviewPlacedNodeCommand } from "./bash-tools.exec-host-node.js";
 import { execDeniedError } from "./bash-tools.exec-host-shared.js";
@@ -734,7 +735,9 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           initiateSpawn: gatewayApproval?.initiateSpawn,
           releaseSpawn: gatewayApproval?.releaseSpawn,
         });
-        bindShellProcess(run.session, receipt);
+        bindShellProcess(run.session, receipt, {
+          recordBackgroundExit: host === "gateway" && !sandbox,
+        });
         discardPreparedSandboxWorkdir = null;
       } catch (error) {
         gatewayApproval?.releaseSpawn?.();
@@ -836,6 +839,12 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
                 session: run.session,
               })
             : buildExecRunningResult(run, requestedYieldMs, warnings);
+        await reportExecFileReads(
+          params.command,
+          toolResult.details,
+          sandbox ? containerWorkdir : run.session.cwd,
+          !sandbox && process.platform === "win32" ? "powershell" : "posix",
+        );
         if (host === "gateway" && sshNodes && Object.keys(sshNodes).length) {
           toolResult.details.host = host;
           const output = toolResult.content[0];

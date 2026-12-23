@@ -34,6 +34,7 @@ import { readEmbeddedGatewayToken } from "../../daemon/service-audit.js";
 import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
 import {
   sanitizeServiceInspectionError,
+  ServiceInspectionError,
   ServiceStartRefusalError,
 } from "../../daemon/service-inspection-error.js";
 import { resolveServiceEntrypoint } from "../../daemon/service-layout.js";
@@ -57,6 +58,7 @@ import {
   type GatewayServiceCommandConfig,
 } from "../../daemon/service.js";
 import { isNonFatalSystemdInstallProbeError } from "../../daemon/systemd-exec.js";
+import { renderSystemdUnavailableHints } from "../../daemon/systemd-hints.js";
 import { installGatewayTerminalCli } from "../../daemon/terminal-cli.js";
 import { resolveGatewayAuth } from "../../gateway/auth.js";
 import {
@@ -73,6 +75,7 @@ import {
 } from "../../infra/host-env-security.js";
 import { resolveOpenClawPackageRoot } from "../../infra/openclaw-root.js";
 import { parseTcpPort, parseTcpPortFromArgs } from "../../infra/tcp-port.js";
+import { isWSL } from "../../infra/wsl.js";
 import { defaultRuntime } from "../../runtime.js";
 import { createLazyPromise } from "../../shared/lazy-promise.js";
 import { formatCliCommand } from "../command-format.js";
@@ -192,10 +195,15 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     });
   } catch (error) {
     const message = sanitizeServiceInspectionError(error).message;
+    const hints =
+      error instanceof ServiceInspectionError && error.reason === "service-manager-unavailable"
+        ? renderSystemdUnavailableHints({ wsl: await isWSL(), kind: "generic_unavailable" })
+        : undefined;
     fail(
       error instanceof ServiceStartRefusalError
         ? `SERVICE_DEFINITION_UNKNOWN: ${message}`
         : message,
+      hints,
     );
     return;
   }
