@@ -27,10 +27,7 @@ import type {
 import { captureSharedWorkspaceProgress } from "./shared-workspace-progress.js";
 import { retainSharedWorkspaceRuntime } from "./shared-workspace-retained.js";
 
-export {
-  markRetainedSharedWorkspaceReplaced,
-  runRetainedSharedWorkspacePrune,
-} from "./shared-workspace-retained-cleanup.js";
+export { markRetainedSharedWorkspaceReplaced } from "./shared-workspace-retained-cleanup.js";
 
 export async function forgetAbsentLegacySharedWorkspaceRuntime(params: {
   runtime: SharedWorkspaceRuntime;
