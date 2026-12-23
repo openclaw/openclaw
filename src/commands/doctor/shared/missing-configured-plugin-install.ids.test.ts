@@ -30,6 +30,9 @@ describe("Doctor plugin installation intent", () => {
     ["kimi-code", "https://api.kimi.com/coding/", false, false],
     ["kimi", "https://api.kimi.com/coding/v1", false, false],
     ["kimi", "https://api.kimi.com/coding/", false, false],
+    ["kimi", "https://api.kimi.ai/coding/", false, false],
+    ["kimi-code", "https://api.kimi.ai/coding/v1", false, false],
+    ["kimi", "https://api.kimi.ai/v1", true, true],
   ] as const)(
     "distinguishes %s at %s with plugin entry %s",
     (provider, baseUrl, enabled, moonshot) => {
@@ -49,6 +52,18 @@ describe("Doctor plugin installation intent", () => {
       }
     },
   );
+
+  it("prefers a self-hosted endpoint over a leftover Kimi Coding auth alias", () => {
+    const cfg: OpenClawConfig = {
+      plugins: { entries: { kimi: { enabled: true } } },
+      models: { providers: { kimi: { baseUrl: "https://models.example.test/v1", models: [] } } },
+      auth: { profiles: { old: { provider: "kimi-coding", mode: "api_key" } } },
+    };
+    const env = { KIMI_API_KEY: "test-shared-key" };
+    expect(collectConfiguredOfficialProviderPluginIds({ cfg, env })).toContain("moonshot");
+    expect(collectConfiguredWebSearchPluginIds(cfg, env, "selected")).toContain("moonshot");
+    expect(collectConfiguredWebSearchPluginIds(cfg, env, "backfill")).toContain("moonshot");
+  });
 
   it.each<{
     name: string;

@@ -33,17 +33,17 @@ function filterMoonshotEnvDiscovery(
   }
   const providerIds = selectedProviderIds ?? collectConfiguredModelProviderSelectionIds(cfg);
   const selected = ["kimi", "kimi-code", "kimi-coding"].filter((id) => providerIds.has(id));
+  const endpoints = selected
+    .map((id) => findNormalizedProviderValue(cfg.models?.providers, id)?.baseUrl?.trim())
+    .filter((value): value is string => Boolean(value));
   const kimiConfigured =
-    selected.length === 0
-      ? cfg.plugins?.entries?.kimi !== undefined
-      : selected.some((id) => {
-          const baseUrl = findNormalizedProviderValue(cfg.models?.providers, id)?.baseUrl?.trim();
-          if (!baseUrl) {
-            return true;
-          }
+    endpoints.length === 0
+      ? selected.length > 0 || cfg.plugins?.entries?.kimi !== undefined
+      : endpoints.some((baseUrl) => {
           const url = URL.parse(baseUrl);
           return (
-            url?.origin === "https://api.kimi.com" && /^\/coding(?:\/v1)?\/?$/.test(url.pathname)
+            (url?.origin === "https://api.kimi.com" || url?.origin === "https://api.kimi.ai") &&
+            /^\/coding(?:\/v1)?\/?$/.test(url.pathname)
           );
         });
   return kimiConfigured ? pluginIds.filter((id) => id !== "moonshot") : pluginIds;
