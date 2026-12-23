@@ -3,6 +3,7 @@ import { applyToolAvailabilityDescriptions } from "../../agents/agent-tools.defe
 import { resolveEffectiveToolPolicy } from "../../agents/agent-tools.policy.js";
 import type { AnyAgentTool } from "../../agents/agent-tools.types.js";
 import { resolveConversationQuestionInputMode } from "../../agents/conversation-capability-profile.js";
+import { sessionSandboxToolOptions } from "../../agents/openclaw-tools.plugin-context.js";
 import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import { resolveRequesterToolPolicies } from "../../agents/requester-tool-policy.js";
 import { resolveSandboxRuntimeStatus } from "../../agents/sandbox/runtime-status.js";
@@ -179,7 +180,7 @@ export async function resolveSkillDispatchTools(params: {
     config: params.cfg,
     sessionConfigSource: "runtime",
     allowGatewaySubagentBinding: true,
-    sandboxed: sandboxRuntime.sandboxed,
+    ...sessionSandboxToolOptions(sandboxRuntime, "session"),
     requesterAgentIdOverride: params.agentId,
     requesterSenderId: params.senderId,
     senderIsOwner: params.senderIsOwner,

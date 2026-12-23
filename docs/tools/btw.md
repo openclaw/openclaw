@@ -2,135 +2,73 @@
 summary: "Ephemeral side questions with /btw"
 read_when:
   - You want to ask a quick side question about the current session
-  - You are implementing or debugging BTW behavior across clients
+  - You want to know how side questions behave in chat channels, the TUI, and the Control UI
 title: "BTW side questions"
 ---
 
-`/btw` (alias `/side`) asks a quick side question about the **current
-session** without adding it to conversation history. It is modeled after
-Claude Code's `/btw`, adapted to OpenClaw's Gateway and multi-channel
-architecture.
-
-Every side question is a fork of the current chat. Channel ingress (WhatsApp,
-Telegram, Discord), the TUI, and embedded `tui --local` ask one question per
-`/btw`. Control UI-class clients use Side chat, a persistent thread on the same
-fork: each question forks the chat's latest saved state and carries the
-person's earlier side questions and answers as reference text after the cached
-prefix. Channels cannot use Side chat because they do not have an RPC
-connection.
-
-```text
-/btw what changed?
-/side what does this error mean?
-```
-
-## What it does
-
-1. Forks the current session: the same model, system prompt, tool
-   definitions, and current context, with the side question appended as the next
-   user message. After compaction, this is the summary and kept messages, not
-   the older full history. The request keeps the session's prompt prefix, so
-   providers with prompt caching can reuse the cached prefix.
-2. Tells the model to answer only the side question and not resume or steer
-   the main task.
-3. Runs read-only tools (for example `read`, `ls`, `sessions_history`, and web
-   reads) when the chat's tool policy allows them. Tools that change files or
-   state stay defined so the prompt prefix does not change, but calls to them
-   are refused. Codex harness sessions are the exception: their side thread
-   keeps the parent thread's native tools (see below).
-4. Delivers the answer as a live side result, not a normal assistant message.
-5. Never writes the question, answer, or tool calls to session history or
-   `chat.history`.
-
-The main run, if one is active, is left untouched. The fork sees the
-transcript as last saved. A run saves its prompt before its first model call,
-so `/btw` works during a chat's first turn after that point. When a main run
-is active, its current prompt is appended to the side question as
-reference text, after the cached prefix; the model is told that the main
-agent is working on it and that its steps so far are not visible.
-
-Refused tool calls tell the model the same thing the side question does: do
-not continue, resume, or complete the unfinished task.
-
-Chats whose model runs on a CLI backend use the backend's fork only when the
-backend declares subscription-auth dispatch. For any other CLI backend, `/btw`
-replies with an error that names the backend and suggests asking in the chat
-instead.
-
-Completed side questions report usage through the configured
-[diagnostics pipeline](/gateway/opentelemetry). This does not add the exchange
-to session history or session-derived `/usage cost` totals.
-
-For Codex harness sessions, BTW forks the active Codex app-server thread into
-an ephemeral child thread instead of running a separate provider call. This
-keeps Codex OAuth and native tool/thread behavior intact, and the forked
-thread keeps the parent thread's current approval policy, sandbox, and native
-tool surface. The forked thread gets a boundary prompt telling the model that
-everything before it is inherited reference context, not active instructions,
-and that only messages after the boundary are live. `/btw` requires an
-existing Codex thread; send a normal message first. Images attached to the
-`/btw` message are sent with the side question on every runtime, including when
-Claude CLI recovers an expired native checkpoint from saved chat history.
-
-Eligible Codex side questions can use the same OpenClaw Gateway shell tools as
-the main thread. Canceling a side question or reaching its timeout stops native
-background terminals owned by the side thread before releasing it. Main-thread
-terminals and OpenClaw-managed background jobs keep their existing lifetime.
-
-## What it does not do
-
-`/btw` does not create a durable session, continue the unfinished main task,
-or persist question/answer data to transcript history. Detached BTW results do
-not survive a reload. Control UI Side chat can rehydrate its in-memory
-thread after a reload, but the thread is cleared by a session reset, Gateway
-restart, idle expiry, or the rail's clear button.
-
-## Delivery model
-
-Normal assistant chat uses the Gateway `chat` event. Detached BTW uses a
-separate `chat.side_result` event so clients cannot mistake it for regular
-conversation history. The Control UI does not consume that event; it calls the
-`sessions.companion.*` RPCs and renders their bounded exchange state in the Side chat panel.
-
-## Surface behavior
-
-| Surface           | Behavior                                                                                                                                                                                                                                                                                                                                                                    |
-| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| TUI               | Rendered inline in the chat log, visibly distinct from a normal reply, dismissible with `Enter` or `Esc`.                                                                                                                                                                                                                                                                   |
-| External channels | Delivered as a clearly labeled one-off reply (Telegram, WhatsApp, Discord have no local ephemeral overlay).                                                                                                                                                                                                                                                                 |
-| Control UI / web  | Routes `/btw` and `/side` to Side chat. The read-only thread is private to each person within a session, rehydrates from Gateway memory, and preserves a failed question for Retry. Hiding the panel preserves its thread and draft. Closing its desktop side-panel tab waits for a confirmed reset; **Clear side chat** remains available in the main panel and on mobile. |
-
-## Selection popup (Control UI)
-
-Highlighting text inside a chat message in the Control UI opens a small
-selection popup with **Add to chat**, **Ask in side chat**, and **New session**:
-
-- **Ask in side chat** opens Side chat and pre-fills its composer with a quoted
-  draft so you can type your own question about the selection. When the Home
-  agent sidebar is open alongside another chat, this button becomes **Add to
-  Home agent** and attaches the selection to Home's work context instead.
-  Closing the sidebar or switching to **Ask OpenClaw** restores **Ask in side
-  chat**.
-- **New session** opens the new-session launcher with the selection attached
-  instead; that starts an ordinary session rather than a side question.
-
-**Ask in side chat** follows normal `/btw` semantics: the question and answer
-stay out of session history and the main run is left untouched.
-
-## When to use it
-
-Use `/btw` for a quick clarification, a look at a file the session is working
-on, a factual side answer while a long run is still in progress, or a
-temporary answer that should not enter future session context.
+`/btw` (alias `/side`) asks a quick side question about the **current session**. The
+question and answer do not enter the conversation history, and a running task continues
+undisturbed.
 
 ```text
 /btw what file are we editing?
 /btw summarize the current task in one sentence
-/btw what is 17 * 19?
+/side what does this error mean?
 ```
 
-For anything you want to become part of the session's future working
-context, ask normally in the main session instead.
+If you want the answer to become part of the session, ask normally instead.
+
+## What it does
+
+<a id="what-it-does-not-do" />
+
+- The model sees the current chat, uses the same model as the session, and answers only the
+  side question.
+- It can use read-only tools, such as reading files, listing directories, and reading web
+  pages, when the chat's tool policy allows them. Tools that change files or state are
+  refused.
+- It works while a task is running, but it cannot see the task's unsaved steps.
+- Images attached to the message are included.
+- Usage is reported to [diagnostics](/gateway/opentelemetry), not to `/usage cost`.
+
+Exceptions:
+
+- **Codex sessions:** the side question runs in a temporary Codex thread with the main
+  thread's tools, sandbox, and approval policy. Tools that change files are therefore
+  available. Send a normal message first; `/btw` needs an existing Codex thread.
+- **CLI backends:** some do not support side questions. `/btw` then replies with an error
+  that names the backend. Ask in the chat instead.
+
+If the chat is too long for the model, `/btw` shows an error. Run `/compact`, then ask again.
+
+<a id="delivery-model" />
+
+## Surface behavior
+
+| Surface                                      | Behavior                                                                                           |
+| -------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| TUI                                          | The answer appears in the chat log, marked as a side result. Press `Enter` or `Esc` to dismiss it. |
+| Channels such as WhatsApp, Telegram, Discord | The answer is a labeled one-off reply.                                                             |
+| Control UI                                   | `/btw` and `/side` open Side chat.                                                                 |
+
+**Side chat** is a thread, so each question can build on your earlier side questions. It is
+private to you within the session. It survives a page reload, but it is cleared by
+**Clear side chat**, a session reset, a Gateway restart, or when it is idle for too long. A
+failed question stays available for Retry.
+
+Clients that use the Gateway API receive answers in the `chat.side_result` event. The Control
+UI uses the `sessions.companion.*` methods instead.
+
+## Selection popup (Control UI)
+
+<a id="when-to-use-it" />
+
+Select text in a chat message to open a popup:
+
+- **Add to chat** adds the selection to your message.
+- **Ask in side chat** opens Side chat with the selection quoted. When the Home agent sidebar
+  is open next to another chat, this button is **Add to Home agent** instead.
+- **New session** starts an ordinary session with the selection attached.
 
 ## Related
 

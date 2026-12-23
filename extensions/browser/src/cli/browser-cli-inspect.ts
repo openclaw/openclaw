@@ -121,6 +121,7 @@ export function registerBrowserInspectCommands(
     .action(async (targetId: string | undefined, opts, cmd) => {
       const parent = parentOpts(cmd);
       const profile = parent?.browserProfile;
+      const errorPolicy = parent?.json ? "runtime" : "inline";
       const type = parseBrowserChoiceOption(opts.type, "--type", ["png", "jpeg"]);
       await runBrowserCliCommand(async () => {
         const request = resolveBrowserInspectTimeout(cmd, parent, opts.timeout);
@@ -143,7 +144,7 @@ export function registerBrowserInspectCommands(
           return;
         }
         defaultRuntime.log(shortenHomePath(result.path));
-      }, "inline");
+      }, errorPolicy);
     });
 
   browser
@@ -166,6 +167,7 @@ export function registerBrowserInspectCommands(
     .action(async (opts, cmd: Command) => {
       const parent = parentOpts(cmd);
       const profile = parent?.browserProfile;
+      const errorPolicy = parent?.json ? "runtime" : "inline";
       const format = parseBrowserChoiceOption(opts.format, "--format", ["aria", "ai"]);
       const explicitMode =
         opts.mode === undefined
@@ -253,6 +255,6 @@ export function registerBrowserInspectCommands(
         if (imagePath) {
           defaultRuntime.log(shortenHomePath(imagePath));
         }
-      }, "inline");
+      }, errorPolicy);
     });
 }

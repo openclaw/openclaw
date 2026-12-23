@@ -132,6 +132,15 @@ describe("resolveFollowupDeliveryDecision", () => {
     },
   );
 
+  it("keeps a delivered answer to a steered command when the queued final is silent", async () => {
+    const turn = createTurn();
+    turn.queued.run.inputProvenance = { kind: "internal_system", sourceTool: "exec" };
+    markReplyOperationUserReplyAccepted(turn.operation, "result-required");
+    const execution = createSettledExecution("NO_REPLY");
+    execution.outcome.result.sourceReplyDeliveryState = "delivered";
+    expect(await decide(turn, execution)).toMatchObject(silent);
+  });
+
   it.each([
     ["allow", "Queued answer", "second-message"],
     ["deny", "Queued answer", undefined],

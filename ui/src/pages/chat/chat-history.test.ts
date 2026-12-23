@@ -241,6 +241,30 @@ it.each(["audio/wav", "audio/mpeg"])(
   },
 );
 
+it("keeps a large uploaded WAV as a file when restoring the editor", () => {
+  const data = "AAAA".repeat(6 * 1024 * 1024);
+  const restored = restoreChatEditorDraft({
+    editorAttachments: [{ mimeType: "audio/wav", origin: "file", data, fileName: "song.wav" }],
+  });
+  expect(restored.editorAttachmentsIncomplete).not.toBe(true);
+  const sent = buildChatApiAttachments(restored.attachments)?.[0];
+  expect(sent?.type).not.toBe("native-audio");
+  expect(sent?.content === data).toBe(true);
+});
+
+it("keeps the capture destination when resending from the editor", () => {
+  const audio = { mimeType: "audio/wav", data: "UklGRg==", recordingRevision: "at-capture" };
+  const restored = restoreChatEditorDraft({
+    editorAttachments: [
+      { ...audio, type: "native-audio" },
+      { ...audio, origin: "file" },
+    ],
+  });
+  const sent = buildChatApiAttachments(restored.attachments);
+  expect(sent?.[0]?.recordingRevision).toBe(audio.recordingRevision);
+  expect(sent?.[1]).not.toHaveProperty("recordingRevision");
+});
+
 it("resends only the recorded WAV as native audio after rewind", async () => {
   const wav = { mimeType: "audio/wav", fileName: "recording.wav", data: "UklGRg==" };
   const state = rewindState(
