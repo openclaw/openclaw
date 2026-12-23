@@ -56,7 +56,7 @@ import {
 import { recordCommandPoll, resetCommandPollCount } from "./command-poll-backoff.js";
 import { encodeKeySequence, encodePaste, hasCursorModeSensitiveKeys } from "./pty-keys.js";
 import type { AgentToolResult } from "./runtime/index.js";
-import { markShellPollResult } from "./shell-call-receipt.js";
+import { beginShellPoll, markShellPollResult } from "./shell-call-receipt.js";
 import { PROCESS_TOOL_DISPLAY_SUMMARY } from "./tool-description-presets.js";
 import { waitForInFlightExecWorkIdle } from "./tool-search-scheduling.js";
 import { ToolInputError, type AgentToolWithMeta } from "./tools/common.js";
@@ -517,6 +517,7 @@ export function createProcessTool(
           }
           const pollWaitMs = resolvePollWaitMs(params.timeout);
           if (pollWaitMs > 0 && !scopedSession.exited) {
+            beginShellPoll(scopedSession, toolCallId);
             await waitForSessionPoll(scopedSession, pollWaitMs, signal);
             if (signal?.reason instanceof ToolInterruptedByUser) {
               return runningSessionResult(

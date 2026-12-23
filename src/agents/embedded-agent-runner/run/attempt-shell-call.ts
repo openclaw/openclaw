@@ -165,17 +165,28 @@ export function createShellCallAdmission(
     });
     if (moved && replyOperation) {
       assertSessionControllerOperation(replyOperation);
-    } else if (replyOperation && onAdmitted) {
-      onAdmitted(callId, receipt.moveToBackground);
+    }
+    const owner = getGatewayToolCallerIdentity()?.operationalRunInstance;
+    const running = (id: string) => {
+      if (!replyOperation || !onAdmitted || getBackgroundSessionOperation(replyOperation)) {
+        return;
+      }
+      onAdmitted(id, receipt.moveToBackground);
       emitAgentEvent({
         runId,
         sessionKey: target.sessionKey,
         stream: "run_status",
         data: { phase: "running_tool" },
       });
-    }
+    };
+    running(callId);
     return {
       ...receipt,
+      onPoll: (id: string) => {
+        if (owner && getGatewayToolCallerIdentity()?.operationalRunInstance === owner) {
+          running(id);
+        }
+      },
       recordBackgroundOutcome: async (outcome: DeferredShellOutcome) => {
         if (getBackgroundSessionOperation(replyOperation)) {
           await receipt.recordDeferredOutcome(outcome);

@@ -16,6 +16,7 @@ export type ShellCallReceipt = {
   runId: string;
   callId: string;
   key: string;
+  onPoll?: (toolCallId: string) => void;
   recordDeferredOutcome?: RecordDeferredShellOutcome;
   recordBackgroundOutcome?: RecordDeferredShellOutcome;
 };
