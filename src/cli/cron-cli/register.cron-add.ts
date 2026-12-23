@@ -129,7 +129,7 @@ export function registerCronAddCommand(cron: Command) {
             const positionalSchedule = hasScheduleFlag ? undefined : nameArg;
             const schedule = resolveCronCreateScheduleFromArgs({ ...opts, positionalSchedule });
 
-            const wakeMode = normalizeOptionalString(opts.wake) ?? "now";
+            const wakeMode = normalizeOptionalString(opts.wake);
             if (wakeMode !== "now" && wakeMode !== "next-heartbeat") {
               throw new CronCliError("--wake must be now or next-heartbeat");
             }
