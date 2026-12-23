@@ -25,6 +25,7 @@ import { createSessionDiffBaselineCaptureClaim } from "../config/sessions/sessio
 import { buildSessionParentLink } from "../config/sessions/session-entry-lineage.js";
 import { projectPublicSessionEntry } from "../config/sessions/session-entry-projection.js";
 import { buildSessionCreationStamp } from "../config/sessions/session-entry-provenance.js";
+import { inheritSessionSelection } from "../config/sessions/session-entry-selection.js";
 import {
   createInternalHookEvent,
   hasInternalHookListeners,
@@ -711,6 +712,13 @@ async function createGatewaySessionInScope(
         const patched = await projectSessionsPatchEntry({
           cfg: params.cfg,
           existingEntry: targetEntry,
+          validationSelection:
+            currentParentSessionEntry &&
+            !requestedModel &&
+            !params.catalogTarget &&
+            (requestedContextWindow || requestedThinkingLevel)
+              ? inheritSessionSelection(currentParentSessionEntry)
+              : undefined,
           isLabelInUse: () => labelInUse,
           storeKey: target.canonicalKey,
           agentId: target.agentId,
