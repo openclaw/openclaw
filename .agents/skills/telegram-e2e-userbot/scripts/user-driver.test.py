@@ -925,8 +925,9 @@ class PhotoContentTest(unittest.TestCase):
                 instance.authorize = Mock()
                 instance.client.set_startup_phase = Mock()
                 instance.check_group_write_access = Mock(return_value=True)
-                args = SimpleNamespace(chat="-1001", observe_chat=["-2002"], timeout_ms=1000)
-                with patch.object(driver, "load_config", return_value=({}, {})), \
+                args = SimpleNamespace(chat="-1001", observe_chat=["-2002"], timeout_ms=120000 if archived else 5000)
+                with patch.object(driver.time, "monotonic", return_value=100), \
+                        patch.object(driver, "load_config", return_value=({}, {})), \
                         patch.object(driver, "UserDriver", return_value=instance), \
                         patch.object(driver, "write_ndjson", side_effect=StopIteration) as ready:
                     if archived:
@@ -938,6 +939,8 @@ class PhotoContentTest(unittest.TestCase):
                         with self.assertRaisesRegex(driver.DriverError, "exhausting"):
                             driver.command_serve(args)
                         ready.assert_not_called()
+                pages = [timeout for payload, timeout in instance.client.requests if payload["@type"] == "loadChats"]
+                self.assertEqual(pages, [30, 30] if archived else [5, 5])
 
     def test_ordinary_numeric_chat_refreshes_the_main_chat_list(self):
         instance = self.lookup_driver(
@@ -1337,7 +1340,7 @@ class ServeTargetTest(unittest.TestCase):
                 message["topic_id"] = {"@type": "messageTopicForum", "forum_topic_id": forum_topic_id}
             return message
         instance = SimpleNamespace(client=client, authorize=lambda *_: None,
-            resolve_chat=lambda value, *, credential_deadline=None: int(value), check_group_write_access=Mock(return_value=True),
+            resolve_chat=lambda value, *, credential_deadline=None, page_timeout=10: int(value), check_group_write_access=Mock(return_value=True),
             send_text=Mock(side_effect=send))
         commands = [
             {"id": "1", "method": "send", "text": "dm", "chatId": "200"},
