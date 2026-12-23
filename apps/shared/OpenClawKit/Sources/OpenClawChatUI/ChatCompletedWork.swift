@@ -205,6 +205,12 @@ extension ChatTranscriptRow {
         for row in rows {
             #if os(iOS)
             if case let .message(message) = row, !row.startsTurn, message.isActivityRow,
+               message.recordsOnlyProgressUpdates,
+               !OpenClawChatDisplayOptions.assistantTrace.isMessageVisible(message, activeRunIDs: [])
+            {
+                continue
+            }
+            if case let .message(message) = row, !row.startsTurn, message.isActivityRow,
                message.recordsSessionLaunch
             {
                 let launches = ChatToolActivity.items(message: message).filter(\.isVisible)
@@ -743,7 +749,10 @@ extension OpenClawChatMessage {
 
     /// A tool call or result, or a reasoning step: what makes a fold worth showing.
     fileprivate var recordsWork: Bool {
-        ["tool", "toolresult", "tool_result"].contains(self.role.lowercased()) ||
+        #if os(iOS)
+        if self.recordsOnlyProgressUpdates { return false }
+        #endif
+        return ["tool", "toolresult", "tool_result"].contains(self.role.lowercased()) ||
             self.content.contains(where: \.isWorkContent)
     }
 
