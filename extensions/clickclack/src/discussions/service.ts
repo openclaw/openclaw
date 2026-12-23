@@ -552,7 +552,7 @@ export class ClickClackDiscussionService {
       const isRevoked = revocation.isRevoked;
       session = await prepareDiscussionSessionEntry(this.#runtime, sessionKey);
       const sessionAuthority = session;
-      const client = this.#clientFactory(account, clientSignal);
+      const client = this.#clientFactory(account, null);
       const assertCurrentAuthority = () => {
         sessionAuthority.source();
         const bound = bindingFacts.read();
