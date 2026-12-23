@@ -52,6 +52,12 @@ export const CONTEXT_OVERFLOW_ERROR_TITLE = "Context overflow: prompt too large 
 export const CONTEXT_OVERFLOW_RECOVERY_GUIDANCE =
   "Try /reset (or /new) to start a fresh session, or use a larger-context model.";
 export const CONTEXT_OVERFLOW_ERROR_MESSAGE = `${CONTEXT_OVERFLOW_ERROR_TITLE} ${CONTEXT_OVERFLOW_RECOVERY_GUIDANCE}`;
+export const GATEWAY_CREDENTIAL_COPY = {
+  gateway_credential_missing:
+    "The credential gateway couldn't find credentials for this model provider. Add or reconnect the provider in your gateway or credential vault, then try again.",
+  gateway_provider_not_in_session:
+    "This provider is connected but isn’t included in the current credential gateway session. Add it to that session, then try again.",
+};
 const MALFORMED_STREAMING_FRAGMENT_USER_MESSAGE =
   "LLM streaming response contained a malformed fragment. Please try again.";
 
@@ -94,6 +100,14 @@ export function resolveSettledProviderRefusalNotice(
 }
 
 export const PROVIDER_CYBER_POLICY_ERROR_CODE = "cyber_policy";
+
+export function isPublicProviderFailureCode(code: unknown) {
+  return (
+    code === PROVIDER_CYBER_POLICY_ERROR_CODE ||
+    code === "item_conflict" ||
+    code === "persistent_chain_lost"
+  );
+}
 
 export function formatProviderCyberPolicyText(errorCode: unknown): string | undefined {
   return errorCode === PROVIDER_CYBER_POLICY_ERROR_CODE ? PROVIDER_CYBER_POLICY_NOTICE : undefined;
@@ -155,34 +169,29 @@ function isErrorPayloadObject(payload: unknown): payload is ErrorPayload {
   if (!record) {
     return false;
   }
-  if (record.type === "error") {
+  if (record.type === "error" || typeof record.error === "string") {
     return true;
   }
   if (typeof record.request_id === "string" || typeof record.requestId === "string") {
     return true;
   }
   const error = asOptionalRecord(record.error);
-  return (
-    [error?.message, error?.type, error?.code].some((value) => typeof value === "string") ||
-    typeof record.error === "string"
+  return [error?.message, error?.type, error?.code].some((value) => typeof value === "string");
+}
+
+function readDiagnostic(raw?: string) {
+  const value = raw?.trim();
+  if (!value?.endsWith("}")) {
+    return undefined;
+  }
+  return safeParseJsonRecord(
+    value.startsWith("{") ? value : value.replace(ERROR_PAYLOAD_PREFIX_RE, ""),
   );
 }
 
 export function parseApiErrorPayload(raw?: string): ErrorPayload | null {
-  const trimmed = normalizeOptionalString(raw);
-  if (!trimmed) {
-    return null;
-  }
-  const candidate = trimmed.replace(ERROR_PAYLOAD_PREFIX_RE, "").trim();
-  if (!candidate.startsWith("{") || !candidate.endsWith("}")) {
-    return null;
-  }
-  try {
-    const parsed = JSON.parse(candidate) as unknown;
-    return isErrorPayloadObject(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
+  const payload = readDiagnostic(raw);
+  return isErrorPayloadObject(payload) ? payload : null;
 }
 
 function extractHttpStatusMatch(
@@ -279,19 +288,14 @@ export function parseApiErrorInfo(raw?: string) {
     return null;
   }
 
-  let httpCode: string | undefined;
-  let candidate = trimmed;
+  const httpPrefix = extractLeadingHttpStatus(trimmed);
+  const payload = parseApiErrorPayload(httpPrefix?.rest ?? trimmed);
+  return payload ? apiErrorInfo(payload, httpPrefix?.code) : null;
+}
 
-  const httpPrefix = extractLeadingHttpStatus(candidate);
-  if (httpPrefix) {
-    httpCode = String(httpPrefix.code);
-    candidate = httpPrefix.rest;
-  }
-
-  let payload = parseApiErrorPayload(candidate);
-  if (!payload) {
-    return null;
-  }
+function apiErrorInfo(initialPayload: ErrorPayload, status?: number) {
+  let payload = initialPayload;
+  const httpCode = status === undefined ? undefined : String(status);
   for (let depth = 0; depth < 4; depth++) {
     const attempts: unknown = asOptionalRecord(payload.error)?.attempts;
     const finalAttempt = Array.isArray(attempts) ? asOptionalRecord(attempts.at(-1)) : undefined;
@@ -325,10 +329,102 @@ export function parseApiErrorInfo(raw?: string) {
   };
 }
 
-export function formatRawAssistantErrorForUi(raw?: string): string {
+function isSpecificProviderCode(value: unknown): boolean {
+  return typeof value === "string" && !/^(?:40[13]|ERR_BAD_REQUEST|ERR_BAD_RESPONSE)?$/.test(value);
+}
+
+function gatewayFailureFromPayload(
+  payload: ErrorPayload | undefined,
+  code: unknown,
+  body?: string,
+  status?: number,
+): keyof typeof GATEWAY_CREDENTIAL_COPY | undefined {
+  if (status !== undefined && status !== 401 && status !== 403) {
+    return undefined;
+  }
+  const projected =
+    code === "gateway_credential_missing" || code === "gateway_provider_not_in_session"
+      ? code
+      : undefined;
+  if (!projected && isSpecificProviderCode(code)) {
+    return undefined;
+  }
+  const bodyResponse = body ? extractErrorHttpStatus(body) : null;
+  if (bodyResponse && bodyResponse.code !== 401 && bodyResponse.code !== 403) {
+    return undefined;
+  }
+  const details = readDiagnostic(bodyResponse?.rest ?? body);
+  const label = details?.error ?? payload?.error;
+  const failure =
+    projected ??
+    (label === "not_in_session"
+      ? "gateway_provider_not_in_session"
+      : label === "credential_not_found" || label === "no_service"
+        ? "gateway_credential_missing"
+        : undefined);
+  if (!failure) {
+    return undefined;
+  }
+  for (const record of [payload, details]) {
+    const http = record?.status ?? record?.statusCode;
+    if (
+      (typeof http === "number" && http !== 401 && http !== 403) ||
+      isSpecificProviderCode(record?.code) ||
+      isSpecificProviderCode(asOptionalRecord(record?.error)?.code)
+    ) {
+      return undefined;
+    }
+  }
+  return failure;
+}
+
+export function readGatewayCredentialFailure(
+  raw?: string,
+  code?: unknown,
+  status?: number,
+  body?: string,
+): keyof typeof GATEWAY_CREDENTIAL_COPY | undefined {
+  if (status !== undefined && status !== 401 && status !== 403) {
+    return undefined;
+  }
+  if (
+    code !== "gateway_credential_missing" &&
+    code !== "gateway_provider_not_in_session" &&
+    !raw?.includes("{") &&
+    !body?.includes("{")
+  ) {
+    return undefined;
+  }
+  const response = raw ? extractErrorHttpStatus(raw) : null;
+  const payload = readDiagnostic(response?.rest ?? raw);
+  return gatewayFailureFromPayload(payload, code, body, response?.code);
+}
+
+export function formatGatewayCredentialError(
+  raw?: string,
+  code?: unknown,
+  status?: number,
+  body?: string,
+): string | undefined {
+  const failure = readGatewayCredentialFailure(raw, code, status, body);
+  return failure && GATEWAY_CREDENTIAL_COPY[failure];
+}
+
+export function formatRawAssistantErrorForUi(raw?: string, code?: unknown, body?: string): string {
   const trimmed = (raw ?? "").trim();
   if (!trimmed) {
     return "LLM request failed with an unknown error.";
+  }
+
+  const leading = extractLeadingHttpStatus(trimmed);
+  const candidate = leading?.rest ?? trimmed;
+  const json = candidate.startsWith("{");
+  const payload = json ? readDiagnostic(candidate) : undefined;
+  const gateway = json
+    ? gatewayFailureFromPayload(payload, code, body, leading?.code)
+    : readGatewayCredentialFailure(trimmed, code, leading?.code, body);
+  if (gateway) {
+    return GATEWAY_CREDENTIAL_COPY[gateway];
   }
 
   if (trimmed === MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE) {
@@ -339,18 +435,22 @@ export function formatRawAssistantErrorForUi(raw?: string): string {
     return GENERIC_PROVIDER_INTERNAL_ERROR_USER_MESSAGE;
   }
 
-  if (isCloudflareOrHtmlErrorPage(trimmed)) {
+  if ((!json || (leading && leading.code >= 500)) && isCloudflareOrHtmlErrorPage(trimmed)) {
     return "Couldn't reach the AI service. Try again in a moment. If it continues, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.";
   }
 
-  const httpMatch = extractHttpStatusMatch(trimmed.match(HTTP_STATUS_PREFIX_RE));
-  if (httpMatch) {
-    if (!httpMatch.rest.startsWith("{")) {
+  if (!json) {
+    const httpMatch = extractHttpStatusMatch(trimmed.match(HTTP_STATUS_PREFIX_RE));
+    if (httpMatch && !httpMatch.rest.startsWith("{")) {
       return `HTTP ${httpMatch.code}: ${httpMatch.rest}`;
     }
   }
 
-  const info = parseApiErrorInfo(trimmed);
+  const info = json
+    ? isErrorPayloadObject(payload)
+      ? apiErrorInfo(payload, leading?.code)
+      : null
+    : parseApiErrorInfo(trimmed);
   if (info?.message) {
     const prefix = info.httpCode ? `HTTP ${info.httpCode}` : "LLM error";
     const type = info.type ? ` ${info.type}` : "";

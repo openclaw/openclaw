@@ -245,10 +245,7 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
           "Repository disk is already authoritative; resume the original resource instead of allocating a replacement",
         );
       }
-      if (
-        workspace.kind === "device-folder" &&
-        (request.deviceId !== workspace.deviceId || request.executionMode !== "worker-turn")
-      ) {
+      if (workspace.kind === "device-folder" && request.deviceId !== workspace.deviceId) {
         throw new Error(
           "Device folders require an explicit dispatch to their original paired device using the OpenClaw harness.",
         );

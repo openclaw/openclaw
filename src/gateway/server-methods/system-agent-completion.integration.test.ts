@@ -9,6 +9,7 @@ import {
 import { prepareSystemAgentRunAdmission } from "../../agents/admitted-run-context.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { createOpenClawCodingToolsInternalAsync } from "../../agents/agent-tools.js";
+import { createOpenClawOnlyToolConstructionPlan } from "../../agents/test-helpers/tool-construction-plan.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
@@ -636,13 +637,7 @@ it.for(cases)("preserves approval and completion ownership: $name", async (scena
                     workspaceDir: fixture.workspaceDir,
                     senderIsOwner: true,
                     pluginExecutionAuthority: operator,
-                    toolConstructionPlan: {
-                      includeBaseCodingTools: false,
-                      includeShellTools: false,
-                      includeChannelTools: false,
-                      includeOpenClawTools: true,
-                      includePluginTools: false,
-                    },
+                    toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
                   });
                   const tool = tools.find((entry) => entry.name === "openclaw");
                   assert(tool);

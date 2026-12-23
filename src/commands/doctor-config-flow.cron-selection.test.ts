@@ -140,7 +140,7 @@ it("defers an admitted automatic update heartbeat repair without consuming its s
       observe: false,
       doctorOnlyStateMigrations: true,
       repairPrefixedConfig: true,
-      automaticHeartbeatRepair: { snapshot },
+      automaticHeartbeatRepair: { snapshot, pendingJobs: false },
     });
     await result.pluginCache?.[Symbol.asyncDispose]();
     expect(result.heartbeatMigrationDeferred).toBe(true);

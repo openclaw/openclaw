@@ -6,10 +6,15 @@ import { formatErrorMessage } from "./errors.js";
 import { gitCommitPrefixesMatch } from "./git-commit.js";
 import { resolveOpenClawPackageRoot } from "./openclaw-root.js";
 import { readVerifiedGitUpdateReceipt, type VerifiedGitUpdateReceipt } from "./restart-sentinel.js";
-import { resolveEffectiveUpdateChannel, type UpdateChannel } from "./update-channels.js";
+import {
+  normalizeUpdateChannel,
+  resolveEffectiveUpdateChannel,
+  type UpdateChannel,
+} from "./update-channels.js";
 import { checkUpdateStatus, type UpdateCheckResult } from "./update-check.js";
 import { updateInstallRootsMatch } from "./update-install-root.js";
 import type { StartupInstallStatus } from "./update-install-status.types.js";
+import { hostUpdateSchedule } from "./update-status-state.js";
 
 export async function resolveStartupInstallStatus(
   fetchRemoteGit: boolean,
@@ -196,8 +201,7 @@ export function withUpdateInstallStatus(
   root: string | null,
 ): UpdateScheduleState {
   if (update.installKind === "host") {
-    const { install: _install, target: _target, campaign: _campaign, ...rest } = schedule;
-    return { ...rest, autoEnabled: false };
+    return hostUpdateSchedule(normalizeUpdateChannel(schedule.channel), update.installOwner);
   }
   if (update.installKind === "immutable") {
     const { target: _target, campaign: _campaign, ...rest } = schedule;

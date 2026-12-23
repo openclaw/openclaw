@@ -1,9 +1,10 @@
+import { isDeepStrictEqual } from "node:util";
 import { listBundledChannelIds } from "../channels/plugins/bundled-ids.js";
 import { type ChannelId, listChannelPlugins } from "../channels/plugins/index.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import { GATEWAY_CONFIG_SELECTION_ENV_KEYS } from "../config/gateway-env-selection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { PLUGIN_INSTALL_TIMESTAMP_KEYS } from "../plugins/installs.js";
+import { artifactKey, PLUGIN_INSTALL_TIMESTAMP_KEYS } from "../plugins/installs.js";
 import type { PluginLifecycleReason } from "../plugins/lifecycle.js";
 import { listOfficialExternalChannelEnvVars } from "../plugins/official-external-plugin-catalog.js";
 import { getActivePluginRegistry, getActivePluginRegistryVersion } from "../plugins/runtime.js";
@@ -195,11 +196,14 @@ const CORE_RELOAD_POLICIES: ReloadPolicy[] = [
       "gateway.controlUi.experimental.customPlugins",
       "gateway.controlUi.experimental.templates",
       "gateway.controlUi.experimental.chatBubbles",
+      "gateway.controlUi.experimental.audioRecordings",
+      "gateway.controlUi.experimental.composerPredictions",
       "gateway.controlUi.allowedOrigins",
       "gateway.controlUi.dangerouslyAllowHostHeaderOriginFallback",
       "gateway.nodes.browser",
       "gateway.nodes.pairing",
       "gateway.nodes.commands",
+      "gateway.nodes.ssh",
       "gateway.nodes.pluginTools.enabled",
       "gateway.nodes.allowSkills",
       "gateway.push.apns.relay",
@@ -519,7 +523,7 @@ export function resolveConfigReloadMetadata(path: string): Pick<ReloadRule, "kin
   return { kind: matchRule(path)?.kind ?? "restart" };
 }
 
-export function isPluginInstallTimestampPath(path: string): boolean {
+function isPluginInstallTimestampPath(path: string): boolean {
   return PLUGIN_INSTALL_TIMESTAMP_PATH.test(path);
 }
 
@@ -553,6 +557,12 @@ export function resolvePluginInstallReloadMetadata(prevConfig: unknown, nextConf
       if (prevRecord[key] !== nextRecord[key]) {
         noopPaths.push(`plugins.installs.${id}.${key}`);
       }
+    }
+    if (
+      prevRecord.spec !== nextRecord.spec &&
+      artifactKey(prevRecord) === artifactKey(nextRecord)
+    ) {
+      noopPaths.push(`plugins.installs.${id}.spec`);
     }
   }
 
@@ -621,6 +631,15 @@ export function buildGatewayReloadPlan(
     noopPaths: [],
   };
 
+  const { enabled: _previousEnabled, ...previousOpenClawId } =
+    options.previousConfig?.gateway?.openclawId ?? {};
+  const { enabled: _candidateEnabled, ...candidateOpenClawId } =
+    options.candidateConfig?.gateway?.openclawId ?? {};
+  const openClawIdSettingsChanged =
+    !options.previousConfig ||
+    !options.candidateConfig ||
+    !isDeepStrictEqual(previousOpenClawId, candidateOpenClawId);
+
   for (const path of changedPaths) {
     if (
       roleLivePolicyOnly &&
@@ -638,7 +657,13 @@ export function buildGatewayReloadPlan(
       continue;
     }
     const rule = matchRule(path);
-    const kind = rule?.kind ?? "restart";
+    const restartOpenClawId =
+      matchesReloadPrefix(path, "gateway.openclawId") &&
+      (path === "gateway.openclawId.protocol" ||
+        (path !== "gateway.openclawId.enabled" &&
+          options.candidateConfig?.gateway?.openclawId?.enabled === true &&
+          openClawIdSettingsChanged));
+    const kind = restartOpenClawId ? "restart" : (rule?.kind ?? "restart");
     const isCredentialRotation =
       rule &&
       AUTH_CREDENTIAL_PATHS.includes(rule.prefix) &&

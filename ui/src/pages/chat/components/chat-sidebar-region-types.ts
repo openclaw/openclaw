@@ -28,7 +28,6 @@ export type SidebarPanelDefinition = {
   panelHost?: SidebarPanelHost;
   view?: SidebarPanelData;
   loading: Parameters<typeof PanelLoadingSkeleton>[0];
-  headerActionView?: SidebarPanelDefinitionParams;
   headerLink?: { href: string; label: string };
   empty: {
     description: string;
@@ -50,7 +49,7 @@ export type SidebarRegionCallbacks = {
   closeSlot: (slot: SidebarSlotId) => void;
   openSlot: (slot: SidebarSlotId) => void;
   reorderPanel: (panelId: string, targetPanelId: string, placement: "before" | "after") => void;
-  resizePanel: (columnId: string, size: number) => void;
+  resizePanel: (columnId: string, size: number, options?: { persist?: boolean }) => void;
   setOpen: (open: boolean) => void;
 };
 
@@ -75,7 +74,6 @@ export type RegionProps = {
   callbacks: SidebarRegionCallbacks | null;
   narrow: boolean;
   sideFocusLocked: boolean;
-  sideFocusManaged?: boolean;
   sideFocusOrigin?: () => HTMLElement | null;
   availableWidth: number;
   onPanelReady?: () => void;
@@ -110,7 +108,6 @@ export type SidebarRegionParams = {
   mobileHost?: ChatMobileHost;
   mobileScrollFades?: MobileSheetScrollFades;
   sideFocusLocked?: boolean;
-  sideFocusManaged?: boolean;
   sideFocusOrigin?: () => HTMLElement | null;
   panelDefinitions?: SidebarPanelDefinition[];
   header?: JSX.Element;

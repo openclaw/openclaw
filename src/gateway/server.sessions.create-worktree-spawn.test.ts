@@ -7,7 +7,8 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
 import { captureMethodCall } from "../../test/helpers/capture-method-call.js";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { resolveFastModeState } from "../agents/fast-mode.js";
 import { resolveDefaultModelForAgent } from "../agents/model-selection.js";
 import { persistSubagentSessionTiming } from "../agents/subagents/registry/subagent-registry-helpers.js";
@@ -582,7 +583,7 @@ test.for(["invocation", "configured"] as const)(
       countActiveRuns: () => 0,
     });
     const publishChild = vi.spyOn(spawnRuntime, "upsertSessionEntryCore");
-    const held = createDeferredCore<() => Promise<void>>();
+    const held = createTestCheckpoint<() => Promise<void>>();
     const release = createDeferredCore();
     const custody = { context: captureOpenClawStateWorkerContext() };
     const holder = withProjectCheckoutLifecycle(repository, custody, async (lease) => {
@@ -592,11 +593,12 @@ test.for(["invocation", "configured"] as const)(
     const operations: Promise<unknown>[] = [holder];
     let continuedAfterStop = false;
     try {
-      const assertHeld = await withinTest(
-        awaitGateBeforeSettlement(held.promise, holder, "Source holder did not acquire custody"),
+      const assertHeld = await held.waitBefore(
+        holder,
+        "Source holder did not acquire custody",
         signal,
       );
-      const waiting = createDeferredCore();
+      const waiting = createTestCheckpoint();
       const continued = createDeferredCore();
       const acquire = leaseAcquisition.acquireOpenClawStateLease;
       vi.spyOn(leaseAcquisition, "acquireOpenClawStateLease").mockImplementation((options) =>
@@ -629,14 +631,7 @@ test.for(["invocation", "configured"] as const)(
         return undefined;
       });
       operations.push(spawning);
-      await withinTest(
-        awaitGateBeforeSettlement(
-          waiting.promise,
-          spawning,
-          "Native child did not wait for its source",
-        ),
-        signal,
-      );
+      await waiting.waitBefore(spawning, "Native child did not wait for its source", signal);
       cancelled.abort(new Error("Stop native source wait"));
       continuedAfterStop = await withinTest(
         Promise.race([spawning.then(() => false), continued.promise.then(() => true)]),

@@ -5,9 +5,10 @@ import { formatUiError, formatUiExternalText } from "../../../lib/format-error.t
 import type { GatewaySpeechPlayback } from "../../../lib/speech-playback.ts";
 import type { ChatRealtimeState, stopChatRealtimeTalk } from "../chat-realtime.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
+import { RealtimeTalkSelectedMicrophoneError } from "./capture.ts";
 import type { TalkChimePreferences } from "./chimes.ts";
 import { orderRealtimeTalkConversation, updateRealtimeTalkConversation } from "./conversation.ts";
-import { discoverRealtimeTalkCameras, RealtimeTalkSelectedMicrophoneError } from "./input.ts";
+import { discoverRealtimeTalkCameras } from "./input.ts";
 import { RealtimeTalkSession } from "./session.ts";
 import type { SplitTalkOptions } from "./split.ts";
 import { RealtimeTalkVoiceSelection } from "./voice-selection.ts";
@@ -308,6 +309,12 @@ export async function startChatRealtimeSession(
           voiceController?.ready(session);
         } else if (event.type === "session.closed") {
           voiceController?.failed(session);
+          if (
+            event.outcome === "completed" &&
+            state.realtimeTalk.snapshot.realtimeTalkSession === session
+          ) {
+            stopRealtimeTalk(state, { preserveConversation: true });
+          }
         }
       }),
     },

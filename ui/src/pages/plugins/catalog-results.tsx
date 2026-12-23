@@ -517,7 +517,7 @@ function CatalogContinuation(props: CatalogResultsState): JSX.Element {
   );
 }
 
-function renderCatalogEmptyState(allInstalled: boolean): JSX.Element {
+function renderCatalogEmptyState(allInstalled: boolean, filtered: boolean): JSX.Element {
   return allInstalled ? (
     <PanelEmptyState
       heading={t("pluginsPage.allDiscoveryInstalled")}
@@ -527,7 +527,7 @@ function renderCatalogEmptyState(allInstalled: boolean): JSX.Element {
     <PanelEmptyState
       icon={<Icon name="search" />}
       heading={t("pluginsPage.noDiscoveryResults")}
-      description={t("pluginsPage.noDiscoveryResultsHint")}
+      description={filtered ? t("pluginsPage.noDiscoveryResultsHint") : undefined}
     />
   );
 }
@@ -539,7 +539,7 @@ function RawResults(props: CatalogResultsState): JSX.Element {
   return (
     <>
       {items().length === 0 && !props.result?.nextCursor ? (
-        !props.remoteError && renderCatalogEmptyState(Boolean(props.result?.items.length))
+        !props.remoteError && renderCatalogEmptyState(Boolean(props.result?.items.length), true)
       ) : (
         <>
           {props.query.trim() && official().length > 0 && community().length > 0 ? (
@@ -622,7 +622,7 @@ function GroupedCatalog(
   return (
     <>
       {!hasAnySection() && !props.loading && !props.error && !props.remoteError ? (
-        renderCatalogEmptyState(props.listed.length < (props.result?.items.length ?? 0))
+        renderCatalogEmptyState(props.listed.length < (props.result?.items.length ?? 0), false)
       ) : (
         <>
           <For each={PROMOTED_SECTIONS}>

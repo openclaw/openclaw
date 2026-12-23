@@ -1,7 +1,8 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { ok } from "@openclaw/normalization-core/result";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import type { OpenClawConfig } from "../config/types.js";
 import {
   createTalkFileTranscriptionSession,
@@ -63,7 +64,7 @@ it.each([
 ] as const)(
   "revalidates %s capture authority when %s",
   async (phase, state, calls, cliCalls, transcript) => {
-    const started = createDeferred();
+    const started = createTestCheckpoint();
     const release = createDeferred();
     onTestFinished(() => release.resolve());
     const upload = vi.fn<typeof fetch>(async () => Response.json({ text: "HTTP transcript" }));
@@ -123,11 +124,7 @@ it.each([
             () => true,
             () => false,
           );
-          await awaitGateBeforeSettlement(
-            started.promise,
-            finishing,
-            "capture finished before provider gate",
-          );
+          await started.waitBefore(finishing, "capture finished before provider gate");
           if (state === "closed") {
             session.close();
           } else if (state === "revoked") {

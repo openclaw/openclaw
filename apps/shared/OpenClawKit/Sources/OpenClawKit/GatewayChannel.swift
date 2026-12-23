@@ -50,6 +50,7 @@ public actor GatewayChannelActor {
     var connectFailureBackoffWaitTask: Task<Void, Error>?
     var connectFailureBackoff = GatewayConnectFailureBackoff()
     private var shouldReconnect = true
+    private var singleConnection = false
     private nonisolated let socketAdmission = Mutex(true)
     private var lastSeq: Int?
     private var liveTextProjection = GatewayLiveTextProjection()
@@ -334,6 +335,16 @@ public actor GatewayChannelActor {
         return request
     }
 
+    public func connectOnce() async throws -> UInt64 {
+        guard self.connectionGeneration == 0, self.connectAttemptTask == nil, !self.singleConnection else {
+            throw CancellationError()
+        }
+        self.singleConnection = true
+        try await self.connect()
+        guard let generation = self.currentConnectionGeneration() else { throw CancellationError() }
+        return generation
+    }
+
     public func connect() async throws {
         try self.validateTransportRole()
         try Task.checkCancellation()
@@ -454,6 +465,7 @@ public actor GatewayChannelActor {
         self.task?.cancel(with: .goingAway, reason: nil)
         let (connectTask, connectionGeneration) = try self.socketAdmission.withLock { allowed in
             guard allowed else { throw CancellationError() }
+            if self.singleConnection { allowed = false }
             self.connectionGeneration &+= 1
             let connectTask = self.session.makeWebSocketTask(request: request)
             self.task = connectTask
@@ -1349,7 +1361,8 @@ extension GatewayChannelActor {
     }
 
     private func scheduleReconnect() {
-        guard self.shouldReconnect, !self.reconnectPausedForAuthFailure, self.reconnectTask == nil else { return }
+        guard !self.singleConnection, self.shouldReconnect, !self.reconnectPausedForAuthFailure,
+              self.reconnectTask == nil else { return }
         self.reconnectTask = Task { [weak self] in
             await self?.reconnect()
         }

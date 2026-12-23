@@ -51,7 +51,7 @@ const wizardMetadata = {
 };
 type Provider = Extract<SingleProviderPluginOptions["provider"], { label: string }>;
 function createEntry(
-  provider: Partial<Provider> | SingleProviderPluginOptions["provider"] = {},
+  provider: Partial<Provider> | SingleProviderPluginOptions["provider"],
   overrides: Partial<SingleProviderPluginOptions> = {},
   define = defineSingleProviderPluginEntry,
 ) {
