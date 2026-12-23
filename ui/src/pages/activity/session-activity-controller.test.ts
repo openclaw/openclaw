@@ -124,7 +124,9 @@ it("retains same-query rows across conditional refreshes and clears changed peop
     involvingProfileId: "current",
   });
   request.mockResolvedValueOnce(initial);
-  await controller.load(client, filters);
+  const initialRead = controller.load(client, filters);
+  expect(controller.initialReadPending).toBe(true);
+  await initialRead;
   expect(controller.result).toEqual(initial);
   request.mockResolvedValueOnce(
     sessionActivityListing([], {
@@ -136,6 +138,7 @@ it("retains same-query rows across conditional refreshes and clears changed peop
   );
   const refreshing = controller.load(client, filters, "refresh");
   expect(controller.result).toEqual(initial);
+  expect(controller.initialReadPending).toBe(false);
   await refreshing;
   expect(request).toHaveBeenLastCalledWith(
     "sessions.list",
@@ -160,6 +163,7 @@ it("retains same-query rows across conditional refreshes and clears changed peop
   expect(controller.result?.sessions).toEqual([renamed]);
   void controller.load(client, { ...filters, personId: "other" });
   expect(controller.result).toBeUndefined();
+  expect(controller.initialReadPending).toBe(true);
 });
 
 it.each([
@@ -1183,7 +1187,9 @@ it("shows Running while Recent is pending and after Recent times out or is rejec
   expect(controller.loading).toBe(false);
   const other = { ...active, key: "agent:work:other", sessionId: "other", hasActiveRun: false };
   request.mockResolvedValueOnce(sessionActivityListing([other], { hasMore: false }));
-  await controller.load(client, filters, "retry");
+  const retry = controller.load(client, filters, "retry");
+  expect(controller.initialReadPending).toBe(true);
+  await retry;
   expect(controller.result?.sessions.map((row) => row.key)).toEqual([other.key, older.key]);
   expect(controller.error).toBeUndefined();
 });

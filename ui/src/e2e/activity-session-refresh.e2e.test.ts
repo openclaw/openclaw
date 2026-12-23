@@ -206,7 +206,14 @@ suite.define(() => {
         const state = {
           history: gate(),
           running: null as ReturnType<typeof gate> | null,
-          active: [migration],
+          active: [
+            migration,
+            ...Array.from({ length: 15 }, (_, index) => ({
+              ...migration,
+              key: `agent:main:running-${index}`,
+              label: `Running session ${index + 1}`,
+            })),
+          ],
         };
         const gateway = await installMockGateway(
           page,
@@ -244,6 +251,12 @@ suite.define(() => {
 
         state.history = gate();
         state.history.open(chatSessionListResponse([notes]));
+        await page
+          .locator(`[data-activity-session="${state.active.at(-1)!.key}"]`)
+          .scrollIntoViewIfNeeded();
+        await expect
+          .poll(() => page.locator(".activity-feed__main").evaluate((element) => element.scrollTop))
+          .toBeGreaterThan(0);
         await feedback.getByRole("button", { name: "Retry" }).click();
         await expectCount(page.locator(`[data-activity-session="${notes.key}"]`)).toBe(1);
         expect(await row.count()).toBe(1);
