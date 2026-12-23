@@ -65,11 +65,14 @@ export function resolveCliModelProfilePrompt(
         ? { canonicalModelId: previous?.catalogCanonicalModelId }
         : undefined,
   });
-  return resolveModelProfilePrompt(
-    prepareModelProfilePrompt(modelProfile.resolved),
-    params.config,
-    params.provider,
-  );
+  return {
+    modelProfile,
+    promptContribution: resolveModelProfilePrompt(
+      prepareModelProfilePrompt(modelProfile.resolved),
+      params.config,
+      params.provider,
+    ),
+  };
 }
 
 export function finalizeCliSystemPrompt(
@@ -162,6 +165,7 @@ export async function prepareCliTurnPromptContext(
 ): Promise<{
   prompt: string;
   systemPrompt: string;
+  admitsModelProfile: boolean;
   promptContext?: CliBackendPromptContext;
   promptForHooks?: string;
 }> {
@@ -177,10 +181,9 @@ export async function prepareCliTurnPromptContext(
     }) ?? baseSystemPrompt;
   // Without a system carrier, add just the selected guidance and caller instructions
   // for this turn. Never duplicate the complete host prompt or override an opt-out.
+  const admitsModelProfile = !replacement && params.backend.systemPromptWhen !== "never";
   const guidance =
-    !replacement &&
-    params.backend.systemPromptWhen !== "never" &&
-    !canTransportSystemPrompt(params.backend)
+    admitsModelProfile && !canTransportSystemPrompt(params.backend)
       ? formatNativeModelProfilePrompt(params.promptContribution, params.extraSystemPrompt)
       : undefined;
   const prependContext = [guidance, ...params.prependContext]
@@ -237,6 +240,7 @@ export async function prepareCliTurnPromptContext(
     return {
       prompt: params.prompt,
       systemPrompt,
+      admitsModelProfile,
       promptContext: {
         ...(prependContext ? { prependContext } : {}),
         ...(appendContext ? { appendContext } : {}),
@@ -244,7 +248,7 @@ export async function prepareCliTurnPromptContext(
       promptForHooks: logicalPrompt,
     };
   }
-  return { prompt: logicalPrompt, systemPrompt };
+  return { prompt: logicalPrompt, systemPrompt, admitsModelProfile };
 }
 
 export function composeCliPromptContext(prompt: string, context?: CliBackendPromptContext): string {

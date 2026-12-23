@@ -606,7 +606,7 @@ async function prepareCliRunContextWithinReadFence(
   }
   const selectedModel = params.requesterModel ?? boundModel;
   const includeTurnContext = !skipsTurnPreparation && !params.isolatedCompletion;
-  const promptContribution = includeTurnContext
+  const profile = includeTurnContext
     ? resolveCliModelProfilePrompt({
         config: runConfig,
         agentId: sessionAgentId,
@@ -617,6 +617,7 @@ async function prepareCliRunContextWithinReadFence(
         previous: params.preparedModelProfile,
       })
     : undefined;
+  const promptContribution = profile?.promptContribution;
   const modelDisplay = `${selectedModel.provider}/${selectedModel.model}`;
   const requestedContextModelId = params.nativeModelId ?? modelId;
   const { contextWindowInfo, providerThinkingLevel, modelHasVision } = resolveCliModelCapabilities({
@@ -1635,6 +1636,7 @@ async function prepareCliRunContextWithinReadFence(
         ? params.prompt
         : params.transcriptPrompt;
     let promptContext: CliBackendPromptContext | undefined;
+    let admitsModelProfile = false;
     let promptForHooks: string | undefined;
     let preparedPrompt = prepareCliToolResolvedPrompt(params, messageToolAvailable, preparedSkills);
     let historyPromptCurrentTurn = preparedPrompt;
@@ -1652,6 +1654,7 @@ async function prepareCliRunContextWithinReadFence(
       ({
         prompt: preparedPrompt,
         systemPrompt,
+        admitsModelProfile,
         promptContext,
         promptForHooks,
       } = await prepareCliTurnPromptContext({
@@ -1722,6 +1725,7 @@ async function prepareCliRunContextWithinReadFence(
     }
     const systemPromptReport = buildSystemPromptReport({
       source: "run",
+      modelProfile: admitsModelProfile ? profile?.modelProfile : undefined,
       generatedAt: Date.now(),
       sessionId: params.sessionId,
       sessionKey: params.sessionKey,

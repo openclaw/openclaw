@@ -1260,6 +1260,7 @@ describe("prepareCliRunContext", () => {
     expect(context.preparedBackend.backend.sessionMode).toBe("none");
     expect(context.preparedBackend.backend.liveSession).toBeUndefined();
     expect(context.systemPromptReport.injectedWorkspaceFiles).toEqual([]);
+    expect(context.systemPromptReport.modelProfile).toBeUndefined();
     expect(context.systemPromptReport.tools.entries).toEqual([]);
   });
 
@@ -2084,6 +2085,7 @@ describe("prepareCliRunContext", () => {
       },
       config: createCliBackendConfig({ systemPromptWhen: "never" }),
     });
+    expect(context.systemPromptReport.modelProfile).toBeUndefined();
 
     expect(context.reusableCliSession).toEqual({
       mode: "invalidate",
@@ -2226,6 +2228,7 @@ describe("prepareCliRunContext", () => {
     const second = await prepareTurn();
 
     expect(second.systemPrompt).toBe(first.systemPrompt);
+    expect(second.systemPromptReport.modelProfile).toBeUndefined();
     expect(second.systemPrompt).toBe(
       `${wrappedPluginSystemContext("hook prepend system")}\n\nhook system${SYSTEM_PROMPT_CACHE_BOUNDARY}\nCurrent model identity: test-cli/test-model. If asked what model you are, answer with this value for the current run.`,
     );
@@ -2929,7 +2932,7 @@ describe("prepareCliRunContext", () => {
       config: createArgBackendConfig("gemini", ["--prompt", "{prompt}"], "jsonl"),
     });
 
-    await fixture.prepare({
+    const context = await fixture.prepare({
       provider: "google-gemini-cli",
       executionMode: "side-question",
       isolatedCompletion: true,
@@ -2937,6 +2940,7 @@ describe("prepareCliRunContext", () => {
       cliToolAvailability: { native: [], openClaw: [] },
     });
 
+    expect(context.systemPromptReport.modelProfile).toBeUndefined();
     expect(prepareExecution).toHaveBeenCalledWith(
       expect.objectContaining({
         isolatedCompletionCwd: dir,
