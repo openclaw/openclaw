@@ -1,10 +1,7 @@
 import { embeddedAgentLog, formatErrorMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { defineCodexBuildState } from "../build-state.js";
-import {
-  refreshCodexAppServerAuthTokens,
-  resolveCodexChatgptLoginIdentity,
-} from "./auth-bridge.js";
-import { fingerprintTokenAuthProfileCacheKey } from "./auth-cache-key.js";
+import { refreshCodexAppServerAuthTokens } from "./auth-bridge.js";
+import { createCodexChatgptAuthHandoff } from "./auth-handoff.js";
 import type { CodexAppServerAuthRuntimeContext as ClientRuntimeContext } from "./auth-profile.js";
 import type { CodexAppServerAuthHandoff } from "./auth-types.js";
 import {
@@ -188,8 +185,7 @@ export function ensureCodexAppServerClientRuntime(
       }
       runtime.authHandoff = {
         ...authHandoff,
-        accessFingerprint: fingerprintTokenAuthProfileCacheKey(tokens.accessToken),
-        ...resolveCodexChatgptLoginIdentity({ type: "chatgptAuthTokens", ...tokens }),
+        ...createCodexChatgptAuthHandoff(tokens),
       };
       return { ...tokens };
     } catch (error) {

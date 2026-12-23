@@ -30,6 +30,7 @@ import {
   readCodexCliAuthFileApiKey,
   readFirstNonEmptyEnv,
 } from "./auth-cache-key.js";
+import { createCodexChatgptAuthHandoff } from "./auth-handoff.js";
 import { assertNoUnimportedAgentCodexAuthFile } from "./auth-legacy-file.js";
 import { unresolvedCodexOAuthError } from "./auth-oauth-unresolved.js";
 import {
@@ -374,16 +375,6 @@ async function withCodexHomeEnvironment(
   return nextStartOptions;
 }
 
-export function resolveCodexChatgptLoginIdentity(
-  login: Extract<CodexLoginAccountParams, { type: "chatgptAuthTokens" }>,
-) {
-  const userId = resolveCodexChatgptUserId(login.accessToken);
-  return {
-    chatgptAccountId: login.chatgptAccountId,
-    ...(userId ? { chatgptUserId: userId } : {}),
-  };
-}
-
 export async function applyCodexAppServerAuthProfile(params: {
   client: CodexAppServerClient;
   agentDir?: string;
@@ -457,10 +448,7 @@ export async function applyCodexAppServerAuthProfile(params: {
     }
     if (loginParams.type === "chatgptAuthTokens") {
       params.assertCurrent?.();
-      return {
-        accessFingerprint: fingerprintTokenAuthProfileCacheKey(loginParams.accessToken),
-        ...resolveCodexChatgptLoginIdentity(loginParams),
-      };
+      return createCodexChatgptAuthHandoff(loginParams);
     }
   }
   return undefined;

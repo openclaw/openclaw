@@ -1,6 +1,6 @@
 import { AgentHarnessPreflightError } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
-import { resolveCodexChatgptLoginIdentity } from "./auth-bridge.js";
+import { resolveCodexChatgptLoginIdentity } from "./auth-handoff.js";
 import type { CodexAppServerPreparedAuth } from "./auth-types.js";
 import { readCodexAppServerAuthHandoff } from "./client-runtime.js";
 import type { CodexAppServerClient } from "./client.js";
