@@ -313,7 +313,7 @@ export async function loadSessionsUsageSnapshotCached(
   });
 }
 
-type CostUsageSummaryParams = {
+export type CostUsageSummaryParams = {
   startMs: number;
   endMs: number;
   dayBucket?: UsageDailyBucket;

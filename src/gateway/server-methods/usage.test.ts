@@ -325,6 +325,7 @@ it("replies with a cached incomplete summary when the cost deadline expires", as
   const release = createDeferred();
   const respond = vi.fn();
   const params = { startDate: "2026-03-01", endDate: "2026-03-02" };
+  const config = {};
   const incomplete = {
     ...costSummary(3, 0.3),
     cacheStatus: { status: "partial" as const, cachedFiles: 1, pendingFiles: 2, staleFiles: 0 },
@@ -336,12 +337,12 @@ it("replies with a cached incomplete summary when the cost deadline expires", as
       await release.promise;
       return costSummary(7, 1);
     });
-  const primed = scope.track(() => invokeUsage("usage.cost", params, {}, { respond }));
+  const primed = scope.track(() => invokeUsage("usage.cost", params, config, { respond }));
   await primed;
   expectUsage(usageReply(respond), { cacheStatus: { status: "partial" } });
   respond.mockClear();
   const pending = scope.track(() =>
-    invokeUsage("usage.cost", params, {}, { signal: controller.signal, respond }),
+    invokeUsage("usage.cost", params, config, { signal: controller.signal, respond }),
   );
   try {
     const signal = await started.promise;
@@ -352,6 +353,7 @@ it("replies with a cached incomplete summary when the cost deadline expires", as
     expectUsage(usageReply(respond), {
       totals: { totalTokens: 3, totalCost: 0.3 },
       cacheStatus: { status: "partial" },
+      partial: { reason: "time-budget", message: expect.stringContaining("15-second budget") },
     });
   } finally {
     release.resolve();

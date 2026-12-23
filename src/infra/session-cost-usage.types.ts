@@ -67,6 +67,7 @@ export type CostUsageSummary = {
   days: number;
   daily: CostUsageDailyEntry[];
   totals: CostUsageTotals;
+  partial?: { reason: "time-budget"; message: string };
   cacheStatus?: {
     status: "fresh" | "partial" | "stale" | "refreshing";
     cachedFiles: number;

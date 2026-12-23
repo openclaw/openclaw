@@ -14,7 +14,11 @@ import {
   type DateInterpretation,
   type DateRange,
 } from "./usage-date-range.js";
-import { loadCostUsageSummaryCached, readCachedCostUsageSummary } from "./usage-result-cache.js";
+import {
+  loadCostUsageSummaryCached,
+  readCachedCostUsageSummary,
+  type CostUsageSummaryParams,
+} from "./usage-result-cache.js";
 import { withUsageRequestBudget } from "./usage-session-loading.js";
 import { resolveSessionUsageTarget } from "./usage-session-selection.js";
 
@@ -119,7 +123,7 @@ export const usageCostHandler = withUsageRequestBudget(
       }
       effectiveAgentId = requestedAgent.agentId;
     }
-    const costParams = {
+    const costParams: CostUsageSummaryParams = {
       startMs,
       endMs,
       dayBucket: resolveDayBucket(dateInterpretation, range.civilDays),
@@ -129,7 +133,13 @@ export const usageCostHandler = withUsageRequestBudget(
     };
     const summary = await budget.read(
       () => loadCostUsageSummaryCached(costParams),
-      () => readCachedCostUsageSummary(costParams),
+      () => {
+        const cached = readCachedCostUsageSummary(costParams);
+        return cached && {
+          ...cached,
+          partial: { reason: "time-budget" as const, message: budget.hint },
+        };
+      },
     );
     if (!summary) {
       respondError(respond, ErrorCodes.UNAVAILABLE, budget.hint);
