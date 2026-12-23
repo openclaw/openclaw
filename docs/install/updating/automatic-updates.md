@@ -43,9 +43,9 @@ To opt out, set this on the node machine:
 Turning automatic updates off keeps the node version already selected. A plain
 `openclaw update` also keeps it when both the installed command and running Gateway
 include this behavior. An older command adopting an installed package can still
-reset the saved node version. To switch it, run `openclaw update --channel stable` or
-`openclaw update --tag <version>` with the node’s state directory selected, then
-restart the node. A successful explicit switch resets the saved node version even
+reset the saved node version. To switch it, [update the node by hand](#update-a-node-by-hand),
+adding `--channel stable` or `--tag <version>` to the update command.
+A successful explicit switch resets the saved node version even
 when the installed package was already current. When upgrading from an older
 OpenClaw version, you may need to run the switch once more.
 
