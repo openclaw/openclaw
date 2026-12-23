@@ -16,6 +16,7 @@ import {
   writeToolCall,
   type ProviderRequest,
   type SteeringGateway,
+  type SteeringSession,
 } from "./gateway-session-steering.test-support.js";
 
 const SUITE_TIMEOUT_MS = 180_000;
@@ -97,6 +98,38 @@ describe("session input lifecycle", () => {
     },
   );
 
+  async function moveToBackground(session: SteeringSession, runId: string) {
+    expect(
+      await gateway.operator.request("chat.background", {
+        sessionKey: session.sessionKey,
+        sessionId: (await session.history()).sessionId,
+        runId,
+      }),
+    ).toMatchObject({ moved: true });
+  }
+
+  it(
+    "saves the reminder warning and context usage with a moved answer",
+    { timeout: TEST_TIMEOUT_MS },
+    async () => {
+      const session = gateway.session();
+      const answer = gateway.held("I’ll remind you tomorrow.");
+      gateway.model.script(answer.turn);
+      const run = await session.send("Remind me to call tomorrow.");
+      await answer.entered;
+      await moveToBackground(session, run.runId);
+      answer.release();
+      expect(await session.wait(run.runId)).toMatchObject({ status: "ok" });
+      const history = await session.history();
+      expect(roleTexts(history, "assistant")).toEqual([
+        "I’ll remind you tomorrow.\n\nNote: This reply won’t trigger a reminder on its own.",
+      ]);
+      expect(history.messages.find((message) => message.role === "assistant")).toMatchObject({
+        usage: { contextUsage: { state: "available", promptTokens: 1 } },
+      });
+    },
+  );
+
   it(
     "retries an empty background answer without reading a later turn or delivering twice",
     { timeout: TEST_TIMEOUT_MS },
@@ -113,13 +146,7 @@ describe("session input lifecycle", () => {
       );
       const original = await session.send("Find my pickup code.");
       await first.entered;
-      expect(
-        await gateway.operator.request("chat.background", {
-          sessionKey: session.sessionKey,
-          sessionId: (await session.history()).sessionId,
-          runId: original.runId,
-        }),
-      ).toMatchObject({ moved: true });
+      await moveToBackground(session, original.runId);
 
       const other = await session.send("When does the shop close?");
       expect(await session.finalReply(hours)).toBe(other.runId);

@@ -3,6 +3,7 @@ import {
   createAgentLifecycleTerminalBackstop,
   resolveAgentLifecycleTerminalMetadata,
 } from "../../auto-reply/reply/agent-lifecycle-terminal.js";
+import { guardReminderClaims } from "../../auto-reply/reply/agent-runner-reminder-guard.js";
 import { waitForSessionTranscriptProjection } from "../../config/sessions/session-transcript-reconcile.js";
 import { acquireCronRootTranscriptLease } from "../../config/sessions/transcript-lease.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
@@ -719,6 +720,14 @@ async function runEmbeddedAgentForSession(
               await import("../../sessions/background-result-payloads.js");
             const movedUsage =
               params.replyOperation && getBackgroundSessionOwner(params.replyOperation)?.usage;
+            const counts = movedUsage && toNormalizedUsage(movedUsage);
+            const contextUsage = result.meta.agentMeta?.lastCallUsage?.contextUsage;
+            const guardedPayloads = await guardReminderClaims(
+              payloads,
+              runSessionTarget.sessionKey,
+              result,
+              params.modelRoutingProvenance?.stage === "fallback",
+            );
             const committed = await runWithoutOwnedSessionTranscriptWrites(() =>
               commitBackgroundPayloadsToSession({
                 config: params.config ?? EMPTY_EMBEDDED_AGENT_CONFIG,
@@ -728,8 +737,8 @@ async function runEmbeddedAgentForSession(
                   ...sessionOccurrence(runSessionTarget.sessionId),
                   replyToId: background.replyToId,
                 },
-                payloads,
-                usage: movedUsage && toNormalizedUsage(movedUsage),
+                payloads: guardedPayloads,
+                usage: contextUsage ? { ...counts, contextUsage } : counts,
                 idempotencyKey: `chat:background:${background.runId}`,
                 signal: callerAbortSignal,
                 assertCurrent: laneController.assertCurrent,

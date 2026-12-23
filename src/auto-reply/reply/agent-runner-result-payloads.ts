@@ -1,5 +1,4 @@
 import { hasCompletionMessageSessionSpawn } from "../../agents/accepted-session-spawn.js";
-import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
 import { resolveDiagnosticModelResponse } from "../../agents/diagnostic-model-response.js";
 import {
   hasCommittedSourceReplyDeliveryEvidence,
@@ -59,11 +58,7 @@ import {
 import { shouldAppendRefusalToMediaOnlyReply } from "./agent-runner-failure-reply.js";
 import { signalTypingIfNeeded } from "./agent-runner-helpers.js";
 import { buildReplyPayloads } from "./agent-runner-payloads.js";
-import {
-  appendUnscheduledReminderNote,
-  hasSessionRelatedCronJobs,
-  hasUnbackedReminderCommitment,
-} from "./agent-runner-reminder-guard.js";
+import { guardReminderClaims } from "./agent-runner-reminder-guard.js";
 import type { AccountedAgentTurn } from "./agent-runner-result-accounting.js";
 import type { FinalizeReplyAgentRunInput } from "./agent-runner-result.types.js";
 import { resolveResponseUsageLine } from "./agent-runner-usage-line.js";
@@ -627,31 +622,12 @@ export async function prepareReplyAgentPayloads(state: {
     return finishEmptyReply();
   }
 
-  const checkCompletion =
-    fallbackAttempts.length === 0 &&
-    runResult.meta?.executionTrace?.fallbackUsed !== true &&
-    runResult.meta?.agentMeta?.agentHarnessId === OPENCLAW_AGENT_RUNTIME_ID &&
-    runResult.successfulCronAdds === 0 &&
-    (runResult.meta.toolSummary === undefined || runResult.meta.toolSummary.calls === 0);
-  let guardedReplyPayloads = replyPayloads;
-  if (
-    (runResult.successfulCronAdds ?? 0) === 0 &&
-    replyPayloads.some(
-      (payload) =>
-        !payload.isError &&
-        !isReplyPayloadStatusNotice(payload) &&
-        typeof payload.text === "string" &&
-        hasUnbackedReminderCommitment(payload.text, checkCompletion),
-    )
-  ) {
-    const covered = await hasSessionRelatedCronJobs(sessionKey);
-    if (!covered) {
-      guardedReplyPayloads = appendUnscheduledReminderNote(
-        replyPayloads,
-        checkCompletion && covered === false,
-      );
-    }
-  }
+  const guardedReplyPayloads = await guardReminderClaims(
+    replyPayloads,
+    sessionKey,
+    runResult,
+    fallbackAttempts.length > 0,
+  );
 
   const statusPayload = guardedReplyPayloads.find(
     (payload) => getReplyPayloadMetadata(payload)?.continuationStatus === true,

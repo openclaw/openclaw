@@ -1,4 +1,6 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
+import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import { loadCronJobsStore } from "../../cron/store.js";
 import { copyReplyPayloadMetadata, isReplyPayloadStatusNotice } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
@@ -51,7 +53,7 @@ export function hasUnbackedReminderCommitment(text: string, checkCompletion = fa
   return resolveReminderNote(text, checkCompletion) !== undefined;
 }
 
-export async function hasSessionRelatedCronJobs(
+async function hasSessionRelatedCronJobs(
   sessionKey: string | undefined,
 ): Promise<boolean | undefined> {
   if (!sessionKey) {
@@ -89,4 +91,34 @@ export function appendUnscheduledReminderNote(
       text: `${payload.text.trimEnd()}\n\n${note}`,
     });
   });
+}
+
+export async function guardReminderClaims(
+  replyPayloads: ReplyPayload[],
+  sessionKey: string | undefined,
+  runResult: EmbeddedAgentRunResult,
+  fallbackUsed: boolean,
+): Promise<ReplyPayload[]> {
+  const checkCompletion =
+    !fallbackUsed &&
+    runResult.meta?.executionTrace?.fallbackUsed !== true &&
+    runResult.meta?.agentMeta?.agentHarnessId === OPENCLAW_AGENT_RUNTIME_ID &&
+    runResult.successfulCronAdds === 0 &&
+    (runResult.meta.toolSummary === undefined || runResult.meta.toolSummary.calls === 0);
+  if (
+    (runResult.successfulCronAdds ?? 0) === 0 &&
+    replyPayloads.some(
+      (payload) =>
+        !payload.isError &&
+        !isReplyPayloadStatusNotice(payload) &&
+        typeof payload.text === "string" &&
+        hasUnbackedReminderCommitment(payload.text, checkCompletion),
+    )
+  ) {
+    const covered = await hasSessionRelatedCronJobs(sessionKey);
+    if (!covered) {
+      return appendUnscheduledReminderNote(replyPayloads, checkCompletion && covered === false);
+    }
+  }
+  return replyPayloads;
 }
