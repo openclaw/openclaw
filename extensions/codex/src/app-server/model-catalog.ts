@@ -12,7 +12,7 @@ import {
 } from "./client.js";
 import { readCodexPluginConfig } from "./config-parsing.js";
 import { resolveCodexAppServerRuntimeOptions } from "./config-runtime.js";
-import { isCodexAppServerProxyLaunch, readCodexAppServerConfigOptions } from "./launch-args.js";
+import { isCodexAppServerProxyLaunch } from "./launch-args.js";
 import { buildCodexRuntimeModelParams } from "./model-runtime.js";
 import {
   DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS,
@@ -20,7 +20,7 @@ import {
   type CodexAppServerModel,
 } from "./models.js";
 import { probeCodexNativeAuth } from "./native-auth.js";
-import type { CodexGetAccountResponse } from "./protocol.js";
+import type { CodexConfigReadResponse, CodexGetAccountResponse } from "./protocol.js";
 import { withCodexAppServerJsonClient } from "./request.js";
 import { isCodexResponsesOAuthCredential } from "./responses-oauth.js";
 import {
@@ -69,6 +69,7 @@ function codexAppServerModelsToCatalogEntries(
 export function createCodexAppServerModelCatalog(runtime: string) {
   type Discovery = {
     models: CodexAppServerModel[];
+    pinnedCatalog: boolean;
     client: CodexAppServerClient;
     account: string;
     isCurrent: () => boolean;
@@ -135,7 +136,7 @@ export function createCodexAppServerModelCatalog(runtime: string) {
       const ownsLocalProcess =
         options.start.transport === "stdio" && !isCodexAppServerProxyLaunch(options.start.args);
       const authProfileStore =
-        ownsLocalProcess && options.start.homeScope === "agent"
+        options.start.homeScope === "agent"
           ? await resolveCodexAppServerAuthProfileStore({
               agentDir: params.agentDir,
               config: params.config,
@@ -199,6 +200,10 @@ export function createCodexAppServerModelCatalog(runtime: string) {
             }
             const isCurrent = captureSharedCodexAppServerCatalogLifetime(client);
             const listedAt = performance.now();
+            const { config } = await request<CodexConfigReadResponse>({
+              method: "config/read",
+              requestParams: { includeLayers: false },
+            });
             const listed = await listAllCodexAppServerModels({
               request,
               limit: 100,
@@ -217,6 +222,7 @@ export function createCodexAppServerModelCatalog(runtime: string) {
             const sameAccount = account === JSON.stringify(settled);
             return {
               models: listed.models,
+              pinnedCatalog: typeof config.model_catalog_json === "string",
               client,
               account,
               isCurrent: () => sameAccount && isCurrent(),
@@ -258,18 +264,11 @@ export function createCodexAppServerModelCatalog(runtime: string) {
               (native?.mode === "oauth" || native?.mode === "token")
             ? native.mode
             : undefined;
-      const pinnedCatalog =
-        ownsLocalProcess &&
-        readCodexAppServerConfigOptions(start.args).some(
-          ({ name, value }) =>
-            (name === "-c" || name === "--config") &&
-            /^\s*model_catalog_json\s*=/u.test(value ?? ""),
-        );
       return {
         entries: codexAppServerModelsToCatalogEntries(
           models,
           runtime,
-          pinnedCatalog,
+          result.pinnedCatalog,
           authProfileId,
         ),
         outcomes: [

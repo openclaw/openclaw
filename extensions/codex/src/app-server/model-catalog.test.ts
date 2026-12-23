@@ -59,6 +59,17 @@ const catalogParams = {
   workspaceDir: "/tmp/workspace",
 };
 
+const catalogProfile = Symbol.for("openclaw.internal.native-catalog-profile.v1");
+
+function mockDiscovery(
+  account: () => unknown = () => ({ account: { type: "apiKey" }, requiresOpenaiAuth: true }),
+  config: { model_catalog_json?: string } = {},
+) {
+  rpc.request.mockImplementation(async ({ method }) =>
+    method === "config/read" ? { config, origins: {} } : account(),
+  );
+}
+
 function opaqueCatalog() {
   return {
     models: [
@@ -86,16 +97,15 @@ describe("Codex app-server model catalog", () => {
     vi.mocked(withCodexAppServerJsonClient).mockClear();
     rpc.epoch += 1;
     rpc.retire.mockClear();
-    rpc.request
-      .mockReset()
-      .mockResolvedValue({ account: { type: "apiKey" }, requiresOpenaiAuth: true });
+    rpc.request.mockReset();
+    mockDiscovery();
     owner = createCodexAppServerModelCatalog("codex");
   });
 
   it.each(["chatgpt", "apiKey"])(
     "publishes only explicit caller program metadata for %s discovery",
     async (type) => {
-      rpc.request.mockResolvedValue({ account: { type }, requiresOpenaiAuth: true });
+      mockDiscovery(() => ({ account: { type }, requiresOpenaiAuth: true }));
       listModelsMock.mockResolvedValue({
         models: [
           {
@@ -230,6 +240,7 @@ describe("Codex app-server model catalog", () => {
     [["-c", 'model_catalog_json="/fixture/models.json"'], []],
     [['--config=model_catalog_json = "/fixture/models.json"'], []],
   ] as const)("publishes a tier ceiling only for pinned catalogs: %j", async (args, expected) => {
+    mockDiscovery(undefined, args.length ? { model_catalog_json: "/fixture/models.json" } : {});
     listModelsMock.mockResolvedValue({
       models: [{ ...opaqueCatalog().models[0]!, serviceTiers: [] }],
     });
@@ -237,6 +248,34 @@ describe("Codex app-server model catalog", () => {
       appServer: { args: ["app-server", ...args] },
     });
     expect(catalog[0]?.compat?.supportedServiceTiers).toEqual(expected);
+  });
+
+  it.each([
+    { transport: "websocket", url: "ws://127.0.0.1:12345" },
+    { transport: "stdio", args: ["app-server", "proxy", "--sock", "/fixture/server.sock"] },
+  ])("scopes agent $transport discovery to the profile handed to the client", async (appServer) => {
+    const order = ["openai:work", "openai:personal"];
+    profiles.store = {
+      version: 1,
+      profiles: {
+        "openai:work": { type: "api_key", provider: "openai", key: "synthetic-work-key" },
+        "openai:personal": { type: "api_key", provider: "openai", key: "synthetic-personal-key" },
+      },
+    };
+    const params = { ...catalogParams, config: { auth: { order: { openai: order } } } };
+    const pluginConfig = { appServer: { ...appServer, homeScope: "agent" } };
+    listModelsMock.mockResolvedValue(opaqueCatalog());
+    for (const profile of ["openai:work", "openai:personal"]) {
+      const [row] = await loadCodexAppServerModelCatalog(params, pluginConfig);
+      expect(Reflect.get(row!, catalogProfile)).toBe(profile);
+      expect(withCodexAppServerJsonClient).toHaveBeenLastCalledWith(
+        expect.objectContaining({ authProfileId: profile, authProfileStore: profiles.store }),
+        expect.any(Function),
+      );
+      order.reverse();
+    }
+    expect(listModelsMock).toHaveBeenCalledTimes(2);
+    expect(probeCodexNativeAuth).not.toHaveBeenCalled();
   });
 
   it("keeps a pinned text-only catalog independent of the account used to read it", async () => {
@@ -248,14 +287,18 @@ describe("Codex app-server model catalog", () => {
     };
     listModelsMock.mockResolvedValue(opaqueCatalog());
     const params = { ...catalogParams, config: { auth: { order: { openai: ["openai:work"] } } } };
-    const scope = Symbol.for("openclaw.internal.native-catalog-profile.v1");
     const live = await loadCodexAppServerModelCatalog(params, undefined);
-    expect(live[0]).toMatchObject({ [scope]: "openai:work" });
-    const pinned = await loadCodexAppServerModelCatalog(params, {
-      appServer: { args: ["app-server", "-c", 'model_catalog_json="/fixture/models.json"'] },
-    });
+    expect(Reflect.get(live[0]!, catalogProfile)).toBe("openai:work");
+    rpc.epoch += 1;
+    mockDiscovery(undefined, { model_catalog_json: "/fixture/models.json" });
+    const pinned = await loadCodexAppServerModelCatalog(params, undefined);
     expect(pinned[0]?.input).toEqual(["text"]);
-    expect(Object.getOwnPropertySymbols(pinned[0] ?? {})).not.toContain(scope);
+    expect(Object.getOwnPropertySymbols(pinned[0] ?? {})).not.toContain(catalogProfile);
+    expect(await loadCodexAppServerModelCatalog(params, undefined)).toEqual(pinned);
+    expect(rpc.request.mock.calls.filter(([call]) => call.method === "config/read")).toEqual([
+      [{ method: "config/read", requestParams: { includeLayers: false } }],
+      [{ method: "config/read", requestParams: { includeLayers: false } }],
+    ]);
   });
 
   it("uses the SIWC provider catalog after switching from a native API-key profile", async () => {
@@ -294,7 +337,7 @@ describe("Codex app-server model catalog", () => {
       expect.objectContaining({
         id: "synthetic-native-only",
         nativeRuntime: "codex",
-        [Symbol.for("openclaw.internal.native-catalog-profile.v1")]: "openai:work",
+        [catalogProfile]: "openai:work",
       }),
     );
     expect(JSON.stringify(catalog)).not.toContain("openai:work");
@@ -319,7 +362,7 @@ describe("Codex app-server model catalog", () => {
         source: "native login",
         mode,
       });
-      rpc.request.mockResolvedValue({ account: { type: "chatgpt" }, requiresOpenaiAuth: true });
+      mockDiscovery(() => ({ account: { type: "chatgpt" }, requiresOpenaiAuth: true }));
       listModelsMock.mockResolvedValue(opaqueCatalog());
       await owner.load(catalogParams, nativePluginConfig);
       expect(read({}, nativePluginConfig)).toEqual({ accountType: "chatgpt", authMode: mode });
@@ -391,7 +434,7 @@ describe("Codex app-server model catalog", () => {
         mode: mode === "chatgpt" ? "oauth" : "api-key",
       });
       listModelsMock.mockResolvedValue(opaqueCatalog());
-      rpc.request.mockResolvedValue({ account, requiresOpenaiAuth: true });
+      mockDiscovery(() => ({ account, requiresOpenaiAuth: true }));
       const result = await owner.load(catalogParams, nativePluginConfig);
       expect(result.entries).toContainEqual(expect.objectContaining({ id: "synthetic-opaque" }));
       expect(result.outcomes).toEqual([
@@ -445,7 +488,7 @@ describe("Codex app-server model catalog", () => {
     };
     const listed: string[] = [];
     let current: keyof typeof accounts = "a";
-    rpc.request.mockImplementation(async () => accounts[current]);
+    mockDiscovery(() => accounts[current]);
     listModelsMock.mockImplementation(async () => {
       listed.push(current);
       return opaqueCatalog();
