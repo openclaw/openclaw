@@ -607,6 +607,7 @@ function isExpiredCronScheduleRepairCandidate(
     typeof job.state.queuedAtMs !== "number" &&
     typeof job.state.runningAtMs !== "number" &&
     !active &&
+    job.state.admissionDeferred === undefined &&
     job.state.startupCatchupAtMs !== nextRunAtMs &&
     job.state.forcePreservedNextRunAtMs !== nextRunAtMs &&
     ((isFiniteTimestamp(job.state.lastRunAtMs) && job.state.lastRunAtMs >= nextRunAtMs) ||
