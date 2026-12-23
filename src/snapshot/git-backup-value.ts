@@ -5,6 +5,7 @@ export function decodeSqliteValue(value: unknown): null | string | number | bigi
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error("Git backup row contains an invalid encoded value.");
   }
+  // SAFETY: The non-array object is inspected only for unknown fields; each encoded tag is validated below.
   const record = value as Record<string, unknown>;
   if (Object.keys(record).length === 1 && typeof record.$int === "string") {
     return BigInt(record.$int);

@@ -73,6 +73,7 @@ export class LruCache<T> {
       return false;
     }
     // Background refreshes change the retained charge without making an entry recently used.
+    // SAFETY: has() confirmed the entry is present, even when T includes undefined.
     const previous = this.#entries.get(cacheKey) as T;
     this.#bytes += (this.#sizeOf?.(value) ?? 0) - (this.#sizeOf?.(previous) ?? 0);
     this.#entries.set(cacheKey, value);

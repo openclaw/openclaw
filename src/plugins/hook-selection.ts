@@ -29,6 +29,7 @@ export function getHooksForName<K extends PluginHookName>(
   ctx?: unknown,
   toolName?: string,
 ): PluginHookRegistration<K>[] {
+  // SAFETY: The first filter checks hookName against K before any handler is exposed to callers.
   return (registry.typedHooks as PluginHookRegistration<K>[])
     .filter((hook) => hook.hookName === hookName && isHookContextEligible(hook, ctx))
     .filter((hook) => toolName === undefined || pluginToolMatcherCoversTool(hook.matcher, toolName))

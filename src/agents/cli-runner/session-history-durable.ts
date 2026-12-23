@@ -18,6 +18,7 @@ export function coerceHistoryText(content: unknown): string {
       if (!block || typeof block !== "object") {
         return [];
       }
+      // SAFETY: The object check permits an optional property read; text stays unknown until checked below.
       const text = (block as { text?: unknown }).text;
       return typeof text === "string" && text.trim().length > 0 ? [text.trim()] : [];
     })

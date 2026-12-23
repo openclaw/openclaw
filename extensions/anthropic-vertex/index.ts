@@ -48,6 +48,7 @@ export default definePluginEntry({
           }
           const raw = extraParams?.fastMode ?? extraParams?.fast_mode;
           const fast = normalizeFastMode(
+            // SAFETY: Dynamic fast mode is a zero-argument getter; normalizeFastMode checks its unknown result.
             typeof raw === "function" ? (raw as () => unknown)() : raw,
           );
           if (fast !== true && fast !== "ultrafast") {
