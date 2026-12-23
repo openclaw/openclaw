@@ -236,6 +236,10 @@ See [Telemetry controls](/gateway/telemetry#telemetry-controls).
 
 `CLAWDHUB_DISABLE_TELEMETRY` is accepted when `CLAWHUB_DISABLE_TELEMETRY` is unset or blank.
 
+## uv package links
+
+OpenClaw ignores `UV_FIND_LINKS` in the workspace `.env`. If you rely on a local wheel directory or another package source, set `UV_FIND_LINKS` in the shell that starts OpenClaw or in the trusted global `.env` before restarting. Otherwise, uv may use a different source or fail to find a package.
+
 ## Yarn registry settings
 
 If you use a private Yarn registry, move `YARN_REGISTRY`, `YARN_NPM_REGISTRY_SERVER`, `YARN_NPM_AUTH_TOKEN`, and `YARN_NPM_AUTH_IDENT` out of the workspace `.env` before upgrading. Set the values you need in the environment of the process that starts OpenClaw or in `$OPENCLAW_STATE_DIR/.env` (normally `~/.openclaw/.env`). Restart OpenClaw after moving them.
