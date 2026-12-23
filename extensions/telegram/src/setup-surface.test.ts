@@ -5,6 +5,7 @@ import {
   runSetupWizardConfigure,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/setup";
+import { formatCliCommand } from "openclaw/plugin-sdk/setup-tools";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createRuntimeSpies } from "../../test-support/runtime-spies.js";
 import { telegramSetupPlugin } from "./channel.setup.js";
@@ -51,6 +52,25 @@ describe("Telegram setup", () => {
     expect(prompter.note).toHaveBeenCalledWith(
       expect.stringMatching(/offline\.\nDocs: .*docs\.openclaw\.ai\/cli\/channels/),
       "Telegram connection",
+    );
+  });
+  it("shows the allowlist command for a named Telegram account", async () => {
+    const { prompter } = createQueuedWizardPrompter({ textValues: [] });
+    await telegramSetupWizard.finalize?.({
+      cfg: { channels: { telegram: { accounts: { work: { dmPolicy: "pairing" } } } } },
+      accountId: "work",
+      credentialValues: {},
+      runtime: createRuntimeSpies(),
+      prompter,
+      forceAllowFrom: false,
+    });
+    expect(prompter.note).toHaveBeenCalledWith(
+      expect.stringContaining(
+        formatCliCommand(
+          `openclaw config set channels.telegram.accounts.work.allowFrom "['YOUR_USER_ID']"`,
+        ),
+      ),
+      "Telegram DM access warning",
     );
   });
   it("enables environment credentials without authoring an inline or file token", () => {
