@@ -320,15 +320,22 @@ export function startNodeHostAutoUpdate(params: {
     if (pending) {
       return await tryActivate();
     }
-    const targetVersion = await resolveTargetVersion(policy.channel, request?.targetVersion);
+    const targetVersion = await resolveTargetVersion(policy.channel, request?.targetVersion).catch(
+      (error: unknown) => {
+        if (requested === request) {
+          throw error;
+        }
+      },
+    );
     signal.throwIfAborted();
+    if (requested !== request) {
+      return 0;
+    }
     if (!targetVersion) {
-      if (request) {
-        reportRequest("done", {
-          targetVersion: VERSION,
-          reason: `Already on the newest usable version (${VERSION}).`,
-        });
-      }
+      reportRequest("done", {
+        targetVersion: VERSION,
+        reason: `Already on the newest usable version (${VERSION}).`,
+      });
       return CHECK_INTERVAL_MS;
     }
     if (!requested && !(await activationAllowed())) {

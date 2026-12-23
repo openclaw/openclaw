@@ -75,7 +75,7 @@ function DeviceUpdateAction(props: {
 }) {
   const status = () => props.item.updateStatus;
   const [sending, setSending] = createSignal(false);
-  const [requestError, setRequestError] = createSignal<string>();
+  const [requestError, setRequestError] = createSignal<{ text: string; after?: string }>();
   const progress = () => {
     switch (status()?.phase) {
       case "preparing":
@@ -89,7 +89,11 @@ function DeviceUpdateAction(props: {
     }
   };
   const result = () => {
-    const reason = requestError() ?? (status()?.phase === "failed" && status()?.reason);
+    const refused = requestError();
+    const reason =
+      refused && refused.after === status()?.requestId
+        ? refused.text
+        : status()?.phase === "failed" && status()?.reason;
     if (reason) {
       return t("newSession.updateFailed", { reason });
     }
@@ -108,13 +112,14 @@ function DeviceUpdateAction(props: {
   };
   let statusElement!: HTMLDivElement;
   const update = nativeListener("click", () => {
+    const after = status()?.requestId;
     holdCardSize(statusElement);
     statusElement.focus({ preventScroll: true });
     setSending(true);
     setRequestError(undefined);
     void props.item
       .onUpdate?.()
-      .catch((error: unknown) => setRequestError(formatUiError(error)))
+      .catch((error: unknown) => setRequestError({ text: formatUiError(error), after }))
       .finally(() => setSending(false));
   });
   return (

@@ -355,17 +355,24 @@ describe("requested node update", () => {
     );
   });
 
-  it("runs its own target selection when requested during an automatic discovery", async () => {
+  it.each([
+    ["finds a newer version", { version: "2026.9.20" }],
+    ["finds nothing", { version: "2026.9.17" }],
+    ["fails", { version: null, error: "offline" }],
+  ])("uses the Gateway version when requested during a lookup that %s", async (_, found) => {
     const manual = { ...candidate, version: "2026.9.19" };
-    const discovery = hold({ tag: "latest", version: "2026.9.17" });
-    mocks.discover.mockImplementationOnce(() => discovery.promise);
+    const lookup = hold({ tag: "latest", ...found });
+    mocks.discover.mockImplementationOnce(() => lookup.promise);
     mocks.published.mockResolvedValue({ tag: manual.version, version: manual.version });
     mocks.prepare.mockResolvedValue(manual);
     const host = start();
     await host.advance(0, { discover: 1, prepare: 0 });
     const requestId = host.controller.request(manual.version);
-    discovery.resolve({ tag: "latest", version: "2026.9.17" });
+    lookup.resolve({ tag: "latest", ...found });
     await host.advance(0, { prepare: 1, restart: 1, accepted: 1 });
+    expect(mocks.prepare).toHaveBeenCalledWith(
+      expect.objectContaining({ targetVersion: manual.version }),
+    );
     expect(mocks.restart).toHaveBeenCalledWith({
       runtimeRoot: manual.runtimeRoot,
       version: manual.version,
