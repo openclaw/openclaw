@@ -160,11 +160,15 @@ describe("channelsRemoveCommand", () => {
         prompterMocks.select.mockResolvedValueOnce(plugin.id);
       }
 
+      vi.stubEnv("OPENCLAW_PROFILE", "default");
       await channelsRemoveCommand({}, runtime, { hasFlags: false });
 
       expect(prompterMocks.select).toHaveBeenCalledTimes(hasChannel ? 1 : 0);
       expect(prompterMocks.outro).toHaveBeenCalledWith(
         expect.stringContaining(hasChannel ? "No accounts available" : "No channels available"),
+      );
+      expect(prompterMocks.outro).toHaveBeenCalledWith(
+        expect.stringContaining("openclaw --profile default channels list"),
       );
       expect(prompterMocks.confirm).not.toHaveBeenCalled();
       expect(gatewayMocks.callGateway).not.toHaveBeenCalled();

@@ -8,6 +8,7 @@ import {
   formatUnsupportedChannelActionMessage,
 } from "../../cli/error-format.js";
 import { throwExpectedCliError } from "../../cli/expected-cli-error.js";
+import { isValidProfileName } from "../../cli/profile-utils.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { callGateway } from "../../gateway/call.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -73,7 +74,13 @@ export async function channelsRemoveCommand(
         const readOnlyPlugins = await listReadOnlyChannelPluginsForConfigAsync(cfg, {
           includeSetupFallbackPlugins: true,
         });
-        const inspect = `Run ${formatCliCommand("openclaw channels list")} to check this profile.`;
+        const cli = formatCliCommand("openclaw");
+        const profile = normalizeOptionalString(process.env.OPENCLAW_PROFILE);
+        const target =
+          cli === "openclaw" && profile && isValidProfileName(profile)
+            ? `openclaw --profile ${profile}`
+            : cli;
+        const inspect = `Run ${target} channels list to check this profile.`;
         if (readOnlyPlugins.length === 0) {
           await prompter.outro(`No channels available to remove. ${inspect}`);
           return;
