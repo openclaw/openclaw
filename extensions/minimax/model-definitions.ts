@@ -104,6 +104,8 @@ export function applyMinimaxRequestPricing({
   }
   // Global pay-as-you-go USD per million. No separately documented cache-write rate.
   return {
+    apiKey,
+    exchanged: false as const,
     fallbackPricing: {
       provider: model.provider,
       modelId: model.id,

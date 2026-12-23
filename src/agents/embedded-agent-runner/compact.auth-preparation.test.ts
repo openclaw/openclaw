@@ -133,6 +133,8 @@ it("keeps the configured credential for compaction when a provider only quotes p
     source: "compaction auth fixture",
   });
   vi.mocked(prepareProviderRuntimeAuth).mockResolvedValueOnce({
+    apiKey: "lookup-fixture-key",
+    exchanged: false,
     fallbackPricing: {
       provider: "openai",
       modelId: "gpt-primary",

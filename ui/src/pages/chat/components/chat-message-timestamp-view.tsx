@@ -6,7 +6,7 @@ import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-cha
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
 import { formatDurationCompact } from "../../../lib/format-duration.ts";
 import { formatCompactTokenCount, formatTimeAgo } from "../../../lib/format.ts";
-import { formatCost, formatNumber } from "../../../lib/reactive/format.ts";
+import { formatCost, formatCostLowerBound, formatNumber } from "../../../lib/reactive/format.ts";
 import { getLocale, registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
 import { ContentPresentation } from "../../../lib/solid/presentation.ts";
@@ -292,7 +292,9 @@ function MessageMetadata(props: { meta: GroupMeta | null; duration: string | und
       </For>
       <Show when={props.meta && props.meta.cost > 0}>
         <span class="msg-meta__cost">
-          {(props.meta?.costPartial ? "≥ " : "") + formatCost(props.meta?.cost ?? 0)}
+          {props.meta?.costPartial
+            ? `≥ ${formatCostLowerBound(props.meta.cost)}`
+            : formatCost(props.meta?.cost ?? 0)}
         </span>
       </Show>
       <Show when={props.meta && props.meta.contextPercent !== null}>

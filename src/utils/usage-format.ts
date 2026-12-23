@@ -18,6 +18,13 @@ export function formatUsd(value?: number): string | undefined {
   return `$${value.toFixed(4)}`;
 }
 
+/** Rounds down, so a known subtotal shown after `≥` never exceeds what was spent. */
+export function formatUsdLowerBound(value: number): string | undefined {
+  const scale = value >= 0.01 ? 100 : 10_000;
+  // The tolerance keeps float noise from dropping an exact amount by one step.
+  return formatUsd(Math.floor(value * scale + 1e-6) / scale);
+}
+
 /** Missing prices make a positive subtotal a lower bound, never a measured zero. */
 export function formatUsageCostTotal(
   totals: { totalCost: number; missingCostEntries: number } | null | undefined,
@@ -25,11 +32,11 @@ export function formatUsageCostTotal(
   if (!totals) {
     return undefined;
   }
-  const amount = formatUsd(totals.totalCost);
   if (totals.missingCostEntries > 0) {
+    const amount = formatUsdLowerBound(totals.totalCost);
     return totals.totalCost > 0 && amount ? `≥ ${amount} (partial)` : "Unpriced";
   }
-  return amount;
+  return formatUsd(totals.totalCost);
 }
 
 export function formatCostUsageCachePrefix(cacheStatus?: UsageCacheStatus): string {

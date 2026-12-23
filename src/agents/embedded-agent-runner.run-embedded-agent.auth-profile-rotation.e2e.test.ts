@@ -383,6 +383,8 @@ describe("runEmbeddedAgent auth profile rotation", () => {
     const config = makeConfig();
     config.models!.providers!.openai!.authHeader = true;
     quotePricesMock.mockReturnValue({
+      apiKey: "sk-test",
+      exchanged: false,
       fallbackPricing: {
         provider: "openai",
         modelId: "mock-1",

@@ -35,9 +35,7 @@ export function protectPreparedProviderRuntimeAuth(params: {
         : auth;
   return {
     ...preparedAuth,
-    ...(preparedAuth.apiKey === undefined
-      ? {}
-      : { apiKey: protect(preparedAuth.apiKey, "runtime-api-key") }),
+    apiKey: protect(preparedAuth.apiKey, "runtime-api-key"),
     ...(request
       ? {
           request: {

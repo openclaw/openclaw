@@ -31,6 +31,15 @@ describe("usage-format", () => {
     expect(formatUsageCostTotal({ totalCost: 1, missingCostEntries: 1 })).toBe("≥ $1.00 (partial)");
   });
 
+  it.each([
+    [0.00499432, "≥ $0.0049 (partial)"],
+    [0.278, "≥ $0.27 (partial)"],
+    [0.29, "≥ $0.29 (partial)"],
+    [0.7 * 3, "≥ $2.10 (partial)"],
+  ])("never rounds the %d subtotal above what was spent", (totalCost, expected) => {
+    expect(formatUsageCostTotal({ totalCost, missingCostEntries: 1 })).toBe(expected);
+  });
+
   it("formats USD values", () => {
     expect([1.234, 0.5, 0.0042].map(formatUsd)).toEqual(["$1.23", "$0.50", "$0.0042"]);
   });
