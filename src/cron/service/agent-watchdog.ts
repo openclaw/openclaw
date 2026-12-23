@@ -56,6 +56,32 @@ function readSetupCpuMs() {
   }
 }
 
+export function createCronReplacementWait(
+  watchdog: ReturnType<typeof createCronAgentWatchdog> | undefined,
+  cancel: (reason: Error) => void,
+) {
+  let remainingMs = 10 * 60_000;
+  return async (pending: Promise<void>) => {
+    const startedAt = monotonicNow();
+    const expire = () => cancel(new Error("cron: Gateway runtime replacement timed out"));
+    const timer = setTimeout(expire, remainingMs);
+    watchdog?.noteReplacementWait(true);
+    try {
+      await pending;
+    } catch (cause) {
+      cancel(new Error("cron: Gateway runtime replacement failed", { cause }));
+      throw cause;
+    } finally {
+      clearTimeout(timer);
+      remainingMs -= monotonicNow() - startedAt;
+      if (remainingMs <= 0) {
+        expire();
+      }
+      watchdog?.noteReplacementWait(false);
+    }
+  };
+}
+
 export function createCronAgentWatchdog(params: {
   executionKind?: "agent" | "isolated" | "command";
   deferUntilRunner: boolean;
@@ -68,6 +94,9 @@ export function createCronAgentWatchdog(params: {
   let remainingTimeoutMs = params.jobTimeoutMs;
   let setupTimeoutId: NodeJS.Timeout | undefined;
   let setupTimeoutMs = CRON_AGENT_SETUP_WATCHDOG_MS;
+  let setupStartedAt = 0;
+  let setupElapsedMs = 0;
+  let waitingForReplacement = false;
   let preExecutionTimeoutId: NodeJS.Timeout | undefined;
   let activeExecution: CronAgentExecutionStarted | undefined;
   let waitingForLane = false;
@@ -105,17 +134,21 @@ export function createCronAgentWatchdog(params: {
     setupTimeoutId = undefined;
   };
   const startSetupTimeout = () => {
-    if (setupTimeoutId || state !== "waiting_for_runner" || waitingForLane) {
+    if (
+      setupTimeoutId ||
+      waitingForReplacement ||
+      state !== "waiting_for_runner" ||
+      waitingForLane
+    ) {
       return;
     }
-    setupTimeoutMs = CRON_AGENT_SETUP_WATCHDOG_MS;
-    const startedAt = monotonicNow();
-    let windowStart = startedAt;
+    setupStartedAt = monotonicNow();
+    let windowStart = setupStartedAt;
     let cpuStart = params.executionKind === "isolated" ? readSetupCpuMs() : undefined;
     const onSetupTimeout = () => {
       if (state === "waiting_for_runner" && !waitingForLane) {
         const now = monotonicNow();
-        const elapsed = now - startedAt;
+        const elapsed = setupElapsedMs + now - setupStartedAt;
         const cpu = cpuStart === undefined ? undefined : readSetupCpuMs();
         if (
           cpuStart !== undefined &&
@@ -141,7 +174,22 @@ export function createCronAgentWatchdog(params: {
         );
       }
     };
-    setupTimeoutId = setTimeout(onSetupTimeout, CRON_AGENT_SETUP_WATCHDOG_MS);
+    setupTimeoutId = setTimeout(onSetupTimeout, setupTimeoutMs - setupElapsedMs);
+  };
+  const noteReplacementWait = (waiting: boolean) => {
+    if (state !== "waiting_for_runner" || waiting === waitingForReplacement) {
+      return;
+    }
+    waitingForReplacement = waiting;
+    if (waiting && setupTimeoutId) {
+      setupElapsedMs += monotonicNow() - setupStartedAt;
+      clearSetupTimeout();
+      if (setupElapsedMs >= setupTimeoutMs) {
+        setTimedOut(setupTimeoutErrorMessage(activeExecution));
+      }
+    } else if (!waiting) {
+      startSetupTimeout();
+    }
   };
   const clearPreExecutionTimeout = () => {
     if (!preExecutionTimeoutId) {
@@ -187,6 +235,7 @@ export function createCronAgentWatchdog(params: {
         startSetupTimeout();
       }
     },
+    noteReplacementWait,
     noteLaneWait: () => {
       waitingForLane = true;
       if (timeoutId) {

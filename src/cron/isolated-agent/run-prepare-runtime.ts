@@ -40,6 +40,7 @@ export type RunCronAgentTurnParams = {
   onPotentialSideEffects?: () => void;
   onSessionAbort?: (reason: Error) => void;
   onLaneWait?: CronLaneWaitCallback;
+  waitForReplacement?: (pending: Promise<void>) => Promise<void>;
   providerRunSlot?: import("../service/timer-execution-timeout.js").CronProviderRunSlot;
   sessionKey: string;
   agentId?: string;

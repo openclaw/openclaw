@@ -692,6 +692,60 @@ it("returns cancellation attribution before the core finishes its owned cleanup 
   }
 });
 
+it.each(["setup", "replacement"] as const)(
+  "preserves the remaining %s budget across runtime replacement waits",
+  async (budget) => {
+    const job = agentJob(`replacement-${budget}`, budget === "setup" ? 1200 : 0);
+    job.schedule = { kind: "every", everyMs: 300_000 };
+    job.trigger = { script: "return { fire: true };" };
+    const started = createDeferred<AbortSignal | undefined>();
+    const release = createDeferred();
+    const delay = (ms: number) =>
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, ms);
+      });
+    const prepare = vi.fn(
+      async ({
+        abortSignal,
+        waitForReplacement,
+      }: Pick<RunnerArgs, "abortSignal" | "waitForReplacement">) => {
+        started.resolve(abortSignal);
+        await delay(40_000);
+        await waitForReplacement?.(delay(500_000));
+        await delay(10_000);
+        await waitForReplacement?.(budget === "setup" ? delay(70_000) : release.promise);
+        await release.promise;
+        return done;
+      },
+    );
+    job.sessionTarget = budget === "setup" ? "current" : "session:agent:main:other";
+    const { state, advance } = await fixture(job, {
+      evaluateCronTrigger: async () => ({ kind: "evaluated", fire: true }),
+      runIsolatedAgentJob: prepare,
+      runSessionEvent: prepare,
+    });
+    const run = executeJobCoreWithTimeout(state, job);
+    try {
+      const signal = await started.promise;
+      await advance(budget === "setup" ? 629_999 : 649_999);
+      expect(signal?.aborted).toBe(false);
+      await advance(1);
+      expect(signal?.aborted).toBe(true);
+      expect(await run).toMatchObject({
+        status: "error",
+        error: expect.stringContaining(
+          budget === "setup" ? "setup timed out" : "replacement timed out",
+        ),
+        triggerEval: { fired: true },
+      });
+      expect(prepare).toHaveBeenCalledOnce();
+    } finally {
+      release.resolve();
+      await drain(run, release.promise);
+    }
+  },
+);
+
 it("gives CPU-starved isolated setup time to run but still bounds a hung runner", async () => {
   const job = agentJob("busy-setup", 600);
   const runner = pendingRunner();

@@ -203,6 +203,7 @@ export type ScheduledSessionAutomation = {
   waitForIdle?: (signal?: AbortSignal, operation?: ReplyOperationObservation) => Promise<void>;
   onStarted?: (source?: "cli") => void;
   onLaneWait?: (info: { waiting: boolean }) => void;
+  waitForReplacement?: (pending: Promise<void>) => Promise<void>;
   onExecutionStarted?: (info: {
     runId: string;
     sessionId?: string;

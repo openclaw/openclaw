@@ -23,6 +23,7 @@ import {
 } from "./active-run-cancellation.js";
 import {
   createCronAgentWatchdog,
+  createCronReplacementWait,
   CRON_AGENT_SETUP_WATCHDOG_MS,
   settleTimedOutCronRun,
 } from "./agent-watchdog.js";
@@ -260,6 +261,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
         signal: runAbortController.signal,
       })
     : undefined;
+  let firedTrigger: CronCoreRunOutcome["triggerEval"];
   const operatorCancellationMarker = Symbol("cron-operator-cancelled");
   const operatorCancellation = createDeferredCore<typeof operatorCancellationMarker>();
   const createInterruptionOutcome = async (
@@ -434,6 +436,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
       },
       onExecutionPhase: trackExecution ? (watchdog?.notePhase ?? accumulateExecution) : undefined,
       onLaneWait: watchdog && deferTimeoutUntilExecutionStart ? noteLaneState : undefined,
+      waitForReplacement: createCronReplacementWait(watchdog, cancelRun),
       onReplyCommitted:
         job.schedule.kind === "at" && job.payload.kind === "systemEvent"
           ? (result) => {
@@ -441,6 +444,9 @@ async function executeJobCoreWithTimeoutUnfinalized(
             }
           : undefined,
       assertRunCurrent,
+      onTriggerEvaluated: (outcome) => {
+        firedTrigger = outcome;
+      },
       onConditionFired: opts?.onConditionFired,
       providerRunSlot: providerRunSlot && {
         tryStart: providerRunSlot.tryStart,
@@ -530,6 +536,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
       reportEffect = effectReported?.resolve;
       return {
         ...result,
+        ...(firedTrigger && !result.triggerEval && { triggerEval: firedTrigger }),
         ...(cancelled && {
           sessionId: settledRestartSessionId(result, progress.completedCoreResult),
         }),
