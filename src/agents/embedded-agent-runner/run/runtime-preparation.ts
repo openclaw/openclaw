@@ -527,6 +527,7 @@ export async function prepareEmbeddedRunTransport(input: {
       }
     }
     let decisionModel = models.effective;
+    const admittedEndpoint = decisionModel.baseUrl;
     let decision =
       input.refreshTransport?.thinkingDecision ??
       resolveAttemptThinking(authState.profileIndex > 0);
@@ -590,10 +591,12 @@ export async function prepareEmbeddedRunTransport(input: {
         );
       },
       snapshot: () => {
-        // Scheduled and error-driven refreshes can replace only the effective endpoint.
-        // Recheck the next attempt once without changing a snapshot already in flight.
+        // A header-only renewal replaces the model too. Recheck support but
+        // keep the admitted choice while we are on the original route.
         if (decisionModel !== models.effective) {
-          decision = resolveAttemptThinking(true);
+          decision = resolveAttemptThinking(
+            authState.profileIndex > 0 || models.effective.baseUrl !== admittedEndpoint,
+          );
           if (
             decisionModel.baseUrl !== models.effective.baseUrl ||
             (retry && !decision.canRetryThinkingLevel(retry.level))

@@ -440,10 +440,10 @@ export async function runPreparedEmbeddedLoop(
       startupStagesEmitted = dispatch.startupStagesEmitted;
       {
         const { dispatchedAttempt, runtimePlan, runtime } = dispatch;
-        // Turn modes such as ultra never reach the request encoder. Deduplicate
-        // retries against the provider level chosen during this dispatch.
+        // Ultra projects to a fixed effort. Persistent has no fixed effort,
+        // so recording it as off would prevent an actual off retry.
         if (runtime.thinking.kind === "resolved") {
-          runtime.attemptedThinking.add(dispatch.providerThinkingLevel ?? "off");
+          runtime.attemptedThinking.add(dispatch.providerThinkingLevel ?? runtime.thinking.level);
         }
         const refusal = await providerReview.settle(dispatchedAttempt.rawAttempt);
         failoverRetryController.observeAttempt(dispatchedAttempt.rawAttempt);

@@ -245,6 +245,34 @@ describe("selected route thinking metadata at runtime preparation", () => {
     return { runtime, plan, order, next };
   }
 
+  it("keeps the admitted implicit level on a header-only renewal", async () => {
+    using exchange = vi
+      .spyOn(providerRuntime, "prepareProviderRuntimeAuth")
+      .mockResolvedValueOnce({ apiKey: "fixture-first", baseUrl: PLATFORM })
+      .mockResolvedValueOnce({
+        apiKey: "fixture-second",
+        baseUrl: PLATFORM,
+        request: { headers: { "X-Route": "renewed" } },
+      });
+    const { runtime } = await prepareEmbeddedRoute("platform", false, false, false);
+    try {
+      const first = runtime.snapshot();
+      expect(first.thinkLevel).toBe("off");
+      expect(await runtime.maybeRefreshRuntimeAuthForAuthError("401 invalid API key", false)).toBe(
+        true,
+      );
+      const next = runtime.snapshot();
+      expect(exchange).toHaveBeenCalledTimes(2);
+      expect(next.effectiveModel).not.toBe(first.effectiveModel);
+      expect(next.effectiveModel.baseUrl).toBe(first.effectiveModel.baseUrl);
+      expect(next.attemptedThinking).toBe(first.attemptedThinking);
+      expect(next.thinkLevel).toBe("off");
+    } finally {
+      runtime.stopRuntimeAuthRefreshTimer();
+      selectedHarness.id = "codex";
+    }
+  });
+
   it.each(["scheduled", "auth error"] as const)(
     "updates effort after %s moves the endpoint",
     async (reason) => {

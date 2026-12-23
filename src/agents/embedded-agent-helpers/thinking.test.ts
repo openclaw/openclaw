@@ -16,6 +16,15 @@ describe("pickFallbackThinkingLevel", () => {
     ).toBe("medium");
   });
 
+  it("recognizes an unquoted effort followed by punctuation", () => {
+    expect(
+      pickFallbackThinkingLevel({
+        message: "Unsupported reasoning_effort. Supported values are: low;",
+        attempted: new Set(["high"]),
+      }),
+    ).toBe("low");
+  });
+
   it("never retries a disallowed level, including implicit off and minimal", () => {
     const levels = ["minimal", "low", "medium", "high", "xhigh", "max", "off"] as const;
     for (let mask = 0; mask < 1 << levels.length; mask++) {

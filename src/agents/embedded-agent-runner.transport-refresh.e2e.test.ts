@@ -62,7 +62,7 @@ beforeEach(() => {
 function config(
   current = false,
   options: {
-    api?: "google-interactions";
+    api?: "google-interactions" | "openai-responses";
     baseUrl?: string;
     noAuth?: boolean;
     limits?: { contextWindow: number; maxTokens: number };
@@ -145,7 +145,7 @@ async function run(
   cfg: OpenClawConfig,
   runId: string,
   disableTools = true,
-  thinkLevel?: "high" | "ultra",
+  thinkLevel?: "high" | "ultra" | "persistent",
 ) {
   const admission = prepareSystemAgentRunAdmission(cfg, runId, "test", "transport-refresh-fixture");
   try {
@@ -326,6 +326,33 @@ it.each(["rejecting release", "hung release", "rejecting discard"] as const)(
     }
   },
 );
+
+it("retries a rejected Persistent request at the offered off level", async () => {
+  const initial = config(false, { api: "openai-responses" });
+  Object.assign(initial.models.providers["local-fixture"].models[0]!, {
+    reasoning: true,
+    params: { persistentReasoning: { api: "openai-responses", baseUrl: oldUrl, deadline: "24h" } },
+    compat: {
+      thinkingLevels: ["off", "high", "persistent"],
+      supportedReasoningEfforts: ["none", "high"],
+    },
+  });
+  await publish(initial);
+  attempt.mockImplementationOnce(async ({ sessionId }) =>
+    makeEmbeddedRunnerAttempt({
+      sessionIdUsed: sessionId,
+      terminal: {
+        kind: "failed",
+        source: "prompt",
+        error: new Error("Unsupported reasoning_effort. Supported values are: off."),
+      },
+    }),
+  );
+  attempt.mockImplementationOnce(async ({ sessionId }) => success(sessionId));
+  const result = await run(initial, "persistent-retry", true, "persistent");
+  expect(attempt.mock.calls.map(([p]) => p.thinkLevel)).toEqual(["persistent", "off"]);
+  expect(result.payloads?.[0]?.text).toBe("recovered");
+});
 
 it.each([
   ["high", oldUrl, "low"],

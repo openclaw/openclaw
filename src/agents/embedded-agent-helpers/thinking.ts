@@ -38,7 +38,9 @@ export function pickFallbackThinkingLevel(params: {
   const supported = normalizeStringEntries(
     quoted.length > 0
       ? quoted
-      : fragment.split(/,|\band\b/gi).map((entry) => entry.trim().replace(/^[[(]|[\])]$/g, "")),
+      : fragment
+          .split(/,|\band\b/gi)
+          .map((entry) => entry.replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9]+$/g, "")),
   );
   if (requiresReasoning) {
     // A mandatory endpoint gets one try at its lowest mutually supported level.
