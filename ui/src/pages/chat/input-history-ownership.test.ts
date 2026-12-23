@@ -71,7 +71,7 @@ it("keeps previous prompts out until a notified branch switch succeeds", async (
   expect(state.chatMessage).toBe("message 3");
 });
 
-it("cancels a pending recall when a local branch switch starts", async () => {
+it.each(["branch switch", "window reset"])("rejects delayed recall during a %s", async (reason) => {
   const { state, request, load } = await loadedComposer();
   request.mockResolvedValueOnce({ sessionId: "current", messages: [clipped("old", 1)] });
   await load();
@@ -81,7 +81,11 @@ it("cancels a pending recall when a local branch switch starts", async () => {
   request.mockReturnValueOnce(lookup.promise);
   const pending = state.handleChatInputHistoryKey(up);
   await vi.waitFor(() => expect(request.mock.lastCall?.[0]).toBe("chat.message.get"));
-  const switching = switchChatHistoryBranch(state, "selected");
+  const switching =
+    reason === "branch switch" ? switchChatHistoryBranch(state, "selected") : undefined;
+  if (!switching) {
+    chatHistoryRequests(state).windowReset = { isCurrent: () => true };
+  }
   try {
     lookup.resolve(restored);
     expect(await pending).toBe(false);
@@ -90,21 +94,25 @@ it("cancels a pending recall when a local branch switch starts", async () => {
     recordNonTranscriptInputHistory(state, "Previous version");
   } finally {
     change.resolve({});
-    await switching;
+    await (switching ?? load());
   }
   expect(state.handleChatInputHistoryKey(up)).toBe(true);
   expect(state.chatMessage).toBe("message 1");
 });
 
-it.each([false, true])(
-  "preserves the draft when history resets during recall (edited: %s)",
-  async (edited) => {
+it.each([
+  { sessionId: "current", windowReset: true, edited: false },
+  { sessionId: "current", windowReset: true, edited: true },
+  { sessionId: "replacement", windowReset: false, edited: false },
+])(
+  "preserves the draft across transcript replacement ($sessionId, edited: $edited)",
+  async ({ sessionId, windowReset, edited }) => {
     const { state, request, load } = await loadedComposer();
     recordNonTranscriptInputHistory(state, "Discarded prompt");
     request.mockResolvedValueOnce({
-      sessionId: "current",
+      sessionId,
       messages: [nativeHistoryMessage(3)],
-      windowReset: true,
+      windowReset,
     });
     const refresh = load();
     expect(state.handleChatInputHistoryKey(up)).toBe(true);
