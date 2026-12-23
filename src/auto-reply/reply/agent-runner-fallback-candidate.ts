@@ -3,9 +3,9 @@ import { resolveBootstrapWarningSignaturesSeen } from "../../agents/bootstrap-bu
 import { isExplicitCliSelection } from "../../agents/embedded-agent-runner/run-entry-runtime.js";
 import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
 import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
+import { TranscriptContinuationUnsupportedError } from "../../agents/model-fallback-transcript-continuation.js";
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../../agents/session-runtime-compat.js";
-import { SessionTranscriptWriterClaimReboundError } from "../../config/sessions/session-transcript-writer-claim-error.js";
 import {
   assertCronCandidateSandboxPlacement,
   assertCronRuntimeAuthorityCandidate,
@@ -248,7 +248,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
       },
       runCandidate: async (provider, model, runOptions) => {
         if (runOptions.route.kind === "cli" && getBackgroundSessionOperation(turn.replyOperation)) {
-          throw new SessionTranscriptWriterClaimReboundError();
+          throw new TranscriptContinuationUnsupportedError("CLI");
         }
         bindReplyFallbackSteeringRoute({
           operation: turn.replyOperation,

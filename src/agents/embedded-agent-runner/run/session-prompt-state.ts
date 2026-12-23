@@ -260,7 +260,7 @@ export async function createEmbeddedRunSessionPromptState(input: {
           if (owner) {
             backgroundTranscripts.set(owner, {
               sessionManager: manager,
-              sessionTarget: { ...params.sessionTarget, expectedWriterRunId: undefined },
+              sessionTarget: { ...params.sessionTarget, ...initialWriter?.committedFence },
             });
             owner.releaseTranscript = release;
           } else {

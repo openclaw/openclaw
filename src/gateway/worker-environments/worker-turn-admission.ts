@@ -26,7 +26,7 @@ import { resolveSessionStorePathForScope } from "../../config/sessions/session-s
 import { createAbortError, racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { getGatewayRestartDrainSignal } from "../../process/gateway-work-admission.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
-import { getBackgroundSessionOperation } from "../../sessions/session-controller.background.js";
+import { currentSessionOperation } from "../../sessions/session-controller.background.js";
 import type {
   ReplyOperation,
   SessionControllerEntry,
@@ -459,10 +459,12 @@ export async function executeLocalTurn<T>(params: {
   const held = owner && localTurnClaims.get(owner);
   if (
     held &&
-    (owner?.active !== operation ||
+    (!operation ||
+      !currentSessionOperation(operation) ||
+      held.operations.has(operation) ||
       held.placements !== params.placements ||
       !selectBySessionId(held.claim, identity.sessionId) ||
-      ![...held.operations].every(getBackgroundSessionOperation) ||
+      ![...held.operations].every(currentSessionOperation) ||
       !params.placements.validateTurnClaim(held.claim))
   ) {
     throw new ActiveTurnClaimError(identity.sessionId);

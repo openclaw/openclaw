@@ -506,15 +506,14 @@ export function createEmbeddedRunLaneController<
               activeGlobalCapacityTickets -= 1;
             }
           };
-          const queued =
-            started && getBackgroundSessionOperation(options.getParams().replyOperation)
-              ? enqueueCommandInLane(backgroundChatLane(), runTicket, {
-                  ...queueOptions,
-                  priority: "background",
-                })
-              : enqueue
-                ? enqueue(runTicket, queueOptions)
-                : enqueueCommandInLane(options.globalLane, runTicket, queueOptions);
+          const queued = getBackgroundSessionOperation(options.getParams().replyOperation)
+            ? enqueueCommandInLane(backgroundChatLane(), runTicket, {
+                ...queueOptions,
+                priority: "background",
+              })
+            : enqueue
+              ? enqueue(runTicket, queueOptions)
+              : enqueueCommandInLane(options.globalLane, runTicket, queueOptions);
           return queued.catch((error: unknown) => {
             if (isCommandLaneTaskTimeoutError(error)) {
               laneTaskAbortController.abort(error);
