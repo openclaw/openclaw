@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { formatCliCommand } from "../cli/command-format.js";
 import { describeRootFileOpenFailure } from "../infra/boundary-file-read.js";
 import { resolveRealpathOrAbsolute } from "../infra/boundary-path.js";
 import type { DeferredPluginMigration } from "../infra/deferred-plugin-migrations.js";
@@ -51,6 +52,7 @@ import { isMemoryBackendRequested } from "./memory-backend.js";
 import { resolvePluginModuleExport } from "./module-export.js";
 import { resolveExternalPluginRuntimeDependencyRepairHint } from "./official-external-plugin-repair-hints.js";
 import { resolveConfiguredRuntimePluginInstallCandidate } from "./official-runtime-plugins.js";
+import { formatOfflinePluginUpdateHint } from "./offline-plugin-update-hint.js";
 import { openPluginRootFileSync } from "./path-safety.js";
 import { pluginCacheExistsSync } from "./plugin-cache-files.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
@@ -247,7 +249,7 @@ export function* loadRuntimePluginCandidate(params: {
     pushPluginLoadError(
       `Official runtime plugin ${pluginId} ${packageVersion} is incompatible with OpenClaw ${hostVersion} ` +
         `(minimum compatible plugin version is ${minimumCompatibleVersion}); it is unavailable until repaired. ` +
-        `Run \`openclaw update repair\` or \`openclaw plugins update ${pluginId}\`, then restart the Gateway. ` +
+        `${formatOfflinePluginUpdateHint([pluginId])} Or run \`${formatCliCommand("openclaw update repair")}\`. ` +
         "For a linked plugin, update the linked source or remove its load-path override before retrying.",
     );
     return;

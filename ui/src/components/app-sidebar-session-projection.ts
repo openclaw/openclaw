@@ -1,4 +1,3 @@
-import type { SessionObserverDigest } from "../../../packages/gateway-protocol/src/schema/sessions.js";
 import type { ControlUiNavigationItem } from "../../../src/plugin-sdk/control-ui.js";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
@@ -25,6 +24,7 @@ import {
   catalogSessionActivity,
   type SidebarSessionCatalog,
 } from "./app-sidebar-session-catalogs.ts";
+import type { SidebarNarration } from "./app-sidebar-session-narration.ts";
 import {
   sidebarPinnedSessionRows,
   sidebarSessionPagination,
@@ -57,6 +57,13 @@ const SIDEBAR_SUBTITLE_MIN_DISPLAY_MS = 2_000;
 type SidebarSubtitleParams = Parameters<typeof resolveSidebarSessionSubtitle>[0];
 type SidebarSubtitleValue = ReturnType<typeof resolveSidebarSessionSubtitle>;
 
+type RunningSubtitle = {
+  session: SidebarRecentSession;
+  value?: SidebarSubtitleValue;
+  catalogValue?: SidebarSubtitleValue;
+  until: number;
+  pending: boolean;
+};
 type SidebarProjectionInput = {
   rows: SidebarRecentSession[];
   route: SidebarRouteSelection;
@@ -88,8 +95,7 @@ type SidebarProjectionInput = {
   subtitle: {
     sidebarLiveActivity: boolean;
     showPreview: boolean;
-    narrationLines: ReadonlyMap<string, string>;
-    observerDigests: ReadonlyMap<string, SessionObserverDigest>;
+    activity?: Pick<ReturnType<SidebarNarration["read"]>, "lines" | "observerDigests">;
   };
 };
 
@@ -512,17 +518,13 @@ export class SidebarSessionProjection {
   revision = 0;
   createdOrderRevision = 0;
   #observedResults: readonly { sessions: readonly { key: string }[] }[] = [];
-  subtitleDeadline = Infinity;
   readonly #observedOrder = new Map<string, number>();
   #nextCreatedOrder = 0;
   #stickySections = new Map<string, Set<string>>();
   readonly children = new SidebarChildExpansion(() => {
     this.revision += 1;
   });
-  readonly #heldSubtitles = new Map<
-    string,
-    { value: SidebarSubtitleValue; catalogValue?: SidebarSubtitleValue; shownAt: number }
-  >();
+  readonly #heldSubtitles = new Map<string, RunningSubtitle>();
   #previousInput: SidebarProjectionInput | null = null;
 
   get createdOrder(): ReadonlyMap<string, number> {
@@ -585,7 +587,6 @@ export class SidebarSessionProjection {
 
   project(input: SidebarProjectionInput): SidebarVisibleSections {
     this.revision += 1;
-    this.subtitleDeadline = Infinity;
     const previous = this.#previousInput;
     const changed = (key: keyof SidebarProjectionInput) =>
       previous !== null && previous[key] !== input[key];
@@ -603,9 +604,8 @@ export class SidebarSessionProjection {
         this.resetMembership(sectionId);
       }
     }
-    this.#previousInput = input;
+    this.#previousInput = { ...input, subtitle: { ...input.subtitle } };
 
-    const staleKeys = new Set([...this.children.keys(), ...this.#heldSubtitles.keys()]);
     const observed = new Set<string>();
     const pending = [...input.rows, ...(input.referencedRows ?? [])];
     for (const session of pending) {
@@ -613,19 +613,31 @@ export class SidebarSessionProjection {
         continue;
       }
       observed.add(session.key);
-      staleKeys.delete(session.key);
-      this.#observeSubtitle(session, input.subtitle);
+      if (session.hasActiveRun && input.subtitle.showPreview) {
+        const held = this.#heldSubtitles.get(session.key) ?? { session, until: 0, pending: false };
+        held.session = session;
+        this.#heldSubtitles.set(session.key, held);
+        this.#observeSubtitle(held, input.subtitle);
+      } else {
+        this.#heldSubtitles.delete(session.key);
+      }
       pending.push(...session.children);
     }
     const pinnedKeys = input.pinnedKeys ?? new Set<string>();
     const pinsSettled =
       input.listLoaded &&
       !input.referencedRows?.some((row) => row.loadingChildren && pinnedKeys.has(row.key));
-    for (const key of staleKeys) {
-      if (input.ownerFilter !== "involvingMe" || !pinnedKeys.size || pinsSettled) {
-        this.children.delete(key);
+    if (input.ownerFilter !== "involvingMe" || !pinnedKeys.size || pinsSettled) {
+      for (const key of this.children.keys()) {
+        if (!observed.has(key)) {
+          this.children.delete(key);
+        }
       }
-      this.#heldSubtitles.delete(key);
+    }
+    for (const key of this.#heldSubtitles.keys()) {
+      if (!observed.has(key)) {
+        this.#heldSubtitles.delete(key);
+      }
     }
 
     const { grouping, roster } = input;
@@ -753,7 +765,6 @@ export class SidebarSessionProjection {
   }
 
   invalidate(): void {
-    this.subtitleDeadline = Infinity;
     this.revision += 1;
   }
 
@@ -769,55 +780,76 @@ export class SidebarSessionProjection {
     return params.hasDisplay ? held?.catalogValue : held?.value;
   }
 
-  #observeSubtitle(
-    session: SidebarRecentSession,
-    environment: SidebarProjectionInput["subtitle"],
-  ): void {
-    if (!session.hasActiveRun || !environment.showPreview) {
-      this.#heldSubtitles.delete(session.key);
+  get subtitleDeadline() {
+    let deadline = Infinity;
+    for (const held of this.#heldSubtitles.values()) {
+      if (held.pending) {
+        deadline = Math.min(deadline, held.until);
+      }
+    }
+    return deadline;
+  }
+
+  refreshSubtitles(activity: SidebarProjectionInput["subtitle"]["activity"]) {
+    const environment = this.#previousInput?.subtitle;
+    if (!environment) {
       return;
     }
-    if (!environment.sidebarLiveActivity && this.#heldSubtitles.get(session.key)?.value.narration) {
-      this.#heldSubtitles.delete(session.key);
+    const previous = environment.activity;
+    environment.activity = activity;
+    for (const [key, held] of this.#heldSubtitles) {
+      if (
+        (held.pending && held.until <= Date.now()) ||
+        previous?.lines.get(key) !== activity?.lines.get(key) ||
+        previous?.observerDigests.get(key) !== activity?.observerDigests.get(key)
+      ) {
+        this.#observeSubtitle(held, environment);
+      }
+    }
+  }
+
+  #observeSubtitle(held: RunningSubtitle, environment: SidebarProjectionInput["subtitle"]) {
+    const { session } = held;
+    const { activity, sidebarLiveActivity, showPreview } = environment;
+    held.pending = false;
+    if (
+      (!sidebarLiveActivity && held.value?.narration) ||
+      session.attention.kind === "question" ||
+      session.attention.kind === "error"
+    ) {
+      held.value = held.catalogValue = undefined;
     }
     const params = {
       session,
-      hasDisplay: false,
-      sidebarLiveActivity: environment.sidebarLiveActivity,
-      showPreview: environment.showPreview,
-      narrationLine: environment.narrationLines.get(session.key),
-      observerDigest: environment.observerDigests.get(session.key) ?? null,
-    } satisfies SidebarSubtitleParams;
-    const value = resolveSidebarSessionSubtitle(params);
+      sidebarLiveActivity,
+      showPreview,
+      hasDisplay: true,
+      narrationLine: activity?.lines.get(session.key),
+      observerDigest: activity?.observerDigests.get(session.key),
+    };
+    const catalog = resolveSidebarSessionSubtitle(params);
+    const value =
+      catalog.subtitle || !session.workSession
+        ? catalog
+        : resolveSidebarSessionSubtitle({ ...params, hasDisplay: false });
     if (!value.subtitle) {
-      if (session.attention.kind === "question" || session.attention.kind === "error") {
-        this.#heldSubtitles.delete(session.key);
+      return;
+    }
+    if (held.value?.subtitle !== value.subtitle) {
+      const now = Date.now();
+      if (
+        held.value &&
+        now < held.until &&
+        !sessionAttentionSubtitle(session.attention) &&
+        !session.agentStatusNote &&
+        session.status !== "queued"
+      ) {
+        held.pending = true;
+        return;
       }
-      return;
+      held.until = now + SIDEBAR_SUBTITLE_MIN_DISPLAY_MS;
     }
-    const held = this.#heldSubtitles.get(session.key);
-    const now = Date.now();
-    const replacing = held !== undefined && held.value.subtitle !== value.subtitle;
-    if (
-      replacing &&
-      now - held.shownAt < SIDEBAR_SUBTITLE_MIN_DISPLAY_MS &&
-      !(
-        sessionAttentionSubtitle(session.attention) ||
-        session.agentStatusNote ||
-        (session.hasActiveRun && session.status === "queued")
-      )
-    ) {
-      this.subtitleDeadline = Math.min(
-        this.subtitleDeadline,
-        held.shownAt + SIDEBAR_SUBTITLE_MIN_DISPLAY_MS,
-      );
-      return;
-    }
-    const catalogValue = resolveSidebarSessionSubtitle({ ...params, hasDisplay: true });
-    this.#heldSubtitles.set(session.key, {
-      value,
-      ...(catalogValue.subtitle ? { catalogValue } : {}),
-      shownAt: held !== undefined && !replacing ? held.shownAt : now,
-    });
+    held.value = value;
+    held.catalogValue = catalog.subtitle ? catalog : undefined;
   }
 }

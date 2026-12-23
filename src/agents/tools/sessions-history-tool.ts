@@ -153,7 +153,7 @@ const SessionsHistoryOutputSchema = Type.Union([
       pendingInputs: Type.Optional(
         Type.Object(
           {
-            ...Type.Omit(ChatPendingInputsPageSchema, ["hasQueuedInput"]).properties,
+            ...Type.Omit(ChatPendingInputsPageSchema, ["hasQueuedInput", "waitingFor"]).properties,
             items: Type.Array(
               Type.Omit(
                 ChatPendingInputsPageSchema.properties.items.items,

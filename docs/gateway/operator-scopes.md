@@ -233,7 +233,7 @@ File tools stay in the session root. Commands start there but are not confined t
 - Participants can never use the `openclaw` tool or change config, roles, members or plugins, even with `"*"`.
 - The list does not sandbox plugins, MCP servers, desktop access or channel credentials.
 - Participant turns need the **OpenClaw** runtime on the Gateway, not a CLI harness or a remote worker.
-- Participants get Code Mode only with the QuickJS [executor](/tools/code-mode/executors).
+- Participants get Code Mode only with the QuickJS [executor](/tools/code-mode/executors). Each participant's `store` and `load` use their own values, separate from the owner's and other participants'.
 
 **Tool access requests.** When a participant's message needs a tool they do not have, the session creator gets a request in the Control UI or app, not in chat channels:
 
