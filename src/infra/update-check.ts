@@ -3,6 +3,7 @@ import path from "node:path";
 import type { UpdateImmutableInstall } from "../../packages/gateway-protocol/src/schema/config.js";
 import { CommandProcessCleanupError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
+import type { OpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
 import { detectPackageManager } from "./detect-package-manager.js";
 import { isMissingPathError } from "./errno.js";
 import { createGitCommandError, executeGitCommand } from "./git-exec.js";
@@ -99,6 +100,7 @@ type ExtendedStableResolutionResult =
       selector: "extended-stable";
       version: string;
       nodeEngine: string | null;
+      schemaVersions?: OpenClawSchemaVersions;
       packageSpec: string;
     }
   | {
@@ -209,6 +211,7 @@ export async function resolveExtendedStablePackage(params: {
     selector: "extended-stable",
     version: selector.version,
     nodeEngine: exact.nodeEngine,
+    schemaVersions: exact.schemaVersions,
     packageSpec: `${registryTarget.packageName}@${selector.version}`,
   };
 }
@@ -588,7 +591,11 @@ export async function resolveNpmChannelTag(
       ? {
           tag: resolved.selector,
           version: resolved.version,
-          metadata: { version: resolved.version, nodeEngine: resolved.nodeEngine },
+          metadata: {
+            version: resolved.version,
+            nodeEngine: resolved.nodeEngine,
+            schemaVersions: resolved.schemaVersions,
+          },
         }
       : { tag: channelTag, version: null, reason: resolved.reason };
   }
