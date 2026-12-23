@@ -148,6 +148,7 @@ suite.define(() => {
             "chat.history",
             "chat.metadata",
             "chat.startup",
+            "chat.steerNow",
             "progressCard.get",
             SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
           ],
