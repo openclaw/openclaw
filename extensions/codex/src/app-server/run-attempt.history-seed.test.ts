@@ -8,7 +8,10 @@ import { initializeGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
 import { createMockPluginRegistry } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { expect, it, vi } from "vitest";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
-import { buildCodexSelectedHistoryItems } from "./context-engine-history-items.js";
+import {
+  buildCodexSelectedHistoryItems,
+  omitCompletedCodexToolExchanges,
+} from "./context-engine-history-items.js";
 import { isJsonObject, type JsonValue } from "./protocol.js";
 import {
   assistantMessage,
@@ -621,6 +624,223 @@ it("delivers a missed tool result with its call to a reused host-seeded thread",
   expect(delivered).toContain("MISSED_RESULT_CODE");
   expect(delivered).toContain("SECOND_RESULT_CODE");
   expect(delivered).not.toContain("NATIVE_RESULT_CODE");
+});
+
+async function appendLargeToolExchange(
+  { params, transcript }: ReturnType<typeof hostSeedParams>,
+  options: {
+    answer?: boolean;
+    unansweredCall?: boolean;
+    commentaryAfterResult?: Record<string, unknown>;
+    answerFields?: Record<string, unknown>;
+  } = {},
+) {
+  // Another native thread answered on the thread's own route, so no switch view applies.
+  const previous = (text: string, timestamp: number) => ({
+    ...assistantMessage(text, timestamp),
+    provider: params.provider,
+    model: params.modelId,
+  });
+  const later = Date.now() + 60_000;
+  await transcript.appendMessageAsync(userMessage("TOOL_HEAVY_QUESTION", later));
+  await transcript.appendMessageAsync({
+    ...previous("", later + 1),
+    content: [
+      { type: "toolCall", id: "lookup", name: "read", arguments: { path: "LOOKUP_ARGUMENT.txt" } },
+      ...(options.unansweredCall
+        ? [{ type: "toolCall" as const, id: "pending", name: "read", arguments: {} }]
+        : []),
+    ],
+    stopReason: "toolUse",
+  });
+  await transcript.appendMessageAsync(previous("PROGRESS_UPDATE", later + 2));
+  await transcript.appendMessageAsync({
+    role: "toolResult",
+    toolCallId: "lookup",
+    toolName: "read",
+    content: [{ type: "text", text: `LARGE_RESULT ${"r".repeat(145_000)}` }],
+    isError: false,
+    timestamp: later + 3,
+  });
+  if (options.commentaryAfterResult) {
+    await transcript.appendMessageAsync({
+      ...previous("STILL_ANALYZING", later + 3.5),
+      ...options.commentaryAfterResult,
+    });
+  }
+  if (options.answer !== false) {
+    await transcript.appendMessageAsync({
+      ...previous("TOOL_HEAVY_ANSWER", later + 4),
+      ...options.answerFields,
+    });
+  }
+}
+
+it("resumes with completed oversized tool exchanges as visible text and an omission notice", async () => {
+  const seed = hostSeedParams();
+  const { params } = seed;
+  const harness = selectedHarness();
+  await runTurn(params, harness, "codex-first");
+  const before = await readCodexAppServerBinding(params.sessionFile);
+  await appendLargeToolExchange(seed);
+  params.contextTokenBudget = 32_000;
+  const resumed = await runTurn(params, harness, "codex-resume");
+  expect(resumed.some(({ method }) => method === "thread/start")).toBe(false);
+  const deliveredRequests = selectedHistoryRequests(resumed);
+  expect(deliveredRequests).toHaveLength(1);
+  expect(resumed.findIndex(({ method }) => method === "thread/inject_items")).toBeLessThan(
+    resumed.findIndex(({ method }) => method === "turn/start"),
+  );
+  const delivered = historyText(
+    selectedItems(resumed).flatMap((item) =>
+      isJsonObject(item) && Array.isArray(item.content) ? item.content : [],
+    ),
+  );
+  for (const visible of ["TOOL_HEAVY_QUESTION", "PROGRESS_UPDATE", "TOOL_HEAVY_ANSWER"]) {
+    expect(delivered.split(visible)).toHaveLength(2);
+  }
+  expect(delivered).toContain("Tool calls and results from 1 completed tool exchange");
+  expect(delivered).not.toContain("LARGE_RESULT");
+  expect(delivered).not.toContain("LOOKUP_ARGUMENT");
+  // Coverage advances only because the turn was delivered; the saved transcript keeps the payload.
+  const after = await readCodexAppServerBinding(params.sessionFile);
+  expect(after?.historyCoveredThrough).not.toEqual(before?.historyCoveredThrough);
+  const saved = JSON.stringify(await fs.readFile(params.sessionFile, "utf8"));
+  expect(saved).toContain("LARGE_RESULT");
+});
+
+it("resumes when the answer after the result is explicitly finished", async () => {
+  const seed = hostSeedParams();
+  const { params } = seed;
+  const harness = selectedHarness();
+  await runTurn(params, harness, "codex-first");
+  await appendLargeToolExchange(seed, {
+    answerFields: {
+      endTurn: true,
+      content: [
+        {
+          type: "text",
+          text: "TOOL_HEAVY_ANSWER",
+          textSignature: JSON.stringify({ v: 1, id: "msg_answer", phase: "final_answer" }),
+        },
+      ],
+    },
+  });
+  params.contextTokenBudget = 32_000;
+  const delivered = JSON.stringify(selectedItems(await runTurn(params, harness, "codex-resume")));
+  expect(delivered).toContain("TOOL_HEAVY_ANSWER");
+  expect(delivered).toContain("completed tool exchange");
+  expect(delivered).not.toContain("LARGE_RESULT");
+});
+
+it.each([
+  ["no visible answer after the result", { answer: false }],
+  ["a call that never got its result", { unansweredCall: true }],
+  [
+    "only streamed commentary after the result",
+    {
+      answer: false,
+      commentaryAfterResult: {
+        openclawStreamFallback: {
+          replacementText: "STILL_ANALYZING",
+          source: "segment",
+          itemId: "c",
+        },
+      },
+    },
+  ],
+  [
+    "only phase commentary after the result",
+    { answer: false, commentaryAfterResult: { phase: "commentary" } },
+  ],
+  [
+    "an unfinished response (endTurn false) after the result",
+    {
+      answerFields: {
+        endTurn: false,
+        content: [
+          {
+            type: "text",
+            text: "TOOL_HEAVY_ANSWER",
+            textSignature: JSON.stringify({ v: 1, id: "msg_answer", phase: "final_answer" }),
+          },
+        ],
+      },
+    },
+  ],
+  [
+    "only signature-marked commentary after the result",
+    {
+      answer: false,
+      commentaryAfterResult: {
+        content: [
+          {
+            type: "text",
+            text: "STILL_ANALYZING",
+            textSignature: JSON.stringify({ v: 1, id: "msg_progress", phase: "commentary" }),
+          },
+        ],
+      },
+    },
+  ],
+] as const)("still fails an oversized tool exchange with %s", async (_case, options) => {
+  const seed = hostSeedParams();
+  const { params } = seed;
+  const harness = selectedHarness();
+  await runTurn(params, harness, "codex-first");
+  const before = await readCodexAppServerBinding(params.sessionFile);
+  await appendLargeToolExchange(seed, options);
+  params.contextTokenBudget = 32_000;
+  const offset = harness.requests.length;
+  await expect(runTurn(params, harness, "codex-resume")).rejects.toThrow(
+    "exceed their rendered allowance",
+  );
+  expect(harness.requests.slice(offset).some(({ method }) => method === "turn/start")).toBe(false);
+  expect((await readCodexAppServerBinding(params.sessionFile))?.historyCoveredThrough).toEqual(
+    before?.historyCoveredThrough,
+  );
+});
+
+it("omits tool details only from exchanges that completed with a visible answer", () => {
+  const call = (id: string, timestamp: number, text = "") => ({
+    ...assistantMessage(text, timestamp),
+    content: [
+      ...(text ? [{ type: "text" as const, text }] : []),
+      { type: "toolCall" as const, id, name: "read", arguments: {} },
+    ],
+    stopReason: "toolUse" as const,
+  });
+  const result = (id: string, timestamp: number) => ({
+    role: "toolResult" as const,
+    toolCallId: id,
+    toolName: "read",
+    content: [{ type: "text" as const, text: "RESULT" }],
+    isError: false,
+    timestamp,
+  });
+  const question = userMessage("QUESTION", 1);
+  const answer = assistantMessage("ANSWER", 9);
+  const omitted = omitCompletedCodexToolExchanges([
+    question,
+    call("a", 2, "CHECKING"),
+    result("a", 3),
+    answer,
+  ]);
+  expect(omitted?.exchanges).toBe(1);
+  expect(JSON.stringify(omitted?.messages)).not.toContain("toolCall");
+  expect(JSON.stringify(omitted?.messages)).not.toContain("RESULT");
+  expect(JSON.stringify(omitted?.messages)).toContain("CHECKING");
+  for (const rows of [
+    [question, answer],
+    [question, call("a", 2), call("a", 3), result("a", 4), result("a", 5), answer],
+    [question, call("a", 2), userMessage("STEER", 3), result("a", 4), answer],
+    [question, call("a", 2), result("a", 3), userMessage("NEXT", 4), answer],
+    [question, result("a", 3), answer],
+    [question, call("a", 2), result("a", 3), call("a", 4), result("a", 5), answer],
+    [question, call("a", 2), result("a", 3), { ...answer, stopReason: "error" }],
+  ]) {
+    expect(omitCompletedCodexToolExchanges(rows as AgentMessage[])).toBeUndefined();
+  }
 });
 
 it("delivers missed turns as text when their restored media cannot fit", async () => {
