@@ -460,7 +460,7 @@ beforeAll(async () => {
         main: sessionOrchestrator
           ? { newSessionPermissionMode: "read-only", tools: { alsoAllow: ["read", "write"] } }
           : {},
-        research: { tools: { alsoAllow: ["session_project"], deny: ["message"] } },
+        research: { tools: { deny: ["message"] } },
         deployment: { tools: { deny: ["sessions_history"] } },
         boundary: { tools: { profile: "full" } },
       },
