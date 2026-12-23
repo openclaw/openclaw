@@ -1422,6 +1422,93 @@ async function withSharedOwner(
   );
 }
 
+it.each([
+  ["agent", "declaration"],
+  ["agent", "update"],
+  ["direct", "declaration"],
+  ["direct", "update"],
+] as const)(
+  "isolates another profile's ownerless job from a personal %s %s",
+  async (surface, mutation) => {
+    await withSharedOwner(async ({ cron, source, invoke, call, readJobs }) => {
+      const input: CronJobCreate = {
+        ...jobInput,
+        declarationKey: "private-main-reminder",
+        sessionTarget: "main",
+        payload: { kind: "systemEvent", text: "private reminder" },
+      };
+      const { id } = await cron.add(input, ownedBy("gateway-owner", source));
+      const before = expectDefined(
+        (await readJobs()).jobs.find((job) => job.id === id),
+        "victim job",
+      );
+      expect(before.owner).toBeUndefined();
+      expect(before.scheduledToolPolicy).toBeUndefined();
+      const other = profileWriter("other");
+      const profileId = expectDefined(other.authenticatedUserProfile, "other profile").profileId;
+      const schedule = { kind: "every", everyMs: 120_000 } as const;
+      const request = async (method: string, params: Record<string, unknown>) => {
+        if (surface === "direct") {
+          return call(other, method, params);
+        }
+        const { operationalRunInstance } = createTestAdmittedRunContext(`personal-${method}`);
+        const authority = claimAgentRunDelegatedAuthority(operationalRunInstance);
+        const scope = createCronCreatorAuthorityRunScope(
+          operationalRunInstance.runId,
+          { kind: "local" },
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          { personalProfileId: profileId },
+        );
+        const client = createSyntheticPluginRuntimeClient({ scopes: ["operator.write"] });
+        client.internal = {
+          ...client.internal,
+          operatorRunAuthority: createTestOperatorAuthority({
+            scopes: ["operator.write"],
+            profileId,
+            canonicalIdentity: { profileId },
+          }),
+        };
+        try {
+          return await runWithCronCreatorAuthorityCapability(scope, async () => {
+            const identity: AgentRuntimeIdentity = {
+              kind: "agentRuntime",
+              agentId: "main",
+              sessionKey: "agent:main:other",
+              operationalRunInstance,
+              delegatedAuthority: { kind: "local", ...authority },
+              cronCreatorAuthorityGrant: mintCronCreatorAuthorityGrant(
+                scope,
+                undefined,
+                undefined,
+                undefined,
+                "requester",
+              ),
+            };
+            return await withGatewayToolCallerIdentity(
+              { ...identity, approvalAuthority: authority },
+              () => invoke(method, params, identity, undefined, client),
+            );
+          });
+        } finally {
+          revokeCronCreatorAuthorityRunScope(scope);
+          releaseAgentRunDelegatedAuthority(authority);
+        }
+      };
+      const response =
+        mutation === "update"
+          ? await request("cron.update", { id, patch: { schedule } })
+          : await request("cron.add", { ...input, schedule });
+      expect(response[0], response[2]?.message).toBe(mutation === "declaration");
+      const after = (await readJobs()).jobs;
+      expect(after.find((job) => job.id === id)).toEqual(before);
+      expect(after.filter((job) => job.id !== id)).toHaveLength(mutation === "declaration" ? 1 : 0);
+    });
+  },
+);
+
 it("retires channel app access after a Gateway redeclaration attaches its final requester", async () => {
   await withSharedOwner(async ({ cron, rpc, tokenAdmin, readJobs }) => {
     const owner = {

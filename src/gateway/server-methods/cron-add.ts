@@ -38,6 +38,7 @@ import {
 } from "./cron-caller-scope.js";
 import { prepareCronCreatorSession } from "./cron-creator-session.js";
 import { isCronInvalidRequestError } from "./cron-error-classification.js";
+import { captureHumanCronAccess } from "./cron-human-owner.js";
 import {
   captureCronCreatorSession,
   requiresExplicitAgentRuntimeToolsAllow,
@@ -92,6 +93,7 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
     return;
   }
   const callerScope = readCronCallerScope(client);
+  const human = captureHumanCronAccess(client);
   // SAFETY: cron.add validates this shape; createJob normalizes its nullable selectors.
   const jobCreate = applyCronCreateCallerScopeDefault(candidate as CronJobCreate, callerScope);
   const cfg = context.getRuntimeConfig();
@@ -332,6 +334,7 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
           commitGuard,
           ...(capture ? { captureRuntimeAuthority: capture.captureRuntimeAuthority } : {}),
           matchesExisting: (job) =>
+            human.canManage(job) &&
             cronJobMatchesDeclarationScope({
               job,
               input: jobCreate,

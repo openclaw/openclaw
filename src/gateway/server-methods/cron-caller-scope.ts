@@ -518,6 +518,14 @@ export function cronJobMatchesCallerScope(params: {
     return false;
   }
   if (
+    params.job.ownerProfileId &&
+    !params.job.owner?.sessionKey &&
+    !policy &&
+    !cronPersonalJobMatches(params.job, params.callerScope)
+  ) {
+    return false;
+  }
+  if (
     policy &&
     (policy.mode === "trusted"
       ? !cronTrustedJobOwnedByCaller(params.job, params.callerScope)

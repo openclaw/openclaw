@@ -16,6 +16,7 @@ import {
 } from "../cron-creator-authority-grant.js";
 import {
   cronJobMatchesCallerScope,
+  cronJobMatchesDeclarationScope,
   readCronCallerScope,
   resolveCronCreatorAuthorityCapture,
   resolveCronRequesterProvenanceForJob,
@@ -31,6 +32,34 @@ function readScope(overrides: Partial<AgentRuntimeIdentity>) {
   Object.assign(client.internal!.agentRuntimeIdentity!, overrides);
   return readCronCallerScope(client);
 }
+
+it.each([
+  ["owner", "owner", false, true],
+  ["different profile", "other", false, false],
+  ["unattributed caller", undefined, false, false],
+  ["manager", "other", true, true],
+] as const)(
+  "checks the profile of ownerless declarations for %s",
+  (_label, profileId, manages, allowed) => {
+    const job = createCronJob({
+      ownerProfileId: "owner",
+      createdActor: { type: "human", source: "profile", id: "owner" },
+      sessionTarget: "main",
+      payload: { kind: "systemEvent", text: "private reminder" },
+    });
+    const callerScope = {
+      kind: "agentTool" as const,
+      agentId: "main",
+      accountId: "default",
+      personalProfileId: profileId,
+      ...(manages ? { manageAll: () => {} } : {}),
+    };
+    expect(cronJobMatchesCallerScope({ job, callerScope, defaultAgentId: "main" })).toBe(allowed);
+    expect(
+      cronJobMatchesDeclarationScope({ job, input: job, callerScope, defaultAgentId: "main" }),
+    ).toBe(allowed);
+  },
+);
 
 it.each(["before dispatch", "after commit"] as const)(
   "handles creator revocation %s without misreporting the stored update",
