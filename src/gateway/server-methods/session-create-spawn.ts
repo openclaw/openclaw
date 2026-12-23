@@ -9,6 +9,7 @@ import { executionIdentitySpawnAdmission } from "../../audit/execution-identity-
 import { reportCreatedVisibleWorkSession } from "../../auto-reply/reply/visible-work-sessions.js";
 import { resolveControlUiSessionUrl } from "../../config/control-ui-link-base.js";
 import type { TranscriptPin } from "../../config/sessions/session-delivery-generation.types.js";
+import { resolveSessionLimitSource } from "../../config/sessions/session-entry-provenance.js";
 import {
   acquireTranscriptLease,
   type TranscriptLease,
@@ -112,11 +113,10 @@ export function prepareSessionCreateOpening(params: {
   caller.assertCurrent?.();
   const parent = caller.executionIdentityToken;
   const creator = session.entry.creatorSession;
-  const depth = creator?.spawnDepth ?? session.entry.spawnDepth;
+  const depth = resolveSessionLimitSource(session.entry).spawnDepth;
   const spawnAdmission =
     spawn &&
     (creator?.sessionKey ?? session.entry.parentSessionKey) === caller.sessionKey &&
-    depth &&
     depth > 0
       ? executionIdentitySpawnAdmission({
           operation: "serialize",

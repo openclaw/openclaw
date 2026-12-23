@@ -576,6 +576,19 @@ describe("sessions_send communication boundary", () => {
       await (policy?.send === "never" ? denied(input, "disabled") : delivered(input));
     },
   );
+  it("applies the current communication default to an independent session", async () => {
+    state.config = { session: { communication: { send: "ask" } } };
+    const communication = await readInheritedCommunicationPolicy({
+      config: state.config,
+      creator: endpoint("creator"),
+      assertCurrent() {},
+    });
+    const source = endpoint("source", communication ? { communication } : {});
+    state.config = { session: { communication: { send: "never" } } };
+    await denied(operation(source), "disabled");
+    state.config = { session: { communication: { send: "always" } } };
+    await delivered(operation(source));
+  });
   it("delivers parent and peer sends through recorded same-key rollover/recovery lineage", async () => {
     const { parent, entry: parentEntry } = await rotatedParent();
     const target = endpoint("child", {

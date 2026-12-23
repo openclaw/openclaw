@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { SchemaContract } from "../../../packages/gateway-protocol/src/schema-contract.js";
 import type { SessionParticipant } from "../../../packages/gateway-protocol/src/schema/session-participant.js";
 import type {
@@ -215,6 +216,18 @@ export function readSessionCreatorSource(value: unknown): SessionCreatorSource |
     requesterSenderIsOwner: value.requesterSenderIsOwner,
     spawnDepth: value.spawnDepth,
   };
+}
+
+export function resolveSessionLimitSource(
+  entry: { creatorSession?: unknown; spawnedBy?: unknown; spawnDepth?: unknown } | undefined,
+): { sessionKey?: string; spawnDepth: number } {
+  const depth = entry?.spawnDepth;
+  return (
+    readSessionCreatorSource(entry?.creatorSession) ?? {
+      sessionKey: normalizeOptionalString(entry?.spawnedBy),
+      spawnDepth: typeof depth === "number" && Number.isInteger(depth) && depth > 0 ? depth : 0,
+    }
+  );
 }
 
 export function buildSessionCreationStamp(params: {

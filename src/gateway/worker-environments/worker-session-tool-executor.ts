@@ -25,6 +25,7 @@ import { createSessionsSendTool } from "../../agents/tools/sessions-send-tool.js
 import { createSessionsSpawnTool } from "../../agents/tools/sessions-spawn-tool.js";
 import { DEFAULT_SUBAGENT_MAX_SPAWN_DEPTH } from "../../config/agent-limits.js";
 import { getRuntimeConfig } from "../../config/config.js";
+import { resolveSessionLimitSource } from "../../config/sessions/session-entry-provenance.js";
 import { sha256Base64Url, sha256HexPrefixCore } from "../../infra/crypto-digest.js";
 import { gatewaySubsystems } from "../../infra/gateway-subsystems.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
@@ -385,10 +386,7 @@ export function createWorkerSessionToolExecutor(
                   parentAgentId: operation.source.agentId,
                   requesterRef: operation.source.sessionKey,
                   controllerRef: operation.source.sessionKey,
-                  depth:
-                    (operation.source.entry.creatorSession?.spawnDepth ??
-                      operation.source.entry.spawnDepth ??
-                      0) + 1,
+                  depth: resolveSessionLimitSource(operation.source.entry).spawnDepth + 1,
                   maxDepth:
                     config.agents?.defaults?.subagents?.maxSpawnDepth ??
                     DEFAULT_SUBAGENT_MAX_SPAWN_DEPTH,

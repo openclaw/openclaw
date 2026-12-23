@@ -30,6 +30,7 @@ import {
 import { isMessageToolSendActionName } from "../channels/plugins/message-action-names.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { withSessionActorStorage } from "../config/sessions/session-actor-storage-acquisition.js";
+import { resolveSessionLimitSource } from "../config/sessions/session-entry-provenance.js";
 import { captureSessionEntryMetadataRead } from "../config/sessions/session-entry-source-authority.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -519,9 +520,7 @@ async function invokeGatewayToolWithSignal(
         modelId: sessionModel?.model,
         webSearchModelSelection: sessionModel && { ...sessionModel, authProfileId },
         webSearchDisabled: sessionEntry?.toolOverrides?.webSearch === false ? true : undefined,
-        spawnedBy: nativeSearch
-          ? (sessionEntry?.spawnedBy ?? sessionEntry?.creatorSession?.sessionKey)
-          : undefined,
+        spawnedBy: nativeSearch ? resolveSessionLimitSource(sessionEntry).sessionKey : undefined,
         nativeWebSearch: nativeSearch
           ? () => ({ ...nativeSearch, operatorAuthority: readOperatorToolRunAuthority() })
           : undefined,

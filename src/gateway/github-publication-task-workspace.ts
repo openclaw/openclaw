@@ -11,7 +11,10 @@ import {
 import { commandError, requireGit, runGit } from "../agents/worktrees/git.js";
 import { resolveRepositoryIdentity } from "../agents/worktrees/repository-paths.js";
 import { listSessionChildEntriesReadOnly } from "../config/sessions/session-entry-children-read.js";
-import { sessionCreatorProfileId } from "../config/sessions/session-entry-provenance.js";
+import {
+  resolveSessionLimitSource,
+  sessionCreatorProfileId,
+} from "../config/sessions/session-entry-provenance.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { GitHubPublicationBranchCheckError } from "./github-publication-failure.js";
@@ -293,7 +296,7 @@ export async function prepareGitHubPublicationTaskWorkspace(params: {
       },
       requesterProfileId: actor.kind === "operator" ? actor.profileId : undefined,
     },
-    spawnDepth: (parent.entry.creatorSession?.spawnDepth ?? parent.entry.spawnDepth ?? 0) + 1,
+    spawnDepth: resolveSessionLimitSource(parent.entry).spawnDepth + 1,
     spawnToolPolicy: {
       version: 1,
       allow: params.policy?.allow ?? parent.entry.inheritedToolAllow ?? [],
