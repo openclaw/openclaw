@@ -1654,8 +1654,11 @@ try {
     expect(declined.output).toContain("Setup is not finished. Run openclaw onboard to resume.");
 
     const optedOut = await runUpgrade({ status: firstAnswers, resume: true, noOnboard: true });
-    expect(optedOut.calls).toEqual([query, "doctor", "--version"]);
+    expect(optedOut.calls).toEqual([query, "--version"]);
     expect(optedOut.output).toContain("Skipping onboard (requested)");
+
+    const optedOutLater = await runUpgrade({ status: started, noOnboard: true });
+    expect(optedOutLater.calls).toEqual([query, "doctor", "--version"]);
 
     for (const status of [
       `return '{ "pending": false, "configured": true }'`,

@@ -2656,7 +2656,7 @@ function Main {
     $setupProgress = if ($isUpgrade) { Get-UnfinishedSetup } else { $null }
     $setupPending = [bool]$setupProgress
     # Doctor would add settings that make a config with only first answers look finished.
-    $skipDoctor = $setupProgress -eq "new" -and -not $NoOnboard
+    $skipDoctor = $setupProgress -eq "new"
     $resumeSetup = $setupPending -and -not $NoOnboard -and (Confirm-ResumeSetup)
 
     # Step 3: Run doctor for migrations if upgrading or git install

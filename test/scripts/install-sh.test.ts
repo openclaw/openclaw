@@ -1988,9 +1988,15 @@ EOF
       message: "Setup is not finished; run openclaw onboard to resume",
     },
     {
-      name: "keeps --no-onboard",
-      answer: "",
+      name: "leaves first answers alone with --no-onboard",
       noOnboard: true,
+      calls: ["onboard --status --json"],
+      message: "Skipping onboard (requested); run openclaw onboard later",
+    },
+    {
+      name: "runs Doctor on saved settings with --no-onboard",
+      noOnboard: true,
+      status: "started",
       calls: ["onboard --status --json", "doctor --fix --non-interactive", "plugins update --all"],
       message: "Skipping onboard (requested); run openclaw onboard later",
     },

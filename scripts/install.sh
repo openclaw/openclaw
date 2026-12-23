@@ -1583,7 +1583,8 @@ prompt_choice() {
         return 1
     fi
     echo -e "$prompt" > /dev/tty
-    read -r answer < /dev/tty || true
+    # End of input is no answer, unlike Enter.
+    read -r answer < /dev/tty || [[ -n "$answer" ]] || return 1
     echo "$answer"
 }
 
@@ -5071,12 +5072,10 @@ main() {
     fi
     if [[ -n "$setup_progress" ]]; then
         setup_pending=true
-        if [[ "$NO_ONBOARD" != "1" ]]; then
-            # Doctor would add settings that make a config with only first answers look finished.
-            [[ "$setup_progress" != new ]] || skip_doctor=true
-            if offer_resume_setup; then
-                resume_setup=true
-            fi
+        # Doctor would add settings that make a config with only first answers look finished.
+        [[ "$setup_progress" != new ]] || skip_doctor=true
+        if [[ "$NO_ONBOARD" != "1" ]] && offer_resume_setup; then
+            resume_setup=true
         fi
     fi
 
