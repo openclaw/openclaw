@@ -57,14 +57,26 @@ describe("catalog compare released diff", () => {
   });
 
   it("keeps catalog keys intact in the data and on one line in the text report", () => {
-    const key = "tier\nname";
+    const key = "tier\nname\u2028plan\u2029id";
     const entry = (level: string) =>
       run([{ model: "a/b", catalogEntry: { [key]: level }, requests: {} }]);
     const changes = diffRuns(entry("low"), entry("high"));
     expect(changes[0]?.field).toBe(`catalog.entry.${key}`);
     const report = formatReport([{ release: "fixture", label: "latest", changes }]);
     expect(report.split("\n")).toHaveLength(2);
-    expect(report).toContain("catalog.entry.tier\\u000aname");
+    expect(report).toContain("catalog.entry.tier\\u000aname\\u2028plan\\u2029id");
+  });
+
+  it("distinguishes literal catalog keys from nested paths", () => {
+    const entry = (catalogEntry: unknown) => run([{ model: "a/b", catalogEntry, requests: {} }]);
+    const changes = diffRuns(entry({ "tier.name": "low" }), entry({ tier: { name: "low" } }));
+    expect(changes).toHaveLength(2);
+    expect(changes).toContainEqual(
+      expect.objectContaining({ field: "catalog.entry.tier\\.name", before: "low" }),
+    );
+    expect(changes).toContainEqual(
+      expect.objectContaining({ field: "catalog.entry.tier.name", after: "low" }),
+    );
   });
 
   it("shows declared and reader defaults when a whole row is listed or dropped", () => {

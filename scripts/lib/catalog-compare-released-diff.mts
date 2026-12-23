@@ -49,7 +49,8 @@ function flatten(value: unknown, field: string, into: Map<string, unknown>): voi
     const entries = Object.entries(value);
     if (entries.length > 0) {
       for (const [key, child] of entries) {
-        flatten(child, `${field}.${key}`, into);
+        const segment = key.replace(/[.\\]/gu, "\\$&");
+        flatten(child, `${field}.${segment}`, into);
       }
       return;
     }
@@ -171,7 +172,7 @@ export function formatReport(
   return lines
     .map((line) =>
       line.replace(
-        /[\p{Cc}\p{Bidi_Control}]/gu,
+        /[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]/gu,
         (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
       ),
     )
