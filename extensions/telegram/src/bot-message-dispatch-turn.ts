@@ -12,6 +12,7 @@ import {
 import { PLUGIN_COMMAND_DISPATCH } from "openclaw/plugin-sdk/plugin-command-runtime";
 import { isFastModeAutoProgressPayload } from "openclaw/plugin-sdk/reply-payload";
 import { logVerbose, warn } from "openclaw/plugin-sdk/runtime-env";
+import { getSessionEntryAsync } from "openclaw/plugin-sdk/session-store-runtime";
 import { resolveTelegramBotLoopProtection } from "./bot-loop-protection.js";
 import { sendPayload } from "./bot-message-dispatch-delivery.js";
 import {
@@ -226,6 +227,17 @@ function createTelegramDispatchReplyOptions(
     onPreparedAgentRunStart: ({ runId, transcriptStart }) => {
       turn.transcriptMirrorRunId = runId;
       turn.restartResumeTarget = transcriptStart;
+      if (turn.topicLabel) {
+        // The transcript mirror needs its own later read, not this run's model selection.
+        turn.topicLabel.entry = getSessionEntryAsync({
+          storePath: context.turn.storePath,
+          sessionKey: turn.topicLabel.sessionKey,
+          readConsistency: "latest",
+        }).catch((err) => {
+          logVerbose(`auto-topic-label: session store error: ${String(err)}`);
+          return undefined;
+        });
+      }
     },
     ...(context.pluginCommandDispatch
       ? { [PLUGIN_COMMAND_DISPATCH]: context.pluginCommandDispatch }

@@ -7,9 +7,11 @@ import {
   describeTelegramDispatch,
   dispatchWithContext,
   dispatchReplyWithBufferedBlockDispatcher,
+  expectDeliveredReply,
   generateTopicLabel,
   loadSessionStore,
   mockDefaultSessionEntry,
+  telegramDepsForTest,
 } from "./bot-message-dispatch.test-harness.js";
 import { useTelegramHttpFixture } from "./send.telegram-http.test-support.js";
 import {
@@ -52,66 +54,90 @@ describeTelegramDispatch("DM topic label recovery", () => {
     await vi.waitFor(() => expect(edit).toHaveBeenCalledWith(123, 777, { name: "Invoice review" }));
   });
 
-  it.each(["replacement", undefined, "s1", "new"])(
-    "labels only the original session after dispatch: %s",
-    async (sessionId) => {
-      const pin = {
-        sessionId,
-        providerOverride: "local",
-        modelOverride: "chat",
-        authProfileOverride: "local:owner",
-      };
-      if (sessionId === "new") {
-        loadSessionStore.mockReturnValue({});
-      }
+  const pin = {
+    providerOverride: "local",
+    modelOverride: "chat",
+    authProfileOverride: "local:owner",
+  };
+
+  it("uses the model selected on the first message at run start", async () => {
+    const store = await vi.importActual<typeof import("openclaw/plugin-sdk/session-store-runtime")>(
+      "openclaw/plugin-sdk/session-store-runtime",
+    );
+    const context = topicContext("/model local/chat@local:owner -s Review invoice", "New Thread");
+    const sessionKey = context.ctxPayload.SessionKey!;
+    dispatchReplyWithBufferedBlockDispatcher.mockImplementationOnce(
+      async ({ dispatcherOptions, replyOptions }) => {
+        await store.upsertSessionEntry({
+          storePath: context.turn.storePath,
+          sessionKey,
+          entry: { sessionId: "new", updatedAt: Date.now(), ...pin },
+        });
+        replyOptions?.onPreparedAgentRunStart?.({ runId: "turn", transcriptStart: null });
+        await dispatcherOptions.deliver({ text: "Done" }, { kind: "final" });
+        return { queuedFinal: true };
+      },
+    );
+    await dispatchWithContext({
+      context,
+      streamMode: "off",
+      moduleMocks: { ...telegramDepsForTest, getSessionEntryAsync: store.getSessionEntryAsync },
+    });
+    await vi.waitFor(() =>
+      expect(generateTopicLabel).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ sessionKey, sessionEntry: expect.objectContaining(pin) }),
+      ),
+    );
+  });
+
+  it.each(["replacement", "deleted", "read failure"])(
+    "uses the replying chat for the topic title: %s",
+    async (scenario) => {
+      const context = topicContext("Review invoice", "New Thread");
+      const bot = createBot();
+      const edit = vi.spyOn(bot.api, "editForumTopic");
+      mockDefaultSessionEntry({ sessionId: "original", ...pin });
       dispatchReplyWithBufferedBlockDispatcher.mockImplementationOnce(
         async ({ dispatcherOptions, replyOptions }) => {
-          if (sessionId === "new") {
-            await replyOptions?.onPreparedAgentRunStart?.({
-              runId: "first-turn",
-              transcriptStart: {
-                agentId: "default",
-                sessionKey: "agent:default:telegram:direct:123",
-                sessionId,
-                storePath: createContext().turn.storePath,
-                generation: null,
-                maxSeq: null,
-              },
+          if (scenario === "read failure") {
+            loadSessionStore.mockImplementation(() => {
+              throw new Error("read failed");
             });
-          }
-          if (sessionId) {
-            mockDefaultSessionEntry(pin);
-          } else {
+            replyOptions?.onPreparedAgentRunStart?.({ runId: "turn", transcriptStart: null });
+            mockDefaultSessionEntry({ sessionId: "original", ...pin });
+          } else if (scenario === "deleted") {
             loadSessionStore.mockReturnValue({});
+          } else {
+            mockDefaultSessionEntry({ sessionId: "replacement" });
           }
           await dispatcherOptions.deliver({ text: "Done" }, { kind: "final" });
           return { queuedFinal: true };
         },
       );
-      await dispatchWithContext({
-        context: topicContext("Review invoice", "New Thread"),
-        bot: createBot(),
-        streamMode: "off",
-      });
+      await dispatchWithContext({ context, bot, streamMode: "off" });
       await new Promise(setImmediate);
-      if (sessionId === "s1" || sessionId === "new") {
+      expectDeliveredReply(0, { text: "Done" });
+      if (scenario === "replacement") {
         expect(generateTopicLabel).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({ sessionEntry: expect.objectContaining(pin) }),
+          expect.objectContaining({
+            sessionKey: context.ctxPayload.SessionKey,
+            sessionEntry: expect.objectContaining(pin),
+          }),
         );
       } else {
         expect(generateTopicLabel).not.toHaveBeenCalled();
+        expect(edit).not.toHaveBeenCalled();
       }
     },
   );
 
-  it("skips rename if the session is replaced during label generation", async () => {
+  it("renames the topic even if the session is replaced during label generation", async () => {
     mockDefaultSessionEntry({ sessionId: "original" });
     replyWith("Done");
     generateTopicLabel.mockImplementationOnce(async () => {
       mockDefaultSessionEntry({ sessionId: "replacement" });
       return "Old topic";
     });
-    const log = vi.spyOn(runtimeEnv, "logVerbose");
     const bot = createBot();
     const edit = vi.spyOn(bot.api, "editForumTopic");
     await dispatchWithContext({
@@ -119,10 +145,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
       bot,
       streamMode: "off",
     });
-    await vi.waitFor(() =>
-      expect(log).toHaveBeenCalledWith("auto-topic-label: session changed, skipping rename"),
-    );
-    expect(edit).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(edit).toHaveBeenCalledWith(123, 777, { name: "Old topic" }));
   });
 
   it("preserves an explicit topic-edit after failed labeling without a service-message echo", async () => {

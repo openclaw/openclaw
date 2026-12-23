@@ -565,14 +565,9 @@ it.each(["text", "voice", "photo", "untranscribed voice"] as const)(
                 ? { photo }
                 : { voice: { file_id: "voice", file_unique_id: "voice-unique", duration: 2 } }),
             };
-      await upsertSessionEntry({
-        storePath: resolveStorePath(undefined, { agentId: "main" }),
-        sessionKey: `agent:main:main:thread:${chat.id}:99`,
-        entry: { sessionId: "delivered-dm-topic", updatedAt: Date.now() },
-      });
       await handleMessage(bot, 2700, firstMessage);
-      await renamed.promise;
       expect(generated).toHaveBeenCalledTimes(1);
+      await renamed.promise;
       expect(generated.mock.calls[0]?.[0].userMessage).toBe(
         kind === "text"
           ? bounded

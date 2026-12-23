@@ -314,8 +314,6 @@ export const dispatchTelegramMessage = async (
     },
   };
 
-  let shouldLabelDmTopic = false;
-  let topicSessionId: string | undefined;
   let topicNameScope: string | undefined;
   let topicNameBeforeLabel: string | undefined;
   let turnDispatched: boolean | undefined;
@@ -324,19 +322,26 @@ export const dispatchTelegramMessage = async (
     dispatchContext.threadSpec.scope === "dm" &&
     dispatchContext.threadSpec.id != null;
   await prepareTelegramSticker({ cfg, context: dispatchContext });
-  if (isDmTopic) {
+  if (isDmTopic && !dispatchContext.ctxPayload.CommandSource) {
+    const autoTopicConfig = resolveAutoTopicLabelConfig(
+      dispatchContext.groupConfig && "autoTopicLabel" in dispatchContext.groupConfig
+        ? dispatchContext.groupConfig.autoTopicLabel
+        : undefined,
+      telegramCfg.autoTopicLabel,
+    );
     try {
       const sessionKey = dispatchContext.ctxPayload.SessionKey;
       if (sessionKey) {
         const { entry } = await loadFreshSessionEntry(dispatchContext.route.agentId, sessionKey);
-        topicSessionId = entry?.sessionId;
         topicNameScope = resolveTelegramTopicNameCacheScope({
           cfg,
           accountId: dispatchContext.accountId,
           direct: true,
         });
         topicNameBeforeLabel = dispatchContext.ctxPayload.ThreadLabel ?? entry?.topicName;
-        shouldLabelDmTopic = !entry?.systemSent || topicNameBeforeLabel === "New Thread";
+        if (autoTopicConfig && (!entry?.systemSent || topicNameBeforeLabel === "New Thread")) {
+          turn.topicLabel = { sessionKey, entry, prompt: autoTopicConfig.prompt };
+        }
       } else {
         logVerbose("auto-topic-label: SessionKey is absent, skipping first-turn detection");
       }
@@ -502,48 +507,38 @@ export const dispatchTelegramMessage = async (
   }
 
   const scheduleDmTopicLabel = () => {
-    const sessionKey = dispatchContext.ctxPayload.SessionKey;
-    if (
-      !isDmTopic ||
-      !shouldLabelDmTopic ||
-      !sessionKey ||
-      dispatchContext.ctxPayload.CommandSource
-    ) {
+    if (!turn.topicLabel) {
       return;
     }
+    const { sessionKey, entry, prompt } = turn.topicLabel;
     const { RawBody, BodyForAgent, Body, media } = dispatchContext.ctxPayload;
     const labelSource = RawBody?.trim() || BodyForAgent?.trim();
     const userMessage = truncateUtf16Safe(
       labelSource || formatMediaPlaceholderText(media ?? []) || Body || "",
       500,
     );
-    const autoTopicConfig = resolveAutoTopicLabelConfig(
-      dispatchContext.groupConfig && "autoTopicLabel" in dispatchContext.groupConfig
-        ? dispatchContext.groupConfig.autoTopicLabel
-        : undefined,
-      telegramCfg.autoTopicLabel,
-    );
-    if (!autoTopicConfig || !userMessage.trim()) {
-      return;
-    }
-    const origin = turn.restartResumeTarget;
-    const sessionId = origin?.sessionId ?? topicSessionId;
-    if (!sessionId || (origin && origin.sessionKey !== sessionKey)) {
+    if (!userMessage.trim()) {
       return;
     }
     const topicThreadId = dispatchContext.threadSpec.id!;
     void runInDetachedAsyncContext(async () => {
       try {
-        loadFreshSessionEntry.clear();
-        const { entry } = await loadFreshSessionEntry(dispatchContext.route.agentId, sessionKey);
-        if (entry?.sessionId !== sessionId) {
+        const sessionEntry = entry ? await entry : {};
+        if (!sessionEntry) {
           return;
+        }
+        if (entry) {
+          loadFreshSessionEntry.clear();
+          const current = await loadFreshSessionEntry(dispatchContext.route.agentId, sessionKey);
+          if (!current.entry) {
+            return;
+          }
         }
         const label = await generateTopicLabel({
           userMessage,
           sessionKey,
-          sessionEntry: entry,
-          prompt: autoTopicConfig.prompt,
+          sessionEntry,
+          prompt,
           maxLength: 128,
           cfg,
           agentId: dispatchContext.route.agentId,
@@ -561,12 +556,6 @@ export const dispatchTelegramMessage = async (
         );
         if (observedName && observedName !== topicNameBeforeLabel) {
           logVerbose("auto-topic-label: topic name changed, skipping rename");
-          return;
-        }
-        loadFreshSessionEntry.clear();
-        const current = await loadFreshSessionEntry(dispatchContext.route.agentId, sessionKey);
-        if (current.entry?.sessionId !== sessionId) {
-          logVerbose("auto-topic-label: session changed, skipping rename");
           return;
         }
         await bot.api.editForumTopic(dispatchContext.chatId, topicThreadId, { name: label });
