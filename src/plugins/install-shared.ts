@@ -232,7 +232,7 @@ export async function resolvePreparedDirectoryInstallTarget(params: {
   extensionsDir?: string;
   requestedMode: "install" | "update";
   nameEncoder?: (pluginId: string) => string;
-}): Promise<{ ok: true; target: PreparedInstallTarget } | { ok: false; error: string }> {
+}): Promise<{ ok: true; target: PreparedInstallTarget } | PluginInstallFailureResult> {
   const targetDirResult = await resolvePluginInstallTarget({
     runtime: params.runtime,
     sourceDir: params.sourceDir,
@@ -451,11 +451,11 @@ async function resolvePluginInstallTarget(params: {
   sourceDir: string | undefined;
   extensionsDir?: string;
   nameEncoder?: (pluginId: string) => string;
-}): Promise<{ ok: true; targetDir: string } | { ok: false; error: string }> {
+}): Promise<{ ok: true; targetDir: string } | PluginInstallFailureResult> {
   const extensionsDir = params.extensionsDir
     ? resolveUserPath(params.extensionsDir)
     : resolveDefaultPluginExtensionsDir();
-  return await params.runtime.resolveCanonicalInstallTarget({
+  const result = await params.runtime.resolveCanonicalInstallTarget({
     baseDir: extensionsDir,
     sourceDir: params.sourceDir,
     id: params.pluginId,
@@ -463,6 +463,7 @@ async function resolvePluginInstallTarget(params: {
     boundaryLabel: "extensions directory",
     nameEncoder: params.nameEncoder,
   });
+  return result.ok ? result : { ...result, code: PLUGIN_INSTALL_ERROR_CODE.INVALID_INSTALL_TARGET };
 }
 
 export async function resolveEffectiveInstallMode(params: {

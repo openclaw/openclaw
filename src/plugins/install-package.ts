@@ -129,7 +129,7 @@ async function installBundleFromSourceDir(
     requestedMode: mode,
   });
   if (!targetResult.ok) {
-    return { ok: false, error: targetResult.error };
+    return targetResult;
   }
   params.onEffectiveMode?.(targetResult.target.effectiveMode);
 
