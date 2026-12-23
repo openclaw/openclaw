@@ -488,8 +488,8 @@ it.each([
     expect(outcome.effects).toEqual(["ran"]);
     expect(outcome.models).toEqual([REFUSING_PRIMARY, REFUSING_PRIMARY, BACKUP]);
     expect(outcome.finals.map((event) => JSON.stringify(event))).toEqual([
-      expect.stringContaining("Model Fallback"),
       expect.stringContaining(ANSWER),
+      expect.stringContaining("Model Fallback"),
     ]);
     expect(JSON.stringify(outcome.finals)).not.toContain("the saved no");
     expect(JSON.stringify(outcome.history).split(ANSWER)).toHaveLength(2);
