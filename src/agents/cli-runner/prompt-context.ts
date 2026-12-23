@@ -28,6 +28,7 @@ import { projectRuntimeContextFragments } from "../internal-runtime-context.js";
 import { buildMediaTaskRuntimeContext } from "../media-generation-task-status.js";
 import { prepareModelProfilePrompt, resolveModelProfilePrompt } from "../model-profile-prompt.js";
 import { prepareCandidateModelProfile } from "../model-profile-selection.js";
+import type { OperationalRunInstanceRef } from "../operational-run-instance.js";
 import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
 import { prepareAgentPromptRepoRoot } from "../prompt-projects.js";
 import { pendingUpdateExecHint, type TurnFactsParams } from "../runtime-facts-prompt.js";
@@ -265,7 +266,11 @@ export async function prepareCliSystemPrompt({
   | "requesterProfileId"
   | "prepareSessionProjectGuidance"
 > & {
-  requester?: { operatorAuthority?: AdmittedRunOperatorAuthority; senderIsOwner?: boolean };
+  requester?: {
+    operatorAuthority?: AdmittedRunOperatorAuthority;
+    senderIsOwner?: boolean;
+    operationalRunInstance?: OperationalRunInstanceRef;
+  };
 }): Promise<string> {
   const { buildCliAgentSystemPrompt } = await import("./helpers.js");
   const requesterProfileId = requester?.operatorAuthority?.profileId;
