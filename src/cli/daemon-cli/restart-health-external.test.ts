@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { gatewayHealthResponse } from "../../gateway/health-response.test-support.js";
-import { createGatewayCloseTransportError } from "../../gateway/transport-error.js";
 import {
   inspectPortUsage,
   createConfigIO,
@@ -9,7 +8,6 @@ import {
   gatewayResponseError,
   readActiveGatewayLockIdentity,
   resetRestartHealthMocks,
-  resolveGatewayProbeAuthSafeWithSecretInputs,
   restoreRestartHealthMocks,
   sleep,
   portUsage,
@@ -34,79 +32,6 @@ beforeEach(() => {
   callGateway.mockImplementation(gatewayHealthResponse());
 });
 afterEach(restoreRestartHealthMocks);
-
-function tokenMismatchClose(requestDispatched: boolean) {
-  return createGatewayCloseTransportError({
-    code: 1008,
-    reason: "unauthorized: gateway token mismatch",
-    requestDispatched,
-    connectionDetails: {
-      url: "ws://127.0.0.1:18789",
-      urlSource: "local loopback",
-      message: "local fixture",
-    },
-  });
-}
-
-it.each([
-  {
-    kind: "token",
-    error: gatewayResponseError("unauthorized: gateway token mismatch", "AUTH_TOKEN_MISMATCH"),
-  },
-  { kind: "password", error: gatewayResponseError("credential refused", "AUTH_PASSWORD_MISMATCH") },
-  { kind: "legacy close", error: tokenMismatchClose(false) },
-])(
-  "stops foreground preflight at the first shared credential rejection ($kind)",
-  async ({ kind, error }) => {
-    resolveGatewayProbeAuthSafeWithSecretInputs.mockResolvedValue({
-      auth: kind === "password" ? { password: "fixture" } : { token: "fixture" },
-    });
-    callGateway.mockRejectedValueOnce(error);
-    const result = await waitForListener({ stopOnSharedAuthRejection: true });
-    expect(result.sharedAuthRejected).toBe(true);
-    expect(callGateway).toHaveBeenCalledOnce();
-    expect(sleep).not.toHaveBeenCalled();
-  },
-);
-
-it("preserves the restart request's fallback when the probe has no shared credential", async () => {
-  callGateway.mockRejectedValueOnce(
-    gatewayResponseError("unauthorized: gateway token missing", "AUTH_TOKEN_MISSING"),
-  );
-  const result = await waitForListener({ stopOnSharedAuthRejection: true });
-  expect(result.healthy).toBe(true);
-  expect(result.sharedAuthRejected).toBeUndefined();
-});
-
-it("keeps transient failures and post-hello errors retryable during foreground preflight", async () => {
-  resolveGatewayProbeAuthSafeWithSecretInputs.mockResolvedValue({ auth: { token: "fixture" } });
-  callGateway
-    .mockRejectedValueOnce(new Error("unauthorized: gateway token mismatch"))
-    .mockRejectedValueOnce(gatewayResponseError("device identity required"))
-    .mockRejectedValueOnce(tokenMismatchClose(true))
-    .mockImplementationOnce(
-      gatewayHealthResponse({
-        error: gatewayResponseError("health failed", "AUTH_TOKEN_MISMATCH"),
-      }),
-    );
-  const result = await waitForListener({ stopOnSharedAuthRejection: true, attempts: 4 });
-  expect(result.healthy).toBe(true);
-  expect(result.sharedAuthRejected).toBeUndefined();
-  expect(sleep).toHaveBeenCalledTimes(4);
-});
-
-it("keeps retrying an unready replacement even if its credential was rejected", async () => {
-  resolveGatewayProbeAuthSafeWithSecretInputs.mockResolvedValue({ auth: { token: "fixture" } });
-  callGateway.mockRejectedValueOnce(
-    gatewayResponseError("credential refused", "AUTH_TOKEN_MISMATCH"),
-  );
-  const result = await waitForListener({
-    previousLockIdentity: mockGatewayLockReplacement(),
-    attempts: 2,
-  });
-  expect(result.healthy).toBe(true);
-  expect(callGateway).toHaveBeenCalledTimes(2);
-});
 
 it("renders a redacted pre-handshake failure beside external-listener diagnostics", async () => {
   const secret = "fixture-gateway-secret-abcdefghijklmnopqrstuvwxyz";
