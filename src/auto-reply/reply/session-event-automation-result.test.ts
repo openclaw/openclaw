@@ -117,10 +117,12 @@ function runScheduledEvent(
   signal: AbortSignal,
   job: CronStoredJob,
   text: string,
+  occurrence = TEST_SCHEDULED_TURN.occurrence,
 ) {
   return runGatewayCronSessionEvent(
     {
       ...TEST_SCHEDULED_TURN,
+      occurrence,
       job,
       text,
       deliveryAttemptFence: { beforeAttempt: async () => {}, assertCurrent() {} },
@@ -1161,35 +1163,46 @@ it.for([
   },
 );
 
-it("reports a removed session worktree instead of its missing path", async ({ signal }) => {
-  await withOpenClawTestState(
-    { label: "automation-removed-worktree", env: { OPENCLAW_TEST_FAST: "0" } },
-    async (state) => {
-      const { scope } = await prepareAutomationSession(state, "removed-worktree", {
-        spawnedCwd: path.join(state.workspaceDir, "removed-checkout"),
-        worktree: { id: "removed-worktree", branch: "removed", repoRoot: state.workspaceDir },
-      });
-      model.mockReset();
-      const startedAt = Date.now();
-      const text = "Check the checkout.";
-      const job = silentJob("removed-worktree-job", scope.sessionKey, text, startedAt);
-      try {
-        const outcome = await runScheduledEvent(state, signal, job, text);
-        expect(outcome).toMatchObject({
-          status: "error",
-          error: expect.stringContaining(
-            "Bound automation worktree is missing, retired, or mismatched.",
-          ),
-          executionStarted: false,
+it.for([
+  ["restore", "worktree was removed and could not be restored."],
+  ["requester", "requester access ended"],
+] as const)(
+  "reports a removed session worktree's %s failure",
+  async ([refusal, error], { signal }) => {
+    await withOpenClawTestState(
+      { label: "automation-removed-worktree", env: { OPENCLAW_TEST_FAST: "0" } },
+      async (state) => {
+        const { scope } = await prepareAutomationSession(state, "removed-worktree", {
+          spawnedCwd: path.join(state.workspaceDir, "removed-checkout"),
+          worktree: { id: "removed-worktree", branch: "removed", repoRoot: state.workspaceDir },
         });
-        expect(model).not.toHaveBeenCalled();
-      } finally {
-        await drainGlobalSingletonLifecycleState("restart");
-        resetSystemEventsForTest();
-      }
-    },
-  );
-});
+        model.mockReset();
+        const startedAt = Date.now();
+        const text = "Check the checkout.";
+        const job = silentJob("removed-worktree-job", scope.sessionKey, text, startedAt);
+        try {
+          const outcome = await runScheduledEvent(state, signal, job, text, {
+            ...TEST_SCHEDULED_TURN.occurrence,
+            admitRequester: async () => {
+              if (refusal === "requester") {
+                throw new Error(error);
+              }
+            },
+          });
+          expect(outcome).toMatchObject({
+            status: "error",
+            error: expect.stringContaining(error),
+            executionStarted: false,
+          });
+          expect(model).not.toHaveBeenCalled();
+        } finally {
+          await drainGlobalSingletonLifecycleState("restart");
+          resetSystemEventsForTest();
+        }
+      },
+    );
+  },
+);
 
 function workspaceDisconnect(nodeCommandDispatched?: boolean) {
   return new WorkspaceAccessUnavailableError("Remote workspace skill discovery failed", {

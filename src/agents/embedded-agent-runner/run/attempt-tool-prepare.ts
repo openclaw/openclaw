@@ -333,6 +333,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       ...buildConversationContext(),
       agentId: params.setup.sessionAgentId,
       webSearchEnabled: attempt.toolOverrides?.webSearch !== false,
+      modelSupportsTools: toolsEnabled,
       sandboxToolPolicy: params.setup.sandbox?.tools,
       authStore: attempt.authProfileStore,
       preparedRequesterPolicy: runtimeCapabilityProfile.policy,

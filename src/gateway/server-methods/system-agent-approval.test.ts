@@ -144,8 +144,9 @@ describe("Full Access delegated chat", () => {
       generation: 7,
       pluginIds: ["consent-fixture"],
     }));
+    const isChannelAccountStopped = vi.fn((_channel: string, _accountId: string) => false);
     const engine = new SystemAgentChatEngine({
-      deps: { applyPluginRuntime },
+      deps: { applyPluginRuntime, isChannelAccountStopped },
       operatorApprovalOnly: true,
       surface: "gateway",
       verifiedInference: fixture.binding,
@@ -267,6 +268,7 @@ describe("Full Access delegated chat", () => {
       requested,
       readApproval: (id: string) =>
         getOperatorApprovalDetailed({ id, databaseOptions: { path: approvalDatabasePath } }),
+      isChannelAccountStopped,
       expectRequests: (count: number) =>
         expect(
           broadcast.mock.calls.filter(([event]) => event === "openclaw.approval.requested"),
@@ -274,11 +276,26 @@ describe("Full Access delegated chat", () => {
     };
   }
 
-  it.each(["approved", "denied", "unavailable", "inactive"] as const)(
+  it.each([
+    "approved",
+    "denied",
+    "unavailable",
+    "inactive",
+    "stopped",
+    "stopped-after-asking",
+  ] as const)(
     "asks a person before changing a bot setting under Full Access: %s",
     async (outcome) => {
       const fixture = await createDelegatedChatFixture(createTestGatewayScheduler(), "bot setting");
-      const apply = vi.fn(async () => ({ summary: "Privacy mode is now off for @fixture_bot." }));
+      fixture.isChannelAccountStopped.mockReturnValue(outcome === "stopped");
+      const changed = vi.fn();
+      const apply = vi.fn(async (change: { assertCurrent: () => void }) => {
+        change.assertCurrent();
+        changed();
+        return { summary: "Privacy mode is now off for @fixture_bot." };
+      });
+      const asks =
+        outcome === "approved" || outcome === "denied" || outcome === "stopped-after-asking";
       const describeSetting = vi.fn(async () => {
         if (outcome === "unavailable") {
           throw new Error("Could not check the bot.");
@@ -317,13 +334,17 @@ describe("Full Access delegated chat", () => {
             fixture.requested.promise.then(() => "requested"),
             pending.then(() => "completed"),
           ]),
-        ).toBe(outcome === "approved" || outcome === "denied" ? "requested" : "completed");
+        ).toBe(asks ? "requested" : "completed");
         expect(apply).not.toHaveBeenCalled();
-        if (outcome === "unavailable" || outcome === "inactive") {
+        if (!asks) {
           expectReplyParts(
             (await pending).payload,
             "No change was made",
-            outcome === "inactive" ? "telegram is not active here" : "Could not check the bot",
+            {
+              unavailable: "Could not check the bot",
+              inactive: "telegram is not active here",
+              stopped: 'account "alerts" is stopped',
+            }[outcome],
           );
           expect(describeSetting).toHaveBeenCalledTimes(outcome === "inactive" ? 0 : 1);
           fixture.expectRequests(0);
@@ -335,16 +356,21 @@ describe("Full Access delegated chat", () => {
           "bot setting approval",
         );
         expect(record.request.description).toContain("Let @fixture_bot read every message.");
+        fixture.isChannelAccountStopped.mockReturnValue(outcome === "stopped-after-asking");
         await fixture.manager.resolve(
           record.id,
-          outcome === "approved" ? "allow-once" : "deny",
+          outcome === "denied" ? "deny" : "allow-once",
           "operator",
         );
         expectReplyParts(
           (await pending).payload,
-          outcome === "approved" ? "Privacy mode is now off" : "Denied",
+          {
+            approved: "Privacy mode is now off",
+            denied: "Denied",
+            "stopped-after-asking": 'account "alerts" is stopped',
+          }[outcome],
         );
-        expect(apply).toHaveBeenCalledTimes(outcome === "approved" ? 1 : 0);
+        expect(changed).toHaveBeenCalledTimes(outcome === "approved" ? 1 : 0);
         if (outcome === "approved") {
           expect(apply).toHaveBeenCalledWith(
             expect.objectContaining({ accountId: "alerts", botId: "42", enabled: true }),
