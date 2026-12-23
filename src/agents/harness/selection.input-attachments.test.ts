@@ -280,14 +280,12 @@ it("hands Codex a validated recording only on the approved model and profile", a
     modelCatalog: {
       entries: [entry],
       routeVariants: [entry],
-      providerOutcomes: [
-        {
-          provider: route.provider,
-          profileId,
-          status: "ready",
-          modelAudioInput: { api: route.api, baseUrl: route.baseUrl, byModel: { [modelId]: true } },
-        },
-      ],
+      providerOutcomes: [profileId, "openai:other"].map((account) => ({
+        provider: route.provider,
+        profileId: account,
+        status: "ready" as const,
+        modelAudioInput: { api: route.api, baseUrl: route.baseUrl, byModel: { [modelId]: true } },
+      })),
     },
   };
   const { buildAgentRuntimePlan } = await import("../runtime-plan/build.js");
@@ -323,8 +321,26 @@ it("hands Codex a validated recording only on the approved model and profile", a
     runAgentHarnessAttempt({ ...params, authProfileId: "openai:other" }),
   ).rejects.toMatchObject({ name: "AgentHarnessPreflightError" });
   expect(nativeStart).not.toHaveBeenCalled();
-  await runAgentHarnessAttempt({ ...params, authProfileId: profileId });
-  expect(nativeStart).toHaveBeenCalledOnce();
+  const selected = { ...params, authProfileId: profileId };
+  await runAgentHarnessAttempt(selected);
+  await runAgentHarnessAttempt({ ...selected, skipPreparedUserTurnMessage: false });
+  recorder.markSentToProvider?.();
+  await expect(
+    runAgentHarnessAttempt({ ...selected, authProfileId: "openai:other", fallbackActive: true }),
+  ).rejects.toMatchObject({
+    name: "AgentHarnessPreflightError",
+    userMessage: expect.stringContaining("destination changed"),
+  });
+  nativeStart.mockImplementationOnce(async (request) => {
+    expect(request.hostCapabilities?.prepareInputAudio).toBeUndefined();
+    return makeEmbeddedRunnerAttempt({ agentHarnessId: "codex" });
+  });
+  await runAgentHarnessAttempt({
+    ...selected,
+    prompt: "continue from transcript",
+    skipPreparedUserTurnMessage: true,
+  });
+  expect(nativeStart).toHaveBeenCalledTimes(3);
 });
 
 it.each(["media", "inputAttachmentMedia", "recorder"])(
@@ -383,6 +399,11 @@ it.each([false, true])(
       trackSteeredRecording(replyOperation, recorder);
       if (confirmed) {
         recorder.markSentToProvider?.();
+      }
+      if (!confirmed) {
+        await expect(
+          runAgentHarnessAttempt({ ...attempt, replyOperation, skipPreparedUserTurnMessage: true }),
+        ).rejects.toMatchObject({ name: "AgentHarnessPreflightError" });
       }
       const run = runAgentHarnessAttempt({ ...attempt, replyOperation, fallbackActive: true });
       if (confirmed) {

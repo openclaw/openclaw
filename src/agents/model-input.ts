@@ -20,7 +20,7 @@ import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types
 import type { createModelCatalogDecisions } from "./model-catalog-decisions.js";
 import { findSelectedCatalogEntry } from "./model-catalog-lookup.js";
 import { selectModelCatalogRuntimeEntry } from "./model-catalog-view.js";
-import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
+import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
 import { modelTransportRoutesPhysicallyMatch } from "./model-compat-catalog.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 
@@ -111,6 +111,18 @@ type RecordingRoute = { api?: string; baseUrl?: string };
 
 export function supportsRecordingRuntime(runtime: string): boolean {
   return runtime === OPENCLAW_AGENT_RUNTIME_ID || runtime === "codex";
+}
+
+export function nativeRuntimeRejectsAudio(
+  variant: ModelCatalogEntry | undefined,
+  route: RecordingRoute,
+): boolean {
+  return Boolean(
+    variant?.nativeRuntime &&
+    (variant.inference?.audioInput === false ||
+      (variant.input !== undefined && !variant.input.includes("audio"))) &&
+    modelTransportRoutesPhysicallyMatch(route, variant),
+  );
 }
 
 export function recordingDestinationRevision(
@@ -365,19 +377,26 @@ export function resolveAttemptProviderInput(
       : routeMatches && endpoint.authoredInput === true;
     let modalities: readonly string[] | undefined = authoredInput ? endpoint.modalities : undefined;
     let inference = model.inference;
-    if (!dynamicEndpoint && model.baseUrl && admitted) {
+    const useCatalogRoute = !dynamicEndpoint && Boolean(model.baseUrl);
+    if (admitted && (useCatalogRoute || runtimeId !== OPENCLAW_AGENT_RUNTIME_ID)) {
       const entry = findSelectedCatalogEntry({
         catalog: admitted.entries,
         provider: model.provider,
         model: model.id,
       });
-      const row =
+      const selected =
         entry &&
         selectModelCatalogRuntimeEntry({
           entry,
           routeVariants: admitted.routeVariants,
           runtimeId,
-        }).variants.find(
+        });
+      if (nativeRuntimeRejectsAudio(selected?.entry, model)) {
+        return undefined;
+      }
+      const row =
+        useCatalogRoute &&
+        selected?.variants.find(
           (variant) =>
             variant.api && variant.baseUrl && modelTransportRoutesPhysicallyMatch(model, variant),
         );

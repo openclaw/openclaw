@@ -21,6 +21,7 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { promptAudioInput } from "../../media/prompt-image-input.js";
 import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
 import { readUnsentTurnRecordings } from "../../sessions/reply-operation-steered-input.js";
+import { readRecordingDestination } from "../../sessions/user-turn-transcript-admission.js";
 import { projectToolGrant, readToolGrant } from "../../shared/tool-grant.js";
 import {
   assertOperatorAccessProgramAllowed,
@@ -281,7 +282,11 @@ export async function runAgentHarnessAttempt(
           preparedModelProvider: params.runtimePlan?.auth !== undefined,
         });
   const harness = selection.harness;
-  const requestedAudio = selection.builtIn ? undefined : promptAudioInput(params);
+  const requestedAudio = selection.builtIn
+    ? undefined
+    : promptAudioInput(
+        params.skipPreparedUserTurnMessage ? { replyOperation: params.replyOperation } : params,
+      );
   let inputAudio = false;
   if (requestedAudio && selection.ownerPluginId === harness.id) {
     const { supportsRecordingRuntime, resolveAttemptProviderInput, recordingMatchesAttempt } =
@@ -316,18 +321,18 @@ export async function runAgentHarnessAttempt(
           agentId: params.agentId,
           sessionKey: params.sessionKey,
         });
-        for (const recording of readUnsentTurnRecordings(
-          params.replyOperation,
-          params.userTurnTranscriptRecorder,
-        )) {
-          if (
-            recording.recorder !== params.userTurnTranscriptRecorder ||
-            !(await recordingMatchesAttempt(recording, { ...params, model }, agentId, harness.id))
-          ) {
-            const message =
-              "The recording destination changed. Select the intended model and send the recording again.";
-            throw new AgentHarnessPreflightError(message, { userMessage: message });
-          }
+        const recorder = params.userTurnTranscriptRecorder;
+        const recording = !params.skipPreparedUserTurnMessage && readRecordingDestination(recorder);
+        if (
+          !recording ||
+          readUnsentTurnRecordings(params.replyOperation).some(
+            (pending) => pending.recorder !== recorder,
+          ) ||
+          !(await recordingMatchesAttempt(recording, { ...params, model }, agentId, harness.id))
+        ) {
+          const message =
+            "The recording destination changed. Select the intended model and send the recording again.";
+          throw new AgentHarnessPreflightError(message, { userMessage: message });
         }
       }
     }

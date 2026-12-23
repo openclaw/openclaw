@@ -11,6 +11,7 @@ import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import { previewModelFallbackAttempt } from "../../agents/model-fallback-plan.js";
 import { resolveFallbackAuthProfileId } from "../../agents/model-fallback-rate-limit.js";
 import {
+  nativeRuntimeRejectsAudio,
   selectedAccountAudioInput,
   hasAuthoredInputWithoutAudio,
   recordingDestinationRevision,
@@ -189,7 +190,7 @@ export function recordingDecision(input: {
         })
       : facts?.projector;
   const logical = findSelectedCatalogEntry({ catalog: chosen?.snapshot.entries, provider, model });
-  const { entry, evaluation } =
+  const { entry, evaluation, sourceEntry } =
     (logical && chosen?.prepareRuntimeVariant(logical, runtimeId)()) ?? {};
   const requiredProfile = named ? profile : entry && chosen?.pinnedProfileForEntry(entry);
   const pickerAccountUnavailable =
@@ -197,6 +198,7 @@ export function recordingDecision(input: {
     choice.unavailableReason === "missing-auth" ||
     choice.unavailableReason === "cooldown";
   if (
+    (entry && nativeRuntimeRejectsAudio(sourceEntry, evaluation?.selectedRoute ?? entry)) ||
     (choice.available === false &&
       !(named && pickerAccountUnavailable && evaluation?.availability === true) &&
       !(attempt.cooldownProbe && choice.unavailableReason === "cooldown")) ||
