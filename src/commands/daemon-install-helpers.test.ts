@@ -834,41 +834,6 @@ describe("buildGatewayInstallPlan", () => {
     expect(plan.environment.OPENCLAW_SERVICE_MANAGED_ENV_KEYS).toBe("DISCORD_BOT_TOKEN");
   });
 
-  it.each([
-    { name: "UTF-16 dotenv text", platform: "linux", value: "dotenv\nkey", planned: undefined },
-    { name: "the shell", platform: "linux", value: "shell-key", planned: "shell-key" },
-    { name: "the installed service", platform: "win32", value: "dotenv\nkey", planned: "stored" },
-  ] as const)("plans service keys from $name", async ({ platform, value, planned }) => {
-    const keys = ["DISCORD_BOT_TOKEN", "OP_CONNECT_TOKEN", "ANTHROPIC_TOKEN", "OPENAI_API_KEY"];
-    const storedKeys = platform === "win32" ? keys : [];
-    const stateDir = path.join(isolatedHome, ".openclaw");
-    fs.mkdirSync(stateDir, { recursive: true });
-    const dotEnv = keys.map((key) => `${key}="dotenv\r\nkey"\r\n`).join("");
-    fs.writeFileSync(path.join(stateDir, ".env"), dotEnv, "utf16le");
-    const plan = await buildNodePlan({
-      env: isolatedPlanEnv(Object.fromEntries(keys.map((key) => [key, value]))),
-      existingEnvironment: Object.fromEntries(storedKeys.map((key) => [key, "stored"])),
-      platform,
-      config: {
-        channels: { discord: { token: secretRef("DISCORD_BOT_TOKEN") } },
-        secrets: {
-          providers: {
-            onepassword: { source: "exec", command: "/usr/bin/op", passEnv: ["OP_CONNECT_TOKEN"] },
-          },
-        },
-      },
-      authStore: {
-        version: 1,
-        profiles: {
-          "anthropic:default": tokenProfile("anthropic", "ANTHROPIC_TOKEN"),
-          "groq:default": apiKeyProfile("groq", secretRef("value", "exec", "onepassword")),
-        },
-      },
-    });
-    expect(keys.map((key) => plan.environment[key])).toEqual(keys.map(() => planned));
-    expect(plan.environment.OPENCLAW_SERVICE_MANAGED_ENV_KEYS).toContain("DISCORD_BOT_TOKEN");
-  });
-
   it.each(["linux", "darwin", "win32"] as const)(
     "merges only portable auth-profile env refs into the %s service environment",
     async (platform) => {

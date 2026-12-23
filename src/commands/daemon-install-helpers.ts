@@ -1,8 +1,6 @@
-import path from "node:path";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { resolveConfigWidePluginManifestRegistry } from "../config/io.plugin-metadata.js";
-import { resolveStateDir } from "../config/paths.js";
 import { collectEnvSecretRefIds, resolveConfigSecretRef } from "../config/resolution-facts.js";
 import { collectDurableServiceEnvVarSources } from "../config/state-dir-dotenv.js";
 import type { OpenClawConfig } from "../config/types.js";
@@ -39,7 +37,6 @@ import {
   type GatewayServiceCommandConfig,
   type GatewayServiceEnvironmentValueSource,
 } from "../daemon/service-types.js";
-import { readDotEnvFile } from "../infra/dotenv-global.js";
 import {
   isDangerousHostEnvOverrideVarName,
   isDangerousHostEnvVarName,
@@ -188,16 +185,6 @@ async function buildGatewayInstallEnvironment(params: {
       env: params.env,
       config: params.config,
     });
-  const dotEnv = readDotEnvFile({ filePath: path.join(resolveStateDir(params.env), ".env") });
-  const utf16Values = new Map(
-    dotEnv?.utf16Entries.map(({ key, value }) => [key.toUpperCase(), value.trim()]),
-  );
-  const readServiceValue = (key: string) => {
-    const value = Object.hasOwn(params.env, key) ? params.env[key]?.trim() : undefined;
-    return value && value === utf16Values.get(key.toUpperCase())
-      ? params.existingEnvironment?.[key]?.trim()
-      : value;
-  };
   const containsConfigSecretRef =
     hasSecretRefCandidate(params.config, params.config?.secrets?.defaults) ||
     collectEnvSecretRefIds(params.config).size > 0;
@@ -242,7 +229,7 @@ async function buildGatewayInstallEnvironment(params: {
         if (Object.hasOwn(stateDirDotEnvEnvironment, key)) {
           continue;
         }
-        const value = readServiceValue(key);
+        const value = env[key]?.trim();
         if (!value) {
           continue;
         }
@@ -334,7 +321,7 @@ async function buildGatewayInstallEnvironment(params: {
             );
             continue;
           }
-          const value = readServiceValue(key);
+          const value = Object.hasOwn(env, key) ? env[key]?.trim() : undefined;
           if (!value) {
             continue;
           }
@@ -375,7 +362,7 @@ async function buildGatewayInstallEnvironment(params: {
     if (params.platform === "linux") {
       secretRefEnvKeys.add(key.toUpperCase());
     }
-    const value = readServiceValue(key);
+    const value = params.env[key]?.trim();
     if (!value) {
       continue;
     }
@@ -406,7 +393,6 @@ async function buildGatewayInstallEnvironment(params: {
             !key.endsWith("_ADMIN_API_KEY") &&
             !ownedKeys.has(key) &&
             value &&
-            value !== utf16Values.get(key) &&
             !isDangerousHostEnvVarName(key) &&
             !isDangerousHostEnvOverrideVarName(key)
             ? [[key, value] as const]

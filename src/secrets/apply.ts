@@ -36,7 +36,6 @@ import {
   type SecretProviderConfig,
 } from "../config/types.secrets.js";
 import { visitConfigValueTree } from "../config/value-tree.js";
-import { decodeDotEnvText } from "../infra/dotenv-text.js";
 import { pathMayExistSync } from "../infra/path-existence.js";
 import { decodeUtf8Input } from "../infra/utf8-input.js";
 import { isSensitiveFieldKey } from "../logging/redact.js";
@@ -417,18 +416,10 @@ async function projectPlanState(params: {
       const bytes = fs.readFileSync(envPath);
       const current = bytes.toString("utf8");
       const scrubbed = scrubEnvRaw(current, scrubbedValues, knownSecretEnvVars);
-      let next = bytes;
       if (scrubbed !== current) {
         decodeUtf8Input(bytes, `File ${envPath}`);
         envRawByPath.set(envPath, scrubbed);
         changedFiles.add(envPath);
-        next = Buffer.from(scrubbed);
-      }
-      const text = decodeDotEnvText(next);
-      if (scrubEnvRaw(text, scrubbedValues, knownSecretEnvVars) !== text) {
-        throw new Error(
-          `File ${envPath} contains UTF-16 text, which Windows PowerShell 5.1 writes. Save it as UTF-8 first`,
-        );
       }
     }
   }

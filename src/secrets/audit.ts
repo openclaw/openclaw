@@ -16,7 +16,6 @@ import {
 import { normalizeProviderId } from "../agents/model-selection.js";
 import { resolveStateDir, type OpenClawConfig } from "../config/config.js";
 import { coerceSecretRef, resolveSecretInputRef, type SecretRef } from "../config/types.secrets.js";
-import { decodeDotEnvText } from "../infra/dotenv-text.js";
 import { formatErrorMessage, hasErrnoCode } from "../infra/errors.js";
 import { JsonFileReadError, readJsonSync } from "../infra/json-files.js";
 import { resolveUserPath } from "../utils.js";
@@ -591,9 +590,7 @@ export async function runSecretsAudit(
     }
     collector.filesScanned.add(envPath);
     const knownKeys = new Set(listKnownSecretEnvVarNames());
-    const bytes = fs.readFileSync(envPath);
-    const text = `${bytes.toString("utf8")}\n${decodeDotEnvText(bytes)}`;
-    for (const line of new Set(text.split(/\r?\n/))) {
+    for (const line of fs.readFileSync(envPath, "utf8").split(/\r?\n/)) {
       const match = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/);
       if (!match) {
         continue;

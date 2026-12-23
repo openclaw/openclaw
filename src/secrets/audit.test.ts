@@ -634,15 +634,14 @@ describe("secrets audit", () => {
     });
   });
 
-  it("scans UTF-16 config and UTF-8 state .env files when the config path is external", async () => {
+  it("scans config and state .env files when the config path is external", async () => {
     await seedAuditFixture(fixture);
     const configDir = path.join(fixture.rootDir, "config");
     const configPath = path.join(configDir, "openclaw.json");
     const configEnvPath = path.join(configDir, ".env");
     await fs.mkdir(configDir, { recursive: true });
     await fs.copyFile(fixture.configPath, configPath);
-    const envText = await fs.readFile(fixture.envPath, "utf8");
-    await fs.writeFile(configEnvPath, `\uFEFF${envText}`, "utf16le");
+    await fs.copyFile(fixture.envPath, configEnvPath);
     fixture.env.OPENCLAW_CONFIG_PATH = configPath;
 
     const report = await audit();
