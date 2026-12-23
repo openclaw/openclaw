@@ -140,13 +140,22 @@ describe("managed plugin inspection", () => {
     },
   );
 
-  it.each(["same", "pinned", "unpinned", "npm-pack", "local-prompts", "historical", "no-version"])(
+  it.each([
+    "same",
+    "pinned",
+    "unpinned",
+    "npm-pack",
+    "local-prompts",
+    "historical",
+    "no-version",
+    "no-hint",
+  ])(
     "recovers only the digest-matched prompts of a persisted pre-presentation receipt: %s",
     async (scenario) => {
       const stateDir = dirs.make("openclaw-legacy-release-");
       const id = "maps";
       const packageName = "@partner/maps";
-      const version = scenario === "no-version" ? undefined : "1.2.3";
+      const version = scenario === "no-version" || scenario === "no-hint" ? undefined : "1.2.3";
       const published = scenario === "same" ? "1.2.3" : "1.2.5";
       const localPrompts = scenario === "local-prompts" ? ["Local fallback."] : undefined;
       const digest = "a".repeat(64);

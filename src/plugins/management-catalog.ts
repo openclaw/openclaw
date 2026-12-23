@@ -166,24 +166,8 @@ export async function resolvePluginIconSources(params: {
   const installed = { record, manifest, installRecord };
   if (isInstalledClawHubBundle(installed)) {
     const legacy = resolveLegacyInstalledClawHubRelease(installed);
-    if (legacy) {
-      const preparedIcon = preparedRelease(legacy)?.iconUrl;
-      if (preparedIcon) {
-        return [
-          {
-            kind: "clawhub-release",
-            installRecordHash: record.installRecordHash ?? hashJson(installRecord),
-            iconUrl: preparedIcon,
-            file,
-          },
-          {
-            kind: "clawhub",
-            baseUrl: legacy.baseUrl,
-            packageName: legacy.packageName,
-            publisherOnly: true,
-          },
-        ];
-      }
+    const release = legacy ? preparedRelease(legacy) : readInstalledClawHubPresentation(installed);
+    if (legacy && !release?.iconUrl) {
       return [
         {
           kind: "clawhub",
@@ -194,28 +178,24 @@ export async function resolvePluginIconSources(params: {
         },
       ];
     }
-    const release = readInstalledClawHubPresentation(installed);
-    if (release && !release.iconUrl && !file && installRecord?.clawhubUrl) {
-      return [
-        {
-          kind: "clawhub",
-          baseUrl: resolveClawHubBaseUrl(installRecord.clawhubUrl),
-          packageName: release.packageName,
-          publisherOnly: true,
-        },
-      ];
+    const candidates: ManagedPluginIconCandidate[] = [];
+    if (release?.iconUrl || file) {
+      candidates.push({
+        kind: "clawhub-release",
+        installRecordHash: record.installRecordHash ?? hashJson(installRecord),
+        iconUrl: release?.iconUrl,
+        file,
+      });
     }
-    const iconUrl = release?.iconUrl;
-    return iconUrl || file
-      ? [
-          {
-            kind: "clawhub-release",
-            installRecordHash: record.installRecordHash ?? hashJson(installRecord),
-            iconUrl,
-            file,
-          },
-        ]
-      : [];
+    if (release && installRecord?.clawhubUrl) {
+      candidates.push({
+        kind: "clawhub",
+        baseUrl: resolveClawHubBaseUrl(installRecord.clawhubUrl),
+        packageName: release.packageName,
+        publisherOnly: true,
+      });
+    }
+    return candidates;
   }
   const officialCatalog = await loadOfficialCatalog();
   const { clawhubPackage } = resolveInstalledHostedOfficialEntry({
@@ -667,11 +647,8 @@ function resolveLegacyInstalledClawHubRelease(params: {
   const pin = spec?.version && isExactRegistryVersion(spec.version) ? spec.version : undefined;
   const version = installRecord.version ?? pin;
   if (
-    !version ||
-    !isExactRegistryVersion(version) ||
-    (installRecord.version
-      ? !matchesInstalledClawHubRelease(params)
-      : !pin || Boolean(params.manifest?.version))
+    (version && !isExactRegistryVersion(version)) ||
+    (installRecord.version && !matchesInstalledClawHubRelease(params))
   ) {
     return undefined;
   }

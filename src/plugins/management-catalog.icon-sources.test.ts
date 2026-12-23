@@ -70,6 +70,7 @@ it("uses the owned exact release URL with the installed file as fallback without
   expect(first).toMatchObject({ kind: "clawhub-release", iconUrl, file });
   expect(await sources(receipt, { file: false })).toEqual([
     { kind: "clawhub-release", installRecordHash: expect.any(String), iconUrl, file: undefined },
+    { kind: "clawhub", baseUrl, packageName, publisherOnly: true },
   ]);
   const [next] = await sources(
     { ...receipt, version: "2.0.0", clawhubReleasePresentation: { ...release, version: "2.0.0" } },
@@ -135,4 +136,12 @@ it("requests only publisher artwork for a cached iconless bundle", async () => {
       { file: false },
     ),
   ).toEqual([{ kind: "clawhub", baseUrl, packageName, publisherOnly: true }]);
+});
+
+it("keeps the publisher last if saved and installed artwork cannot load", async () => {
+  const result = await sources(receipt);
+  expect(result).toEqual([
+    { kind: "clawhub-release", installRecordHash: expect.any(String), iconUrl, file },
+    { kind: "clawhub", baseUrl, packageName, publisherOnly: true },
+  ]);
 });

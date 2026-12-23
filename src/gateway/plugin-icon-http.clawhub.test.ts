@@ -373,3 +373,21 @@ it("does not borrow newer package art for an installed release without artwork",
     publisherUrl,
   ]);
 });
+
+it("uses only publisher fallback after the saved URL and installed file both fail", async () => {
+  const saved = "https://cdn.example.test/gone.png";
+  writeFileSync(localIconPath, "invalid");
+  mocks.resolveIconSource.mockResolvedValue([
+    { kind: "clawhub-release", installRecordHash: "saved", iconUrl: saved, file: localSource },
+    { ...source, publisherOnly: true },
+  ]);
+  mocks.readRemoteMediaBuffer
+    .mockRejectedValueOnce(new Error("404"))
+    .mockResolvedValueOnce(imageResult);
+  expect((await request()).status).toBe(200);
+  expectPublicMetadataRequest();
+  expect(mocks.readRemoteMediaBuffer.mock.calls.map(([params]) => params.url)).toEqual([
+    saved,
+    publisherUrl,
+  ]);
+});

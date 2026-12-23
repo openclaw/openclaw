@@ -107,7 +107,7 @@ export function readInstalledClawHubPresentation(
 export type ClawHubReleaseLookup = {
   baseUrl: string;
   packageName: string;
-  version: string;
+  version?: string;
   integrity: string;
   artifactKind?: PluginInstallRecord["artifactKind"];
   pinned: boolean;
