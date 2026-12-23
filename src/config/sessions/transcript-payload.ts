@@ -146,7 +146,7 @@ function readActiveContinuationTurnLineageContext(
     return null;
   }
   try {
-    const row = database
+    const row = database // sqlite-allow-raw -- One-row lineage lookup on the caller's connection.
       .prepare(`SELECT owner_lineage_id FROM session_nodes WHERE current_session_id = ? LIMIT 1`)
       // SAFETY: SQLite prepared statement projection matches the declared column list.
       .get(sessionId) as { owner_lineage_id?: string | null } | undefined;

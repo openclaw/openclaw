@@ -1,7 +1,8 @@
-import { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isIntermediateAssistantTranscriptMessage } from "../agents/embedded-agent-runner/message-visibility.js";
 import { stripContinuationSignal } from "../auto-reply/continuation/signal.js";
+import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { defaultRuntime } from "../runtime.js";
 import { isMirroredAssistantTranscriptMessage } from "../sessions/transcript-delivery-mirror.js";
@@ -184,7 +185,7 @@ export function withLateSubagentBracketRunIdsStateFence<T>(
   // read snapshot), open a fresh short-lived connection so we ALWAYS acquire a real
   // BEGIN IMMEDIATE write lock and read the freshest committed snapshot.
   if (stateHandle.db.isTransaction) {
-    const fenceDb = new DatabaseSync(stateHandle.path, { timeout: 5_000 });
+    const fenceDb = openNodeSqliteDatabase(stateHandle.path, { timeout: 5_000 });
     try {
       return runSqliteImmediateTransactionSync(fenceDb, () => runChecksOn(fenceDb));
     } finally {
