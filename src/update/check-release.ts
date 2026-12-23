@@ -137,7 +137,8 @@ export async function checkRelease(): Promise<CheckReleaseResult> {
         if (
           raw &&
           shouldCheckLegacyWebFetchProvider(config, stateAppVersion) &&
-          (containsConfigIncludeDirective(parsed.parsed) ||
+          (config.tools?.web?.fetch?.provider?.trim() ||
+            containsConfigIncludeDirective(parsed.parsed) ||
             resolveIsConfigReadOnly(env) ||
             configRepairMountRefusal(configPath))
         ) {

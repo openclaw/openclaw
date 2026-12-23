@@ -61,7 +61,9 @@ describe("Firecrawl payloads", () => {
       throw new Error("expected an unauthenticated Firecrawl search request");
     }
     const [target, init] = call;
-    expect(String(target)).toBe("http://127.0.0.1:3002/v2/search");
+    expect(target instanceof Request ? target.url : new URL(target).href).toBe(
+      "http://127.0.0.1:3002/v2/search",
+    );
     expect(new Headers(init?.headers).has("authorization")).toBe(false);
     await expect(runFirecrawlSearch({ cfg: searchConfig, query: "keyed" })).rejects.toThrow(
       "unavailable scrape credential",

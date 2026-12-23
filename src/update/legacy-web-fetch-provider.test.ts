@@ -6,7 +6,10 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginWebFetchProviderEntry } from "../plugins/web-provider-types.js";
 import { withTempDir } from "../test-utils/temp-dir.js";
 import { VERSION } from "../version.js";
-import { preserveLegacyWebFetchProvider } from "./legacy-web-fetch-provider.js";
+import {
+  inspectLegacyWebFetchSourceEdit,
+  preserveLegacyWebFetchProvider,
+} from "./legacy-web-fetch-provider.js";
 
 const resolveProviders = vi.hoisted(() => vi.fn<() => Promise<PluginWebFetchProviderEntry[]>>());
 vi.mock("../version.js", async (original) => ({
@@ -136,6 +139,9 @@ describe("legacy credential-ordered fetch provider migration", () => {
       ]);
       const result = await preserveLegacyWebFetchProvider(config, { WORKING: "fixture" });
       if (order < 60) {
+        expect(await inspectLegacyWebFetchSourceEdit(config, { WORKING: "fixture" })).toMatch(
+          /executable credential.*authoritative config.*external/i,
+        );
         expect(result.config).toBe(config);
         expect(result.warnings).toEqual([
           expect.stringMatching(
@@ -221,13 +227,35 @@ describe("legacy credential-ordered fetch provider migration", () => {
     expect(result.changes.join(" ")).not.toContain("config-only");
   });
 
+  it("keeps an unavailable saved preference and identifies the verified legacy alternative", async () => {
+    const config = { ...legacy, tools: { web: { fetch: { provider: "removed-plugin" } } } };
+    const result = await preserveLegacyWebFetchProvider(config, env);
+    expect(result.config).toBe(config);
+    expect(result.changes).toEqual([]);
+    expect(result.warnings?.[0]).toMatch(
+      /removed-plugin.*unavailable.*early.*tools.web.fetch.provider/i,
+    );
+    expect(await inspectLegacyWebFetchSourceEdit(config, env)).toBe(result.warnings?.[0]);
+    const selected = entry("removed-plugin");
+    Object.defineProperty(selected, "autoDetectOrder", {
+      get() {
+        throw new Error("observed rank of existing explicit choice");
+      },
+    });
+    resolveProviders.mockResolvedValue([selected]);
+    expect(await preserveLegacyWebFetchProvider(config, env)).toEqual({ config, changes: [] });
+  });
+
   it.each([
     {},
     { meta: { lastTouchedVersion: "2026.12.19" } },
     { meta: { lastTouchedVersion: "2099.1.1" } },
     stampConfigWriteMetadata({}, VERSION, null),
     { ...legacy, tools: { web: { fetch: { enabled: false } } } },
-    { ...legacy, tools: { web: { fetch: { provider: "chosen" } } } },
+    {
+      meta: { ...legacy.meta, migrations: { webFetchProvider: true } },
+      tools: { web: { fetch: { provider: "chosen" } } },
+    },
     { ...legacy, plugins: { enabled: false } },
   ] satisfies OpenClawConfig[])(
     "does not discover or select a provider for an ineligible config",

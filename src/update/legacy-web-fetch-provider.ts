@@ -18,22 +18,16 @@ import { readWebProviderEnvValue } from "../web/provider-runtime-shared.js";
 
 const LAST_CREDENTIAL_ORDERED_FETCH_RELEASE = "2026.12.18";
 
-function isLegacyWebFetchRepairCandidate(config: OpenClawConfig | undefined): boolean {
-  const fetch = config?.tools?.web?.fetch;
-  return Boolean(
-    config &&
-    !config.meta?.migrations?.webFetchProvider &&
-    config.plugins?.enabled !== false &&
-    fetch?.enabled !== false &&
-    !normalizeLowercaseStringOrEmpty(fetch?.provider),
-  );
-}
-
 export function shouldCheckLegacyWebFetchProvider(
   config: OpenClawConfig | undefined,
   stateAppVersion?: string | null,
 ): boolean | undefined {
-  if (!isLegacyWebFetchRepairCandidate(config)) {
+  if (
+    !config ||
+    config.meta?.migrations?.webFetchProvider ||
+    config.plugins?.enabled === false ||
+    config.tools?.web?.fetch?.enabled === false
+  ) {
     return false;
   }
   const configVersion = config?.meta?.lastTouchedVersion ?? config?.wizard?.lastRunVersion;
@@ -102,7 +96,9 @@ export async function inspectLegacyWebFetchSourceEdit(
 ): Promise<string | undefined> {
   const repair = await preserveLegacyWebFetchProvider(config, env, stateAppVersion);
   const provider = repair.config.tools?.web?.fetch?.provider;
-  return provider && repair.changes.length ? describeLegacyWebFetchSourceEdit(provider) : undefined;
+  return provider && repair.changes.length
+    ? describeLegacyWebFetchSourceEdit(provider)
+    : repair.warnings?.[0];
 }
 
 export async function preserveLegacyWebFetchProvider(
@@ -127,6 +123,10 @@ export async function preserveLegacyWebFetchProvider(
   const { resolvePluginWebFetchProvidersAsync } =
     await import("../plugins/web-fetch-providers.runtime.js");
   const entries = await resolvePluginWebFetchProvidersAsync({ config, env });
+  const saved = normalizeLowercaseStringOrEmpty(fetch?.provider);
+  if (saved && entries.some((entry) => entry.id === saved)) {
+    return unchanged;
+  }
   const ranked = sortPluginEntriesForAutoDetect(
     entries.filter((entry) => Number.isFinite(entry.autoDetectOrder)),
   );
@@ -141,7 +141,7 @@ export async function preserveLegacyWebFetchProvider(
         return {
           ...unchanged,
           warnings: [
-            `The legacy fetch provider ${entry.id} uses an executable credential. OpenClaw did not run it or select a different provider. To keep ${entry.id}, run openclaw config set tools.web.fetch.provider ${quoteCliArg(entry.id)}; to clear it, run openclaw config unset tools.web.fetch.provider.`,
+            `The legacy fetch provider ${entry.id} uses an executable credential. OpenClaw did not run it or change your selection. To use ${entry.id}, set tools.web.fetch.provider to ${JSON.stringify(entry.id)} in the authoritative config, or run openclaw config set tools.web.fetch.provider ${quoteCliArg(entry.id)}. To decline fallback, run openclaw config unset tools.web.fetch.provider.`,
           ],
         };
       }
@@ -156,6 +156,14 @@ export async function preserveLegacyWebFetchProvider(
       }
     }
     const provider = entry.id;
+    if (saved) {
+      return {
+        ...unchanged,
+        warnings: [
+          `Your saved fetch provider ${JSON.stringify(saved)} is unavailable. Earlier releases could fall back to ${provider}; your saved choice was not changed. Restore its plugin, or set tools.web.fetch.provider to ${JSON.stringify(provider)} in the authoritative config to use that fallback. To decline fallback, run openclaw config unset tools.web.fetch.provider.`,
+        ],
+      };
+    }
     return {
       config: {
         ...config,
