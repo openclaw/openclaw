@@ -237,11 +237,13 @@ describe("channelsRemoveCommand", () => {
     const defaultAccountId = vi.fn(() => "work");
     plugin.config.defaultAccountId = defaultAccountId;
     mockInstalledPlugin(plugin);
+    terminalMocks.isTerminalInteractive.mockReturnValue(false);
 
     await channelsRemoveCommand({ channel: "external-chat", delete: true }, runtime, {
       hasFlags: true,
     });
 
+    expect(prompterMocks.confirm).not.toHaveBeenCalled();
     expect(plugin.config.deleteAccount).toHaveBeenCalledWith(
       expect.objectContaining({ accountId: "default" }),
     );
@@ -322,6 +324,7 @@ describe("channelsRemoveCommand", () => {
     const onAccountConfigChanged = vi.fn();
     plugin.lifecycle = { onAccountConfigChanged };
 
+    vi.stubEnv("OPENCLAW_PROFILE", "default");
     terminalMocks.isTerminalInteractive.mockReturnValue(false);
     await channelsRemoveCommand({ channel: "external-chat", agent: "main" }, runtime, {
       hasFlags: true,
@@ -330,10 +333,10 @@ describe("channelsRemoveCommand", () => {
     expect(plugin.config.setAccountEnabled).not.toHaveBeenCalled();
     expect(configMocks.writeConfigFile).not.toHaveBeenCalled();
     expect(runtime.exit).toHaveBeenCalledWith(1);
-    const refusal = runtime.error.mock.calls[0]?.[0] as string;
+    const refusal = runtime.error.mock.calls[0]?.[0];
     expect(refusal).toContain("needs a TTY to confirm");
     expect(refusal).toContain(
-      "openclaw channels remove --agent main --channel external-chat --account default",
+      "openclaw --profile default channels remove --agent main --channel external-chat --account default",
     );
     expect(refusal).toContain("interactive terminal");
     expect(refusal).toContain("--delete");
