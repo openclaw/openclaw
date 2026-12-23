@@ -508,10 +508,10 @@ export function wakeOwedExec(
     if (outcome.status === "completed") {
       onCompleted?.();
     } else if (outcome.status === "failed") {
-      const shared = receipt.retryFolded?.(async (target, bind) => {
+      const shared = receipt.retryFolded?.(async (target, bind, text) => {
         let completed = false;
         const retry = (stored: Owed) =>
-          wakeOwedExec(stored, { ...options, expectedTarget: target }, bind, 0, () => {
+          wakeOwedExec({ ...stored, text }, { ...options, expectedTarget: target }, bind, 0, () => {
             completed = true;
           });
         await settleOwedExecWake(owed, outcome, wakeAgain ? retry : undefined);

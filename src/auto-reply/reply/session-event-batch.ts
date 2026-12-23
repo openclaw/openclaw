@@ -52,6 +52,7 @@ type SharedBatch = {
 type StoredRetry = (
   target: SessionEventTarget,
   bind: (cancel: () => boolean) => void,
+  text: string,
 ) => Promise<boolean>;
 
 type BatchReceipt = SessionEventReceipt & {
@@ -137,7 +138,9 @@ export function enqueueBatchedSessionEventForHost(
       }
       // Only the first row survives. Keep every removal callback alive through its retry.
       if (folded.head === member) {
-        folded.settled.resolve(retry(folded.target, (cancel) => bindCancellation(batch, cancel)));
+        folded.settled.resolve(
+          retry(folded.target, (cancel) => bindCancellation(batch, cancel), member.eventText),
+        );
       }
       return folded.settled.promise;
     },
@@ -327,6 +330,7 @@ function startSharedTurn(
     return;
   }
   if (first.batch) {
+    first.eventText = text;
     first.batch.folded = { head: first, target, settled: createDeferredCore() };
     if (combined) {
       // A stale removal for one command must not abort the combined turn.

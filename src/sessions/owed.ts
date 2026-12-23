@@ -105,7 +105,7 @@ export async function fold(first: Owed, others: readonly Owed[]): Promise<void> 
         kind: "stage",
         expected: snapshot,
         trackCompletion: false,
-        runId: pending.run_id,
+        runId: first.id,
         requestHash: pending.request_hash,
         lifecycleGeneration: pending.lifecycle_generation,
         inputId: pending.input_id,
@@ -122,8 +122,12 @@ export async function fold(first: Owed, others: readonly Owed[]): Promise<void> 
 export async function readPendingOwed(item: Owed): Promise<Owed | undefined> {
   const opened = await openOwed(item);
   await opened?.store.release();
-  const content = opened?.pending && JSON.parse(opened.pending.message_json).content;
-  return typeof content === "string" ? { ...item, text: content } : undefined;
+  const pending = opened?.pending;
+  if (!pending) {
+    return undefined;
+  }
+  const text: unknown = pending.run_id === item.id && JSON.parse(pending.message_json).content;
+  return typeof text === "string" ? { ...item, text } : item;
 }
 
 export async function retireOwedOutput(

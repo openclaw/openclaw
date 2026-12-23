@@ -1,5 +1,5 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
-import { expect, it, vi } from "vitest";
+import { assert, expect, it, vi } from "vitest";
 import { withinTest } from "../../../test/helpers/promise.js";
 import { wakeOwedExec } from "../../agents/bash-tools.exec-notify.js";
 import {
@@ -13,12 +13,19 @@ import {
   listSessionPendingInputs,
   loadTranscriptEvents,
   replaceSessionEntry,
+  stageSessionPendingInput,
 } from "../../config/sessions/session-accessor.js";
 import { readTranscriptEventMessage } from "../../config/sessions/session-accessor.sqlite-read.js";
 import { resetSystemEventsForTest } from "../../infra/system-events.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../plugins/hook-runner-global.js";
+import type { PluginHookBeforeMessageWriteEvent } from "../../plugins/hook-types.js";
+import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { resetGatewayWorkAdmission } from "../../process/gateway-work-admission.js";
 import { chatRef } from "../../sessions/chat-ref.js";
-import { owe } from "../../sessions/owed.js";
+import * as owedStore from "../../sessions/owed.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -37,18 +44,24 @@ await Promise.all([
 ]);
 
 it.for([
-  { scenario: "first try", attempts: 1 },
+  { scenario: "block rewrite", attempts: 2, rewrite: "blocks" },
+  { scenario: "block exhaustion", attempts: 2, rewrite: "blocks", endCause: "failed" },
+  { scenario: "string rewrite", attempts: 2, rewrite: "string" },
   { scenario: "retry", attempts: 2 },
   { scenario: "success without a native phase", attempts: 1 },
   { scenario: "setup fails after start", attempts: 2 },
-  { scenario: "folded retry", attempts: 2 },
+  { scenario: "folded retry", attempts: 2, rewrite: "blocks" },
+  { scenario: "fold committed without acknowledgement", attempts: 1 },
+  { scenario: "recovered fold committed without acknowledgement", attempts: 1, recovered: true },
   { scenario: "exhausted", attempts: 2, endCause: "failed" },
   { scenario: "stop during start", attempts: 1, endCause: "user-stop" },
   { scenario: "internal abort", attempts: 1, endCause: "failed" },
   { scenario: "stop waiting for retry", attempts: 1, endCause: "user-stop" },
   { scenario: "failure after commit", attempts: 1 },
   { scenario: "started without commit", attempts: 1, endCause: "failed" },
-])("saved exec result: $scenario", async ({ scenario, attempts, endCause }, { signal }) => {
+])("saved exec result: $scenario", async (test, { signal, onTestFinished }) => {
+  const { scenario, attempts, endCause, rewrite, recovered } = test;
+  const lostFoldReply = recovered || scenario === "fold committed without acknowledgement";
   await withOpenClawTestState(
     { label: "owed-start-failure", env: { OPENCLAW_TEST_FAST: "0" } },
     async (state) => {
@@ -66,6 +79,28 @@ it.for([
         sessionStartedAt: Date.now(),
         permissionMode: "full",
       });
+      if (rewrite) {
+        const registry = createEmptyPluginRegistry();
+        registry.typedHooks.push({
+          hookName: "before_message_write",
+          pluginId: "rewrite",
+          source: "test",
+          handler: ({ message }: PluginHookBeforeMessageWriteEvent) => {
+            if (message.role === "user" && typeof message.content === "string") {
+              const text = `hook:${message.content}`;
+              return {
+                message: {
+                  ...message,
+                  content: rewrite === "blocks" ? [{ type: "text" as const, text }] : text,
+                },
+              };
+            }
+            return undefined;
+          },
+        });
+        initializeGlobalHookRunner(registry);
+        onTestFinished(resetGlobalHookRunner);
+      }
       const controller = new AbortController();
       model.mockReset().mockImplementation(async (params) => {
         calls++;
@@ -92,7 +127,7 @@ it.for([
         }
         if (scenario === "success without a native phase") {
           await params.userTurnTranscriptRecorder?.persistApproved();
-        } else if (scenario === "exhausted" || (scenario !== "first try" && calls === 1)) {
+        } else if (endCause || (calls === 1 && !lostFoldReply)) {
           throw new Error("Sandbox container mount inspection timed out.");
         } else {
           await admitModelTurn(params);
@@ -102,14 +137,45 @@ it.for([
       try {
         const target = await captureSessionEventTargetForHost(scope.agentId, scope.sessionKey);
         const to = chatRef({ ...scope, storePath: target.storePath! });
-        const results = scenario === "folded retry" ? ["RESULT_A", "RESULT_B"] : ["RESULT_A"];
+        const results =
+          scenario === "folded retry" || lostFoldReply ? ["RESULT_A", "RESULT_B"] : ["RESULT_A"];
         const owed = results.map((text, index) => ({
           id: `exec:${index}`,
           to,
           kind: "exec" as const,
           text,
+          originFacts: recovered ? { sourceRunId: "same-launch" } : undefined,
         }));
-        await Promise.all(owed.map(owe));
+        for (const item of owed) {
+          await owedStore.owe(item);
+          if (recovered && item === owed[0]) {
+            const staged = await stageSessionPendingInput(
+              { ...scope, sessionId, storePath: target.storePath },
+              {
+                runId: "earlier-turn",
+                message: {
+                  role: "user",
+                  content: item.text,
+                  timestamp: Date.now(),
+                  idempotencyKey: item.id,
+                  provenance: { kind: "internal_system", sourceTool: "exec" },
+                },
+                assertCurrent() {},
+              },
+            );
+            assert.isDefined(staged);
+            staged.relinquish();
+            await staged.settled?.();
+          }
+        }
+        if (lostFoldReply) {
+          const fold = owedStore.fold;
+          const spy = vi.spyOn(owedStore, "fold").mockImplementationOnce(async (...args) => {
+            await fold(...args);
+            throw new Error("Fold reply lost after commit");
+          });
+          onTestFinished(() => spy.mockRestore());
+        }
         const options = { expectedTarget: target, abortSignal: controller.signal };
         const onWake = (cancel: () => boolean) => {
           if (calls && scenario === "stop waiting for retry") {
@@ -132,11 +198,11 @@ it.for([
           .map((message) => JSON.stringify(message ?? ""));
         expect({
           attempts: calls,
-          delivered: transcript.flatMap((message) => message.match(/RESULT_[AB]/g) ?? []),
+          delivered: transcript.flatMap((message) => message.match(/(?:hook:)*RESULT_[AB]/g) ?? []),
           rows: items.map((row) => ({ state: row.state, endCause: row.endCause })),
         }).toEqual({
           attempts,
-          delivered: endCause ? [] : results,
+          delivered: endCause ? [] : rewrite ? ["hook:RESULT_A", ...results.slice(1)] : results,
           rows: endCause ? [{ state: "cancelled", endCause }] : [],
         });
       } finally {
