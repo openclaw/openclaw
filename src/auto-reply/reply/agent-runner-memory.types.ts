@@ -32,4 +32,5 @@ export type MemoryFlushRunParams = {
   abortSignal?: AbortSignal;
   attemptSignal?: AbortSignal;
   beforeFlush?: () => Promise<void>;
+  onFlushStart?: () => Promise<void>;
 };

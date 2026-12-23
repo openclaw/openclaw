@@ -10,6 +10,7 @@ export type MemoryCheckpointContext = {
   authProfileIdSource: "auto" | "user";
   contextTokenBudget: number;
   signal?: AbortSignal;
+  precedesCompactionStart?: true;
 };
 
 export function combineMemoryCheckpointSignal(
@@ -47,6 +48,7 @@ export function buildAttemptMemoryCheckpoint(
       ...(forwardedAuthProfileId ? { authProfileId: forwardedAuthProfileId } : {}),
       authProfileIdSource: attempt.runtimePlan?.auth.forwardedAuthProfileSource ?? "auto",
       contextTokenBudget,
+      precedesCompactionStart: true,
       ...((attemptSignal ?? attempt.abortSignal)
         ? { signal: attemptSignal ?? attempt.abortSignal }
         : {}),
