@@ -61,6 +61,9 @@ export function assertIdleArchive(
           !isCompletedRestartResumeSelection(entry, marker)) ||
         ((entry.mainRestartRecovery || (entry.lifecycleRunId && entry.status === undefined)) &&
           (marker ? marker.scope : entry.lifecycleRestartScope) === guard.restartScope) ||
+        entry.pendingFinalDelivery?.deliveries?.some(
+          (delivery) => delivery.state === "prepared" || delivery.state === "queued",
+        ) ||
         queued(key, entry.sessionId)
       ) {
         throw new Error(IDLE_ARCHIVE_BUSY);

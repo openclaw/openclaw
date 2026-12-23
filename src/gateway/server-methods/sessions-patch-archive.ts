@@ -394,6 +394,7 @@ async function prepareSessionPatchArchiveFromSource(
       session: {
         ok: true,
         value: {
+          readSource: selected.capturedReadSource ?? target.initialTarget.capturedReadSource,
           cfg,
           storePath: target.storePath,
           entry,
@@ -542,7 +543,10 @@ export async function prepareSessionPatchArchiveTransition(params: {
 }> {
   const placementTarget = {
     context: params.context,
-    sessionId: params.entry.sessionId,
+    sessionId:
+      params.preparation?.drain.idleArchive && params.entry.incognito
+        ? undefined
+        : params.entry.sessionId,
   };
   const placement = await prepareSessionWorkerPlacementArchiveCheckAsync(placementTarget);
   let assertWorktreeMutationAllowed: (() => void) | undefined;

@@ -16,7 +16,6 @@ import {
   type IdleArchiveGuard,
 } from "../../config/sessions/session-idle-archive.js";
 import { resolveRestartResumeScope } from "../../config/sessions/session-restart-resume-scope.js";
-import { preparePhysicalSessionStorePath } from "../../config/sessions/session-store-path.js";
 import {
   type createArchiveDiscovery,
   visitArchiveDescendants,
@@ -206,12 +205,7 @@ export async function prepareIdleSessionArchive(
     }
   };
   assertComplete();
-  const physical = memory
-    ? params.storePath
-    : await preparePhysicalSessionStorePath(
-        { agentId, sessionKey, storePath: params.storePath },
-        cfg,
-      );
+  const physical = params.session.value.readSource?.path ?? params.storePath;
   const checks = [await prepareIdleCheck(params, physical, memory)];
   await visitArchiveDescendants({
     cfg,
@@ -352,9 +346,25 @@ async function prepareIdleCheck(params: SessionLifecycleParams, physical: string
   };
   const scopes = sessionId ? [...sessionKeys, sessionId] : sessionKeys;
   const worker = getWorkerInferenceSessionControl(context.workerEnvironmentService);
+  const hasPlacementWork = () => {
+    if (memory || !sessionId) {
+      return false;
+    }
+    const current = context.workerSessionPlacementService?.getMany([sessionId]).get(sessionId);
+    return Boolean(
+      current?.turnClaim ||
+      resolveWorkerPlacementArchiveRestoreError({
+        context,
+        key: params.sessionKey,
+        placement: current,
+      }),
+    );
+  };
   const hasAuthoritativeWork = () =>
     isSessionControllerWorkActive(storePath, params.lifecycleIdentities, agentId) ||
-    hasAuthoritativeSessionWork(params, undefined, []) ||
+    hasSessionControllerQueuedWork(storePath, params.lifecycleIdentities, agentId) ||
+    hasGatewaySessionAbortOwner(params) ||
+    hasPlacementWork() ||
     hasPendingFollowupQueueWork(scopes, { storeScope: storePath, agentId }) ||
     listSessionExecProcesses(scopes, undefined, agentId).length > 0 ||
     sessionKeys.some(

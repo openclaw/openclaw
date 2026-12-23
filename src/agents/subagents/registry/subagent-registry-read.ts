@@ -20,6 +20,7 @@ import {
   resolveRecordedRequester,
   resolveSubagentChildAgentId,
 } from "./subagent-child-owner-match.js";
+import { hasPendingRequesterDelivery } from "./subagent-delivery-state.js";
 import {
   getRecordedSubagentChildAuthority,
   getSubagentActivationRuns,
@@ -328,24 +329,30 @@ export function hasPendingArchiveDelivery({
   if (!entry) {
     return false;
   }
+  const pending = (run: SubagentRunRecord) =>
+    (run.lateExecCompletion && !run.lateExecCompletion.settled) ||
+    (owesRequesterCompletion(run) &&
+      (hasPendingRequesterDelivery(run) ||
+        run.delivery?.status === "pending" ||
+        run.delivery?.status === "in_progress"));
   for (const run of getSubagentRunsForChildSession(sessionKey, agentId)) {
-    if (
-      matchesSubagentChildSessionIdentity(run, entry) &&
-      ((run.lateExecCompletion && !run.lateExecCompletion.settled) ||
-        (owesRequesterCompletion(run) &&
-          (run.delivery?.status === "pending" || run.delivery?.status === "in_progress")))
-    ) {
+    if (matchesSubagentChildSessionIdentity(run, entry) && pending(run)) {
       return true;
     }
   }
   return getSubagentRunsForRequesterSession(sessionKey).some(
     (run) =>
-      run.lateExecCompletion &&
-      !run.lateExecCompletion.settled &&
+      pending(run) &&
       resolveRecordedRequester(run) === agentId &&
-      run.completionRequesterSessionId === entry.sessionId &&
-      (!run.completionRequesterLifecycleRevision ||
-        run.completionRequesterLifecycleRevision === entry.lifecycleRevision) &&
+      run.completionRequesterSessionId !== undefined &&
+      matchesSessionGeneration(
+        {
+          sessionId: run.completionRequesterSessionId,
+          lifecycleRevision: run.completionRequesterLifecycleRevision,
+          exact: "transcript",
+        },
+        entry,
+      ) &&
       (!run.requesterStorePath ||
         run.requesterStorePath === storePath ||
         (goalTarget &&
