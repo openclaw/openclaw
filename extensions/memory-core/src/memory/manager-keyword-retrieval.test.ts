@@ -113,25 +113,38 @@ describe("memory index", () => {
     );
   });
 
-  it("builds FTS index and returns search results when no embedding provider is available", async () => {
-    const manager = await keywordManager({ minScore: 0.35 });
-    if (!manager.status().fts?.available) {
-      return;
-    }
-
-    await writeFiles({ "2026-01-12.md": "# Log\nAlpha memory line.\nZebra memory line." });
+  it("keeps eligible keyword matches while ranking whole words first", async () => {
+    const manager = await keywordManager({ minScore: 0.35, ftsTokenizer: "trigram" });
+    expect(manager.status().fts?.available).toBe(true);
+    const prose = "The team checks the daily queue and writes a clear summary before lunch. ";
+    await writeFiles({
+      "short.md": "Support",
+      "long.md": "Support. " + prose.repeat(6),
+      "literal.md": "The printer uses port number 9100. " + prose.repeat(6),
+      ...Object.fromEntries(
+        Array.from({ length: 18 }, (_, index) => [
+          `neutral-${index}.md`,
+          `The supplier confirmed delivery ${index} for the morning route.`,
+        ]),
+      ),
+    });
     await manager.sync({ reason: "test" });
 
-    const status = manager.status();
-    expect(status.chunks).toBeGreaterThan(0);
+    const partials = await manager.search("pport");
+    expect(partials.map((entry) => entry.path)).toEqual(["memory/short.md", "memory/long.md"]);
+    expect(partials.every((entry) => entry.score >= 0.35)).toBe(true);
+
+    const results = await manager.search("port");
+    expect(results.map((entry) => entry.path)).toEqual([
+      "memory/literal.md",
+      "memory/short.md",
+      "memory/long.md",
+    ]);
+    for (const result of results) {
+      expect(result).not.toHaveProperty("orderingScore");
+    }
     expect(providerFixture.embedBatchCalls).toBe(0);
-
-    const results = await manager.search("Alpha");
-    expect(results.length).toBeGreaterThan(0);
-    expect(results[0]?.snippet).toMatch(/Alpha/i);
-
-    const noResults = await manager.search("nonexistent_xyz_keyword");
-    expect(noResults.length).toBe(0);
+    expect(await manager.search("nonexistent_xyz_keyword")).toEqual([]);
   });
 
   it.each(["keyword-only", "lexical-only", "hybrid"] as const)(

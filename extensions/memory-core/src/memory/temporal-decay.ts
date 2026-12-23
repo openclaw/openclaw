@@ -15,17 +15,13 @@ export type TemporalDecayConfig = ResolvedMemorySearchConfig["query"]["hybrid"][
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DATED_MEMORY_PATH_RE = /(?:^|\/)memory\/(?:[^/]+\/)*(\d{4})-(\d{2})-(\d{2})(?:-[^/]+)?\.md$/;
 
-function applyTemporalDecayToScore(params: {
-  score: number;
-  ageInDays: number;
-  halfLifeDays: number;
-}): number {
+function temporalDecayMultiplier(params: { ageInDays: number; halfLifeDays: number }): number {
   const { halfLifeDays } = params;
   const clampedAge = Math.max(0, params.ageInDays);
   if (!Number.isFinite(clampedAge)) {
-    return params.score;
+    return 1;
   }
-  return params.score * Math.exp(-(Math.LN2 / halfLifeDays) * clampedAge);
+  return Math.exp(-(Math.LN2 / halfLifeDays) * clampedAge);
 }
 
 async function extractTimestamp(params: {
@@ -111,7 +107,7 @@ async function extractTimestamp(params: {
 }
 
 export async function applyTemporalDecayToHybridResults<
-  T extends { path: string; score: number; source: string },
+  T extends { path: string; score: number; orderingScore?: number; source: string },
 >(params: {
   results: T[];
   temporalDecay: TemporalDecayConfig;
@@ -155,15 +151,17 @@ export async function applyTemporalDecayToHybridResults<
         return entry;
       }
 
-      const decayedScore = applyTemporalDecayToScore({
-        score: entry.score,
+      const multiplier = temporalDecayMultiplier({
         ageInDays: (nowMs - timestamp.getTime()) / DAY_MS,
         halfLifeDays: config.halfLifeDays,
       });
 
       return {
         ...entry,
-        score: decayedScore,
+        score: entry.score * multiplier,
+        ...(entry.orderingScore === undefined
+          ? {}
+          : { orderingScore: entry.orderingScore * multiplier }),
       };
     }),
   );

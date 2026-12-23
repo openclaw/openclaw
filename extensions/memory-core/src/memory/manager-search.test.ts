@@ -35,17 +35,38 @@ function supportsFts(ftsTokenizer: "unicode61" | "trigram" = "unicode61"): boole
 
 const itWithTrigramFts = supportsFts("trigram") ? it : it.skip;
 
-itWithTrigramFts("ranks short trigram hits before limiting candidates", async () => {
+itWithTrigramFts("ranks whole-word trigram hits before limiting candidates", async () => {
   const { db, search } = createKeywordSearch("trigram");
   insertKeywordFixture(db, { id: "mail", path: "MEMORY.md", text: "İşlem: Project email" });
   insertKeywordFixture(db, {
     id: "project",
     path: "MEMORY.md",
-    text: "İş: ✈️AI project for Ukraine users filing VAT",
+    text:
+      "İş: ✈️AI project for Ukraine users filing VAT; printer network port number 9100. " +
+      "Keep this setting in the device configuration when adding a workstation. Check the paper tray before sending a document. ".repeat(
+        8,
+      ),
   });
-  insertKeywordFixture(db, { id: "region", path: "MEMORY.md", text: "UK US private email" });
+  insertKeywordFixture(db, {
+    id: "region",
+    path: "MEMORY.md",
+    text: "UK US private email; Support network ticket number 123",
+  });
 
+  for (let index = 0; index < 8; index++) {
+    insertKeywordFixture(db, {
+      id: `other-${index}`,
+      path: "MEMORY.md",
+      text: "The supplier confirmed delivery for the morning route.",
+    });
+  }
   const options = { limit: 1, boostFallbackRanking: true };
+  for (const query of ["port", "port number", "network port number"]) {
+    expect((await search(query, options)).map((hit) => hit.id)).toEqual(["project"]);
+  }
+  expect(
+    (await search("xy port number", { ...options, matchAny: true })).map((hit) => hit.id),
+  ).toEqual(["project"]);
   expect((await search("VAT", options)).map((hit) => hit.id)).toEqual(["project"]);
   expect((await search("AI", options)).map((hit) => hit.id)).toEqual(["project"]);
   expect((await search("AI project", options)).map((hit) => hit.id)).toEqual(["project"]);
@@ -53,14 +74,52 @@ itWithTrigramFts("ranks short trigram hits before limiting candidates", async ()
   expect((await search("AI ai Ai UK US", options)).map((hit) => hit.id)).toEqual(["region"]);
 });
 
+itWithTrigramFts.each([
+  { query: "AI UK port", prefix: "UK port ", substringScored: false },
+  { query: "AI 退款 port", prefix: "退款 port ", substringScored: true },
+  { query: "AI 退款 port number", prefix: "port number ", substringScored: false },
+])(
+  "preserves scores when candidates move branches for $query",
+  async ({ query, prefix, substringScored }) => {
+    const { db, search } = createKeywordSearch("trigram");
+    for (const row of [
+      { id: "a", path: "memory/a.md", text: prefix + "other ".repeat(160) },
+      { id: "b", path: "memory/b.md", text: "port ".repeat(20) },
+      {
+        id: "c",
+        path: "memory/ai-port-note.md",
+        text: "AI Support Support Support Support. Renumbering.",
+      },
+    ]) {
+      insertKeywordFixture(db, row);
+    }
+    const options = { matchAny: true, boostFallbackRanking: true };
+    const uncapped = (await search(query, { ...options, limit: 3 })).find((hit) => hit.id === "c");
+    expect(uncapped?.textScore).toBeGreaterThan(0);
+    const limited = await search(query, { ...options, limit: 2 });
+    expect(limited.map((hit) => hit.id).toSorted()).toEqual(["a", "c"]);
+    expect(limited.find((hit) => hit.id === "c")).toEqual(uncapped);
+    const promoted = limited.find((hit) => hit.id === "a");
+    if (substringScored) {
+      expect(promoted?.textScore).toBe(0);
+    } else {
+      expect(promoted?.textScore).toBeGreaterThan(0);
+    }
+  },
+);
+
 itWithTrigramFts(
-  "keeps notes with short CJK words when a longer word fills the candidates",
+  "keeps whole-word matches from both branches when any-word searches fill the candidates",
   async () => {
     const { db } = createMemorySearchDb({ ftsTokenizer: "trigram" });
     try {
       const fixtures: Array<[id: string, text: string]> = [
         ["zh-worms", "客户话啲蛋有虫，已經安排退款。"],
         ["en-worms", "Customer found worms in the eggs, refund arranged."],
+        ["short-note", "AI"],
+        ["partial-note", "Support"],
+        ["zh-prose", "客户退款申请已经处理，商品问题已经解决。"],
+        ["zh-spaced", "退款申请 商品问题"],
         ...Array.from({ length: 8 }, (_, index): [string, string] => [
           `other-${index}`,
           `The supplier confirmed delivery ${index} for the morning route.`,
@@ -84,15 +143,19 @@ itWithTrigramFts(
         });
         expect(body.error).toBeUndefined();
         expect(body.rows.length).toBeLessThanOrEqual(limit);
-        return body.rows.toSorted((left, right) => right.score - left.score).map((hit) => hit.id);
+        return body.rows.toSorted((left, right) => right.score - left.score);
       };
 
       for (const limit of [20, 4]) {
-        expect((await search("有虫 退款 supplier", limit))[0]).toBe("zh-worms");
-        expect((await search("worms refund supplier", limit))[0]).toBe("en-worms");
+        expect((await search("有虫 退款 supplier", limit))[0]?.id).toBe("zh-worms");
+        expect((await search("worms refund supplier", limit))[0]?.id).toBe("en-worms");
       }
-      expect(await search("有虫 退款 eggs", 1)).toEqual(["zh-worms"]);
-      expect(await search("有虫 退款", 4)).toEqual(["zh-worms"]);
+      expect((await search("AI port", 1)).map((hit) => hit.id)).toEqual(["short-note"]);
+      expect((await search("有虫 退款 eggs", 1)).map((hit) => hit.id)).toEqual(["zh-worms"]);
+      expect((await search("有虫 退款", 4)).map((hit) => hit.id)).toEqual(["zh-worms"]);
+      const strict = await search("退款申请 商品问题", 4);
+      expect(strict.map((hit) => hit.id).toSorted()).toEqual(["zh-prose", "zh-spaced"]);
+      expect(strict.every((hit) => hit.score >= 0.35)).toBe(true);
     } finally {
       db.close();
     }

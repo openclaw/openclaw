@@ -70,12 +70,12 @@ describe("hybrid project ranking", () => {
   it("filters invalid tags without mutating entries during ranking", () => {
     const active = ["one"];
     const global = { score: 0.8 };
-    const tagged = { score: 0.8, projectKey: "one" };
+    const tagged = { score: 0.8, orderingScore: 0.9, projectKey: "one" };
     const invalid = { score: 0.8, projectKey: `one; ${INVALID_PROJECT_ANNOTATION_KEY} ` };
     const input = [global, tagged, invalid];
     const before = structuredClone(input);
     const result = applyRetrievalRanking(input, prepareActiveProjectKeys(active));
-    expect(result).toEqual([global, { ...tagged, score: 0.8 * 1.15 }]);
+    expect(result).toEqual([global, { ...tagged, score: 0.8 * 1.15, orderingScore: 0.9 * 1.15 }]);
     expect(result).not.toBe(input);
     for (const [index, entry] of [global, tagged].entries()) {
       expect(result[index]).not.toBe(entry);

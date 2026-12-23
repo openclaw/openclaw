@@ -36,6 +36,7 @@ it.each([
     const results = files.map((file) => ({
       path: absolute ? path.join(workspaceDir, file) : file,
       score: 1,
+      orderingScore: 0.8,
       source,
     }));
     const mtimes = new Map(
@@ -55,6 +56,7 @@ it.each([
     });
     for (const [index, score] of expected.entries()) {
       expect(ranked[index]?.score).toBeCloseTo(score, 2);
+      expect(ranked[index]?.orderingScore).toBeCloseTo(0.8 * score, 2);
     }
   },
 );

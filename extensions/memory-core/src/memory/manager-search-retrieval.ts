@@ -46,6 +46,7 @@ type VectorSearchHit = MemoryRetrievalResult & { id: string };
 
 export type KeywordSearchHit = MemoryRetrievalResult & {
   id: string;
+  orderingScore?: number;
   textScore: number;
   pathScore: number;
   exactPathSpecificity: ExactPathSpecificity;
@@ -90,7 +91,10 @@ function compareKeywordSearchHits(
       return bodyPresenceDelta;
     }
   }
-  const relevanceDelta = b.score - a.score;
+  const relevanceDelta =
+    a.exactPathSpecificity > 0
+      ? b.score - a.score
+      : (b.orderingScore ?? b.score) - (a.orderingScore ?? a.score);
   if (relevanceDelta !== 0) {
     return relevanceDelta;
   }
@@ -450,6 +454,7 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
     return results.map(
       ({
         id: _id,
+        orderingScore: _orderingScore,
         pathScore: _pathScore,
         exactPathSpecificity: _exactPathSpecificity,
         hasBodyMatch: _hasBodyMatch,
