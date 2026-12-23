@@ -113,3 +113,17 @@ export function sessionMessageDuringTool(startedAt: number): Record<string, unkn
     silentEnd("busy-end", "busy-run"),
   ];
 }
+
+/** Raw transcript of a turn whose tool, started for one message, still runs when another joins. */
+export function sessionMessagesAroundTool(startedAt: number): Record<string, unknown>[] {
+  const { input, work, silentEnd } = createTurnRows(startedAt);
+  const first = input("first", "busy-run", "Check the queue.");
+  const [call, result] = work("check", "busy-run", "Checking the queue.");
+  return [
+    first,
+    call!,
+    input("second", "second-run", "Which job is stuck?", "busy-run"),
+    result!,
+    silentEnd("busy-end", "busy-run"),
+  ];
+}

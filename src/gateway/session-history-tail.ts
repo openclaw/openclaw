@@ -28,6 +28,7 @@ import {
   ChatTurnVisibility,
   isChatTurnActivity,
   isSilentChatTurnEnd,
+  readToolUseIds,
 } from "./chat-turn-visibility.js";
 import type { CurrentUserProfileDisplayResolver } from "./current-user-profile-display.js";
 import type {
@@ -277,7 +278,7 @@ export function readChatHistorySilentReply({
 type ChatHistoryRecoveryContext = {
   newer: unknown[];
   keepActivityFor?: Set<string>;
-  sessionSendRuns?: Set<string>;
+  sessionSendRuns?: Map<string, ReadonlySet<string>>;
 };
 
 export async function readChatHistoryRecoveryContext(params: {
@@ -330,6 +331,7 @@ export async function readChatHistoryRecoveryContext(params: {
       turns.observe(runId, message);
     }
   }
+  const olderCalls = new Map<string, string[]>();
   let scannedBytes = 0;
   let scannedMessages = 0;
   const filterAnnounces = createPreSessionStartAnnouncePairFilter(params.sessionStartedAt);
@@ -383,7 +385,10 @@ export async function readChatHistoryRecoveryContext(params: {
         } else {
           const sentRunId = readSessionSendInputRunId(message);
           if (sentRunId && firstRuns.has(sentRunId)) {
-            (context.sessionSendRuns ??= new Set()).add(sentRunId);
+            (context.sessionSendRuns ??= new Map()).set(
+              sentRunId,
+              new Set(olderCalls.get(sentRunId)),
+            );
           }
         }
         if (isNewHistoryTurn(message)) {
@@ -392,6 +397,10 @@ export async function readChatHistoryRecoveryContext(params: {
         }
         const runId = chatTurnRunId(message);
         turns.observe(runId, message);
+        if (!forward && runId) {
+          const { calls } = readToolUseIds(message);
+          olderCalls.set(runId, [...(olderCalls.get(runId) ?? []), ...calls]);
+        }
         if (!forward && runId && firstRuns.has(runId) && turns.outcome(runId) === "visible") {
           (context.keepActivityFor ??= new Set()).add(runId);
         }

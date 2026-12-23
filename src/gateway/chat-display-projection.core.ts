@@ -89,8 +89,8 @@ export type ChatDisplayProjectionOptions = {
   resolveCurrentUserProfileDisplay?: CurrentUserProfileDisplayResolver;
   stripEnvelope?: boolean;
   keepActivityFor?: ReadonlySet<string>;
-  /** Runs that answer another session's message from an older page. */
-  sessionSendRuns?: ReadonlySet<string>;
+  /** Runs that answer a session message on an older page, with the tools they started since. */
+  sessionSendRuns?: ReadonlyMap<string, ReadonlySet<string>>;
   turnBoundaryPending?: PendingTurnBoundary;
   assistantErrorPending?: boolean;
   subagentCoordination?: SubagentCoordinationDisplayResolver;

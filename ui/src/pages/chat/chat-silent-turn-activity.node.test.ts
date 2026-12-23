@@ -8,6 +8,7 @@ import {
   joinedSessionMessageTurn,
   sessionMessageDuringTool,
   sessionMessageTurns,
+  sessionMessagesAroundTool,
 } from "../../test-helpers/session-message-turns.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
 import { displayChatHistory } from "./chat-thread-facts.ts";
@@ -193,11 +194,39 @@ it.each([
     shown: ["joined"],
     unanswered: ["joined"],
   },
+  {
+    name: "arrives while a tool for an earlier message runs in",
+    turns: sessionMessagesAroundTool,
+    shown: ["first", "check", "second", "check-result"],
+    unanswered: ["second"],
+  },
+  {
+    name: "gets only empty reasoning in",
+    turns: (startedAt: number) =>
+      sessionMessageTurns(startedAt).flatMap((row) =>
+        idOf(row) === "work"
+          ? [
+              Object.assign(row, {
+                stopReason: "length",
+                content: [{ type: "thinking", thinking: "", thinkingSignature: "sig" }],
+              }),
+            ]
+          : idOf(row) === "work-result"
+            ? []
+            : [row],
+      ),
+    unanswered: ["request", "notice"],
+    showReasoning: true,
+  },
 ])("keeps what a chat wrote after another session's message $name a silent turn", (example) => {
   const { messages } = projectChatDisplayMessagesWithState(example.turns(1700000000000));
   const history = displayChatHistory({ messages });
-  expect(history.map(idOf)).toEqual(example.shown);
-  expect(notedMessageIds({ messages })).toEqual(example.unanswered);
+  if (example.shown) {
+    expect(history.map(idOf)).toEqual(example.shown);
+  }
+  expect(notedMessageIds({ messages, showReasoning: example.showReasoning })).toEqual(
+    example.unanswered,
+  );
 });
 
 it.each([
