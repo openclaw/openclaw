@@ -24,6 +24,13 @@ public enum ChatBehaviorProbe {
         #endif
     }
 
+    /// A transcript scroll phase, so the host can tell the reader's own motion from layout motion.
+    static func scrollPhase(_ phase: ScrollPhase) {
+        #if DEBUG && os(iOS)
+        ChatBehaviorRecorder.shared?.event(["e": "phase", "v": String(describing: phase)])
+        #endif
+    }
+
     #if DEBUG && os(iOS)
     static var isRecording: Bool {
         ChatBehaviorRecorder.shared != nil
@@ -75,14 +82,12 @@ extension View {
         #endif
     }
 
-    /// Records user scroll phases, so the host can tell the reader's own motion from layout motion.
+    /// Records user scroll phases of a SwiftUI scroll view. The UIKit transcript reports its own.
     @ViewBuilder
     func chatBehaviorProbeScroll() -> some View {
         #if DEBUG && os(iOS)
-        if let recorder = ChatBehaviorRecorder.shared {
-            onScrollPhaseChange { _, phase in
-                recorder.event(["e": "phase", "v": String(describing: phase)])
-            }
+        if ChatBehaviorRecorder.shared != nil {
+            onScrollPhaseChange { _, phase in ChatBehaviorProbe.scrollPhase(phase) }
         } else {
             self
         }

@@ -17,13 +17,28 @@ final class ChatOlderHistoryReader {
         return topDistance < last && topDistance <= Self.prefetchEdge
     }
 
+    /// The transcript's distance from its top changed. A failed read stays manual until "Try again"
+    /// succeeds (web `chat-pane-history.ts:332-337`).
+    func readerMoved(
+        topDistance: CGFloat,
+        viewModel: OpenClawChatViewModel,
+        scroll: ChatScrollFollowState,
+        load: @MainActor () -> Void)
+    {
+        guard self.observe(topDistance: topDistance, readerScrolling: scroll.isUserScrolling),
+              viewModel.canLoadOlderHistory, !viewModel.isLoadingOlderHistory,
+              !viewModel.olderHistoryLoadFailed else { return }
+        load()
+    }
+
     func reset() {
         self.lastTopDistance = nil
     }
 }
 
 extension View {
-    /// Requests the next older page after an upward reader scroll near the top of the transcript.
+    /// Requests the next older page after an upward reader scroll near the top of the List. The UIKit
+    /// transcript reports its own distance to `ChatOlderHistoryReader.readerMoved`.
     func chatOlderHistoryTrigger(
         _ reader: ChatOlderHistoryReader,
         viewModel: OpenClawChatViewModel,
@@ -33,13 +48,14 @@ extension View {
         self.onScrollGeometryChange(for: CGFloat.self) { geometry in
             geometry.contentOffset.y + geometry.contentInsets.top
         } action: { _, topDistance in
-            // A failed read stays manual until "Try again" succeeds (web `chat-pane-history.ts:332-337`).
-            guard reader.observe(topDistance: topDistance, readerScrolling: scroll.isUserScrolling),
-                  viewModel.canLoadOlderHistory, !viewModel.isLoadingOlderHistory,
-                  !viewModel.olderHistoryLoadFailed else { return }
-            load()
+            reader.readerMoved(topDistance: topDistance, viewModel: viewModel, scroll: scroll, load: load)
         }
-        .onChange(of: ObjectIdentifier(viewModel), initial: true) { _, _ in
+        .chatOlderHistoryPrepends(viewModel: viewModel, scroll: scroll)
+    }
+
+    /// Lets the view model hold or announce an older page around the reading position.
+    func chatOlderHistoryPrepends(viewModel: OpenClawChatViewModel, scroll: ChatScrollFollowState) -> some View {
+        self.onChange(of: ObjectIdentifier(viewModel), initial: true) { _, _ in
             let readingPosition = scroll.readingPosition
             viewModel.olderHistoryCanPublish = { [weak readingPosition] in
                 readingPosition?.canPublishOlderHistory ?? true

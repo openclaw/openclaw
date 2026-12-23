@@ -2,6 +2,35 @@ import Foundation
 import OpenClawKit
 import SwiftUI
 
+extension EnvironmentValues {
+    @Entry var openClawReplyPage: ChatReplyPage?
+}
+
+#if os(iOS)
+/// A page of a split reply before its last, which the reply's own row draws. The first page carries the reply's
+/// time, as the first line of a whole reply does.
+struct ChatReplyPageView<Menu: View>: View {
+    @Environment(\.locale) private var locale
+    @Environment(\.timeZone) private var timeZone
+    let page: ChatReplyPage
+    let message: OpenClawChatMessage
+    let timestamp: Double?
+    let variant: ChatMarkdownVariant
+    @ViewBuilder let menu: () -> Menu
+
+    var body: some View {
+        let clock = self.page.first ?
+            ChatMessageClock(timestamp: self.timestamp, locale: self.locale, timeZone: self.timeZone) : nil
+        ChatMarkdownRenderer(page: self.page, variant: self.variant, textColor: OpenClawChatTheme.assistantText)
+            .chatMarkdownFileLinks()
+            .modifier(ChatClockAnchor(clock: clock))
+            .padding(.top, self.page.first ? 5 : 0)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .chatAgentReplyMenu(previewText: ChatMessageVisibleText.visibleText(in: self.message), items: self.menu)
+    }
+}
+#endif
+
 struct ChatSystemNoticeRow: View {
     let notice: ChatTranscriptRow.SystemNotice
     // periphery:ignore - Read and written through $isExpanded; Xcode 27 omits the projected-binding reference.
@@ -582,6 +611,7 @@ struct ChatBubbleShape: InsettableShape {
 
 @MainActor
 struct ChatMessageBubble: View, @MainActor Equatable {
+    @Environment(\.openClawReplyPage) private var replyPage
     @Environment(\.openClawChatColumn) private var column
     @Environment(\.openClawAssistantRunContent) private var isRunContent
     @Environment(\.openClawChatDesktopLayout) private var isDesktopLayout
@@ -875,7 +905,8 @@ extension ChatMessageBubble {
                 } else {
                     // Assistant replies are plain text on the column, like the web chat.
                     self.messageContent(text: text, textColor: textColor)
-                        .padding(.vertical, 5)
+                        .padding(.top, self.replyPage == nil ? 5 : 0)
+                        .padding(.bottom, 5)
                 }
             }
 
@@ -953,7 +984,12 @@ extension ChatMessageBubble {
                 }
             } else {
                 #if os(iOS)
-                if self.message.content.contains(where: { $0.isInlineAttachment || $0.pluginRecommendation != nil }) {
+                if let page = self.replyPage {
+                    ChatMarkdownRenderer(page: page, variant: self.markdownVariant, textColor: textColor)
+                        .chatMarkdownFileLinks()
+                } else if self.message.content
+                    .contains(where: { $0.isInlineAttachment || $0.pluginRecommendation != nil })
+                {
                     self.assistantMediaContent(text: text, color: textColor)
                 } else {
                     self.assistantText(text, color: textColor)
@@ -1021,7 +1057,9 @@ extension ChatMessageBubble {
         .textSelection(.enabled)
         .foregroundStyle(textColor)
         #if os(iOS)
-        .modifier(ChatClockAnchor(clock: self.clock, isMediaOnly: text.isEmpty && !self.inlineAttachments.isEmpty))
+        .modifier(ChatClockAnchor(
+            clock: self.replyPage == nil ? self.clock : nil,
+            isMediaOnly: text.isEmpty && !self.inlineAttachments.isEmpty))
         #endif
     }
 

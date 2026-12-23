@@ -255,7 +255,9 @@ struct ChatScrollCommand {
 struct ChatScrollCommandModifier: ViewModifier {
     @Binding var command: ChatScrollCommand
     let currentSessionTarget: @MainActor () -> OpenClawChatSessionTarget
-    var shouldNavigate: @MainActor (UUID) -> Bool = { _ in true }
+    #if os(iOS)
+    let reading: ChatReadingPosition
+    #endif
 
     func body(content: Content) -> some View {
         self.proxyContent(content)
@@ -267,11 +269,14 @@ struct ChatScrollCommandModifier: ViewModifier {
                 guard let request else { return }
                 // Let the new rows lay out without retaining an ID-based scroll constraint.
                 DispatchQueue.main.async {
-                    guard let command = self.command.take(request, sessionTarget: self.currentSessionTarget()),
-                          self.shouldNavigate(command.targetID)
+                    guard let command = self.command.take(request, sessionTarget: self.currentSessionTarget())
                     else {
                         return
                     }
+                    #if os(iOS)
+                    guard !self.reading.isTurnRealized(command.targetID) else { return }
+                    if command.anchor == .top, self.reading.seekOriginal(command.targetID) { return }
+                    #endif
                     withTransaction(Transaction(animation: nil)) {
                         #if os(iOS)
                         proxy.scrollTo(ChatAssistantListCell.ID.row(command.targetID), anchor: command.anchor)

@@ -27,13 +27,14 @@ enum ChatReadingRowKey: Hashable {
     }
 
     init(_ cell: ChatAssistantListCell) {
-        if let runID = cell.group.runID, !cell.hasLaterAnswer {
+        if let runID = cell.group.runID, !cell.hasLaterAnswer, cell.page?.first != false {
             if cell.part == nil {
-                self = .answer(runID)
+                self = cell.isSettlingAnswer ? .cell(cell.id) : .answer(runID)
                 return
             }
-            // While the run is live its earlier replies keep their own keys; the live cell is the answer.
-            if !cell.group.includesLive, case let .row(row) = cell.part, row.id == cell.group.answerID {
+            if !cell.group.includesLive || cell.isSettlingAnswer,
+               case let .row(row) = cell.part, row.id == cell.group.answerID
+            {
                 self = .answer(runID)
                 return
             }
@@ -766,8 +767,7 @@ final class ChatReadingPosition {
 
     private var jumpClock: JumpClock?
     private var prependClock: JumpClock?
-    /// Scrolls List to a row by its ForEach identity.
-    var seekPrependRow: ((ChatAssistantListCell.ID) -> Void)?
+    var seekRow: ((ChatAssistantListCell.ID) -> Void)?
     /// ForEach identities of the captured prepend anchors, read while they were laid out.
     private var prependListIDs: [ChatReadingRowKey: ChatAssistantListCell.ID] = [:]
     var listHistory: ChatAssistantListCell.History?
@@ -965,7 +965,7 @@ final class ChatReadingPosition {
         // The seek is a scroll command; it never moves the transcript under the reader's finger.
         if let scroller = self.scroller, self.readerOwnsScroll(scroller) { return }
         guard let id = self.prependListIDs[key] else { return }
-        self.seekPrependRow?(id)
+        self.seekRow?(id)
     }
 
     func jumpToLatest() {
@@ -1422,6 +1422,28 @@ final class ChatReadingPosition {
     }
 
     // MARK: Scroller
+
+    func seekOriginal(_ id: UUID) -> Bool {
+        guard let seekRow else { return false }
+        self.endOlderPageLanding()
+        self.positionHistory {
+            seekRow(.row(id))
+            self.scroller?.layoutIfNeeded()
+            self.readerSettled()
+        }
+        return true
+    }
+
+    func positionHistory(_ place: () -> Void) {
+        let wasReconciling = self.reconciling
+        self.reconciling = true
+        defer {
+            self.reconciling = wasReconciling
+            self.lastLayoutInput = nil
+            self.sentinel?.setNeedsLayout()
+        }
+        place()
+    }
 
     func attach(from view: UIView) {
         var parent = view.superview
