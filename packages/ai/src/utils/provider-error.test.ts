@@ -18,17 +18,30 @@ describe("projectProviderError", () => {
     expect(projected.errorMessage).toContain("[truncated]");
   });
 
-  it("distinguishes a missing provider from a provider outside the session", () => {
-    for (const error of ["no_service", "not_in_session"]) {
-      expect(
-        projectProviderError({ status: 401, errorBody: { error, request_command: "x request y" } })
-          .errorCode,
-      ).toBe(
-        error === "not_in_session"
-          ? "gateway_provider_not_in_session"
-          : "gateway_credential_missing",
-      );
-    }
+  const response = (status: number, body: unknown) => ({
+    response: { status, data: JSON.stringify(body) },
+  });
+  const missing = { error: "no_service" };
+  const requested = (error: string) => ({
+    status: 401,
+    errorBody: { error, request_command: "x request y" },
+  });
+  it.each([
+    [response(401, missing), "gateway_credential_missing"],
+    [response(403, { error: "credential_not_found" }), "gateway_credential_missing"],
+    [response(401, { ...missing, code: "invalid_api_key" }), "401"],
+    [response(401, { error: { code: "no_service" } }), "401"],
+    [response(503, missing), "503"],
+    [requested("no_service"), "gateway_credential_missing"],
+    [requested("not_in_session"), "gateway_provider_not_in_session"],
+    [{ status: 401, errorBody: missing, code: "invalid_api_key" }, "invalid_api_key"],
+    [{ status: 429, errorBody: missing }, "429"],
+    [{ status: 500, errorBody: missing }, "500"],
+    [{ status: 503, errorBody: missing }, "503"],
+    [{ status: 401, errorBody: { error: "authentication_error" } }, "401"],
+    [{ status: 401, errorBody: { error: "Private setup instructions" } }, "401"],
+  ])("projects %j as %s", (input, expected) => {
+    expect(projectProviderError(input).errorCode).toBe(expected);
   });
 
   it.each(["ERR_BAD_REQUEST", "ERR_BAD_RESPONSE"])(
@@ -40,18 +53,6 @@ describe("projectProviderError", () => {
       expect(projected.errorBody).toContain("[truncated]");
     },
   );
-  it.each([
-    [401, { error: "no_service" }, "gateway_credential_missing"],
-    [403, { error: "credential_not_found" }, "gateway_credential_missing"],
-    [401, { error: "no_service", code: "invalid_api_key" }, "401"],
-    [401, { error: { code: "no_service" } }, "401"],
-    [503, { error: "no_service" }, "503"],
-  ] as const)("classifies JSON response data for %i %j", (status, body, expected) => {
-    expect(
-      projectProviderError({ response: { status, data: JSON.stringify(body) } }).errorCode,
-    ).toBe(expected);
-  });
-
   it("retains only a compatible gateway label in a message-only response before clipping", () => {
     const body = { message: "setup instructions ".repeat(250), error: "credential_not_found" };
     const json = JSON.stringify(body);
@@ -82,32 +83,6 @@ describe("projectProviderError", () => {
     }
   });
 
-  it("keeps a specific provider code over a gateway-like label", () => {
-    expect(
-      projectProviderError({
-        status: 401,
-        code: "invalid_api_key",
-        errorBody: { error: "no_service" },
-      }).errorCode,
-    ).toBe("invalid_api_key");
-  });
-  it.each([429, 500, 503])("keeps status %s for a gateway-like outage label", (status) => {
-    expect(projectProviderError({ status, errorBody: { error: "no_service" } }).errorCode).toBe(
-      String(status),
-    );
-  });
-  it("keeps the HTTP status for unrelated machine labels", () => {
-    expect(
-      projectProviderError({ status: 401, errorBody: { error: "authentication_error" } }).errorCode,
-    ).toBe("401");
-  });
-
-  it("does not promote arbitrary gateway error prose to a machine error code", () => {
-    expect(
-      projectProviderError({ status: 401, errorBody: { error: "Private setup instructions" } })
-        .errorCode,
-    ).toBe("401");
-  });
   const malformed = "[Malformed diagnostic JSON redacted]";
   const projectBody = (body: unknown) => projectProviderError({ status: 500, body });
   const serialize = (error: unknown) => JSON.stringify(projectProviderError(error));

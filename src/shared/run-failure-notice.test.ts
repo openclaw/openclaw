@@ -19,6 +19,8 @@ it("keeps only a bounded model, an applicable deadline and allowlisted access co
     expect(cause).toEqual({ provider: "fixture", code });
     expect(readRunFailureCause(cause)).toEqual(cause);
   }
+  const mixed = { provider: "p", code: "api_key_expired", providerErrorCode: "api_key_rejected" };
+  expect(readRunFailureCause(mixed)?.code).toBe("api_key_rejected");
   expect(
     readRunFailureCause({
       provider: "fixture",

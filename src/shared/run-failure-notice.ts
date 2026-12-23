@@ -1,21 +1,13 @@
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalRecord, readStringField } from "@openclaw/normalization-core/record-coerce";
 import { plainTextProviderRejection } from "./provider-rejection-text.js";
+import { OVERRIDE_CODES } from "./provider-run-failure-shape.js";
 
 export const RUN_FAILURE_FALLBACK_SUMMARY = "Your request couldn't be completed.";
 
 export const HARNESS_UPDATE_REQUIRED_CODE = "harness_update_required";
 
-const RUN_FAILURE_CAUSE_CODES = [
-  HARNESS_UPDATE_REQUIRED_CODE,
-  "api_key_rejected",
-  "api_key_expired",
-  "free_tier_client_restricted",
-  "gateway_credential_missing",
-  "gateway_provider_not_in_session",
-  "item_conflict",
-  "persistent_chain_lost",
-] as const;
+const RUN_FAILURE_CAUSE_CODES = [HARNESS_UPDATE_REQUIRED_CODE, ...OVERRIDE_CODES] as const;
 
 export type RunFailureCause = {
   provider: string;
@@ -88,28 +80,27 @@ export function formatRunFailurePresentationText(presentation: RunFailurePresent
 
 export function readRunFailurePresentation(value: unknown): RunFailurePresentation | undefined {
   const record = asOptionalRecord(value);
-  const title = typeof record?.title === "string" ? record.title.trim() : undefined;
+  const title = readStringField(record, "title")?.trim();
   if (!title) {
     return undefined;
   }
-  const description =
-    typeof record?.description === "string" ? record.description.trim() : undefined;
-  const details = typeof record?.details === "string" ? record.details.trim() : undefined;
+  const description = readStringField(record, "description")?.trim();
+  const details = readStringField(record, "details")?.trim();
   const actions = record?.recoveries;
-  const recoveries = new Set<RunFailureRecovery>();
+  const recoveries: RunFailureRecovery[] = [];
   if (Array.isArray(actions)) {
     for (const action of actions) {
       const known = RUN_FAILURE_RECOVERIES.find((candidate) => candidate === action);
-      if (known) {
-        recoveries.add(known);
+      if (known && !recoveries.includes(known)) {
+        recoveries.push(known);
       }
     }
   }
   return {
     title,
     ...(description && { description }),
-    ...((recoveries.size > 0 || (Array.isArray(actions) && actions.length === 0)) && {
-      recoveries: [...recoveries],
+    ...((recoveries.length > 0 || (Array.isArray(actions) && actions.length === 0)) && {
+      recoveries,
     }),
     ...(details && { details }),
   };

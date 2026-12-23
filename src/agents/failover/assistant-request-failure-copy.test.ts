@@ -57,6 +57,12 @@ describe("renderAssistantRequestFailureCopy", () => {
     formatUserFacingAssistantErrorText(assistant),
     renderRecordedAssistantFailureCopy(assistant),
   ];
+  const expectProviderCopies = (fields: Parameters<typeof makeAssistant>[0]) => {
+    for (const text of copies(makeAssistant(fields))) {
+      expect(text).toBeTruthy();
+      expect(text).not.toContain("credential gateway");
+    }
+  };
   it.each(["no_service", "not_in_session", "credential_not_found"])(
     "does not treat a provider SDK code as a credential gateway response: %s",
     (code) => {
@@ -66,9 +72,7 @@ describe("renderAssistantRequestFailureCopy", () => {
         error: { code, message: "Provider offline" },
       });
       expect(projection.errorCode).toBe(code);
-      for (const text of copies(makeAssistant(projection))) {
-        expect(text).not.toContain("credential gateway");
-      }
+      expectProviderCopies(projection);
     },
   );
   it.each([
@@ -86,14 +90,10 @@ describe("renderAssistantRequestFailureCopy", () => {
       });
       const errorMessage = "401 " + (inBody ? summary : detail);
       const errorBody = inBody ? detail : summary;
-      const assistant = makeAssistant({ errorCode: "401", errorMessage, errorBody });
       const error = Object.assign(new Error(errorMessage), { errorBody });
       const reply = resolveReplyFailoverFacts(error, errorMessage).providerRequestError;
       expect(reply?.code).not.toBe("gateway_credential_missing");
-      for (const copy of copies(assistant)) {
-        expect(copy).toBeTruthy();
-        expect(copy).not.toContain("credential gateway");
-      }
+      expectProviderCopies({ errorCode: "401", errorMessage, errorBody });
     },
   );
   it.each([true, false])(
@@ -107,9 +107,7 @@ describe("renderAssistantRequestFailureCopy", () => {
         errorBody: inBody ? detail : summary,
       });
       expect(projection.errorCode).toBe("invalid_api_key");
-      for (const copy of copies(makeAssistant(projection))) {
-        expect(copy).not.toContain("credential gateway");
-      }
+      expectProviderCopies(projection);
     },
   );
   it.each([
@@ -128,9 +126,7 @@ describe("renderAssistantRequestFailureCopy", () => {
         errorBody,
       });
       expect(projection.errorCode).toBe(code);
-      for (const text of copies(makeAssistant(projection))) {
-        expect(text).not.toContain("credential gateway");
-      }
+      expectProviderCopies(projection);
       const error = Object.assign(new Error(projection.errorMessage), { code });
       expect(resolveReplyFailoverFacts(error, error.message).providerRequestError?.code).not.toBe(
         "gateway_credential_missing",
@@ -153,9 +149,7 @@ describe("renderAssistantRequestFailureCopy", () => {
   ])("does not misdiagnose a 503 outage as a gateway credential failure: %j", (input) => {
     const projection = projectProviderError(input);
     expect(projection.errorCode).toBe("503");
-    for (const text of copies(makeAssistant(projection))) {
-      expect(text).not.toContain("credential gateway");
-    }
+    expectProviderCopies(projection);
     expect(
       resolveReplyFailoverFacts(new Error(projection.errorMessage), projection.errorMessage)
         .providerRequestError?.code,
