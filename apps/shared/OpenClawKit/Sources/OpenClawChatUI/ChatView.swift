@@ -213,9 +213,6 @@ public struct OpenClawChatView: View {
         #if os(iOS)
         .modifier(ChatBlockReaderPresenter())
         #endif
-        #if os(iOS)
-        .modifier(ChatBlockReaderPresenter())
-        #endif
         #if !os(iOS)
         .onChange(of: self.showsTurnRecap ? self.turnRecapObservation : nil, initial: true) { _, observation in
             if let observation { self.updateTurnRecap(observation) }
