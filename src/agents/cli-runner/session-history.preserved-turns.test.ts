@@ -137,9 +137,10 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
     expect(newest).toContain("…[truncated]");
     expect(newest).not.toContain("x".repeat(2_000));
 
+    const request = "Review the notes. ".padEnd(3_000, "x") + "Delegate the ORCHID-123 lookup";
     const requester = await append(31, {
       ...makeUserMessage("Delegate the lookup", 31_000),
-      __openclaw: { modelPromptProjection: { version: 1, text: "Delegate the ORCHID-123 lookup" } },
+      __openclaw: { modelPromptProjection: { version: 1, text: request } },
       idempotencyKey: "channel-message-42",
     });
     const env = captureEnv(["OPENCLAW_STATE_DIR"]);
@@ -177,7 +178,7 @@ it("preserves unseen Claude exchanges and bounds", async ({ onTestFinished }) =>
       { type: "image", data: png.toString("base64"), mimeType: "image/png" },
     ]);
     const child = await forkFrom(requester.messageId);
-    const rootInput = { role: "user", content: "Delegate the ORCHID-123 lookup" };
+    const rootInput = { role: "user", content: request };
     expect(child.resumeContext).toContain(JSON.stringify([rootInput]));
     const task = await append(32.125, makeUserMessage("Inspect the notebook", 32_125));
     for (const sessionId of [forkBinding.sessionId, "native-child"]) {

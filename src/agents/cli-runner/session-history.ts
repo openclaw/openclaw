@@ -670,10 +670,13 @@ function renderCliPreservedTurns(
     entry.message.role === "user" &&
     (entry.id === params.forkRequesterUserEntryId ||
       matchCliTranscriptRun(entry.message, requester?.runId) === "steer");
+  const isRequesterTextInput = (entry: SessionMessageEntry) =>
+    isCurrentRequesterInput(entry) ||
+    (entry.message.role === "user" && inherited?.userEntryIds.has(entry.id) === true);
   const isRequesterInput = (entry: SessionMessageEntry, slot?: number, url?: string) =>
     entry.message.role === "user" &&
     (isCurrentRequesterInput(entry) ||
-      (slot === undefined && inherited?.userEntryIds.has(entry.id) === true) ||
+      (slot === undefined && isRequesterTextInput(entry)) ||
       sentImages?.some(
         (source) =>
           source.entryId === entry.id &&
@@ -767,7 +770,7 @@ function renderCliPreservedTurns(
             checkpointSessionId: inherited?.checkpointSessionId ?? binding.sessionId,
             checkpointId: binding.resumeCheckpointId,
             userEntryIds: new Set(
-              included.flatMap(({ entry }) => (isRequesterInput(entry) ? [entry.id] : [])),
+              included.flatMap(({ entry }) => (isRequesterTextInput(entry) ? [entry.id] : [])),
             ),
           }
         : undefined,
@@ -775,8 +778,7 @@ function renderCliPreservedTurns(
       ? renderCliPreservedContext(
           label,
           messages,
-          (index) =>
-            freshOpening || (replayFork && isCurrentRequesterInput(included[index]!.entry)),
+          (index) => freshOpening || (replayFork && isRequesterTextInput(included[index]!.entry)),
         )
       : undefined,
   };
