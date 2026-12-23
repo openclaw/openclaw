@@ -117,6 +117,7 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
     ],
   };
   const legacy = { sessionKey: "agent:main:legacy", updatedAt: input.through - 100 };
+  const tabbed = { ...legacy, sessionKey: "agent:main:tabbed" };
   await f.service.save_page(
     {
       requestId: randomUUID(),
@@ -127,7 +128,7 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
         legacy.sessionKey +
         "` — " +
         new Date(legacy.updatedAt).toISOString() +
-        "\n" +
+        `\n- Session \`${tabbed.sessionKey}\`\t${new Date(tabbed.updatedAt).toISOString()}\n` +
         "x".repeat(9500),
     },
     f.owner,
@@ -136,17 +137,21 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
   const sources = [{ sessionKey: input.sessionKey, updatedAt }];
   const newerListing = { sources: [{ sessionKey: input.sessionKey, updatedAt: updatedAt + 1 }] };
   f.owner.tool.toolBindings = { knowledge_finish_conversation: () => updatedAt };
-  expect(await f.service.plan_conversations({ sources: [...sources, legacy] }, f.owner)).toEqual({
-    pending: [input.sessionKey],
-    covered: [{ ...legacy, through: legacy.updatedAt }],
-  });
-  expect(
-    await f.service.plan_conversations({ sources: [{ ...legacy, updatedAt }] }, f.owner),
-  ).toEqual({
-    pending: [legacy.sessionKey],
-    covered: [],
-    previousCursors: [{ sessionKey: legacy.sessionKey, through: legacy.updatedAt }],
-  });
+  for (const previous of [legacy, tabbed]) {
+    expect(
+      await f.service.plan_conversations({ sources: [...sources, previous] }, f.owner),
+    ).toEqual({
+      pending: [input.sessionKey],
+      covered: [{ ...previous, through: previous.updatedAt }],
+    });
+    expect(
+      await f.service.plan_conversations({ sources: [{ ...previous, updatedAt }] }, f.owner),
+    ).toEqual({
+      pending: [previous.sessionKey],
+      covered: [],
+      previousCursors: [{ sessionKey: previous.sessionKey, through: previous.updatedAt }],
+    });
+  }
   await expect(
     f.service.finish_conversation(
       { ...input, sessionKey: legacy.sessionKey, through: legacy.updatedAt },

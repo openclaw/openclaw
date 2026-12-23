@@ -62,7 +62,12 @@ function checkpointParts(data: Parameters<typeof exactLookup>[0], withdrawn: Set
           continue;
         }
         const [key, stamp] = line.split("\t", 2);
-        if (!key || !stamp || !Number.isFinite(Date.parse(stamp))) {
+        if (
+          !key ||
+          !/^agent:[^\s`|]+$/u.test(key) ||
+          !stamp ||
+          !Number.isFinite(Date.parse(stamp))
+        ) {
           legacy.push(index);
           continue;
         }
