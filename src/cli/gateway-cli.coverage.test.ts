@@ -260,6 +260,32 @@ describe("gateway-cli coverage", () => {
     );
   });
 
+  it("renders the cost deadline explanation in text mode", async () => {
+    const totals: CostUsageSummary["totals"] = {
+      ...createEmptyCostUsageTotals(),
+      input: 100,
+      totalTokens: 100,
+      totalCost: 0.1,
+      inputCost: 0.1,
+    };
+    const summary: CostUsageSummary = {
+      updatedAt: 1,
+      days: 7,
+      daily: [],
+      totals,
+      cacheStatus: { status: "partial", cachedFiles: 1, pendingFiles: 2, staleFiles: 0 },
+      partial: {
+        reason: "time-budget",
+        message: "Usage cost request exceeded its 15-second budget; retry with a narrower date range.",
+      },
+    };
+    callGateway.mockResolvedValue(summary);
+
+    await runGatewayCommand(["usage-cost", "--agent", "alpha", "--days", "7"]);
+
+    expect(runtimeLogs.join("\n")).toContain(`Note: ${summary.partial?.message}`);
+  });
+
   it.each([
     {
       args: ["usage-cost", "--agent", "alpha", "--all-agents"],

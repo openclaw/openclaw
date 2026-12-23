@@ -1,6 +1,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { CostUsageSummary } from "../../infra/session-cost-usage.types.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { operatorSessionCap } from "../operator-role-policy.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
@@ -74,6 +75,9 @@ export function resolveUsageDateRangeOrRespond(
   return { interpretation: interpretation.value, range: range.value };
 }
 
+const COST_DEADLINE_PARTIAL_HINT =
+  "Usage cost request exceeded its 15-second budget; returning retained incomplete totals. Retry with a narrower date range.";
+
 export const usageCostHandler = withUsageRequestBudget(
   async ({ respond, params, context, client }, budget) => {
     const dateRange = resolveUsageDateRangeOrRespond(params ?? {}, respond);
@@ -131,14 +135,20 @@ export const usageCostHandler = withUsageRequestBudget(
       agentId: effectiveAgentId,
       agentScope,
     };
-    const summary = await budget.read(
+    const summary = await budget.read<CostUsageSummary | undefined>(
       () => loadCostUsageSummaryCached(costParams),
       () => {
         const cached = readCachedCostUsageSummary(costParams);
-        return cached && {
-          ...cached,
-          partial: { reason: "time-budget" as const, message: budget.hint },
-        };
+        if (!cached) {
+          return undefined;
+        }
+        const isComplete = !cached.cacheStatus || cached.cacheStatus.status === "fresh";
+        return isComplete
+          ? cached
+          : {
+              ...cached,
+              partial: { reason: "time-budget" as const, message: COST_DEADLINE_PARTIAL_HINT },
+            };
       },
     );
     if (!summary) {

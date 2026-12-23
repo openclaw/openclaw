@@ -353,8 +353,52 @@ it("replies with a cached incomplete summary when the cost deadline expires", as
     expectUsage(usageReply(respond), {
       totals: { totalTokens: 3, totalCost: 0.3 },
       cacheStatus: { status: "partial" },
-      partial: { reason: "time-budget", message: expect.stringContaining("15-second budget") },
+      partial: {
+        reason: "time-budget",
+        message: expect.stringContaining("Retry with a narrower date range."),
+      },
     });
+    const message = usageReply(respond)[1]?.partial?.message ?? "";
+    expect(message).not.toContain("select a session");
+  } finally {
+    release.resolve();
+    await Promise.allSettled([primed, pending]);
+    await scope.drain();
+    vi.useRealTimers();
+  }
+});
+
+it("leaves a complete cached summary unmarked when the cost deadline expires", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const scope = new AsyncWorkScope();
+  const controller = new AbortController();
+  const started = createDeferred<AbortSignal | undefined>();
+  const release = createDeferred();
+  const respond = vi.fn();
+  const params = { startDate: "2026-03-01", endDate: "2026-03-02" };
+  const config = {};
+  const fresh = { ...costSummary(3, 0.3) };
+  loadCost
+    .mockResolvedValueOnce(fresh)
+    .mockImplementationOnce(async () => {
+      started.resolve(getAsyncWorkSignal());
+      await release.promise;
+      return costSummary(7, 1);
+    });
+  const primed = scope.track(() => invokeUsage("usage.cost", params, config, { respond }));
+  await primed;
+  respond.mockClear();
+  const pending = scope.track(() =>
+    invokeUsage("usage.cost", params, config, { signal: controller.signal, respond }),
+  );
+  try {
+    const signal = await started.promise;
+    expect(signal).toBeDefined();
+    await vi.advanceTimersByTimeAsync(15_000);
+    await pending;
+    expect(signal!.aborted).toBe(true);
+    expectUsage(usageReply(respond), { totals: { totalTokens: 3, totalCost: 0.3 } });
+    expect(usageReply(respond)[1]?.partial).toBeUndefined();
   } finally {
     release.resolve();
     await Promise.allSettled([primed, pending]);
