@@ -286,9 +286,14 @@ describe("runEmbeddedAgentEntry cyber failover", () => {
     expect(result.model).toBe("claude-sonnet-4-6");
   });
 
-  it.each([{ delivered: true }, { delivered: false }])(
-    "hands read-only work to the fallback after a refusal (progress delivered: $delivered)",
-    async ({ delivered }) => {
+  it.each([
+    { category: "cyber", delivered: true },
+    { category: "cyber", delivered: false },
+    { category: "bio", delivered: true },
+    { category: "bio", delivered: false },
+  ])(
+    "hands read-only work to the fallback after a $category refusal (progress delivered: $delivered)",
+    async ({ category, delivered }) => {
       runWithModelFallback.mockImplementation(runWithBackup);
       registerAgentRunContext("cyber-test", {});
       const context = getAgentRunContext("cyber-test");
@@ -303,6 +308,7 @@ describe("runEmbeddedAgentEntry cyber failover", () => {
         }
         context.transcriptContinuation = { unsettledTail: false };
         const refused = makeRefusalResult(provider, model);
+        refused.meta.agentMeta!.providerRefusal = { provider, category };
         refused.meta.providerRefusalHandoff = true;
         return refused;
       });

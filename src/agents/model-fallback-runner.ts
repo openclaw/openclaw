@@ -644,7 +644,10 @@ async function runWithModelFallbackInternal<T>(
     }
   }
 
-  if (transcriptRejection) {
+  if (
+    transcriptRejection &&
+    !(exhaustionResult && attempts.some(isProviderRefusalFallbackAttempt))
+  ) {
     logModelFallbackChainStopped({
       reason: "transcript_not_continuable",
       ...runAttribution,

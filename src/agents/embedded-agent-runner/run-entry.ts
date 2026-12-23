@@ -50,6 +50,7 @@ import {
   EMBEDDED_CYBER_FAILOVER_TRIGGER_CODE,
   isEmbeddedCyberFailoverTargetUsable,
   isReplaySafeEmbeddedOpenAiCyberRefusal,
+  isReplaySafeEmbeddedProviderRefusal,
   recordEmbeddedCyberFailoverTargetUnavailable,
   resolveEmbeddedCyberFailoverConfig,
 } from "./embedded-cyber-failover.js";
@@ -656,10 +657,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
             if (
               runContext?.transcriptContinuation &&
               result.meta.providerRefusalHandoff &&
-              isReplaySafeEmbeddedOpenAiCyberRefusal({
-                provider: result.meta.agentMeta?.provider ?? provider,
-                result,
-              }) &&
+              isReplaySafeEmbeddedProviderRefusal(result) &&
               !hasDeliveredOutput()
             ) {
               runContext.transcriptContinuation = undefined;
