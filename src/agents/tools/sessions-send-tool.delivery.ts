@@ -255,11 +255,9 @@ export async function trySessionsSendActiveRunDelivery(
         return {};
       }
       let accepted = false;
-      let assertSenderWrite =
-        inputProvenance.sourceSessionKey &&
-        inputProvenance.sourceSessionKey !== params.sessionStoreTarget.canonicalKey
-          ? captureOwnedTranscriptSenderAssertion(inputProvenance.sourceSessionKey)
-          : undefined;
+      let assertSenderWrite = captureOwnedTranscriptSenderAssertion(
+        params.sessionStoreTarget.canonicalKey,
+      );
       let assertSessionWrite: (() => void) | undefined;
       const assertInputCurrent = () => {
         if (!accepted) {
