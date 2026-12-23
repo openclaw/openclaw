@@ -156,7 +156,6 @@ describe("openai completions transport requests", () => {
             const { result, events } = await collectStream(
               createStream(makeCompletionsModel({ baseUrl }), replyContext("read MEMORY.md"), {
                 apiKey: "test-key",
-                streaming: true,
               }),
             );
             expect(result.stopReason).toBe("toolUse");
@@ -198,7 +197,7 @@ describe("openai completions transport requests", () => {
             createOpenAICompletionsTransportStreamFn()(
               makeCompletionsModel({ baseUrl }),
               replyContext("read MEMORY.md"),
-              { apiKey: "test-key", streaming: true },
+              { apiKey: "test-key" },
             ),
           );
           expect(result).toMatchObject({ stopReason: "error", ...malformedArguments });
