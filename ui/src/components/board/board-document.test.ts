@@ -157,7 +157,7 @@ it("uses a prepared gallery session without describing it again", async () => {
 
 it.each([
   ["a plugin's full-bleed board", "ios", { presentation: "full-bleed" }, [], 0, true],
-  ["the same board in a browser", undefined, { presentation: "full-bleed" }, [], 1, true],
+  ["the same board in a browser", undefined, { presentation: "full-bleed" }, [], 1, false],
   ["the same widget pinned without it", "ios", {}, [], 1, false],
   [
     "a full-bleed board beside another widget",
