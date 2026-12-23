@@ -333,6 +333,8 @@ not grant trust.
 `bundled` and `trusted-official` are accepted sources. Package-authored metadata
 never grants trust.
 
+A `community-clawhub` record matches a community listing. Reinstalling cannot grant official privileges.
+
 ### Blocked plugin path ownership
 
 If diagnostics say
