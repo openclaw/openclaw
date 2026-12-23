@@ -83,6 +83,7 @@ import type {
 import { createAgentToolEventDelivery } from "./server-chat-tool-delivery.js";
 import type { ToolEventRecipientRegistry } from "./server-chat-tool-recipients.js";
 import { createChatTranscriptPublication } from "./server-chat-transcript-publication.js";
+import { canShowChatBackgroundAction } from "./server-methods/chat-abort-authorization.js";
 import { roundedChatSendTimingMs } from "./server-methods/chat-server-timing.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
 import {
@@ -828,6 +829,21 @@ export function createAgentEventHandler({
       ...(opts?.notificationRun ? { notificationRun: opts.notificationRun } : {}),
       liveText: liveText && settle ? { ...liveText, settle: true } : liveText,
     };
+    if (event === "agent" && "stream" in payload && payload.stream === "run_status") {
+      const source = resolveChatRunSource?.(payload.runId);
+      if (source) {
+        const available = canMoveChatRunToBackground(source);
+        broadcastOpts.prepareSessionProjection = () => (client) => ({
+          payload: {
+            ...payload,
+            data: {
+              ...payload.data,
+              canMoveToBackground: available && canShowChatBackgroundAction(source, client),
+            },
+          },
+        });
+      }
+    }
     if (opts?.targetConnIds) {
       broadcastToConnIds(event, payload, opts.targetConnIds, broadcastOpts);
       return;
@@ -1015,13 +1031,6 @@ export function createAgentEventHandler({
         : null;
     const agentPayload = {
       ...eventForClients,
-      ...(source &&
-        evt.stream === "run_status" && {
-          data: {
-            ...eventForClients.data,
-            canMoveToBackground: canMoveChatRunToBackground(source),
-          },
-        }),
       ...(evt.stream === "compaction" &&
         evt.data.phase === "context_bounded" &&
         runContext?.webchatCompactionNotices && {

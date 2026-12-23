@@ -521,7 +521,6 @@ export const ChatStatusEventSchema = closedObject({
   ...ChatEventBaseSchema,
   state: Type.Literal("status"),
   phase: ChatRunStartupPhaseSchema,
-  canMoveToBackground: Type.Optional(Type.Boolean()),
   waitReason: Type.Optional(stringLiteralUnion(["response", "slot"])),
   retry: Type.Optional(
     closedObject({

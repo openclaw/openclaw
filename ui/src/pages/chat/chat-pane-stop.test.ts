@@ -11,7 +11,6 @@ import { createSessionsListResult } from "../../test-helpers/chat-model.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
-import { handleChatGatewayEvent } from "./chat-gateway.ts";
 import { createChatPaneSessionActionCallbacks } from "./chat-pane-session-controls.ts";
 import { createTestChatPane } from "./chat-pane.test-support.ts";
 import { createSessionCapabilityFixture } from "./chat-session-capability.test-support.ts";
@@ -22,6 +21,7 @@ import {
   resetTranscriptTestDom,
 } from "./components/chat-transcript.test-support.ts";
 import { handleAbortChat, hasDirectSessionRun, replayPendingChatAbort } from "./run-lifecycle.ts";
+import { handleStreamStatus } from "./tool-stream-status.ts";
 
 function sessionsWith(...sessions: GatewaySessionRow[]) {
   return { ...createSessionsListResult(), sessions };
@@ -159,12 +159,13 @@ describe("chat pane Stop intent", () => {
       }
       return { aborted: true };
     });
-    handleChatGatewayEvent(state, {
+    handleStreamStatus(state, {
       sessionKey: session.key,
       runId,
-      state: "status",
-      phase: "starting_model",
-      canMoveToBackground: true,
+      seq: 1,
+      ts: Date.now(),
+      stream: "run_status",
+      data: { phase: "starting_model", canMoveToBackground: true },
     });
     installTranscriptDomMocks();
     onTestFinished(() => {

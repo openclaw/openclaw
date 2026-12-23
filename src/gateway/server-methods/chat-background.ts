@@ -7,9 +7,10 @@ import { ErrorCodes } from "../../../packages/gateway-protocol/src/schema/error-
 import { selectBySessionId } from "../../config/sessions/session-entry-view.js";
 import {
   getBackgroundSessionOperation,
-  getBackgroundSessionOwner,
+  saveBackgroundShellCalls,
   moveSessionOperationToBackground,
 } from "../../sessions/session-controller.background.js";
+import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import {
   canMoveChatRunToBackground,
   getRpcSourceForGateway,
@@ -84,85 +85,103 @@ export const handleChatBackground: GatewayRequestHandler = async (options) => {
     }
     return { key: params.sessionKey, agentId: agent.agentId };
   };
-  const result = await withReadySessionRows(
-    requireSessionRowProjection(context),
-    (cfg) => [query(cfg)],
-    (read) => {
-      const selected = query(read.state.cfg);
-      const presentation = prepareProjectedSessionPresentation(read, client);
-      const denied = presentation.authorizeDescription(selected);
-      if (denied) {
-        respond(false, undefined, denied);
-        return;
-      }
-      const row = presentation.target(selected);
-      if (
-        !row ||
-        !presentation.sharing.canReadTarget(row) ||
-        !selectBySessionId(row.entry, params.sessionId)
-      ) {
-        respondError(
-          respond,
-          ErrorCodes.INVALID_REQUEST,
-          "This chat is unavailable. Reopen it and try again.",
-        );
-        return;
-      }
-      const target = captureSessionTarget({
-        storeScope: row.storePath,
-        physicalPaths: read.physicalPaths,
-        sessionKey: row.canonicalKey,
-        agentId: row.agentId,
-        incarnation: row.entry.sessionId,
-      });
-      options.sessionMutationAuthorization?.assertCurrent();
-      assertRequesterCurrent();
-      const source = getRpcSourceForGateway(params.runId, context.resolveGatewayContext, target);
-      const session = { ok: true as const, value: { ...row, cfg: read.state.cfg } };
-      const runRequester = bindChatAbortManagedSession(requester, session);
-      if (source && !canRequesterAbortChatRun(getChatRunAbortAuthority(source), runRequester)) {
-        respondError(respond, ErrorCodes.INVALID_REQUEST, "unauthorized");
-        return;
-      }
-      const operation = selectBySessionId(source?.input.claim?.operation, target.incarnation);
-      if (
-        operation &&
-        source &&
-        canMoveChatRunToBackground(source) &&
-        moveSessionOperationToBackground(
-          operation,
-          params.runId,
-          source.adapter.backgroundInput?.label() ?? "",
-          source.adapter.backgroundInput?.messageId,
-        )
-      ) {
-        source.adapter.background = {
-          sessionId: row.entry.sessionId,
-          lifecycleRevision: row.entry.lifecycleRevision,
-        };
-        context.chatRunState.clearRun(params.runId);
-        emitSessionsChanged(
-          context,
-          { sessionKey: target.sessionKey, agentId: target.agentId, reason: "chat.background" },
-          {
-            accessChanged: false,
-            rowScope: "runtime",
-            preparedPublication: true,
-            sessionRows: read,
-          },
-        );
-      }
-      const runs = listBackgroundChatRuns(context, target, client, session);
-      const moved = Boolean(operation && source?.adapter.background && isRpcSourceActive(source));
-      return {
-        moved,
-        runs,
-        savingShellCalls: operation && getBackgroundSessionOwner(operation)?.savingShellCalls,
-      };
-    },
-  );
-  if (result) {
-    await result.savingShellCalls;
-    respond(true, { moved: result.moved, runs: result.runs });
+  const move = (saved?: ReplyOperation) =>
+    withReadySessionRows(
+      requireSessionRowProjection(context),
+      (cfg) => [query(cfg)],
+      (read) => {
+        const selected = query(read.state.cfg);
+        const presentation = prepareProjectedSessionPresentation(read, client);
+        const denied = presentation.authorizeDescription(selected);
+        if (denied) {
+          respond(false, undefined, denied);
+          return undefined;
+        }
+        const row = presentation.target(selected);
+        if (
+          !row ||
+          !presentation.sharing.canReadTarget(row) ||
+          !selectBySessionId(row.entry, params.sessionId)
+        ) {
+          respondError(
+            respond,
+            ErrorCodes.INVALID_REQUEST,
+            "This chat is unavailable. Reopen it and try again.",
+          );
+          return undefined;
+        }
+        const target = captureSessionTarget({
+          storeScope: row.storePath,
+          physicalPaths: read.physicalPaths,
+          sessionKey: row.canonicalKey,
+          agentId: row.agentId,
+          incarnation: row.entry.sessionId,
+        });
+        options.sessionMutationAuthorization?.assertCurrent();
+        assertRequesterCurrent();
+        const source = getRpcSourceForGateway(params.runId, context.resolveGatewayContext, target);
+        const session = { ok: true as const, value: { ...row, cfg: read.state.cfg } };
+        const runRequester = bindChatAbortManagedSession(requester, session);
+        if (source && !canRequesterAbortChatRun(getChatRunAbortAuthority(source), runRequester)) {
+          respondError(respond, ErrorCodes.INVALID_REQUEST, "unauthorized");
+          return undefined;
+        }
+        const operation = selectBySessionId(source?.input.claim?.operation, target.incarnation);
+        if (
+          operation &&
+          source &&
+          (!saved || saved === operation) &&
+          canMoveChatRunToBackground(source)
+        ) {
+          if (!saved) {
+            const saving = saveBackgroundShellCalls(operation);
+            if (saving) {
+              return { saving, operation };
+            }
+          }
+          if (
+            moveSessionOperationToBackground(
+              operation,
+              params.runId,
+              source.adapter.backgroundInput?.label() ?? "",
+              source.adapter.backgroundInput?.messageId,
+            )
+          ) {
+            source.adapter.background = {
+              sessionId: row.entry.sessionId,
+              lifecycleRevision: row.entry.lifecycleRevision,
+            };
+            context.chatRunState.clearRun(params.runId);
+            emitSessionsChanged(
+              context,
+              { sessionKey: target.sessionKey, agentId: target.agentId, reason: "chat.background" },
+              {
+                accessChanged: false,
+                rowScope: "runtime",
+                preparedPublication: true,
+                sessionRows: read,
+              },
+            );
+          }
+        }
+        const runs = listBackgroundChatRuns(context, target, client, session);
+        const moved = Boolean(operation && source?.adapter.background && isRpcSourceActive(source));
+        respond(true, { moved, runs });
+        return undefined;
+      },
+    );
+  const pending = await move();
+  if (pending) {
+    try {
+      await pending.saving;
+    } catch {
+      respondError(
+        respond,
+        ErrorCodes.UNAVAILABLE,
+        "The command could not be moved. Try again when it finishes.",
+      );
+      return;
+    }
+    await move(pending.operation);
   }
 };

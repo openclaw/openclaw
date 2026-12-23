@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { applySessionEntryOperation } from "./session-accessor.sqlite-entry.js";
 import {
+  findPendingShellRun,
   ownsPendingShellCall,
   type PendingSessionShellCalls,
 } from "./session-restart-resume-scope.js";
@@ -88,8 +89,8 @@ export async function admitSessionShellCall(params: {
   let observationKey: string | undefined;
   return {
     ...receipt,
-    moveToBackground: () =>
-      applySessionEntryOperation(
+    moveToBackground: async () => {
+      const saved = await applySessionEntryOperation(
         target,
         { kind: "shell-call", runId, background: true, expected },
         {
@@ -97,9 +98,12 @@ export async function admitSessionShellCall(params: {
           preserveActivity: true,
           skipMaintenance: true,
           requireWriteSuccess: true,
-          result: "none",
         },
-      ),
+      );
+      if (!findPendingShellRun(saved?.pendingShellCalls, runId)?.background) {
+        throw new Error("The command could not be moved. Try again when it finishes.");
+      }
+    },
     recordDeferredOutcome: async (
       outcome: DeferredShellOutcome,
       options?: { requireAdmittingWriter: true },

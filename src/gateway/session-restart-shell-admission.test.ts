@@ -31,7 +31,7 @@ import {
 } from "../config/sessions/transcript-shell-receipt.js";
 import { runExec } from "../process/exec.js";
 import {
-  getBackgroundSessionOwner,
+  saveBackgroundShellCalls,
   moveSessionOperationToBackground,
 } from "../sessions/session-controller.background.js";
 import { assertSessionControllerOperation } from "../sessions/session-controller.identity.js";
@@ -517,8 +517,8 @@ function backgroundShellSession() {
   });
   const move = async (save?: () => Promise<void>) => {
     saveShellCalls = save;
+    await saveBackgroundShellCalls(moved);
     expect(moveSessionOperationToBackground(moved, "original-chat", "Inventory")).toBe(true);
-    await getBackgroundSessionOwner(moved)?.savingShellCalls;
   };
   return { ...session, moved, move };
 }

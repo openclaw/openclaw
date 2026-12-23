@@ -51,6 +51,7 @@ it("moves only the requested live turn and stops it without stopping the next tu
     const handle = {
       ...createEmbeddedRunHandle({ runId, abort }),
       canMoveToBackground: () => true,
+      saveBackgroundShellCalls: vi.fn(async () => {}),
       moveToBackground: vi.fn(() => {
         emitSessionsChanged(context, { ...scope, reason: "update" }, { accessChanged: false });
         return true;
@@ -86,11 +87,20 @@ it("moves only the requested live turn and stops it without stopping the next tu
       });
       expect(context.broadcast).toHaveBeenCalledWith(
         "chat",
-        expect.objectContaining({ runId, state: "status", canMoveToBackground: true }),
+        expect.objectContaining({ runId, state: "status" }),
         expect.anything(),
       );
+      const status = vi.mocked(context.broadcast).mock.calls.find(([event]) => event === "chat");
+      expect(status?.[1]).not.toHaveProperty("canMoveToBackground");
       const readHistory = (reader = owner) =>
         chatRpc(context, reader, "chat.history", { sessionKey: scope.sessionKey });
+      expect((await readHistory())[1]).toMatchObject({
+        inFlightRun: { runId, canMoveToBackground: true },
+      });
+      expect((await readHistory(other))[1]).not.toHaveProperty("inFlightRun.canMoveToBackground");
+      handle.saveBackgroundShellCalls.mockRejectedValueOnce(new Error("write failed"));
+      expect((await chatRpc(context, owner, "chat.background", params))[0]).toBe(false);
+      expect(handle.moveToBackground).not.toHaveBeenCalled();
       expect((await readHistory())[1]).toMatchObject({
         inFlightRun: { runId, canMoveToBackground: true },
       });

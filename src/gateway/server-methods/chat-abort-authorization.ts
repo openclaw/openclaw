@@ -18,7 +18,7 @@ import {
 } from "../../sessions/session-controller.rpc-sources.js";
 import { isPreAdmissionRetryStopReason } from "../../shared/chat-send-ack-status.js";
 import { setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
-import { ADMIN_SCOPE } from "../method-scopes.js";
+import { ADMIN_SCOPE, authorizeOperatorScopesForMethod } from "../method-scopes.js";
 import { createChatAbortMarker } from "../server-chat-state.js";
 import {
   PENDING_CHAT_SEND_DEDUPE_PREFIX,
@@ -210,6 +210,21 @@ export function getChatRunAbortAuthority(source: RpcSourceRef): ChatRunAbortAuth
     requester: source.adapter.requester,
     initiatingPersonalOperator: source.adapter.initiatingPersonalOperator,
   };
+}
+
+export function canShowChatBackgroundAction(
+  source: RpcSourceRef,
+  client: GatewayRequestHandlerOptions["client"],
+): boolean {
+  if (!authorizeOperatorScopesForMethod("chat.background", client?.connect.scopes ?? []).allowed) {
+    return false;
+  }
+  const authority = getChatRunAbortAuthority(source);
+  const starter = authority.initiatingPersonalOperator?.profileId;
+  return (
+    canRequesterAbortChatRun(authority, resolveChatAbortRequester(client)) ||
+    (starter !== undefined && starter === resolveAuthenticatedPersonalGatewayProfileId(client))
+  );
 }
 
 export function inputStartedBy(input: SessionControllerInput, adapter = input.sourceAdapter) {

@@ -261,6 +261,7 @@ export async function handleChatHistoryRequest({
       );
     const compatibilityOwnerAgentId = tryResolveSessionCompatibilityOwnerAgentId(cfg, sessionKey);
     const readInFlightRun = captureHistoryRunCut({
+      client,
       ...runtimeScope,
       chatRunState: context.chatRunState,
       captureEventSeq: (group) => context.captureChatHistoryEventSeq?.(client, group),

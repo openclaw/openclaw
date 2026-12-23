@@ -53,7 +53,15 @@ async function requestAction(
     }
   } catch (error) {
     if (ownsActionTarget()) {
-      state.setRecoverableChatError(formatUiError(error), error);
+      if (
+        method === "chat.background" &&
+        error instanceof Error &&
+        error.message === "unauthorized"
+      ) {
+        input.onDenied(t("chat.background.unavailable"));
+      } else {
+        state.setRecoverableChatError(formatUiError(error), error);
+      }
     }
   }
   if (ownsActionTarget()) {

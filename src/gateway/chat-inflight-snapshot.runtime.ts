@@ -5,6 +5,8 @@ import {
   resolveRpcSourceSessionProgressState,
   listRpcSourceEntriesForTarget,
 } from "../sessions/session-controller.rpc-sources.js";
+import { canShowChatBackgroundAction } from "./server-methods/chat-abort-authorization.js";
+import type { GatewayClient } from "./server-methods/types.js";
 import {
   captureGatewayScopeMatcher,
   captureRuntimeSessionTarget,
@@ -13,6 +15,7 @@ import {
 
 export function selectInFlightRun(
   params: SessionRuntimeScope & {
+    client?: GatewayClient | null;
     requestedSessionKey: string;
     canonicalSessionKey: string;
     agentId?: string;
@@ -49,7 +52,10 @@ export function selectInFlightRun(
       best = {
         runId,
         startedAtMs,
-        ...(canMoveChatRunToBackground(entry) ? { canMoveToBackground: true } : {}),
+        ...(canMoveChatRunToBackground(entry) &&
+        canShowChatBackgroundAction(entry, params.client ?? null)
+          ? { canMoveToBackground: true }
+          : {}),
       };
     }
   }

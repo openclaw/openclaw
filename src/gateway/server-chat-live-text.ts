@@ -46,9 +46,6 @@ export function projectChatStatusEvent(
     ...(identity.spawnedBy ? { spawnedBy: identity.spawnedBy } : {}),
     seq: event.seq,
     state: "status" as const,
-    ...(typeof event.data.canMoveToBackground === "boolean" && {
-      canMoveToBackground: event.data.canMoveToBackground,
-    }),
     ...(event.data.phase === "retrying"
       ? {
           phase: "starting_model",

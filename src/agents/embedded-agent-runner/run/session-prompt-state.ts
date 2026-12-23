@@ -242,7 +242,7 @@ export async function createEmbeddedRunSessionPromptState(input: {
   }
 
   return {
-    adoptBackgroundTranscript(manager: SessionManager) {
+    adoptBackgroundTranscript: (manager: SessionManager) => {
       backgroundTranscript = manager;
       params.sessionManager = manager;
       params.sessionPersistence = "detached";

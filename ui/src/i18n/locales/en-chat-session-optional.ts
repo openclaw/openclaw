@@ -8,7 +8,8 @@ const catalog = {
     background: {
       action: "Run in background",
       request: "Request {number}",
-      unavailable: "This request can’t run in the background right now.",
+      unavailable:
+        "You can’t move this request right now. Wait for the reply or queue your message.",
     },
     sessionDetails: {
       automationUpdateError: "Couldn’t load the latest automation list.",
