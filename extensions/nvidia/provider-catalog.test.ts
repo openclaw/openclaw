@@ -183,6 +183,7 @@ it("registers static and live nvidia provider catalogs", async () => {
   );
   const provider = await registerSingleProviderPlugin(plugin);
   expect(provider.id).toBe("nvidia");
+  expect(provider.preserveLiteralProviderPrefix).toBe(true);
   assert(provider.staticCatalog, "Expected NVIDIA static provider catalog");
   assert(provider.catalog, "Expected NVIDIA live provider catalog");
 
