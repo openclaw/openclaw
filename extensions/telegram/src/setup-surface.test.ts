@@ -104,7 +104,8 @@ describe("Telegram setup", () => {
           prompter: { ...prompter, confirm },
           options: {
             secretInputMode: "plaintext" as const,
-            onPostWriteHook: (hook) => hooks.set(`${hook.channel}:${hook.accountId}`, hook),
+            onPostWriteHook: (hook: PostWriteHook) =>
+              hooks.set(`${hook.channel}:${hook.accountId}`, hook),
           },
         }));
         if (current !== null) {
@@ -156,7 +157,7 @@ describe("Telegram setup", () => {
       },
       options: {
         secretInputMode: "plaintext" as const,
-        onPostWriteHook: (next) => {
+        onPostWriteHook: (next: PostWriteHook) => {
           hook = next;
         },
       },
@@ -191,7 +192,7 @@ describe("Telegram setup", () => {
         prompter: { ...prompter, confirm: async ({ message }) => message.includes("Keep it?") },
         options: {
           secretInputMode: "plaintext" as const,
-          onPostWriteHook: (next) => {
+          onPostWriteHook: (next: PostWriteHook) => {
             hook = next;
           },
         },
