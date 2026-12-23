@@ -13,7 +13,6 @@ const registry = vi.hoisted(() => ({
   local: vi.fn(),
   skills: vi.fn(),
   officialSkills: vi.fn(),
-  skillDetail: vi.fn(),
   skillStatus: vi.fn(),
 }));
 vi.mock("../../infra/clawhub-plugin-catalog.js", async (importOriginal) => ({
@@ -26,7 +25,6 @@ vi.mock("../../infra/clawhub-skills.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/clawhub-skills.js")>()),
   searchClawHubSkills: registry.skills,
   fetchClawHubSkillCatalog: registry.officialSkills,
-  fetchClawHubSkillDetail: registry.skillDetail,
 }));
 vi.mock("../../skills/discovery/status.js", () => ({
   prepareWorkspaceSkillStatus: async (...args: unknown[]) => ({
@@ -77,7 +75,6 @@ beforeEach(() => {
     .mockResolvedValue({ plugins: [], diagnostics: [], mutationAllowed: true });
   registry.skills.mockReset().mockResolvedValue([]);
   registry.officialSkills.mockReset().mockResolvedValue({ items: [] });
-  registry.skillDetail.mockReset();
   registry.skillStatus.mockReset().mockReturnValue({ skills: [] });
 });
 afterEach(clearRuntimeConfigSnapshot);
@@ -230,7 +227,7 @@ it("offers official matches only, and community ones when nothing official match
   expect(skills.recommendations).toMatchObject([
     { kind: "skill", id: "@someone/whatsapp", official: false, installed: false },
   ]);
-  expect(skills.reply?.text).toBe(
+  expect(skills.reply?.text).toContain(
     "Here you go.\n\nThere is no official plugin or skill for “whatsapp”, but there is a community skill. Review a community package before you install it.",
   );
 
@@ -239,30 +236,70 @@ it("offers official matches only, and community ones when nothing official match
   expect(none.recommendations).toEqual([]);
   expect(none.reply?.text).toContain("No ClawHub plugin or skill match");
 });
-it("shows the exactly named skill, official or community, without searching", async () => {
-  registry.skillDetail.mockResolvedValue({
-    skill: { slug: "calendar", displayName: "Calendar", isOfficial: false },
-    owner: { handle: "someone" },
+it("uses the publisher-qualified package listing for a named official skill and leaves a readable fallback", async () => {
+  const requested: URL[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const url = new URL(requestUrl(input));
+    requested.push(url);
+    return Response.json({
+      package: {
+        family: "skill",
+        name: "x-search",
+        ownerHandle: "jaaneek",
+        displayName: "X Search",
+        isOfficial: true,
+      },
+    });
   });
+  const { reply, recommendations } = await search(
+    { skill: "@Jaaneek/x-search" },
+    undefined,
+    "/workspace",
+  );
+  expect(
+    requested.map((u) => [
+      u.pathname,
+      u.searchParams.get("family"),
+      u.searchParams.get("ownerHandle"),
+    ]),
+  ).toEqual([["/api/v1/packages/x-search", "skill", "jaaneek"]]);
+  expect(recommendations).toMatchObject([
+    { kind: "skill", id: "@jaaneek/x-search", official: true },
+  ]);
+  expect(reply?.text).toContain("@jaaneek/x-search");
+  expect(reply?.text).not.toContain("community");
+});
+
+it("shows the exactly named skill, official or community, without searching", async () => {
+  const lookup = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+    Response.json({
+      package: {
+        family: "skill",
+        name: "calendar",
+        displayName: "Calendar",
+        isOfficial: false,
+        ownerHandle: "someone",
+      },
+    }),
+  );
   const { result, reply, recommendations } = await search(
     { skill: "@someone/calendar" },
     undefined,
     "/workspace",
   );
   expect(registry.officialSkills).not.toHaveBeenCalled();
-  expect(registry.skillDetail).toHaveBeenCalledWith({ slug: "calendar", ownerHandle: "someone" });
+  expect(lookup).toHaveBeenCalledTimes(1);
   expect(registry.skills).not.toHaveBeenCalled();
   expect(registry.plugins).not.toHaveBeenCalled();
   expect(recommendations).toMatchObject([
     { kind: "skill", id: "@someone/calendar", official: false, installed: false },
   ]);
   const note = "Calendar is a community package. Review it before you install it.";
-  expect(reply?.text).toBe(note);
+  expect(reply?.text).toContain(note);
+  expect(reply?.text).toContain("@someone/calendar");
   expectNotice(result, note);
 
-  registry.skillDetail.mockRejectedValue(
-    new ClawHubRequestError({ path: "/detail", status: 404, body: "Skill not found" }),
-  );
+  lookup.mockResolvedValueOnce(new Response("Skill not found", { status: 404 }));
   const missing = await search({ skill: "@someone/calendar" }, undefined, "/workspace");
   expect(missing.recommendations).toEqual([]);
   expect(missing.reply?.text).toContain("No ClawHub skill named “@someone/calendar” was found");
@@ -289,7 +326,8 @@ it("matches an official skill to its exact linked publisher instead of its displ
     message,
     "/workspace",
   );
-  expect(reply?.text).toBe(message);
+  expect(reply?.text).toContain(message);
+  expect(reply?.text).toContain("@verified/calendar");
   expect(recommendations).toMatchObject([
     {
       kind: "skill",

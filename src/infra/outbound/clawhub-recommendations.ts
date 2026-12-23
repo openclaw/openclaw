@@ -19,6 +19,7 @@ import {
 } from "../../shared/clawhub-recommendations.js";
 import { escapeRegExp } from "../../shared/regexp.js";
 import { prepareWorkspaceSkillStatus } from "../../skills/discovery/status.js";
+import { parseRequestedClawHubSkillRef } from "../../skills/lifecycle/clawhub-store.js";
 import {
   ClawHubRequestError,
   resolveClawHubBaseUrl,
@@ -31,7 +32,7 @@ import {
 } from "../clawhub-plugin-catalog.js";
 import {
   fetchClawHubSkillCatalog,
-  fetchClawHubSkillDetail,
+  fetchClawHubSkillListing,
   searchClawHubSkills,
 } from "../clawhub-skills.js";
 
@@ -173,22 +174,14 @@ export async function resolveClawHubRecommendations(
         cards = pluginCards([found[0]], found[1]);
       }
     } else {
-      const [ownerHandle = "", slug = ""] = request.skill.slice(1).split("/");
-      const found = await fetchClawHubSkillDetail({ ...access, slug, ownerHandle }).catch(missing);
-      if (!found) {
+      const { ownerHandle, slug } = parseRequestedClawHubSkillRef(request.skill);
+      const found = await fetchClawHubSkillListing({ ...access, slug, ownerHandle }).catch(missing);
+      if (!found || !ownerHandle) {
         return unavailable;
       }
-      if (found !== "missing" && found.skill) {
+      if (found !== "missing") {
         cards = await skillCards(
-          [
-            {
-              installRef: `@${found.owner?.handle ?? ownerHandle}/${found.skill.slug}`,
-              displayName: found.skill.displayName,
-              summary: found.skill.summary,
-              icon: found.skill.icon,
-              official: found.skill.isOfficial === true,
-            },
-          ],
+          [{ ...found, installRef: `@${ownerHandle}/${slug}`, official: found.official === true }],
           params,
         );
       }
@@ -309,6 +302,9 @@ export async function resolveClawHubRecommendations(
   if (params.delivery === "links" && cards.length > 0) {
     const text = linkClawHubRecommendations(cards, params, notice);
     return { cards: [], text, notice: text };
+  }
+  if (cards[0]?.kind === "skill") {
+    notice = linkClawHubRecommendations(cards, params, notice);
   }
   return {
     cards,

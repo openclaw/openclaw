@@ -10,6 +10,7 @@ import {
   loadFreshManagedPluginMetadata,
   type listManagedPlugins,
 } from "../../plugins/management-service.js";
+import { getOfficialExternalPluginCatalogEntry } from "../../plugins/official-external-plugin-catalog.js";
 import { formatSelectedEntry } from "../../plugins/reload-entry-guidance.js";
 import { resolveReplyRunForCurrentSessionId } from "../../sessions/session-controller.identity.js";
 import { findSessionControllerOperationByRunId } from "../../sessions/session-controller.queries.js";
@@ -118,10 +119,23 @@ function preparePluginArguments(args: unknown) {
     return args;
   }
   const version = readToolStringParam(params, "version");
-  const target =
-    params.source === "clawhub"
-      ? `clawhub:${readToolStringParam(params, "packageName", { required: true })}${version ? `@${version}` : ""}`
-      : readToolStringParam(params, "pluginId", { required: true });
+  const catalogId =
+    params.source === "official"
+      ? readToolStringParam(params, "pluginId", { required: true })
+      : undefined;
+  const target = catalogId
+    ? getOfficialExternalPluginCatalogEntry(catalogId)?.name
+    : `clawhub:${readToolStringParam(params, "packageName", { required: true })}${version ? `@${version}` : ""}`;
+  if (!target) {
+    throw new ToolInputError(
+      `Only the user can install official plugin ${catalogId}. Find that catalog ID on the Plugins page and review the source before installing. Do not guess a package name.`,
+    );
+  }
+  if (params.expectedPluginId !== undefined || params.expectedIntegrity !== undefined) {
+    throw new ToolInputError(
+      `Installing ${target} requires fresh review by the user. A card or version alone cannot enforce the saved runtime identity and artifact integrity checks. Do not offer a replacement or run the install.`,
+    );
+  }
   throw new ToolInputError(
     `Only the user can install ${target}. ` +
       (version

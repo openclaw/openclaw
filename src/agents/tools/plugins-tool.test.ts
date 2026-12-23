@@ -51,7 +51,7 @@ it.each([
     { source: "clawhub", packageName: "@tiny-fish/openclaw-plugin", version: "0.2.0" },
     "clawhub:@tiny-fish/openclaw-plugin@0.2.0",
   ],
-  [{ source: "official", pluginId: "calendar" }, "calendar"],
+  [{ source: "official", pluginId: "diffs" }, "@openclaw/diffs"],
 ])(
   "hands legacy install requests to the user without calling the Gateway: %j",
   async (request, ref) => {
@@ -76,6 +76,20 @@ it.each([
     expect(callGateway).not.toHaveBeenCalled();
   },
 );
+
+it("requires new review rather than dropping the saved identity or integrity checks", async () => {
+  await expect(
+    execute({
+      action: "install",
+      source: "clawhub",
+      packageName: "@tiny-fish/openclaw-plugin",
+      version: "0.2.0",
+      expectedIntegrity: "sha512-fixture",
+      expectedPluginId: "tinyfish",
+    }),
+  ).rejects.toThrow(/requires fresh review.*identity.*integrity/);
+  expect(callGateway).not.toHaveBeenCalled();
+});
 
 it("keeps earlier-publication facts when a later failure exceeds the budget", async () => {
   fail({

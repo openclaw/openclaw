@@ -1058,6 +1058,7 @@ describe("ClawHub chat recommendations", () => {
     ["https://clawhub.ai", undefined, true, true],
     ["https://other.example", undefined, false, true],
     ["https://clawhub.ai", "skills-sh:openclaw/skills/calendar", false, true],
+    ["https://other.example", undefined, false, undefined],
     ["https://other.example", undefined, false, false],
   ] as const)(
     "matches native skill identity (%s, %s, installed %s, official %s) and keeps its agent in the detail link",
@@ -1095,6 +1096,9 @@ describe("ClawHub chat recommendations", () => {
         ).not.toBeNull(),
       );
       expect(Boolean(part(card, "installed"))).toBe(installed);
+      expect(Boolean(card.querySelector(".plugin-official-badge"))).toBe(
+        isOfficial ?? skill.official,
+      );
       expectPublisher(card, skill.name);
       part(card, "listing")!.click();
       expect(context.navigate).toHaveBeenCalledWith("skills", {
