@@ -281,6 +281,7 @@ async function runOnce(rev: "base" | "head", port: number, workDir: string) {
       host.on("message", on);
     });
   let churn: ChildProcess[] = [];
+  let client: Awaited<ReturnType<typeof connectGatewayClient>> | undefined;
   const phases: Record<string, Phase> = {};
   let startupCold: string[] = [];
   let startupRepeat: string[] = [];
@@ -292,7 +293,7 @@ async function runOnce(rev: "base" | "head", port: number, workDir: string) {
     churn = startChurn(fx.home);
     process.env.HOME = fx.home;
     process.env.OPENCLAW_STATE_DIR = path.join(fx.home, ".openclaw");
-    const client = await connectGatewayClient({
+    client = await connectGatewayClient({
       url: `ws://127.0.0.1:${port}`,
       token: fx.token,
       clientDisplayName: "bench-skill-command-paths",
@@ -323,7 +324,7 @@ async function runOnce(rev: "base" | "head", port: number, workDir: string) {
     // The persisted auth-profile override makes chat.startup take the
     // session-catalog path into prepareAgent (unprepared agent catalog).
     const startupSkills = async (): Promise<string[]> => {
-      const res: any = await client.request("chat.startup", {
+      const res: any = await client!.request("chat.startup", {
         sessionKey: "agent:main:main",
       });
       const cmds = res?.metadata?.commands ?? res?.commands ?? [];
@@ -346,14 +347,16 @@ async function runOnce(rev: "base" | "head", port: number, workDir: string) {
       await sleep(1000);
     }
     listCatalog = await phase("move.commands.list", async () => {
-      const res: any = await client.request("commands.list", { agentId: "main" });
+      const res: any = await client!.request("commands.list", { agentId: "main" });
       return (res.commands as any[])
         .filter((c) => c.source === "skill")
         .map((c) => c.name)
         .sort();
     });
-    await disconnectGatewayClient(client);
   } finally {
+    if (client) {
+      await disconnectGatewayClient(client).catch(() => {});
+    }
     churn.forEach((c) => c.kill("SIGKILL"));
     host.kill("SIGTERM");
     await Promise.race([
@@ -394,13 +397,29 @@ async function runOnce(rev: "base" | "head", port: number, workDir: string) {
 const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "oc-bench-skill-paths-"));
 fs.writeFileSync(path.join(workDir, "gateway-host.mts"), HOST_SOURCE);
 fs.writeFileSync(path.join(workDir, "seed-session.mts"), SEED_SOURCE);
-const revertHooks = [applyHook(BASE), applyHook(HEAD)];
+const revertHooks: (() => void)[] = [];
+try {
+  revertHooks.push(applyHook(BASE));
+  revertHooks.push(applyHook(HEAD));
+} catch (err) {
+  revertHooks.forEach((revert) => revert());
+  throw err;
+}
 try {
   const order: ("base" | "head")[] = [];
   for (let i = 0; i < RUNS; i++) {
     order.push(...(i % 2 === 0 ? (["base", "head"] as const) : (["head", "base"] as const)));
   }
-  const results: any[] = fs.existsSync(OUT) ? JSON.parse(fs.readFileSync(OUT, "utf8")).results : [];
+  const workload = { base: BASE, head: HEAD, runs: RUNS, skills: N_SKILLS, order };
+  const results: any[] = fs.existsSync(OUT)
+    ? (() => {
+        const prior = JSON.parse(fs.readFileSync(OUT, "utf8"));
+        if (JSON.stringify(prior.workload) !== JSON.stringify(workload)) {
+          throw new Error(`--out ${OUT} holds results from a different workload; use a fresh file`);
+        }
+        return prior.results;
+      })()
+    : [];
   if (results.length) {
     console.log(`resuming with ${results.length} completed runs`);
   }
@@ -415,7 +434,7 @@ try {
       r = await runOnce(rev, port++, workDir);
     }
     results.push(r);
-    fs.writeFileSync(OUT, JSON.stringify({ order, results }, null, 2));
+    fs.writeFileSync(OUT, JSON.stringify({ workload, order, results }, null, 2));
     console.log(
       `${rev} run done in ${((Date.now() - t0) / 1000).toFixed(1)}s ` +
         `catalog=${r.catalog.startupRepeatCount} ` +
