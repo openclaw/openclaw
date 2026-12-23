@@ -465,7 +465,11 @@ export function resolveProviderRequestFailureCopy(params: {
 
 export type ReplyFallbackAttempt = FallbackAttemptRecord & { authMode?: string };
 
-function renderPeriodicLimitReplyCopy(params: RateLimitResetContext, title: string): string {
+function renderPeriodicLimitReplyCopy(params: RateLimitResetContext & { code?: string }): string {
+  const title =
+    params.code === CLAUDE_FIVE_HOUR_LIMIT_CODE
+      ? "⚠️ Claude Code’s 5-hour limit reached."
+      : "⚠️ Usage limit reached.";
   const reset = params.rateLimitResetAt;
   if (
     reset === undefined ||
@@ -495,59 +499,82 @@ export function renderRateLimitReplyCopy(
     reason?: FailoverReason;
     code?: string;
     attempts?: readonly ReplyFallbackAttempt[];
+    requestedAttempt?: ReplyFallbackAttempt;
     rateLimitRetriesExhausted?: number;
     cooldownExpiry?: number | null;
     sanitizeText?: (text: string) => string;
   },
 ): string {
   const attempts = params.attempts ?? [];
-  const limited = attempts.find(
-    (attempt) =>
-      attempt.reason === "rate_limit" &&
-      (attempt.rateLimitResetAt ?? 0) > (params.nowMs ?? Date.now()) + 60_000,
-  );
+  const requested = params.requestedAttempt;
+  const hints = requested ? [requested] : attempts;
+  const selectedLimit = requested?.reason === "rate_limit" ? requested : undefined;
+  const limited =
+    selectedLimit ??
+    hints.find(
+      (attempt) =>
+        attempt.reason === "rate_limit" &&
+        (attempt.rateLimitResetAt ?? 0) > (params.nowMs ?? Date.now()) + 60_000,
+    );
   if (
     attempts.length === 0 &&
     params.reason === "rate_limit" &&
     params.code === CLAUDE_FIVE_HOUR_LIMIT_CODE
   ) {
-    return renderPeriodicLimitReplyCopy(params, "⚠️ Claude Code’s 5-hour limit reached.");
+    return renderPeriodicLimitReplyCopy(params);
   }
-  const resetCopy = renderRateLimitResetCopy(
-    limited
-      ? { ...params, ...limited, provider: limited.rateLimitProvider ?? limited.provider }
-      : params,
-  );
-  if (resetCopy && !attempts.some((attempt) => attempt.reason === "billing")) {
+  const resetContext = limited
+    ? {
+        ...params,
+        ...limited,
+        provider: limited.rateLimitProvider ?? limited.provider,
+        rateLimitResetAt: limited.rateLimitResetAt,
+      }
+    : params;
+  const resetCopy = renderRateLimitResetCopy(resetContext);
+  const hasBilling = attempts.some((attempt) => attempt.reason === "billing");
+  if (resetCopy && !hasBilling) {
     return resetCopy;
   }
-  const code = params.code ?? attempts.at(-1)?.code;
+  const code = requested ? requested.code : (params.code ?? attempts.at(-1)?.code);
   const codeCopy =
     code === AUTH_PROFILE_COOLDOWN_ERROR_CODE ? undefined : renderFailoverCodeUserCopy(code);
   if (codeCopy) {
     return codeCopy;
   }
-  const providerMessage = params.code === AUTH_PROFILE_COOLDOWN_ERROR_CODE ? "" : params.message;
+  const providerMessage =
+    code === AUTH_PROFILE_COOLDOWN_ERROR_CODE ? "" : (requested?.error ?? params.message);
   if (params.reason === "rate_limit") {
-    const promptSizeCopy = renderProviderPromptSizeLimitCopy(params.message);
+    const promptSizeCopy = renderProviderPromptSizeLimitCopy(providerMessage);
     if (promptSizeCopy) {
       return promptSizeCopy;
     }
   }
+  const finalRetries = attempts.at(-1)?.rateLimitRetriesExhausted;
   const exhaustion =
-    params.reason === "rate_limit" && !attempts.some((attempt) => attempt.reason === "billing")
+    params.reason === "rate_limit" && !hasBilling
       ? renderRateLimitRetryExhaustion(
-          attempts.length
-            ? attempts.at(-1)?.rateLimitRetriesExhausted
-            : params.rateLimitRetriesExhausted,
-          attempts.length > 1,
+          finalRetries ??
+            (attempts.length
+              ? selectedLimit?.rateLimitRetriesExhausted
+              : params.rateLimitRetriesExhausted),
+          finalRetries !== undefined && attempts.length > 1,
         )
       : undefined;
   if (exhaustion) {
     return exhaustion;
   }
+  if (
+    selectedLimit &&
+    !hasBilling &&
+    (selectedLimit.rateLimitResetAt !== undefined ||
+      selectedLimit.code === CLAUDE_FIVE_HOUR_LIMIT_CODE ||
+      readStandaloneClaudeLimitReset(selectedLimit.error ?? ""))
+  ) {
+    return renderPeriodicLimitReplyCopy(resetContext);
+  }
   const { reason: directReason, provider: directProvider, sanitizeText } = params;
-  const usageAttempt = attempts.find(
+  const usageAttempt = hints.find(
     (candidate) =>
       candidate.provider === "openai" &&
       candidate.reason === "rate_limit" &&
@@ -572,12 +599,12 @@ export function renderRateLimitReplyCopy(
     }
   }
 
-  if (attempts.some((attempt) => attempt.reason === "billing") || params.reason === "billing") {
+  if (hasBilling || params.reason === "billing") {
     return renderBillingReplyCopy({ ...params, rawError: params.message });
   }
   if (attempts.length === 0) {
     if (params.reason === "rate_limit" && readStandaloneClaudeLimitReset(providerMessage)) {
-      return renderPeriodicLimitReplyCopy(params, "⚠️ Usage limit reached.");
+      return renderPeriodicLimitReplyCopy(params);
     }
     if (params.reason === "rate_limit" && isPeriodicUsageLimitErrorMessage(providerMessage)) {
       const copy = renderSanitizedUserFacingText(
@@ -588,11 +615,12 @@ export function renderRateLimitReplyCopy(
     }
     return RATE_LIMIT_ERROR_USER_MESSAGE;
   }
-  for (const attempt of attempts) {
+  for (const attempt of hints) {
     if (
       attempt.reason !== "rate_limit" ||
       attempt.code === AUTH_PROFILE_COOLDOWN_ERROR_CODE ||
-      !attempt.error
+      !attempt.error ||
+      readStandaloneClaudeLimitReset(attempt.error)
     ) {
       continue;
     }

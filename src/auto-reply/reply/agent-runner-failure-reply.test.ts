@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { AgentRunTerminalNoticeError } from "../../agents/agent-run-terminal-notice-error.js";
 import { createCliExitFailoverError } from "../../agents/cli-runner/exit-error.js";
 import { coerceToFailoverError, FailoverError } from "../../agents/failover-error.js";
@@ -450,6 +450,91 @@ const fallbackSummary = (requested: FallbackAttempt, order: "requested-first" | 
   throw new Error("expected a fallback summary");
 };
 const modelNotFound = expect.stringContaining("This model was not found");
+
+const weeklyReset = Date.parse("2026-12-23T20:00:00Z");
+const shortResetCopy = "Try again at 8:00 PM UTC";
+const noResetCopy = "Choose another model or try again later";
+it.each([
+  ["short", { rateLimitResetAt: weeklyReset }, {}, shortResetCopy],
+  ["no prose", { rateLimitResetAt: weeklyReset, error: "Limited" }, {}, shortResetCopy],
+  ["long", { rateLimitResetAt: weeklyReset + 150_000 }, {}, "in 3 minutes"],
+  ["unknown", {}, { reason: "rate_limit" }, noResetCopy],
+  [
+    "expired",
+    {
+      rateLimitResetAt: weeklyReset - 60_000,
+      error: "You've hit your weekly limit · resets 1pm (America[path]",
+    },
+    {},
+    noResetCopy,
+  ],
+  ["billing", { rateLimitResetAt: weeklyReset }, { reason: "billing" }, "billing"],
+  [
+    "requested exhaustion",
+    { rateLimitResetAt: weeklyReset, rateLimitRetriesExhausted: 0 },
+    {},
+    "Automatic rate-limit recovery is disabled for this session",
+  ],
+  [
+    "backup exhaustion",
+    { rateLimitResetAt: weeklyReset },
+    { rateLimitRetriesExhausted: 2 },
+    "Rate-limit recovery stopped on the final model after 2 automatic retries",
+  ],
+  [
+    "backup code",
+    { rateLimitResetAt: weeklyReset },
+    { code: "selected_auth_profile_unavailable" },
+    shortResetCopy,
+  ],
+] as const)(
+  "renders only the requested periodic limit's recorded reset after fallbacks: %s",
+  (scenario, limit, backupFields, expected) => {
+    const now = weeklyReset - 30_000;
+    using clock = vi.spyOn(Date, "now");
+    clock.mockReturnValue(now);
+    const requested = { provider: "anthropic", model: "fixture" };
+    const selected = {
+      ...requested,
+      rateLimitProvider: "claude-cli",
+      reason: "rate_limit" as const,
+      error: "You've hit your weekly limit · resets 1pm (America/Los_Angeles)",
+      ...limit,
+    };
+    const backup = {
+      provider: "backup",
+      model: "another",
+      reason: "overloaded" as const,
+      rateLimitResetAt: now + 7_200_000,
+      ...backupFields,
+    };
+    const error = new FailoverError("All models failed", {
+      ...backup,
+      requested,
+      attempts: [
+        ...(scenario === "unknown" || scenario === "long"
+          ? [{ ...selected, rateLimitResetAt: now + 3_600_000 }]
+          : []),
+        selected,
+        backup,
+      ],
+    });
+    const payload = buildKnownAgentRunFailureReplyPayload({
+      err: error,
+      sessionCtx: directContext,
+      resolvedVerboseLevel: "off",
+      config: { ui: { prefs: { locale: "en-US" } }, agents: { defaults: { userTimezone: "UTC" } } },
+    });
+    expect(payload?.text).toContain(expected);
+    expect(payload?.text).not.toMatch(/America|\[path\]|1pm|in 1 hour|in 2 hours/u);
+    if (scenario === "unknown") {
+      expect(
+        resolveReplyFailoverFacts(error, error.message).requestedAttemptObservation
+          ?.rateLimitResetAt,
+      ).toBeUndefined();
+    }
+  },
+);
 
 it.each(["claude-cli", "anthropic"])(
   "attributes the requested limit to the executing %s route after fallbacks fail",

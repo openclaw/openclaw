@@ -73,10 +73,10 @@ export function resolveReplyFailoverFacts(
   const providerDeadline = reason === "rate_limit" || reason === "overloaded";
   const nowMs = Date.now();
   const retryAfterMs =
-    providerDeadline && described.rateLimitResetAt === undefined
-      ? route
-        ? resolveRetryAfterMs(routeError, nowMs)
-        : resolveRetryAfterMs(rawError, nowMs, error)
+    providerDeadline &&
+    !(reason === "rate_limit" && failover?.attempts?.length) &&
+    described.rateLimitResetAt === undefined
+      ? resolveRetryAfterMs(route ? routeError : rawError, nowMs, route ? undefined : error)
       : undefined;
   const rateLimitResetAt = asDateTimestampMs(
     described.rateLimitResetAt ??
@@ -91,6 +91,7 @@ export function resolveReplyFailoverFacts(
   return {
     rateLimitResetAt,
     specificProviderAccessFailure,
+    requestedAttempt: route,
     requestedAttemptObservation: route && {
       provider,
       model: route.model,

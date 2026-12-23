@@ -36,7 +36,7 @@ export function ChatRunFailureNotice(props: {
   files?: string;
   repeatCount?: number;
   actions: readonly ChatRunFailureAction[];
-  waiting?: { resetAt: number; time: string; title: string; cancel: () => void };
+  waiting?: { resetAt: number; time: string; dated: boolean; title: string; cancel: () => void };
   onFocusComposer?: () => void;
 }) {
   const isCard = () => Boolean(props.card || props.description);
@@ -53,7 +53,7 @@ export function ChatRunFailureNotice(props: {
               <Show when={waiting()}>
                 {(wait) => (
                   <Show
-                    when={wait().resetAt - readVisibleTime(1_000) <= 60_000}
+                    when={!wait().dated && wait().resetAt - readVisibleTime(1_000) <= 60_000}
                     fallback={t("chat.recovery.tryingAt", { time: wait().time })}
                   >
                     <ChatRetryStatus retryAt={wait().resetAt} />

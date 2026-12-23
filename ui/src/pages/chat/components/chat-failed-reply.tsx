@@ -77,18 +77,47 @@ function RunFailure(props: ChatNoticeProps) {
       deadline > readVisibleTime(1_000)
     );
   });
-  const retryTime = createMemo(() =>
-    new Date(resetAt() ?? 0).toLocaleTimeString(getLocale(), {
-      hour: "numeric",
-      minute: "2-digit",
-    }),
-  );
+  const retryDay = createMemo(() => {
+    const deadline = resetAt();
+    if (deadline === undefined || !resetPending()) {
+      return undefined;
+    }
+    const today = new Date(readVisibleTime(1_000));
+    const reset = new Date(deadline);
+    return reset.toDateString() === today.toDateString()
+      ? undefined
+      : reset.getFullYear() === today.getFullYear()
+        ? "day"
+        : "year";
+  });
+  const retryTime = createMemo(() => {
+    const day = retryDay();
+    const reset = new Date(resetAt() ?? 0);
+    const locale = getLocale();
+    const time = reset.toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" });
+    if (!day) {
+      return time;
+    }
+    const date = reset.toLocaleDateString(locale, {
+      weekday: "short",
+      month: "short",
+      day: "numeric",
+      year: day === "year" ? "numeric" : undefined,
+    });
+    return `${time} (${date})`;
+  });
   const retryDate = createMemo(() => new Date(resetAt() ?? 0).toLocaleString(getLocale()));
   const waiting = () => {
     const timer = activeRecovery()?.retryTimer;
     const deadline = resetAt();
     return timer?.runId === failure().runId && deadline !== undefined
-      ? { resetAt: deadline, time: retryTime(), title: retryDate(), cancel: timer.cancel }
+      ? {
+          resetAt: deadline,
+          time: retryTime(),
+          dated: Boolean(retryDay()),
+          title: retryDate(),
+          cancel: timer.cancel,
+        }
       : undefined;
   };
   const modelsAction = createMemo(() => {
