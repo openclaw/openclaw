@@ -280,9 +280,10 @@ Older OpenClaw releases used a copy-and-swap work tree under
 releases do not create those work trees and refuse to replay them automatically:
 Gateway startup, public `openclaw doctor` entry points, and `openclaw update`
 candidate preflight inspect the selected state root at admission and exit with a
-`HOLD:` refusal before opening, repairing, or renaming any database. Unrelated
-CLI commands and legacy failed-trial launcher rollback paths are outside this
-forward-replay fence.
+`HOLD:` refusal before opening, repairing, or renaming any database. The release
+launcher also refuses to start the Gateway, roll back a failed trial, or finish
+an interrupted release switch. Other CLI commands stay available, including
+`openclaw gateway stop` and `openclaw backup restore`.
 
 Follow this offline procedure when that hold triggers:
 

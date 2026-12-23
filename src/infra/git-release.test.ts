@@ -448,6 +448,39 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
       expect(await fs.readFile(trialPath, "utf8")).toBe(trialBefore);
     });
 
+    it("runs offline recovery commands while a historical plan is held", async () => {
+      const { stateDir, prefix } = await setup();
+      const good = await release(prefix, "1.0.0", "");
+      await fs.writeFile(
+        path.join(good, "dist", "entry.js"),
+        "console.log(`ENTRY ${process.argv.slice(2).join(' ')}`);\n",
+      );
+      await publishGitRelease({ prefix, releaseRoot: good, trial: true });
+      const next = await release(prefix, "2.0.0", 'throw new Error("boot");\n');
+      await publishGitRelease({ prefix, releaseRoot: next, trial: true, pending: true });
+      const plan = path.join(stateDir, ".upgrade-2.0.0-hold", "plan.json");
+      await fs.mkdir(path.dirname(plan), { recursive: true });
+      await fs.writeFile(plan, JSON.stringify({ appVersion: "2.0.0", ops: [] }));
+      const trialPath = path.join(prefix, "releases", GIT_RELEASE_TRIAL);
+      const trialBefore = await fs.readFile(trialPath, "utf8");
+
+      for (const args of [
+        ["backup", "restore", "archive.tar.gz", "--target", "fresh"],
+        ["gateway", "stop"],
+      ]) {
+        const res = spawnSync(
+          process.execPath,
+          [path.join(prefix, "openclaw-launcher.mjs"), ...args],
+          { encoding: "utf8" },
+        );
+        expect(res.stderr).toBe("");
+        expect(res.stdout).toContain(`ENTRY ${args.join(" ")}`);
+        expect(res.status).toBe(0);
+      }
+      expect(await fs.readFile(plan, "utf8")).toContain("2.0.0");
+      expect(await fs.readFile(trialPath, "utf8")).toBe(trialBefore);
+    });
+
     it("resumes an interrupted rollback before the link moves", async () => {
       const { stateDir, prefix } = await setup();
       await publishFailingTrial(prefix, true);

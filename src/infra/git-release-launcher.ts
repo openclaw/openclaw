@@ -89,7 +89,10 @@ function linked(target) {
   return path.resolve(path.dirname(slot), target);
 }
 
-const startupHistoricalHold = inspectPendingHistoricalUpgradePlanHoldLauncher(path.dirname(prefix));
+const startupHistoricalHold =
+  gatewayRun || !fs.lstatSync(slot, { throwIfNoEntry: false })
+    ? inspectPendingHistoricalUpgradePlanHoldLauncher(path.dirname(prefix))
+    : undefined;
 if (startupHistoricalHold) {
   console.error(startupHistoricalHold);
   process.exit(1);

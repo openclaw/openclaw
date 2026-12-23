@@ -412,6 +412,46 @@ describe("resident update launcher", () => {
     expect(await readTrial(prefix)).toEqual(trialBefore);
   });
 
+  it.each([
+    ["backup", "restore", "archive.tar.gz", "--target", "fresh"],
+    ["gateway", "stop"],
+  ])("runs %s %s while a historical plan is held", async (...args) => {
+    const { state, prefix, launcher } = await fixture("process.exit(78);");
+    const plan = path.join(state, ".upgrade-new-build-hold", "plan.json");
+    await fs.mkdir(path.dirname(plan));
+    await fs.writeFile(plan, JSON.stringify({ appVersion: "2026.11.10", ops: [] }));
+    const trialBefore = await pending(prefix);
+
+    const run = start(launcher, args);
+    const [code] = await once(run.child, "close");
+
+    expect(run.stderr()).toBe("");
+    expect(run.stdout()).toContain(`ENTRY ${JSON.stringify(args)}`);
+    expect(code).toBe(0);
+    expect(await fs.readFile(plan, "utf8")).toContain("2026.11.10");
+    expect(await readTrial(prefix)).toEqual(trialBefore);
+  });
+
+  it("refuses to finish an interrupted release switch while a historical plan is held", async () => {
+    const { state, prefix, launcher } = await fixture("process.exit(78);");
+    const work = path.join(state, ".upgrade-new-build-hold");
+    await fs.mkdir(work);
+    await fs.writeFile(
+      path.join(work, "plan.json"),
+      JSON.stringify({ appVersion: "2026.11.10", ops: [] }),
+    );
+    const waiting = path.join(prefix, ".openclaw.release-link-1-1");
+    await fs.rename(path.join(prefix, "openclaw"), waiting);
+
+    const run = start(launcher, ["status"]);
+    const [code] = await once(run.child, "close");
+
+    expect(code).toBe(1);
+    expect(run.stderr()).toMatch(/HOLD:.*2026\.11\.10/u);
+    expect(run.stdout()).not.toContain("ENTRY");
+    expect((await fs.lstat(waiting)).isSymbolicLink()).toBe(true);
+  });
+
   it("replays a manifest restore after an image rename was already completed", async () => {
     const { state, prefix, launcher } = await fixture("process.exit(78);");
     const first = path.join(state, "first");

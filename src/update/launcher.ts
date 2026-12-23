@@ -142,7 +142,9 @@ function startRule(trial) {
 }
 
 if (!gatewayRun) {
-  const historicalHold = inspectPendingHistoricalUpgradePlanHoldLauncher(path.dirname(prefix));
+  const historicalHold = fs.lstatSync(slot, { throwIfNoEntry: false })
+    ? undefined
+    : inspectPendingHistoricalUpgradePlanHoldLauncher(path.dirname(prefix));
   if (historicalHold) {
     console.error(historicalHold);
     process.exit(1);
