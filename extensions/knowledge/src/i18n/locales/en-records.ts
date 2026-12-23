@@ -1,4 +1,3 @@
-/** English Knowledge copy for browsing, records and recent activity; merged by `en.ts`. */
 export default {
   browse: {
     types: {
@@ -61,7 +60,6 @@ export default {
     deadline: "Deadline",
     noDeadline: "No deadline recorded",
     source: "Source",
-    sessionUnknown: "Session not recorded",
     sourceUnknown: "Source page not recorded",
     origin: "Origin",
     saved: "Saved",
@@ -89,7 +87,7 @@ export default {
     premiseExcerpt: "Premise · excerpt",
     excerpt: "Excerpt",
     truncated: "Truncated",
-    unverified: "The retained file or cited location couldn’t be verified.",
+    unverified: "OpenClaw couldn’t verify the saved file or the cited passage.",
     showFull: "Show full excerpt",
     noPreview: "No text preview available. Open the original file to inspect this source.",
     retainedInFull: "Excerpt · Original retained in full.",
@@ -163,7 +161,7 @@ export default {
     },
     meetingEvent: "meeting event",
     attendanceMeta: "{count} attendance connections · each with its own attribution",
-    personUnavailable: "Person unavailable",
+    personUnavailable: "Attendee name not shown",
     attended: "{names} attended",
     attendedMore: "{names} and {count} more attended",
     loadMore: "Load {count} more from this source",
@@ -191,7 +189,7 @@ export default {
   record: {
     unavailable: "Record unavailable",
     unavailableBody:
-      "This record can’t be opened in the current scope. No matching record was selected arbitrarily.",
+      "This record isn’t available in the store you’re viewing. Choose Recent or Browse to find another record.",
     aliases: "Also called",
     back: "← Knowledge",
     backLabel: "Back to Knowledge",
@@ -239,8 +237,6 @@ export default {
     connections: "Connections",
     connectionsMoved: "Connections now appear on",
     connectionsMovedUnknown: "Connections now appear on the page this was merged into.",
-    learnedIn: "Learned in",
-    sessionUnknown: "Session not recorded.",
     passage: "{count} cited passage",
     passages: "{count} cited passages",
     downloadFromClaim: "Download this file from the claim that cites it.",

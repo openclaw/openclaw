@@ -1,20 +1,31 @@
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
 import { setImmediate as nextMacrotask } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import * as activity from "../agents/media-generation-activity.js";
+import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { resetGeneratedMediaTaskActivityForTests } from "../agents/media-generation-activity.test-support.js";
 import * as background from "../agents/tools/media-generate-background-shared.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import * as messageRuntime from "../channels/message/runtime.js";
+import type { ChannelOutboundAdapter } from "../channels/plugins/types.public.js";
 import { captureRuntimeConfigAsyncReader } from "../config/io.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { loadTranscriptEvents, replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { rotateAgentEventLifecycleGeneration } from "../infra/agent-events.js";
+import { deliverOutboundPayloads } from "../infra/outbound/deliver.js";
+import { drainPendingDeliveriesCore } from "../infra/outbound/delivery-queue-recovery.js";
+import { loadUnfinishedDelivery } from "../infra/outbound/delivery-queue-storage.js";
 import { drainPendingSessionDelivery } from "../infra/session-delivery-queue-recovery.js";
 import * as queue from "../infra/session-delivery-queue-storage.js";
+import { SessionDeliveryAcknowledgementFinalizeError } from "../infra/session-delivery-queue.records.js";
+import { ensureGlobalHookRunner, resetGlobalHookRunner } from "../plugins/hook-runner-global.js";
+import type { PluginHookHandlerMap } from "../plugins/hook-types.js";
+import { addTestHook } from "../plugins/hooks.test-helpers.js";
+import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { beginSessionEffect } from "../sessions/session-controller.lifecycle.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
+import { createOutboundTestPlugin, createTestRegistry } from "../test-utils/channel-plugins.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
@@ -25,12 +36,13 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   resetGeneratedMediaTaskActivityForTests();
+  resetGlobalHookRunner();
 });
 
 async function withMediaSession(
   run: (fixture: Awaited<ReturnType<typeof createMediaFixture>>) => Promise<void>,
   channel: "discord" | "webchat" = "discord",
-  options: { originatingTurn?: boolean } = {},
+  options: { originatingTurn?: boolean; accountId?: string } = {},
 ) {
   await withOpenClawTestState({ prefix: "media-queue-binding-" }, async (state) => {
     const fixture = await createMediaFixture(state, channel, options);
@@ -45,7 +57,7 @@ async function withMediaSession(
 async function createMediaFixture(
   state: OpenClawTestState,
   channel: "discord" | "webchat",
-  options: { originatingTurn?: boolean },
+  options: { originatingTurn?: boolean; accountId?: string },
 ) {
   const config = { agents: { ownership: "explicit" as const, entries: { main: {} } } };
   await state.writeConfig(config);
@@ -67,7 +79,6 @@ async function createMediaFixture(
       identities: [scope.sessionKey, "original-requester"],
       assertAllowed: () => {},
     });
-  // The tool runs inside the turn that requested it.
   const originatingTurn = options.originatingTurn ? await acquire() : undefined;
   const lifecycle = background.createMediaGenerationTaskLifecycle("image");
   const handle = await lifecycle.createTaskRun({
@@ -77,7 +88,7 @@ async function createMediaFixture(
     requesterOrigin:
       channel === "webchat"
         ? { channel: "webchat" }
-        : { channel: "discord", to: "channel:media-binding" },
+        : { channel: "discord", to: "channel:media-binding", accountId: options.accountId },
   });
   assert(handle, "Expected admitted media operation");
   const mediaPath = state.statePath("media", "lighthouse.png");
@@ -99,13 +110,6 @@ async function createMediaFixture(
     });
   const drain = drainOnce;
   const attachments = [{ type: "image" as const, path: mediaPath, mimeType: "image/png" }];
-  const generate = () => ({
-    provider: "synthetic",
-    model: "fixture",
-    count: 1,
-    wakeResult: "generated lighthouse",
-    attachments,
-  });
   const wake = () =>
     lifecycle.wakeTaskCompletion({
       handle,
@@ -114,19 +118,6 @@ async function createMediaFixture(
       result: "generated lighthouse",
       attachments,
     });
-  const schedule = (run = async () => generate(), onWakeFailure = vi.fn()) => {
-    const scheduled: Array<() => Promise<void>> = [];
-    background.scheduleMediaGenerationTaskCompletion({
-      lifecycle,
-      handle,
-      scheduleBackgroundWork: (work) => scheduled.push(work),
-      progressSummary: "Generating image",
-      toolName: "image_generate",
-      onWakeFailure,
-      run,
-    });
-    return scheduled[0]!;
-  };
   return {
     state,
     dispose: () => {
@@ -137,23 +128,202 @@ async function createMediaFixture(
     binding,
     original,
     config,
-    mediaPath,
     queueContext,
+    mediaPath,
+    log,
     send,
     systemWake,
     drain,
-    generate,
     wake,
-    schedule,
     acquire,
     originatingTurn,
-    events: () => loadTranscriptEvents({ ...scope, sessionId: "original-requester" }),
     pending: () => queue.loadPendingSessionDeliveries(queueContext),
-    operation: () => activity.findMediaGenerationOperation(handle.runId),
   };
 }
 
 describe("original requester media handoff", () => {
+  it.each(["rewrite", "cancel", "empty", "no-hook", "legacy", "platform-ack-loss"] as const)(
+    "prepares queued generated images before the adapter: %s",
+    (mode) =>
+      withMediaSession(
+        async ({
+          state,
+          scope,
+          config,
+          queueContext,
+          mediaPath,
+          log,
+          wake,
+          pending,
+          drain,
+          send,
+        }) => {
+          send.mockRestore();
+          const originalImage = createSolidPngBuffer(1, 1, { r: 255, g: 255, b: 255 });
+          const preparedImage = createSolidPngBuffer(1, 1, { r: 0, g: 0, b: 0 });
+          const replacementPath = state.statePath("media", "prepared.png");
+          await fs.mkdir(state.statePath("media"), { recursive: true });
+          await fs.writeFile(mediaPath, originalImage);
+          await fs.writeFile(replacementPath, preparedImage);
+          const delivered: Array<{ to: string; text: string; image: Buffer }> = [];
+          const sendMedia: NonNullable<ChannelOutboundAdapter["sendMedia"]> = async ({
+            to,
+            text,
+            mediaUrl,
+            onPlatformSendDispatch,
+          }) => {
+            assert(mediaUrl, "Expected an image at the adapter");
+            const image = await fs.readFile(mediaUrl);
+            await onPlatformSendDispatch?.();
+            delivered.push({ to, text, image });
+            if (mode === "platform-ack-loss") {
+              throw Object.assign(new Error("socket reset after image acceptance"), {
+                code: "ECONNRESET",
+              });
+            }
+            return { channel: "discord", messageId: "prepared-image" };
+          };
+          const sendText = vi.fn<NonNullable<ChannelOutboundAdapter["sendText"]>>();
+          const plugin = createOutboundTestPlugin({
+            id: "discord",
+            outbound: { deliveryMode: "direct", sendText, sendMedia },
+          });
+          const registry = createTestRegistry([{ pluginId: plugin.id, plugin, source: "test" }]);
+          const hook = vi.fn<PluginHookHandlerMap["reply_payload_sending"]>((event) => {
+            if (mode === "cancel") {
+              return { cancel: true };
+            }
+            if (mode === "empty") {
+              return { payload: {} };
+            }
+            return {
+              payload: {
+                ...event.payload,
+                text: "Prepared image",
+                mediaUrls: [replacementPath],
+              },
+            };
+          });
+          if (mode !== "no-hook") {
+            addTestHook({
+              registry,
+              pluginId: plugin.id,
+              hookName: "reply_payload_sending",
+              handler: hook,
+            });
+          }
+          ensureGlobalHookRunner();
+          await withPluginRuntimeRegistryScope(registry, async () => {
+            if (mode === "legacy") {
+              await queue.enqueueClaimedSessionDelivery(
+                {
+                  kind: "agentTurn",
+                  sessionKey: scope.sessionKey,
+                  messageId: "legacy-generated-image",
+                  route: {
+                    channel: "discord",
+                    to: "channel:media-binding",
+                    accountId: "images",
+                    chatType: "channel",
+                  },
+                  inputProvenance: {
+                    kind: "inter_session",
+                    sourceChannel: "internal",
+                    sourceTool: "image_generate",
+                  },
+                  sourceReplyDeliveryMode: "automatic",
+                  expectedMediaUrls: [mediaPath],
+                  suppressTextDelivery: true,
+                },
+                0,
+                queueContext,
+              );
+            } else {
+              expect(await wake()).toEqual({ status: "queued" });
+            }
+            const [entry] = await pending();
+            assert(entry, "Expected queued media completion");
+            if (mode === "legacy") {
+              expect(entry).not.toHaveProperty("requesterBinding");
+            }
+            if (mode === "rewrite") {
+              vi.spyOn(queue, "markSessionDeliverySettlement").mockRejectedValueOnce(
+                new SessionDeliveryAcknowledgementFinalizeError(entry.id),
+              );
+            }
+            await drain(entry.id);
+            const expectedDeliveries =
+              mode === "cancel" || mode === "empty"
+                ? []
+                : [
+                    {
+                      to: "channel:media-binding",
+                      text: mode === "no-hook" ? "" : "Prepared image",
+                      image: mode === "no-hook" ? originalImage : preparedImage,
+                    },
+                  ];
+            expect(delivered).toEqual(expectedDeliveries);
+            expect(sendText).not.toHaveBeenCalled();
+            if (mode !== "no-hook") {
+              expect(hook).toHaveBeenCalledWith(
+                expect.objectContaining({
+                  kind: "final",
+                  channel: "discord",
+                  sessionKey: scope.sessionKey,
+                  payload: expect.objectContaining({ mediaUrls: [mediaPath] }),
+                }),
+                expect.objectContaining({
+                  channelId: "discord",
+                  accountId: "images",
+                  conversationId: "channel:media-binding",
+                  sessionKey: scope.sessionKey,
+                }),
+              );
+            }
+            if (mode === "rewrite" || mode === "platform-ack-loss") {
+              expect(await pending()).toMatchObject([
+                { id: entry.id, deliveryStartedAt: expect.any(Number) },
+              ]);
+              await drain(entry.id);
+            }
+            if (mode === "platform-ack-loss") {
+              const deliveryIntentId = `generated-media-delivery:v1:${entry.id}`;
+              const outboundContext = { stateDir: state.stateDir, workerContext: queueContext };
+              expect(
+                await loadUnfinishedDelivery(deliveryIntentId, state.stateDir, outboundContext),
+              ).toMatchObject({ recoveryState: "unknown_after_send" });
+              await drainPendingDeliveriesCore(
+                {
+                  cfg: config,
+                  deliver: deliverOutboundPayloads,
+                  stateDir: state.stateDir,
+                  log,
+                  drainKey: "generated-image-ack-loss",
+                  logLabel: "generated image recovery",
+                  selectEntry: (outbound) => ({
+                    match: outbound.id === deliveryIntentId,
+                    bypassBackoff: true,
+                  }),
+                },
+                undefined,
+                outboundContext,
+              );
+              expect(
+                await loadUnfinishedDelivery(deliveryIntentId, state.stateDir, outboundContext),
+              ).toBeNull();
+              await drain(entry.id);
+            }
+            expect(await pending()).toEqual([]);
+            await drain(entry.id);
+            expect(delivered).toEqual(expectedDeliveries);
+            expect(hook).toHaveBeenCalledTimes(mode === "no-hook" ? 0 : 1);
+          });
+        },
+        "discord",
+        { accountId: "images" },
+      ),
+  );
+
   it.each([
     "current",
     "replaced-after",
@@ -213,12 +383,10 @@ describe("original requester media handoff", () => {
         await drain(entry.id);
         expect(await queue.loadPendingSessionDeliveries(queueContext)).toEqual([]);
         if (change === "current") {
-          // Outbound custody carries the requester so a replay cannot outlive it.
           expect(send.mock.calls[0]?.[3]).toEqual(chatRef(fixture.binding));
         }
       }
       const deliveryCount = change === "current" ? 1 : 0;
-      // A retired requester never receives the media.
       expect(send).toHaveBeenCalledTimes(deliveryCount);
       expect(systemWake).not.toHaveBeenCalled();
       expect(await loadTranscriptEvents({ ...scope, sessionId: "replacement-requester" })).toEqual(

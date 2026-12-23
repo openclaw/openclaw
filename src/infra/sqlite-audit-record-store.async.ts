@@ -66,7 +66,6 @@ export function createSqliteAuditRecordReader<T>(
   };
 }
 
-/** Capture one physical audit store before preparation or worker admission yields. */
 export function createSqliteAuditRecordWriter<T>(
   options: Pick<OpenClawStateDatabaseOptions, "path" | "env"> & {
     scope: string;

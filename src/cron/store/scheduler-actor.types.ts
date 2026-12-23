@@ -10,12 +10,11 @@ import type {
 import type { CronRunRecoveryOutcome } from "./run-recovery.types.js";
 
 export type CronScheduleMaintenanceOptions = {
-  /** Recheck user-zone windows on config publication; null selects the host fallback. */
   activeHoursUserTimezone?: string | null;
+  previousActiveHoursUserTimezone?: string | null;
   recomputeExpired?: boolean;
   nowMs?: number;
   repairFutureCronNextRunAtMs?: boolean;
-  /** Manual force runs retain the disabled job's pending schedule. */
   preserveDisabledJobId?: string;
   skipScheduleErrorHandling?: boolean;
 };
@@ -23,11 +22,8 @@ export type CronScheduleMaintenanceOptions = {
 export type CronSchedulerConfig = {
   cronEnabled: boolean;
   preparingAgentIds?: string[];
-  /** See `cron.drainQueue`. */
   busyConversationJobIds?: string[];
-  /** See `cron.drainQueue`. */
   memoryAllowsExtraRun?: boolean;
-  /** See `cron.drainQueue`. */
   providerBackoff?: CronProviderBackoffSnapshot;
   cronConfig?: CronConfig;
   userTimezone?: string;
@@ -36,9 +32,7 @@ export type CronSchedulerConfig = {
   maxMissedJobsPerRestart?: number;
   missedJobStaggerMs?: number;
   startupDeferredMissedAgentJobDelayMs?: number;
-  /** The Gateway process that owns this scheduler; see `cron.drainQueue`. */
   hostProcessId?: string;
-  /** Plugin instances that can serve command schedules; see `cron.drainQueue`. */
   pluginCommandHosts?: PluginCommandScheduleHost[];
 };
 
@@ -51,6 +45,7 @@ export type CronSchedulerResult = CronRunQueueOperations["cron.requestRuns"]["ou
     notifications: CronNotificationIntent[];
     logs: CronRunRecoveryOutcome["logs"];
     nextWakeAtMs?: number;
+    canReleaseLease?: true;
   };
 
 type CronSchedulerCommand = {
@@ -58,7 +53,7 @@ type CronSchedulerCommand = {
   channelName?: string;
   paused?: boolean;
   nowMs?: number;
-  monotonicMs?: number;
+  monotonicMs: number;
   requests?: CronRunRequestContext[];
   snapshot?: CronSchedulerSnapshot;
 };
@@ -70,7 +65,6 @@ export type CronSchedulerOperations = {
       snapshot: CronSchedulerSnapshot;
       skipJobIds?: string[];
       deferAgentWork?: boolean;
-      /** Slots due at or after this process went live are late, not downtime catch-up. */
       liveSinceMs?: number;
     };
     output: CronSchedulerResult;
@@ -79,6 +73,7 @@ export type CronSchedulerOperations = {
   "cron.schedulerRefresh": {
     input: CronSchedulerCommand & {
       options?: CronScheduleMaintenanceOptions;
+      subscribe?: boolean;
     };
     output: CronSchedulerResult;
   };

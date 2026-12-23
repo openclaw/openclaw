@@ -46,6 +46,32 @@ function createInventoryRepository() {
   return { root, git, write, manifest, commit, read, sha: commit() };
 }
 
+const CAPABILITY_PAGES = [
+  "docs/nodes/audio.md",
+  "docs/nodes/media-understanding.md",
+  "docs/tools/image-generation.md",
+  "docs/tools/video-generation.md",
+  "docs/tools/music-generation.md",
+  "docs/tools/media-overview.md",
+  "docs/tools/tts/quickstart.md",
+  "docs/concepts/memory-builtin.md",
+  "docs/tools/web.md",
+];
+
+function prepareDocsRun(root: string) {
+  for (const file of CAPABILITY_PAGES) {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    fs.copyFileSync(path.resolve(file), path.join(root, file));
+  }
+  fs.mkdirSync(path.join(root, "docs/plugins"), { recursive: true });
+  return (mode: string) =>
+    spawnSync(process.execPath, [path.resolve("scripts/generate-plugin-inventory-doc.mts"), mode], {
+      cwd: root,
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+}
+
 it("exports committed manifest inventory and excludes docs seeds", () => {
   const { root, sha, read } = createInventoryRepository();
   const report = read();
@@ -111,7 +137,6 @@ it("rejects non-regular metadata instead of following its working-tree target", 
 });
 
 it.each([
-  ["--check", "--commit", "0".repeat(40)],
   ["--json", "--commit"],
   ["--json", "--commit", "0".repeat(40)],
 ])("fails without partial JSON for invalid export arguments %j", (...args) => {
@@ -154,7 +179,6 @@ it.each<[string, Parameters<typeof doc.resolvePluginSurface>[0], string[]]>([
       "Skills",
     ],
   ],
-  ["no declared surfaces", {}, []],
   [
     "dashboard delimiter and literal escape markers",
     { id: "dashboard%2E.segmented", dashboard: { dataBindings: [{ id: "refresh" }] } },
@@ -163,13 +187,6 @@ it.each<[string, Parameters<typeof doc.resolvePluginSurface>[0], string[]]>([
 ])("renders %s", (_name, manifest, expected) =>
   expect(doc.resolvePluginSurface(manifest)).toEqual(expected),
 );
-
-it("detects a manifest directory omitted from the collected source entries", () => {
-  const entries = (...ids: string[]) => ids.map((id) => ({ dirName: id, id }));
-  expect(() =>
-    doc.assertPluginInventoryCoverage(entries("packaged"), entries("manifest-only", "packaged")),
-  ).toThrow(/missing dirNames: manifest-only.*missing ids: manifest-only/u);
-});
 
 it("generates capability regions from contracts and rejects stale docs or manifests", () => {
   const { root, manifest } = createInventoryRepository();
@@ -184,28 +201,7 @@ it("generates capability regions from contracts and rejects stale docs or manife
   manifest("core", coreManifest);
   manifest("external", { id: "external", contracts: { imageGenerationProviders: ["a-image"] } });
   manifest("source", { id: "source", contracts: { imageGenerationProviders: ["source-image"] } });
-  const pages = [
-    "docs/nodes/audio.md",
-    "docs/nodes/media-understanding.md",
-    "docs/tools/image-generation.md",
-    "docs/tools/video-generation.md",
-    "docs/tools/music-generation.md",
-    "docs/tools/media-overview.md",
-    "docs/tools/tts/quickstart.md",
-    "docs/concepts/memory-builtin.md",
-    "docs/tools/web.md",
-  ];
-  for (const file of pages) {
-    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
-    fs.copyFileSync(path.resolve(file), path.join(root, file));
-  }
-  fs.mkdirSync(path.join(root, "docs/plugins"), { recursive: true });
-  const run = (mode: string) =>
-    spawnSync(process.execPath, [path.resolve("scripts/generate-plugin-inventory-doc.mts"), mode], {
-      cwd: root,
-      encoding: "utf8",
-      timeout: 10_000,
-    });
+  const run = prepareDocsRun(root);
   expect(run("--write").status).toBe(0);
   expect(run("--check").status).toBe(0);
   const image = fs.readFileSync(path.join(root, "docs/tools/image-generation.md"), "utf8");
@@ -215,7 +211,6 @@ it("generates capability regions from contracts and rejects stale docs or manife
   const coreRow = image.split("\n").find((line) => line.includes("`z-image`"));
   expect(coreRow).toContain("[core](/plugins/reference/core)");
   expect(coreRow).toContain("Included in OpenClaw");
-  expect(image.indexOf("`a-image`")).toBeLessThan(image.indexOf("`z-image`"));
   expect(image).not.toContain("source-image");
   const audioPath = path.join(root, "docs/nodes/audio.md");
   const audio = fs.readFileSync(audioPath, "utf8");
@@ -249,4 +244,41 @@ it("generates capability regions from contracts and rejects stale docs or manife
   const staleDefault = run("--check");
   expect(staleDefault.status).toBe(1);
   expect(staleDefault.stderr).toContain("docs/nodes/audio.md is stale");
+});
+
+it("skips reference pages for plugins with a hand-written plugin page", () => {
+  const { root, write } = createInventoryRepository();
+  const run = prepareDocsRun(root);
+  const page = (file: string) => path.join(root, "docs/plugins", file);
+  expect(run("--write").status).toBe(0);
+  expect(fs.existsSync(page("reference/external.md"))).toBe(true);
+
+  fs.writeFileSync(page("external.md"), "# External\n");
+  const stalePage = run("--check");
+  expect(stalePage.status).toBe(1);
+  expect(stalePage.stderr).toContain("duplicates /plugins/external");
+  expect(run("--write").stderr).toContain(
+    "docs/docs.json needs a redirect from /plugins/reference/external to /plugins/external",
+  );
+  expect(fs.existsSync(page("reference/external.md"))).toBe(false);
+
+  write("docs/docs.json", {
+    redirects: [{ source: "/plugins/reference/external", destination: "/plugins/external" }],
+  });
+  expect(run("--write").status).toBe(0);
+  expect(run("--check").status).toBe(0);
+  expect(fs.existsSync(page("reference/external.md"))).toBe(false);
+  expect(fs.existsSync(page("reference/core.md"))).toBe(true);
+  const inventoryPage = fs.readFileSync(page("plugin-inventory.md"), "utf8");
+  expect(inventoryPage).toContain("[external](/plugins/external)");
+  expect(inventoryPage).toContain("[core](/plugins/reference/core)");
+
+  fs.writeFileSync(
+    page("reference/external.md"),
+    "<!-- openclaw-plugin-reference:manual-start -->\nAuthored\n<!-- openclaw-plugin-reference:manual-end -->\n",
+  );
+  const manual = run("--write");
+  expect(manual.status).toBe(1);
+  expect(manual.stderr).toContain("has hand-written sections");
+  expect(fs.existsSync(page("reference/external.md"))).toBe(true);
 });

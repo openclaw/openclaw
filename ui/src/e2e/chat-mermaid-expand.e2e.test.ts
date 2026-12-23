@@ -3,7 +3,10 @@ import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { textMessage } from "./chat-flow-fixtures.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
-const suite = createControlUiE2eSuite({ name: "Mermaid inline expansion" });
+const suite = createControlUiE2eSuite({
+  name: "Mermaid inline expansion",
+  browserLaunchOptions: { headless: true },
+});
 const source = [
   "flowchart LR",
   "  A[Draft proposal] --> B[Team review]",

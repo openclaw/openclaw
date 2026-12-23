@@ -26,17 +26,52 @@ import { remapSkillReferencePaths } from "../embedded-agent-runner/sandbox-skill
 import { resolveSessionGitCoauthorPrompt } from "../git-coauthor-prompt.js";
 import { projectRuntimeContextFragments } from "../internal-runtime-context.js";
 import { buildMediaTaskRuntimeContext } from "../media-generation-task-status.js";
+import { prepareModelProfilePrompt, resolveModelProfilePrompt } from "../model-profile-prompt.js";
+import { prepareCandidateModelProfile } from "../model-profile-selection.js";
+import type { OperationalRunInstanceRef } from "../operational-run-instance.js";
 import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
 import { prepareAgentPromptRepoRoot } from "../prompt-projects.js";
+import { pendingUpdateExecHint, type TurnFactsParams } from "../runtime-facts-prompt.js";
 import { sessionProjectGuidanceSource } from "../session-project-guidance.js";
+import {
+  formatNativeModelProfilePrompt,
+  type ProviderSystemPromptContribution,
+} from "../system-prompt-contribution.js";
 import {
   appendModelIdentitySystemPrompt,
   buildModelIdentityPromptLine,
 } from "../system-prompt-model-identity.js";
 import { buildProactiveSubagentOrchestrationSection } from "../ultra-orchestration.js";
+import { canTransportSystemPrompt } from "./bootstrap-transport.js";
 import { cliBackendLog } from "./log.js";
 import { resolveCliSkillsPrompt } from "./skills-prompt.js";
 import type { CliReusableSession, RunCliAgentParams } from "./types.js";
+
+export function resolveCliModelProfilePrompt(
+  params: Pick<
+    Parameters<typeof prepareCandidateModelProfile>[0],
+    "config" | "agentId" | "modelId" | "provider" | "runtime" | "wireModelId" | "previous"
+  >,
+) {
+  // A provisional candidate can precede a subscription handoff or a model fallback.
+  // Revalidate at the actual CLI boundary without copying embedded classes or size.
+  const previous = params.previous;
+  const context = previous?.modelProfile.resolved.context;
+  const sameProvider = context?.providerId === params.provider;
+  const { modelProfile } = prepareCandidateModelProfile({
+    ...params,
+    policy: sameProvider ? previous?.policy : undefined,
+    modelParams:
+      sameProvider && context?.canonicalModelId === params.modelId
+        ? { canonicalModelId: previous?.catalogCanonicalModelId }
+        : undefined,
+  });
+  return resolveModelProfilePrompt(
+    prepareModelProfilePrompt(modelProfile.resolved),
+    params.config,
+    params.provider,
+  );
+}
 
 export function finalizeCliSystemPrompt(
   systemPrompt: string,
@@ -52,10 +87,7 @@ export function finalizeCliSystemPrompt(
     systemPrompt,
     run.backendResolved.textTransforms?.input,
   );
-  // A blind child's prompt never names its own model.
   const model = run.params.sessionEntry?.blindPrompt ? undefined : run.modelDisplay;
-  // Identity belongs after the cache boundary even for marker-free hook overrides.
-  // Otherwise idle and active turns would place it on different sides of the prefix.
   return appendModelIdentitySystemPrompt({
     systemPrompt:
       buildModelIdentityPromptLine(model) && replaced.trim().length > 0
@@ -90,6 +122,21 @@ export function buildCliVisibleReplyGuidance(
   });
 }
 
+export function splitCliRuntimeFacts(
+  systemPrompt: string,
+  run: {
+    runtimeFactsInTurn?: boolean;
+    backendId: string;
+    privateContext: boolean;
+    hookResult?: ResolvedPromptBuildHookResult;
+  },
+) {
+  return run.runtimeFactsInTurn ||
+    (run.backendId === "claude-cli" && run.privateContext && !run.hookResult?.systemPrompt?.trim())
+    ? splitSystemPromptRelocatableBoundary(systemPrompt)
+    : undefined;
+}
+
 export async function prepareCliTurnPromptContext(
   params: Parameters<typeof buildMediaTaskRuntimeContext>[0] & {
     backend: CliBackendConfig;
@@ -109,50 +156,61 @@ export async function prepareCliTurnPromptContext(
     runtimeFactsInTurn?: boolean;
     deliveryGuidance?: string;
     prependContext: readonly (string | undefined)[];
+    promptContribution?: ProviderSystemPromptContribution;
+    extraSystemPrompt?: string;
     hookResult?: ResolvedPromptBuildHookResult;
-  },
+  } & TurnFactsParams,
 ): Promise<{
   prompt: string;
   systemPrompt: string;
   promptContext?: CliBackendPromptContext;
   promptForHooks?: string;
 }> {
-  // The local Claude plugin delivers current facts privately, outside its reusable system prompt.
-  const runtimeFacts =
-    params.runtimeFactsInTurn ||
-    (params.backendId === "claude-cli" &&
-      params.privateContext &&
-      !params.hookResult?.systemPrompt?.trim())
-      ? splitSystemPromptRelocatableBoundary(params.systemPrompt)
+  const runtimeFacts = splitCliRuntimeFacts(params.systemPrompt, params);
+  // Resolved hook instructions must survive a failed media or node lookup.
+  const replacement = params.hookResult?.systemPrompt?.trim();
+  const baseSystemPrompt = replacement || (runtimeFacts?.remainingPrompt ?? params.systemPrompt);
+  const systemPrompt =
+    composeSystemPromptWithHookContext({
+      baseSystemPrompt,
+      prependSystemContext: params.hookResult?.prependSystemContext,
+      appendSystemContext: params.hookResult?.appendSystemContext,
+    }) ?? baseSystemPrompt;
+  // Without a system carrier, add just the selected guidance and caller instructions
+  // for this turn. Never duplicate the complete host prompt or override an opt-out.
+  const guidance =
+    !replacement &&
+    params.backend.systemPromptWhen !== "never" &&
+    !canTransportSystemPrompt(params.backend)
+      ? formatNativeModelProfilePrompt(params.promptContribution, params.extraSystemPrompt)
       : undefined;
-  let systemPrompt = runtimeFacts?.remainingPrompt ?? params.systemPrompt;
-  const prependContext = params.prependContext
+  const prependContext = [guidance, ...params.prependContext]
     .filter((value): value is string => Boolean(value?.trim()))
     .join("\n\n");
   const turnContext = params.runtimeContextFragments?.length
     ? labelRuntimeContextText(projectRuntimeContextFragments(params.runtimeContextFragments))
     : undefined;
-  // Optional context failures must not erase Runtime facts, delivery or this turn's instructions.
-  let appendContext = [runtimeFacts?.relocatable, params.deliveryGuidance, turnContext]
-    .filter((value): value is string => Boolean(value?.trim()))
-    .join("\n\n");
+  const requiredContext = [
+    runtimeFacts?.relocatable,
+    ...params.context,
+    params.deliveryGuidance,
+    turnContext,
+  ];
+  let optionalContext: (string | undefined)[] = [];
   try {
     const { resolveSystemPromptUsage } = await import("./helpers.js");
-    const [mediaTaskContext] = await settleCurrentReadPreparations([
+    const [mediaTaskContext, pendingUpdateHint] = await settleCurrentReadPreparations([
       buildMediaTaskRuntimeContext({
         capabilityToolNames: params.capabilityToolNames,
         sessionKey: params.sessionKey,
         agentId: params.agentId,
         includeEmptySnapshots: true,
       }),
+      pendingUpdateExecHint(params),
       prepareActiveNodeContext(params.requesterProfileId),
     ] as const);
     const mediaTaskMessage = buildRuntimeContextCustomMessage(mediaTaskContext);
-    const preparedAppendContext = [
-      runtimeFacts?.relocatable,
-      ...params.context,
-      params.deliveryGuidance,
-      turnContext,
+    optionalContext = [
       buildProactiveSubagentOrchestrationSection({
         enabled: params.thinkLevel === "ultra",
         hasSessionsSpawn: params.capabilityToolNames.has("sessions_spawn"),
@@ -166,30 +224,19 @@ export async function prepareCliTurnPromptContext(
         }),
       ),
       mediaTaskMessage ? labelRuntimeContextText(mediaTaskMessage.content) : undefined,
-      // Native-prompt owners and first-only resumes do not receive the current runtime line.
+      pendingUpdateHint ? labelRuntimeContextText(pendingUpdateHint) : undefined,
       resolveSystemPromptUsage({ ...params, systemPrompt })
         ? undefined
         : buildActiveNodeContextText(params.requesterProfileId),
-    ]
-      .filter((value): value is string => Boolean(value?.trim()))
-      .join("\n\n");
-    appendContext = preparedAppendContext;
-    const hookSystemPrompt = params.hookResult?.systemPrompt?.trim();
-    if (hookSystemPrompt) {
-      systemPrompt = hookSystemPrompt;
-    }
-    systemPrompt =
-      composeSystemPromptWithHookContext({
-        baseSystemPrompt: systemPrompt,
-        prependSystemContext: params.hookResult?.prependSystemContext,
-        appendSystemContext: params.hookResult?.appendSystemContext,
-      }) ?? systemPrompt;
+    ];
   } catch (error) {
     cliBackendLog.warn(`cli prompt-build hook preparation failed: ${String(error)}`);
   }
+  const appendContext = [...requiredContext, ...optionalContext]
+    .filter((value): value is string => Boolean(value?.trim()))
+    .join("\n\n");
   const logicalPrompt = composeCliPromptContext(params.prompt, { prependContext, appendContext });
   if ((prependContext || appendContext) && params.privateContext) {
-    // The plugin transports private context separately; policy hooks still see all of it.
     return {
       prompt: params.prompt,
       systemPrompt,
@@ -203,7 +250,6 @@ export async function prepareCliTurnPromptContext(
   return { prompt: logicalPrompt, systemPrompt };
 }
 
-/** Logical input for raw transports, policy hooks, and bounded diagnostics. */
 export function composeCliPromptContext(prompt: string, context?: CliBackendPromptContext): string {
   const prepended = context?.prependContext ? `${context.prependContext}\n\n${prompt}` : prompt;
   return context?.appendContext ? `${prepended}\n\n${context.appendContext}` : prepended;
@@ -220,7 +266,11 @@ export async function prepareCliSystemPrompt({
   | "requesterProfileId"
   | "prepareSessionProjectGuidance"
 > & {
-  requester?: { operatorAuthority?: AdmittedRunOperatorAuthority; senderIsOwner?: boolean };
+  requester?: {
+    operatorAuthority?: AdmittedRunOperatorAuthority;
+    senderIsOwner?: boolean;
+    operationalRunInstance?: OperationalRunInstanceRef;
+  };
 }): Promise<string> {
   const { buildCliAgentSystemPrompt } = await import("./helpers.js");
   const requesterProfileId = requester?.operatorAuthority?.profileId;
@@ -237,7 +287,6 @@ export async function prepareCliSystemPrompt({
       borrowed &&
       borrowed.agentId === params.agentId &&
       borrowed.workspaceDir === params.workspaceDir &&
-      // Channel turns run on an equivalent config clone; match by fingerprint like lease borrowing.
       preparedModelRuntimeConfigsMatch(borrowed.config, params.config)
     ) {
       preparedModelRuntime = borrowed;
@@ -309,9 +358,6 @@ export function buildCliCurrentPrompt(
       : { text: note };
   }
   return {
-    // Private transports use producer fragments, as steering does, so metadata
-    // cannot become authored text or promote quoted data into host instructions.
-    // Legacy compact/inline rendering remains the raw transport contract.
     prependContext: privateContext
       ? [
           notes.sessionGapContext,

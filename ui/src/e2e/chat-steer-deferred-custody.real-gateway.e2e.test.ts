@@ -16,19 +16,16 @@ import { assertServedUi, chatControls, pairFixture } from "./chat-lifecycle.test
 import { createChatGatewayInstance } from "./chat-real-gateway.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
-// Task-only proof: ordinary UI runs must not pay for another Gateway boot.
-// baseline/fixed changes assertions only, never product behavior.
 const variant = process.env.OPENCLAW_STEER_CUSTODY_PROOF;
 const sessionKey = "agent:main:steer-custody-proof";
 const correction = "Keep this correction queued until the active reply finishes.";
 const viewport = { width: 393, height: 852 };
 type History = { pendingInputs?: ChatPendingInputsPage; inputReceipts?: ChatInputReceipts };
 
-/** Observe actual frames; never replace WebSocket, route responses, or retain auth. */
 function observe(page: Page) {
   const frames: GatewayFrame[] = [];
   const requestIds = new Set<string>();
-  const methods = new Set(["chat.send", "chat.history", "chat.abort"]);
+  const methods = new Set(["chat.send", "chat.history", "sessions.abort"]);
   page.on("websocket", (socket) => {
     socket.on("framesent", ({ payload }) => {
       const frame: GatewayFrame = JSON.parse(String(payload));
@@ -66,7 +63,6 @@ function observe(page: Page) {
   return { frames, requests, response, events, responses };
 }
 
-/** Use the paired browser's real RPC client for public fixture setup only. */
 async function rpc(page: Page, method: string, params: Record<string, unknown>) {
   return evaluateControlUiContext(
     page,
@@ -127,7 +123,7 @@ describe.skipIf(!variant)("Task proof: actual deferred steering custody", () => 
         const wire = observe(page);
         await page.addInitScript(() =>
           localStorage.setItem(
-            "openclaw:control-ui:community-invite:v2",
+            "openclaw:control-ui:community-invite:v3",
             JSON.stringify({ dismissedAtMs: 1770000000000 }),
           ),
         );
@@ -158,9 +154,6 @@ describe.skipIf(!variant)("Task proof: actual deferred steering custody", () => 
           })
           .waitFor();
         await stop.waitFor();
-        // The real running backend freezes its tool fingerprint. A supported public
-        // policy edit changes the next input's fingerprint, genuinely rejecting steering.
-        // No test hook changes injection availability or manufactures custody/events.
         await rpc(page, "sessions.patch", {
           key: sessionKey,
           toolOverrides: { webSearch: false },
@@ -180,13 +173,9 @@ describe.skipIf(!variant)("Task proof: actual deferred steering custody", () => 
           throw new Error("Actual steer idempotency key missing");
         }
         await expect.poll(() => wire.response(sent.id)).toMatchObject({ ok: true });
-        // Pre-ACK rejection has no warning log. Prove disposition through the
-        // authoritative receipt and automatic history refresh below instead.
         await expect
           .poll(() => wire.events("sessions.changed", before))
           .toContainEqual(expect.objectContaining({ reason: "agent.input.settled" }));
-        // Do not issue a manual history request before the visual assertion: production
-        // settlement/history refresh must fix placement without later assistant output.
         await expect
           .poll(() => wire.responses("chat.history", before))
           .toContainEqual(
@@ -227,11 +216,9 @@ describe.skipIf(!variant)("Task proof: actual deferred steering custody", () => 
           state: "pending",
           queued: true,
         });
-        // Stop through production UI before fixture shutdown, never finish the held
-        // inference and accidentally execute the queued correction during cleanup.
         await stop.click();
-        await expect.poll(() => wire.requests("chat.abort").length).toBe(1);
-        const abort = wire.requests("chat.abort")[0]!.frame;
+        await expect.poll(() => wire.requests("sessions.abort").length).toBe(1);
+        const abort = wire.requests("sessions.abort")[0]!.frame;
         await expect.poll(() => wire.response(abort.id)).toMatchObject({ ok: true });
       },
     );

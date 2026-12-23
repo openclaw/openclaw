@@ -60,8 +60,6 @@ function createFixture() {
 }
 
 function sourceArtifacts(paths: string[], allowReadMarks: string[] = []): unknown {
-  // Observe in a child too: opening/closing these in the writer's process can
-  // itself release POSIX locks and would invalidate the writer-isolation probe.
   const result = spawnSync(
     process.execPath,
     [
@@ -141,7 +139,7 @@ it("unions native locators and aliases without dropping distinct stores", async 
   fs.mkdirSync(path.dirname(lexicalPath), { recursive: true });
   fs.copyFileSync(fixture.main.path, lexicalPath, fs.constants.COPYFILE_EXCL);
   expect(fs.realpathSync.native(locator)).toBe(fs.realpathSync.native(fixture.worker.path));
-  expect(fs.realpathSync(locator)).toBe(fs.realpathSync.native(lexicalPath));
+  expect(fs.realpathSync.native(locator)).not.toBe(fs.realpathSync.native(lexicalPath));
   const caller = databaseFixture(tempDirs.make("openclaw-preflight-caller-"));
   const callerStatePath = caller.state().path;
   closeOpenClawStateDatabaseForTest();
@@ -170,7 +168,6 @@ it("unions native locators and aliases without dropping distinct stores", async 
 it("inspects incompatible agent schemas while an independent WAL writer keeps committing", async () => {
   const fixture = createFixture();
   const foundVersion = supportedVersions.agent + 1;
-  // A 64 MiB source makes each byte-copy attempt overlap real commits.
   fixture.main.db.exec(`
         CREATE TABLE payloads (value BLOB NOT NULL) STRICT;
         WITH RECURSIVE rows(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM rows WHERE n < 1024)
@@ -208,8 +205,6 @@ it("inspects incompatible agent schemas while an independent WAL writer keeps co
         expect.objectContaining({ kind: "agent", path: fixture.main.path, foundVersion }),
       ]);
     }
-    // The writer appends WAL frames. Inspection must not checkpoint the main
-    // database or rewrite any preexisting WAL bytes while those commits run.
     expect(mainHash()).toBe(mainBefore);
     const wal = fs.openSync(`${fixture.main.path}-wal`, "r");
     try {
@@ -225,9 +220,6 @@ it("inspects incompatible agent schemas while an independent WAL writer keeps co
   }
 }, 30_000);
 
-// A Gateway-like owner in its own process. "churn" commits 128 KiB batches with SQLite's
-// default WAL auto-checkpoint, so the WAL restarts while a byte copy runs. "idle" commits a
-// newer schema only to the WAL, then holds the connection open without writing.
 const agentOwner = `
   const { DatabaseSync } = require("node:sqlite");
   const [file, mode, version] = process.argv.slice(1);
@@ -292,8 +284,6 @@ async function withAgentOwner(
   }
 }
 
-// Candidate admission preserves source artifacts for every store it reads. A live agent
-// store must be read in place: its private copy costs its full size and never stabilizes.
 async function admitPreservingArtifacts(env: NodeJS.ProcessEnv, livePath: string) {
   const copies = vi.spyOn(snapshots, "prepareSqliteReadOnlyLocation");
   const result = await withArtifactPreservingStateReads(() =>
@@ -330,7 +320,6 @@ it("admits a live agent store's schema without a stable copy while it keeps chec
       ],
       indeterminate: [],
     });
-    // The owner kept committing (and checkpointing) across the check.
     expect(await commits()).toBeGreaterThan(before);
   });
   expect(sourceArtifacts([fixture.state.path])).toEqual(stateBefore);
@@ -347,13 +336,10 @@ it("refuses a newer schema committed only to an open WAL without changing a sour
       ],
       indeterminate: [],
     });
-    // No reader mark is masked: the read-only index leaves -shm untouched as well.
     expect(sourceArtifacts(fixture.paths)).toEqual(before);
   });
 }, 60_000);
 
-// Hold the first committed WAL family until the reader is ready, then repeatedly close
-// the last connection while the reader may be opening it.
 const closingOwner = `
   const { DatabaseSync } = require("node:sqlite");
   const file = process.argv[1];
@@ -408,7 +394,6 @@ it("reads a held WAL family and requests a private snapshot after its last owner
     });
     expect(inspect()?.value).toEqual({ user_version: supportedVersions.agent });
     owner.send("start");
-    // Either result is valid during the race; scheduling need not produce both.
     for (let read = 0; read < 300; read += 1) {
       const inspection = inspect();
       if (inspection) {

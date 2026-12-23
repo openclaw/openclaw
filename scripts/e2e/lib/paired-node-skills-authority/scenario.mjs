@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// Release-only installed-package proof; no model calls or external credentials.
-// Usage: node scenario.mjs /absolute/path/to/installed/openclaw [artifact-dir]
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -321,8 +319,6 @@ try {
     backupRemoved: true,
     gatewayDidNotPublishLocally: true,
   });
-  // Revoking the admitted command cancels the actual in-flight node operation.
-  // Unlike upload-policy refusal above, this closes the duplex transport itself.
   config.gateway.uploads.enabled = true;
   await setConfig();
   const cancelledUpload = await stage("cancelled-replacement", true);

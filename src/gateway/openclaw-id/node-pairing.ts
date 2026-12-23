@@ -1,4 +1,3 @@
-// The service supplies owner-approved descriptions; the pairing worker owns once-only persistence.
 import type { DevicePairingAccessMetadata } from "../../infra/device-pairing-core.types.js";
 import { publishDevicePairingResolution } from "../../infra/device-pairing-resolution.js";
 import { resolvePairingRequestExpiry } from "../../infra/device-pairing-state.kernel.js";
@@ -15,7 +14,6 @@ import {
   type OpenClawIdTunnelPrincipal,
 } from "./tunnel-principal.js";
 
-/** Approve only a first node-mode device, the reviewed declared subset, and its OS permission states. */
 export async function approveOpenClawIdNodePairing(params: {
   requestId: string;
   principal: OpenClawIdTunnelPrincipal;
@@ -28,11 +26,11 @@ export async function approveOpenClawIdNodePairing(params: {
   isCurrent: () => boolean;
 }) {
   const { principal } = params;
-  const description =
-    principal.kind === "node" && principal.authority
-      ? openClawIdNodeDescription(principal.peerKey)
-      : undefined;
-  if (!description || !principal.authority) {
+  if (principal.kind !== "node" || !principal.authority) {
+    return null;
+  }
+  const description = openClawIdNodeDescription(principal.peerKey);
+  if (!description) {
     return null;
   }
   if (!isOpenClawIdTunnelPrincipalCurrent(principal)) {
@@ -61,8 +59,6 @@ export async function approveOpenClawIdNodePairing(params: {
         caps: normalizeNodeApprovalSurfaceList([...params.caps]).filter((cap) =>
           description.caps.includes(cap),
         ),
-        // The description carries no OS permissions. Record this connect's states, like other
-        // first-surface approvals, so only a later grant reads as an upgrade on reconnect.
         permissions: params.permissions,
         accessMetadata: params.accessMetadata,
         nowMs: Date.now(),
@@ -90,7 +86,6 @@ export async function approveOpenClawIdNodePairing(params: {
   return result;
 }
 
-/** Idempotently retire peer-granted node roles without deleting suppression or unrelated roles. */
 export async function removeNodePairings(peerKeys: readonly string[]): Promise<string[]> {
   return await executeDevicePairingMutation({
     type: "devicePairing.removeOpenClawIdNodes",
@@ -98,7 +93,6 @@ export async function removeNodePairings(peerKeys: readonly string[]): Promise<s
   });
 }
 
-/** Reconcile retained role provenance after reset, restart, or interrupted removal effects. */
 export async function reconcileNodePairings(
   isCurrent: (source: OpenClawIdNodePairingProvenance) => boolean,
 ): Promise<string[]> {

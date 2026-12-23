@@ -1,6 +1,9 @@
 {
   "id": "nvidia",
   "categories": ["models"],
+  "homepage": "https://build.nvidia.com/",
+  "privacyPolicyUrl": "https://www.nvidia.com/en-us/about-nvidia/privacy-policy/",
+  "termsOfServiceUrl": "https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf",
   "activation": {
     "onStartup": false
   },

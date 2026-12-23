@@ -2,7 +2,6 @@ import { resolveVitestPretestBuildMode } from "./vitest-build-prerequisites.mts"
 import { normalizeVitestConfigPath, resolveVitestConfigArg } from "./vitest-process-env.mts";
 import { resolveVitestRuntimeCliSelections } from "./vitest-runtime-selection.mts";
 
-/** Select builds inside an admitted fresh snapshot without changing host admission. */
 export function resolveIsolatedVitestBuild(
   argv: string[],
   env: NodeJS.ProcessEnv,
@@ -12,9 +11,6 @@ export function resolveIsolatedVitestBuild(
     return { profile: "ciArtifacts", privateQa: true };
   }
   if (config === "test/vitest/vitest.e2e.config.ts") {
-    // Global E2E setup requires private QA and explicit declaration generation.
-    // Prepare that same input set in the admitted snapshot, before its ordinary
-    // freshness reader applies the managed-Gateway artifact fence.
     return { profile: "qaRuntime", privateQa: true, declarations: true };
   }
   const mode = resolveVitestPretestBuildMode(resolveVitestRuntimeCliSelections(config, argv, env));

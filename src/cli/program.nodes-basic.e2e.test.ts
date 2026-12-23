@@ -227,7 +227,6 @@ describe("cli program (nodes basics)", () => {
 
       if (command === "status") {
         await runNodes(command, "--last-connected", "24h");
-        // Recorded connection facts must work without pairing scope, including disconnected nodes.
         expect(gatewayRequests().map(({ method }) => method)).not.toContain("node.pair.list");
         expectOutput(getRuntimeOutput(), ["One"], ["Two"]);
       }

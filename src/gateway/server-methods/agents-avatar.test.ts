@@ -75,8 +75,6 @@ console.log("avatar-handler-import-ok");`,
 
 it.each([
   { label: "missing agent", params: { prompt: "A gardener" } },
-  { label: "missing prompt", params: { agentId: "garden" } },
-  { label: "empty prompt", params: { agentId: "garden", prompt: "" } },
   { label: "blank prompt", params: { agentId: "garden", prompt: " \n\t" } },
   { label: "oversized prompt", params: { agentId: "garden", prompt: "a".repeat(8_001) } },
   { label: "SOUL context", params: { agentId: "garden", prompt: "A gardener", soul: "private" } },

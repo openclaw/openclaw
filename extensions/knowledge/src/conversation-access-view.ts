@@ -1,16 +1,11 @@
 import { t } from "./i18n/index.js";
-/** Settings → Stores & sharing: owner grants that let a group or channel
- * conversation use an agent's private knowledge. */
 import { button, el } from "./page-dom.js";
 import type { Snapshot } from "./store-entries.js";
 import type { GrantChangeInput, GrantEntry } from "./stores-contract.js";
 import { icon } from "./ui-icons.js";
 
 type Access = GrantEntry["access"];
-/** A conversation the operator can see, for labels and the grant picker. */
 type GrantSession = { key: string; label?: string; displayName?: string; archived?: boolean };
-/** Only the scoped list supplies picker and status facts. The already-loaded
- * application roster may supply an exact title when that list is incomplete. */
 export type GrantSessions = {
   rows: GrantSession[];
   complete: boolean;
@@ -20,11 +15,8 @@ const title = (s: GrantSession) => s.label?.trim() || s.displayName?.trim() || s
 
 const ACCESS: Access[] = ["read", "read-write"];
 
-// A grant also covers keys that extend it with ":" (threads, topics), matching
-// Knowledge's own lookup.
 const covers = (grant: string, key: string) => key === grant || key.startsWith(grant + ":");
 
-/** Conversation access for one agent: current grants, their mode, and adding one. */
 export function conversationAccessSection(
   snapshot: Snapshot,
   agentId: string,
@@ -74,7 +66,6 @@ export function conversationAccessSection(
     feedback.className = "knowledge-dialog-feedback knowledge-muted";
     const error = await save(key, access);
     busy = false;
-    // On success the caller re-renders; on failure keep the inputs and say why.
     if (error) {
       for (const c of controls) {
         c.disabled = false;
@@ -131,8 +122,6 @@ export function conversationAccessSection(
   }
   root.append(list);
 
-  // Group and channel conversations not yet covered by a grant; threads
-  // inherit, so only the outermost conversation of a tree is offered.
   const candidates = rows.filter(
     (s) =>
       !s.archived &&

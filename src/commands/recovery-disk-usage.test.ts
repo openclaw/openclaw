@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
+import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target-paths.js";
 import { readMigrationArtifactIdentity } from "../infra/session-sqlite-migration-artifact.js";
@@ -13,6 +14,7 @@ import {
   writeSessionSqliteMigrationManifest,
   type SessionSqliteMigrationMove,
 } from "../infra/session-sqlite-migration-manifest.js";
+import { withSqliteSnapshotReuse } from "../infra/sqlite-snapshot-reuse.js";
 import { resolveUpdateCaptureRoot } from "../infra/update-capture-paths.js";
 import { UPDATE_CAPTURE_PRIVACY_MARKER } from "../infra/update-capture-privacy-marker.js";
 import {
@@ -20,6 +22,8 @@ import {
   finishUpdateRun,
   recordUpdateRunVerification,
 } from "../infra/update-run-ledger.js";
+import { withLiveStateReads } from "../state/artifact-preserving-state-reads.js";
+import { resolveDatabasePath } from "../state/openclaw-state-db.paths.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { runDoctorLintCli } from "./doctor-lint.js";
 import { collectRecoveryDiskUsage, formatRecoveryDiskUsage } from "./recovery-disk-usage.js";
@@ -43,7 +47,7 @@ it("reports logical bytes and distinct eligibility counts by kind through status
           {
             serviceRunning: true,
             versionMatch: true,
-            settled: now === 1_000, // Unverified latest success keeps its recovery copy.
+            settled: now === 1_000,
             coreReady: true,
             pluginErrors: [],
           },
@@ -65,8 +69,6 @@ it("reports logical bytes and distinct eligibility counts by kind through status
     fs.mkdirSync(state.statePath("state"), { recursive: true });
     const original = state.statePath("state", "openclaw.sqlite.pre-startup-migration-old.bak");
     fs.writeFileSync(original, Buffer.alloc(19));
-    // Counts and eligibility do not depend on cold worker startup or CI load.
-    // The time-limit case below owns the elapsed-time cutoff.
     using scanClock = vi.spyOn(performance, "now");
     scanClock.mockReturnValue(0);
     const usage = await collectRecoveryDiskUsage({ cfg: {}, env: state.env });
@@ -99,7 +101,6 @@ it.each(["entry-limit", "metadata-byte-limit", "time-limit"] as const)(
     await withOpenClawTestState({ label: "recovery-usage-bounded" }, async (state) => {
       fs.mkdirSync(state.statePath("state"), { recursive: true });
       if (reason === "metadata-byte-limit") {
-        // This deliberately invalid, oversized ledger must never be copied/opened for status.
         fs.writeFileSync(
           state.statePath("state", "openclaw.sqlite"),
           Buffer.alloc(3 * 1024 * 1024),
@@ -133,16 +134,81 @@ it.each(["entry-limit", "metadata-byte-limit", "time-limit"] as const)(
   },
 );
 
+it("reads update history from a large live state database only for status", async () => {
+  await withOpenClawTestState(
+    { label: "recovery-usage-large-db", applyEnv: true },
+    async (state) => {
+      const root = resolveUpdateCaptureRoot(state.stateDir);
+      fs.mkdirSync(root, { recursive: true });
+      const runIds: string[] = [];
+      {
+        using clock = vi.spyOn(Date, "now");
+        for (const now of [1_000, 3_000]) {
+          clock.mockReturnValue(now);
+          const { runId } = createUpdateRun({ trigger: "cli" }, { env: state.env });
+          clock.mockReturnValue(now + 1_000);
+          recordUpdateRunVerification(
+            runId,
+            {
+              serviceRunning: true,
+              versionMatch: true,
+              settled: true,
+              coreReady: true,
+              pluginErrors: [],
+            },
+            { env: state.env },
+          );
+          finishUpdateRun(runId, { status: "succeeded" }, { env: state.env });
+          runIds.push(runId);
+        }
+      }
+      fs.mkdirSync(path.join(root, runIds[0]!));
+      fs.writeFileSync(path.join(root, runIds[0]!, UPDATE_CAPTURE_PRIVACY_MARKER), "");
+      fs.writeFileSync(path.join(root, runIds[0]!, "original"), Buffer.alloc(11));
+      const database = resolveDatabasePath({ env: state.env });
+      const db = new DatabaseSync(database);
+      db.exec("CREATE TABLE padding (data BLOB); INSERT INTO padding VALUES (zeroblob(3145728));");
+      db.close();
+      expect(fs.statSync(database).size).toBeGreaterThan(2 * 1024 * 1024);
+      using scanClock = vi.spyOn(performance, "now");
+      scanClock.mockReturnValue(0);
+      const status = await withLiveStateReads(() =>
+        collectRecoveryDiskUsage({ cfg: {}, env: state.env }),
+      );
+      expect(status.incomplete, status.incompleteReasons.join(", ")).toBe(false);
+      expect(status.total.retirable).toEqual({ count: 1, logicalBytes: 11 });
+      const doctor = await withSqliteSnapshotReuse(() =>
+        collectRecoveryDiskUsage({ cfg: {}, env: state.env }),
+      );
+      expect(doctor.incompleteReasons).toEqual(
+        expect.arrayContaining(["metadata-byte-limit", "eligibility-not-verified"]),
+      );
+      expect(doctor.total.retirable).toEqual({ count: 0, logicalBytes: 0 });
+    },
+  );
+});
+
 it("charges rollback receipts to the status metadata budget", async () => {
   await withOpenClawTestState({ label: "recovery-usage-receipts" }, async (state) => {
     fs.mkdirSync(state.statePath("state"), { recursive: true });
-    // Each receipt is under the per-receipt read cap; together they exceed the 2 MiB budget.
     for (let index = 0; index < 40; index++) {
       fs.writeFileSync(
         state.statePath("state", `openclaw.sqlite.migrated-run${index}.receipt.json`),
         `{"padding":"${"x".repeat(60 * 1024)}"}`,
       );
     }
+    const usage = await collectRecoveryDiskUsage({ cfg: {}, env: state.env });
+    expect(usage.incompleteReasons).toContain("metadata-byte-limit");
+  });
+});
+
+it("charges the release trial record to the status metadata budget", async () => {
+  await withOpenClawTestState({ label: "recovery-usage-trial" }, async (state) => {
+    fs.mkdirSync(state.statePath("git-install", "releases"), { recursive: true });
+    fs.writeFileSync(
+      state.statePath("git-install", "releases", ".trial"),
+      `{"padding":"${"x".repeat(3 * 1024 * 1024)}"}`,
+    );
     const usage = await collectRecoveryDiskUsage({ cfg: {}, env: state.env });
     expect(usage.incompleteReasons).toContain("metadata-byte-limit");
   });

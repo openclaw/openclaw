@@ -1,6 +1,7 @@
 import type { SessionObserverDigest } from "../../../packages/gateway-protocol/src/schema/sessions.js";
 import { isCriticalObserverHealth, pickFreshestObserverDigest } from "../lib/observer-digest.ts";
 import type { CatalogBackingSessionDisplay } from "./app-sidebar-session-catalogs.ts";
+import type { SidebarNarration } from "./app-sidebar-session-narration.ts";
 import type { SidebarRecentSession, SidebarToolActivity } from "./app-sidebar-session-types.ts";
 import { sessionAttentionSubtitle } from "./session-attention-presentation.ts";
 
@@ -25,40 +26,33 @@ export function sidebarSessionRowSubtitleParams(
   host: {
     readonly sidebarAgentsMode?: "chip" | "roster";
     readonly sessionsShowPreview: boolean;
+    readonly narration: Pick<SidebarNarration, "read"> | null;
     readonly sidebarLiveActivity: boolean;
-    readonly sidebarTools: ReadonlyMap<string, SidebarToolActivity>;
     readonly sessionProjection: { resolveSubtitle: typeof resolveSidebarSessionSubtitle };
-    readonly sidebarNarrationLines: ReadonlyMap<string, string>;
-    readonly sidebarObserverDigests: ReadonlyMap<string, SessionObserverDigest>;
   },
   session: SidebarRecentSession,
   display?: CatalogBackingSessionDisplay,
 ) {
-  // The default sidebar stays one line per session until the operator turns
-  // previews on. Only the agent-first roster keeps preview-independent status
-  // lines; attention details stay on the leading icon tooltip and hovercard.
-  if (host.sidebarAgentsMode !== "roster" && !host.sessionsShowPreview) {
+  const { sessionsShowPreview: showPreview, sidebarLiveActivity, sidebarAgentsMode } = host;
+  if (sidebarAgentsMode !== "roster" && !showPreview) {
     return null;
   }
+  const activity = host.narration?.read();
   const toolActivity =
-    host.sidebarAgentsMode !== "roster" &&
-    host.sessionsShowPreview &&
-    session.hasActiveRun &&
-    host.sidebarLiveActivity
-      ? host.sidebarTools.get(session.key)
+    sidebarAgentsMode !== "roster" && session.hasActiveRun && sidebarLiveActivity
+      ? activity?.tools.get(session.key)
       : undefined;
   return {
     session,
     hasDisplay: display !== undefined,
-    sidebarLiveActivity: host.sidebarLiveActivity,
-    showPreview: host.sessionsShowPreview,
-    narrationLine: host.sidebarNarrationLines.get(session.key),
+    sidebarLiveActivity,
+    showPreview,
+    narrationLine: activity?.lines.get(session.key),
     toolActivity,
-    observerDigest: host.sidebarObserverDigests.get(session.key) ?? null,
+    observerDigest: activity?.observerDigests.get(session.key) ?? null,
   };
 }
 
-/** Resolves the single subtitle slot without displacing visible status. */
 export function resolveSidebarSessionSubtitle(params: {
   session: SidebarRecentSession;
   hasDisplay: boolean;
@@ -72,9 +66,6 @@ export function resolveSidebarSessionSubtitle(params: {
   > | null;
 }): SidebarSessionSubtitle {
   const { session } = params;
-  // Questions and approvals use the leading attention icon tooltip; failures use
-  // the session hovercard. None should grow a second line or fall back to
-  // lower-priority activity.
   if (
     session.attention.kind === "question" ||
     session.attention.kind === "approval" ||
@@ -104,16 +95,10 @@ export function resolveSidebarSessionSubtitle(params: {
     (session.lastReadAt ?? 0) < projectedDigest.updatedAt,
   );
   const observer = running || finalDigestUnread ? projectedDigest?.headline : undefined;
-  // Preview off hides ambient text only. Subtitle-owned attention and a critical
-  // observer headline survive the toggle: agent-declared attention and the
-  // stuck / waiting-on-user health states still belong beside their session, even
-  // when the operator hides routine activity previews.
   if (!params.showPreview) {
     const critical = isCriticalObserverHealth(projectedDigest?.health) ? observer : undefined;
     return { subtitle: attention ?? critical, narration: undefined };
   }
-  // Agent-declared status (sessions tool) outranks live narration: it is an
-  // explicit message to the user, not ambient activity.
   const agentStatus = session.agentStatusNote || undefined;
   if (
     running &&

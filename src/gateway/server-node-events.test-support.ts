@@ -222,7 +222,7 @@ export function buildNodeEventContext(overrides: Partial<NodeEventContext> = {})
     deps: {} as CliDeps,
     broadcast: () => {},
     nodeSendToSession: () => {},
-    nodeSubscribe: () => {},
+    nodeSubscribe: () => false,
     nodeUnsubscribe: () => {},
     broadcastVoiceWakeChanged: () => {},
     addChatRun: () => {},

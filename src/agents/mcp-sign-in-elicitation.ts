@@ -23,15 +23,14 @@ function buildSignInResult(serverName: string, url: string): AgentToolResult<unk
   });
 }
 
-/**
- * A server's URL sign-in request (elicitation or -32042) becomes the reply's Connect
- * card, only for the owner in a direct chat. The address never enters model text.
- * Tools are wrapped in place so their plugin metadata stays attached.
- */
 export function withMcpSignInCards(tools: AnyAgentTool[], canOfferSignIn: boolean): AnyAgentTool[] {
   for (const tool of tools) {
     const mcp = getPluginToolMeta(tool)?.mcp;
-    if (mcp?.operation !== "tool" && mcp?.operation !== "resources_read") {
+    if (
+      mcp?.operation !== "tool" &&
+      mcp?.operation !== "resources_read" &&
+      mcp?.operation !== "prompts_get"
+    ) {
       continue;
     }
     const { execute } = tool;

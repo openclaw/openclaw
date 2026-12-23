@@ -1,4 +1,3 @@
-/** Runtime/client tool coercion, delegation, and conflicts at the definition boundary. */
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -10,12 +9,7 @@ import {
   attachInternalToolExecutionPreparer,
   getInternalToolExecutionPreparer,
 } from "../../packages/agent-core/src/internal-hooks.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-  withTestTimeout,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest, withTestTimeout } from "../../test/helpers/promise.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import {
   createOperationalRunInstanceRef,
@@ -30,6 +24,7 @@ import {
   findClientToolNameConflicts,
   isClientToolNameConflictError,
 } from "./embedded-agent-runner/tool-name-allowlist.js";
+import { createTestCheckpoint } from "./entered-gate.test-support.js";
 import { wrapToolDefinition } from "./sessions/tools/tool-definition-wrapper.js";
 import { markToolExecutionNotStarted } from "./tool-effect-receipt.js";
 import { createToolTerminalObserver } from "./tool-terminal-outcome.js";
@@ -70,7 +65,7 @@ function toolFixture(name: string, execute: AgentTool["execute"]): AgentTool {
 function executeExec(
   options: Parameters<typeof createExecTool>[0],
   callId: string,
-  params: unknown = {},
+  params: unknown,
 ) {
   return executeTool(createExecTool(options), callId, params);
 }
@@ -116,6 +111,41 @@ describe("agent tool definition adapter", () => {
       });
       expect(await fs.readFile(file, "utf8")).toBe("onetwo\n");
     });
+  });
+
+  it.each(["exec", "node_exec", "gateway_exec", "sandbox_exec"])(
+    "carries a structured denial code from a thrown %s refusal into details",
+    async (toolName) => {
+      const result = await executeTool(
+        toolFixture(toolName, async () => {
+          throw Object.assign(new Error("exec denied: allowlist miss"), {
+            code: "SYSTEM_RUN_DENIED",
+          });
+        }),
+        "denial-call",
+      );
+
+      expect(result.details).toMatchObject({
+        status: "error",
+        tool: toolName,
+        error: "exec denied: allowlist miss",
+        code: "SYSTEM_RUN_DENIED",
+      });
+    },
+  );
+
+  it.each([
+    ["exec", "FORBIDDEN"],
+    ["read", "SYSTEM_RUN_DENIED"],
+  ])("keeps unrelated codes out of %s error details (%s)", async (name, code) => {
+    const result = await executeTool(
+      toolFixture(name, async () => {
+        throw Object.assign(new Error("fixture error"), { code });
+      }),
+      "unrelated-code",
+    );
+
+    expect(result.details).toEqual({ status: "error", tool: name, error: "fixture error" });
   });
 
   it("retains a wrapped native permission refusal for the transcript Grant card", async () => {
@@ -222,7 +252,7 @@ describe("agent tool definition adapter", () => {
           });
         const admission = prepareAdmission();
         let replacement: ReturnType<typeof prepareAdmission> | undefined;
-        const entered = createDeferred();
+        const entered = createTestCheckpoint();
         const release = createDeferred();
         const file = path.join(dir, "protected-effect.txt");
         const write = async () => {
@@ -273,10 +303,7 @@ describe("agent tool definition adapter", () => {
               prepared.dispose();
             }
           });
-          await withinTest(
-            awaitGateBeforeSettlement(entered.promise, execution, "Tool skipped preparation"),
-            signal,
-          );
+          await entered.waitBefore(execution, "Tool skipped preparation", signal);
           if (owner === "closed") {
             admission.close();
           } else if (owner === "replaced") {
@@ -321,6 +348,7 @@ describe("agent tool definition adapter", () => {
       expect(result.details).toMatchObject({
         status: "error",
         error: `exec denied: host=${backend ? "sandbox" : "gateway"} security=deny`,
+        code: "SYSTEM_RUN_DENIED",
       });
       expect(validateWorkdir).not.toHaveBeenCalled();
       expect(JSON.stringify(result)).not.toContain("unavailable or not a directory");

@@ -1,9 +1,7 @@
 export type SettingsToggleControl = {
   checked: boolean;
-  /** Initial read: reserve the native control geometry without presenting a value. */
   pending?: boolean;
   disabled?: boolean;
-  /** Block activation during a save without removing keyboard focus. Native disabled wins. */
   saving?: boolean;
   onChange: (checked: boolean) => boolean | void;
   onAct?: (checked: boolean) => void;
@@ -22,7 +20,6 @@ export type SettingsSegmentedProps<T extends string, Label> = {
   }>;
   inputRef?: (value: T, element: HTMLInputElement) => void;
   disabled?: boolean;
-  /** Block activation during a save without removing keyboard focus. Native disabled wins. */
   saving?: boolean;
   ariaLabel?: string;
   descriptionId?: string;

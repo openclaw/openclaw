@@ -1,4 +1,3 @@
-// Dedicated quarantine decisions stay available when primary databases fail.
 import { existsSync, mkdirSync, statSync } from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -8,7 +7,6 @@ import { applyPrivateModeSync } from "../infra/private-mode.js";
 import {
   getOrLoadSqliteDatabaseAdmissionForPath,
   getSqliteDatabaseAdmission,
-  invalidateSqliteDatabaseCleanClose,
   prepareSqliteDatabaseAdmission,
   publishSqliteDatabaseAdmission,
   type SqliteDatabaseAdmissionKey,
@@ -106,8 +104,6 @@ function configureQuarantineWriter(database: DatabaseSync, storePath: string): v
     `),
     );
   }
-  // Preserve the released v2 layout. Runtime receipts now live in file seals;
-  // removing this inert table belongs to a future schema migration.
   database.exec(`CREATE TABLE IF NOT EXISTS agent_integrity_verifications (
     path TEXT NOT NULL PRIMARY KEY, dev TEXT NOT NULL, ino TEXT NOT NULL,
     app_version TEXT NOT NULL, verified_at INTEGER NOT NULL,
@@ -166,7 +162,6 @@ function withQuarantineWriter<T>(env: NodeJS.ProcessEnv, operation: (db: Databas
     completed = true;
     return result;
   } finally {
-    // Failed rollback retires the handle; a second close would mask the write error.
     if (database.isOpen) {
       database.close();
     }
@@ -176,21 +171,18 @@ function withQuarantineWriter<T>(env: NodeJS.ProcessEnv, operation: (db: Databas
   }
 }
 
-/** Its existence preserves prior state ownership even when an external agent is not configured. */
 export function ensureOpenClawQuarantineStore(env: NodeJS.ProcessEnv): void {
   if (!existsSync(resolveQuarantineStorePath(env))) {
     withQuarantineWriter(env, () => {});
   }
 }
 
-/** Runtime guards share the owner's decision; explicit repair may inspect disk. */
 function readOpenClawDatabaseQuarantine(
   pathname: string,
   options: { env?: NodeJS.ProcessEnv; fresh?: true; refreshIdentity?: true } = {},
 ): OpenClawDatabaseQuarantine | undefined {
   const storePath = resolveQuarantineStorePath(options.env ?? process.env);
   if (options.refreshIdentity) {
-    // Worker readers refresh the binding before using a retained auxiliary generation.
     prepareSqliteDatabaseAdmission(storePath);
   }
   const load = () => readPersistedQuarantineDecision(pathname, storePath, options.fresh) ?? null;
@@ -312,7 +304,6 @@ function resolveQuarantineDecision(
   };
 }
 
-/** Runtime opens refuse recorded damage while tolerating a broken quarantine index. */
 export function readOpenClawDatabaseQuarantineFailure(
   kind: OpenClawDatabaseKind,
   pathname: string,
@@ -335,9 +326,6 @@ export function readOpenClawDatabaseQuarantineFailure(
   if (!quarantine) {
     return undefined;
   }
-  // Read admission needs this error without importing schema migrations.
-  // Doctor's clearing hooks run after a full integrity assertion, so a still-
-  // corrupt file cannot be cleared directly: the file must be healthy first.
   const failure = new Error(
     `OpenClaw ${kind} database ${pathname} is quarantined after integrity verification failed: ${quarantine.reason ?? "unknown integrity error"}. Restore the database from a backup or repair it, then run openclaw doctor --fix to clear the quarantine. See ${OPENCLAW_DATABASE_SCHEMA_DOCS_URL}.`,
   );
@@ -348,7 +336,6 @@ export function readOpenClawDatabaseQuarantineFailure(
   return failure;
 }
 
-/** A background integrity verdict survives later writes and restarts until Doctor clears it. */
 export function recordOpenClawDatabaseQuarantine(
   pathname: string,
   reason: string,
@@ -356,7 +343,6 @@ export function recordOpenClawDatabaseQuarantine(
 ): void {
   const env = options.env ?? process.env;
   options.assertCurrent();
-  invalidateSqliteDatabaseCleanClose(pathname);
   withQuarantineWriter(env, (database) =>
     runSqliteImmediateTransactionSync(
       database,
@@ -382,11 +368,6 @@ export function recordOpenClawDatabaseQuarantine(
   );
 }
 
-/**
- * Read-only: whether {@link clearOpenClawDatabaseQuarantine} for `pathname` would write the
- * quarantine store or fail: a record to delete, a store its writer must migrate or re-mode,
- * a missing record table, or one that cannot be read. A missing store has nothing to clear.
- */
 export function hasOpenClawDatabaseQuarantineClearWork(
   pathname: string,
   env: NodeJS.ProcessEnv,
@@ -402,7 +383,6 @@ export function hasOpenClawDatabaseQuarantineClearWork(
     ) {
       return true;
     }
-    // The writer keeps this store in DELETE mode; WAL sidecars mean its writer would convert it.
     if (existsSync(`${storePath}-wal`) || existsSync(`${storePath}-shm`)) {
       return true;
     }
@@ -431,8 +411,6 @@ export function clearOpenClawDatabaseQuarantine(
 ): boolean {
   const env = options.env ?? process.env;
   try {
-    // A repaired file needs a new clean-close seal even if its pathname is unchanged.
-    invalidateSqliteDatabaseCleanClose(pathname);
     if (!existsSync(resolveQuarantineStorePath(env))) {
       return true;
     }

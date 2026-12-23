@@ -1,15 +1,3 @@
-/**
- * Publication owner: 50/200 retained 200-row lists, 5,000 sessions, 40 hot keys.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-publication-invalidation-measure.mjs
- * --baseline-dir holds intact session-row-publication.ts, session-list-view-cache.ts, and session-row-identity.ts.
- * Run five serial A1/B/A2 rounds. Acceptance: B beats both A arms in warm CPU and
- * allocation, preserving current rows and comparison witnesses. Report cold admission
- * and total replay separately so index maintenance is not hidden in invalidation wins.
- * Synthetic in-memory owner only: no SQLite, workspaces, model, or transport claims.
- * --sharing --sessions 10000 --lists 50 --iterations 40000 adds sidebar packing
- * to 10,000 list reads. Half the pages stay cold while overlapping hot pages refresh.
- * Sharing acceptance: lower allocation, unchanged bytes, no controlled CPU regression.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -92,7 +80,6 @@ const rows = Array.from({ length: sessionCount }, (_, i) =>
   }),
 );
 const hot = rows.slice(0, 40).map((row) => ({ kind: "row", key: row.key, factsChanged: true }));
-// Half the audience pages are cold; others overlap across four hot-key groups.
 const pages = Array.from({ length: count }, (_, page) =>
   Array.from({ length: 200 }, (_row, offset) =>
     page % 2 === 0 && offset < 10
@@ -123,7 +110,6 @@ function publish() {
   );
   for (let i = 0; i < count; i++) {
     const view = lists.get(String(i));
-    // A client reads the current page between surges, reusing unchanged row objects.
     if (!view.rows) {
       pages[i] = Object.freeze(pages[i].map((row) => currentHot.get(row.key) ?? row));
       if (shareSidebarSessionRows) {

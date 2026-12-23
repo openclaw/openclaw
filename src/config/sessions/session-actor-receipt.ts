@@ -17,31 +17,76 @@ export type SessionActorEntryReference = Pick<
   "target" | "entry" | "writeToken"
 >;
 
+type HotStateArrayField = "dependencySessionIds" | "participants" | "members";
+
+const HOT_STATE_ARRAY_FIELDS: readonly HotStateArrayField[] = [
+  "dependencySessionIds",
+  "participants",
+  "members",
+];
+
+type WireSessionActorHotState = Omit<SessionActorHotState, "target" | HotStateArrayField> & {
+  target?: SessionActorHotState["target"];
+  dependencySessionIds?: SessionActorHotState["dependencySessionIds"];
+  participants?: SessionActorHotState["participants"];
+  members?: SessionActorHotState["members"];
+};
+
 type CommittedOutcome<Value> = Extract<SessionActorOutcome<Value>, { kind: "committed" }>;
 
 export type SessionActorCommittedWireOutcome<Value> = Omit<CommittedOutcome<Value>, "receipt"> & {
   receipt: Omit<SessionActorReceipt, "postimage"> & {
-    postimage: Omit<SessionActorHotState, "target"> & { target?: SessionActorHotState["target"] };
+    postimage: WireSessionActorHotState;
     entryReference?: true;
     entryDelta?: { values: [string, unknown][]; removed: string[] };
     entryMetadataReferences?: number[];
     appendMessageReference?: number;
+    unchangedPostimageFields?: HotStateArrayField[];
   };
 };
 
-/** The command retains this exact preimage until native settlement completes. */
+function isSessionActorHotState(
+  reference: SessionActorEntryReference | undefined,
+): reference is SessionActorHotState {
+  return reference !== undefined && "transcript" in reference;
+}
+
+function projectUnchangedHotStateFields(
+  after: SessionActorHotState,
+  before: SessionActorHotState,
+): { postimage: WireSessionActorHotState; unchangedFields?: HotStateArrayField[] } {
+  const postimage: WireSessionActorHotState = {
+    ...after,
+    target: undefined,
+    entry: undefined,
+  };
+  let unchangedFields: HotStateArrayField[] | undefined;
+  for (const field of HOT_STATE_ARRAY_FIELDS) {
+    const beforeValue = before[field];
+    const afterValue = after[field];
+    if (
+      beforeValue === afterValue ||
+      (beforeValue.length === afterValue.length && isDeepStrictEqual(beforeValue, afterValue))
+    ) {
+      delete postimage[field];
+      (unchangedFields ??= []).push(field);
+    }
+  }
+  return { postimage, unchangedFields };
+}
+
 export function projectSessionActorCommittedOutcome<
   Value extends SessionActorPhaseResults[SessionActorPhase],
 >(
   outcome: CommittedOutcome<Value>,
   reference: SessionActorEntryReference | undefined,
   reusePreparedAppendMessage?: true,
+  useHotStateReference?: true,
 ): SessionActorCommittedWireOutcome<Value> {
   const { receipt }: CommittedOutcome<Value> & SessionActorCommittedWireOutcome<Value> = outcome;
   if (reusePreparedAppendMessage) {
     const snapshot = receipt.transcript.append?.value.snapshot;
     const result = snapshot?.ok && snapshot.value.result;
-    // The append kernel omits result.message only when it used the caller's prepared body.
     if (result && result.appended && "messageId" in result && result.message === undefined) {
       for (const [index, row] of (receipt.transcript.appendedEvents ?? []).entries()) {
         const { event } = row;
@@ -54,7 +99,6 @@ export function projectSessionActorCommittedOutcome<
       }
     }
   }
-  // Initialization retains entry aliases; turn results are detached by the phase owner.
   if (
     receipt.transcript.append?.initialEntry ||
     receipt.postimage.target !== reference?.target ||
@@ -74,7 +118,6 @@ export function projectSessionActorCommittedOutcome<
           removed: Object.keys(base).filter((key) => !Object.hasOwn(entry, key)),
         }
       : undefined;
-  // Full and list publications share the canonical entry's immutable fields.
   let entryMetadataReferences: number[] | undefined;
   const entryMetadata = receipt.entryMetadata?.map((metadata, index) => {
     const key = receipt.postimage.target.sessionKey;
@@ -91,6 +134,10 @@ export function projectSessionActorCommittedOutcome<
       }),
     };
   });
+  const projectedHotState =
+    useHotStateReference && isSessionActorHotState(reference)
+      ? projectUnchangedHotStateFields(receipt.postimage, reference)
+      : { postimage: { ...receipt.postimage, target: undefined, entry: undefined } };
   return {
     ...outcome,
     receipt: {
@@ -99,7 +146,10 @@ export function projectSessionActorCommittedOutcome<
       ...(entryDelta ? { entryDelta } : {}),
       entryMetadata,
       ...(entryMetadataReferences ? { entryMetadataReferences } : {}),
-      postimage: { ...receipt.postimage, target: undefined, entry: undefined },
+      ...(projectedHotState.unchangedFields
+        ? { unchangedPostimageFields: projectedHotState.unchangedFields }
+        : {}),
+      postimage: projectedHotState.postimage,
     },
   };
 }
@@ -118,11 +168,19 @@ export function restoreSessionActorCommittedOutcome<Value>(
     row.event.message = preparedAppendMessage;
     delete receipt.appendMessageReference;
   }
+  if (receipt.unchangedPostimageFields !== undefined) {
+    if (!isSessionActorHotState(reference)) {
+      throw new Error("Session actor receipt hot state reference is unavailable");
+    }
+    for (const field of receipt.unchangedPostimageFields) {
+      Reflect.set(receipt.postimage, field, reference[field]);
+    }
+    delete receipt.unchangedPostimageFields;
+  }
   if (receipt.entryReference !== undefined) {
     if (!reference) {
       throw new Error("Session actor receipt entry reference is unavailable");
     }
-    // The command retains this frozen preimage; settlement and observers only read it.
     const delta = receipt.entryDelta;
     const entry = delta
       ? { ...reference.entry!, ...Object.fromEntries(delta.values) }
@@ -148,6 +206,19 @@ export function restoreSessionActorCommittedOutcome<Value>(
   if (!receipt.postimage.target) {
     throw new Error("Session actor receipt target is unavailable");
   }
+  for (const { event } of receipt.transcript.appendedEvents ?? []) {
+    if (
+      !isRecord(event) ||
+      event.type !== "custom" ||
+      event.customType !== "openclaw.system-prompt"
+    ) {
+      continue;
+    }
+    const { data } = event;
+    if (isRecord(data) && typeof data.prefix === "string" && data.renderedPrefix === data.prefix) {
+      data.renderedPrefix = data.prefix;
+    }
+  }
   // SAFETY: The full receipt carries the target; an admitted preimage supplies it for a reference.
   return outcome as CommittedOutcome<Value>;
 }
@@ -172,13 +243,11 @@ function collectAppendedEvents(
     if (!payload) {
       return undefined;
     }
-    // Borrow replace-only payloads until native receipt capture detaches them.
     events.push({ rawSeq, event: payload.event, serializedBytes: payload.serializedBytes });
   }
   return events;
 }
 
-/** Assemble a receipt; the backend owns capturing its postimage before publication. */
 export function createSessionActorCommittedOutcome<
   Value extends SessionActorPhaseResults[SessionActorPhase],
 >(params: {

@@ -45,7 +45,6 @@ export function readSessionEntryReplacementLabelOwnerKeys(
       ).rows.map((row) => row.session_key);
 }
 
-/** Detached entries and their CAS bytes must come from the same admitted read snapshot. */
 export function readSessionEntryReplacementState(
   database: Pick<OpenClawAgentDatabase, "agentId" | "db">,
   params: SessionEntryReplacementSelection,

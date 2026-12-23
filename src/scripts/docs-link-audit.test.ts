@@ -195,6 +195,20 @@ it.each<AuditCliCase>([
       ],
     },
   ],
+  [
+    "redirects to pages outside the docs site",
+    "[moved](/moved#section)\n[after](/missing-page)",
+    1,
+    {
+      redirects: [
+        {
+          source: "/moved",
+          destination: "https://github.com/openclaw/openclaw/blob/main/contributing/moved.md",
+        },
+      ],
+      diagnostics: ["page.mdx:2 :: /missing-page :: route/file not found"],
+    },
+  ],
   ...[false, true].map<AuditCliCase>((anchors) => [
     `malformed emitted paths (anchors=${anchors})`,
     '<Card href="/bad%" title="Component" />\n\n<a href="/bad%FF">HTML</a>\n\n<img src="/bad%2" />\n\n<CTA primaryHref="/bad%zz" secondaryHref="https://docs.openclaw.ai/bad%" />\n\n[markdown](/bad%FF)\n[reference][bad]\n\n[bad]: /bad%FF\n\n[after](/missing-page)\n[valid](/page)',
@@ -287,8 +301,6 @@ it.each<AuditCliCase>([
 );
 
 describe("ClawHub routes mirrored from openclaw/clawhub", () => {
-  // /clawhub/** pages are authored upstream and injected by the publisher, so a
-  // checkout without the ClawHub source has the navigation entries but no pages.
   const buildDocsTree = (
     link: string,
     options: { redirects?: Array<{ source: string; destination: string }>; root?: string } = {},
@@ -341,7 +353,6 @@ describe("ClawHub routes mirrored from openclaw/clawhub", () => {
   });
 
   it("exits clean from the CLI in plain mode for a fragment into a mirrored route", () => {
-    // Resolve source discovery from an owned module root, not the caller's checkout.
     const fixtureRoot = path.join(tempDirs.make("docs-clawhub-mirror-cli-"), "repo");
     const fixtureSync = path.join(fixtureRoot, "scripts", "docs-sync-publish.mjs");
     buildDocsTree(fragment, { root: fixtureRoot });

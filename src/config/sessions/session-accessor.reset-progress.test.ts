@@ -95,7 +95,6 @@ it.each([
     } finally {
       unsubscribe();
     }
-    // A fresh read-only connection proves this is durable state, not client/cache invalidation.
     {
       using reader = new DatabaseSync(database.path, { readOnly: true });
       expect(readSessionProgressCard(reader, sessionKey)).toEqual(cleared ? null : before);

@@ -2,11 +2,17 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import {
   collectErrorGraphCandidates,
-  extractErrorCode,
   toErrorObject,
 } from "@openclaw/normalization-core/error-coercion";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { resolveAgentDir } from "../agents/agent-scope-config.js";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
+import {
+  resolveSessionArchiveReadPathPrefix,
+  sessionArchiveCachePrefix,
+  SESSION_ARCHIVE_ZSTD_SUFFIX,
+} from "../config/sessions/archive-compression.js";
 import { isUsageCountedSessionTranscriptFileName } from "../config/sessions/artifacts.js";
 import { parseSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import { resolveSessionArtifactDirectory } from "../config/sessions/paths.js";
@@ -23,6 +29,7 @@ import { resolveSessionStorePathForScope } from "../config/sessions/session-stor
 import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { MAX_PLUGIN_STORE_KEY_BYTES } from "../plugin-state/plugin-store-validation.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import type { OpenClawAgentDatabaseOptions } from "../state/openclaw-agent-db-contract.js";
@@ -33,7 +40,9 @@ import {
 } from "../state/openclaw-state-worker-error.js";
 import { getDatabaseEngineInput } from "./database-engine/context.js";
 import { ignoreMissingPath } from "./errno.js";
+import { boundedJsonUtf16Length } from "./json-utf8-bytes.js";
 import { prepareSessionCostUsageRefreshLock } from "./session-cost-usage-cache.sqlite.js";
+import { isUsageCostMemoryFailure } from "./session-cost-usage-expressions.js";
 import { runSessionActorUsage } from "./session-cost-usage-memory.js";
 import {
   createUsageCostResolver,
@@ -59,6 +68,7 @@ const USAGE_COST_WORKER_TIMEOUT_MS = 5 * 60_000;
 const logger = createSubsystemLogger("usage-cost-cache");
 
 export type PreparedUsageCostWorker = {
+  reportSignal?: AbortSignal;
   location: UsageCostWorkerLocation;
   config?: OpenClawConfig;
   agentDir: string;
@@ -69,7 +79,13 @@ export type PreparedUsageCostWorker = {
   memory?: NonNullable<ReturnType<typeof captureSessionActorStorageOwner>>;
 };
 
+export function resolveUsageCostSignal(report?: AbortSignal): AbortSignal | undefined {
+  const owner = getAsyncWorkSignal();
+  return report && owner ? AbortSignal.any([owner, report]) : (report ?? owner);
+}
+
 export function prepareUsageCostWorker(params: {
+  reportSignal?: AbortSignal;
   agentId: string;
   config?: OpenClawConfig;
   agentDir?: string;
@@ -80,7 +96,8 @@ export function prepareUsageCostWorker(params: {
   env?: NodeJS.ProcessEnv;
   sessionActor?: SessionActorStorageBinding;
 }): PreparedUsageCostWorker {
-  const signal = getAsyncWorkSignal();
+  const signal = resolveUsageCostSignal(params.reportSignal);
+  const reportSignal = params.reportSignal ? signal : undefined;
   const authority = { assertCurrent: () => signal?.throwIfAborted(), authorize() {} };
   let memory: ReturnType<typeof captureSessionActorStorageOwner>;
   for (const scope of [
@@ -112,6 +129,7 @@ export function prepareUsageCostWorker(params: {
       archiveStorePaths: [],
       sessionActor: memory.binding,
       memory,
+      reportSignal,
     };
   }
   const agentId = normalizeAgentId(params.agentId);
@@ -163,7 +181,6 @@ export function prepareUsageCostWorker(params: {
     const database = { agentId: options.agentId, path: resolveOpenClawAgentSqlitePath(options) };
     add(options);
     stores.set(key, { agentId: target.agentId, storePath: target.storePath, database });
-    // Scanners use physical markers; preserve the logical agent when the store is shared.
     stores.set(JSON.stringify([target.agentId, database.path]), {
       agentId: target.agentId,
       storePath: database.path,
@@ -175,7 +192,6 @@ export function prepareUsageCostWorker(params: {
       agentId,
       databasePath,
       storePath,
-      // Windows preparation uses a Proxy; transfer data needs its resolved root in a plain snapshot.
       env: { ...env, OPENCLAW_STATE_DIR: env.OPENCLAW_STATE_DIR },
     },
     config: params.config,
@@ -183,6 +199,7 @@ export function prepareUsageCostWorker(params: {
     databases: [...databases.values()],
     stores: [...stores.values()],
     archiveStorePaths,
+    reportSignal,
   };
 }
 
@@ -222,7 +239,6 @@ function restoreWorkerFailure(error: unknown, hostErrors: Set<Error>): unknown {
         : [],
     ),
   );
-  // Cancellation can retire the worker before an accepted write returns its failure.
   for (const failure of hostErrors) {
     if (!restoredErrors.has(failure)) {
       result = withSqliteWorkerCleanupFailure(failure, result);
@@ -267,7 +283,7 @@ async function runPreparedUsageCostWorker(
 ): Promise<UsageCostWorkerResult | { kind: "busy" }> {
   const { location, archiveStorePaths, stores } = prepared;
   const capturedOperation = structuredClone(operation);
-  const signal = getAsyncWorkSignal();
+  const signal = prepared.reportSignal ?? getAsyncWorkSignal();
   return withSessionCostUsageWorkerDatabases(prepared.databases, async (scope) => {
     const assertCurrent = () => {
       scope.assertCurrent();
@@ -289,8 +305,6 @@ async function runPreparedUsageCostWorker(
         }
       }
       if (allDatabasesAbsent) {
-        // An absent database has neither rollups to prune nor SQLite transcripts to scan.
-        // File-backed archives still need the normal refresh even without a database.
         const entries = await fs
           .readdir(
             capturedOperation.sessionsDir ?? resolveSessionArtifactDirectory(location.storePath),
@@ -340,20 +354,72 @@ async function runPreparedUsageCostWorker(
     } else {
       workerOperation = capturedOperation;
     }
+    const inputBytes =
+      2 *
+      boundedJsonUtf16Length(
+        { location, operation: workerOperation, archiveStorePaths, stores },
+        4 * 1024 * 1024,
+      );
+    if (inputBytes > 8 * 1024 * 1024) {
+      throw new WorkerTaskError(
+        "Usage request is too large. Try narrowing the request.",
+        "unavailable",
+      );
+    }
     const failures = openUsageCostRefreshFailures(location.env);
-    const failureKey = (sessionFile: string) =>
-      JSON.stringify([location.databasePath, sessionFile]);
-    const uncommittedSessionFiles = new Set<string>();
+    const failureKey = (sessionFile: string) => {
+      const key = JSON.stringify([location.databasePath, sessionFile]);
+      return Buffer.byteLength(key) <= MAX_PLUGIN_STORE_KEY_BYTES ? key : sha256Hex(key);
+    };
+    const failureReason =
+      "Usage refresh failed; cached totals may be incomplete. Check Gateway logs.";
+    const failureEntries = lock
+      ? await failures.entries().catch((error: unknown) => {
+          logger.warn("Could not read usage refresh failure history", { error });
+          return [];
+        })
+      : [];
+    const failedKeys = new Set(failureEntries.map((entry) => entry.key));
+    const matchingFailureKeys = (sessionFile: string) => {
+      const current = failureKey(sessionFile);
+      const keys = failedKeys.has(current) ? [current] : [];
+      if (failedKeys.size && sessionFile.endsWith(SESSION_ARCHIVE_ZSTD_SUFFIX)) {
+        const prefix = path.basename(resolveSessionArchiveReadPathPrefix(sessionFile, "."));
+        const database = `[${JSON.stringify(location.databasePath)},`;
+        for (const { key, value } of failureEntries) {
+          if (
+            key === current ||
+            !key.startsWith(database) ||
+            typeof value?.sessionFile !== "string"
+          ) {
+            continue;
+          }
+          if (
+            value.sessionFile === sessionFile ||
+            sessionArchiveCachePrefix(value.sessionFile) === prefix
+          ) {
+            keys.push(key);
+          }
+        }
+      }
+      return keys;
+    };
+    const recordFailure = async (sessionFile: string, reason = failureReason) => {
+      const [existing, ...duplicates] = matchingFailureKeys(sessionFile);
+      await failures.register(
+        existing ?? failureKey(sessionFile),
+        { agentId: location.agentId, sessionFile, failedAt: Date.now(), reason },
+        { assertCurrent },
+      );
+      for (const key of duplicates) {
+        await failures.delete(key, { assertCurrent, signal });
+      }
+    };
+    const uncommittedSessionFiles = new Map<string, string>();
     const hostErrors = new Set<Error>();
+    let result: UsageCostWorkerResult;
     try {
-      const failureEntries = lock
-        ? await failures.entries().catch((error: unknown) => {
-            logger.warn("Could not read usage refresh failure history", { error });
-            return [];
-          })
-        : [];
-      const failedKeys = new Set(failureEntries.map((entry) => entry.key));
-      const result = await scope.run(
+      result = await scope.run(
         {
           kind: "usage-cost",
           location,
@@ -365,10 +431,7 @@ async function runPreparedUsageCostWorker(
         {
           signal,
           beforeDispatch: assertCurrent,
-          inputBytes:
-            2 *
-            JSON.stringify({ location, operation: workerOperation, archiveStorePaths, stores })
-              .length,
+          inputBytes,
           timeoutMs: USAGE_COST_WORKER_TIMEOUT_MS,
           onRequest: async (value, context) => {
             try {
@@ -384,10 +447,17 @@ async function runPreparedUsageCostWorker(
               switch (request.kind) {
                 case "refresh-session":
                   requireLock("refresh sessions");
-                  uncommittedSessionFiles.add(request.input.sessionFile);
+                  uncommittedSessionFiles.set(
+                    request.input.sessionFile,
+                    request.input.sourcePath ?? request.input.sessionFile,
+                  );
                   break;
                 case "pricing":
-                  resolveCost ??= await createUsageCostResolver(prepared);
+                  resolveCost ??= await createUsageCostResolver(
+                    prepared,
+                    undefined,
+                    workerOperation.kind !== "logs" && workerOperation.kind !== "timeseries",
+                  );
                   output = request.input.map(resolveCost);
                   break;
                 case "prune-rows":
@@ -411,6 +481,7 @@ async function runPreparedUsageCostWorker(
                       removedDates: row.removedDates,
                       replacePartitions: row.replacePartitions,
                       usage: row.usage,
+                      ...(row.recount ? { recount: row.recount } : {}),
                     })),
                     context.signal,
                   );
@@ -418,18 +489,22 @@ async function runPreparedUsageCostWorker(
                     if (!output) {
                       continue;
                     }
+                    const source = uncommittedSessionFiles.get(row.key);
                     uncommittedSessionFiles.delete(row.key);
-                    if (!failedKeys.has(failureKey(row.key))) {
+                    if (!failedKeys.size || (source !== row.key && !row.sourcePath)) {
                       continue;
                     }
-                    await failures
-                      .delete(failureKey(row.key), {
-                        assertCurrent: assertRequestCurrent,
-                        signal: context.signal,
-                      })
-                      .catch((error: unknown) => {
-                        logger.warn("Could not clear usage refresh failure fact", { error });
-                      });
+                    const sessionFile = row.sourcePath ?? row.key;
+                    for (const key of matchingFailureKeys(sessionFile)) {
+                      await failures
+                        .delete(key, {
+                          assertCurrent: assertRequestCurrent,
+                          signal: context.signal,
+                        })
+                        .catch((error: unknown) => {
+                          logger.warn("Could not clear usage refresh failure fact", { error });
+                        });
+                    }
                   }
                   break;
                 case "write-quarters":
@@ -452,25 +527,14 @@ async function runPreparedUsageCostWorker(
         },
       );
       assertCurrent();
-      return result;
     } catch (error) {
       let failure = restoreWorkerFailure(error, hostErrors);
-      const reason =
-        error instanceof Error && extractErrorCode(error.cause) === "ERR_WORKER_OUT_OF_MEMORY"
-          ? "Usage refresh reached the transcript worker memory limit. Cached totals may be incomplete. Check Gateway logs."
-          : "Usage refresh failed; cached totals may be incomplete. Check Gateway logs.";
-      for (const sessionFile of signal?.aborted ? [] : uncommittedSessionFiles) {
+      const reason = isUsageCostMemoryFailure(failure)
+        ? "Usage refresh reached the transcript worker memory limit. Cached totals may be incomplete. Check Gateway logs."
+        : failureReason;
+      for (const sessionFile of signal?.aborted ? [] : uncommittedSessionFiles.values()) {
         try {
-          await failures.register(
-            failureKey(sessionFile),
-            {
-              agentId: location.agentId,
-              sessionFile,
-              failedAt: Date.now(),
-              reason,
-            },
-            { assertCurrent },
-          );
+          await recordFailure(sessionFile, reason);
         } catch (healthError) {
           failure = withSqliteWorkerCleanupFailure(
             toErrorObject(failure, "Usage refresh failed"),
@@ -480,5 +544,14 @@ async function runPreparedUsageCostWorker(
       }
       throw failure;
     }
+    if (result.kind === "refresh" && result.disappearedDuringScan) {
+      for (const sessionFile of result.disappearedDuringScan) {
+        await recordFailure(sessionFile).catch((error: unknown) => {
+          assertCurrent();
+          logger.warn("Could not record usage refresh failure for Doctor", { error });
+        });
+      }
+    }
+    return result;
   });
 }

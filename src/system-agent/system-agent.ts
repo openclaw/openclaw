@@ -24,19 +24,15 @@ export type RunSystemAgentOptions = {
   yes?: boolean;
   json?: boolean;
   interactive?: boolean;
-  /** "onboarding" swaps the greeting for the first-run setup proposal. */
   welcomeVariant?: "onboarding";
-  /** Workspace override for the proposed first-run setup (from --workspace). */
   setupWorkspace?: string;
   setupAgentName?: string;
   onReady?: () => void;
   input?: NodeJS.ReadableStream;
   output?: NodeJS.WritableStream;
-  /** Exact live-tested route supplied by the inference gate. */
   readonly verifiedInference: SystemAgentVerifiedInferenceBinding;
 };
 
-/** User-supplied command options before the inference gate binds the run. */
 export type SystemAgentCommandOptions = Omit<RunSystemAgentOptions, "verifiedInference">;
 
 async function runOneShot(
@@ -47,8 +43,6 @@ async function runOneShot(
   if (operation.kind === "none" && operation.message === "") {
     return;
   }
-  // The planner may take long enough for the verified route to change. Never
-  // apply its result under a different inference owner.
   await requireSystemAgentInferenceRoute(opts.verifiedInference, "conversation");
   const approved = opts.yes === true || !isPersistentSystemAgentOperation(operation);
   if (approved && isPersistentSystemAgentOperation(operation)) {
@@ -75,8 +69,6 @@ export async function runSystemAgent(
   if (!binding) {
     throw new SystemAgentInferenceUnavailableError("conversation");
   }
-  // Hold one immutable authority snapshot for the whole run. A caller that
-  // mutates its input object cannot swap inference owners between planning and apply.
   const boundOpts: RunSystemAgentOptions = { ...opts, verifiedInference: binding };
   const run = () => runBoundSystemAgent(boundOpts, runtime);
   const route = binding.execution;
@@ -99,8 +91,6 @@ export async function runSystemAgent(
     }
     const config = snapshot.runtimeConfig ?? snapshot.config;
     const workspaceDir = resolveAgentWorkspaceDir(config, route.agentId);
-    // Validate and import under the same lifecycle lease. Frozen probe config could
-    // otherwise re-enable a revoked owner or another configured harness during loading.
     await lease.assertOwned();
     return withPluginCache(cache, () =>
       loadAgentRuntimePluginRegistryHandle({
@@ -118,8 +108,6 @@ export async function runSystemAgent(
       }),
     );
   });
-  // Retain the private harness through the conversation, but do not pin metadata
-  // or hold the install lease across chat and its plugin/config mutations.
   await withPluginRuntimeRegistryScope(registry, run);
 }
 
@@ -140,8 +128,6 @@ async function runBoundSystemAgent(
       await runOneShot(parsed, runtime, boundOpts);
       return;
     }
-    // Show local context before an assistant interprets fuzzy input. Reuse the
-    // same snapshot for planning so reply-only plans do not print before it.
     const overview = await withProgress(
       {
         label: "Loading OpenClaw overview…",
@@ -172,7 +158,6 @@ async function runBoundSystemAgent(
   const inputIsTty = (input as { isTTY?: boolean }).isTTY === true;
   const outputIsTty = (output as { isTTY?: boolean }).isTTY === true;
   if (!inputIsTty || !outputIsTty) {
-    // Without a TTY, OpenClaw cannot safely ask for confirmation; require --message instead.
     runtime.error("OpenClaw needs an interactive TTY. Use --message for one command.");
     runtime.exit(1);
     return;
