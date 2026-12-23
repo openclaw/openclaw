@@ -56,16 +56,20 @@ it.each([true, false])("keeps private steering context on admission (hook=%s)", 
   ]);
 });
 
-it("records messages read together in the order they were sent, each with its native identity", async () => {
-  const acknowledgements: ((externalId: string) => void)[] = [];
+it("records messages read together in the order they were sent, even when one between them is dropped", async () => {
+  const acknowledgements: ((externalId: string | Error) => void)[] = [];
   const injection = createSteeredCliMessageInjection({
     getInjection: () => ({
       isAvailable: () => true,
       queueMessage: async (_text, withCurrent, options) => {
         await withCurrent(() => {});
         options?.onInputWritten?.();
-        return await new Promise((resolve) => {
-          acknowledgements.push((externalId) => resolve({ cliSessionId: "native", externalId }));
+        return await new Promise((resolve, reject) => {
+          acknowledgements.push((read) =>
+            read instanceof Error
+              ? reject(read)
+              : resolve({ cliSessionId: "native", externalId: read }),
+          );
         });
       },
     }),
@@ -104,12 +108,16 @@ it("records messages read together in the order they were sent, each with its na
   await expect.poll(() => acknowledgements.length).toBe(1);
   const second = steer("second");
   await expect.poll(() => acknowledgements.length).toBe(2);
-  expect(submitted).toEqual(["first", "second"]);
+  const third = steer("third");
+  await expect.poll(() => acknowledgements.length).toBe(3);
+  expect(submitted).toEqual(["first", "second", "third"]);
 
-  acknowledgements[1]?.("second-id");
+  acknowledgements[1]?.(new Error("discarded"));
+  await expect(second).rejects.toThrow("discarded");
+  acknowledgements[2]?.("third-id");
   await new Promise(setImmediate);
   acknowledgements[0]?.("first-id");
-  await Promise.all([first, second]);
+  await Promise.all([first, third]);
 
-  expect(records).toEqual(["first", "first-id", "second", "second-id"]);
+  expect(records).toEqual(["first", "first-id", "third", "third-id"]);
 });

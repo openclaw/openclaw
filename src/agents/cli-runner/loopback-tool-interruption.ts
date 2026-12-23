@@ -1,6 +1,11 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { interruptedResult } from "../../../packages/agent-core/src/agent-loop-tool-execution.js";
-import { ToolInterruptions } from "../../../packages/agent-core/src/tool-interruption.js";
+import {
+  isSteeringWait,
+  ToolInterruptedByUser,
+  ToolInterruptions,
+} from "../../../packages/agent-core/src/tool-interruption.js";
+import { isAbortError } from "../../infra/abort-signal.js";
 import type { AnyAgentTool } from "../tools/common.js";
 
 const WAIT_ENDED_MESSAGE =
@@ -25,13 +30,20 @@ function closeRunIfIdle(runId: string, run: LoopbackRun): void {
   }
 }
 
+function endsForMessage(tool: AnyAgentTool, args: unknown): boolean {
+  const { interruptible } = tool;
+  if (tool.name === "process") {
+    return isSteeringWait(tool.name, args);
+  }
+  return typeof interruptible === "function" ? interruptible(args) : interruptible === true;
+}
+
 export async function runLoopbackTool(
   tool: AnyAgentTool,
   runId: string | undefined,
   ...[toolCallId, args, signal]: Parameters<AnyAgentTool["execute"]>
 ): Promise<{ result: Awaited<ReturnType<AnyAgentTool["execute"]>>; interrupted: boolean }> {
-  const { interruptible } = tool;
-  if (!runId || !(typeof interruptible === "function" ? interruptible(args) : interruptible)) {
+  if (!runId || !endsForMessage(tool, args)) {
     return { result: await tool.execute(toolCallId, args, signal), interrupted: false };
   }
   const run = openRun(runId);
@@ -50,7 +62,11 @@ export async function runLoopbackTool(
       ? { result: interruptedResult(result, WAIT_ENDED_MESSAGE), interrupted: true }
       : { result, interrupted: false };
   } catch (error) {
-    if (interruption.interrupted && !signal?.aborted) {
+    if (
+      interruption.interrupted &&
+      !signal?.aborted &&
+      (error instanceof ToolInterruptedByUser || isAbortError(error))
+    ) {
       return { result: interruptedResult(undefined, WAIT_ENDED_MESSAGE), interrupted: true };
     }
     throw error;

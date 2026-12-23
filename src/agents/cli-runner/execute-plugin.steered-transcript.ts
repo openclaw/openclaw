@@ -176,7 +176,7 @@ export function createSteeredCliMessageInjection(params: {
       failure = toErrorObject(error, "CLI steering failed.");
     } finally {
       markInputRead?.();
-      settled.resolve();
+      settled.resolve(earlierUserInput);
     }
     try {
       options?.onQueueSettled?.();

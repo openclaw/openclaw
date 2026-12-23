@@ -6,6 +6,7 @@ import { buildMcpToolSchema } from "../../gateway/mcp-http.schema.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import { createSteeredCliMessageInjection } from "./execute-plugin.steered-transcript.js";
+import { endLoopbackToolWaitsUntilRead, runLoopbackTool } from "./loopback-tool-interruption.js";
 
 const RUN_ID = "cli-run";
 const WAIT_ENDED =
@@ -16,8 +17,8 @@ it("only a user message ends the current tool waits of a CLI run", async () => {
   const outcomes: Record<string, McpLoopbackToolCallOutcome> = {};
   const waits: { signal?: AbortSignal; finish: () => void }[] = [];
   const tool: AnyAgentTool = {
-    name: "process",
-    label: "process",
+    name: "wait",
+    label: "wait",
     description: "Wait for a command.",
     parameters: Type.Object({ action: Type.String() }),
     interruptible: (args) => (args as { action: string }).action !== "write",
@@ -162,4 +163,32 @@ it("only a user message ends the current tool waits of a CLI run", async () => {
   await expect(next).resolves.toMatchObject({
     content: [{ text: WAIT_ENDED }],
   });
+});
+
+it.each([
+  { name: "process", args: { action: "log" }, failure: undefined },
+  { name: "agents_wait", args: {}, failure: new Error("ids required") },
+])("an unread message leaves the $name result alone when it is not a wait", async (scenario) => {
+  const output = { content: [{ type: "text" as const, text: "Output" }], details: {} };
+  const tool: AnyAgentTool = {
+    name: scenario.name,
+    label: scenario.name,
+    description: "Read or fail at once.",
+    parameters: Type.Object({}),
+    interruptible: true,
+    execute: async () => {
+      if (scenario.failure) {
+        throw scenario.failure;
+      }
+      return output;
+    },
+  };
+  const messageRead = endLoopbackToolWaitsUntilRead(RUN_ID);
+  const call = runLoopbackTool(tool, RUN_ID, "call", scenario.args);
+  if (scenario.failure) {
+    await expect(call).rejects.toBe(scenario.failure);
+  } else {
+    await expect(call).resolves.toEqual({ result: output, interrupted: false });
+  }
+  messageRead();
 });
