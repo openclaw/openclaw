@@ -3000,6 +3000,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
       expect(JSON.stringify(denied.contentItems)).toContain("recoverCurrent is unavailable");
       expect(execute).toHaveBeenCalledTimes(1);
       if (mode === "supervision") {
+        expect(bridge.freshCatalog).toBeUndefined();
         tool.description += " Changed definition.";
         const changed = createCodexDynamicToolBridge(options);
         await expect(
@@ -3075,13 +3076,27 @@ describe("Codex app-server thread lifecycle bindings", () => {
         ).resolves.toMatchObject({ success: true });
         return;
       }
+      expect(bridge.freshCatalog?.specs).toEqual(current);
+      bridge.freshCatalog?.activate();
+      expect(bridge.availableSpecs).toEqual(current);
+      expect(bridge.specs).toEqual(current);
+      await expect(
+        bridge.handleToolCall({
+          ...call,
+          threadId: "replacement",
+          callId: "fresh",
+          arguments: { ...call.arguments, recoverCurrent: true },
+        }),
+      ).resolves.toMatchObject({ success: true });
+      expect(execute).toHaveBeenCalledTimes(2);
       tool.description += " Changed definition.";
       const changed = createCodexDynamicToolBridge(options);
+      expect(changed.freshCatalog).toBeUndefined();
       await expect(changed.handleToolCall({ ...call, callId: "changed" })).resolves.toMatchObject({
         success: false,
         executionStarted: false,
       });
-      expect(execute).toHaveBeenCalledTimes(1);
+      expect(execute).toHaveBeenCalledTimes(2);
       expect(
         flattenCodexDynamicToolFunctions(current).find((spec) => spec.name === "sessions_search")
           ?.inputSchema,

@@ -661,7 +661,9 @@ describe("checkpoint compaction", () => {
     expect(summary).not.toContain("Read `sessions_history` around the hit");
     expect(summary.includes("`sessions_history` with returned IDs")).toBe(footer);
     expect(
-      summary.includes('explicit requests to search this chat, use `sessionKey: "current"`'),
+      summary.includes(
+        'explicit scoped chat or shared transcript searches, use `sessionKey: "current"`',
+      ),
     ).toBe(footer);
   });
 

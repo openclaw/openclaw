@@ -68,6 +68,7 @@ import {
   dedupeQuarantinedDynamicTools,
   omitUndeclaredTimeoutArguments,
   projectCodexDynamicTools,
+  replaceSearchDeclaration,
   type CodexDynamicToolSchemaQuarantine,
   type CodexToolDescriptor,
 } from "./dynamic-tool-catalog.js";
@@ -330,19 +331,21 @@ export function createCodexDynamicToolBridge(params: {
       directToolNames,
       functionToolsOnly: params.functionToolsOnly,
     });
+  const availableInheritedSpecs = (catalog: CodexDynamicToolSpec[]) =>
+    catalog.flatMap<CodexDynamicToolSpec>((spec) => {
+      if (spec.type === "function") {
+        return availableInheritedFunction(spec);
+      }
+      const tools = spec.tools.flatMap(availableInheritedFunction);
+      return tools.length ? [{ ...spec, tools }] : [];
+    });
   const bridge: CodexDynamicToolBridge = {
     availableTools: availableTools.map((entry) => entry.tool),
     callableTools: availableTools
       .map((entry) => entry.tool)
       .filter((tool) => isCodexDynamicToolCallable(tool)),
     availableSpecs: inheritedSpecs
-      ? inheritedSpecs.flatMap<CodexDynamicToolSpec>((spec) => {
-          if (spec.type === "function") {
-            return availableInheritedFunction(spec);
-          }
-          const tools = spec.tools.flatMap(availableInheritedFunction);
-          return tools.length ? [{ ...spec, tools }] : [];
-        })
+      ? availableInheritedSpecs(inheritedSpecs)
       : availableCatalog(specs === registeredSpecs ? availableTools : [...toolMap.values()]),
     specs,
     resultContentSourceForTool: (toolName) => toolMap.get(toolName)?.tool.resultContentSource,
@@ -464,6 +467,7 @@ export function createCodexDynamicToolBridge(params: {
             value.recoverCurrent !== undefined &&
             (!asOptionalRecord(toolEntry.inputSchema.properties)?.recoverCurrent ||
               (inheritedSpecs &&
+                bridge.specs === inheritedSpecs &&
                 !asOptionalRecord(asOptionalRecord(inheritedSearch?.inputSchema)?.properties)
                   ?.recoverCurrent))
           ) {
@@ -751,15 +755,25 @@ export function createCodexDynamicToolBridge(params: {
       });
     },
   };
-  if (specs !== registeredSpecs) {
+  const replacementSearch = finalized.replacementSearch;
+  const freshSpecs =
+    inheritedSearch && replacementSearch
+      ? replaceSearchDeclaration(registeredSpecs, inheritedSearch, replacementSearch)
+      : registeredSpecs;
+  if (specs !== freshSpecs) {
     bridge.freshCatalog = {
-      specs: registeredSpecs,
+      specs: freshSpecs,
       activate() {
         if (currentSearch) {
-          toolMap.set(currentSearch.name, currentSearch);
+          toolMap.set(
+            currentSearch.name,
+            replacementSearch ? { ...currentSearch, ...replacementSearch } : currentSearch,
+          );
         }
-        bridge.specs = registeredSpecs;
-        bridge.availableSpecs = availableCatalog();
+        bridge.specs = freshSpecs;
+        bridge.availableSpecs = replacementSearch
+          ? availableInheritedSpecs(freshSpecs)
+          : availableCatalog();
         delete bridge.freshCatalog;
       },
     };

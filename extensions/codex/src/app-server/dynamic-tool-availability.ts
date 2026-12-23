@@ -44,6 +44,7 @@ export function finalizeCodexToolAvailability(
     ? new Map(flattenCodexDynamicToolFunctions(acceptedSpecs).map((spec) => [spec.name, spec]))
     : undefined;
   let candidates = entries;
+  let replacementSearch: ProjectedCodexDynamicTool<AnyAgentTool> | undefined;
   const preparedNames = new Set<string>();
   const quarantinedTools: CodexDynamicToolSchemaQuarantine[] = [];
   for (;;) {
@@ -71,14 +72,24 @@ export function finalizeCodexToolAvailability(
       quarantinedTools.push(...projected.quarantinedTools);
     }
     if (!accepted) {
-      return { tools, quarantinedTools, preparedNames };
+      return { tools, quarantinedTools, preparedNames, replacementSearch };
     }
     const matching = tools.flatMap((entry) => {
       const candidate = matchCodexToolDeclaration(entry, accepted.get(entry.name));
+      if (entry.name === "sessions_search" && candidate && candidate !== entry) {
+        replacementSearch = entry;
+      }
       return candidate ? [candidate] : [];
     });
     if (matching.length === candidates.length || matching.length === 0) {
-      return { tools: matching, quarantinedTools, preparedNames };
+      return {
+        tools: matching,
+        quarantinedTools,
+        preparedNames,
+        replacementSearch: matching.some((entry) => entry.name === "sessions_search")
+          ? replacementSearch
+          : undefined,
+      };
     }
     candidates = matching;
   }

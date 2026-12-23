@@ -4,7 +4,7 @@ import { isCodexAppServerLiveThreadProtected, withCodexClientWorkspace } from ".
 import { readCodexWorkspaceSessionMeta } from "./client-workspace-state.js";
 import type { CodexAppServerClient } from "./client.js";
 import type { CodexAppServerRuntimeOptions } from "./config.js";
-import { previousSearchDeclaration } from "./dynamic-tool-catalog.js";
+import { previousSearchDeclaration, replaceSearchDeclaration } from "./dynamic-tool-catalog.js";
 import {
   buildCodexAppServerConnectionFingerprint,
   buildCodexAppServerRuntimeFingerprint,
@@ -39,14 +39,7 @@ export function createBoundSearchResolver(savedFingerprint: string | undefined) 
     if (!search || !declaration) {
       return tools;
     }
-    const previous = tools.map((spec) => {
-      if (spec.type === "function") {
-        return spec === search ? declaration : spec;
-      }
-      return spec.tools.includes(search)
-        ? { ...spec, tools: spec.tools.map((tool) => (tool === search ? declaration : tool)) }
-        : spec;
-    });
+    const previous = replaceSearchDeclaration(tools, search, declaration);
     const nextLegacy = codexLegacyDynamicToolsFingerprint(previous);
     return areCodexDynamicToolFingerprintsCompatible({
       previous: savedFingerprint,

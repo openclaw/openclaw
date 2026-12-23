@@ -51,6 +51,26 @@ const ALWAYS_DIRECT_DYNAMIC_TOOL_NAMES = new Set([
   "sessions_yield",
 ]);
 
+export function replaceSearchDeclaration(
+  tools: CodexDynamicToolSpec[],
+  search: CodexDynamicToolFunctionSpec,
+  declaration: Pick<CodexDynamicToolFunctionSpec, "description" | "inputSchema">,
+) {
+  const updated = {
+    ...search,
+    description: declaration.description,
+    inputSchema: declaration.inputSchema,
+  };
+  return tools.map((spec) => {
+    if (spec.type === "function") {
+      return spec === search ? updated : spec;
+    }
+    return spec.tools.includes(search)
+      ? { ...spec, tools: spec.tools.map((tool) => (tool === search ? updated : tool)) }
+      : spec;
+  });
+}
+
 export function previousSearchDeclaration<
   T extends Pick<CodexDynamicToolFunctionSpec, "name" | "description" | "inputSchema">,
 >(current: T): T | undefined {
@@ -70,7 +90,7 @@ export function previousSearchDeclaration<
     return undefined;
   }
   const introduction =
-    'For an unresolved follow-up in a scoped chat, use recoverCurrent: true with a distinctive word, not a broad search. Never recover automatically in main/global sessions. For explicit requests to search this chat, use sessionKey: "current" instead. Honor the latest applicable user correction. If unclear, ask one focused question. Skip recovery when context suffices. ';
+    'For an unresolved follow-up in a scoped chat, use recoverCurrent: true with a distinctive word, not a broad search. Never recover automatically in main/global sessions. Use sessionKey: "current" for explicit searches of a scoped chat. In shared sessions, require an explicit request to search the shared transcript. Honor the latest applicable user correction. If unclear, ask one focused question. Skip recovery when context suffices. ';
   if (!search.description.startsWith(introduction)) {
     return undefined;
   }

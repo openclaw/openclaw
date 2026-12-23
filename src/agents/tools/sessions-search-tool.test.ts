@@ -317,7 +317,10 @@ describe("sessions_search tool", () => {
     });
     expectSearch(requests, "main", [shared]);
     expect(tool.description).toContain(
-      'explicit requests to search this chat, use sessionKey: "current"',
+      "require an explicit request to search the shared transcript",
+    );
+    expect(tool.description).toContain(
+      'Use sessionKey: "current" for explicit searches of a scoped chat',
     );
   });
 
