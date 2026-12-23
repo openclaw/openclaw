@@ -300,7 +300,7 @@ describe("SessionLinkTitler", () => {
   });
 
   it.each(["a", "span", "fallback"])(
-    "reconciles %s roster titles without replaying equal labels",
+    "keeps %s roster titles current without replaying equal labels",
     (tag) => {
       const rows = [row("Saved research")];
       const { host, titler, request } = createTitler(rows);
