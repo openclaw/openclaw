@@ -316,21 +316,3 @@ const providerRuntime: MemoryProviderRuntime = {
 `readMemoryHostEventRecords` from `openclaw/plugin-sdk/memory-host-events` accepts an optional `type`
 filter, applied before `limit`. For example, `type: "memory.recall.recorded"` with `limit: 1` returns
 the latest recall event.
-
-## Configured history import reader
-
-`openMemoryHistoryReader` from `openclaw/plugin-sdk/memory-host-search` reads
-configured, agent-wide Memory Core history through existing operator-memory
-admission. Call it within an admitted operator request or run with its Gateway
-binding, and pass the destination agent and its host-issued, owner-private
-destination-session `MemoryCallerContext`. Use `listSources()` for source IDs,
-then `open(id)`.
-
-Pages preserve provenance, timestamps, and source coordinates. Validate final
-eligibility before publication, including exclusions and Forget. A completed read
-returns its line count; an excluded source returns `null`, and unavailable or
-incomplete reads reject. Propagate the reader’s signal and always `close()`.
-Closed, revoked, or changed sources reject further reads.
-
-Owner callbacks can await model and publication work. Ordinary readers keep their
-deadlines.
