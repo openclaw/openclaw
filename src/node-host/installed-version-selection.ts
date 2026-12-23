@@ -67,7 +67,7 @@ async function selectInstalled(
       throw new Error("The package of the node service could not be determined.");
     }
     const roots = pending ? [servingGitReleaseSlot(prefix), root] : [installedRoot];
-    const real = await Promise.all(roots.map((entry) => entry && find(entry)));
+    const real = await Promise.all(roots.map(async (entry) => entry && find(entry)));
     if (!real.includes(packageRootReal)) {
       const update = formatCliCommand("openclaw node install --force", env);
       return defaultRuntime.error(
