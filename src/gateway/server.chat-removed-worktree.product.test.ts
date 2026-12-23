@@ -472,13 +472,22 @@ it.each([
           const answeredRuns =
             mode === "scheduled-restore-stop" ? [second!] : second ? [run, second] : [run];
           for (const { runId } of answeredRuns) {
-            expect(
-              await client.request(
+            const deadline = Date.now() + 30_000;
+            let result: { status: string };
+            do {
+              const timeoutMs = Math.max(1, deadline - Date.now());
+              result = await client.request<{ status: string }>(
                 "agent.wait",
-                { runId, timeoutMs: 30_000 },
-                { timeoutMs: 35_000 },
-              ),
-            ).toMatchObject({ status: "ok" });
+                { runId, timeoutMs },
+                { timeoutMs: timeoutMs + 5_000 },
+              );
+              if (result.status === "pending") {
+                await new Promise<void>((resolve) => {
+                  setTimeout(resolve, 50);
+                });
+              }
+            } while (result.status === "pending" && Date.now() < deadline);
+            expect(result).toMatchObject({ status: "ok" });
           }
         } finally {
           finishRestore.resolve();
