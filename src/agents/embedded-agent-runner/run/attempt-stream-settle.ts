@@ -667,6 +667,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
     );
   };
   const sessionFork = attempt.sessionForkRequest;
+  let forkSearchAdmitted = false;
   const settledRequest =
     attempt.operation === "settled-tool-finalization" ? readSettledTurnRequest(attempt) : undefined;
   session.agent.streamFn = wrapStreamFnWithProviderPromptState({
@@ -685,6 +686,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
             applySessionForkRequest(payload, sessionFork, {
               api: attempt.model.api,
               allowedTools: attempt.toolExecutionAllow ?? [],
+              nativeWebSearchAllowedByToolPolicy: forkSearchAdmitted,
             }),
         }
       : settledRequest
@@ -794,6 +796,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
     ),
   );
   const { nativeWebSearchAllowedByToolPolicy, resolveOutputTokens } = applied;
+  forkSearchAdmitted = nativeWebSearchAllowedByToolPolicy === true;
   if (input.codeModeControlsEnabled) {
     session.agent.streamFn = createCodexNativeWebSearchWrapper(session.agent.streamFn, {
       config: attempt.config,

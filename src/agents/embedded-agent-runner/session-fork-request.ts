@@ -1,5 +1,5 @@
 import { isStringObject } from "node:util/types";
-import { promptCachePrewarmRefusal } from "@openclaw/ai/internal/shared";
+import { isMessagesWebSearchTool, promptCachePrewarmRefusal } from "@openclaw/ai/internal/shared";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
@@ -327,7 +327,11 @@ export function listSessionForkTools(
 export function applySessionForkRequest(
   payload: Record<string, unknown>,
   fork: SessionForkRequest,
-  run: { api: Model["api"]; allowedTools: readonly string[] },
+  run: {
+    api: Model["api"];
+    allowedTools: readonly string[];
+    nativeWebSearchAllowedByToolPolicy?: boolean;
+  },
 ): void {
   const { api, allowedTools } = run;
   const prepared = fork.preparedRequest;
@@ -335,7 +339,26 @@ export function applySessionForkRequest(
   const listed = prepared && !toolFree ? requestToolNames(prepared) : undefined;
   const optional = new Set(fork.optionalTools);
   const required = allowedTools.filter((name) => !optional.has(name));
-  if (prepared && (toolFree || required.every((name) => listed?.has(name)))) {
+  const freshTools = Array.isArray(payload.tools) ? payload.tools : [];
+  const freshSearch = freshTools.filter(isMessagesWebSearchTool);
+  const admittedSearch = run.nativeWebSearchAllowedByToolPolicy === true ? freshSearch : [];
+  if (freshSearch.length && !admittedSearch.length) {
+    const allowed = freshTools.filter((tool) => !isMessagesWebSearchTool(tool));
+    if (allowed.length) {
+      payload.tools = allowed;
+    } else {
+      delete payload.tools;
+      delete payload.tool_choice;
+    }
+    if (isRecord(payload.tool_choice) && payload.tool_choice.name === "web_search") {
+      delete payload.tool_choice;
+    }
+  }
+  if (
+    prepared &&
+    sameToolParameters(requestTools(prepared).filter(isMessagesWebSearchTool), admittedSearch) &&
+    (toolFree || required.every((name) => listed?.has(name)))
+  ) {
     const own = OUTPUT_LIMIT_KEYS.map((key) => [key, payload[key]] as const);
     replayPreparedRequest(payload, prepared);
     if (fork.ownOutputLimit) {

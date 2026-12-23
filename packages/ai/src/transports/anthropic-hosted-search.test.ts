@@ -121,6 +121,7 @@ it.each(["anthropic-messages", "openclaw-anthropic-messages-transport"])(
         .join(""),
     ).toBe("Looking." + answer);
     expect(events.some((e) => e.type.startsWith("toolcall"))).toBe(false);
+    expect(message.usage.cost.status).toBe("partial");
     expect(observe.mock.calls).toEqual([
       [{ toolName: "web_search", resultContentSource: "network" }],
     ]);
@@ -355,6 +356,27 @@ it.each(["provider", "transport"] as const)(
   },
 );
 
+it.each([0, 1])(
+  "keeps the token estimate but marks an unpriced reported search partial (%i)",
+  async (count) => {
+    const { terminal } = await captureAnthropicExchange("transport", {
+      model: { cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 } },
+      events: [
+        anthropicMessageStart({ id: "usage", usage: { input_tokens: 10, output_tokens: 0 } }),
+        start(0, { type: "text", text: "Done." }),
+        stop(0),
+        anthropicMessageDelta(
+          { stop_reason: "end_turn" },
+          { output_tokens: 5, server_tool_use: { web_search_requests: count } },
+        ),
+        { type: "message_stop" },
+      ],
+    });
+    expect(terminal.usage.cost.total).toBeCloseTo(20 / 1_000_000, 10);
+    expect(terminal.usage.cost.status === "partial").toBe(count > 0);
+  },
+);
+
 it("replays a server search error without reporting network-result activity", async () => {
   const error = {
     ...result,
@@ -371,6 +393,7 @@ it("replays a server search error without reporting network-result activity", as
   const observe = vi.fn();
   const { message } = await call([question], observe);
   expect(observe).not.toHaveBeenCalled();
+  expect(message.usage.cost.status).not.toBe("partial");
   await call([question, message, question]);
   expect(sentHistory()).toEqual([use, error, { type: "text", text: "Search unavailable." }]);
 });
