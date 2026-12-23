@@ -23,7 +23,8 @@ vi.mock(import("./probe.js"), async (importOriginal) => ({
   probeTelegram: vi.fn(),
 }));
 
-vi.mock("./bot-settings.js", () => ({
+vi.mock(import("./bot-settings.js"), async (importOriginal) => ({
+  ...(await importOriginal()),
   setTelegramReadsAllGroupMessages: vi.fn(async () => {}),
 }));
 

@@ -1,4 +1,5 @@
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { fetchWithTimeout } from "openclaw/plugin-sdk/text-utility-runtime";
 import { resolveTelegramApiBase } from "./fetch.js";
 import {
@@ -28,12 +29,13 @@ export async function setTelegramReadsAllGroupMessages(params: {
       SETTINGS_TIMEOUT_MS,
       resolveProbeTransport(token, connection).fetch,
     );
-    const reply = (await readTelegramDiagnosticJson(response, SETTINGS_TIMEOUT_MS)) as {
-      ok?: boolean;
-      description?: string;
-    };
-    if (!response.ok || !reply.ok) {
-      throw new Error(reply.description ?? `setMySettings failed (${response.status})`);
+    const reply = await readTelegramDiagnosticJson(response, SETTINGS_TIMEOUT_MS);
+    if (!response.ok || !isRecord(reply) || reply.ok !== true) {
+      throw new Error(
+        isRecord(reply) && typeof reply.description === "string"
+          ? reply.description
+          : `setMySettings failed (${response.status})`,
+      );
     }
     const probe = await probeTelegram(token, SETTINGS_TIMEOUT_MS, connection);
     if (probe.bot?.canReadAllGroupMessages === readAll) {
