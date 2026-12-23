@@ -20,6 +20,8 @@ const NoticeOccurrenceSchema = z
 type NoticeEvidence = {
   noticeTarget?: z.infer<typeof NoticeTargetSchema>;
   noticeOccurrence?: z.infer<typeof NoticeOccurrenceSchema>;
+  /** In memory only: the session proven ownerless when read. The durable row keeps its own copy. */
+  ownerlessOccurrence?: { sessionId: string; lifecycleRevision?: string };
 };
 export type SessionRecipientAuthority = NoticeEvidence & {
   state: "bound";
@@ -139,6 +141,9 @@ export function sessionRecipientAuthorityMatches(
 ): boolean {
   if (current.state !== "present" || current.epoch !== authority.epoch) {
     return false;
+  }
+  if (authority.ownerlessOccurrence) {
+    return isDeepStrictEqual(authority.ownerlessOccurrence, current.ownerlessOccurrence);
   }
   if (!authority.noticeTarget) {
     return !authority.noticeOccurrence;

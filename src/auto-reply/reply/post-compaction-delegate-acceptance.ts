@@ -2,6 +2,7 @@
 // delegates (RFC docs/design/continue-work-signal-v2.md §4.4, §5.4.4): the
 // entry's attempt keys, the one interrupted notice for an unproven attempt,
 // and the exactly-once chain charge for a child the registry already admitted.
+import type { SessionRecipientAuthority } from "../../config/sessions/session-recipient-authority-types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { resolveContinuationTraceparent } from "../../infra/continuation-tracer.js";
 import { generateChainId } from "../../infra/secure-random.js";
@@ -21,6 +22,7 @@ import { buildContinuationSpawnInterruptedNotice } from "../continuation/custody
 import type { DelegateAdmissionEvidence } from "../continuation/delegate-dispatch-accepted-children.js";
 import { captureContinuationQueueContext } from "../continuation/queue-context.js";
 import {
+  captureOwnerlessNoticeAuthority,
   loadRequesterSessionEntryInWorker,
   matchesRequesterOccurrence,
 } from "../continuation/requester-occurrence.js";
@@ -50,6 +52,7 @@ export async function enqueueQueueEntryInterruptedNotice(params: {
           ownerAbsent: true,
         }
       : undefined;
+  const requesterEnv = { ...process.env, ...queueContext.environment };
   const ownerlessRequesterMatches = async (): Promise<boolean> =>
     ownerless !== undefined &&
     matchesRequesterOccurrence(
@@ -57,7 +60,7 @@ export async function enqueueQueueEntryInterruptedNotice(params: {
         params.entry.sessionKey,
         undefined,
         () => queueContext.admission.assertCurrent(),
-        { ...process.env, ...queueContext.environment },
+        requesterEnv,
       ),
       ownerless,
     );
@@ -78,14 +81,24 @@ export async function enqueueQueueEntryInterruptedNotice(params: {
   });
   const enqueued = await enqueueSessionDeliveryWithStatus(notice, queueContext);
   if (notice.expectedRequesterOccurrence) {
+    let ownerlessAuthority: SessionRecipientAuthority | undefined;
     try {
-      if (enqueued.status !== "pending" || !(await ownerlessRequesterMatches())) {
-        return;
-      }
+      ownerlessAuthority =
+        ownerless && enqueued.status === "pending"
+          ? await captureOwnerlessNoticeAuthority(
+              params.entry.sessionKey,
+              undefined,
+              ownerless,
+              requesterEnv,
+            )
+          : undefined;
     } catch (error) {
       log.warn(
         `[continuation:delegate-spawn-interrupted-notice-held] entry=${params.entry.id} session=${params.entry.sessionKey} requester occurrence is unreadable; leaving the notice to durable delivery: ${String(error)}`,
       );
+      return;
+    }
+    if (!ownerlessAuthority) {
       return;
     }
     await surfaceDurableContinuationNotice({
@@ -94,6 +107,7 @@ export async function enqueueQueueEntryInterruptedNotice(params: {
       sessionKey: params.entry.sessionKey,
       text: notice.text,
       reason: "continuation-delegate-spawn-interrupted",
+      ownerlessAuthority,
       ...(params.queueContext ? { queueContext: params.queueContext } : {}),
     });
     return;

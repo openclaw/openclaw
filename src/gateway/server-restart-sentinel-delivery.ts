@@ -4,6 +4,7 @@ import {
 } from "../agents/subagents/registry/subagent-continuation-reset-retention.js";
 import { requestContinuationWake } from "../auto-reply/continuation/continuation-wake.js";
 import {
+  captureOwnerlessRequesterAuthority,
   matchesRequesterOccurrence,
   readRequesterOccurrenceEntryInWorker,
 } from "../auto-reply/continuation/requester-occurrence.js";
@@ -315,7 +316,6 @@ export async function deliverQueuedSessionDeliveryCore(params: {
       stateDir,
     });
   }
-  const recipientAuthority = params.entry.recipientAuthority;
   // The row's owning state dir, as the session read above; recovery may run under another env.
   const authorityScope = {
     agentId,
@@ -323,6 +323,19 @@ export async function deliverQueuedSessionDeliveryCore(params: {
     storePath,
     env: params.queueContext.environment,
   };
+  const ownerlessOccurrence = isOwnerlessInterruptedNotice(params.entry)
+    ? expectedRequesterOccurrence
+    : undefined;
+  const recipientAuthority = ownerlessOccurrence
+    ? await captureOwnerlessRequesterAuthority(
+        { ...authorityScope, env: { ...process.env, ...params.queueContext.environment } },
+        ownerlessOccurrence,
+      )
+    : params.entry.recipientAuthority;
+  params.queueContext.admission.assertCurrent();
+  if (ownerlessOccurrence && !recipientAuthority) {
+    await holdNotice();
+  }
   if (
     recipientAuthority &&
     !(await isSessionRecipientAuthorityCurrentInWorker(authorityScope, recipientAuthority))

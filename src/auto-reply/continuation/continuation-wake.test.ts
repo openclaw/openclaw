@@ -6,7 +6,7 @@
 // Only the model decision (runEmbeddedAgent) is synthetic.
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import {
   admitModelTurn,
@@ -1496,6 +1496,125 @@ it.each([
         expect(ackedRows.has(row)).toBe(true);
       },
     );
+  },
+);
+
+type OwnerlessNoticeCase = {
+  change: string;
+  prepare?: (sessionKey: string) => void;
+  mutate?: (sessionKey: string) => void | Promise<void>;
+  delivered: boolean;
+};
+
+describe.each(["fast path", "durable replay"] as const)(
+  "an ownerless session's interruption notice on the %s",
+  (route) => {
+    it.each<OwnerlessNoticeCase>([
+      { change: "stays as it was", delivered: true },
+      {
+        change: "has a recorded creator",
+        prepare: (sessionKey: string) => {
+          openOpenClawAgentDatabase({ agentId: AGENT_ID, env: process.env })
+            .db.prepare(
+              "UPDATE session_nodes SET created_actor_type = 'human', created_actor_id = 'creator' WHERE session_key = ?",
+            )
+            .run(sessionKey);
+        },
+        delivered: true,
+      },
+      {
+        change: "gains an owner before the prompt adopts it",
+        mutate: (sessionKey: string) => {
+          assignSessionOwner(
+            { agentId: AGENT_ID, sessionKey },
+            {
+              owner: { type: "human", id: "next-owner" },
+              assignedBy: { type: "human", id: "next-owner" },
+            },
+          );
+        },
+        delivered: false,
+      },
+      {
+        change: "is replaced before the prompt adopts it",
+        mutate: async (sessionKey: string) => {
+          await replaceSessionEntry(
+            { agentId: AGENT_ID, sessionKey },
+            {
+              sessionId: "replacement",
+              lifecycleRevision: "replacement",
+              permissionMode: "full",
+              delivery: normalizeSessionDeliveryState({ context: ROUTE }),
+              updatedAt: Date.now(),
+            },
+          );
+        },
+        delivered: false,
+      },
+    ])("when the session $change", async ({ prepare, mutate, delivered }) => {
+      const label = `ownerless-notice-${route === "fast path" ? "fast" : "replay"}`;
+      await withWakeFixture(label, async ({ sessionKey, prompts }) => {
+        answerTurns(prompts, "NO_REPLY");
+        prepare?.(sessionKey);
+        const queueContext = captureOpenClawStateWorkerContext();
+        const text = "ownerless unfinished work";
+        if (route === "fast path") {
+          const { enqueueQueueEntryInterruptedNotice } =
+            await import("../reply/post-compaction-delegate-acceptance.js");
+          await enqueueQueueEntryInterruptedNotice({
+            queueContext,
+            entry: {
+              kind: "postCompactionDelegate",
+              id: "ownerless-entry",
+              sessionKey,
+              task: text,
+              sourceSessionId: `session-${label}`,
+              sourceLifecycleRevision: "original",
+              sourceOwnerAbsent: true,
+              createdAt: 1,
+              enqueuedAt: 1,
+              retryCount: 0,
+            },
+          });
+        } else {
+          await enqueueSessionDelivery(
+            {
+              kind: "systemEvent",
+              sessionKey,
+              text,
+              awaitPromptAdoption: true,
+              idempotencyKey: "continuation-spawn-interrupted:queue-entry:ownerless-entry",
+              expectedRequesterOccurrence: {
+                sessionId: `session-${label}`,
+                lifecycleRevision: "original",
+                ownerAbsent: true,
+              },
+            },
+            queueContext,
+          );
+          await recoverPendingProducedSessionDeliveries({
+            deps: {} as never,
+            queueContext,
+            log: { info() {}, warn() {}, error() {} },
+          });
+        }
+        expect(
+          peekSystemEventEntries(resolveSystemEventQueueKey(sessionKey, AGENT_ID)),
+        ).toHaveLength(1);
+
+        await mutate?.(sessionKey);
+        await settleContinuationWakesForTest();
+
+        const { db } = openOpenClawStateDatabase();
+        const held = db
+          .prepare(
+            "SELECT COUNT(*) AS count FROM delivery_queue_entries WHERE queue_name = 'session' AND status = 'held'",
+          )
+          .get();
+        expect(prompts.join("\n").includes(text)).toBe(delivered);
+        expect(held).toEqual({ count: delivered ? 0 : 1 });
+      });
+    });
   },
 );
 

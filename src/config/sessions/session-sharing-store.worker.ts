@@ -35,6 +35,7 @@ import {
 } from "./session-entry-metadata-receipt.js";
 import { applySessionGroupCategoryMutation } from "./session-group-categories.kernel.js";
 import { readSessionGroupCategoryKeys } from "./session-group-categories.read.js";
+import { isSqliteSessionOwnerProvenAbsent } from "./session-owner-absence.worker.js";
 import { prepareSessionParticipantContribution } from "./session-participant-contribution.worker.js";
 import {
   captureSessionRecipientAuthorityInTransaction,
@@ -97,6 +98,18 @@ export function bindSqliteWorkerBackend(
         const database = workerDatabase(scope);
         const entry = readExactSessionEntryRow(database, scope.sessionKey, "list")?.entry;
         const actor = entry?.owner?.actor;
+        if (
+          entry?.sessionId &&
+          !entry.owner &&
+          isSqliteSessionOwnerProvenAbsent(database.db, scope.sessionKey)
+        ) {
+          return {
+            ownerlessOccurrence: {
+              sessionId: entry.sessionId,
+              ...(entry.lifecycleRevision ? { lifecycleRevision: entry.lifecycleRevision } : {}),
+            },
+          };
+        }
         if (!actor?.id || !entry?.sessionId || !entry.lifecycleRevision) {
           return undefined;
         }

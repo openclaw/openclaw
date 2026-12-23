@@ -103,7 +103,8 @@ function areRecipientAuthoritiesEqual(
       (right?.state === "bound" &&
         left.epoch === right.epoch &&
         isDeepStrictEqual(left.noticeTarget, right.noticeTarget) &&
-        isDeepStrictEqual(left.noticeOccurrence, right.noticeOccurrence)))
+        isDeepStrictEqual(left.noticeOccurrence, right.noticeOccurrence) &&
+        isDeepStrictEqual(left.ownerlessOccurrence, right.ownerlessOccurrence)))
   );
 }
 

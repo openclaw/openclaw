@@ -195,6 +195,7 @@ async function handOffContinuationWake(wake: PendingWake): Promise<void> {
             event.recipientAuthority &&
             !event.recipientAuthority.recoveryPrincipalId &&
             !event.recipientAuthority.noticeTarget &&
+            !event.recipientAuthority.ownerlessOccurrence &&
             sessionHasOwner
           ) {
             log.warn(

@@ -19,6 +19,7 @@ import {
 } from "./delegate-flow-store.js";
 import { captureContinuationQueueContext } from "./queue-context.js";
 import {
+  captureOwnerlessNoticeAuthority,
   loadRequesterSessionEntryInWorker,
   matchesRequesterOccurrence,
   resolveClaimedRequesterOccurrence,
@@ -145,7 +146,16 @@ export async function deliverOwedDelegateNotice(
     `[continuation:delegate-spawn-interrupted-notice] flowId=${record.recordId} session=${record.ownerSessionKey} deliveryId=${settled.entryId}`,
   );
   if (notice.expectedRequesterOccurrence) {
-    if (settled.entryStatus === "pending" && (await readOwnerlessRequester()) === "current") {
+    // An unreadable session leaves the committed row to durable delivery.
+    const ownerlessAuthority =
+      ownerless && settled.entryStatus === "pending"
+        ? await captureOwnerlessNoticeAuthority(
+            record.ownerSessionKey,
+            options.ownerAgentId,
+            ownerless,
+          ).catch(() => undefined)
+        : undefined;
+    if (ownerlessAuthority) {
       await surfaceDurableContinuationNotice({
         entryId: settled.entryId,
         entryStatus: settled.entryStatus,
@@ -153,6 +163,7 @@ export async function deliverOwedDelegateNotice(
         ...(options.ownerAgentId ? { ownerAgentId: options.ownerAgentId } : {}),
         text: notice.text,
         reason: "continuation-delegate-spawn-interrupted",
+        ownerlessAuthority,
       });
     }
     return { entryId: settled.entryId, entryStatus: settled.entryStatus };

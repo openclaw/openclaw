@@ -54,6 +54,8 @@ export async function surfaceDurableContinuationNotice(
     queueContext?: OpenClawStateWorkerContext;
     stateDir?: string;
     interruption?: { authority?: SessionRecipientAuthority; inserted: boolean };
+    /** Binds a notice for a session proven ownerless; adoption refuses it once that changes. */
+    ownerlessAuthority?: SessionRecipientAuthority;
   },
   deps: ContinuationNoticeSurfaceDeps = defaultContinuationNoticeSurfaceDeps,
 ): Promise<boolean> {
@@ -67,7 +69,7 @@ export async function surfaceDurableContinuationNotice(
     await scheduleCommittedContinuationNotice(params.entryId, params, deps);
     return false;
   }
-  const authority = params.interruption?.authority;
+  const authority = params.interruption?.authority ?? params.ownerlessAuthority;
   const target = authority?.noticeTarget;
   const ownerAgentId = target?.agentId ?? params.ownerAgentId;
   const fastPath = {

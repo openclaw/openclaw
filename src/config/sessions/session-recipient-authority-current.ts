@@ -188,7 +188,7 @@ export async function withCurrentSessionRecipientAuthority<T>(
   return await withSessionRecipientAuthorityVerdicts(
     checks.map(({ scope, authority }) => ({
       scope,
-      noticeTarget: authority.noticeTarget ? true : undefined,
+      noticeTarget: authority.noticeTarget || authority.ownerlessOccurrence ? true : undefined,
       judge: (record: AdmittedSessionRecipientAuthority) =>
         record.state !== "unowned" && sessionRecipientAuthorityMatches(authority, record),
     })),
