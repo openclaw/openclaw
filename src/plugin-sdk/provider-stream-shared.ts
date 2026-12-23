@@ -514,7 +514,11 @@ export function resolveOpenAICompatibleEffortTiers<
         (format === "openrouter" && efforts?.length === 0) ||
         (reasoning && configuredSwitch !== undefined)
       ) {
-        const updated: Record<string, unknown> = { ...reasoning, enabled };
+        const updated: Record<string, unknown> = {
+          ...asOptionalObjectRecord(payload.reasoning),
+          ...reasoning,
+          enabled,
+        };
         if (!enabled || !admitted(updated.effort)) {
           delete updated.effort;
         }

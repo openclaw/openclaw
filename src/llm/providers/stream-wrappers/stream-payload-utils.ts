@@ -26,7 +26,7 @@ export function streamWithPayloadPatch(
   context: Parameters<StreamFn>[1],
   options: Parameters<StreamFn>[2],
   patchPayload: (payload: Record<string, unknown>) => void,
-  shouldRepatch?: (payload: Record<string, unknown>) => boolean,
+  reconcileEdit?: (payload: Record<string, unknown>, restore: () => void) => void,
 ): ReturnType<StreamFn> {
   const originalOnPayload = options?.onPayload;
   return underlying(model, context, {
@@ -38,11 +38,11 @@ export function streamWithPayloadPatch(
           if (result && typeof result === "object" && result !== payload) {
             // SAFETY: the replacement is an object; patches access named request fields.
             patchPayload(result as Record<string, unknown>);
-          } else if (originalOnPayload && shouldRepatch && payload && typeof payload === "object") {
+          } else if (originalOnPayload && reconcileEdit && payload && typeof payload === "object") {
+            // In-place edits can change independent request fields. A provider
+            // may need to repair just one without resetting an accepted effort.
             const edited = payload as Record<string, unknown>;
-            if (shouldRepatch(edited)) {
-              patchPayload(edited);
-            }
+            reconcileEdit(edited, () => patchPayload(edited));
           }
           return result;
         },

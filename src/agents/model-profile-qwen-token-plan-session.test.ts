@@ -212,6 +212,7 @@ const offOrHigh = { supportsReasoningEffort: true, supportedReasoningEfforts: ["
 const explicitOff = { reasoning_effort: "none", thinking: { type: "disabled" } };
 const explicitHigh = { reasoning_effort: "high", thinking: { type: "enabled" } };
 const disabledDefault = { reasoningEffortMap: { xhigh: "none" } };
+const disabledWithoutScalar = { ...disabledDefault, supportedReasoningEfforts: [] };
 const explicitThinking = { type: "enabled", clear_thinking: false };
 const hiddenUpper = { xhigh: null };
 const qwenUpper = { supportsReasoningEffort: true, supportedReasoningEfforts: ["medium", "xhigh"] };
@@ -277,6 +278,15 @@ it.each([
     undefined,
   ],
   ["qwen", "qwen3.8-flash", "low", disabledDefault, {}, { enable_thinking: true }, "low"],
+  [
+    "qwen",
+    "qwen3.8-flash",
+    "xhigh",
+    disabledWithoutScalar,
+    { enable_thinking: true },
+    { enable_thinking: true },
+    undefined,
+  ],
   ["qwen", "qwen3.8-flash", "medium", proxyMax, explicitMax, { enable_thinking: true }, "max"],
   ["qwen", "qwen3.8-flash", "medium", {}, explicitMax, { enable_thinking: true }, "xhigh"],
   [

@@ -45,7 +45,13 @@ describe("streamWithPayloadPatch", () => {
             (payload) => {
               payload.field = "default";
             },
-            edit === "unrestricted" ? undefined : (payload) => payload.field !== "valid",
+            edit === "unrestricted"
+              ? undefined
+              : (payload, restore) => {
+                  if (payload.field !== "valid") {
+                    restore();
+                  }
+                },
           );
           expect(result instanceof Promise).toBe(asynchronous);
           const replacement = await result;

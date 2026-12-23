@@ -165,12 +165,19 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
           payload.thinking = { type: "enabled", clear_thinking: false };
         }
       },
-      ({ reasoning_effort }) =>
-        disabled ||
-        turnOff ||
-        configuredSwitch !== undefined ||
-        (reasoningEffort !== undefined &&
-          (reasoning_effort === undefined ? !effort : !acceptsEdit(reasoning_effort))),
+      (payload, restore) => {
+        const scalar = payload.reasoning_effort;
+        if (
+          disabled ||
+          turnOff ||
+          configuredSwitch === false ||
+          (reasoningEffort !== undefined && (scalar === undefined ? !effort : !acceptsEdit(scalar)))
+        ) {
+          restore();
+        } else if (configuredSwitch) {
+          applySwitch(payload, true);
+        }
+      },
     );
   };
 }

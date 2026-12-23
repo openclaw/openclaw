@@ -179,17 +179,23 @@ function wrapMiMoStream({
         } else {
           delete payload.reasoning_effort;
         }
-        if (!enabled) {
+        if (!enabled && configuredSwitch === undefined) {
           delete payload.reasoning;
         }
         if (!enabled || configuredSwitch !== undefined) {
           applySwitch(payload, replayEnabled);
         }
       },
-      ({ reasoning_effort }) =>
-        !enabled ||
-        configuredSwitch !== undefined ||
-        (reasoning_effort !== undefined && !acceptsEdit(reasoning_effort)),
+      (payload, restore) => {
+        if (
+          !enabled ||
+          (payload.reasoning_effort !== undefined && !acceptsEdit(payload.reasoning_effort))
+        ) {
+          restore();
+        } else if (configuredSwitch) {
+          applySwitch(payload, true);
+        }
+      },
     );
   };
 }

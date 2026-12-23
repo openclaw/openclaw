@@ -116,6 +116,31 @@ it("preserves an explicit proxy switch without a format and checks edited tiers 
   }
 });
 
+it.each(["openrouter", "together"] as const)(
+  "keeps unrelated %s reasoning options when enforcing a configured switch",
+  (thinkingFormat) => {
+    for (const enabled of [true, false]) {
+      const plan = resolveOpenAICompatibleEffortTiers(
+        { compat: { thinkingFormat, supportedReasoningEfforts: ["low"] } },
+        "high",
+        ["high"],
+        "high",
+        { extra_body: { reasoning: { enabled } } },
+      );
+      for (const effort of ["low", "max"]) {
+        const original = Object.freeze({ exclude: true, enabled: !enabled, effort });
+        const payload = { reasoning: original };
+        plan.applySwitch(payload, enabled);
+        expect(payload.reasoning).toEqual({
+          enabled,
+          exclude: true,
+          ...(enabled && effort === "low" ? { effort } : {}),
+        });
+      }
+    }
+  },
+);
+
 it.each(["configured", "encoded"])(
   "keeps a %s template effort only for an enabled switch and an admitting account",
   (source) => {

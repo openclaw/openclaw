@@ -81,15 +81,17 @@ function resolveQwenThinking(
       contract.modelGeneration === "3.8"
         ? (["low", "medium", "xhigh"] as const)
         : (["low", "high", "xhigh"] as const);
-    const { allowed, mapped, disabled, override, declared } = resolveOpenAICompatibleEffortTiers(
-      model,
-      level,
-      tiers,
-      thinkingLevel,
-      extraParams,
-    );
-    // An explicit transport chooses the encoding, but an off alias still
-    // belongs to the selected level before the session narrows its choices.
+    const {
+      allowed,
+      mapped,
+      disabled: inferredOff,
+      configuredSwitch,
+      override,
+      declared,
+    } = resolveOpenAICompatibleEffortTiers(model, level, tiers, thinkingLevel, extraParams);
+    // An alias can imply off before session clamping. It must not reverse
+    // an explicit switch when a proxy omits the disabled scalar.
+    const disabled = inferredOff && configuredSwitch !== true;
     return format
       ? { level, enabled: enabled && !disabled, format, disabled }
       : {
@@ -394,6 +396,7 @@ export function createQwenThinkingWrapper(
   forceThinking = false,
   tokenPlanContract?: QwenThinkingContract,
   sourceApi?: ProviderWrapStreamFnContext["sourceApi"],
+  extraParams?: ProviderWrapStreamFnContext["extraParams"],
 ): StreamFn {
   const underlying = baseStreamFn ?? streamSimple;
   return (model, context, options) => {
@@ -408,6 +411,8 @@ export function createQwenThinkingWrapper(
       forceThinking,
       contract,
       thinkingFormat ?? readQwenThinkingFormatFromModel(model, sourceApi),
+      undefined,
+      extraParams,
     );
     return streamWithPayloadPatch(
       underlying,
@@ -415,13 +420,18 @@ export function createQwenThinkingWrapper(
       context,
       options,
       (payload) => patchQwenThinkingPayload(payload, selection, contract),
-      ({ reasoning_effort, thinking_budget }) =>
-        selection.disabled === true ||
-        (selection.allowed !== undefined &&
-          reasoning_effort !== undefined &&
-          (!selection.enabled ||
-            thinking_budget !== undefined ||
-            !selection.allowed.some((tier) => tier === reasoning_effort))),
+      ({ reasoning_effort, thinking_budget }, restore) => {
+        if (
+          selection.disabled === true ||
+          (selection.allowed !== undefined &&
+            reasoning_effort !== undefined &&
+            (!selection.enabled ||
+              thinking_budget !== undefined ||
+              !selection.allowed.some((tier) => tier === reasoning_effort)))
+        ) {
+          restore();
+        }
+      },
     );
   };
 }
@@ -578,5 +588,6 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
     forceThinking,
     tokenPlanContract,
     ctx.sourceApi,
+    ctx.extraParams,
   );
 }

@@ -340,15 +340,27 @@ describe("zai provider plugin", () => {
           },
         }),
       ).toHaveProperty("enable_thinking", false);
-      const capture = await createStreamCapture({ model, thinkingLevel: "high" }, direct);
-      for (const effort of ["low", "max"]) {
-        const sent = capture(undefined, {
-          reasoning: "high",
-          onPayload: (payload) => {
-            Object.assign(payload as object, { reasoning_effort: effort });
-          },
-        });
-        expect(sent.reasoning_effort).toBe(effort === "low" ? "low" : "high");
+      for (const enabled of [undefined, true]) {
+        const extraParams = enabled ? { extra_body: { enable_thinking: enabled } } : undefined;
+        const capture = await createStreamCapture(
+          { model, thinkingLevel: "high", extraParams },
+          direct,
+        );
+        for (const effort of ["low", "max"]) {
+          const sent = capture(undefined, {
+            reasoning: "high",
+            onPayload: (payload) => {
+              Object.assign(payload as object, {
+                reasoning_effort: effort,
+                enable_thinking: false,
+              });
+            },
+          });
+          expect(sent.reasoning_effort).toBe(effort === "low" ? "low" : "high");
+          if (enabled) {
+            expect(sent.enable_thinking).toBe(true);
+          }
+        }
       }
     },
   );
