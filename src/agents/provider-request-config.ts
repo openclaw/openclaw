@@ -385,6 +385,8 @@ function applyPreparedFallbackPricing<
     !pricing ||
     !missing?.length ||
     !model.cost ||
+    // Tiers replace base rates, so a flat quote cannot price a tiered model.
+    model.cost.tieredPricing?.length ||
     model.provider !== pricing.provider ||
     model.id !== pricing.modelId ||
     (preparedAuth?.baseUrl ?? model.baseUrl) !== pricing.baseUrl

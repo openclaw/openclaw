@@ -1,3 +1,4 @@
+import { calculateUsageCost } from "@openclaw/llm-core";
 import { describe, expect, it } from "vitest";
 import { omitNullRequestHeaders } from "../../packages/llm-core/src/utils/request-headers.js";
 import type { ConfiguredProviderRequest } from "../config/types.provider-request.js";
@@ -99,6 +100,14 @@ describe("provider request config", () => {
     ]) {
       expect(applyPreparedRuntimeAuthToModel(other, auth).cost).toBe(model.cost);
     }
+    // Tier rates win over base rates, so a quote cannot price a tiered model.
+    const tier = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, range: [0] as [number] };
+    const tiered = { ...model, cost: { ...model.cost, tieredPricing: [tier] } };
+    const { cost } = applyPreparedRuntimeAuthToModel(tiered, auth);
+    expect(calculateUsageCost({ output: 1_000_000 }, cost)).toMatchObject({
+      total: 0,
+      totalOrigin: "unpriced",
+    });
   });
   it("carries lifecycle plugin metadata ownership through model projections", () => {
     const owners = buildProviderMetadataOwners(
