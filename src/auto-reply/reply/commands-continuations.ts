@@ -36,7 +36,12 @@ async function listLiveElections(
     { subagentRuns },
     { getRuntimeConfig },
     { resolveSessionStorePathCore },
-    { matchesRequesterOccurrence, readRequesterOccurrenceEntry, resolveClaimedRequesterOccurrence },
+    {
+      matchesRequesterOccurrence,
+      readRequesterOccurrenceEntryInWorker,
+      resolveClaimedRequesterOccurrence,
+    },
+    { captureContinuationQueueContext },
   ] = await Promise.all([
     import("../continuation/custody/custody-store.js"),
     import("../continuation/delegate-flow-store.js"),
@@ -48,11 +53,15 @@ async function listLiveElections(
     import("../../config/config.js"),
     import("../../config/sessions/paths.js"),
     import("../continuation/requester-occurrence.js"),
+    import("../continuation/queue-context.js"),
   ]);
   let currentOwnerEntry: RequesterOccurrenceEntry | undefined;
   try {
     const storePath = resolveSessionStorePathCore(getRuntimeConfig().session?.store, { agentId });
-    currentOwnerEntry = readRequesterOccurrenceEntry({ sessionKey, storePath });
+    const queueContext = captureContinuationQueueContext();
+    currentOwnerEntry = await readRequesterOccurrenceEntryInWorker({ sessionKey, storePath }, () =>
+      queueContext.admission.assertCurrent(),
+    );
   } catch {
     currentOwnerEntry = undefined;
   }

@@ -2,12 +2,9 @@
 
 import { getRuntimeConfig } from "../../config/config.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
-import {
-  loadSessionEntry,
-  loadSessionEntryWithOwnerAbsence,
-  updateSessionEntry,
-} from "../../config/sessions/session-accessor.js";
+import { loadSessionEntry, updateSessionEntry } from "../../config/sessions/session-accessor.js";
 import { isSameSessionOccurrence } from "../../config/sessions/session-archive-undo.js";
+import { readSessionEntryWithOwnerAbsenceInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { enqueueSystemEventRaw as enqueueSystemEvent } from "../../infra/system-events.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -42,6 +39,7 @@ import {
   classifyPostCompactionDelegateAge,
   formatPostCompactionStaleRejection,
 } from "./post-compaction-staleness.js";
+import { captureContinuationQueueContext } from "./queue-context.js";
 import type { ChainState } from "./scheduler.js";
 import {
   committedContinuationChainTokens,
@@ -407,14 +405,18 @@ export async function recoverAndReleaseStagedPostCompactionDelegates(options: {
     const storePath = resolveSessionStorePathCore(runtimeConfigSnapshot.session?.store, {
       agentId,
     });
-    let loaded: ReturnType<typeof loadSessionEntryWithOwnerAbsence>;
+    let loaded: Awaited<ReturnType<typeof readSessionEntryWithOwnerAbsenceInWorker>>;
     try {
-      loaded = loadSessionEntryWithOwnerAbsence({
-        hydrateSkillPromptRefs: false,
-        readConsistency: "latest",
-        sessionKey,
-        storePath,
-      });
+      const queueContext = captureContinuationQueueContext();
+      loaded = await readSessionEntryWithOwnerAbsenceInWorker(
+        {
+          hydrateSkillPromptRefs: false,
+          readConsistency: "latest",
+          sessionKey,
+          storePath,
+        },
+        () => queueContext.admission.assertCurrent(),
+      );
     } catch (err) {
       postCompactionRecoveryLog.warn(
         `[continuation:post-compaction-recovery-store-load-failed] path=${storePath} leaving staged delegates recoverable: ${formatErrorMessage(err)}`,

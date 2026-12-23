@@ -28,7 +28,7 @@ import {
   POST_COMPACTION_DELEGATE_TTL_MS,
 } from "../continuation/post-compaction-staleness.js";
 import { captureContinuationQueueContext } from "../continuation/queue-context.js";
-import { loadRequesterSessionEntry } from "../continuation/requester-occurrence.js";
+import { loadRequesterSessionEntryInWorker } from "../continuation/requester-occurrence.js";
 import type { ContinuationSignal } from "../continuation/signal.js";
 import type { ContinuationRuntimeConfig } from "../continuation/types.js";
 import {
@@ -472,7 +472,10 @@ export async function dispatchPostCompactionDelegates(
   let sourceOwnerAbsent = false;
   if (sourceEntry && !sourceEntry.owner) {
     try {
-      const stored = loadRequesterSessionEntry(params.sessionKey, ownerAgentId);
+      const queueContext = captureContinuationQueueContext();
+      const stored = await loadRequesterSessionEntryInWorker(params.sessionKey, ownerAgentId, () =>
+        queueContext.admission.assertCurrent(),
+      );
       sourceOwnerAbsent =
         stored?.sessionId === sourceEntry.sessionId && stored?.ownerAbsent === true;
     } catch {

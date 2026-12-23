@@ -69,8 +69,9 @@ import {
   spawnResultNeverDispatched,
 } from "./delegate-store.js";
 import { formatDelegateTaskForSystemEvent } from "./delegate-system-event.js";
+import { captureContinuationQueueContext } from "./queue-context.js";
 import {
-  loadRequesterSessionEntry,
+  loadRequesterSessionEntryInWorker,
   matchesRequesterOccurrence,
   resolveClaimedRequesterOccurrence,
 } from "./requester-occurrence.js";
@@ -235,8 +236,11 @@ export async function dispatchToolDelegates(
   const liveOwnerEntryForRecovery = params.persistBeforeTerminalCommit
     ? ownerSession.load()
     : undefined;
+  const recoveryQueueContext = captureContinuationQueueContext();
   const liveRequesterForRecovery = params.persistBeforeTerminalCommit
-    ? loadRequesterSessionEntry(sessionKey, ctx.ownerAgentId)
+    ? await loadRequesterSessionEntryInWorker(sessionKey, ctx.ownerAgentId, () =>
+        recoveryQueueContext.admission.assertCurrent(),
+      )
     : undefined;
   const acceptedRunCache = new Map<
     string,

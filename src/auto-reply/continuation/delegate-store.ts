@@ -55,9 +55,10 @@ import {
   resolveQueuedDelegateCounts,
   updateDelegateRecord,
 } from "./delegate-flow-store.js";
+import { captureContinuationQueueContext } from "./queue-context.js";
 import {
   captureRequesterOccurrence,
-  loadRequesterSessionEntry,
+  loadRequesterSessionEntryInWorker,
   matchesRequesterOccurrence,
 } from "./requester-occurrence.js";
 import type { RequesterOccurrence } from "./requester-occurrence.types.js";
@@ -366,7 +367,12 @@ export async function consumePendingDelegates(
   }
   let requesterOccurrence = options.requesterOccurrence;
   try {
-    const currentEntry = loadRequesterSessionEntry(sessionKey, options.ownerAgentId);
+    const queueContext = captureContinuationQueueContext();
+    const currentEntry = await loadRequesterSessionEntryInWorker(
+      sessionKey,
+      options.ownerAgentId,
+      () => queueContext.admission.assertCurrent(),
+    );
     if (requesterOccurrence) {
       // The caller's snapshot carries no owner fact; add it only while that session is still current.
       if (

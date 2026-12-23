@@ -2,7 +2,6 @@
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
-import { loadSessionEntryWithOwnerAbsence } from "../../config/sessions/session-accessor.js";
 import { isSameSessionOccurrence } from "../../config/sessions/session-archive-undo.js";
 import { readSessionEntryWithOwnerAbsenceInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
@@ -20,38 +19,30 @@ type OccurrenceState = {
 };
 
 /** Capture and delivery must read the same row, so an unscoped key resolves its agent here for both. */
-export function loadRequesterSessionEntry(
+export async function loadRequesterSessionEntryInWorker(
   sessionKey: string,
-  ownerAgentId?: string,
-): RequesterOccurrenceEntry | undefined {
+  ownerAgentId: string | undefined,
+  assertCurrent: () => void,
+): Promise<RequesterOccurrenceEntry | undefined> {
   const config = getRuntimeConfig();
   const agentId = resolveSessionAgentId({
     sessionKey,
     config,
     agentId: parseAgentSessionKey(sessionKey) ? undefined : ownerAgentId,
   });
-  return readRequesterOccurrenceEntry({
-    agentId,
-    sessionKey,
-    storePath: resolveSessionStorePathCore(config.session?.store, { agentId }),
-  });
+  return await readRequesterOccurrenceEntryInWorker(
+    {
+      agentId,
+      sessionKey,
+      storePath: resolveSessionStorePathCore(config.session?.store, { agentId }),
+    },
+    assertCurrent,
+  );
 }
 
 type RequesterEntryScope = { agentId?: string; sessionKey: string; storePath: string };
 
-export function readRequesterOccurrenceEntry(
-  scope: RequesterEntryScope,
-): RequesterOccurrenceEntry | undefined {
-  return toRequesterOccurrenceEntry(
-    loadSessionEntryWithOwnerAbsence({
-      ...scope,
-      hydrateSkillPromptRefs: false,
-      readConsistency: "latest",
-    }),
-  );
-}
-
-/** The Gateway's main thread may not open a PostgreSQL store, so delivery reads in the worker. */
+/** The Gateway's main thread may not open a PostgreSQL store, so every requester read runs in the worker. */
 export async function readRequesterOccurrenceEntryInWorker(
   scope: RequesterEntryScope,
   assertCurrent: () => void,

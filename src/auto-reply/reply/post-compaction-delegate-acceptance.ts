@@ -8,6 +8,7 @@ import { generateChainId } from "../../infra/secure-random.js";
 import {
   enqueueSessionDeliveryWithStatus,
   SessionDeliveryDeadLetteredError,
+  SessionDeliveryDeferredError,
 } from "../../infra/session-delivery-queue-storage.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
@@ -20,7 +21,7 @@ import { buildContinuationSpawnInterruptedNotice } from "../continuation/custody
 import type { DelegateAdmissionEvidence } from "../continuation/delegate-dispatch-accepted-children.js";
 import { captureContinuationQueueContext } from "../continuation/queue-context.js";
 import {
-  loadRequesterSessionEntry,
+  loadRequesterSessionEntryInWorker,
   matchesRequesterOccurrence,
 } from "../continuation/requester-occurrence.js";
 import type { RequesterOccurrence } from "../continuation/requester-occurrence.types.js";
@@ -50,21 +51,28 @@ export async function enqueueQueueEntryInterruptedNotice(params: {
     ...(sourceLifecycleRevision ? { lifecycleRevision: sourceLifecycleRevision } : {}),
     ...(sourceOwnerAbsent ? { ownerAbsent: true as const } : {}),
   };
-  const occurrenceMatches = (): boolean => {
-    try {
-      return matchesRequesterOccurrence(
-        loadRequesterSessionEntry(params.entry.sessionKey),
-        occurrence,
-      );
-    } catch {
-      return false;
-    }
-  };
+  const queueContext = params.queueContext ?? captureContinuationQueueContext();
+  const occurrenceMatches = async (): Promise<boolean> =>
+    matchesRequesterOccurrence(
+      await loadRequesterSessionEntryInWorker(params.entry.sessionKey, undefined, () =>
+        queueContext.admission.assertCurrent(),
+      ),
+      occurrence,
+    );
   const warnHeld = () =>
     log.warn(
-      `[continuation:delegate-spawn-interrupted-notice-held] entry=${params.entry.id} session=${params.entry.sessionKey} holding interrupted notice because requester occurrence changed or is unreadable`,
+      `[continuation:delegate-spawn-interrupted-notice-held] entry=${params.entry.id} session=${params.entry.sessionKey} holding interrupted notice because requester occurrence changed`,
     );
-  if (!occurrenceMatches()) {
+  let current: boolean;
+  try {
+    current = await occurrenceMatches();
+  } catch (error) {
+    // Unavailable evidence is not a changed owner: the entry stays pending for the next drain.
+    throw new SessionDeliveryDeferredError(
+      `requester occurrence is unreadable for entry ${params.entry.id}: ${String(error)}`,
+    );
+  }
+  if (!current) {
     warnHeld();
     return;
   }
@@ -76,32 +84,20 @@ export async function enqueueQueueEntryInterruptedNotice(params: {
   });
   // Insert-if-absent under the entry-derived key: a redelivery after a crash
   // between this insert and the entry's settlement resolves to the same row.
-  let staleAtCommit = false;
-  let enqueued: Awaited<ReturnType<typeof enqueueSessionDeliveryWithStatus>>;
+  // The session row lives in the agent database, so it can change between the read above and
+  // this commit. The notice carries its occurrence: the recheck below and durable delivery
+  // both hold it then.
+  const enqueued = await enqueueSessionDeliveryWithStatus(notice, queueContext);
   try {
-    enqueued = await enqueueSessionDeliveryWithStatus(
-      notice,
-      params.queueContext ?? captureContinuationQueueContext(),
-      {
-        assertBeforeCommit: () => {
-          if (!occurrenceMatches()) {
-            staleAtCommit = true;
-            throw new Error("requester occurrence changed before interrupted notice commit");
-          }
-        },
-      },
-    );
-  } catch (error) {
-    if (staleAtCommit) {
+    if (!(await occurrenceMatches())) {
       warnHeld();
       return;
     }
-    throw error;
-  }
-  // The session row lives in the agent database, so the queue commit cannot
-  // lock it: recheck before surfacing. Durable delivery checks it once more.
-  if (!occurrenceMatches()) {
-    warnHeld();
+  } catch (error) {
+    // The notice is durable by now; only the immediate surface is skipped.
+    log.warn(
+      `[continuation:delegate-spawn-interrupted-notice-held] entry=${params.entry.id} session=${params.entry.sessionKey} requester occurrence is unreadable; leaving the notice to durable delivery: ${String(error)}`,
+    );
     return;
   }
   if (notice.kind === "systemEvent" && enqueued.status !== "unknown") {
