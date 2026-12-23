@@ -784,10 +784,12 @@ it("does not retry a pending credential write when its cleanup also failed", asy
   }
 });
 
-it("saves only the key when a shell export line is pasted", async () => {
-  await save('export SAMPLE_API_KEY="synthetic-pasted"');
-
-  expect(savedProfile()).toEqual(keyCredential("synthetic-pasted"));
+it.each([
+  ['export SAMPLE_API_KEY="synthetic-pasted";', "synthetic-pasted"],
+  ["tenant=synthetic-literal;", "tenant=synthetic-literal;"],
+])("saves pasted %j as %j", async (pasted, key) => {
+  await save(pasted);
+  expect(savedProfile()).toEqual(keyCredential(key));
 });
 
 it("reports saved key material separately from failed config application and redacts it", async () => {

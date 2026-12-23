@@ -37,6 +37,7 @@ import { normalizeApiKeyInput } from "../../plugins/provider-auth-input.js";
 import { captureGatewayRootWorkAdmissionContinuationScope } from "../../process/gateway-work-admission.js";
 import { AuthProfileCredentialPublicationPendingError } from "../../state/user-model-account-authority.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
+import { normalizeSecretInput } from "../../utils/normalize-secret-input.js";
 import {
   normalizeManualAuthProvider,
   validateOpenAICodexApiKeyInput,
@@ -59,7 +60,8 @@ export async function saveModelProviderApiKey(params: {
   modelAccess?: string;
 }> {
   const provider = normalizeManualAuthProvider(params.provider);
-  const key = normalizeApiKeyInput(params.apiKey);
+  const pasted = normalizeSecretInput(params.apiKey);
+  const key = /^export\s/.test(pasted) ? normalizeApiKeyInput(pasted) : pasted;
   registerSecretValueForRedaction(key);
   const validationError = !key
     ? "API key is required"

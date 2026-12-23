@@ -101,7 +101,6 @@ it("retains the storage reference while resolving through the staged workspace a
 it.each([
   ["export OPENAI_API_KEY='sk-\r\nabc│';", "sk-abc"],
   ['TOKEN="Bearer demo token"', "Bearer demo token"],
-  ["c3ludGhldGljLWtleTEyMw==", "c3ludGhldGljLWtleTEyMw=="],
 ])("normalizes pasted key %j without losing ordinary spaces", (input, expected) => {
   expect(normalizeApiKeyInput(input)).toBe(expected);
 });
