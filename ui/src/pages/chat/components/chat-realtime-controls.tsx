@@ -37,6 +37,7 @@ export function RealtimeTalkConversation(props: {
                 entry().role,
                 "chat-group--with-footer",
                 "agent-chat__voice-turn",
+                `agent-chat__voice-turn--${entry().role}`,
               ]}
               style={entry().role === "user" ? (participantPalette.read()?.style(null) ?? "") : ""}
               data-role={entry().role}
