@@ -355,7 +355,12 @@ esac
               id: 45,
               steps: [
                 publication,
-                { name: wait, conclusion: "failure" },
+                {
+                  name: wait,
+                  conclusion: "failure",
+                  started_at: "2026-12-23T12:49:09Z",
+                  completed_at: "2026-12-23T13:19:09Z",
+                },
                 { name: "Verify exact ClawHub registry artifact bytes", conclusion: "skipped" },
                 { name: "Upload ClawHub bootstrap readback evidence", conclusion: "skipped" },
               ],
@@ -363,15 +368,28 @@ esac
           : sourceJob,
       ),
     };
-    const readWait = (output: string) =>
+    const command = `##[group]Run ${step(job("publish_bootstrap_plugins"), wait).run?.trim()}`;
+    const readWait = (output: string, label = wait, marker = command, time = "13:19:09") =>
       requirePublishedBootstrap(run, waitJobs, { ...env, RELEASE_PLUGINS: "@openclaw/meta" }, () =>
-        ["##[endgroup]", ...output.split("\n"), "##[error]Process completed with exit code 1."]
-          .map((line) => `publish_bootstrap_plugins\t${wait}\t2026-12-23T13:19:09.3016240Z ${line}`)
+        [
+          "##[group]Run another step",
+          "##[endgroup]",
+          marker,
+          "##[endgroup]",
+          ...output.split("\n"),
+          "##[error]Process completed with exit code 1.",
+          "##[group]Post job cleanup.",
+        ]
+          .map((line) => `publish_bootstrap_plugins\t${label}\t2026-12-23T${time}.3016240Z ${line}`)
           .join("\n"),
       );
     const pending =
       "ClawHub publication of @openclaw/meta@2026.7.1-beta.3 is still pending (last read: pending, attempt a123). Retry readback, not publication.";
     expect(readWait(pending)).toBe("refs/heads/main");
+    expect(readWait(pending, "UNKNOWN STEP")).toBe("refs/heads/main");
+    expect(() => readWait(pending, "UNKNOWN STEP", command, "13:19:10")).toThrow("ambiguous");
+    expect(() => readWait(pending, "UNKNOWN STEP", "##[group]Run other")).toThrow("ambiguous");
+    expect(() => readWait(`${pending}\n${command}`, "UNKNOWN STEP")).toThrow("ambiguous");
     expect(readWait(pending.replace("last read: pending", "last confirmed: pending"))).toBe(
       "refs/heads/main",
     );

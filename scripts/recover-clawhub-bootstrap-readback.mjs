@@ -39,14 +39,37 @@ function failedStepLog(jobId) {
 
 // GitHub records both rejection and pending timeout as failure. Only accept the
 // waiter's pending diagnostics, never a rejection, mixed failure or missing log.
-function requirePendingTimeout(log, env) {
-  const prefix = `publish_bootstrap_plugins\t${waitStep}\t`;
-  const lines = log
-    .split(/\r?\n/u)
-    .filter((line) => line.startsWith(prefix))
-    .map((line) => line.slice(prefix.length).replace(/^\uFEFF?\d{4}-\d\d-\d\dT[\d:.]+Z /u, ""));
-  const start = lines.indexOf("##[endgroup]");
-  const end = lines.indexOf("##[error]Process completed with exit code 1.");
+function requirePendingTimeout(log, env, wait) {
+  // gh falls back to a whole job labeled UNKNOWN STEP. In both formats bind
+  // the runner's command group to the failed wait step's second-resolution times.
+  const from = Date.parse(wait.started_at);
+  const until = Date.parse(wait.completed_at) + 1000;
+  const lines = [];
+  for (const line of log.split(/\r?\n/u)) {
+    const match =
+      /^publish_bootstrap_plugins\t([^\t]+)\t\uFEFF?(\d{4}-\d\d-\d\dT[\d:.]+Z) (.*)$/u.exec(line);
+    if (!match || (match[1] !== waitStep && match[1] !== "UNKNOWN STEP")) {
+      continue;
+    }
+    const time = Date.parse(match[2]);
+    if (time >= from && time < until) {
+      lines.push(match[3]);
+    }
+  }
+  const command =
+    '##[group]Run node .release-harness/scripts/wait-clawhub-publish-attempts.mts "${RUNNER_TEMP}/clawhub-bootstrap-receipts"';
+  const group = lines.indexOf(command);
+  const start = lines.indexOf("##[endgroup]", group + 1);
+  const end = lines.indexOf("##[error]Process completed with exit code 1.", start + 1);
+  if (
+    group < 0 ||
+    lines.lastIndexOf(command) !== group ||
+    start < 0 ||
+    end <= start ||
+    lines.slice(group + 1, start).some((line) => line.startsWith("##[group]"))
+  ) {
+    throw new Error("Missing or ambiguous publication waiter log.");
+  }
   const packages = new Set(
     env.RELEASE_PLUGINS.split(",").map((name) => `${name.trim()}@${env.RELEASE_TAG.slice(1)}`),
   );
@@ -65,7 +88,7 @@ function requirePendingTimeout(log, env) {
     }
     pending = true;
   }
-  if (start < 0 || end <= start || !pending) {
+  if (!pending) {
     throw new Error("Missing pending timeout evidence.");
   }
 }
@@ -111,7 +134,7 @@ export function requirePublishedBootstrap(run, jobs, env, readLog = failedStepLo
   unique(publish.steps, "Upload ClawHub bootstrap readback evidence", "skipped");
   const ref = recoveryProducerRef(run.head_branch, run.head_sha, env.APPROVED_WORKFLOW_SHA);
   if (timedOut) {
-    requirePendingTimeout(readLog(publish.id), env);
+    requirePendingTimeout(readLog(publish.id), env, wait);
   }
   return ref;
 }
