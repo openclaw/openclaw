@@ -12,6 +12,8 @@ sidebarTitle: "Panels and docks"
 On iPad, **Home**, **Ask OpenClaw**, and plugin conversations open over the
 current page, even in landscape or Split View. Tap **X** to return to your draft
 and any open files. If you saved a split chat layout, only the active chat appears.
+Saved desktop docks stay closed on iPad. **Add to Home agent** opens the full
+Home chat with your quote. Use **Back** to return from that page.
 
 ## Chat side panel
 

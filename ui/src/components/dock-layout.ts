@@ -122,6 +122,9 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
     },
 
     connect() {
+      if (deps.sheet) {
+        return;
+      }
       if (isFullscreen()) {
         dock.open = deps.isAvailable();
         return;
@@ -203,6 +206,9 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
     },
 
     persist() {
+      if (deps.sheet) {
+        return;
+      }
       persistedOpen = dock.open;
       deps.layout.save({
         open: dock.open,

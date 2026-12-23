@@ -74,7 +74,7 @@ openclaw-assistant-panel {
   flex: none;
 }
 
-.shell:not(.shell--nav-drawer-open):has(.assistant-panel--sheet:not([hidden]))
+[data-assistant-sheet]:not(.shell--nav-drawer-open)
   > :is(main, .shell-nav, openclaw-app-topbar, .shell-chrome-controls) {
   visibility: hidden;
 }

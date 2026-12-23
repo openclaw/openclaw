@@ -154,6 +154,7 @@ export function createAssistantPanel(
       ) {
         handledMinimizeRequestId = props.minimizeRequestId;
         if (
+          !sheet &&
           firstUseHold !== "held" &&
           typeof destination === "string" &&
           props.store.hasRealUserTurn()
@@ -171,6 +172,9 @@ export function createAssistantPanel(
       }
       startHomeAfterPrimaryChat();
       dockLayout.syncReservation();
+      if (sheet) {
+        element.parentElement?.toggleAttribute("data-assistant-sheet", dockLayout.open);
+      }
       if (mounted) {
         subscribeSources();
       }
@@ -234,6 +238,10 @@ export function createAssistantPanel(
         listen(window, CUSTODIAN_PANEL_TOGGLE_EVENT, handleToggleRequest),
         listen(window, HOME_PANEL_TOGGLE_EVENT, handleToggleRequest),
       ];
+      const shell = element.parentElement;
+      if (sheet && shell) {
+        stops.push(() => shell.removeAttribute("data-assistant-sheet"));
+      }
       refresh();
       return detach;
     });
@@ -296,7 +304,7 @@ export function createAssistantPanel(
   }
 
   function persistTarget(): void {
-    if (typeof destination !== "string") {
+    if (sheet || typeof destination !== "string") {
       return;
     }
     try {

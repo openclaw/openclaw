@@ -320,6 +320,13 @@ suite.define(() => {
     const viewport = { width: 1376, height: 1032 };
     await suite.withPage({ ...contextOptions, viewport, hasTouch: true }, async ({ page }) => {
       await emulateDesktopSafariTouch(page);
+      await page.addInitScript(() => {
+        localStorage.setItem("openclaw.custodian.panel.v1", JSON.stringify({ open: true }));
+        localStorage.setItem(
+          `openclaw.assistant.panel.target.v1:ws://${location.host}`,
+          JSON.stringify({ destination: "home" }),
+        );
+      });
       const card = { key: "agent:main:card", label: "Card", kind: "direct", updatedAt: 1 };
       const sessions = [...(custodianScenario.sessions ?? []), card];
       await seedChatSettings(page, suite.server.baseUrl, {
@@ -343,6 +350,7 @@ suite.define(() => {
       await sheet.getByText("Channel repaired.").waitFor();
       await page.setViewportSize({ width: 820, height: 1180 });
       await expect.poll(async () => (await sheet.boundingBox())?.width).toBe(820);
+      expect(await sheet.getByText("Channel repaired.").isVisible()).toBe(true);
       expect(await draft.count()).toBe(0);
       const close = sheet.getByRole("button", { name: "Close assistant sidebar" });
       await close.tap();
