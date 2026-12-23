@@ -341,16 +341,18 @@ beforeEach(() => {
   });
 });
 
-it.each(["inline", "metadata", "loaded"] as const)(
+it.each(["inline", "metadata", "decoding", "loaded"] as const)(
   "keeps the displayed %s upload when the session workspace arrives",
   async (stage) => {
     const view = await imageFixture(undefined, undefined, "initial receipt");
     if (stage !== "inline") {
       view.publish();
     }
-    if (stage === "loaded") {
+    if (stage === "loaded" || stage === "decoding") {
       await view.receive(metadataResponse(true, "before-workspace"));
-      imageEvent(view.displayed[0]!);
+      if (stage === "loaded") {
+        imageEvent(view.displayed[0]!);
+      }
     }
 
     view.props.selectedSession = {

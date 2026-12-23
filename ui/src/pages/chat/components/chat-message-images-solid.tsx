@@ -313,7 +313,9 @@ export function createMessageImagePresentation(props: MessageImageProps) {
             previewWidth,
           )
         : availability.status === "checking" || failure?.unconfirmed
-          ? loadedElement?.getAttribute("src")
+          ? retained?.status === "downloaded"
+            ? retained.previewUrl
+            : loadedElement?.getAttribute("src")
           : undefined;
     if (!displayUrl || decodeFailed) {
       loadedElement = undefined;
