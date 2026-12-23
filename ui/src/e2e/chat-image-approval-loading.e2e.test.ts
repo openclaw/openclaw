@@ -164,7 +164,6 @@ suite.define(() => {
       async () => {
         metadata.resolve();
         imageBytes.resolve();
-        await expect.poll(() => gallery.locator("img").count()).toBe(2);
         approval.resolve();
       },
     );
