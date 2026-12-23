@@ -1,4 +1,5 @@
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
+import * as sessionRuntime from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 export const MISSING_TOOL_RESULT_ERROR =
@@ -14,8 +15,6 @@ export function isSettledToolResult(message: Extract<AgentMessage, { role: "tool
   if (
     Reflect.get(message, "openclawUnsettledToolResult") === true ||
     details?.openclawSyntheticMissingToolResult === true ||
-    details?.reason === "missing_tool_result" ||
-    details?.reason === "outcome-unknown" ||
     asOptionalRecord(metadata?.toolOutput)?.outcome === "unknown"
   ) {
     return false;
@@ -28,22 +27,6 @@ export function isSettledToolResult(message: Extract<AgentMessage, { role: "tool
   ) {
     return false;
   }
-  const status = details?.status;
-  return (
-    typeof status !== "string" ||
-    ![
-      "running",
-      "started",
-      "queued",
-      "pending",
-      "approval-pending",
-      "skipped",
-      "waiting",
-      "inProgress",
-      "in_progress",
-      "interrupted",
-      "unknown",
-      "accepted",
-    ].includes(status)
-  );
+  // Older hosts lack the receipt projection. Keep the original allowance error there.
+  return sessionRuntime.isUnsettledToolReceipt?.(details) === false;
 }

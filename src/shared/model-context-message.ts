@@ -24,6 +24,17 @@ export const UNSETTLED_TOOL_RESULT_STATUSES: readonly string[] = [
   "accepted",
 ];
 
+/** Only interim or indeterminate receipts block replay. A domain status can describe a completed operation. */
+export function isUnsettledToolReceipt(details: unknown): boolean {
+  const receipt = asOptionalRecord(details);
+  const status = receipt?.status;
+  return (
+    receipt?.reason === "missing_tool_result" ||
+    receipt?.reason === "outcome-unknown" ||
+    (typeof status === "string" && UNSETTLED_TOOL_RESULT_STATUSES.includes(status))
+  );
+}
+
 const stripDetails = memoizeFrozenPlainDataProjection((record: Record<string, unknown>) => {
   const details = asOptionalRecord(record.details);
   if (
@@ -40,12 +51,7 @@ const stripDetails = memoizeFrozenPlainDataProjection((record: Record<string, un
   } else {
     delete sanitized.details;
   }
-  const status = details?.status;
-  if (
-    details?.reason === "missing_tool_result" ||
-    details?.reason === "outcome-unknown" ||
-    (typeof status === "string" && UNSETTLED_TOOL_RESULT_STATUSES.includes(status))
-  ) {
+  if (isUnsettledToolReceipt(details)) {
     sanitized.openclawUnsettledToolResult = true;
   }
   if (owned) {
