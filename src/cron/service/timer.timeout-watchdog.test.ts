@@ -726,10 +726,16 @@ it.each(["setup", "replacement"] as const)(
       runIsolatedAgentJob: prepare,
       runSessionEvent: prepare,
     });
-    const run = executeJobCoreWithTimeout(state, job);
+    const run = executeJobCoreWithTimeout(state, job, {
+      withReleasedSlot: async (published, signal) => {
+        await published;
+        signal.throwIfAborted();
+        await delay(12_000);
+      },
+    });
     try {
       const signal = await started.promise;
-      await advance(budget === "setup" ? 629_999 : 649_999);
+      await advance(budget === "setup" ? 653_999 : 661_999);
       expect(signal?.aborted).toBe(false);
       await advance(1);
       expect(signal?.aborted).toBe(true);

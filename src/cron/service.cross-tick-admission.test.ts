@@ -380,6 +380,7 @@ it.each([
   ["description", { description: "new label" }, 1],
   ["no-op", { enabled: true }, 1],
   ["alert threshold", { failureAlert: { after: 2 } }, 1],
+  ["inherited threshold", { failureAlert: { after: 2 } }, 1],
   ["before parking", { payload: { kind: "agentTurn", message: "different" } }, 1],
   ["changed work", { payload: { kind: "agentTurn", message: "different" } }, 0],
   ["disabled", { enabled: false }, 0],
@@ -389,13 +390,16 @@ it.each([
   const session = new AbortController();
   const nowMs = Date.now();
   const job = dueJob("once", nowMs);
-  job.failureAlert = { after: 1 };
+  if (action !== "inherited threshold") {
+    job.failureAlert = { after: 1 };
+  }
   const store = await seedJobs([job]);
   const replacement = createDeferred();
   const execute = vi.fn();
   const state = cron.createCronRegressionState({
     storePath: store.storePath,
     nowMs: () => nowMs,
+    cronConfig: { failureAlert: { enabled: true, after: 1, channel: "last" } },
     runIsolatedAgentJob: async ({ waitForReplacement }) => {
       if (action === "before parking") {
         await update(state, job.id, patch);

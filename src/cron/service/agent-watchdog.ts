@@ -56,16 +56,12 @@ function readSetupCpuMs() {
   }
 }
 
-export function createCronReplacementWait(
-  watchdog: ReturnType<typeof createCronAgentWatchdog> | undefined,
-  fail: (timedOut: boolean) => void,
-) {
+export function createCronReplacementWait(fail: (timedOut: boolean) => void) {
   let remainingMs = 10 * 60_000;
   return async (pending: Promise<void>) => {
     const startedAt = monotonicNow();
     const expire = () => fail(true);
     const timer = setTimeout(expire, remainingMs);
-    watchdog?.noteReplacementWait(true);
     try {
       await pending;
     } catch (cause) {
@@ -77,7 +73,6 @@ export function createCronReplacementWait(
       if (remainingMs <= 0) {
         expire();
       }
-      watchdog?.noteReplacementWait(false);
     }
   };
 }

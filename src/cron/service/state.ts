@@ -136,6 +136,7 @@ export type CronServiceDeps = {
     state: unknown;
     streamBatch?: string;
     abortSignal?: AbortSignal;
+    onPotentialSideEffects?: () => void;
     executionIdentity?: CronExecutionIdentityAdmission;
   }) => Promise<CronTriggerEvaluationResult>;
   defaultAgentId?: string;

@@ -327,7 +327,7 @@ export async function launchCronRun(
       streamBatch: options.streamBatch,
       streamScheduleKey: options.streamScheduleKey,
       streamSourceIdentity: options.streamSourceIdentity,
-      withReleasedSlot: async (replacement, signal, onWait) => {
+      withReleasedSlot: async (replacement, signal) => {
         if (!activeJobMarker) {
           return await replacement;
         }
@@ -337,7 +337,6 @@ export async function launchCronRun(
           const slot = await takeRunSlot(state, entry, pending, {
             signal,
             replacement: { pending: replacement, marker: parked },
-            onWait,
             onGranted: charge.onGranted,
           });
           signal.throwIfAborted();

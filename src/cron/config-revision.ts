@@ -38,7 +38,10 @@ export function resolveCronReplacementRevision(job: CronStoredJob): string {
     includeSkipped: _skipped,
     ...destination
   } = failureAlert;
-  return resolveCronJobConfigRevision({ ...definition, failureAlert: destination });
+  return resolveCronJobConfigRevision({
+    ...definition,
+    failureAlert: Object.keys(destination).length ? destination : undefined,
+  });
 }
 
 export type CronJobConfigRevisionResult = string | Error;

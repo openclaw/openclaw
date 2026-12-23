@@ -317,6 +317,7 @@ export async function executeJobCore(
         job,
         script: job.trigger.script,
         state: job.state.triggerState,
+        onPotentialSideEffects: options?.onPotentialSideEffects,
         streamBatch: options?.streamBatch,
         abortSignal,
         executionIdentity: options?.executionIdentity,

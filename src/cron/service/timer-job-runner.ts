@@ -60,11 +60,7 @@ type CronCoreRunOptions = {
   streamScheduleKey?: string;
   streamSourceIdentity?: string;
   onConditionFired?: ExecuteJobCoreOptions["onConditionFired"];
-  withReleasedSlot?: (
-    pending: Promise<void>,
-    signal: AbortSignal,
-    onWait?: (waiting: boolean) => void,
-  ) => Promise<void>;
+  withReleasedSlot?: (pending: Promise<void>, signal: AbortSignal) => Promise<void>;
   providerRunSlot?: ExecuteJobCoreOptions["providerRunSlot"];
   onProviderAttempt?: (provider: string) => void;
   executionIdentity?: import("./state.js").CronExecutionIdentityAdmission;
@@ -439,7 +435,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
     const trackExecution = !watchdog || deferTimeoutUntilExecutionStart;
     const executionIdentity = opts?.executionIdentity;
     const providerRunSlot = opts?.providerRunSlot;
-    const waitForReplacement = createCronReplacementWait(watchdog, (timedOut) => {
+    const waitForReplacement = createCronReplacementWait((timedOut) => {
       if (!runAbortController.signal.aborted) {
         interrupted.resolve(timedOut ? "replacement-timeout" : "replacement-failed");
         runAbortController.abort(
@@ -472,16 +468,14 @@ async function executeJobCoreWithTimeoutUnfinalized(
         if (signal?.aborted) {
           onAbort();
         }
+        watchdog?.noteReplacementWait(true);
         try {
           const waiting = waitForReplacement(pending);
           await (opts?.withReleasedSlot
-            ? opts.withReleasedSlot(
-                waiting,
-                runAbortController.signal,
-                watchdog?.noteReplacementWait,
-              )
+            ? opts.withReleasedSlot(waiting, runAbortController.signal)
             : waiting);
         } finally {
+          watchdog?.noteReplacementWait(false);
           signal?.removeEventListener("abort", onAbort);
         }
       },
