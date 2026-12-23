@@ -1,4 +1,5 @@
 import { isForegroundGatewayRunArgv } from "../../gateway-run-argv.mjs";
+import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { FailoverError } from "../agents/failover/error.js";
 import { isInvalidConfigError } from "../config/io.invalid-config.js";
 import { isGatewayTransportError } from "../gateway/transport-error.js";
@@ -285,6 +286,14 @@ export function formatCliFailureLines(options: FormatCliFailureOptions): string[
   }
   if (isExpectedCliError(options.error)) {
     const output = resolveExpectedCliOutput(options.error);
+    if (
+      commandPath[0] === "agents" &&
+      commandPath[1] === "add" &&
+      options.error.name === "LocalStateOwnerError" &&
+      extractErrorCode(options.error) === "OWNER_REFUSED"
+    ) {
+      return [sanitizeTerminalText(output.humanOutput.trimEnd())];
+    }
     return output.humanOutputWritten ? [] : output.humanOutput.trimEnd().split("\n");
   }
 

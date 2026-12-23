@@ -47,6 +47,8 @@ openclaw agents render-blobster design.json --out ~/.openclaw/workspace/avatars/
 openclaw agents delete work
 ```
 
+When the local Gateway creates the agent, a relative `--workspace` resolves from the Gateway’s working directory. For offline creation, it resolves from the directory where you run the command. Use an absolute path to select the same workspace in either case.
+
 ## Command surface
 
 ### `agents list`
