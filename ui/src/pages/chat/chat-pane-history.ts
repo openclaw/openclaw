@@ -32,6 +32,7 @@ import { formatChatHistoryLoadError, isRetryableChatReadError } from "./chat-his
 import {
   chatHistoryRequests,
   getChatHistoryLoadState,
+  invalidateChatInputHistory,
   retireChatHistoryRead,
 } from "./chat-history-state.ts";
 import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
@@ -56,42 +57,55 @@ import { persistChatComposerState } from "./composer-draft-storage.ts";
 import { saveChatSessionScrollPosition } from "./scroll.ts";
 import { resetToolStream } from "./tool-stream-state.ts";
 
+const COMPACT_FILL_RELEASE_MS = 2_000;
+
+type OlderRead = {
+  controller: AbortController;
+  background: boolean;
+  waiters?: PromiseWithResolvers<boolean>;
+  finished: PromiseWithResolvers<boolean>;
+  released: boolean;
+};
+
 export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
   private quietRun?: QuietRunProbe;
-  private activeOlderLoad: Promise<boolean> | null = null;
-  private activeOlderRead: AbortController | null = null;
-  private historyViewportFillAttempted = false;
-  private readonly historyInput = new TranscriptHistoryInput();
+  #activeOlder?: OlderRead;
+  #historyViewportFillAttempted = false;
+  readonly #historyInput = new TranscriptHistoryInput();
   private stagedOlder: StagedOlderHistory = {
     controller: new AbortController(),
     page: null,
     load: null,
   };
 
-  private clearStagedOlder(): void {
+  #clearStagedOlder(): void {
     this.stagedOlder.controller.abort();
     this.stagedOlder = { controller: new AbortController(), page: null, load: null };
   }
 
-  private retireOlderMessagesReads(interrupted = false): void {
+  #retireOlderMessagesReads(interrupted = false): void {
     if (this.state) {
       delete chatHistoryRequests(this.state).retireOlderPages;
     }
-    this.olderLoadGeneration += 1;
-    this.activeOlderLoad = null;
-    this.activeOlderRead?.abort();
-    this.activeOlderRead = null;
-    this.clearStagedOlder();
-    if (this.history.loadingOlder) {
+    const active = this.#activeOlder;
+    if (active && interrupted) {
+      active.released = true;
+    } else {
+      this.#activeOlder = undefined;
+    }
+    active?.controller.abort();
+    this.#clearStagedOlder();
+    if (this.history.loadingOlder || active) {
       if (interrupted) {
-        this.history.olderError = {
-          message: t("chat.thread.earlierInterrupted"),
-          retryMessage: true,
-        };
+        this.#interruptOlder();
       }
-      this.historyViewportFillAttempted = false;
+      this.#historyViewportFillAttempted = false;
       this.history.loadingOlder = false;
     }
+  }
+
+  #interruptOlder() {
+    this.history.olderError = { message: t("chat.thread.earlierInterrupted"), retryMessage: true };
   }
 
   protected retireTranscriptReads(resume = false): void {
@@ -99,7 +113,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       retireChatHistoryRead(this.state, resume);
     }
     this.retireCatalogRead(resume);
-    this.retireOlderMessagesReads();
+    this.#retireOlderMessagesReads();
   }
 
   protected resumeTranscriptReads(): void {
@@ -166,6 +180,9 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       void this.loadCatalogSession(catalogKey, false);
       return undefined;
     }
+    if (options?.replaceSession) {
+      invalidateChatInputHistory(state);
+    }
     if (options?.replaceSession || !state.chatRunId) {
       resetToolStream(state, { preserveStreamSegments: state.chatRunId !== null });
     }
@@ -189,7 +206,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     return historyRead;
   };
 
-  protected hasOlderMessages(continuing = false): boolean {
+  protected hasOlderMessages(): boolean {
     const state = this.state;
     if (!state) {
       return false;
@@ -197,32 +214,23 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     if (parseCatalogSessionKey(state.sessionKey)) {
       return Boolean(this.history.catalogCursor && !this.history.catalogLoading);
     }
-    return (continuing || !state.chatLoading) && chatHistoryOlderSelector(state) !== null;
+    return !state.chatLoading && chatHistoryOlderSelector(state) !== null;
   }
 
   protected resetOlderMessagesViewport(): void {
-    this.retireOlderMessagesReads();
-    this.historyViewportFillAttempted = false;
+    this.#retireOlderMessagesReads();
+    this.#historyViewportFillAttempted = false;
     this.resetReplyNavigation();
     this.historyReaderIntent = false;
     this.historyAutoLoadBlocked = false;
     this.history.olderError = null;
-    this.historyInput.reset();
+    this.#historyInput.reset();
     if (this.historyIntentTimer !== null) {
       window.clearTimeout(this.historyIntentTimer);
       this.historyIntentTimer = null;
     }
     this.transcriptScrollTop = null;
     this.olderCursorsSeen.clear();
-  }
-
-  private hasCompactOpening(): boolean {
-    const state = this.state;
-    return Boolean(
-      state &&
-      chatHistoryRequests(state).compactOpeningSessionKey === state.sessionKey &&
-      this.transcript.hasMessageRows,
-    );
   }
 
   protected reconcileHistoryAfterRender(): void {
@@ -235,62 +243,70 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
   }
 
   protected evaluateHistoryEdge(beforeInitialReveal = false): boolean | void {
-    if (beforeInitialReveal) {
-      if (this.historyReaderIntent || !this.hasCompactOpening()) {
-        return false;
-      }
-      if (this.historyViewportFillAttempted) {
-        return this.history.loadingOlder;
-      }
+    const { state, history, transcript } = this;
+    if (!state) {
+      return false;
     }
-    const catalogSession = Boolean(this.state && parseCatalogSessionKey(this.state.sessionKey));
-    if (catalogSession && this.history.catalogLoading) {
+    if (history.catalogLoading && parseCatalogSessionKey(state.sessionKey)) {
       this.historyReaderIntent = false;
-      if (this.history.loadingOlder || this.stagedOlder.load || this.stagedOlder.page) {
-        this.retireOlderMessagesReads(true);
+      if (history.loadingOlder || this.stagedOlder.load || this.stagedOlder.page) {
+        this.#retireOlderMessagesReads(true);
       }
     }
-    const root = this.transcript.scrollElement;
+    const readerIntent = this.historyReaderIntent;
+    if (!beforeInitialReveal && !readerIntent && this.#historyViewportFillAttempted) {
+      return;
+    }
+    const opening = chatHistoryRequests(state);
+    const compact =
+      !readerIntent &&
+      opening.compactOpeningSessionKey === state.sessionKey &&
+      transcript.hasMessageRows;
+    const background = compact && (opening.compactOpeningMs ?? 0) >= COMPACT_FILL_RELEASE_MS;
+    if (beforeInitialReveal && (!compact || this.#historyViewportFillAttempted)) {
+      return compact && !background && history.loadingOlder;
+    }
+    const root = transcript.scrollElement;
     if (
       !root ||
       !this.presented ||
       !this.visuallyPresented ||
       document.visibilityState === "hidden" ||
-      !this.state?.connected ||
+      !state.connected ||
       !this.hasOlderMessages() ||
-      (!beforeInitialReveal && !this.transcript.isPositionSettled) ||
-      this.history.loadingOlder ||
+      (!beforeInitialReveal && !transcript.isPositionSettled) ||
+      history.loadingOlder ||
       this.historyAutoLoadBlocked
     ) {
       return;
     }
     this.transcriptScrollTop ??= root.scrollTop;
-    const readerIntent = this.historyReaderIntent;
     if (readerIntent) {
       if (root.scrollTop > CHAT_HISTORY_PREFETCH_EDGE_PX) {
         return;
       }
     } else {
       if (
-        this.historyViewportFillAttempted ||
-        (this.transcript.observedScrollTop ?? 0) >= 1 ||
+        (transcript.observedScrollTop ?? 0) >= 1 ||
         root.clientHeight <= 0 ||
         root.scrollHeight > root.clientHeight
       ) {
         return;
       }
-      this.historyViewportFillAttempted = true;
+      this.#historyViewportFillAttempted = true;
     }
     this.historyReaderIntent = false;
-    if (!readerIntent && (beforeInitialReveal || this.hasCompactOpening())) {
-      void this.loadOlderMessages(false, true);
+    if (readerIntent) {
+      this.showEarlier();
+    } else if (compact) {
+      void this.loadOlderMessages(false, true, background);
     } else {
-      void this.loadOlderMessages(readerIntent);
+      void this.loadOlderMessages(false);
     }
-    return true;
+    return !background;
   }
 
-  private recordReaderDirection(upward: boolean): void {
+  #recordReaderDirection(upward: boolean): void {
     if (!upward) {
       this.historyReaderIntent = false;
     } else if (this.consumeHistoryIntent()) {
@@ -333,7 +349,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       !this.transcript.isProgrammaticScroll &&
       !this.transcript.isMaintenanceScroll
     ) {
-      this.recordReaderDirection(
+      this.#recordReaderDirection(
         viewport.scrollTop < previousScrollTop &&
           viewport.scrollTop < viewport.scrollHeight - viewport.clientHeight,
       );
@@ -353,22 +369,31 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
 
   protected handleTranscriptHistoryIntent(event: Event): void {
     const root = this.transcript.scrollElement;
-    if (!root || !this.historyInput.isUpward(event, root)) {
+    if (!root || !this.#historyInput.isUpward(event, root)) {
       return;
     }
     this.transcriptScrollTop = root.scrollTop;
     if (root.scrollTop <= CHAT_HISTORY_PREFETCH_EDGE_PX) {
       this.transcript.cancelScroll();
     }
-    this.recordReaderDirection(true);
+    this.#recordReaderDirection(true);
     this.evaluateHistoryEdge();
   }
 
-  protected readonly searchEarlier = () => this.loadOlderMessages(false);
+  protected readonly searchEarlier = () => {
+    if (this.#activeOlder) {
+      this.#activeOlder.background = false;
+    }
+    return this.loadOlderMessages(false);
+  };
 
   protected readonly showEarlier = () => {
     const messageId = this.routeMessageId;
-    if (messageId && this.history.olderError?.retryMessage) {
+    if (
+      messageId &&
+      this.history.olderError?.retryMessage &&
+      !(this.#activeOlder?.released && this.replyNavigationId === messageId)
+    ) {
       const route = new URL(window.location.href);
       if (
         route.searchParams.get("message") === messageId &&
@@ -378,127 +403,113 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
         return;
       }
     }
-    void this.loadOlderMessages();
+    void this.loadOlderMessages(true);
   };
 
-  protected async loadOlderMessages(readerIntent = true, compactFill = false): Promise<boolean> {
-    if (this.activeOlderLoad) {
-      return this.activeOlderLoad;
+  protected loadOlderMessagesForNavigation(): Promise<boolean> {
+    const read = this.#activeOlder;
+    if (read && !read.controller.signal.aborted) {
+      return read.finished.promise;
     }
-    if (!this.hasOlderMessages()) {
-      return false;
-    }
-    const generation = ++this.olderLoadGeneration;
-    const load = (async () => {
-      const pagination = this.state?.chatHistoryPagination;
-      const limit = readerIntent ? 3 : pagination?.hasMore && pagination.needsBoundary ? 2 : 1;
-      for (let page = 0; page < limit; page += 1) {
-        const loaded = await this.performOlderMessagesLoad(readerIntent, compactFill, generation);
-        if (loaded !== "empty") {
-          return loaded;
-        }
-      }
-      return true;
-    })();
-    this.activeOlderLoad = load;
-    try {
-      return await load;
-    } finally {
-      if (this.activeOlderLoad === load) {
-        this.activeOlderLoad = null;
-      }
-    }
+    const loading = this.loadOlderMessages();
+    return this.#activeOlder && this.#activeOlder !== read
+      ? this.#activeOlder.finished.promise
+      : loading;
   }
 
-  private async performOlderMessagesLoad(
-    readerIntent: boolean,
-    compactFill: boolean,
-    generation: number,
-  ): Promise<boolean | "empty"> {
-    const state = this.state;
-    const catalogKey = state ? parseCatalogSessionKey(state.sessionKey) : null;
-    if (!state || this.history.loadingOlder || generation !== this.olderLoadGeneration) {
+  protected async loadOlderMessages(
+    readerIntent = true,
+    compactFill = false,
+    background = false,
+  ): Promise<boolean> {
+    const active = this.#activeOlder;
+    if (active && !active.released) {
+      return (active.waiters ??= Promise.withResolvers<boolean>()).promise;
+    }
+    const { state, history } = this;
+    if (!state || history.loadingOlder || !this.hasOlderMessages()) {
       return false;
     }
+    const read: OlderRead = {
+      controller: new AbortController(),
+      background,
+      finished: Promise.withResolvers<boolean>(),
+      released: false,
+    };
+    this.#activeOlder = read;
+    active?.finished.resolve(read.finished.promise);
+    active?.controller.abort();
+    const { signal } = read.controller;
+    const { sessionKey } = state;
+    const catalogKey = parseCatalogSessionKey(sessionKey);
     const ownsConnection = captureChatConnectionOwner(state);
-    const sessionKey = state.sessionKey;
     const agentId = resolveChatAgentId(state);
     const isCurrent = () =>
-      generation === this.olderLoadGeneration &&
+      !signal.aborted &&
       this.state === state &&
       ownsConnection() &&
       state.sessionKey === sessionKey &&
       resolveChatAgentId(state) === agentId;
-    this.history.olderError = null;
-    const read = new AbortController();
-    this.activeOlderRead = read;
+    let release: ReturnType<typeof setTimeout> | undefined;
+    let waitError: { message: string; retryMessage: boolean } | undefined;
     let prepended = false;
-    let visible = true;
+    history.olderError = null;
     try {
       if (catalogKey) {
-        const count = this.history.catalogMessages.length;
-        this.history.loadingOlder = true;
-        prepended = await this.loadCatalogSession(catalogKey, true);
-        const page = this.history.catalogMessages.slice(
-          0,
-          this.history.catalogMessages.length - count,
-        );
-        if (readerIntent) {
-          const { catalogPageVisibility } = await loadOlderHistoryPage();
-          const projected = await catalogPageVisibility(state, this.paneId, page, isCurrent);
-          if (projected === undefined) {
-            return false;
-          }
-          visible = projected;
+        const count = history.catalogMessages.length;
+        history.loadingOlder = true;
+        const load = () => this.loadCatalogSession(catalogKey, true);
+        prepended = await load();
+        if (prepended && readerIntent) {
+          const { revealCatalogPage } = await loadOlderHistoryPage();
+          prepended = await revealCatalogPage(state, this.paneId, history, count, isCurrent, load);
         }
       } else {
-        chatHistoryRequests(state).retireOlderPages = () => {
-          if (this.state === state) {
-            this.retireOlderMessagesReads(true);
-          }
-        };
         const window = captureOlderHistoryWindow(state);
         if (!window.selector) {
           return false;
         }
+        chatHistoryRequests(state).retireOlderPages = () => {
+          if (this.state === state) {
+            this.#retireOlderMessagesReads(true);
+          }
+        };
         const staged = this.stagedOlder;
-        const ready = staged.page?.isCurrent() ? staged.page : null;
-        this.history.loadingOlder = !ready;
-        const first =
-          ready ??
-          (staged.load ? null : await readOlderHistoryWindow(window, read.signal, compactFill));
-        const { prependNativeHistoryPage } = await loadOlderHistoryPage();
-        if (!isCurrent() || !window.isCurrent() || read.signal.aborted) {
-          return false;
+        history.loadingOlder = !staged.page?.isCurrent();
+        let first;
+        if (history.loadingOlder && !staged.load) {
+          if (compactFill) {
+            release = setTimeout(() => {
+              if (!isCurrent()) {
+                return;
+              }
+              read.released = true;
+              history.loadingOlder = false;
+              if (read.waiters && !read.background) {
+                waitError = { message: t("chat.historyRequestTimedOut"), retryMessage: true };
+                history.olderError = waitError;
+                read.waiters.resolve(false);
+              }
+            }, COMPACT_FILL_RELEASE_MS);
+          }
+          first = await readOlderHistoryWindow(window, signal, compactFill);
+          if (!first) {
+            return false;
+          }
         }
-        const applied = await prependNativeHistoryPage({
-          state,
-          paneId: this.paneId,
-          staged,
-          first,
-          signal: read.signal,
+        const { prependNativeHistoryPage } = await loadOlderHistoryPage();
+        prepended = await prependNativeHistoryPage(this, state, staged, read, window, first, {
           readerIntent,
           compactFill,
           isCurrent,
-          interrupted: () => {
-            this.history.olderError = {
-              message: t("chat.thread.earlierInterrupted"),
-              retryMessage: true,
-            };
-          },
-          clearStaged: () => {
-            delete chatHistoryRequests(state).retireOlderPages;
-            this.clearStagedOlder();
-          },
+          clearStaged: () => this.#clearStagedOlder(),
         });
-        if (!applied) {
-          return false;
-        }
-        ({ prepended, visible } = applied);
       }
+      return prepended;
     } catch (error) {
+      prepended = false;
       if (isCurrent()) {
-        this.history.olderError = {
+        history.olderError = {
           message: formatChatHistoryLoadError(error),
           retryMessage:
             isRetryableChatReadError(error, "chat.history") ||
@@ -506,18 +517,23 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
         };
         this.transcriptScrollTop = this.transcript.scrollElement?.scrollTop ?? null;
       }
+      return false;
     } finally {
-      if (this.activeOlderRead === read) {
-        this.activeOlderRead = null;
-      }
-      if (generation === this.olderLoadGeneration) {
-        if (!prepended || !this.hasOlderMessages()) {
-          this.historyAutoLoadBlocked = this.hasOlderMessages();
+      clearTimeout(release);
+      read.waiters?.resolve(prepended);
+      read.finished.resolve(prepended);
+      if (this.#activeOlder === read) {
+        this.#activeOlder = undefined;
+        if (waitError && history.olderError === waitError) {
+          history.olderError = null;
         }
-        this.history.loadingOlder = false;
+        const more = this.hasOlderMessages();
+        if (!prepended || !more) {
+          this.historyAutoLoadBlocked = more;
+        }
+        history.loadingOlder = false;
       }
     }
-    return prepended && !visible && this.hasOlderMessages(true) ? "empty" : prepended;
   }
 
   protected showIncompleteEditorRestore(): void {

@@ -6,6 +6,9 @@
   },
   "name": "Google Meet",
   "description": "OpenClaw Google Meet participant plugin for joining calls through Chrome or Twilio transports.",
+  "homepage": "https://workspace.google.com/products/meet/",
+  "privacyPolicyUrl": "https://policies.google.com/privacy?hl=en",
+  "termsOfServiceUrl": "https://developers.google.com/workspace/terms",
   "cliCommands": [
     {
       "name": "googlemeet",

@@ -655,6 +655,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_openclaw_iroh_ffi_checksum_method_connection_open_bi(
     ): Int
+    external fun uniffi_openclaw_iroh_ffi_checksum_method_connection_received_datagrams(
+    ): Int
     external fun uniffi_openclaw_iroh_ffi_checksum_method_connection_remote_id(
     ): Int
     external fun uniffi_openclaw_iroh_ffi_checksum_method_connection_set_max_concurrent_bi_streams(
@@ -724,6 +726,8 @@ external fun uniffi_openclaw_iroh_ffi_fn_method_connection_close(`ptr`: Long,`co
 external fun uniffi_openclaw_iroh_ffi_fn_method_connection_closed(`ptr`: Long,
 ): Long
 external fun uniffi_openclaw_iroh_ffi_fn_method_connection_open_bi(`ptr`: Long,`cancel`: RustBuffer.ByValue,
+): Long
+external fun uniffi_openclaw_iroh_ffi_fn_method_connection_received_datagrams(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): Long
 external fun uniffi_openclaw_iroh_ffi_fn_method_connection_remote_id(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus,
 ): RustBuffer.ByValue
@@ -908,6 +912,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_openclaw_iroh_ffi_checksum_method_connection_open_bi() != 13239) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_openclaw_iroh_ffi_checksum_method_connection_received_datagrams() != 10563) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_openclaw_iroh_ffi_checksum_method_connection_remote_id() != 34609) {
@@ -1175,6 +1182,29 @@ public object FfiConverterUInt: FfiConverter<UInt, Int> {
 
     override fun write(value: UInt, buf: ByteBuffer) {
         buf.putInt(value.toInt())
+    }
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterULong: FfiConverter<ULong, Long> {
+    override fun lift(value: Long): ULong {
+        return value.toULong()
+    }
+
+    override fun read(buf: ByteBuffer): ULong {
+        return lift(buf.getLong())
+    }
+
+    override fun lower(value: ULong): Long {
+        return value.toLong()
+    }
+
+    override fun allocationSize(value: ULong) = 8UL
+
+    override fun write(value: ULong, buf: ByteBuffer) {
+        buf.putLong(value.toLong())
     }
 }
 
@@ -1683,6 +1713,11 @@ public interface ConnectionInterface {
      */
     suspend fun `openBi`(`cancel`: CancelToken? = null): BiStream
 
+    /**
+     * UDP datagrams received on this connection, including keep-alive acknowledgements.
+     */
+    fun `receivedDatagrams`(): kotlin.ULong
+
     fun `remoteId`(): kotlin.String
 
     fun `setMaxConcurrentBiStreams`(`count`: kotlin.UInt)
@@ -1868,6 +1903,22 @@ open class Connection: Disposable, AutoCloseable, ConnectionInterface
         IrohException.ErrorHandler,
     )
     }
+
+
+    /**
+     * UDP datagrams received on this connection, including keep-alive acknowledgements.
+     */override fun `receivedDatagrams`(): kotlin.ULong {
+            return FfiConverterULong.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_openclaw_iroh_ffi_fn_method_connection_received_datagrams(
+        it,
+        _status)
+}
+    }
+    )
+    }
+
 
     override fun `remoteId`(): kotlin.String {
             return FfiConverterString.lift(

@@ -28,6 +28,7 @@ import { ensureContextWindowCacheLoaded } from "../agents/context.js";
 import { resolveManifestModelCatalogProviderAliasMetadata } from "../agents/embedded-agent-runner/model.manifest-alias.js";
 import { resolveRunEntryCliRuntime } from "../agents/embedded-agent-runner/run-entry-runtime.js";
 import { claimPendingEmbeddedAgentQuestionAnswer } from "../agents/embedded-agent-runner/runs.js";
+import { isAgentHarnessPreflightError } from "../agents/harness/errors.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import { createConfiguredAuthProfileResolver } from "../agents/model-selection-config.js";
 import { NO_MODEL_CONFIGURED_MESSAGE, resolveThinkingDefault } from "../agents/model-selection.js";
@@ -1317,7 +1318,12 @@ export class EmbeddedTuiBackend implements TuiBackend {
         this.emitChatTerminal(runId, run, "final", stopReason);
       }
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error);
+      const errorMessage =
+        isAgentHarnessPreflightError(error) && error.userMessage
+          ? error.userMessage
+          : error instanceof Error
+            ? error.message
+            : String(error);
       const outcome = findAgentRunTerminalOutcome(error);
       this.projectTerminalOutcome(
         runId,

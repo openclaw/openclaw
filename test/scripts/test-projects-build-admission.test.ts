@@ -489,9 +489,10 @@ async function start(args: string[]) {
 describe("full-suite timing metadata", () => {
   it.each([
     { extra: [], preset: "runtime" },
-    { extra: [modelTarget], preset: "full" },
+    { extra: [modelTarget], preset: "runtime" },
+    { extra: ["src/gateway/gateway-cli-backend.connect.test.ts"], preset: "full" },
   ])(
-    "prepares the $preset worker owner before lending selected test artifacts",
+    "prepares the $preset worker owner before lending test artifacts with $extra",
     async ({ extra, preset }) => {
       await start(["src/auto-reply/reply/dispatch-from-config.delivery.test.ts", ...extra]);
       await expectPassed();

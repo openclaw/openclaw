@@ -13,7 +13,11 @@ import {
 import type { SessionChangedRowResult } from "../../lib/sessions/session-row-reconcile.ts";
 import { selectedGlobalEventAgentId } from "./chat-agent-id.ts";
 import { invalidateChatBranches, refreshChatBranches } from "./chat-history-branches.ts";
-import { getAcceptedChatHistorySession, getChatHistoryLoadState } from "./chat-history-state.ts";
+import {
+  getAcceptedChatHistorySession,
+  getChatHistoryLoadState,
+  invalidateChatInputHistory,
+} from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import {
   dispatchChatLiveEvent,
@@ -53,6 +57,7 @@ const BRANCH_TOPOLOGY_REASONS = new Set(["rewind", "branch-switch", "fork", "res
 const PENDING_INPUT_REASONS = new Set([
   "send",
   "agent.run.started",
+  "agent.input.queued",
   "agent.input.steering",
   "agent.input.queue-status",
   "agent.input.settled",
@@ -348,7 +353,7 @@ function handleSessionsChangedEvent(
     matchesChat && typeof source?.reason === "string" && BRANCH_TOPOLOGY_REASONS.has(source.reason);
   if (resetsSelectedSession || changesBranchTopology) {
     clearRetainedReconnectReply(state);
-    state.resetChatInputHistoryNavigation?.();
+    invalidateChatInputHistory(state, source?.reason !== "fork");
     retirePendingChatLiveEvents(state);
     retirePullRequestRefreshes(state);
   }

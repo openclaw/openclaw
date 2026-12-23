@@ -3,6 +3,9 @@
   "uiCapabilities": ["link-reader"],
   "name": "GitHub",
   "description": "Public GitHub link previews and document reader.",
+  "homepage": "https://github.com/",
+  "privacyPolicyUrl": "https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement",
+  "termsOfServiceUrl": "https://docs.github.com/en/site-policy/github-terms/github-terms-of-service",
   "categories": ["developer-tools"],
   "enabledByDefault": true,
   "activation": {
