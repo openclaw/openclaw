@@ -120,6 +120,35 @@ describe("exact-release bundle presentation", () => {
       }),
     ).toBeUndefined();
   });
+  it("uses the installed bundle manifest rather than the root npm package version", () => {
+    const release = parse({ package: pkg, version: { version, pluginManifestSummary: summary } });
+    const installRecord = {
+      source: "clawhub" as const,
+      version,
+      clawhubPackage: packageName,
+      clawhubBundleManifestVersion: "1.2.3",
+      clawhubReleasePresentation: release,
+    };
+    const record = {
+      origin: "global" as const,
+      format: "bundle" as const,
+      packageVersion: "0.9.0",
+    };
+    expect(
+      readInstalledClawHubPresentation({
+        record,
+        installRecord,
+        manifest: { format: "bundle", version: "1.2.3" },
+      }),
+    ).toEqual(release);
+    expect(
+      readInstalledClawHubPresentation({
+        record,
+        installRecord,
+        manifest: { format: "bundle", version: "0.9.0" },
+      }),
+    ).toBeUndefined();
+  });
   it.each([
     "stale-record",
     "stale-cache",

@@ -26,12 +26,14 @@ export function inspectedClawHubRelease(
   if (
     !owner.installed ||
     owner.recommendedPrompts !== undefined ||
-    !owner.clawhubPackage ||
     !plugin.installed ||
     plugin.id !== owner.id ||
     !plugin.version ||
     source?.kind !== "clawhub" ||
-    source.packageName !== owner.clawhubPackage ||
+    !source.packageName ||
+    (owner.clawhubPackage
+      ? source.packageName !== owner.clawhubPackage
+      : !owner.catalogId?.startsWith("local_") || !source.integrity) ||
     (plugin.version !== owner.version && !source.integrity)
   ) {
     return undefined;

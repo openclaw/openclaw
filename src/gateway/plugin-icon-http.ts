@@ -294,9 +294,13 @@ async function loadPluginIcon(
     } else {
       try {
         if (source.legacyRelease) {
-          const release = await recoverInstalledClawHubRelease(source.legacyRelease);
-          if (release?.iconUrl) {
-            const image = await loadCatalogIcon({ iconUrl: release.iconUrl, requireHttps: true });
+          let packageIcon: string | undefined;
+          const release = await recoverInstalledClawHubRelease(source.legacyRelease, (url) => {
+            packageIcon = url;
+          });
+          const iconUrl = release?.iconUrl ?? packageIcon;
+          if (iconUrl) {
+            const image = await loadCatalogIcon({ iconUrl, requireHttps: true });
             if (image) {
               return image;
             }

@@ -343,6 +343,9 @@ export function createPluginPromptLaunch(host: {
           return;
         }
         const owner = findInstalled(catalog);
+        if (owner?.catalogId && owner.catalogId !== catalogId) {
+          return;
+        }
         const installedBundle = owner && isClawHubBundle(catalog, owner);
         installed = owner;
         if (installedBundle) {

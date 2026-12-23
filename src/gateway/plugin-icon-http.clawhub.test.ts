@@ -186,6 +186,43 @@ describe("ClawHub branding through the public icon route", () => {
     expectPublicMetadataRequest();
   });
 
+  it("keeps package art for the current files-only ZIP without trusting release-specific art", async () => {
+    mocks.resolveIconSource.mockResolvedValue([
+      {
+        ...source,
+        legacyRelease: {
+          baseUrl: source.baseUrl,
+          packageName,
+          version: "1.0.0",
+          integrity: "a".repeat(64),
+          artifactKind: "legacy-zip",
+          pinned: true,
+        },
+      },
+    ]);
+    mocks.fetchMetadata.mockResolvedValue(
+      Response.json({
+        package: {
+          name: packageName,
+          family: "bundle-plugin",
+          latestVersion: "1.0.0",
+          icon: packageUrl,
+        },
+        version: {
+          version: "1.0.0",
+          sha256hash: null,
+          files: [{ path: "plugin.json", sha256: "a".repeat(64) }],
+          icon: "https://cdn.example.test/release.png",
+        },
+      }),
+    );
+    expect((await request()).status).toBe(200);
+    expectPublicMetadataRequest(`${metadataUrl}/detail?version=1.0.0`);
+    expect(mocks.readRemoteMediaBuffer.mock.calls.map(([params]) => params.url)).toEqual([
+      packageUrl,
+    ]);
+  });
+
   it.each([
     [packageName, "1.0.0", 200, "a"],
     [packageName, "2.0.0", 404, "a"],

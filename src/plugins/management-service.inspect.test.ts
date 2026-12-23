@@ -140,7 +140,7 @@ describe("managed plugin inspection", () => {
     },
   );
 
-  it.each(["same", "pinned", "unpinned", "npm-pack", "local-prompts"])(
+  it.each(["same", "pinned", "unpinned", "npm-pack", "local-prompts", "historical"])(
     "recovers only the digest-matched prompts of a persisted pre-presentation receipt: %s",
     async (scenario) => {
       const stateDir = dirs.make("openclaw-legacy-release-");
@@ -215,13 +215,26 @@ describe("managed plugin inspection", () => {
             recommendedPrompts: ["Plan an itinerary."],
           },
         },
-        versions: { items: [] },
+        versions: {
+          items:
+            scenario === "historical"
+              ? [{ version: "2.0.0" }, { version: published }, { version }]
+              : [],
+        },
       });
       const request = vi
         .spyOn(clawhubClient, "fetchClawHubJson")
         .mockImplementation(async (params) =>
-          response(String(params.search?.version ?? published)),
+          response(
+            String(params.search?.version ?? (scenario === "historical" ? "2.0.0" : published)),
+          ),
         );
+      const inspect = () => inspectManagedPlugin({ config: {}, env: {}, pluginId: id });
+      const cold = await inspect();
+      expect(cold.overview?.recommendedPrompts).toEqual(localPrompts);
+      expect(
+        request.mock.calls.filter(([params]) => params.path?.endsWith("/detail")),
+      ).toHaveLength(0);
       const list = await listManagedPlugins({
         config: {},
         env: {},
@@ -231,8 +244,19 @@ describe("managed plugin inspection", () => {
       expect(list.plugins[0]).toMatchObject({ id, hasIcon: true, version });
       expect(list.plugins[0]?.recommendedPrompts).toBeUndefined();
       expect(request.mock.calls.every(([params]) => !params.search?.version)).toBe(true);
-      const inspect = () => inspectManagedPlugin({ config: {}, env: {}, pluginId: id });
+      const prepare = () =>
+        listManagedPlugins({
+          config: {},
+          env: {},
+          cachedCatalogOnly: true,
+          officialCatalog: { entries: [] },
+          prepareReleaseFor: { origin: "local", identity: id },
+        });
+      await Promise.all([prepare(), prepare()]);
+      const calls = request.mock.calls.length;
       const result = await inspect();
+      await inspect();
+      expect(request).toHaveBeenCalledTimes(calls);
       expect(result.plugin).toMatchObject({
         version: published,
         name: "Release Maps",
@@ -257,8 +281,12 @@ describe("managed plugin inspection", () => {
           artifact: { kind: "npm-pack", sha256: "b".repeat(64) },
         },
       });
+      clearManagedPluginCatalogCache();
+      await prepare();
       expect((await inspect()).overview?.recommendedPrompts).toEqual(localPrompts);
       request.mockResolvedValue(response("2.0.0"));
+      clearManagedPluginCatalogCache();
+      await prepare();
       expect((await inspect()).overview?.recommendedPrompts).toEqual(localPrompts);
       expect(await readPersistedInstalledPluginIndexInstallRecordsAsync({ stateDir })).toEqual(
         records,

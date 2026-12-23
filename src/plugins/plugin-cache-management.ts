@@ -31,5 +31,9 @@ export type PluginCacheManagement<TCache> = {
   dependencyStatus: WeakMap<PluginManifestRecord, PluginDependencyStatus>;
   officialCatalog?: { value: OfficialCatalogResult; pending?: Promise<OfficialCatalogResult> };
   pluginVersionCategories?: Map<string, PluginCacheFact<Map<string, string[] | null> | null>>;
+  installedClawHubReleases?: Map<
+    string,
+    PluginCacheFact<PluginInstallRecord["clawhubReleasePresentation"]>
+  >;
   pluginPublisherHandles?: Map<string, PluginCacheFact<string | undefined>>;
 };

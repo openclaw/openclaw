@@ -540,6 +540,106 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       await context.close();
     }
   });
+  it.each(["mirror", "missing embedded release"] as const)(
+    "publishes local Settings details before recovering the installed release: %s",
+    async (scenario) => {
+      const context = await newContext();
+      const page = await context.newPage();
+      const mirror = scenario === "mirror";
+      const localId = "local_Y2FsZW5kYXItcGx1cw";
+      const plugin = {
+        ...installed,
+        recommendedPrompts: undefined,
+        version: "1.2.3",
+        catalogId: mirror ? localId : installed.catalogId,
+        clawhubPackage: mirror ? undefined : installed.clawhubPackage,
+      };
+      const source = {
+        ...calendarInspection.source,
+        packageName: mirror ? "@mirror/calendar" : installed.clawhubPackage,
+        integrity: "a".repeat(64),
+        integrityKind: "sha256",
+      };
+      const local = {
+        ...calendarInspection,
+        plugin: { ...plugin, description: "Local install details" },
+        source,
+      };
+      const version = "1.2.5";
+      const recovered = {
+        ...local,
+        plugin: { ...plugin, version, description: "Verified installed release details" },
+        overview: { recommendedPrompts: [prompts[1]] },
+      };
+      const remote = publishedRelease(version, [prompts[1]]);
+      const gateway = await installMockGateway(page, {
+        featureMethods: methods,
+        methodResponses: {
+          ...responses(plugin),
+          "plugins.list": inventory([plugin]),
+          "plugins.inspect": local,
+          "plugins.catalog.get": mirror
+            ? {
+                cases: [
+                  {
+                    match: { id: localId },
+                    response: {
+                      ...remote,
+                      plugin: { ...remote.plugin, id: localId },
+                      detail: {
+                        ...remote.detail,
+                        origin: "local",
+                        selectedRelease: null,
+                        recommendedPrompts: undefined,
+                      },
+                    },
+                  },
+                  { match: { id: installed.catalogId }, response: remote },
+                ],
+              }
+            : remote,
+        },
+      });
+      try {
+        await page.goto(new URL("/new", server.baseUrl).href);
+        await waitForControlUiRoute(page, { routeId: "new-session" });
+        const params = { id: plugin.catalogId, ...(!mirror ? { version: plugin.version } : {}) };
+        await gateway.deferNext("plugins.catalog.get", params);
+        await navigate(page, "/settings/plugins/calendar-plus");
+        await gateway.waitForRequest("plugins.catalog.get", { match: params });
+        await page.getByText("Local install details", { exact: true }).waitFor();
+        expect(await recommendation(page).count()).toBe(0);
+        await gateway.setMethodResponse("plugins.inspect", recovered);
+        if (mirror) {
+          await gateway.resolveDeferred("plugins.catalog.get");
+        } else {
+          await gateway.rejectDeferred("plugins.catalog.get", {
+            code: "UNAVAILABLE",
+            message: "No such embedded release",
+          });
+        }
+        await page.getByText("Verified installed release details", { exact: true }).waitFor();
+        await page.getByText(version, { exact: true }).first().waitFor();
+        const displayed = recommendation(page);
+        await displayed.first().waitFor();
+        expect(
+          await displayed
+            .locator(".plugin-recommended-prompts__text > span:last-child")
+            .allTextContents(),
+        ).toEqual([prompts[1]]);
+        expect(
+          (await gateway.getRequests("plugins.catalog.get")).map((read) => read.params),
+        ).toEqual(mirror ? [params] : [params, { id: plugin.catalogId, version }]);
+        if (mirror) {
+          await page.goto(new URL(tryPath(prompts[1]), server.baseUrl).href);
+          await waitForControlUiRoute(page, { routeId: "plugins", pathname: "/plugins" });
+          expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+        }
+      } finally {
+        await context.close();
+      }
+    },
+  );
   it.each(["install", "enable", "cancel", "failure", "policy", "supersede"] as const)(
     "uses the existing activation flow for a desktop prompt handoff: %s",
     async (outcome) => {

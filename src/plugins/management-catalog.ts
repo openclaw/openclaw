@@ -17,6 +17,7 @@ import {
   isInstalledClawHubBundle,
   matchesInstalledClawHubRelease,
   readInstalledClawHubPresentation,
+  recoverInstalledClawHubRelease,
 } from "./clawhub-release-presentation.js";
 import { getProcessGatewayPluginMetadataSnapshot } from "./current-plugin-metadata-state.js";
 import { shouldRejectHardlinkedPluginFiles } from "./hardlink-policy.js";
@@ -164,6 +165,17 @@ export async function resolvePluginIconSources(params: {
   if (isInstalledClawHubBundle(installed)) {
     const legacy = resolveLegacyInstalledClawHubRelease(installed);
     if (legacy) {
+      const prepared = preparedRelease(legacy);
+      if (prepared?.iconUrl) {
+        return [
+          {
+            kind: "clawhub-release",
+            installRecordHash: record.installRecordHash ?? hashJson(installRecord),
+            iconUrl: prepared.iconUrl,
+            file,
+          },
+        ];
+      }
       sources.push({
         kind: "clawhub",
         baseUrl: legacy.baseUrl,
@@ -254,6 +266,32 @@ export function clearManagedPluginCatalogCache(): void {
   cache.officialCatalog = undefined;
   cache.pluginVersionCategories = undefined;
   cache.pluginPublisherHandles = undefined;
+  cache.installedClawHubReleases = undefined;
+}
+
+export async function prepareInstalledClawHubRelease(lookup: ClawHubReleaseLookup) {
+  const cache = (getManagedPluginCache().installedClawHubReleases ??= new Map());
+  const key = JSON.stringify(lookup);
+  const existing = cache.get(key);
+  if (existing) {
+    if ("pending" in existing) {
+      await existing.pending;
+    }
+    return;
+  }
+  const pending = recoverInstalledClawHubRelease(lookup).then((value) => ({ value }));
+  cache.set(key, { pending });
+  const result = await pending;
+  if (result.value) {
+    cache.set(key, result);
+  } else {
+    cache.delete(key);
+  }
+}
+
+function preparedRelease(lookup: ClawHubReleaseLookup) {
+  const fact = getManagedPluginCache().installedClawHubReleases?.get(JSON.stringify(lookup));
+  return fact && "value" in fact ? fact.value : undefined;
 }
 
 function mergeCatalogMetadata(
@@ -619,6 +657,7 @@ function resolveLegacyInstalledClawHubRelease(params: {
     version: pin ?? version,
     integrity: installRecord.integrity,
     artifactKind: installRecord.artifactKind,
+    installedAt: installRecord.installedAt,
     pinned: Boolean(pin || installRecord.clawhubBundleManifestVersion),
   };
 }
@@ -632,8 +671,9 @@ export function resolveInstalledPluginPresentation(params: {
 }) {
   const { record, manifest } = params;
   const clawhubBundle = isInstalledClawHubBundle(params);
-  const release = readInstalledClawHubPresentation(params);
-  const legacyRelease = resolveLegacyInstalledClawHubRelease(params);
+  const lookup = resolveLegacyInstalledClawHubRelease(params);
+  const release = lookup ? preparedRelease(lookup) : readInstalledClawHubPresentation(params);
+  const legacyRelease = release ? undefined : lookup;
   const listing =
     !clawhubBundle && params.hostedListingAuthoritative ? params.officialEntry : undefined;
   const manifestName = manifest?.name !== record.packageName ? manifest?.name : undefined;

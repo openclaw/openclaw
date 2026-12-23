@@ -476,7 +476,7 @@ export const pluginsHandlers: GatewayRequestHandlers = {
             ];
       const [[remoteResult], local] = await Promise.all([
         Promise.allSettled(remoteRequest),
-        listManagedPlugins({ config, cachedCatalogOnly: true }),
+        listManagedPlugins({ config, cachedCatalogOnly: true, prepareReleaseFor: identity }),
       ]);
       const localPlugin = findLocalPluginByIdentity(local, identity.identity, identity.origin);
       let remoteError: string | undefined;

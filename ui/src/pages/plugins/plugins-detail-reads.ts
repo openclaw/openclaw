@@ -118,14 +118,20 @@ export function createPluginDetailReads(options: {
       if (!isCurrent()) {
         return;
       }
-      const release = inspectedClawHubRelease(plugin, inspected);
+      let release = inspectedClawHubRelease(plugin, inspected);
+      const localCatalog = plugin.catalogId?.startsWith("local_");
       const catalogForInstall = (detail: PluginsPageDetail["catalog"]) =>
         !release ||
         release.plugin.version === plugin.version ||
-        (detail?.detail.origin === "clawhub" &&
+        (detail &&
           detail.plugin.id === plugin.catalogId &&
-          detail.detail.packageName === plugin.clawhubPackage &&
-          detail.detail.selectedRelease?.version === release.plugin.version)
+          (localCatalog
+            ? detail.detail.origin === "local" &&
+              detail.plugin.local.installed &&
+              detail.plugin.local.pluginId === plugin.id
+            : detail.detail.origin === "clawhub" &&
+              detail.detail.packageName === plugin.clawhubPackage &&
+              detail.detail.selectedRelease?.version === release.plugin.version))
           ? detail
           : undefined;
       const initialCatalog = catalogForInstall(inspected.catalog ?? initial.catalog);
@@ -155,20 +161,44 @@ export function createPluginDetailReads(options: {
         }
         publish({ tools: [...toolDetails.values()] });
       });
-      if (!plugin.catalogId) {
+      const catalogId = plugin.catalogId;
+      if (!catalogId) {
         return;
       }
-      try {
-        const catalogDetail = await loadPluginDiscoveryDetail(
-          client,
-          plugin.catalogId,
-          undefined,
-          release?.plugin.version ?? plugin.version,
-        );
-        publish({ catalog: catalogForInstall(catalogDetail), catalogLoading: false });
-      } catch {
-        publish({ catalogLoading: false });
+      const loadCatalog = (version?: string) =>
+        loadPluginDiscoveryDetail(client, catalogId, undefined, version).catch(() => undefined);
+      const requestedVersion = release?.plugin.version ?? plugin.version;
+      let catalogDetail = await loadCatalog(requestedVersion);
+      if (!isCurrent()) {
+        return;
       }
+      if (
+        release &&
+        requestedVersion === plugin.version &&
+        catalogDetail?.plugin.catalog.family !== "code-plugin"
+      ) {
+        const prepared = await inspectPlugin(client, plugin.id).catch(() => undefined);
+        if (!isCurrent()) {
+          return;
+        }
+        const recovered = prepared && inspectedClawHubRelease(plugin, prepared);
+        if (
+          recovered &&
+          prepared.source?.packageName === inspected.source?.packageName &&
+          prepared.source?.integrity === inspected.source?.integrity
+        ) {
+          release = recovered;
+          const recoveredCatalog = catalogForInstall(catalogDetail ?? initialCatalog);
+          publish({ inspection: prepared, release, catalog: recoveredCatalog });
+          if (!localCatalog && release.plugin.version !== requestedVersion && !recoveredCatalog) {
+            catalogDetail = await loadCatalog(release.plugin.version);
+          }
+        }
+      }
+      publish({
+        catalog: catalogForInstall(catalogDetail ?? initialCatalog),
+        catalogLoading: false,
+      });
     } catch {}
   }
   async function showCatalogDetail(id: string | null): Promise<void> {

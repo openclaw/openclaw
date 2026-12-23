@@ -77,7 +77,8 @@ export function matchesInstalledClawHubRelease(params: InstalledPresentationInpu
   return Boolean(
     version &&
     isInstalledClawHubBundle(params) &&
-    (!record.packageVersion ||
+    ((manifest?.format === "bundle" && manifest.version) ||
+      !record.packageVersion ||
       record.packageVersion === version ||
       record.packageVersion === embedded) &&
     (!manifest?.version || manifest.version === embedded),
@@ -107,10 +108,12 @@ export type ClawHubReleaseLookup = {
   integrity: string;
   artifactKind?: PluginInstallRecord["artifactKind"];
   pinned: boolean;
+  installedAt?: string;
 };
 
 export async function recoverInstalledClawHubRelease(
   lookup: ClawHubReleaseLookup,
+  onPackageIcon?: (icon: string) => void,
 ): Promise<ClawHubReleasePresentation | undefined> {
   const { packageName, baseUrl } = lookup;
   const integrity = normalizeClawHubSha256Integrity(lookup.integrity);
@@ -118,7 +121,11 @@ export async function recoverInstalledClawHubRelease(
     return undefined;
   }
   const signal = AbortSignal.timeout(5_000);
-  for (const requested of lookup.pinned ? [lookup.version] : [lookup.version, undefined]) {
+  const candidates = new Set<string | undefined>([lookup.version]);
+  if (!lookup.pinned) {
+    candidates.add(undefined);
+  }
+  for (const requested of candidates) {
     if (signal.aborted) {
       break;
     }
@@ -136,6 +143,29 @@ export async function recoverInstalledClawHubRelease(
       const pkg = asRecord(response.package);
       const release = asRecord(response.version);
       const version = release.version;
+      if (pkg.name !== packageName || pkg.family !== "bundle-plugin") {
+        continue;
+      }
+      if (!requested) {
+        const history = asRecord(response.versions).items;
+        const installedAt = Date.parse(lookup.installedAt ?? "");
+        if (Array.isArray(history)) {
+          for (const item of history) {
+            if (candidates.size >= 8) {
+              break;
+            }
+            const row = asRecord(item);
+            if (
+              typeof row.version === "string" &&
+              row.version !== version &&
+              isExactRegistryVersion(row.version) &&
+              !(typeof row.createdAt === "number" && row.createdAt > installedAt)
+            ) {
+              candidates.add(row.version);
+            }
+          }
+        }
+      }
       const artifact = asRecord(release.artifact);
       const digest =
         lookup.artifactKind === "npm-pack"
@@ -144,14 +174,29 @@ export async function recoverInstalledClawHubRelease(
             : undefined
           : release.sha256hash;
       if (
-        pkg.name !== packageName ||
-        pkg.family !== "bundle-plugin" ||
         typeof version !== "string" ||
         !isExactRegistryVersion(version) ||
-        (requested && requested !== version) ||
-        typeof digest !== "string" ||
-        normalizeClawHubSha256Integrity(digest) !== integrity
+        (requested && requested !== version)
       ) {
+        continue;
+      }
+      const packageIcon = pkg.latestVersion === version ? pkg.icon : undefined;
+      const iconUrl =
+        typeof packageIcon === "string"
+          ? normalizeCatalogIconUrl(resolveClawHubImageUrl(packageIcon, baseUrl) ?? packageIcon)
+          : undefined;
+      if (
+        onPackageIcon &&
+        iconUrl &&
+        lookup.artifactKind !== "npm-pack" &&
+        digest == null &&
+        version === lookup.version &&
+        Array.isArray(release.files) &&
+        release.files.length
+      ) {
+        onPackageIcon(iconUrl);
+      }
+      if (typeof digest !== "string" || normalizeClawHubSha256Integrity(digest) !== integrity) {
         continue;
       }
       const presentation = parseClawHubReleasePresentation({
@@ -160,17 +205,7 @@ export async function recoverInstalledClawHubRelease(
         version,
         baseUrl,
       });
-      const packageIcon = pkg.latestVersion === version ? pkg.icon : undefined;
-      return {
-        packageName,
-        version,
-        ...presentation,
-        iconUrl:
-          presentation?.iconUrl ??
-          (typeof packageIcon === "string"
-            ? normalizeCatalogIconUrl(resolveClawHubImageUrl(packageIcon, baseUrl) ?? packageIcon)
-            : undefined),
-      };
+      return { packageName, version, ...presentation, iconUrl: presentation?.iconUrl ?? iconUrl };
     } catch {
       continue;
     }

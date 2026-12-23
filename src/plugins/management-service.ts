@@ -20,7 +20,6 @@ import {
   resolvePluginPackageDeclaredSurface,
 } from "./capability-summary.js";
 import { projectClawHubPluginInspection } from "./catalog-discovery.js";
-import { recoverInstalledClawHubRelease } from "./clawhub-release-presentation.js";
 import {
   appendPluginControlPlaneWorkspaceDiagnostic,
   resolvePluginControlPlaneWorkspace,
@@ -63,6 +62,7 @@ import {
   firstPluginError,
   compareCatalogEntries,
   projectPluginCatalogCategoryFacts,
+  prepareInstalledClawHubRelease,
   resolveInstalledPluginPresentation,
   resolveInstalledHostedOfficialEntry,
   resolveOfficialEntryById,
@@ -184,6 +184,7 @@ export const listManagedPlugins = withManagedPluginCache(
     officialCatalog?: OfficialCatalogResult;
     metadata?: PluginMetadataSnapshot;
     cachedCatalogOnly?: boolean;
+    prepareReleaseFor?: { origin: "clawhub" | "local"; identity: string };
     runtimeVersion?: boolean;
   }): Promise<PluginsListResult> => {
     const sourceConfig = resolvePluginActivationSourceConfig({ config: params.config });
@@ -234,6 +235,7 @@ export const listManagedPlugins = withManagedPluginCache(
       >
     >();
     let categoryTargetCount = 0;
+    const releases: Promise<void>[] = [];
     const plugins = metadata.index.plugins.map((record): ManagedPluginCatalogEntry => {
       const enabled = isEnabled(record.pluginId);
       const manifest = metadata.byPluginId.get(record.pluginId);
@@ -313,6 +315,15 @@ export const listManagedPlugins = withManagedPluginCache(
         remoteIcon?.baseUrl === discoveryRegistry ? remoteIcon.packageName : undefined;
       if (discoveryClawHubPackage) {
         plugin.clawhubPackage = discoveryClawHubPackage;
+      }
+      const releaseTarget = params.prepareReleaseFor;
+      if (
+        presentation.legacyRelease &&
+        releaseTarget &&
+        releaseTarget.identity ===
+          (releaseTarget.origin === "local" ? plugin.id : discoveryClawHubPackage)
+      ) {
+        releases.push(prepareInstalledClawHubRelease(presentation.legacyRelease));
       }
       if (
         params.runtimeVersion &&
@@ -401,6 +412,7 @@ export const listManagedPlugins = withManagedPluginCache(
       }
       return plugin;
     });
+    await Promise.all(releases);
     const toolBrandPluginIds = new Set<string>();
     await Promise.all(
       [...installedToolBrandSources].map(async ([pluginId, source]) => {
@@ -583,7 +595,7 @@ export const inspectManagedPlugin = withManagedPluginCache(
         ...(pendingReview.trust ? { trust: pendingReview.trust } : {}),
       };
     }
-    const officialCatalog = await loadOfficialCatalog();
+    const officialCatalog = await loadOfficialCatalog(record?.format === "bundle");
 
     if (record) {
       const manifest = metadata.byPluginId.get(pluginId);
@@ -641,20 +653,12 @@ export const inspectManagedPlugin = withManagedPluginCache(
         enabled &&
         manifest?.providerAuthChoices?.length &&
         hasProviderModelSignIn({ ...params, pluginId, env, metadataSnapshot: metadata });
-      const recovered = presentation.legacyRelease
-        ? await recoverInstalledClawHubRelease(presentation.legacyRelease)
-        : undefined;
-      const description =
-        recovered?.longDescription ?? recovered?.shortDescription ?? presentation.longDescription;
-      const recommendedPrompts = recovered?.recommendedPrompts ?? presentation.recommendedPrompts;
       return {
         ok: true,
         plugin: {
           id: pluginId,
           ...presentation.plugin,
-          ...(recovered ? { version: recovered.version } : {}),
-          ...(recovered?.displayName ? { name: recovered.displayName } : {}),
-          ...(description ? { description } : {}),
+          ...(presentation.longDescription ? { description: presentation.longDescription } : {}),
           origin: record.origin,
           installed: true,
           enabled,
@@ -663,7 +667,7 @@ export const inspectManagedPlugin = withManagedPluginCache(
         ...summary,
         declared,
         components: projectInstalledPluginComponents({ manifest, declared, config: params.config }),
-        overview: readInstalledPluginOverview(manifest, recommendedPrompts),
+        overview: readInstalledPluginOverview(manifest, presentation.recommendedPrompts),
         credentials: manifest
           ? resolvePluginCredentialDescriptors(manifest).map((descriptor) =>
               inspectPluginCredentialPresence(params.config, descriptor, env),
