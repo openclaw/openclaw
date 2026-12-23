@@ -24,10 +24,14 @@ it("quotes only measured M4 buckets on the international pay-as-you-go route", (
   expect(buildMinimaxApiModelDefinition(id).cost.unpriced).toEqual(all);
   expect(buildMinimaxApiModelDefinition("MiniMax-M4-Unlisted").cost.unpriced).toEqual(all);
   for (const baseUrl of [MINIMAX_API_BASE_URL, "https://api.minimax.io/v1/"]) {
-    expect(prepare({ ...direct, baseUrl })?.fallbackPricing.rates).toEqual({
-      input: 0.8,
-      output: 3.1,
-      cacheRead: 0.05,
+    // Returning a key would mark it as exchanged and drop the configured auth header.
+    expect(prepare({ ...direct, baseUrl })).toEqual({
+      fallbackPricing: {
+        provider: "minimax",
+        modelId: id,
+        baseUrl,
+        rates: { input: 0.8, output: 3.1, cacheRead: 0.05 },
+      },
     });
   }
   for (const model of [

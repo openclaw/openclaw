@@ -72,7 +72,8 @@ export type ProviderPrepareRuntimeAuthContextV2 = Omit<
 };
 
 export type ProviderPreparedRuntimeAuth = {
-  apiKey: string;
+  /** Exchanged credential. Omit it to keep the configured credential and its auth header. */
+  apiKey?: string;
   baseUrl?: string;
   request?: ModelProviderRequestTransportOverrides;
   /** USD per million for explicitly unpriced buckets on this credential's exact request route. */
