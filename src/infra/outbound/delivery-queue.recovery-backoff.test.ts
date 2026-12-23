@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createInitialDeliveryProducerClaim } from "../delivery-queue-sqlite-claim.kernel.js";
 import { PlatformMessageNotDispatchedError } from "./deliver-types.js";
 import { recoverPendingDeliveries } from "./delivery-queue-recovery.js";
 import { enqueueDelivery, enqueueDeliveryOnce } from "./delivery-queue-storage.js";
@@ -59,7 +60,7 @@ describe("outbound delivery recovery retry backoff", () => {
     },
   );
 
-  it("lets later approvals settle while preserving the last attempt through review and reconnect", async () => {
+  it("releases an expired claim during review and preserves the last attempt through reconnect", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const now = Date.now();
     vi.setSystemTime(now - 1);
@@ -71,7 +72,7 @@ describe("outbound delivery recovery retry backoff", () => {
         payloads: [{ text: "retry" }],
         maxRetries: 2,
         preparedMessageId: "held",
-        requiresProducerClaim: true,
+        initialProducerClaim: createInitialDeliveryProducerClaim(0),
       },
       stateDir,
     );
@@ -81,6 +82,8 @@ describe("outbound delivery recovery retry backoff", () => {
       lastError: "first failure",
     });
     const [before] = await loadPendingDeliveries(stateDir);
+    delete before.producerClaimId;
+    delete before.recoveryState;
     const offline = new PlatformMessageNotDispatchedError("offline", {
       cause: undefined,
       retryable: "when_connected",
@@ -101,17 +104,10 @@ describe("outbound delivery recovery retry backoff", () => {
     const recover = () =>
       recoverPendingDeliveries({ deliver, log: createRecoveryLog(), cfg: {}, stateDir });
 
+    const later = { channel: "demo-channel-a", to: "+1", payloads: [{ text: "approved" }] };
     for (const offset of [0, 10_000]) {
       vi.setSystemTime(now + offset);
-      await enqueueDelivery(
-        {
-          channel: "demo-channel-a",
-          to: "+1",
-          payloads: [{ text: "approved first" }],
-          preparedMessageId: `approved-${offset}`,
-        },
-        stateDir,
-      );
+      await enqueueDelivery({ ...later, preparedMessageId: `approved-${offset}` }, stateDir);
       await expect(recover()).resolves.toMatchObject({ recovered: 1, deferredBackoff: 1 });
     }
     expect(await loadPendingDeliveries(stateDir)).toEqual([

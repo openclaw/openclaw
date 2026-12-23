@@ -928,8 +928,13 @@ async function drainQueuedEntry(
       );
     if (stopped || reviewing || reconnecting) {
       const retryAt = Date.now() + CHANNEL_RETRY_DELAY_MS;
+      const retry = { ...entry, [reviewing ? "availableAt" : "connectionRetryAt"]: retryAt };
+      if (reviewing && retry.recoveryState === "producer_claimed") {
+        delete retry.producerClaimId;
+        delete retry.recoveryState;
+      }
       await restoreDeliveryAttemptBeforeDispatch(
-        stopped ? entry : { ...entry, [reviewing ? "availableAt" : "connectionRetryAt"]: retryAt },
+        stopped ? entry : retry,
         reservation.attemptCount,
         opts.stateDir,
         producerClaimId,
