@@ -41,8 +41,40 @@ vi.mock("../../logging/subsystem.js", async (importOriginal) => ({
 }));
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) => afterEach(cleanup));
 afterEach(() => {
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
   state.warnings.length = 0;
+});
+
+it("runs standalone npm with the isolated lock environment", async () => {
+  vi.stubGlobal("__openclawStandaloneRootUrl", "file:///runtime/");
+  const root = tempDirs.make("bootstrap-standalone-");
+  const cli = path.join(root, "npm-cli.js");
+  await fs.writeFile(
+    cli,
+    `
+    if (process.argv.includes("--package-lock-only")) {
+      require("node:fs").writeFileSync("package-lock.json", JSON.stringify({
+        mode: process.env.BUN_BE_BUN, home: process.env.HOME,
+      }));
+    }
+  `,
+  );
+  vi.spyOn(npmCommand, "resolveNpmCommand").mockImplementation((args) => [
+    process.execPath,
+    cli,
+    ...args,
+  ]);
+  const result = await prepareNodeBootstrapInstallLock({
+    tarballPath: path.join(root, "node-runtime.tgz"),
+    tarballBytes: 1,
+    tarballSha256: "a".repeat(64),
+  });
+  expect(result, state.warnings.join("\n")).toBeDefined();
+  expect(JSON.parse(await fs.readFile(result!.tarballPath, "utf8"))).toEqual({
+    mode: "1",
+    home: path.join(root, "install-project"),
+  });
 });
 
 it.each(["defaults", "global denial", "failed policy probe"])(

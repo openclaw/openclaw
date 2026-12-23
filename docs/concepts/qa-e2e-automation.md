@@ -1,6 +1,6 @@
 ---
 doc-schema-version: 1
-summary: "Index of the private QA stack: qa-lab, qa-channel, repo-backed scenarios, live transport lanes, transport adapters, and reporting."
+summary: "Where to find guides for the QA tools: commands, test runs, channel setup, new scenarios, and reports"
 read_when:
   - Understanding how the QA stack fits together
   - Extending qa-lab, qa-channel, or a transport adapter
@@ -9,40 +9,27 @@ read_when:
 title: "QA overview"
 ---
 
-The private QA stack exercises OpenClaw in a realistic, channel-shaped way that
-a unit test cannot.
+The QA tools test OpenClaw through real or simulated chat channels. They are for contributors and need a source checkout.
 
-Pieces:
+- `extensions/qa-channel`: a simulated message channel with DMs, channels, threads, reactions, edits, and deletes.
+- `extensions/qa-lab`: the debugger UI, scenario runners, and live channel tests. It writes a Markdown report.
+- `qa/`: the scenario files.
+- [Mantis](/concepts/mantis): before and after checks for bugs that need a real channel, browser screenshots, or a VM.
 
-- `extensions/qa-channel`: synthetic message channel with DM, channel, thread,
-  reaction, edit, and delete surfaces.
-- `extensions/qa-lab`: debugger UI, QA bus, scenario runners, and live
-  transport adapters for observing the transcript, injecting inbound messages,
-  and exporting a Markdown report.
-- `qa/`: repo-backed seed assets for the kickoff task and baseline QA
-  scenarios.
-- [Mantis](/concepts/mantis): before/after live verification for bugs that
-  need real transports, browser screenshots, VM state, and PR evidence.
+| Page                                                                                | Read it to                                                                                                    |
+| ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| [Command surface](/concepts/qa-e2e-automation/command-surface)                      | Find the right `qa` command or profile.                                                                       |
+| [Operator flow](/concepts/qa-e2e-automation/operator-flow)                          | Start QA Lab, or run the observability, Matrix, Mantis, or Slack desktop tests, or check the credential pool. |
+| [Scenario coverage](/concepts/qa-e2e-automation/scenario-coverage)                  | Choose what a run covers, or use a Multipass VM.                                                              |
+| [Channel QA reference](/concepts/qa-e2e-automation/channel-qa-reference)            | Run the Buzz, Telegram, or Discord tests, or see the flags that all live channels accept.                     |
+| [Slack QA](/concepts/qa-e2e-automation/slack-qa)                                    | Run the Slack tests or set up their workspace.                                                                |
+| [WhatsApp QA and credentials](/concepts/qa-e2e-automation/whatsapp-and-credentials) | Run the WhatsApp tests or get credentials from the Convex pool.                                               |
+| [Extending the QA stack](/concepts/qa-e2e-automation/extending-the-stack)           | Add scenarios, a mock provider, a transport adapter, or a channel.                                            |
+| [QA reporting](/concepts/qa-e2e-automation/qa-reporting)                            | Read a report or an evidence file.                                                                            |
 
-This page is an index. The QA stack is documented on eight pages, one per
-reader job. Open the page that matches your task.
+<a id="where-each-section-moved" />
 
-| Page                                                                                | Read it when                                                                                                                                                              |
-| ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Command surface](/concepts/qa-e2e-automation/command-surface)                      | You need the right `qa` subcommand or a profile-backed `qa run` selector.                                                                                                 |
-| [Operator flow](/concepts/qa-e2e-automation/operator-flow)                          | You are bringing up QA Lab and running a lane: observability smokes, the Matrix live lane, Discord Mantis, the Slack desktop runner, or the credential-pool health check. |
-| [Scenario coverage](/concepts/qa-e2e-automation/scenario-coverage)                  | You are choosing what a run covers, or you need the Multipass suite lane.                                                                                                 |
-| [Channel QA reference](/concepts/qa-e2e-automation/channel-qa-reference)            | You are running the Buzz, Telegram, or Discord lane, or you need the flags every real-transport lane accepts.                                                             |
-| [Slack QA](/concepts/qa-e2e-automation/slack-qa)                                    | You are running the Slack lane or provisioning its workspace, app, and scopes.                                                                                            |
-| [WhatsApp QA and credentials](/concepts/qa-e2e-automation/whatsapp-and-credentials) | You are running the WhatsApp lane or leasing credentials from the Convex pool.                                                                                            |
-| [Extending the QA stack](/concepts/qa-e2e-automation/extending-the-stack)           | You are adding seed assets, a provider mock lane, a transport adapter, or a channel.                                                                                      |
-| [QA reporting](/concepts/qa-e2e-automation/qa-reporting)                            | You are reading a QA report, an evidence file, or a character-eval judged report.                                                                                         |
-
-## Where each section moved
-
-Every section heading from the previous single-page version keeps its anchor
-here, so an existing link such as `/concepts/qa-e2e-automation#matrix-live-lane`
-still resolves. Each entry points at the page that now holds the content.
+## Find a topic
 
 - <a id="command-surface" />[Command surface](/concepts/qa-e2e-automation/command-surface#command-surface)
 - <a id="profile-backed-qa-run" />[Profile-backed `qa run`](/concepts/qa-e2e-automation/command-surface#profile-backed-qa-run)
@@ -69,7 +56,9 @@ still resolves. Each entry points at the page that now holds the content.
 - <a id="scenario-helper-names" />[Scenario helper names](/concepts/qa-e2e-automation/extending-the-stack#scenario-helper-names)
 - <a id="reporting" />[Reporting](/concepts/qa-e2e-automation/qa-reporting#reporting)
 
-## Related docs
+<a id="related-docs" />
+
+## Related
 
 - [Maturity scorecard](/maturity/scorecard)
 - [Personal agent benchmark pack](/concepts/personal-agent-benchmark-pack)

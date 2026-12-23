@@ -833,7 +833,7 @@ describe("plugins cli install", () => {
           );
 
           expect(runtimeErrors.at(-1)).toContain(
-            `Use \`${prefix} plugins update <id-or-npm-spec>\` to upgrade the tracked plugin, or rerun install with \`--force\` to replace it.`,
+            `Rerun install with \`--force\` to replace it. To upgrade the tracked plugin instead, stop the Gateway, run \`${prefix} plugins update <id-or-npm-spec>\`, then start the Gateway again, even if the update fails.`,
           );
           expect(runtimeErrors.at(-1)).not.toContain("Also not a valid hook pack");
           expect(configWriteMock).not.toHaveBeenCalled();

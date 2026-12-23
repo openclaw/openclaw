@@ -79,6 +79,13 @@ export function invalidateStaleDeliveryRoute(
     deliveryIdentityChanged && patch.deliveryThreadId === undefined
       ? { ...patch, deliveryThreadId: undefined }
       : patch;
+  if (
+    patch.deliveryMode !== undefined &&
+    (patch.deliveryMode === "webhook") !== (current.deliveryMode === "webhook") &&
+    patch.deliveryTo === undefined
+  ) {
+    resolved = { ...resolved, deliveryTo: "" };
+  }
   if (editing && (patch.deliveryChannel || patch.failureAlertChannel)) {
     const next = { ...current, ...patch };
     if (next.deliveryChannel !== "last" && next.deliveryChannel !== current.deliveryChannel) {

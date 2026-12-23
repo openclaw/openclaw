@@ -145,7 +145,6 @@ export function showRemoteSetupDialog(options: Options) {
       const [excluded, setExcluded] = createSignal(new Set<string>());
       const [awaitingPopup, setAwaitingPopup] = createSignal(false);
       const [saved, setSaved] = createSignal(false);
-      const [exported, setExported] = createSignal(false);
       const [matched, setMatched] = createSignal(false);
       const upgrade = () => status().upgrade;
       const members = createMemo(() => distinguishMembers(upgrade()?.members ?? []));
@@ -212,6 +211,7 @@ export function showRemoteSetupDialog(options: Options) {
       let attempt = false;
       let running = false;
       let switching = false;
+      let cancelling = false;
       const signInExpired = () => account.exp * 1000 <= Date.now() + 60_000;
       const kitDetails = createMemo(() => {
         const value = prepared();
@@ -291,7 +291,6 @@ export function showRemoteSetupDialog(options: Options) {
         setPrepared(undefined);
         setApproval(undefined);
         setSaved(false);
-        setExported(false);
         setMatched(false);
         setChecked(null);
       };
@@ -443,7 +442,7 @@ export function showRemoteSetupDialog(options: Options) {
       };
       const cancelAndClose = async () => {
         await cancel();
-        if (current() && (exported() || saved())) {
+        if (current() && (prepared() || saved())) {
           showToast({ severity: "info", message: t("openclawId.remoteCancelled") });
         }
         modal.finish(false);
@@ -457,7 +456,16 @@ export function showRemoteSetupDialog(options: Options) {
           return;
         }
         if (step() === "expired" && awaitingPopup()) {
-          void cancelAndClose().catch(() => modal.finish(false));
+          cancelling = true;
+          void cancelAndClose().catch(() => {
+            cancelling = false;
+            if (!current()) {
+              modal.finish(false);
+              return;
+            }
+            setStep("cancel");
+            setMessage(t("openclawId.remoteCancelPending"));
+          });
           return;
         }
         void run(cancelAndClose);
@@ -481,7 +489,7 @@ export function showRemoteSetupDialog(options: Options) {
           guard();
           setApproval(await setup.approve());
         } catch (error) {
-          if (current() && signInExpired()) {
+          if (current() && (signInExpired() || openClawIdErrorCode(error) === "signed_out")) {
             expire();
             return;
           }
@@ -600,7 +608,7 @@ export function showRemoteSetupDialog(options: Options) {
             setAwaitingPopup(false);
           }
         }
-        if (!current()) {
+        if (!current() || cancelling) {
           return;
         }
         if (canRecover()) {
@@ -942,7 +950,6 @@ export function showRemoteSetupDialog(options: Options) {
                           accountEmail={details().owner}
                           saved={saved()}
                           onSaved={setSaved}
-                          onExported={() => setExported(true)}
                         />
                       </RecoveryKitForm>
                     </>

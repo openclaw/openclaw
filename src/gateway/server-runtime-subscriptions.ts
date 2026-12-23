@@ -642,6 +642,9 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
   };
 
   const transcriptUnsub = onInternalSessionTranscriptUpdate((evt) => {
+    if (evt.modelPromptProjectionOnly) {
+      return;
+    }
     const releaseRoot = retainGatewayRootWorkAdmissionContinuation();
     const agentHandler = agentEventHandlerLoader.peek();
     const sourcePublication = agentHandler ? createDeferredCore<boolean>() : undefined;

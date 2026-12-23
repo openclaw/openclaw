@@ -41,6 +41,8 @@ export type ReplyDeliveryFactsObserver = (minimumAssistantMessageIndex?: number)
   terminal: ReplyDeliveryState;
 }>;
 
+export const CUT_OFF_SUMMARY_NOTICE_TEXT =
+  "⚠️ The model reached a length limit. The summary above was written afterwards without tools. Some work may be unfinished — check before relying on it.";
 export const MISSING_REPLY_NOTICE_TEXT = "No answer was returned. Ask again if you still need one.";
 export const MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT = `${MISSING_REPLY_NOTICE_TEXT} ${POSSIBLE_TOOL_SIDE_EFFECTS_NOTE}`;
 

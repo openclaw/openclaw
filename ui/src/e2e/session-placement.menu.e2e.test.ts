@@ -139,14 +139,6 @@ const catalog = {
 };
 type Surface = "sidebar" | "sessions";
 async function openMenu(page: Page, surface: Surface) {
-  if (surface === "sidebar") {
-    const coding = page
-      .locator('[data-session-section="work"] .sidebar-session-group-toggle')
-      .first();
-    if ((await coding.getAttribute("aria-expanded")) === "false") {
-      await coding.click();
-    }
-  }
   const row =
     surface === "sidebar"
       ? page.locator('openclaw-app-sidebar [data-session-key="' + sessionKey + '"]')

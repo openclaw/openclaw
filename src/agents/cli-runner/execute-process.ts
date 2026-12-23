@@ -33,6 +33,7 @@ import {
   normalizeClaudeObservedModel,
 } from "../cli-output-records.js";
 import { transformCliResultText } from "../cli-output-results.js";
+import { CLI_STREAM_JSON_OUTPUT_LIMITS } from "../cli-output-stream-limits.js";
 import { createCliJsonlStreamingParser } from "../cli-output-stream.js";
 import { formatCliOutputError, parseCliOutput } from "../cli-output.js";
 import { EMBEDDED_RUN_LANE_TIMEOUT_GRACE_MS } from "../embedded-agent-runner/run/lane-runtime.js";
@@ -173,6 +174,20 @@ export async function executeCliProcess(params: {
     });
   };
   const hasJsonlOutput = params.outputMode === "jsonl";
+  const webSearch = runParams.onWebSearchResults;
+  let searchCalls = 0;
+  let searchReceipts = 0;
+  let searchFailed = false;
+  let searchResultChars = 0;
+  const searchResults: Parameters<NonNullable<typeof webSearch>>[0] = [];
+  if (
+    webSearch &&
+    (!runParams.isolatedCompletion ||
+      context.backendResolved.id !== "claude-cli" ||
+      !hasJsonlOutput)
+  ) {
+    throw new Error("Structured web search requires an isolated Claude CLI stream.");
+  }
   const requiredLiveGeneration = params.cliSessionIdToUse
     ? context.requiredClaudeLiveSessionGeneration
     : undefined;
@@ -251,6 +266,8 @@ export async function executeCliProcess(params: {
     ? createCliJsonlStreamingParser({
         backend: params.backend,
         providerId: context.backendResolved.id,
+        captureWebSearch: Boolean(webSearch),
+        omitPreToolText: runParams.omitPreToolText,
         parseJsonlEvent: context.backendResolved.parseJsonlEvent,
         onJsonlLine: compactionValidator?.observeLine.bind(compactionValidator),
         parseJsonlLifecycleEvent: context.backendResolved.parseJsonlLifecycleEvent,
@@ -259,9 +276,30 @@ export async function executeCliProcess(params: {
         onThinkingDelta: params.events.emitCliThinkingDelta,
         onThinkingProgress: params.events.emitCliThinkingProgress,
         onCompaction: params.events.emitCliCompaction,
-        onToolUseStart: params.events.emitParsedToolUseStart,
+        onToolUseStart: (tool) => {
+          if (webSearch) {
+            searchCalls += 1;
+            searchFailed ||= tool.name !== "WebSearch";
+          }
+          params.events.emitParsedToolUseStart(tool);
+        },
         onToolInputDelta: params.events.emitCliToolInputDelta,
-        onToolResult: params.events.emitParsedToolResult,
+        onToolResult: (tool) => {
+          if (webSearch) {
+            searchReceipts += 1;
+            searchFailed ||= tool.isError || tool.name !== "WebSearch" || !tool.webSearchResults;
+            if (tool.webSearchResults) {
+              for (const hit of tool.webSearchResults) {
+                searchResultChars += JSON.stringify(hit).length;
+                searchFailed ||= searchResultChars > CLI_STREAM_JSON_OUTPUT_LIMITS.maxTurnRawChars;
+                if (!searchFailed) {
+                  searchResults.push(hit);
+                }
+              }
+            }
+          }
+          params.events.emitParsedToolResult(tool);
+        },
         onDisplayToolUseStart: params.events.emitCliDisplayToolUseStart,
         onDisplayToolResult: params.events.emitCliDisplayToolResult,
         onCommentaryText:
@@ -690,6 +728,26 @@ export async function executeCliProcess(params: {
     )
       ? withCliExitUsage(error, parsedStructuredOutput.diagnosticUsage)
       : error;
+  const completeSearch =
+    webSearch &&
+    !searchFailed &&
+    searchCalls > 0 &&
+    searchReceipts === searchCalls &&
+    streamingParser?.getTerminalResultCount() === 1 &&
+    !terminalInterruption &&
+    !nodeRunTruncated &&
+    !result.timedOut &&
+    !result.noOutputTimedOut &&
+    !result.exitSignal;
+  const acceptedSearchStop =
+    completeSearch &&
+    parsedStructuredOutput?.terminalFailure?.reason === "max_turns" &&
+    result.reason === "exit" &&
+    (result.exitCode === 0 || result.exitCode === 1);
+  if (acceptedSearchStop && parsedStructuredOutput) {
+    delete parsedStructuredOutput.terminalFailure;
+    delete parsedStructuredOutput.errorText;
+  }
   if (parsedStructuredOutput?.terminalFailure) {
     const terminalError = createOutputFailoverError(parsedStructuredOutput);
     if (terminalError) {
@@ -697,7 +755,11 @@ export async function executeCliProcess(params: {
     }
   }
 
-  if (!terminalInterruption && (result.exitCode !== 0 || result.reason !== "exit")) {
+  if (
+    !terminalInterruption &&
+    !acceptedSearchStop &&
+    (result.exitCode !== 0 || result.reason !== "exit")
+  ) {
     params.options?.onPhase?.("send");
     if (result.reason === "no-output-timeout" || result.noOutputTimedOut) {
       const timeoutSeconds = Math.round(params.noOutputTimeoutMs / 1000);
@@ -830,6 +892,16 @@ export async function executeCliProcess(params: {
       markCliReusedProcessAuthFailure(parsedError);
     }
     throw parsedError;
+  }
+  if (webSearch) {
+    if (!completeSearch) {
+      throw createCliFailoverError(
+        "Claude CLI returned no complete structured WebSearch result.",
+        "format",
+        failoverContext,
+      );
+    }
+    webSearch(searchResults);
   }
   const rawText = parsed.text;
   cliBackendLog.info(

@@ -363,7 +363,8 @@ violations, expanded mock baselines and unused mock allowances.
 Environment name counts and config entry counts must match their saved budgets
 exactly, including when counts drop. The pre-commit config check enforces
 the same rule even when the hash and budget files match `HEAD`.
-Updater size still produces warnings on these runs.
+The updater size check fails whenever production lines exceed the saved
+budget, even if the base already exceeds it.
 Missing inputs, invalid budgets, config hash drift, SQL portability errors
 and scanner failures still fail the job.
 
@@ -569,7 +570,7 @@ without downloading pnpm again. These archives do not replace the frozen-lockfil
 dependency install.
 
 With `install-bun: "true"`, `setup-node-env` can also reuse the original pinned
-Bun 1.4.4 ZIPs from `/opt/crabbox/toolchain-archives` on Linux glibc x64.
+Bun 1.5.0 ZIPs from `/opt/crabbox/toolchain-archives` on Linux glibc x64.
 It authenticates a private copy before extracting a fresh job-private `bun`
 and `bunx`, then publishes their directory after the Node PATH entry.
 The baseline archive is the default; the optimized x64 archive requires AVX

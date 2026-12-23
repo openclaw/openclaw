@@ -12,6 +12,10 @@ export function packNodeUpdateFixture({ tarball, root, repository, env, version,
     const filename = path.join(packageRoot, relative);
     const value = JSON.parse(fs.readFileSync(filename, "utf8"));
     value.version = version;
+    if (value.openclaw?.schemaVersions) {
+      // Nodes must accept releases that only change agent databases.
+      value.openclaw.schemaVersions.agent += 1;
+    }
     fs.writeFileSync(filename, `${JSON.stringify(value, null, 2)}\n`);
   }
   if (malformed) {
