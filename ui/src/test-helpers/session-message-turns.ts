@@ -1,25 +1,39 @@
-/** Raw transcript of silent turns: two started by another session, one by a finished command. */
-export function sessionMessageTurns(startedAt: number): Record<string, unknown>[] {
+function createTurnRows(startedAt: number) {
   let seq = 0;
-  const row = (id: string, message: Record<string, unknown>, runId?: string) => {
+  const row = (
+    id: string,
+    message: Record<string, unknown>,
+    runId?: string,
+    joinedRunId?: string,
+  ) => {
     seq += 1;
     return {
       timestamp: startedAt + seq * 1_000,
       ...message,
-      __openclaw: { id, seq, ...(runId ? { runId } : {}) },
+      __openclaw: {
+        id,
+        seq,
+        ...(runId ? { runId } : {}),
+        ...(joinedRunId ? { steerTargetRunId: joinedRunId } : {}),
+      },
     };
   };
-  const input = (id: string, runId: string, content: string) =>
-    row(id, {
-      role: "user",
-      content,
-      idempotencyKey: `${runId}:user`,
-      provenance: {
-        kind: "inter_session",
-        sourceSessionKey: "agent:main:dashboard:supervisor",
-        sourceTool: "sessions_send",
+  const input = (id: string, runId: string, content: string, joinedRunId?: string) =>
+    row(
+      id,
+      {
+        role: "user",
+        content,
+        idempotencyKey: `${runId}:user`,
+        provenance: {
+          kind: "inter_session",
+          sourceSessionKey: "agent:main:dashboard:supervisor",
+          sourceTool: "sessions_send",
+        },
       },
-    });
+      undefined,
+      joinedRunId,
+    );
   const work = (id: string, runId: string, text: string) => [
     row(
       id,
@@ -56,6 +70,12 @@ export function sessionMessageTurns(startedAt: number): Record<string, unknown>[
       { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "NO_REPLY" }] },
       runId,
     );
+  return { input, work, silentEnd };
+}
+
+/** Raw transcript of silent turns: two started by another session, one by a finished command. */
+export function sessionMessageTurns(startedAt: number): Record<string, unknown>[] {
+  const { input, work, silentEnd } = createTurnRows(startedAt);
   return [
     input("request", "request-run", "One of your jobs is stuck. Please restart it."),
     ...work(
@@ -68,5 +88,16 @@ export function sessionMessageTurns(startedAt: number): Record<string, unknown>[
     silentEnd("wake-end", "wake-run"),
     input("notice", "notice-run", "The disk is free again. Leave the queue as it is."),
     silentEnd("notice-end", "notice-run"),
+  ];
+}
+
+/** Raw transcript of a silent background turn that a message from another session joins midway. */
+export function joinedSessionMessageTurn(startedAt: number): Record<string, unknown>[] {
+  const { input, work, silentEnd } = createTurnRows(startedAt);
+  return [
+    ...work("earlier", "busy-run", "The background check is still running."),
+    input("joined", "joined-run", "Which job is stuck?", "busy-run"),
+    ...work("later", "busy-run", "The stuck job is the second one."),
+    silentEnd("busy-end", "busy-run"),
   ];
 }

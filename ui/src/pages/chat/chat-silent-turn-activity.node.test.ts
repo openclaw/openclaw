@@ -4,7 +4,10 @@ import { expect, it } from "vitest";
 import { projectChatDisplayMessagesWithState } from "../../../../src/gateway/chat-display-projection.ts";
 import { MemoryCliSessionHistoryIndex } from "../../../../src/gateway/cli-session-history-index-memory.ts";
 import { mergeImportedChatHistoryMessages } from "../../../../src/gateway/cli-session-history.test-support.ts";
-import { sessionMessageTurns } from "../../test-helpers/session-message-turns.ts";
+import {
+  joinedSessionMessageTurn,
+  sessionMessageTurns,
+} from "../../test-helpers/session-message-turns.ts";
 import { displayChatHistory, unansweredSessionInputs } from "./chat-thread-facts.ts";
 it.each(["silent", "delivered", "error"] as const)(
   "shows only activity outside a settled silent turn with a %s neighbor",
@@ -143,11 +146,24 @@ it.each(["silent", "delivered", "error"] as const)(
   },
 );
 
-it("keeps what a chat wrote about another session's message when the turn ends silently", () => {
+it.each([
+  {
+    name: "starts",
+    turns: sessionMessageTurns,
+    shown: ["request", "work", "work-result", "notice"],
+    unanswered: ["notice"],
+  },
+  {
+    name: "joins",
+    turns: joinedSessionMessageTurn,
+    shown: ["joined", "later", "later-result"],
+    unanswered: [],
+  },
+])("keeps what a chat wrote after another session's message $name a silent turn", (example) => {
   const idsOf = (rows: Iterable<unknown>) =>
     [...rows].map((row) => asOptionalRecord(asOptionalRecord(row)?.["__openclaw"])?.id);
-  const { messages } = projectChatDisplayMessagesWithState(sessionMessageTurns(1700000000000));
+  const { messages } = projectChatDisplayMessagesWithState(example.turns(1700000000000));
   const history = displayChatHistory({ messages });
-  expect(idsOf(history)).toEqual(["request", "work", "work-result", "notice"]);
-  expect(idsOf(unansweredSessionInputs(history))).toEqual(["notice"]);
+  expect(idsOf(history)).toEqual(example.shown);
+  expect(idsOf(unansweredSessionInputs(history))).toEqual(example.unanswered);
 });

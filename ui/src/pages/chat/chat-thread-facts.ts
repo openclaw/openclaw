@@ -36,33 +36,38 @@ export function isHiddenChatCommentary(
 const readTranscriptMeta = (message: unknown) =>
   asOptionalRecord(asOptionalRecord(message)?.["__openclaw"]);
 
-/** Hides the activity of silent background turns, except turns another session's message started. */
+/** Hides silent background activity, except what follows another session's message in its run. */
 export function displayChatHistory(props: {
   messages: unknown[];
   persistCommentary?: boolean;
 }): unknown[] {
-  let sentRunIds: Set<string | undefined> | undefined;
-  const answersSession = (runId: unknown) => {
-    sentRunIds ??= new Set(props.messages.map(readSessionSendInputRunId));
-    return typeof runId === "string" && sentRunIds.has(runId);
-  };
+  const sentRunIds = new Set<unknown>();
   return composeTranscriptDisplay(
     props.messages.filter((message) => {
+      const sentRunId = readSessionSendInputRunId(message);
+      if (sentRunId) {
+        sentRunIds.add(sentRunId);
+      }
       const meta = readTranscriptMeta(message);
       return (
-        (meta?.silentTurnActivity !== true || answersSession(meta.runId)) &&
+        (meta?.silentTurnActivity !== true || sentRunIds.has(meta.runId)) &&
         !isAssistantHeartbeatAckForDisplay(message)
       );
     }),
   );
 }
 
-/** Finds messages from other sessions whose turn ended without any text or tool activity. */
+/** Finds messages from other sessions that no text or tool activity follows in their silent run. */
 export function unansweredSessionInputs(history: readonly unknown[]): ReadonlySet<unknown> {
-  const inputs = history.filter((message) => readTranscriptMeta(message)?.silentTurnInput === true);
-  if (inputs.length === 0) {
-    return new Set();
+  const unanswered = new Map<unknown, unknown[]>();
+  for (const message of history) {
+    const meta = readTranscriptMeta(message);
+    if (meta?.silentTurnInput === true) {
+      const runId = readSessionSendInputRunId(message);
+      unanswered.set(runId, [...(unanswered.get(runId) ?? []), message]);
+    } else if (meta?.runId !== undefined) {
+      unanswered.delete(meta.runId);
+    }
   }
-  const activeRunIds = new Set(history.map((message) => readTranscriptMeta(message)?.runId));
-  return new Set(inputs.filter((message) => !activeRunIds.has(readSessionSendInputRunId(message))));
+  return new Set([...unanswered.values()].flat());
 }
