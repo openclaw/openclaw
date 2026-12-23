@@ -24,6 +24,7 @@ import {
   type ImageRenderOptions,
   type AssistantAttachmentItem,
 } from "./chat-message-media.ts";
+import { TranscriptAttachmentRow } from "./chat-session-workspace-attachments.tsx";
 import { TranscriptMediaDisconnect } from "./chat-transcript-media-lifecycle.ts";
 
 let container: HTMLDivElement;
@@ -580,6 +581,37 @@ it.each([
   await vi.advanceTimersByTimeAsync(0);
   expect(imageElement()).not.toBe(loaded);
   expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it("checks access in the Files list without downloading an undisplayed thumbnail", async () => {
+  const fetch = vi.fn(async () => ticketResponse("list-ticket"));
+  vi.stubGlobal("fetch", fetch);
+  const onOpenImage = vi.fn();
+  const image = { url: `media://inbound/${crypto.randomUUID()}.png` };
+  const row = mountSolid(() => (
+    <TranscriptAttachmentRow
+      presentation="desktop"
+      entry={{
+        kind: "image",
+        key: "upload",
+        label: "upload.png",
+        image,
+        options: { mediaOwner: onMediaChange, onOpenImage },
+        onOpenSidebar: () => {},
+      }}
+    />
+  ));
+  try {
+    intersections[0]!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetch).toHaveBeenCalledOnce();
+    row.getByRole("button", { name: "upload.png" }).click();
+    expect(onOpenImage).toHaveBeenCalledWith(
+      expect.objectContaining({ src: expect.stringContaining("mediaTicket=list-ticket") }),
+    );
+  } finally {
+    row.unmount();
+  }
 });
 
 it("keeps an uploaded preview usable in the viewer across ticket renewal", async () => {

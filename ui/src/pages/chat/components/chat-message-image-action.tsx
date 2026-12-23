@@ -22,7 +22,7 @@ export function MessageImageAction(
   return (
     <Show when={scope()} keyed>
       {(_scope) => {
-        const presentation = createMessageImagePresentation(props);
+        const presentation = createMessageImagePresentation(props, "action");
         let pendingOpen: ((previewUrl: string) => void) | undefined;
         const open = (previewUrl?: string) => {
           const version = props.options.onRequestOpenImage?.();

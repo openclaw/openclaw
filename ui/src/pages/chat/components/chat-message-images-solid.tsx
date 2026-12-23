@@ -61,7 +61,7 @@ type RetainedInlineImage = {
   timeout?: ReturnType<typeof setTimeout>;
 };
 
-export function createMessageImagePresentation(props: MessageImageProps) {
+export function createMessageImagePresentation(props: MessageImageProps, kind: "frame" | "action") {
   const display = useContext(ChatRowDisplayContext);
   let active = true;
   let loadedBlob: Blob | undefined;
@@ -251,7 +251,7 @@ export function createMessageImagePresentation(props: MessageImageProps) {
             previewWidth,
           ),
         );
-      } else if (image.url && !loadedElement) {
+      } else if (kind === "frame" && image.url && !loadedElement) {
         const retained = takeRetainedAssistantImage(image.url, options);
         loadedElement = retained?.element;
         if (retained?.thumbnail) {
@@ -349,7 +349,11 @@ export function createMessageImagePresentation(props: MessageImageProps) {
       ) {
         retained.timeout = setTimeout(() => failImage(), CANONICAL_IMAGE_HANDOFF_TIMEOUT_MS);
       }
-      if (availability.status === "available" && isCanonicalInboundMediaSource(source)) {
+      if (
+        kind === "frame" &&
+        availability.status === "available" &&
+        isCanonicalInboundMediaSource(source)
+      ) {
         if (!pendingInbound && inbound?.source !== displayUrl) {
           const controller = new AbortController();
           pendingInbound = { source: displayUrl, controller };
@@ -726,7 +730,7 @@ function MessageImage(props: MessageImageProps): JSX.Element {
   return (
     <Show when={presented() || isInlineImageSource(props.image.url)}>
       {(_presented) => {
-        const view = createMessageImagePresentation(props);
+        const view = createMessageImagePresentation(props, "frame");
         return (
           <Show when={view.model().key} keyed>
             {(_key) => (
