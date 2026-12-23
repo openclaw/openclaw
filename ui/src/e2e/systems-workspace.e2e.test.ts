@@ -185,6 +185,74 @@ suite.define(() => {
       );
     },
   );
+  it("keeps the end of similar device names visible and recovers focus from a removed device", async () => {
+    await suite.withPage(
+      { viewport: { width: 390, height: 844 }, hasTouch: true },
+      async ({ page }) => {
+        const prefix = "Observatory calibration workstation for the overnight support team ";
+        const device = (id: string, label: string) => ({
+          id: "node:observatory-calibration-workstation-overnight-support-" + id,
+          type: "node",
+          label,
+          status: "available",
+        });
+        const north = device("north", prefix + "north");
+        const south = device("south", prefix + "south");
+        const twins = [device("twin-a", "Twin"), device("twin-b", "Twin")];
+        const gateway = await installSystemsGateway(page, 0, {
+          "environments.list": { environments: [north, south, ...twins] },
+        });
+        const layout = (selector: string) =>
+          page.locator(selector).evaluateAll((names) =>
+            names.map((name) => {
+              const [head, tail] = name.children;
+              const start = head!.getBoundingClientRect();
+              const end = tail!.getBoundingClientRect();
+              const row = name.closest("button")!.getBoundingClientRect();
+              return {
+                title: name.getAttribute("title"),
+                clipped: head!.scrollWidth > Math.ceil(start.width),
+                oneLine: start.top === end.top && start.height === end.height,
+                endVisible: end.right <= row.right,
+              };
+            }),
+          );
+        const long = (title: string) => ({
+          title,
+          clipped: true,
+          oneLine: true,
+          endVisible: true,
+        });
+        const longTexts = [north.label, south.label, twins[0]!.id, twins[1]!.id].map(long);
+        await page.goto(suite.server.baseUrl + "systems");
+        await page.locator(".systems-card").first().waitFor();
+        expect(
+          await layout('.systems-card [title^="Observatory"], .systems-card [title^="node:"]'),
+        ).toEqual(longTexts);
+
+        await page.getByRole("button", { name: "Expand sidebar", exact: true }).tap();
+        const inventory = page.locator(".systems-sidebar");
+        await inventory.getByRole("button", { name: south.label }).waitFor();
+        expect(
+          await layout(
+            '.systems-sidebar [title^="Observatory"], .systems-sidebar [title^="node:"]',
+          ),
+        ).toEqual(longTexts);
+
+        const removed = inventory.getByRole("button", { name: south.label });
+        await removed.focus();
+        await gateway.setMethodResponse("environments.list", { environments: [north, ...twins] });
+        await gateway.emitGatewayEvent("node.runnerInventory.changed", {});
+        await removed.waitFor({ state: "detached" });
+        const neighbor = inventory.getByRole("button", { name: twins[0]!.id });
+        await expect
+          .poll(() => neighbor.evaluate((el) => el === document.activeElement))
+          .toBe(true);
+        await page.keyboard.press("Enter");
+        await expect.poll(() => systemsTitle(page).textContent()).toBe("Twin");
+      },
+    );
+  });
   it.each([
     { width: 390, locale: "en", textScale: 100, actual: "Actual" },
     { width: 390, locale: "en", textScale: 140, actual: "Actual" },

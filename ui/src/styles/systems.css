@@ -321,15 +321,15 @@ button.systems-card:hover {
     font-size: var(--control-ui-text-sm);
   }
 
-  & button > .text-ellipsis {
-    flex: 1;
+  & .systems-offline-list__name {
+    margin-inline-end: auto;
   }
 
   & button > .muted {
     font-size: var(--control-ui-text-xs);
   }
 
-  & button:hover > .text-ellipsis {
+  & button:hover .systems-offline-list__name {
     color: var(--text-strong);
   }
 }

@@ -2,6 +2,7 @@ import { Errored, For, Loading, Show, createMemo, createUniqueId, latest } from 
 import { Icon } from "../../components/solid/icon.tsx";
 import { MenuHeading } from "../../components/solid/menu-heading.tsx";
 import { Menu, type MenuEntry, type MenuItem } from "../../components/solid/menu.tsx";
+import { MiddleTruncated, splitEnd } from "../../components/solid/middle-truncated.tsx";
 import { registerSystemsEnglish } from "../../i18n/locales/en-systems.ts";
 import { prettifyPlatform } from "../../lib/platform-label.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
@@ -47,6 +48,11 @@ export function systemName(row: SystemsInventoryRow): string {
     return `${worker.providerId} · ${worker.profileId}`;
   }
   return row.environment.id;
+}
+
+export function repeatedSystemNames(rows: readonly SystemsInventoryRow[]): ReadonlySet<string> {
+  const names = rows.map(systemName);
+  return new Set(names.filter((name, index) => names.indexOf(name) !== index));
 }
 
 function shortId(id: string): string {
@@ -121,6 +127,7 @@ function SystemsInventory(props: { controller: Systems }) {
   const query = createMemo(() =>
     controller().state.query.trim().toLocaleLowerCase().normalize("NFC"),
   );
+  const repeatedNames = createMemo(() => repeatedSystemNames(controller().state.rows));
   const rows = createMemo(() => {
     const sortMode = controller().state.sortMode;
     return controller()
@@ -159,21 +166,43 @@ function SystemsInventory(props: { controller: Systems }) {
       });
   });
   let list: HTMLDivElement;
+  let search: HTMLInputElement;
   createPendingFocus(
     () => {
       rows();
       const button = list?.ownerDocument.activeElement;
-      return button instanceof HTMLButtonElement && list.contains(button) ? { button } : null;
+      if (!(button instanceof HTMLButtonElement) || !list.contains(button)) {
+        return null;
+      }
+      return {
+        button,
+        removed:
+          button.dataset.systemId !== undefined &&
+          !controller().state.rows.some((row) => row.environment.id === button.dataset.systemId),
+        neighbors: [button.nextElementSibling, button.previousElementSibling],
+      };
     },
     {
       requested: (target) =>
         Boolean(
           target &&
-          list.contains(target.button) &&
-          target.button.isConnected &&
-          target.button.ownerDocument.activeElement === target.button.ownerDocument.body,
+          (target.removed || list.contains(target.button)) &&
+          list.ownerDocument.activeElement === list.ownerDocument.body,
         ),
-      focus: (target) => target?.button.focus({ preventScroll: true }),
+      focus: (target) => {
+        if (!target) {
+          return;
+        }
+        if (list.contains(target.button)) {
+          target.button.focus({ preventScroll: true });
+          return;
+        }
+        const neighbor = target.neighbors.find(
+          (element): element is HTMLButtonElement =>
+            element instanceof HTMLButtonElement && list.contains(element),
+        );
+        (neighbor ?? search).focus();
+      },
     },
   );
   const filterItem = (
@@ -221,11 +250,13 @@ function SystemsInventory(props: { controller: Systems }) {
     const platform = createMemo(() => systemPlatform(row()));
     const status = () => systemStatus(row());
     const busy = () => (online() ? busyPercent(row()) : undefined);
+    const repeated = () => repeatedNames().has(systemName(row()));
     return (
       <button
         class="systems-machine systems-focus"
         type="button"
         data-status={row().environment.status}
+        data-system-id={row().environment.id}
         aria-pressed={row().environment.id === controller().state.selectedId ? "true" : "false"}
         aria-description={
           platform() && platform() !== status() ? `${status()} · ${platform()}` : status()
@@ -238,12 +269,17 @@ function SystemsInventory(props: { controller: Systems }) {
           aria-hidden="true"
         />
         <span class="systems-machine__text sidebar-recent-session__text">
-          <span class="systems-machine__name text-ellipsis">{systemName(row())}</span>
+          <MiddleTruncated class="systems-machine__name" {...splitEnd(systemName(row()))} />
+          <Show when={repeated()}>
+            <MiddleTruncated class="systems-machine__meta" {...splitEnd(row().environment.id)} />
+          </Show>
           <span class="systems-machine__meta text-ellipsis">
             {!online()
               ? status()
               : row().environment.worker
-                ? shortId(row().environment.id)
+                ? repeated()
+                  ? null
+                  : shortId(row().environment.id)
                 : [row().environment.id === "gateway" ? t("systems.gateway") : null, platform()]
                     .filter(Boolean)
                     .join(" · ") || null}
@@ -332,6 +368,7 @@ function SystemsInventory(props: { controller: Systems }) {
         </span>
         <input
           type="search"
+          ref={(element) => (search = element)}
           aria-label={t("systems.search")}
           placeholder={t("systems.search")}
           value={controller().state.query}
@@ -427,12 +464,15 @@ function SystemsInventory(props: { controller: Systems }) {
                 >
                   <i class="systems-dot" data-status="available" aria-hidden="true" />
                   <span class="systems-machine__text sidebar-recent-session__text">
-                    <span class="systems-machine__name text-ellipsis">
-                      {t(entry().count === 1 ? "systems.foldersOnOne" : "systems.foldersOn", {
-                        count: String(entry().count),
-                        machine: systemName(entry().host),
-                      })}
-                    </span>
+                    <MiddleTruncated
+                      class="systems-machine__name"
+                      {...splitEnd(
+                        t(entry().count === 1 ? "systems.foldersOnOne" : "systems.foldersOn", {
+                          count: String(entry().count),
+                          machine: systemName(entry().host),
+                        }),
+                      )}
+                    />
                     <span class="systems-machine__meta text-ellipsis">
                       {t("systems.workspacesHint")}
                     </span>

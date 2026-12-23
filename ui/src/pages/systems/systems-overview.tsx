@@ -1,5 +1,6 @@
 import { For, Show, createMemo } from "solid-js";
 import { Icon } from "../../components/solid/icon.tsx";
+import { MiddleTruncated, splitEnd } from "../../components/solid/middle-truncated.tsx";
 import { formatResourceBytes as bytes, formatTimeAgo } from "../../lib/format.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { SystemsChart } from "./systems-chart.tsx";
@@ -7,7 +8,13 @@ import type { SystemsInventoryRow } from "./systems-data.ts";
 import { busyPercent, isMachine, lastSeenAt, systemAbilities } from "./systems-fleet.ts";
 import { countLabel, formatBytes, formatLoad, rangeMs, sortMachines } from "./systems-format.ts";
 import { HistoryError } from "./systems-machine.tsx";
-import { isSshMachine, systemName, systemPlatform, systemStatus } from "./systems-sidebar.tsx";
+import {
+  isSshMachine,
+  repeatedSystemNames,
+  systemName,
+  systemPlatform,
+  systemStatus,
+} from "./systems-sidebar.tsx";
 import type { Systems } from "./systems-state.ts";
 import {
   fleetSeries,
@@ -61,6 +68,7 @@ function Meter(props: {
 export function FleetOverview(props: { controller: Systems; now: number }) {
   const controller = () => props.controller;
   const machines = createMemo(() => sortMachines(controller().state.rows.filter(isMachine)));
+  const repeatedNames = createMemo(() => repeatedSystemNames(controller().state.rows));
   const online = createMemo(() =>
     machines().filter((row) => row.environment.status === "available"),
   );
@@ -182,7 +190,14 @@ export function FleetOverview(props: { controller: Systems; now: number }) {
       </section>
       <div class="systems-cards">
         <For each={online()} keyed={(row) => row.environment.id}>
-          {(row) => <MachineCard controller={controller()} row={row()} now={props.now} />}
+          {(row) => (
+            <MachineCard
+              controller={controller()}
+              row={row()}
+              repeated={repeatedNames().has(systemName(row()))}
+              now={props.now}
+            />
+          )}
         </For>
         <Show when={online().length < 2}>
           <div class="systems-card systems-card--add">
@@ -213,7 +228,10 @@ export function FleetOverview(props: { controller: Systems; now: number }) {
                       data-status={row().environment.status}
                       aria-hidden="true"
                     />
-                    <span class="text-ellipsis">{systemName(row())}</span>
+                    <MiddleTruncated
+                      class="systems-offline-list__name"
+                      {...splitEnd(systemName(row()))}
+                    />
                     <span class="systems-num muted">
                       {lastSeenAt(row()) === undefined
                         ? systemStatus(row())
@@ -230,7 +248,12 @@ export function FleetOverview(props: { controller: Systems; now: number }) {
   );
 }
 
-function MachineCard(props: { controller: Systems; row: SystemsInventoryRow; now: number }) {
+function MachineCard(props: {
+  controller: Systems;
+  row: SystemsInventoryRow;
+  repeated: boolean;
+  now: number;
+}) {
   const facts = createMemo(() => systemFacts(props.row));
   const stats = () => systemMeasurements(props.row);
   const busy = () => busyPercent(props.row);
@@ -257,11 +280,16 @@ function MachineCard(props: { controller: Systems; row: SystemsInventoryRow; now
         >
           <i class="systems-dot" data-status={props.row.environment.status} aria-hidden="true" />
         </Show>
-        <strong class="text-ellipsis">{systemName(props.row)}</strong>
+        <strong>
+          <MiddleTruncated {...splitEnd(systemName(props.row))} />
+        </strong>
         <Show when={props.row.environment.id === "gateway"}>
           <span class="systems-tag">{t("systems.gateway")}</span>
         </Show>
       </header>
+      <Show when={props.repeated}>
+        <MiddleTruncated class="systems-card__facts" {...splitEnd(props.row.environment.id)} />
+      </Show>
       <Show
         when={!isSshMachine(props.row)}
         fallback={<p class="systems-card__facts">{t("systems.sshCommands")}</p>}
