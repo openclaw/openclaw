@@ -70,6 +70,7 @@ import {
 import {
   assertAdoptedCodexThreadResumeAllowed,
   CodexIncognitoPolicyChangeError,
+  isCodexNativeSectionStale,
   refreshCodexThreadInstructions,
 } from "./thread-policy.js";
 import { buildCodexThreadGenericInstructions } from "./thread-requests.js";
@@ -568,9 +569,9 @@ export async function tryReuseCodexLiveThread(
           binding,
           params,
         );
-    if (!incognito && retainedThread.configFingerprint !== liveThreadConfigFingerprint) {
-      // Return the same owner first: cold-resume preparation must observe native teardown
-      // before releasing it, otherwise a loaded resume can silently ignore new policy.
+    const staleSection = isCodexNativeSectionStale(params, binding.threadId, ephemeralPolicy);
+    if (staleSection || retainedThread.configFingerprint !== liveThreadConfigFingerprint) {
+      // Preserve ownership until cold resume observes native teardown.
       preserveSubscription = true;
       return { kind: "resume", prebuiltFinalConfigPatch };
     }
@@ -628,8 +629,7 @@ export async function tryReuseCodexLiveThread(
           withCurrent: params.authority?.withCurrent,
         });
       } catch (error) {
-        // The ephemeral conversation survives a failed instruction handoff; the retained
-        // record still names the old instructions, so the next turn delivers it again.
+        // Retain the old instructions so the next turn retries a failed handoff.
         preserveSubscription = true;
         throw error;
       }
