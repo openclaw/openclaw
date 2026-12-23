@@ -94,7 +94,9 @@ async function grantStarts(): Promise<void> {
   while (pending.length > 0) {
     const now = performance.now();
     const blockedConnections = new Map<string, "preparation" | "mutation">();
+    let earliestDeadline = Infinity;
     const index = pending.findIndex((work) => {
+      earliestDeadline = Math.min(earliestDeadline, work.expiresAt);
       if (work.signal?.aborted || now >= work.expiresAt) {
         return true;
       }
@@ -120,7 +122,7 @@ async function grantStarts(): Promise<void> {
       notifyQueueChanged = changed.resolve;
       const timeout = setTimeout(
         changed.resolve,
-        Math.max(0, pending[0]!.expiresAt - performance.now()),
+        Math.max(0, earliestDeadline - performance.now()),
       );
       await racePromiseWithAbortSignal(changed.promise, pending[0]!.signal).catch(() => {});
       clearTimeout(timeout);

@@ -272,19 +272,33 @@ describe("Gateway request start fairness", () => {
     await expect(requestStart()).resolves.toBeUndefined();
   });
 
-  it("expires a parked start without releasing active preparation capacity", async () => {
+  it("expires parked starts at their own deadlines without releasing preparation capacity", async () => {
     const { held, start } = holdPreparations();
-    let now = 0;
-    vi.spyOn(performance, "now").mockImplementation(() => now);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const request = { method: "models.list" };
+    vi.useFakeTimers({ now: 0, toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.spyOn(performance, "now").mockImplementation(Date.now);
+    const timeoutAt = (permission: Promise<void> | null) =>
+      expect(permission).rejects.toBeInstanceOf(GatewayRequestStartTimeoutError).then(Date.now);
+    const request = { method: "sessions.subscribe", params: { limit: 100 } };
     await start();
-    const waiting = scheduleGatewayRequestStart(100, request, "waiting", Promise.resolve());
-    const rejected = expect(waiting).rejects.toBeInstanceOf(GatewayRequestStartTimeoutError);
+    const roster = timeoutAt(
+      scheduleGatewayRequestStart(100, request, "roster", Promise.resolve()),
+    );
+    await vi.advanceTimersByTimeAsync(5_000);
+    const receive = createBrowserStopOrder();
+    const cfg = {};
+    const config = () => cfg;
+    const key = "agent:main:main";
+    receive(100, { method: "sessions.patch", params: { key, label: "renamed" } }, false, config);
+    const abort = { method: "sessions.abort", params: { key, userInitiated: true } };
+    const stopOrder = receive(100, abort, true, config);
+    const stop = timeoutAt(
+      scheduleGatewayRequestStart(100, abort, "browser", Promise.resolve(), undefined, stopOrder),
+    );
     await nextTurn();
-    now = 30_000;
-    await vi.advanceTimersByTimeAsync(30_000);
-    await rejected;
+    await vi.advanceTimersByTimeAsync(25_000);
+    await nextTurn();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await Promise.all([roster, stop])).toEqual([30_000, 35_000]);
     const later = requestStart(100, request, "later");
     let started = false;
     void later.then(() => {
