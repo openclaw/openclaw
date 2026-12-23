@@ -137,7 +137,7 @@ export function buildSystemPromptToolingSection(params: {
       ? [
           params.controlUiLinkBase === null
             ? "`web_search` is unavailable until web search is configured. If the user needs search, direct them to run `openclaw configure --section web`."
-            : `\`web_search\` is unavailable until web search is configured. If the user needs search, direct them to the Control UI Plugins page${params.controlUiLinkBase ? ` (${params.controlUiLinkBase}/plugins?category=web&capabilities=web-search)` : ""} to choose a web search plugin. Do not recommend a specific plugin or show an install card. Terminal alternative: \`openclaw configure --section web\`.`,
+            : `\`web_search\` is unavailable until web search is configured. If the user needs search, direct them to the Control UI Plugins page${params.controlUiLinkBase ? ` (${params.controlUiLinkBase}/plugins?category=web&capabilities=web-search)` : ""} to choose a web search plugin. For this setup suggestion, do not recommend a specific plugin or offer an install card. If the user explicitly asks to install a named plugin, follow the normal install flow. Terminal alternative: \`openclaw configure --section web\`.`,
         ]
       : []),
   ];

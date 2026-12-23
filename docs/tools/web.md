@@ -53,7 +53,7 @@ chosen agent and model: native search, a managed provider, disabled, or unavaila
 
 When no managed provider is configured, `web_search` is left out of the agent's tools, and turns
 without native search direct you to **Plugins** in the Control UI to choose a web search plugin.
-With a public HTTPS origin configured, the hint links to the Web category filtered to search providers.
+With a public HTTPS origin configured, the hint links to the Web category and requests the web-search filter. A Control UI without capability filters shows the full Web category.
 In a terminal, run `openclaw configure --section web`. If the Control UI is disabled, the hint gives only this command.
 
 ## Choosing a provider
