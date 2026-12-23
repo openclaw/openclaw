@@ -230,13 +230,19 @@ function builtModel(params: Pick<FoundryAuthParams, "modelId"> & Partial<Foundry
   return providerPatch(buildAuthResult(params)).models?.[0];
 }
 
-function wrapStream(streamFn: StreamFn, model = makeModel()) {
+function wrapStream(
+  streamFn: StreamFn,
+  model = makeModel(),
+  config: OpenClawConfig = {},
+  nativeWebSearchAllowedByToolPolicy = true,
+) {
   return registerProvider().wrapStreamFn?.({
     streamFn,
     modelId: model.id,
     model,
     extraParams: {},
-    config: {},
+    config,
+    nativeWebSearchAllowedByToolPolicy,
     agentDir,
   } as never);
 }
@@ -829,6 +835,47 @@ describe("microsoft-foundry plugin", () => {
     expect(resolveClasses({ ...recognized, runtime: "codex" })).toBeUndefined();
     expect(resolveClasses({ ...recognized, provider: "other" })).toBeUndefined();
   });
+
+  it.each([
+    { name: "mapped GPT deployment", hosted: true },
+    { name: "non-GPT backing model", backing: "DeepSeek-V4", id: "gpt-5.5" },
+    { name: "unidentified deployment", backing: "prod-primary" },
+    { name: "manual reasoning-family placeholder", backing: "gpt-5" },
+    { name: "Chat Completions", api: "openai-completions" as const },
+    { name: "OpenAI-compatible proxy", url: "https://example.invalid/openai/v1" },
+    { name: "Azure lookalike", url: "https://test.openai.azure.com.example.org/openai/v1" },
+    { name: "alternate Azure path", url: endpoint + "/api/projects/other/openai/v1" },
+    {
+      name: "explicit managed selection",
+      config: { tools: { web: { search: { provider: "brave" } } } },
+      managed: true,
+    },
+    { name: "globally disabled", config: { tools: { web: { search: { enabled: false } } } } },
+    { name: "tool-policy denial", denied: true },
+  ])(
+    "selects the search tool for $name",
+    async ({ id, backing, api, url, hosted, managed, denied, config }) => {
+      const model = {
+        ...makeModel({
+          id: id ?? "prod-primary",
+          api: api ?? "openai-responses",
+          baseUrl: url ?? baseUrl,
+        }),
+        params: { canonicalModelId: backing ?? "gpt-5.5" },
+      };
+      const lookup = { type: "function", name: "lookup" };
+      const search = { type: "function", name: "web_search" };
+      const payload = { tools: hosted || managed ? [lookup, search] : [lookup] };
+      const stream: StreamFn = (target, _context, options) => {
+        options?.onPayload?.(payload, target);
+        return {} as ReturnType<StreamFn>;
+      };
+      await wrapStream(stream, model, config, !denied)?.(model, { messages: [] }, {});
+      expect(payload.tools).toEqual(
+        hosted ? [lookup, { type: "web_search" }] : managed ? [lookup, search] : [lookup],
+      );
+    },
+  );
 
   it.each(["openai-responses", "openai-completions"] as const)(
     "wraps only %s replay streams",

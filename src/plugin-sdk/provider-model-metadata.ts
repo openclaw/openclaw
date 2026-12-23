@@ -5,6 +5,7 @@ export {
   normalizeProviderId,
 } from "@openclaw/model-catalog-core/provider-id";
 export { DEFAULT_CONTEXT_TOKENS } from "../agents/defaults.js";
+export { supportsAzureHostedWebSearch } from "../llm/providers/azure-hosted-web-search.js";
 /** @deprecated MiniMax retired MiniMax-M2.7; no bundled plugin uses this rewrite. */
 export { resolveMinimaxFastModelId } from "../llm/providers/minimax-fast-mode.js";
 export {

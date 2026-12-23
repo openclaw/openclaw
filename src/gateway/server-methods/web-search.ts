@@ -370,7 +370,7 @@ export async function prepareWebSearchStatus(
         status.route = {
           kind: "native",
           provider: native.provider,
-          label: "Native web search",
+          label: native.label ?? "Native web search",
           testable: false,
           reason:
             "Search runs inside the selected model's response. Test it by asking this model to search in a chat.",

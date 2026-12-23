@@ -30,6 +30,54 @@ const argumentEvent = (type: string, slot: number, fields: Record<string, unknow
 });
 const cipher = "synthetic-ciphertext";
 
+it("renders Azure URL citations and records reported search requests, not output items", async () => {
+  const model = makeOpenAIProviderModel("azure-openai-responses");
+  const output = createAssistantOutput(model);
+  async function* source() {
+    const event = completed("resp", [
+      {
+        type: "web_search_call",
+        id: "ws",
+        status: "completed",
+        action: { type: "search", query: "weather" },
+      },
+      {
+        type: "message",
+        id: "msg",
+        role: "assistant",
+        status: "completed",
+        content: [
+          {
+            type: "output_text",
+            text: "Forecast",
+            annotations: [
+              {
+                type: "url_citation",
+                url: "https://weather.example/",
+                title: "Weather",
+                start_index: 0,
+                end_index: 8,
+              },
+            ],
+          },
+        ],
+      },
+    ]);
+    yield {
+      ...event,
+      response: { ...event.response, tool_usage: { web_search: { num_requests: 3 } } },
+    };
+  }
+  await processResponsesStream(source(), output, { push: () => {} }, model);
+  expect(output.content).toContainEqual(
+    expect.objectContaining({
+      type: "text",
+      text: expect.stringContaining("[Weather](https://weather.example/)"),
+    }),
+  );
+  expect(output.usage).toHaveProperty("webSearchRequests", 3);
+});
+
 it.each([
   { added: true, itemOnly: false },
   { added: false, itemOnly: true },

@@ -8,9 +8,14 @@ import {
   type ProviderPlugin,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import { buildProviderStreamFamilyHooks } from "openclaw/plugin-sdk/provider-stream-family";
+import { createOpenAIHostedWebSearchWrapper } from "openclaw/plugin-sdk/provider-stream-shared";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { apiKeyAuthMethod, entraIdAuthMethod } from "./auth.js";
-import { resolveFoundryBackingModel, resolveModelProfileClasses } from "./provider-policy-api.js";
+import {
+  resolveFoundryBackingModel,
+  resolveModelProfileClasses,
+  resolveNativeWebSearch,
+} from "./provider-policy-api.js";
 import { prepareFoundryRuntimeAuth } from "./runtime.js";
 import {
   PROVIDER_ID,
@@ -33,25 +38,31 @@ const wrapMicrosoftFoundryStreamFn: NonNullable<ProviderPlugin["wrapStreamFn"]> 
   }
 
   const baseStreamFn = ctx.streamFn;
-  if (!baseStreamFn) {
-    return wrapOpenAIResponsesStreamFn?.(ctx) ?? null;
-  }
+  const streamFnWithResponsesReplayIds: typeof ctx.streamFn =
+    baseStreamFn &&
+    ((model, context, options) =>
+      baseStreamFn(model, context, {
+        ...options,
+        replayResponsesItemIds: true,
+      } as typeof options & { replayResponsesItemIds: true }));
 
-  const streamFnWithResponsesReplayIds: NonNullable<typeof ctx.streamFn> = (
-    model,
-    context,
-    options,
-  ) =>
-    baseStreamFn(model, context, {
-      ...options,
-      replayResponsesItemIds: true,
-    } as typeof options & { replayResponsesItemIds: true });
-
-  return (
+  const stream =
     wrapOpenAIResponsesStreamFn?.({
       ...ctx,
       streamFn: streamFnWithResponsesReplayIds,
-    }) ?? streamFnWithResponsesReplayIds
+    }) ?? streamFnWithResponsesReplayIds;
+  return createOpenAIHostedWebSearchWrapper(
+    stream,
+    ({ model }) =>
+      ctx.nativeWebSearchAllowedByToolPolicy !== false &&
+      resolveNativeWebSearch({
+        config: ctx.config,
+        provider: model.provider,
+        modelId: model.id,
+        api: model.api,
+        baseUrl: model.baseUrl,
+        modelParams: model.params,
+      }),
   );
 };
 

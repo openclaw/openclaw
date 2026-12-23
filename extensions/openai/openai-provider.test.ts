@@ -1083,6 +1083,27 @@ describe("buildOpenAIProvider", () => {
     expect(proxiedAllowedHostedToolTypes).toEqual(new Set());
   });
 
+  it("offers hosted search on the Azure Responses transport", async () => {
+    const result = await runWrappedPayloadCase({
+      model: {
+        ...createOpenAIResponsesTestModel(),
+        api: "azure-openai-responses",
+        provider: "azure-openai-responses",
+        baseUrl: "https://example.openai.azure.com/openai/v1",
+      },
+      payload: {
+        tools: [
+          { type: "function", name: "lookup" },
+          { type: "function", name: "web_search" },
+        ],
+      },
+    });
+    expect(result.payload.tools).toEqual([
+      { type: "function", name: "lookup" },
+      { type: "web_search" },
+    ]);
+  });
+
   it("keeps managed web_search when another search provider is configured", async () => {
     const allowedHostedToolTypes = new Set<string>();
     const result = await runWrappedPayloadCase({

@@ -1,5 +1,6 @@
 import type { ProviderModelProfileClassesContext } from "openclaw/plugin-sdk/plugin-entry";
 import { isGpt5ModelId } from "openclaw/plugin-sdk/provider-model-metadata";
+export { supportsAzureHostedWebSearch as resolveNativeWebSearch } from "openclaw/plugin-sdk/provider-model-metadata";
 
 const GPT5_PROMPT_CLASS = "openclaw:gpt-5-prompt";
 

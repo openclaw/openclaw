@@ -399,6 +399,11 @@ export function createResponsesTerminalController(params: {
       output.usage.usageReport = { state: "unavailable" };
       output.usage.contextUsage = { state: "unavailable" };
     }
+    const toolUsage = asOptionalRecord(asOptionalRecord(response)?.tool_usage);
+    const requests = asOptionalRecord(toolUsage?.web_search)?.num_requests;
+    if (typeof requests === "number" && Number.isSafeInteger(requests) && requests >= 0) {
+      output.usage.webSearchRequests = requests;
+    }
     calculateCost(model, output.usage);
     applyResponsesCacheWritePricing(output.usage, response.usage, options?.promptCacheTtl);
     if (options?.applyServiceTierPricing) {

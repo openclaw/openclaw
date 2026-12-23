@@ -189,6 +189,7 @@ export interface ToolCall {
 }
 
 export interface Usage {
+  webSearchRequests?: number;
   input: number;
   output: number;
   cacheRead: number;

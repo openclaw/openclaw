@@ -20,6 +20,7 @@ type PromptTokenDetails = {
 };
 
 type UsageTokenFields = {
+  webSearchRequests?: number;
   input?: number;
   output?: number;
   cacheRead?: number;
@@ -199,8 +200,18 @@ export function normalizeUsage(raw?: UsageLike | null): NormalizedUsage | undefi
   if (!raw) {
     return undefined;
   }
+  const searchUsage =
+    typeof raw.webSearchRequests === "number" &&
+    Number.isSafeInteger(raw.webSearchRequests) &&
+    raw.webSearchRequests >= 0
+      ? { webSearchRequests: raw.webSearchRequests }
+      : {};
   if (raw.usageReport?.state === "unavailable") {
-    return { usageReport: { state: "unavailable" }, contextUsage: { state: "unavailable" } };
+    return {
+      ...searchUsage,
+      usageReport: { state: "unavailable" },
+      contextUsage: { state: "unavailable" },
+    };
   }
   const cacheRead = normalizeTokenCount(
     raw.cacheRead ??
@@ -303,6 +314,7 @@ export function normalizeUsage(raw?: UsageLike | null): NormalizedUsage | undefi
       cacheWrite,
       cacheWrite1h,
       cacheWrite5m,
+      searchUsage.webSearchRequests,
       contextUsage,
       reasoningTokens,
       total,
@@ -317,6 +329,7 @@ export function normalizeUsage(raw?: UsageLike | null): NormalizedUsage | undefi
     output,
     cacheRead,
     cacheWrite,
+    ...searchUsage,
     ...(cacheWrite1h !== undefined ? { cacheWrite1h } : {}),
     ...(cacheWrite5m !== undefined ? { cacheWrite5m } : {}),
     ...(raw.cacheTelemetry?.state === "unavailable" &&

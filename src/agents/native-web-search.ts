@@ -1,3 +1,4 @@
+import { isAzureResponsesTransport } from "../llm/providers/azure-hosted-web-search.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { resolveProviderPolicySurface } from "../plugins/provider-public-artifacts.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
@@ -8,7 +9,7 @@ import {
 } from "./web-search-tool-policy.js";
 
 export type NativeWebSearchRoute =
-  | { kind: "native"; provider: string; transport: string }
+  | { kind: "native"; provider: string; transport: string; label?: string }
   | { kind: "managed" }
   | { kind: "unavailable"; reason: "model_tools_disabled" }
   | { kind: "disabled"; reason: "globally_disabled" | "tool_policy_denied" };
@@ -34,10 +35,11 @@ export function resolveNativeWebSearchRoute(
     return { kind: "unavailable", reason: "model_tools_disabled" };
   }
   const provider = params.modelProvider;
+  const azureTransport = isAzureResponsesTransport(provider, params.modelApi);
   if (
     provider &&
     params.modelApi &&
-    resolveProviderPolicySurface(provider, {
+    resolveProviderPolicySurface(azureTransport ? "openai" : provider, {
       config: params.config,
       manifestRegistry: params.pluginMetadataSnapshot?.manifestRegistry,
     })?.resolveNativeWebSearch?.({
@@ -49,7 +51,12 @@ export function resolveNativeWebSearchRoute(
       modelParams: params.modelParams,
     })
   ) {
-    return { kind: "native", provider, transport: params.modelApi };
+    return {
+      kind: "native",
+      provider,
+      transport: params.modelApi,
+      ...(azureTransport || provider === "microsoft-foundry" ? { label: "Microsoft Web IQ" } : {}),
+    };
   }
   if (resolveCodexNativeSearchActivation(params).state === "native_active") {
     return { kind: "native", provider: "openai", transport: "openai-chatgpt-responses" };

@@ -11,6 +11,7 @@ import type { NormalizedUsage } from "../usage.js";
 import type { EmbeddedAgentMeta, ToolSummaryTrace } from "./types.js";
 
 export type UsageAccumulator = {
+  webSearchRequests?: number;
   input: number;
   output: number;
   cacheRead: number;
@@ -46,6 +47,9 @@ export const mergeUsageIntoAccumulator = (
   target: UsageAccumulator,
   usage: NormalizedUsage | undefined,
 ) => {
+  if (usage?.webSearchRequests !== undefined) {
+    target.webSearchRequests = (target.webSearchRequests ?? 0) + usage.webSearchRequests;
+  }
   if (usage?.costStatus) {
     if (target.costStatus !== "partial" || usage.costStatus === "unavailable") {
       target.costStatus = usage.costStatus;
@@ -158,15 +162,21 @@ export const buildRunToolSummary = (
 };
 
 export const toNormalizedUsage = (usage: UsageAccumulator): NormalizedUsage | undefined => {
+  const searchUsage =
+    usage.webSearchRequests === undefined ? {} : { webSearchRequests: usage.webSearchRequests };
   if (usage.usageReport?.state === "unavailable") {
-    return { usageReport: { state: "unavailable" }, contextUsage: { state: "unavailable" } };
+    return {
+      ...searchUsage,
+      usageReport: { state: "unavailable" },
+      contextUsage: { state: "unavailable" },
+    };
   }
   const hasUsage =
     USAGE_COST_COMPONENTS.some((key) => usage[key] > 0) ||
     usage.reasoningTokens > 0 ||
     usage.total > 0;
   const cost = usage.cost === "unavailable" ? undefined : usage.cost;
-  if (!usage.usageReport && !hasUsage && !cost) {
+  if (!usage.usageReport && !hasUsage && !cost && usage.webSearchRequests === undefined) {
     return undefined;
   }
   const derivedTotal = usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
@@ -178,6 +188,7 @@ export const toNormalizedUsage = (usage: UsageAccumulator): NormalizedUsage | un
     ...(usage.cacheReadReported ? cacheCoverageFields(usage, usage.cacheUnmeasuredInput ?? 0) : {}),
     cacheRead: usage.cacheReadReported ? usage.cacheRead : usage.cacheRead || undefined,
     cacheWrite: usage.cacheWriteReported ? usage.cacheWrite : usage.cacheWrite || undefined,
+    ...searchUsage,
     ...(usage.cacheWrite1h !== undefined ? { cacheWrite1h: usage.cacheWrite1h } : {}),
     ...(usage.cacheWrite5m !== undefined ? { cacheWrite5m: usage.cacheWrite5m } : {}),
     ...(usage.reasoningTokens > 0 ? { reasoningTokens: usage.reasoningTokens } : {}),

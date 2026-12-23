@@ -25,6 +25,7 @@ export function addsHostedSearch(ctx: ProviderWrapStreamFnContext, model: Model)
       modelId: model.id,
       api: model.api,
       baseUrl: model.baseUrl,
+      modelParams: model.params,
     })
   );
 }

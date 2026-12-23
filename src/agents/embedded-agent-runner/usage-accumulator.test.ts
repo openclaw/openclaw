@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { normalizeUsage } from "../usage.js";
 import {
   buildRunToolSummary,
   createUsageAccumulator,
@@ -40,6 +41,22 @@ function normalizedAttempt(...usages: (UsageInput | undefined)[]) {
 }
 
 describe("usage-accumulator", () => {
+  it("adds reported search requests independently of token reports", () => {
+    const metered = normalizeUsage({ ...FIRST_USAGE, webSearchRequests: 2 });
+    const noTokens = normalizeUsage({
+      usageReport: { state: "unavailable" },
+      webSearchRequests: 3,
+    });
+    expect(normalizedAttempt(metered, noTokens)).toMatchObject({
+      webSearchRequests: 5,
+      usageReport: { state: "unavailable" },
+    });
+    expect(normalizedAttempt(normalizeUsage({ webSearchRequests: 0 }))).toHaveProperty(
+      "webSearchRequests",
+      0,
+    );
+    expect(normalizedAttempt(FIRST_USAGE)).not.toHaveProperty("webSearchRequests");
+  });
   it("distinguishes unreported reads from explicit zero across calls and attempts", () => {
     const buckets = { input: 40, output: 20, cacheRead: 0, cacheWrite: 60 };
     const missing: UsageInput = { ...buckets, cacheTelemetry: { state: "unavailable" } };
