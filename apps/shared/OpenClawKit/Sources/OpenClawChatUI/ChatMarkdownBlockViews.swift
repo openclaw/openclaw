@@ -245,17 +245,25 @@ struct ChatMarkdownTableView: View {
     let table: ChatMarkdownTable
     let typography: ChatMarkdownRenderer.Typography
     let alwaysScrolls: Bool
+    /// The reading column's width, or 0 where only layout can report it.
+    var replyWidth: CGFloat = 0
 
     static let cardPadding = ChatContentBlockMetrics.inset
     /// Space the grid leaves between two columns.
     static let columnSpacing: CGFloat = 14
-    /// Narrowest column that still reads as a column. A table that cannot keep every column this
-    /// wide at the reply's own width keeps them and scrolls instead of squeezing the cells.
+    /// Narrowest column a scrolling table uses.
     static let minimumColumnWidth: CGFloat = 120
+    #if os(iOS)
+    /// Narrowest column that still reads as a column. A table that cannot keep every column this
+    /// wide at the reply's own width scrolls instead of squeezing the cells.
+    static let minimumFittedColumnWidth: CGFloat = 96
+    #else
+    static let minimumFittedColumnWidth = Self.minimumColumnWidth
+    #endif
 
     @Environment(\.self) private var environment
 
-    @State var cardWidth: CGFloat = 0
+    @State private var measuredWidth: CGFloat?
     /// The enclosing message's file labels; nil where file links are off.
     @Environment(\.openClawChatMarkdownFileLabels) private var fileLabels
 
@@ -264,10 +272,9 @@ struct ChatMarkdownTableView: View {
         // column to its longest cell and the last column runs off the screen with nothing wrapping.
         // Each cell is therefore bounded to a column width derived from the reply's own width, which
         // is what makes the text wrap; only a table whose columns cannot stay readable at that width
-        // scrolls, and then with its indicator visible as the cue that columns continue off-screen.
+        // scrolls, and then the card edge cuts through a column as the cue that columns continue.
         ChatContentBlock {
             self.tableLayout
-                .padding(Self.cardPadding)
         }
         // Accept the parent proposal even while cells still carry the previous wider layout.
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
@@ -275,8 +282,12 @@ struct ChatMarkdownTableView: View {
             alwaysScrolls ? 0 : $0.size.width
         } action: {
             guard !self.alwaysScrolls, self.cardWidth != $0 else { return }
-            self.cardWidth = $0
+            self.measuredWidth = $0
         }
+    }
+
+    private var cardWidth: CGFloat {
+        self.measuredWidth ?? self.replyWidth
     }
 
     /// Width one of `columns` columns gets when they share the reply's content width equally.
@@ -294,8 +305,23 @@ struct ChatMarkdownTableView: View {
     static func overflowsReplyWidth(cardWidth: CGFloat, columns: Int) -> Bool {
         guard cardWidth > 0 else { return false }
         let width = Self.sharedColumnWidth(cardWidth: cardWidth, columns: columns)
-        let readableMinimum = Self.minimumColumnWidth
-        return width < readableMinimum
+        return width < Self.minimumFittedColumnWidth
+    }
+
+    /// Column width that leaves the card's trailing edge inside a column's text, so a scrolling table
+    /// never ends in a gap that reads as its last column.
+    static func scrollingColumnWidth(cardWidth: CGFloat, alignments: [HorizontalAlignment]) -> CGFloat {
+        let visible = cardWidth - Self.cardPadding
+        for cut in alignments.indices.dropFirst().reversed() {
+            let share: CGFloat = switch alignments[cut] {
+            case .trailing: 0.72
+            case .center: 0.6
+            default: 0.45
+            }
+            let width = (visible - Self.columnSpacing * CGFloat(cut)) / (CGFloat(cut) + share)
+            if width >= Self.minimumColumnWidth { return width }
+        }
+        return Self.minimumColumnWidth
     }
 
     private var scrollsHorizontally: Bool {
@@ -305,7 +331,15 @@ struct ChatMarkdownTableView: View {
     /// Width every cell is laid out at. Only tables whose fit still depends on the actual reply
     /// width keep their ideal width during the first layout pass.
     private var columnWidth: CGFloat? {
-        if self.scrollsHorizontally { return Self.minimumColumnWidth }
+        if self.scrollsHorizontally {
+            #if os(iOS)
+            return Self.scrollingColumnWidth(
+                cardWidth: self.cardWidth,
+                alignments: self.table.header.indices.map(self.columnAlignment))
+            #else
+            return Self.minimumColumnWidth
+            #endif
+        }
         guard self.cardWidth > 0 else { return nil }
         return Self.sharedColumnWidth(cardWidth: self.cardWidth, columns: self.table.header.count)
     }
@@ -313,17 +347,27 @@ struct ChatMarkdownTableView: View {
     @ViewBuilder
     private var tableLayout: some View {
         if self.scrollsHorizontally {
+            #if os(iOS)
+            ChatContentBlockScroller {
+                self.tableGrid
+            }
+            .padding(.vertical, Self.cardPadding)
+            #else
             ScrollView(.horizontal) {
                 self.tableGrid
             }
             .scrollIndicators(.visible)
+            .padding(Self.cardPadding)
+            #endif
         } else {
             self.tableGrid
+                .padding(Self.cardPadding)
         }
     }
 
     private var tableGrid: some View {
-        Grid(
+        let width = self.columnWidth
+        return Grid(
             alignment: .topLeading,
             horizontalSpacing: Self.columnSpacing,
             verticalSpacing: 7 * self.typography.bodyScale)
@@ -331,7 +375,7 @@ struct ChatMarkdownTableView: View {
             GridRow {
                 ForEach(self.table.header.indices, id: \.self) { column in
                     // One cell per column carries the GFM alignment.
-                    self.cell(self.table.header[column], isHeader: true, column: column)
+                    self.cell(self.table.header[column], isHeader: true, column: column, width: width)
                         .gridColumnAlignment(self.columnAlignment(column))
                 }
             }
@@ -345,14 +389,14 @@ struct ChatMarkdownTableView: View {
                 #endif
                 GridRow {
                     ForEach(self.table.rows[rowIndex].indices, id: \.self) { column in
-                        self.cell(self.table.rows[rowIndex][column], isHeader: false, column: column)
+                        self.cell(self.table.rows[rowIndex][column], isHeader: false, column: column, width: width)
                     }
                 }
             }
         }
     }
 
-    private func cell(_ text: String, isHeader: Bool, column: Int) -> some View {
+    private func cell(_ text: String, isHeader: Bool, column: Int, width: CGFloat?) -> some View {
         // Cells read at the size of the reply's body text; a fixed footnote size stayed
         // smaller than the surrounding prose at every Dynamic Type setting.
         let base = self.typography.proseFont
@@ -379,7 +423,7 @@ struct ChatMarkdownTableView: View {
             .fixedSize(horizontal: false, vertical: true)
             // The bounded width is what wraps a cell; the alignment keeps the GFM column alignment
             // now that every cell fills its column instead of reporting its own ideal width.
-            .frame(width: self.columnWidth, alignment: self.cellAlignment(column))
+            .frame(width: width, alignment: self.cellAlignment(column))
     }
 
     private func cellAlignment(_ column: Int) -> Alignment {
