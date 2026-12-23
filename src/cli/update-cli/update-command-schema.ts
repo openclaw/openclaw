@@ -112,6 +112,7 @@ export async function previewUpdateCommand(params: {
       preflight.preflightNotes.push(target.inspectionWarning);
     }
     if (
+      !params.malformedConfig &&
       target.packageInstallTarget &&
       !target.packageAlreadyCurrent &&
       preflight.preflightFailures.length === 0
@@ -139,31 +140,38 @@ export async function previewUpdateCommand(params: {
         : (target.packageInstallTarget?.manager ?? "unknown");
 
     const actions: string[] = [];
-    if (prepared.requestedChannel && prepared.requestedChannel !== target.storedChannel) {
-      actions.push(`Persist update.channel=${prepared.requestedChannel} in config`);
-    }
-    if (target.switchToGit) {
-      actions.push("Switch install mode from package to git checkout (dev channel)");
-    } else if (target.switchToPackage) {
-      actions.push(`Switch install mode from git to package manager (${mode})`);
-    } else if (target.updateInstallKind === "git") {
-      actions.push(`Run git update flow on channel ${target.channel} (fetch/rebase/build/doctor)`);
-    } else if (target.packageAlreadyCurrent) {
-      actions.push(
-        `Refresh package install with spec ${target.packageInstallSpec ?? target.tag}; current version already matches ${target.targetVersion}`,
-      );
+    const deferPackagePlan = params.malformedConfig && target.updateInstallKind === "package";
+    if (deferPackagePlan) {
+      actions.push("Determine the package update plan after repairing the configuration");
     } else {
+      if (prepared.requestedChannel && prepared.requestedChannel !== target.storedChannel) {
+        actions.push(`Persist update.channel=${prepared.requestedChannel} in config`);
+      }
+      if (target.switchToGit) {
+        actions.push("Switch install mode from package to git checkout (dev channel)");
+      } else if (target.switchToPackage) {
+        actions.push(`Switch install mode from git to package manager (${mode})`);
+      } else if (target.updateInstallKind === "git") {
+        actions.push(
+          `Run git update flow on channel ${target.channel} (fetch/rebase/build/doctor)`,
+        );
+      } else if (target.packageAlreadyCurrent) {
+        actions.push(
+          `Refresh package install with spec ${target.packageInstallSpec ?? target.tag}; current version already matches ${target.targetVersion}`,
+        );
+      } else {
+        actions.push(
+          `Run global package manager update with spec ${target.packageInstallSpec ?? target.tag}`,
+        );
+      }
+      actions.push("Run plugin update sync after core update");
+      actions.push("Refresh shell completion cache (if needed)");
       actions.push(
-        `Run global package manager update with spec ${target.packageInstallSpec ?? target.tag}`,
+        prepared.shouldRestart
+          ? "Restart gateway service and run doctor checks"
+          : "Skip restart (because --no-restart is set)",
       );
     }
-    actions.push("Run plugin update sync after core update");
-    actions.push("Refresh shell completion cache (if needed)");
-    actions.push(
-      prepared.shouldRestart
-        ? "Restart gateway service and run doctor checks"
-        : "Skip restart (because --no-restart is set)",
-    );
 
     const notes: string[] = [...(preflight.preflightNotes ?? [])];
     if (opts.tag && target.updateInstallKind === "git") {
@@ -172,7 +180,7 @@ export async function previewUpdateCommand(params: {
     if (target.fallbackToLatest) {
       notes.push("Beta channel resolves to latest for this run (fallback).");
     }
-    if (target.managedServiceRoot) {
+    if (!deferPackagePlan && target.managedServiceRoot) {
       actions.push(
         `Rebind the managed Gateway from ${target.managedServiceRoot} to ${target.root} after verification.`,
       );

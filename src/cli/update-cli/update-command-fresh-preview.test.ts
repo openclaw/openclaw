@@ -371,6 +371,24 @@ describe("update command admission with fresh state", () => {
     expectFreshStatePreserved(fixture);
   });
 
+  it("defers package update planning when configuration is malformed", async () => {
+    const configPath = process.env.OPENCLAW_CONFIG_PATH!;
+    fs.mkdirSync(path.dirname(configPath), { recursive: true });
+    fs.writeFileSync(configPath, "{ malformed\n");
+    vi.spyOn(shared, "assertGlobalUpdateOwner").mockResolvedValue(undefined);
+
+    await updateCommand({ dryRun: true, json: true });
+
+    expectJson({
+      actions: expect.arrayContaining([
+        "Determine the package update plan after repairing the configuration",
+      ]),
+      notes: expect.arrayContaining([expect.stringContaining("Would refuse update:")]),
+    });
+    expectFreshStatePreserved(fixture);
+    expect(fs.readFileSync(configPath, "utf8")).toBe("{ malformed\n");
+  });
+
   it("previews an older stable without runtime state despite an inherited run", async () => {
     vi.stubEnv("OPENCLAW_UPDATE_RUN_ID", inheritedRunIds[0]);
     await updateCommand({ tag: "2026.9.2", dryRun: true, json: true, restart: false });
@@ -380,6 +398,9 @@ describe("update command admission with fresh state", () => {
       currentVersion: "2026.9.3",
       targetVersion: "2026.9.2",
       downgradeRisk: true,
+      actions: expect.arrayContaining([
+        expect.stringContaining("Run global package manager update"),
+      ]),
     });
     expectFreshStatePreserved(fixture);
   });
