@@ -119,9 +119,9 @@ beforeEach(async () => {
   home = "";
   if (bunVersionDescriptor) {
     Object.defineProperty(process.versions, "bun", { value: undefined, configurable: true });
-    Object.defineProperty(process.versions, "node", { value: "26.15.1", configurable: true });
     Object.defineProperty(process, "execPath", { value: testNodeExecPath, configurable: true });
   }
+  Object.defineProperty(process.versions, "node", { value: "26.15.1", configurable: true });
   mockProcessPlatform("linux");
   mocks.currentAdmitted = false;
   mocks.encoding = "utf-8";
