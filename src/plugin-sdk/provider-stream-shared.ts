@@ -1,5 +1,6 @@
 import {
   ANTHROPIC_HOSTED_FETCH_TYPE,
+  canProjectAnthropicHostedFetch,
   restorePausedSearchReplay,
   withAnthropicHostedFetch,
 } from "@openclaw/ai/internal/anthropic";
@@ -296,7 +297,7 @@ export function createAnthropicHostedWebFetchWrapper(
   ) => {
     if (
       !supportsModelTools(model) ||
-      !context.tools?.some((tool) => tool.name === "web_fetch") ||
+      !canProjectAnthropicHostedFetch(context.tools) ||
       !shouldPatch({ model, context, options }) ||
       hasGatewayToolPolicyGate("web_fetch")
     ) {

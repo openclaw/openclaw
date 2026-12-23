@@ -1,8 +1,6 @@
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { scanReasoningTags } from "../../packages/markdown-core/src/reasoning-tags.js";
-import { projectAgentToolActivity } from "../infra/agent-activity-events.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
-import { readAutomationDisplayState } from "../infra/agent-run-registry.automation.js";
 import type { AssistantMessage } from "../llm/types.js";
 import {
   parseAssistantTextSignature,
@@ -44,7 +42,6 @@ import {
   scopeAssistantMessageToStreamBlock,
   shouldSuppressDeterministicApprovalOutput,
 } from "./embedded-agent-subscribe.handlers.messages.stream.js";
-import { emitToolActivityEvent } from "./embedded-agent-subscribe.handlers.tools.start.js";
 import type {
   EmbeddedAgentSubscribeContext,
   EmbeddedAgentSubscribeState,
@@ -71,23 +68,6 @@ export function handleMessageUpdate(
   }
 
   ctx.noteLastAssistant(msg);
-  if (evt.assistantMessageEvent?.type === "provider_tool_activity") {
-    if (!ctx.params.suppressLiveStreamOutput) {
-      const { toolName, toolCallId, status } = evt.assistantMessageEvent;
-      ctx.flushAssistantStream();
-      emitToolActivityEvent(ctx, {
-        stream: "item",
-        data: projectAgentToolActivity({
-          name: toolName,
-          toolCallId,
-          status,
-          phase: status === "running" ? "start" : "result",
-          hideFromChannelProgress: readAutomationDisplayState(ctx.params.runId) !== "ordinary",
-        }),
-      });
-    }
-    return undefined;
-  }
   const assistantRecord = asOptionalObjectRecord(evt.assistantMessageEvent);
   const evtType = assistantRecord?.type;
   const textDelta = evtType === "text_delta";

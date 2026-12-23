@@ -11,13 +11,13 @@ import type {
 import type {
   AssistantHistoryMessage,
   AssistantMessage,
-  AssistantMessageEvent,
   Context,
   Model,
   ProviderReplayState,
 } from "@openclaw/llm-core";
 import { safeParseJson, safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { ProviderToolActivity } from "../provider-options.js";
 import { addWebCitationLink } from "../providers/web-citation-link.js";
 import { shortHash } from "../utils/hash.js";
 import { resolveAnthropicMessagesUrl } from "./anthropic-endpoint.js";
@@ -375,10 +375,7 @@ export function createHostedWebCollector(options: {
   admitted: ReadonlySet<HostedWebTool>;
   history: MessageParam[];
   onNetworkResult?: (name: HostedWebTool) => void;
-  onFetchActivity: (
-    id: string,
-    status: Extract<AssistantMessageEvent, { type: "provider_tool_activity" }>["status"],
-  ) => void;
+  onFetchActivity: (id: string, status: ProviderToolActivity["status"]) => void;
 }) {
   const entries: Entry[] = [];
   const pending = new Map<number, { index: number; block: HostedBlock; json: string }>();

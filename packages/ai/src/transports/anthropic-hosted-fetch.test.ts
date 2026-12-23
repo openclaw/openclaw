@@ -1,6 +1,10 @@
 import type { Context } from "@openclaw/llm-core";
 import { expect, it, vi } from "vitest";
-import { providerToolResultObserver } from "../provider-options.js";
+import {
+  providerToolActivityObserver,
+  providerToolResultObserver,
+  type ProviderToolActivity,
+} from "../provider-options.js";
 import { sanitizeAnthropicSearchReplay } from "./anthropic-search-replay.js";
 import { createAnthropicMessagesTransportStreamFn } from "./anthropic-transport-stream.js";
 import {
@@ -50,17 +54,20 @@ async function request(
   sessionId = "session",
   observe = vi.fn(),
 ) {
+  const activity: ProviderToolActivity[] = [];
+  const options = providerToolResultObserver.set(
+    {
+      apiKey: "fixture",
+      sessionId,
+      onPayload: (payload: unknown) => Object.assign({}, payload, { tools: wireTools }),
+    },
+    observe,
+  );
+  providerToolActivityObserver.set(options, (e) => activity.push(e));
   const stream = await createAnthropicMessagesTransportStreamFn()(
     makeAnthropicTransportModel(),
     { messages },
-    providerToolResultObserver.set(
-      {
-        apiKey: "fixture",
-        sessionId,
-        onPayload: (payload: unknown) => Object.assign({}, payload, { tools: wireTools }),
-      },
-      observe,
-    ),
+    options,
   );
   const events = [];
   for await (const event of stream) {
@@ -70,6 +77,7 @@ async function request(
   return {
     message: await stream.result(),
     events,
+    activity,
     history: JSON.parse(typeof body === "string" ? body : new TextDecoder().decode(body)).messages,
   };
 }
@@ -97,11 +105,12 @@ it.each([html, pdf])(
       stop(2),
     ]);
     const observe = vi.fn();
-    const { message, events } = await request([question], tools, "session", observe);
+    const { message, events, activity } = await request([question], tools, "session", observe);
     const visible = { type: "text", text: text.text + "\n\n[Article](" + url + ")" };
     expect(message.content).toEqual([visible]);
     expect(events.some((e) => e.type.startsWith("toolcall"))).toBe(false);
-    expect(events.filter((e) => e.type === "provider_tool_activity")).toEqual(
+    expect(events.map((event) => event.type)).not.toContain("provider_tool_activity");
+    expect(activity).toEqual(
       ["running", "completed"].map((status) => ({
         type: "provider_tool_activity",
         toolName: "web_fetch",
@@ -129,11 +138,8 @@ it.each(["url_not_allowed", "url_not_accessible", "max_uses_exceeded"])(
     };
     respond([start(0, use), stop(0), start(1, failed), stop(1), start(2, text), stop(2)]);
     const observe = vi.fn();
-    const { message, events } = await request([question], tools, "session", observe);
-    expect(events.filter((e) => e.type === "provider_tool_activity").map((e) => e.status)).toEqual([
-      "running",
-      "failed",
-    ]);
+    const { message, activity } = await request([question], tools, "session", observe);
+    expect(activity.map((e) => e.status)).toEqual(["running", "failed"]);
     expect(observe).not.toHaveBeenCalled();
     expect((await request([question, message, question])).history[1].content).toEqual([
       use,
@@ -172,8 +178,8 @@ it("bounds PDF replay at collection time without truncating the base64 into an i
 it("ignores unadmitted fetch events on a search-only turn", async () => {
   respond([start(0, use), stop(0), start(1, result(html)), stop(1), start(2, text), stop(2)]);
   const observe = vi.fn();
-  const { message, events } = await request([question], search, "session", observe);
-  expect(events.some((e) => e.type === "provider_tool_activity")).toBe(false);
+  const { message, activity } = await request([question], search, "session", observe);
+  expect(activity).toEqual([]);
   expect(message.content).toEqual([text]);
   expect(message.providerReplay).toBeUndefined();
   expect(observe).not.toHaveBeenCalled();
@@ -185,11 +191,9 @@ it("matches a paused server use to the result in a later request", async () => {
   expect(paused.endTurn).toBe(false);
   respond([start(0, result(html)), stop(0), start(1, text), stop(1)]);
   const observe = vi.fn();
-  const { events, history } = await request([question, paused], tools, "session", observe);
+  const { activity, history } = await request([question, paused], tools, "session", observe);
   expect(history[1].content).toEqual([use]);
-  expect(events.filter((e) => e.type === "provider_tool_activity").map((e) => e.status)).toEqual([
-    "completed",
-  ]);
+  expect(activity.map((e) => e.status)).toEqual(["completed"]);
   expect(observe).toHaveBeenCalledExactlyOnceWith({
     toolName: "web_fetch",
     resultContentSource: "network",

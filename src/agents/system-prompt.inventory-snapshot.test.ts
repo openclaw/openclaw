@@ -153,6 +153,7 @@ describe("system prompt inventory snapshots", () => {
     { hostedWebFetch: true, toolNames: ["web_fetch"], shown: true },
     { hostedWebFetch: false, toolNames: ["web_search", "web_fetch"], shown: false },
     { hostedWebFetch: true, toolNames: [], shown: false },
+    { hostedWebFetch: true, toolNames: ["web_fetch", "openclaw_web_fetch"], shown: false },
   ])(
     "only names the wire alias on hosted fetch turns (%j)",
     ({ hostedWebFetch, toolNames, shown }) => {

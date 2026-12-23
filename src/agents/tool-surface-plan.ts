@@ -167,6 +167,7 @@ export function applyAgentToolSurfaceCatalog({
     ? ["message", "ask_user"]
     : ["message", "ask_user", "progress_card"];
   if (
+    !catalogParams.tools.some((tool) => tool.name === "openclaw_web_fetch") &&
     catalogParams.tools.some(
       (tool) => tool.name === "web_fetch" && isAgentToolExecutionAvailable(tool),
     ) &&

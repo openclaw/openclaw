@@ -1,4 +1,8 @@
-import { providerToolResultObserver, reasoningTagTextPolicy } from "../provider-options.js";
+import {
+  providerToolActivityObserver,
+  providerToolResultObserver,
+  reasoningTagTextPolicy,
+} from "../provider-options.js";
 import {
   PROVIDER_CONTEXT_HANDOFF,
   PROVIDER_DEFERRED_TOOL_NAMES,
@@ -57,6 +61,7 @@ export function buildBaseOptions(
     metadata: options?.metadata,
   };
   providerToolResultObserver.copy(options, baseOptions);
+  providerToolActivityObserver.set(baseOptions, providerToolActivityObserver.get(options));
   reasoningTagTextPolicy.copy(options, baseOptions);
   responsesServiceTierObserver.copy(options, baseOptions);
   modelRequestBodyState(baseOptions, options);

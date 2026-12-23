@@ -1,4 +1,8 @@
-import { prepareSystemPrompt, providerToolResultObserver } from "@openclaw/ai/internal/shared";
+import {
+  prepareSystemPrompt,
+  providerToolActivityObserver,
+  providerToolResultObserver,
+} from "@openclaw/ai/internal/shared";
 import type {
   ImageContent,
   Message,
@@ -496,6 +500,7 @@ export class Agent {
         this.followUpQueue.consumeCancellation(message),
     };
     providerToolResultObserver.copy(this, config);
+    providerToolActivityObserver.set(config, providerToolActivityObserver.get(this));
     const beforeRequest = getInternalBeforeRequest(this);
     if (beforeRequest) {
       setInternalBeforeRequest(config, async (signal) => {

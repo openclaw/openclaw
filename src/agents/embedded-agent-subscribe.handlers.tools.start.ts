@@ -1,3 +1,7 @@
+import {
+  providerToolActivityObserver,
+  type ProviderToolActivity,
+} from "@openclaw/ai/internal/shared";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import {
@@ -17,6 +21,7 @@ import { isDeliverableMessageChannel } from "../utils/message-channel-normalize.
 import { sanitizeForConsole } from "./console-sanitize.js";
 import { runBestEffortCallback } from "./embedded-agent-subscribe.callback.js";
 import type {
+  EmbeddedAgentSubscribeContext,
   ToolCallSummary,
   ToolHandlerContext,
 } from "./embedded-agent-subscribe.handlers.types.js";
@@ -154,6 +159,36 @@ export function emitToolActivityEvent(ctx: ToolHandlerContext, event: ActivityWi
     ...event,
   });
   emitAgentEventCallbackBestEffort(ctx, { stream: event.stream, data: event.data });
+}
+
+export function subscribeProviderToolActivity(ctx: EmbeddedAgentSubscribeContext): () => void {
+  const agent = ctx.params.session.agent;
+  if (!agent || ctx.params.suppressLiveStreamOutput) {
+    return () => {};
+  }
+  const previous = providerToolActivityObserver.get(agent);
+  const observe = ({ toolName, toolCallId, status }: ProviderToolActivity) => {
+    if (ctx.state.unsubscribed) {
+      return;
+    }
+    ctx.flushAssistantStream();
+    emitToolActivityEvent(ctx, {
+      stream: "item",
+      data: projectAgentToolActivity({
+        name: toolName,
+        toolCallId,
+        status,
+        phase: status === "running" ? "start" : "result",
+        hideFromChannelProgress: readAutomationDisplayState(ctx.params.runId) !== "ordinary",
+      }),
+    });
+  };
+  providerToolActivityObserver.set(agent, observe);
+  return () => {
+    if (providerToolActivityObserver.get(agent) === observe) {
+      providerToolActivityObserver.set(agent, previous);
+    }
+  };
 }
 
 export function finalizeToolActivity(ctx: ToolHandlerContext): void {

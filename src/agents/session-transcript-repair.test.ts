@@ -403,7 +403,7 @@ describe("sanitizeToolCallInputs legacy block filtering", () => {
 });
 
 describe("sanitizeToolCallInputs allowed-name filtering", () => {
-  it("repairs the historical Anthropic wire alias and its paired result to the canonical tool", () => {
+  it("preserves pre-upgrade plugin fetch calls and their paired results after the tool is removed", () => {
     const alias = "openclaw_web_fetch";
     const messages = castAgentMessages([
       {
@@ -415,8 +415,8 @@ describe("sanitizeToolCallInputs allowed-name filtering", () => {
     ]);
     const normalized = sanitizeToolCallInputs(messages, { allowedToolNames: ["read"] });
     expect(sanitizeToolUseResultPairing(normalized)).toMatchObject([
-      { content: [{ name: "web_fetch" }] },
-      { toolName: "web_fetch" },
+      { content: [{ name: alias }] },
+      { toolName: alias },
     ]);
   });
   it.each([false, true])("preserves completed removed tools (signed thinking: %s)", (signed) => {

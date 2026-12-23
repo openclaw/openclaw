@@ -5,10 +5,6 @@ import {
   sanitizeInlineImageDataUrlForStorage,
 } from "@openclaw/media-core/inline-image-data-url";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
-import {
-  ANTHROPIC_CLIENT_FETCH_NAME,
-  isAnthropicFetchHistoryRoute,
-} from "../../packages/ai/src/providers/anthropic-hosted-fetch.js";
 import { cloneTranscriptEnvelope } from "../config/sessions/transcript-json.js";
 import type { AgentMessage } from "./runtime/index.js";
 
@@ -405,15 +401,6 @@ function sanitizeTranscriptStructuredValue(
       continue;
     }
     let sanitizedField: unknown;
-    if (
-      location === "assistant-content-block" &&
-      source.type === "toolCall" &&
-      key === "name" &&
-      item === ANTHROPIC_CLIENT_FETCH_NAME &&
-      isAnthropicFetchHistoryRoute(currentAssistantRoute)
-    ) {
-      sanitizedField = "web_fetch";
-    }
     if (
       location === "assistant-content-block" &&
       (isOpenAIResponsesRoute(currentAssistantRoute) ||

@@ -7,7 +7,12 @@ import {
   readStringField,
 } from "@openclaw/normalization-core/record-coerce";
 import { calculateCost } from "../model-utils.js";
-import { providerToolResultObserver, type AnthropicOptions } from "../provider-options.js";
+import {
+  providerToolActivityObserver,
+  providerToolResultObserver,
+  type ProviderToolActivity,
+  type AnthropicOptions,
+} from "../provider-options.js";
 import { ANTHROPIC_HOSTED_FETCH_TYPE } from "../providers/anthropic-hosted-fetch.js";
 import {
   usesClaudeStreamingRefusalContract,
@@ -138,8 +143,18 @@ export async function runAnthropicStreamLifecycle(params: {
 }): Promise<void> {
   const { model, stream, options, profile } = params;
   const output = createAssistantOutput(model, "anthropic-messages");
+  const activity = providerToolActivityObserver.get(options);
+  const sink = {
+    push(event: AssistantMessageEvent | ProviderToolActivity) {
+      if (event.type === "provider_tool_activity") {
+        activity?.(event);
+      } else {
+        stream.push(event);
+      }
+    },
+  };
   const refusalBuffer = usesClaudeStreamingRefusalContract(model)
-    ? createDeferredEventBuffer<AssistantMessageEvent>(stream)
+    ? createDeferredEventBuffer(sink)
     : undefined;
   let sentMessages = 0;
   try {
@@ -253,7 +268,7 @@ export async function runAnthropicStreamLifecycle(params: {
       const toolProjection = built.toolProjection;
       type AnthropicStreamBlock = (typeof output.content)[number];
       const managed = profile === "transport";
-      const eventSink = refusalBuffer ?? stream;
+      const eventSink = refusalBuffer ?? sink;
       let costModel = billingModel;
       const applyServingModelCost = (servingModelId: string | null) => {
         costModel = {

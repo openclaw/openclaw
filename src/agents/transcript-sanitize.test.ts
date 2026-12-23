@@ -33,15 +33,13 @@ const toolCall = (command = "API_TOKEN=sk-abcdef1234567890xyz") => ({
   arguments: { command },
 });
 
-it("canonicalizes the Anthropic fetch alias without rewriting unrelated routes or arguments", () => {
+it("preserves an installed plugin fetch tool on Anthropic and other stored routes", () => {
   const block = {
     ...toolCall(),
     name: "openclaw_web_fetch",
     arguments: { url: "openclaw_web_fetch" },
   };
-  expect(sanitizeAssistant([block], anthropicRoute)).toHaveProperty("content", [
-    { ...block, name: "web_fetch" },
-  ]);
+  expect(sanitizeAssistant([block], anthropicRoute)).toHaveProperty("content", [block]);
   expect(sanitizeAssistant([block])).toHaveProperty("content", [block]);
 });
 

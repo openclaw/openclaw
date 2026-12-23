@@ -469,13 +469,6 @@ export interface Context {
 
 export type AssistantMessageEvent =
   | { type: "start"; partial: AssistantMessage }
-  | {
-      type: "provider_tool_activity";
-      partial?: never;
-      toolName: "web_fetch";
-      toolCallId: string;
-      status: "running" | "completed" | "failed";
-    }
   | { type: "text_start"; contentIndex: number; partial: AssistantMessage }
   | { type: "text_delta"; contentIndex: number; delta: string; partial?: AssistantMessage }
   | { type: "text_end"; contentIndex: number; content: string; partial: AssistantMessage }

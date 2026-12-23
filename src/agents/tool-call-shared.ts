@@ -12,51 +12,12 @@ import {
   collectToolPairingMessageFact,
   makeMissingToolResult,
 } from "../../packages/agent-core/src/harness/session/tool-result-pairing.js";
-import {
-  ANTHROPIC_CLIENT_FETCH_NAME,
-  isAnthropicFetchHistoryRoute,
-} from "../../packages/ai/src/providers/anthropic-hosted-fetch.js";
 import { normalizeLowercaseStringSet } from "../shared/normalized-string-set.js";
 import { collectToolCallIds, isContractToolCallBlock } from "../shared/tool-block-contract.js";
 import { isThinkingLikeBlock } from "./thinking-block.js";
 
 const TOOL_CALL_NAME_MAX_CHARS = 64;
 const TOOL_CALL_NAME_RE = /^[A-Za-z0-9_:.-]+$/;
-
-function normalizeStoredFetchCalls(message: AgentMessage): AgentMessage {
-  if (
-    message?.role !== "assistant" ||
-    !isAnthropicFetchHistoryRoute(message) ||
-    !Array.isArray(message.content)
-  ) {
-    return message;
-  }
-  const hasAlias = message.content.some(
-    (block) => block?.type === "toolCall" && block.name === ANTHROPIC_CLIENT_FETCH_NAME,
-  );
-  return hasAlias
-    ? {
-        ...message,
-        content: message.content.map((block) =>
-          block?.type === "toolCall" && block.name === ANTHROPIC_CLIENT_FETCH_NAME
-            ? { ...block, name: "web_fetch" }
-            : block,
-        ),
-      }
-    : message;
-}
-
-export function normalizeStoredFetchHistory(messages: AgentMessage[]): AgentMessage[] {
-  let out: AgentMessage[] | undefined;
-  for (const [index, message] of messages.entries()) {
-    const normalized = normalizeStoredFetchCalls(message);
-    if (normalized !== message) {
-      out ??= messages.slice();
-      out[index] = normalized;
-    }
-  }
-  return out ?? messages;
-}
 
 export function normalizeAllowedToolNames(allowedToolNames?: Iterable<string>): Set<string> | null {
   if (!allowedToolNames) {

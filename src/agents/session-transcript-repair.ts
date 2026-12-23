@@ -10,13 +10,11 @@ import {
   extractToolCallsFromAssistant,
   isToolUseResultPairingCanonical,
 } from "../../packages/agent-core/src/harness/session/tool-result-pairing.js";
-import { ANTHROPIC_CLIENT_FETCH_NAME } from "../../packages/ai/src/providers/anthropic-hosted-fetch.js";
 import {
   agentMessageToolReplayAdapter,
   createCompletedToolCallPredicateWithAdapter,
   isAllowedToolCallName,
   normalizeAllowedToolNames,
-  normalizeStoredFetchHistory,
   replayToolResultIds,
   type ReplayToolResultUpdate,
   type ToolReplayAdapter,
@@ -249,11 +247,7 @@ export function sanitizeToolCallInputs(
   messages: AgentMessage[],
   options?: ToolCallInputRepairOptions,
 ): AgentMessage[] {
-  return sanitizeToolCallInputsWithAdapter(
-    normalizeStoredFetchHistory(messages),
-    agentMessageToolReplayAdapter,
-    options,
-  );
+  return sanitizeToolCallInputsWithAdapter(messages, agentMessageToolReplayAdapter, options);
 }
 
 function sanitizeToolUseResultPairingWithAdapter<Message, Block>(
@@ -313,11 +307,9 @@ function repairToolUseResultPairingWithAdapter<Message, Block>(
     }
     if (normalizeName) {
       const toolName =
-        name === "web_fetch" && facts.name === ANTHROPIC_CLIENT_FETCH_NAME
-          ? name
-          : (normalizeOptionalString(facts.name) ??
-            normalizeOptionalString(name) ??
-            (typeof facts.name === "string" ? "unknown" : undefined));
+        normalizeOptionalString(facts.name) ??
+        normalizeOptionalString(name) ??
+        (typeof facts.name === "string" ? "unknown" : undefined);
       if (toolName && toolName !== facts.name) {
         update.toolName = toolName;
       }

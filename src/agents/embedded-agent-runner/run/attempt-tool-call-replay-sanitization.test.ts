@@ -318,7 +318,7 @@ describe("wrapStreamFnSanitizeMalformedToolCalls", () => {
       api: "anthropic-messages",
       provider: "anthropic",
       name: "openclaw_web_fetch",
-      canonical: "web_fetch",
+      canonical: "openclaw_web_fetch",
     },
   ])(
     "preserves completed removed-tool history without advertising it to $api",

@@ -53,58 +53,84 @@ function request(index = -1) {
   return JSON.parse(typeof body === "string" ? body : new TextDecoder().decode(body));
 }
 
-it("runs the wire alias through the canonical handler and hooks, and projects its history for the next turn", async () => {
-  let hosted = true;
-  const fetch = vi.fn(async () => ({
-    content: [{ type: "text" as const, text: "fixture" }],
-    details: {},
-  }));
-  fixture.guardedFetchMock.mockResolvedValueOnce(
-    createSseResponse([
-      anthropicMessageStart({ id: "msg_fetch" }),
-      anthropicContentBlockStart(0, {
-        type: "tool_use",
-        name: alias.name,
-        id: "toolu_local",
-        input: { url: "https://example.org" },
-      }),
-      { type: "content_block_stop", index: 0 },
-      anthropicMessageDelta({ stop_reason: "tool_use" }),
-      { type: "message_stop" },
-    ]),
-  );
-  const hooks: string[] = [];
-  const transport = createAnthropicHostedWebFetchWrapper(
-    createAnthropicMessagesTransportStreamFn(),
-    () => hosted,
-  );
-  const agent = new Agent({
-    initialState: { model, tools: [{ ...local, label: "Fetch", execute: fetch }] },
-    getApiKey: () => "fixture",
-    streamFn: wrapStreamFnSanitizeMalformedToolCalls(transport, new Set(["web_fetch"])),
-    beforeToolCall: async ({ toolCall }) => {
-      hooks.push("before:" + toolCall.name);
-    },
-    afterToolCall: async ({ toolCall }) => {
-      hooks.push("after:" + toolCall.name);
-    },
-  });
-  await agent.prompt(question.content);
-  expect(fetch).toHaveBeenCalledOnce();
-  expect(hooks).toEqual(["before:web_fetch", "after:web_fetch"]);
-  expect(request(0).tools).toMatchObject([alias, server]);
-  expect(agent.state.messages.map(sanitizeTranscriptMessage)).toMatchObject([
-    { role: "user" },
-    { role: "assistant", content: [{ type: "toolCall", name: "web_fetch" }] },
-    { role: "toolResult", toolName: "web_fetch" },
-    { role: "assistant" },
-  ]);
-  expect(request().messages[1].content).toMatchObject([{ type: "tool_use", name: alias.name }]);
-  hosted = false;
-  await agent.prompt("Follow up");
-  expect(request().tools).toMatchObject([{ name: "web_fetch", description: local.description }]);
-  expect(request().messages[1].content).toMatchObject([{ type: "tool_use", name: "web_fetch" }]);
-});
+it.each([false, true])(
+  "dispatches and preserves fetch identity across turns (installed alias tool: %s)",
+  async (installed) => {
+    let hosted = true;
+    const fetch = vi.fn(async () => ({
+      content: [{ type: "text" as const, text: "fixture" }],
+      details: {},
+    }));
+    fixture.guardedFetchMock.mockResolvedValueOnce(
+      createSseResponse([
+        anthropicMessageStart({ id: "msg_fetch" }),
+        anthropicContentBlockStart(0, {
+          type: "tool_use",
+          name: alias.name,
+          id: "toolu_local",
+          input: { url: "https://example.org" },
+        }),
+        { type: "content_block_stop", index: 0 },
+        anthropicMessageDelta({ stop_reason: "tool_use" }),
+        { type: "message_stop" },
+      ]),
+    );
+    const plugin = vi.fn(async () => ({
+      content: [{ type: "text" as const, text: "plugin" }],
+      details: {},
+    }));
+    const pluginTool = {
+      ...local,
+      name: alias.name,
+      label: "Plugin",
+      description: "Installed plugin tool",
+      execute: plugin,
+    };
+    const expectedName = installed ? alias.name : local.name;
+    const expectedLocalTools = [
+      ...(installed ? [{ name: alias.name, description: pluginTool.description }] : []),
+      { name: local.name, description: local.description },
+    ];
+    const hooks: string[] = [];
+    const transport = createAnthropicHostedWebFetchWrapper(
+      createAnthropicMessagesTransportStreamFn(),
+      () => hosted,
+    );
+    const agent = new Agent({
+      initialState: {
+        model,
+        tools: [{ ...local, label: "Fetch", execute: fetch }, ...(installed ? [pluginTool] : [])],
+      },
+      getApiKey: () => "fixture",
+      streamFn: wrapStreamFnSanitizeMalformedToolCalls(
+        transport,
+        new Set([local.name, ...(installed ? [alias.name] : [])]),
+      ),
+      beforeToolCall: async ({ toolCall }) => {
+        hooks.push("before:" + toolCall.name);
+      },
+      afterToolCall: async ({ toolCall }) => {
+        hooks.push("after:" + toolCall.name);
+      },
+    });
+    await agent.prompt(question.content);
+    expect(fetch).toHaveBeenCalledTimes(installed ? 0 : 1);
+    expect(plugin).toHaveBeenCalledTimes(installed ? 1 : 0);
+    expect(hooks).toEqual(["before:" + expectedName, "after:" + expectedName]);
+    expect(request(0).tools).toMatchObject(installed ? expectedLocalTools : [alias, server]);
+    expect(agent.state.messages.map(sanitizeTranscriptMessage)).toMatchObject([
+      { role: "user" },
+      { role: "assistant", content: [{ type: "toolCall", name: expectedName }] },
+      { role: "toolResult", toolName: expectedName },
+      { role: "assistant" },
+    ]);
+    expect(request().messages[1].content).toMatchObject([{ type: "tool_use", name: alias.name }]);
+    hosted = false;
+    await agent.prompt("Follow up");
+    expect(request().tools).toMatchObject(expectedLocalTools);
+    expect(request().messages[1].content).toMatchObject([{ type: "tool_use", name: expectedName }]);
+  },
+);
 
 it.each([
   { kind: "hook", name: "web_fetch", hosted: false },
