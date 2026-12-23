@@ -269,25 +269,49 @@ describe("memory index", () => {
   });
 
   it("keeps the native keyword contribution in hybrid search", async () => {
+    const embeddings = await import("./embeddings.js");
+    const createProvider = embeddings.createEmbeddingProvider;
+    using _provider = vi
+      .spyOn(embeddings, "createEmbeddingProvider")
+      .mockImplementation(async (...args) => {
+        const result = await createProvider(...args);
+        if (result.provider) {
+          result.provider.embedBatch = async (inputs) =>
+            inputs.map((input) =>
+              (typeof input === "string" ? input : input.text).trim() === "Support ticket number 9."
+                ? [0.49, Math.sqrt(1 - 0.49 ** 2), 0]
+                : [0, 1, 0],
+            );
+        }
+        return result;
+      });
+    await writeMemory("2026-01-12.md", "");
     await writeMemory(
       "answer.md",
-      "Support ticket number. alpha " +
-        "The team checks daily work and writes a clear summary before lunch. ".repeat(6),
+      "# Office printer\n\nThe office printer uses port number 9100 for direct network printing. " +
+        "Keep this setting in the device configuration when setting up another workstation. The " +
+        "printer sits on the shelf beside the filing cabinet. It is normally available during " +
+        "business hours. Before sending a large document, check the paper tray and make sure the " +
+        "correct paper size is selected. Use the ordinary office queue for everyday documents. If a " +
+        "page is misaligned, confirm the tray guides are snug and preview the layout before trying " +
+        "again. For maintenance, follow the manufacturer instructions and replace consumables when " +
+        "the display requests it. Record changes to the network setup in this note so the next " +
+        "person can find the working configuration.\n",
     );
-    await writeMemory("printer.md", "port number beta " + "other ".repeat(160));
-    for (let index = 0; index < 199; index++) {
-      await writeMemory(`draft-${index}.md`, "Support ticket number beta");
+    for (let index = 0; index < 200; index++) {
+      await writeMemory(
+        `note-${String(index).padStart(3, "0")}.md`,
+        `Support ticket number ${index}.\n`,
+      );
     }
     const manager = await syncedManager(
-      { provider: "openai", minScore: 0.35, ftsTokenizer: "trigram" },
+      { provider: "openai", minScore: 0.35, ftsTokenizer: "trigram", outputDimensionality: 3 },
       true,
     );
-    using query = vi
-      .spyOn(provider(manager), "embed")
-      .mockResolvedValue([0.49, 0, Math.sqrt(1 - 0.49 ** 2), 0]);
+    using query = vi.spyOn(provider(manager), "embed").mockResolvedValue([1, 0, 0]);
 
     const results = await manager.search("port number");
-    expect(results[0]?.path).toBe("memory/answer.md");
+    expect(results[0]?.path).toBe("memory/note-009.md");
     expect(results[0]?.score).toBeGreaterThanOrEqual(0.35);
     expect(results[0]?.textScore).toBeGreaterThan(0);
     expect(results[0]?.vectorScore).toBeCloseTo(0.49);
