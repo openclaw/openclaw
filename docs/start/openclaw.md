@@ -56,7 +56,7 @@ openclaw gateway --port 18789
 
 Message the assistant from your phone.
 
-To open the dashboard, run `openclaw dashboard`. If the dashboard asks for auth, run `openclaw gateway auth-token --show` in an interactive terminal on the Gateway host and paste the output into **Gateway secret**. If you use a password instead, enter the value of `gateway.auth.password` (or `OPENCLAW_GATEWAY_PASSWORD`) there. No token yet? Follow the [Dashboard](/web/dashboard) recovery steps.
+To open the dashboard, run `openclaw dashboard`. If the dashboard asks for a token, run `openclaw gateway auth-token --show` in an interactive terminal on the Gateway host and paste the output into **Gateway secret**. If it asks for a password, enter the value of `gateway.auth.password` (or `OPENCLAW_GATEWAY_PASSWORD`) there. If the dashboard asks for a token and none is configured yet, follow the [Dashboard](/web/dashboard) recovery steps.
 
 ## Give the agent a workspace (AGENTS)
 
