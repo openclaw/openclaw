@@ -162,9 +162,9 @@ describe("automation save editor ownership", () => {
     await expect(addCronJob(state, "self")).resolves.toEqual({ saved: true, jobId: stored.id });
     const notice = getCronFeedback(state, "cronNotice");
     expect(notice).toContain(
-      "fresh authenticated turn in the automation’s original session and account",
+      "recreate the automation from a fresh authenticated Codex turn using your account",
     );
-    expect(notice).toContain("recreate the automation from your account");
+    expect(notice).toContain("If the recorded session and account are still authorized for you");
   });
 
   it.each([true, false])("saves ordinary job policies enabled=%s", async (enabled) => {
