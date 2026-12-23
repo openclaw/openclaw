@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { actAsNodeParent } from "../test-utils/node-process.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
 import { runtimeProcessEntrypoints } from "./runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
@@ -189,8 +190,7 @@ describe("scoped SQLite read-only children", () => {
       `import fs from "node:fs";
 fs.writeFileSync(${JSON.stringify(observed)}, JSON.stringify(process.execArgv));`,
     );
-    const originalExecArgv = process.execArgv;
-    process.execArgv = [...originalExecArgv, "--no-concurrent-sparkplug"];
+    const restoreNodeParent = actAsNodeParent(["--no-concurrent-sparkplug"]);
     try {
       await withWorker(
         async (worker) => {
@@ -213,7 +213,7 @@ fs.writeFileSync(${JSON.stringify(observed)}, JSON.stringify(process.execArgv));
         }),
       );
     } finally {
-      process.execArgv = originalExecArgv;
+      restoreNodeParent();
     }
   });
 
