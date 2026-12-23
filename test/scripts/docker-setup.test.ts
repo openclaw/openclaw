@@ -808,6 +808,8 @@ describe("scripts/docker/setup.sh", () => {
     expect(gateway.ports).toContain(`\${OPENCLAW_GATEWAY_PORT:-18789}:${listenerPort}`);
     for (const name of ["openclaw-gateway", "openclaw-cli"] as const) {
       expect(services[name]).toMatchObject({ env_file: [{ path: ".env", required: false }] });
+      expect(services[name].environment).not.toHaveProperty("OPENCLAW_GATEWAY_BIND");
+      expect(services[name].environment).not.toHaveProperty("OPENCLAW_DOCKER_SETUP_GATEWAY_BIND");
       expect(
         services[name].volumes.filter(
           (value) =>
