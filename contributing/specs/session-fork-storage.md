@@ -157,6 +157,12 @@ A production reader must verify coverage in the requested snapshot without loadi
 
 **Recommendation: advance to storage design review, not production rollout.** Test direct ranges and a reader that walks ordered slices. Keep independent copies for unsupported cuts. The worker experiment establishes a reduction in storage work. It does not establish a V2 `sessions.create` latency or a speedup over the running product.
 
+### Owner-intent comparison rule
+
+Before the first owner-intent Gateway comparison, use the committed `session-fork-comparison.e2e.test.ts` workload with independently seeded V1 and V2 stores. Run a small smoke shape before the incident-sized 13,616-event history with a committed compaction checkpoint. Keep one first-process sample separate from at least five alternating warm samples per format. Do not claim cold disk caches. Exclude seeding and startup; record host load and source hashes.
+
+Measure fork RPC and first provider request separately, plus their combined elapsed time. Report median, nearest-rank p95 and spread. The target remains fork p95 below 250 ms and writer-transaction p95 below 50 ms; a first-request regression above 10% is not an accepted trade-off. A lower fork time alone is not success. Require identical effective prompt context and independent child writes, no inherited payload hydration or new inherited payload cells on the eligible path, and report native metadata rows, projection rows and copied search-text bytes separately. Search-index retokenization is remaining work even when it uses `INSERT ... SELECT` rather than JavaScript extraction. Preserve the independent-copy control and report unsupported shapes honestly.
+
 ### Current Gateway
 
 A network-disabled Linux container ran the real V1 Gateway built from the `faaa73590928` base, with a loopback provider and isolated test state. The synthetic parent held 13,616 messages (117,815,985 text bytes), a header and a committed compaction that retained the latest exchange. Exclude seeding and startup. Three successive last-completed Side Chats took 15.08, 15.85 and 16.59 seconds to create. From creation to the first provider request took another 2.69, 1.15 and 1.02 seconds. All three requests were 15,369 bytes, included the checkpoint and recent decision, and excluded the retired ledger. Median eight-message history, decision search and child purge times were 30.75 ms, 14.44 ms and 1.16 s. Three samples do not establish a p95.
@@ -228,13 +234,35 @@ The retained integration moves V2 detection and coverage into a read-only implem
 
 ### Mixed stores and archive recovery, 2026-12-22
 
-Eight [mixed-format cases](../../src/config/sessions/session-transcript-mixed-format.test.ts) cover V1-to-V2 and V2-to-V1 prepared forks within and across stores, an independent V2-to-V2 cross-store copy, rejected creation and retry, and replay of direct-worker V2-to-V1 forks. Reopening under the opposite creation policy left existing histories in their original format and independently writable. This tests policy selection at the creation API, not a live configuration rollout. The direct parent-fork worker still has no V2 destination option.
+Eight [mixed-format cases](../../src/config/sessions/session-transcript-mixed-format.test.ts) cover V1-to-V2 and V2-to-V1 prepared forks within and across stores, an independent V2-to-V2 cross-store copy, rejected creation and retry, and replay of direct-worker V2-to-V1 forks. Reopening under the opposite creation policy left existing histories in their original format and independently writable. This tests policy selection at the creation API, not a live configuration rollout. Additional [shared-fork checks](../../src/config/sessions/session-shared-fork.test.ts) cover all four direct-worker format pairings, replay after a policy reversal, entry-worker selection and an independently owned cross-store V2 destination.
 
 Cold preparation and archive-backed eviction both failed on V2 message rows before the archive readers used logical payloads. Cleanup now releases only the archived window's swept ranges. The cold marker keeps the verified archive authoritative during restore; the worker reconstructs private message cells before publishing hot history. The [lifecycle cases](../../src/config/sessions/session-transcript-v2-lifecycle.test.ts) verify reclamation, surviving-fork reads, append after restore, recovery after an interrupted batch and reopen, and visible failure followed by recovery when the archive is temporarily unavailable.
 
 Both [full-state backup and SQLite snapshot restore](../../src/snapshot/session-cold-storage-backup.test.ts) recovered a cold V2 parent and a divergent hot child with the original agent directory unavailable. Subsequent writes with matching event IDs remained independent. The 23 backup tests and 81 V1 cold-storage and eviction regressions passed. These checks used disposable stores and left the schema, reader floor and retention policy unchanged.
 
-Broader creation-policy coverage, compatibility floors, integrated performance comparisons, remaining boundary extractions and the landing sequence remain unfinished. The fork planner still hydrates inherited payloads; removing that work is deferred. Keep the creation setting off on live installations.
+Compatibility floors, broader rollout coverage, remaining boundary extractions and the landing sequence remain unfinished. The eligible same-store V2 owner-intent path now prepares branch metadata without materializing inherited message events for publication. Unsupported shapes retain the full planner and independent-copy path. Keep the creation setting off on live installations.
+
+### Owner-intent Gateway comparison, 2026-12-22
+
+**Exploratory result, not acceptance or rollout approval.** The runtime and workload were hash-pinned before execution, but the workload was not yet committed at launch. This does not fulfill the committed-workload comparison rule above. The [comparison](../../test/e2e/qa-lab/runtime/session-fork-comparison.e2e.test.ts) passed all five small-shape checks, then all 13 incident-shape checks without another runtime build. The isolated candidate was based on `dc7dcf2d22ae` plus uncommitted owner-intent changes.
+
+The network-disabled Linux container had eight CPUs and 24 GiB. Independently seeded V1 and V2 parents each contained 13,616 events, including 13,614 messages and a committed checkpoint: 117,798,697 text bytes and 121,473,081 canonical event bytes. Seeding and Gateway startup are excluded. One first-process sample per format is separate from five interleaved warm samples. Disk caches were uncontrolled. A during-run observation recorded host load averages of 4.25, 3.01 and 3.10 on 16 logical CPUs.
+
+| Warm elapsed time (ms)                     | V1 median / nearest-rank p95 | V2 median / nearest-rank p95 |
+| ------------------------------------------ | ---------------------------: | ---------------------------: |
+| Fork RPC                                   |        14,940.87 / 15,059.95 |          2,242.11 / 2,598.07 |
+| First child turn to first provider request |          1,086.21 / 1,532.87 |            759.58 / 1,392.70 |
+| Fork start to first provider request       |        16,060.47 / 16,473.84 |          3,001.75 / 3,990.82 |
+
+Warm fork ranges were 14,193.26–15,059.95 ms for V1 and 1,977.81–2,598.07 ms for V2. With five samples, nearest-rank p95 is the maximum, not a production-tail estimate. Median fork RPC improved 6.66 times and the combined interval improved 5.35 times. The 250 ms fork-p95 target is still missed. Writer hold was not measured.
+
+The first-process fork RPC measured 15,487.69 ms for V1 and 2,450.66 ms for V2. Its first-request leg measured 2,235.76 ms and 2,479.76 ms respectively: V2 was 10.9% slower in that single leg, despite a shorter combined interval. Do not infer absence of a cold-process regression from the warm medians.
+
+Every sample made one 15,428-byte provider request containing six messages and four tools. It preserved the exact checkpoint and retained exchange, excluded retired history, and kept child writes independent. The OpenAI adapter appends relocated Runtime data as a separate block on the first user message; comparing flattened text had incorrectly treated that metadata as inherited summary content. The corrected oracle requires the exact summary block, exactly one well-formed Runtime block with the configured child identities, and the exact retained user and assistant text.
+
+After shutdown, each V2 child had zero added inherited native-message payload bytes, versus 2,841,370 encoded bytes for each V1 child. The repetitive synthetic text compresses more than the observed production history; this is not a capacity estimate. Both formats still duplicated 117,798,697 inherited full-text bytes per child. Each child had 13,623 logical native rows, 13,622 active projection rows, 13,621 active fact rows and 13,616 full-text rows after its first turn. Sharing native payloads has not removed the linear projection and search-index work.
+
+Payload-hydration counts, writer hold, unrelated-writer latency, fragmented integrated histories and the 512 MiB integrated case remain unmeasured. Attribute the remaining owner transaction before changing index ownership. The fast path's snapshot-selection boundary also remains unresolved: ordinary parent progress must not become a new fork failure. Broader storage review and a capable-reader floor remain required before shipping.
 
 ## Decision log
 
