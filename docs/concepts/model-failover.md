@@ -265,7 +265,7 @@ A request that is too large looks like Groq's `413 ... on tokens per minute (TPM
 
 When a provider's safety classifier refuses a request, such as Anthropic `bio` or `cyber` or an OpenAI cyber-policy refusal with ChatGPT login, OpenClaw tries the next fallback in the same turn ([Anthropic's guidance](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback)). This works on the OpenClaw runtime. The fallback gets the [conversation history](#history-after-a-switch) and the refused request. If no model answers, the refusal ends the turn.
 
-If tools already finished, the fallback continues from their recorded results and does not run them again. Progress messages do not prevent this. The turn ends instead if the final answer was already sent or a tool or background command is still running.
+If tools that change something already finished, the fallback continues from their recorded results and does not run them again. Read-only tools may run again. Progress messages do not prevent this. The turn ends instead if the final answer was already sent, a tool or background command is still running, or a Code Mode program paused during the turn.
 
 These always end the turn:
 

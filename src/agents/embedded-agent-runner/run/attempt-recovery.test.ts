@@ -1049,6 +1049,10 @@ describe("recoverEmbeddedRunAttempt", () => {
       ...settledEffectsCoveringReply,
       ["the category ends the turn", refusalOf("reasoning_extraction")],
       ["Code Mode work is paused", { codeModeSuspended: true }],
+      [
+        "Code Mode work paused before the latest tools",
+        { codeModeSuspended: "before_latest_batch" },
+      ],
       ["no finished tools", { noTools: true }],
       ["this is the final fallback candidate", { isFinalFallbackAttempt: true }],
       ["no model fallback is configured", { fallbackConfigured: false }],

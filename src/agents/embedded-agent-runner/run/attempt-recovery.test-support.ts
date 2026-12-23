@@ -81,7 +81,7 @@ export type TransportDropScenario = {
   diagnostics?: AssistantMessage["diagnostics"];
   activeCount?: number;
   asyncStarted?: boolean;
-  codeModeSuspended?: boolean;
+  codeModeSuspended?: boolean | "before_latest_batch";
   didSendDeterministicApprovalPrompt?: boolean;
   failedToolCallId?: string;
   missingToolResult?: boolean;
@@ -293,14 +293,19 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
     toolMediaUrls: scenario.toolMediaUrls,
     sourceReplyDelivered: scenario.sourceReplyDelivered,
     messagesSnapshot,
-    toolMetas: toolCalls.map((toolCallId) => ({
-      toolCallId,
-      toolName,
-      replaySafe: toolName === "read",
-      asyncStarted: scenario.asyncStarted || undefined,
-      terminate: scenario.terminate || undefined,
-      codeModeSuspended: scenario.codeModeSuspended || undefined,
-    })) as never,
+    toolMetas: [
+      ...(scenario.codeModeSuspended === "before_latest_batch"
+        ? [{ toolCallId: "call_0", toolName, codeModeSuspended: true }]
+        : []),
+      ...toolCalls.map((toolCallId) => ({
+        toolCallId,
+        toolName,
+        replaySafe: toolName === "read",
+        asyncStarted: scenario.asyncStarted || undefined,
+        terminate: scenario.terminate || undefined,
+        codeModeSuspended: scenario.codeModeSuspended === true || undefined,
+      })),
+    ] as never,
     lastAssistant: erroredAssistant,
     currentAttemptAssistant: erroredAssistant,
     currentAttemptCompletedAssistant: scenario.completedAssistant,
