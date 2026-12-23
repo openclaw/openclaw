@@ -141,7 +141,7 @@ it.for(["before follow-up", "during follow-up", "after background exit", "after 
           },
         });
       }
-      const { resume } = spyOnResumeSources("restart-commands");
+      using resume = spyOnResumeSources("restart-commands").resume;
       const boot = () =>
         resumeMarkedSessions({
           context: createContext([], () => cfg),
@@ -160,6 +160,9 @@ it.for(["before follow-up", "during follow-up", "after background exit", "after 
           { content: [{ text: expect.stringContaining("background command") }] },
         ]);
       }
+      expect(loadExactSessionEntry(target)?.entry?.resumeAfterRestart).toBeUndefined();
+      await boot();
+      expect(await loadSessionTranscriptEvents(target)).toEqual(events);
       if (sourceRunId === "current") {
         expect(resume).toHaveBeenCalledExactlyOnceWith(
           expect.stringContaining("A shell command has no saved terminal result"),
@@ -169,9 +172,6 @@ it.for(["before follow-up", "during follow-up", "after background exit", "after 
         expect(resume).not.toHaveBeenCalled();
         expect(loadExactSessionEntry(target)?.entry?.pendingShellCalls).toBeUndefined();
       }
-      expect(loadExactSessionEntry(target)?.entry?.resumeAfterRestart).toBeUndefined();
-      await boot();
-      expect(await loadSessionTranscriptEvents(target)).toEqual(events);
     }),
 );
 
