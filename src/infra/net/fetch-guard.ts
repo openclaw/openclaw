@@ -59,6 +59,7 @@ export type GuardedFetchOptions = {
   outboundHttpFamily?: OutboundHttpFamily;
   fetchImpl?: FetchLike;
   beforeRequest?: () => void | undefined;
+  onRequest?: (url: string) => void;
   onResponse?: (status: number) => void;
   init?: RequestInit;
   originBoundHeaderNames?: readonly string[];
@@ -654,6 +655,7 @@ async function fetchWithSsrFGuardInternal(
             throw new TypeError("beforeRequest must be synchronous.");
           }
           assertCurrent?.();
+          params.onRequest?.(currentUrl);
           initiated = true;
           return withOutboundHttpFamily(params.outboundHttpFamily, () =>
             shouldUseRuntimeFetch

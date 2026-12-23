@@ -833,6 +833,39 @@ describe("web_fetch SSRF protection", () => {
     expect(lookupMock).toHaveBeenCalledOnce();
   });
 
+  it.each([0, 1])(
+    "recovers a public transport failure only after an allowed redirect (limit %i)",
+    async (maxRedirects) => {
+      const fetch = installMockFetch(async (input) => {
+        if (resolveRequestUrl(input) === "https://example.com/public-redirect") {
+          return new Response(null, {
+            status: 302,
+            headers: { location: "https://docs.example.test/article" },
+          });
+        }
+        throw new Error("Public upstream connection closed");
+      });
+      const provider = vi.fn(async () => ({ text: "Readable public article" }));
+      mockProvider(provider);
+      const result = fetchPage("public-redirect", { maxRedirects });
+      if (maxRedirects === 0) {
+        await expect(result).rejects.toThrow("Too many redirects");
+        expect(fetch).toHaveBeenCalledOnce();
+        expect(provider).not.toHaveBeenCalled();
+      } else {
+        expect((await result).details).toMatchObject({
+          extractor: "test-fetch",
+          text: expect.stringContaining("Readable public article"),
+        });
+        expect(fetch).toHaveBeenCalledTimes(2);
+        expect(provider).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ url: "https://example.com/public-redirect" }),
+          expect.anything(),
+        );
+      }
+    },
+  );
+
   it.each(["application/pdf", "text/html"])(
     "keeps redirected %s on the direct-only host",
     async (contentType) => {

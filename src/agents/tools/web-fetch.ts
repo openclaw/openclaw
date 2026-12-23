@@ -608,6 +608,8 @@ export function createWebFetchTool(options?: {
             ssrfPolicy?.blockedHostnames?.length || ssrfPolicy?.hostnameAllowlist?.length;
           const resolveDns: LookupFn = lookupFn ?? lookup;
           const directAnswers = new Map<string, ReturnType<LookupFn>[]>();
+          const attemptedHosts = new Set<string>();
+          let attemptedCredentialedUrl = false;
           let receivedResponse = false;
           const directLookup: LookupFn | undefined = !domainPolicy
             ? (host, opts) => {
@@ -632,11 +634,13 @@ export function createWebFetchTool(options?: {
             const final = new URL(finalUrl);
             const hosts = new Set([
               ...directAnswers.keys(),
+              ...attemptedHosts,
               normalizeHostname(requested.hostname),
               normalizeHostname(final.hostname),
             ]);
             if (
               domainPolicy ||
+              attemptedCredentialedUrl ||
               requested.username ||
               requested.password ||
               final.username ||
@@ -761,6 +765,12 @@ export function createWebFetchTool(options?: {
               timeoutSeconds,
               signal,
               lookupFn: directLookup,
+              onRequest: (requestUrl) => {
+                const hop = new URL(requestUrl);
+                attemptedHosts.add(normalizeHostname(hop.hostname));
+                attemptedCredentialedUrl ||= Boolean(hop.username || hop.password);
+                receivedResponse = false;
+              },
               onResponse: () => {
                 receivedResponse = true;
               },
