@@ -276,6 +276,17 @@ describe("runCodexAppServerSideQuestion cache-parity fork", () => {
       requirements: { managedHooks: { UserPromptSubmit: [{}] } },
       error: "cannot override managed hooks",
     },
+    {
+      layers: [
+        {
+          name: { type: "legacyManagedConfigTomlFromMdm" },
+          version: "1",
+          config: {},
+          disabledReason: null,
+        },
+      ],
+      error: "cannot override config layer legacyManagedConfigTomlFromMdm",
+    },
     // Only a policy conflict is a skip; a broken response or failed attestation stays a failure.
     {
       requirements: { featureRequirements: "broken" },
@@ -283,7 +294,7 @@ describe("runCodexAppServerSideQuestion cache-parity fork", () => {
       code: undefined,
     },
     { requirements: null, error: "MCP attestation", code: undefined },
-  ])("refuses a tool-free fork: $error", async ({ requirements, error, ...expected }) => {
+  ])("refuses a tool-free fork: $error", async ({ requirements, layers, error, ...expected }) => {
     using fixture = await createDeniedSideQuestion({}, { toolsAllow: [] });
     const { client } = fixture;
     recordThreadSettings(client, "parent-thread", { model: "gpt-5.5", config: {} });
@@ -296,21 +307,30 @@ describe("runCodexAppServerSideQuestion cache-parity fork", () => {
     client.request.mockImplementation(async (method, params) =>
       method === "configRequirements/read"
         ? { requirements }
-        : method === "mcpServerStatus/list"
-          ? { data: [{ name: "unexpected", tools: { unsafe: {} }, serverInfo: {} }] }
-          : baseRequest(method, params),
+        : method === "config/read" && layers
+          ? { config: {}, layers }
+          : method === "mcpServerStatus/list"
+            ? { data: [{ name: "unexpected", tools: { unsafe: {} }, serverInfo: {} }] }
+            : baseRequest(method, params),
     );
     const failure: unknown = await fixture.start().then(
       () => undefined,
       (reason: unknown) => reason,
     );
     expect(failure).toMatchObject({ message: expect.stringContaining(error) });
+    const skipped = !("code" in expected);
     expect((failure as { code?: string }).code).toBe(
-      "code" in expected ? expected.code : "SIDE_QUESTION_UNAVAILABLE",
+      skipped ? "SIDE_QUESTION_UNAVAILABLE" : undefined,
     );
+    // Advisor matches this opening to record a skipped review.
+    expect(
+      (failure as Error).message.startsWith(
+        "Codex-native /btw side-question mode is unavailable because the effective tool policy restricts Codex native tools for this session.",
+      ),
+    ).toBe(skipped);
     const methods = client.request.mock.calls.map(([method]) => method);
     expect(methods).not.toContain("turn/start");
-    if (requirements) {
+    if (requirements || layers) {
       expect(methods).not.toContain("thread/fork");
     }
   });

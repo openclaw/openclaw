@@ -113,6 +113,7 @@ import { cleanupCodexSideQuestion } from "./side-question-cleanup.js";
 import { buildCodexSideForkThreadConfig } from "./side-question-fork-config.js";
 import {
   acquireCodexSideQuestionClient,
+  CODEX_SIDE_QUESTION_TOOL_POLICY_REFUSAL,
   CodexSideQuestionFork,
   CodexSideQuestionUnavailableError,
   DENIED_DYNAMIC_TOOL_RESPONSE,
@@ -341,13 +342,10 @@ export async function runCodexAppServerSideQuestion(
       });
     }
     if (!nativeToolSurfaceEnabled && !denyToolCalls) {
-      throw new CodexSideQuestionUnavailableError(
-        "Codex-native /btw side-question mode is unavailable because the effective tool policy restricts Codex native tools for this session.",
-        {
-          userMessage:
-            "Codex can't answer side questions with this chat's tool settings. Ask in the chat instead.",
-        },
-      );
+      throw new CodexSideQuestionUnavailableError(CODEX_SIDE_QUESTION_TOOL_POLICY_REFUSAL, {
+        userMessage:
+          "Codex can't answer side questions with this chat's tool settings. Ask in the chat instead.",
+      });
     }
     const clientOptions = {
       assertCurrent: assertNativeCurrent,

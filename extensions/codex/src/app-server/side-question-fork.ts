@@ -132,6 +132,10 @@ export function registerCodexSideQuestionRelay(
   });
 }
 
+/** Advisor recognizes this wording and records a skipped review. */
+export const CODEX_SIDE_QUESTION_TOOL_POLICY_REFUSAL =
+  "Codex-native /btw side-question mode is unavailable because the effective tool policy restricts Codex native tools for this session.";
+
 /** A policy or setup refusal, which callers report as a skip instead of a failure. */
 export class CodexSideQuestionUnavailableError extends AgentHarnessPreflightError {
   override readonly code = "SIDE_QUESTION_UNAVAILABLE";
@@ -175,25 +179,31 @@ export class CodexSideQuestionFork {
     if (parentMcpServers !== undefined && !isJsonObject(parentMcpServers)) {
       throw new Error("Codex parent thread config has invalid mcp_servers");
     }
-    const inheritedMcpServerNames = await readCodexInheritedMcpServerNames(
-      this.client,
-      this.settings.thread.cwd ?? fallbackCwd,
-      signal,
-    );
-    await assertCodexManagedRequirementsDoNotOverrideToolPolicy(
-      this.client,
-      { restrictedToolSurface: true },
-      signal,
-    ).catch((error: unknown) => {
+    let inheritedMcpServerNames: string[];
+    try {
+      inheritedMcpServerNames = await readCodexInheritedMcpServerNames(
+        this.client,
+        this.settings.thread.cwd ?? fallbackCwd,
+        signal,
+      );
+      await assertCodexManagedRequirementsDoNotOverrideToolPolicy(
+        this.client,
+        { restrictedToolSurface: true },
+        signal,
+      );
+    } catch (error) {
       if (!(error instanceof CodexManagedPolicyConflictError)) {
         throw error;
       }
-      throw new CodexSideQuestionUnavailableError(error.message, {
-        cause: error,
-        userMessage:
-          "Codex can't answer side questions here because your administrator's settings require tools that side questions must turn off. Ask in the chat instead.",
-      });
-    });
+      throw new CodexSideQuestionUnavailableError(
+        `${CODEX_SIDE_QUESTION_TOOL_POLICY_REFUSAL} ${error.message}`,
+        {
+          cause: error,
+          userMessage:
+            "Codex can't answer side questions here because your administrator's settings conflict with turning tools off. Ask in the chat instead.",
+        },
+      );
+    }
     const config = {
       ...mergeCodexThreadConfigs(
         parentConfig,
