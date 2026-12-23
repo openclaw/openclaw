@@ -60,6 +60,35 @@ describe("projectMemoryWikiImportInsight", () => {
 });
 
 describe("compiled import insights", () => {
+  it.each([
+    ["Notes", "openclaw:human", ""],
+    ["Related", "openclaw:wiki:related", "\n"],
+  ])("keeps transcript headings up to managed %s", async (heading, marker, gap) => {
+    const { config, page } = await createVault({
+      config: { render: { createBacklinks: false, createDashboards: false } },
+      initialize: true,
+    });
+    await page(
+      "sources/chat.md",
+      { pageType: "source", sourceType: "chatgpt-export", title: "Chat" },
+      [
+        "## Active Branch Transcript\n### User\nPlan?\n### Assistant\n## Migration Plan\n\nUse blue.",
+        `## Notes\nCheck first.\n## Related\nRoutes.\n### User\nReally?\n### Assistant\n${correction}`,
+        `## ${heading}\n${gap}<!-- ${marker}:start -->\n### Assistant\nYou're right.\n<!-- ${marker}:end -->`,
+      ].join("\n"),
+    );
+    await compileMemoryWikiVault(config);
+    const { importInsights } = await loadMemoryWikiCompiledDashboards(config);
+    expect(importInsights.clusters[0]?.items[0]).toMatchObject({
+      assistantOpener: "## Migration Plan",
+      summary: "## Migration Plan",
+      userMessageCount: 2,
+      assistantMessageCount: 2,
+      correctionSignals: [correction],
+      candidateSignals: [prefixed],
+    });
+  });
+
   it("clusters import digests with privacy filtering and Unicode-safe summaries", async () => {
     const { rootDir, config, page } = await createVault({
       config: { render: { createBacklinks: false, createDashboards: false } },

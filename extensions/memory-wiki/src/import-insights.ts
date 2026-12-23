@@ -8,7 +8,7 @@ import {
   MEMORY_WIKI_DASHBOARD_ITEM_LIMIT,
   type MemoryWikiImportInsightItem,
 } from "./compiled-cache.js";
-import type { WikiPageSummary } from "./markdown.js";
+import { HUMAN_START_MARKER, WIKI_RELATED_START_MARKER, type WikiPageSummary } from "./markdown.js";
 
 function normalizeStringArray(value: unknown): string[] {
   return filterStringEntries(value).filter((entry) => entry.trim().length > 0);
@@ -43,9 +43,22 @@ function extractHeadingSection(body: string, heading: string): string[] {
     return [];
   }
   const section: string[] = [];
-  for (const line of lines.slice(startIndex + 1)) {
+  for (let i = startIndex + 1; i < lines.length; i++) {
+    const line = lines[i];
     if (line.startsWith("## ")) {
-      break;
+      if (heading !== "Active Branch Transcript") {
+        break;
+      }
+      let next = i + 1;
+      while (lines[next]?.trim() === "") {
+        next++;
+      }
+      if (
+        (line.trimEnd() === "## Notes" && lines[next]?.trim() === HUMAN_START_MARKER) ||
+        (line.trimEnd() === "## Related" && lines[next]?.trim() === WIKI_RELATED_START_MARKER)
+      ) {
+        break;
+      }
     }
     section.push(line.trimEnd());
   }
