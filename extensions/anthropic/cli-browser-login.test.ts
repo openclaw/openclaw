@@ -63,7 +63,7 @@ describe.skipIf(process.platform === "win32")("private Claude Code browser login
   // The registered process owner is shared by all cases, unlike each fake Claude home.
   beforeAll(async () => {
     if (process.platform !== "linux") {
-      return;
+      return undefined;
     }
     const dir = await mkdtemp(path.join(tmpdir(), "claude-login-owner-"));
     await registerBundledLinuxProcessOwnerFixture(dir);
