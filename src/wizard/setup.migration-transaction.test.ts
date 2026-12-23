@@ -50,8 +50,16 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../plugins/migration-provider-runtime.js", () => ({
   withPluginMigrationProviders: async (
     _params: unknown,
-    run: (providers: MigrationProviderPlugin[]) => Promise<unknown>,
-  ) => await run(mocks.provider ? [mocks.provider] : []),
+    run: Parameters<
+      typeof import("../plugins/migration-provider-runtime.js").withPluginMigrationProviders
+    >[1],
+  ) =>
+    await run(
+      mocks.provider ? [mocks.provider] : [],
+      mocks.provider
+        ? [{ pluginId: "external-migration", origin: "global", provider: mocks.provider }]
+        : [],
+    ),
 }));
 
 vi.mock("./setup.inference-verification.js", () => ({
@@ -288,18 +296,21 @@ it("rejects deferred activation from providers without a retry-safe contract", a
   await fixture.unpromoted();
 });
 
-it("imports the detected source selected by an installed migration provider", async () => {
-  const detectedSource = path.join(fixture.root, "detected-memory.md");
-  await fs.writeFile(detectedSource, "memory from the detected source\n", "utf8");
-  const installed = fixture.install({ id: "custom-source" });
-  installed.detect = async () => ({ found: true, source: detectedSource });
+it.each(["custom-source", "claude"])(
+  "imports the detected source selected by installed provider %s",
+  async (id) => {
+    const detectedSource = path.join(fixture.root, "detected-memory.md");
+    await fs.writeFile(detectedSource, "memory from the detected source\n", "utf8");
+    const installed = fixture.install({ id });
+    installed.detect = async () => ({ found: true, source: detectedSource });
 
-  await fixture.run(undefined, { importFrom: "custom-source", importSource: undefined });
+    await fixture.run(undefined, { importFrom: id, importSource: undefined });
 
-  expect(await fixture.memory()).toBe("memory from the detected source\n");
-  expect(await fs.readFile(fixture.source, "utf8")).toBe("remember this\n");
-  await fixture.cleaned();
-});
+    expect(await fixture.memory()).toBe("memory from the detected source\n");
+    expect(await fs.readFile(fixture.source, "utf8")).toBe("remember this\n");
+    await fixture.cleaned();
+  },
+);
 
 it.each([true, false])(
   "verifies a pre-roster import without durable session admission (provider succeeds: %s)",

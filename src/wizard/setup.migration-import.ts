@@ -217,19 +217,25 @@ function assertListedMigrationProvider(
   );
 }
 
-async function withSetupMigrationProvider<T>(
+async function withMigrationProvider<T>(
   providerId: string,
   config: OpenClawConfig,
-  run: (provider: MigrationProviderPlugin) => Promise<T>,
+  run: (provider: MigrationProviderPlugin, isBundledClaudeProvider: boolean) => Promise<T>,
 ): Promise<T> {
   const { withPluginMigrationProviders } = await import("../plugins/migration-provider-runtime.js");
-  return await withPluginMigrationProviders({ cfg: config, providerId }, async (providers) => {
-    const provider = providers.find((entry) => entry.id === providerId);
-    if (!provider) {
-      throw new Error(`Migration provider "${providerId}" did not register after activation.`);
-    }
-    return await run(provider);
-  });
+  return await withPluginMigrationProviders(
+    { cfg: config, providerId },
+    async (_providers, resolvedProviders) => {
+      const resolved = resolvedProviders.find((entry) => entry.provider.id === providerId);
+      if (!resolved) {
+        throw new Error(`Migration provider "${providerId}" did not register after activation.`);
+      }
+      return await run(
+        resolved.provider,
+        resolved.pluginId === "migrate-claude" && resolved.origin === "bundled",
+      );
+    },
+  );
 }
 
 export async function runSetupMigrationImport(params: {
@@ -321,7 +327,7 @@ export async function runSetupMigrationImport(params: {
     });
     if (promotionResume) {
       const committedConfig = await params.readConfigFile();
-      return await withSetupMigrationProvider(providerId, committedConfig, async (provider) => {
+      return await withMigrationProvider(providerId, committedConfig, async (provider) => {
         assertDeferredMigrationApplyContract(provider, promotionResume.continuation.plan);
         return await finalizeSetupMigrationPromotion({
           provider,
@@ -344,7 +350,7 @@ export async function runSetupMigrationImport(params: {
       workspaceDir,
     });
     assertFreshSetupMigrationTarget(freshness);
-    return await withSetupMigrationProvider(providerId, lockedBaseConfig, async (provider) => {
+    return await withMigrationProvider(providerId, lockedBaseConfig, async (provider, isClaude) => {
       const planningBaseConfig = await params.readConfigFile();
       const planningTargetSnapshotHash = await buildSetupMigrationTargetSnapshot({
         config: planningBaseConfig,
@@ -383,7 +389,7 @@ export async function runSetupMigrationImport(params: {
         config: targetConfig,
         stateDir,
         source:
-          providerId === "claude" && detection?.source && !params.opts.importSource?.trim()
+          isClaude && detection?.source && !params.opts.importSource?.trim()
             ? undefined
             : sourceDir,
         overwrite: false,
