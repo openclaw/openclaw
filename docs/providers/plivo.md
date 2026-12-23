@@ -19,7 +19,7 @@ title: "Plivo"
 ## Install plugin
 
 ```bash
-openclaw plugins install @openclaw/plivo-speech
+openclaw plugins install @openclaw/plivo-tts
 ```
 
 Installation applies to a running Gateway automatically; otherwise it takes effect

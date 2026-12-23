@@ -358,7 +358,7 @@ Each entry lists the package, distribution route, and description.
 
 - **[pixverse](/plugins/reference/pixverse)** (`@openclaw/pixverse-provider`) - npm or ClawHub: `@openclaw/pixverse-provider`. OpenClaw PixVerse video generation provider plugin.
 
-- **[plivo-speech](/plugins/reference/plivo-speech)** (`@openclaw/plivo-speech`) - npm or ClawHub: `@openclaw/plivo-speech`. Adds text-to-speech provider support.
+- **[plivo-tts](/plugins/reference/plivo-tts)** (`@openclaw/plivo-tts`) - npm or ClawHub: `@openclaw/plivo-tts`. Adds text-to-speech provider support.
 
 - **[qianfan](/plugins/reference/qianfan)** (`@openclaw/qianfan-provider`) - npm or ClawHub: `@openclaw/qianfan-provider`. Adds Qianfan model provider support to OpenClaw.
 

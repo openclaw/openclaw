@@ -1,5 +1,5 @@
 {
-  "id": "plivo-speech",
+  "id": "plivo-tts",
   "categories": ["voice"],
   "capabilityCatalogEntry": "./capability-catalog.ts",
   "activation": {

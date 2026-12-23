@@ -1,8 +1,8 @@
 ---
 summary: "Adds text-to-speech provider support."
 read_when:
-  - You are installing, configuring, or auditing the plivo-speech plugin
-title: "Plivo Speech plugin reference"
+  - You are installing, configuring, or auditing the plivo-tts plugin
+title: "Plivo TTS plugin reference"
 ---
 
 <!-- Generated file. Do not edit by hand.
@@ -14,8 +14,8 @@ Adds text-to-speech provider support.
 
 ## Distribution
 
-- Package: `@openclaw/plivo-speech`
-- Install route: npm or ClawHub: `@openclaw/plivo-speech`
+- Package: `@openclaw/plivo-tts`
+- Install route: npm or ClawHub: `@openclaw/plivo-tts`
 
 ## Surface
 
