@@ -45,6 +45,7 @@ import type { TelegramContext } from "./bot/types.js";
 type TelegramDebounceLane = "default" | "forward";
 
 const FORWARD_BURST_QUIET_MS = 1_000;
+const FORWARD_BURST_MAX_WAIT_MS = FORWARD_BURST_QUIET_MS * 5;
 
 export type TelegramInboundMediaHydration =
   | { kind: "ready"; allMedia: TelegramMediaRef[] }
@@ -116,6 +117,8 @@ export function createTelegramInboundBuffers({
       ? Math.max(debounceMs, fragmentGapMs)
       : debounceMs;
   };
+  const sentWithinTextWindow = (text: Message, forward: Message) =>
+    (forward.date - text.date) * 1_000 < resolveDebounceMs() + 1_000;
   const shouldDebounceTelegramEntry = (entry: TelegramDebounceEntry): boolean => {
     const textParts = getTelegramTextParts(entry.msg);
     if (entry.debounceLane === "forward") {
@@ -154,7 +157,12 @@ export function createTelegramInboundBuffers({
   let cancelledCount = 0;
   const inboundDebouncer = createInboundDebouncer<TelegramDebounceEntry>({
     debounceMs: resolveDebounceMs(),
-    maxWaitMs: (entry) => (entry.debounceLane === "forward" ? undefined : fragmentGapMs * 5),
+    maxWaitMs: (entry) =>
+      entry.debounceLane === "forward" ? FORWARD_BURST_MAX_WAIT_MS : fragmentGapMs * 5,
+    resolveAppendMaxWaitMs: (entry, pending) =>
+      entry.debounceLane === "forward" && pending.at(-1)?.debounceLane === "default"
+        ? FORWARD_BURST_MAX_WAIT_MS
+        : undefined,
     serializeImmediate: true,
     resolveDebounceMs: resolveTelegramDebounceEntryMs,
     buildKey: (entry) => entry.debounceKey,
@@ -181,9 +189,15 @@ export function createTelegramInboundBuffers({
       });
     },
     canAppend: (entry, pending) => {
-      const followsForward = pending.at(-1)?.debounceLane === "forward";
+      const previous = pending.at(-1);
+      const followsForward = previous?.debounceLane === "forward";
       if (entry.debounceLane === "forward") {
-        return followsForward || !pending.some(isNearLimit);
+        return (
+          followsForward ||
+          (!pending.some(isNearLimit) &&
+            previous !== undefined &&
+            sentWithinTextWindow(previous.msg, entry.msg))
+        );
       }
       return (
         !followsForward &&
