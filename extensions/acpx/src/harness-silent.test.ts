@@ -3,8 +3,9 @@ import { isAcpSilentText, mayBecomeAcpSilentText } from "./harness-silent.js";
 it.each(["NO_REPLY", "NO_REPLY{% endraw %}", " no_reply {% endraw %}\n"])(
   "holds every split of %s until final suppression",
   (text) => {
-    for (let i = 1; i <= text.length; i++)
+    for (let i = 1; i <= text.length; i++) {
       expect(mayBecomeAcpSilentText(text.slice(0, i))).toBe(true);
+    }
     expect(isAcpSilentText(text)).toBe(true);
   },
 );

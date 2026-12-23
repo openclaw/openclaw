@@ -309,7 +309,9 @@ export async function runAcpHarnessAttempt(params: {
             await input.onReasoningStream?.({ text: reasoning });
           } else {
             text += event.text;
-            if (!emittedLength && mayBecomeAcpSilentText(text)) return;
+            if (!emittedLength && mayBecomeAcpSilentText(text)) {
+              return;
+            }
             if (!emittedLength) {
               await input.onAssistantMessageStart?.();
               assertActive();
@@ -353,7 +355,9 @@ export async function runAcpHarnessAttempt(params: {
       throw approvalFailure;
     }
     cancelled = outcome.terminalStatus === "cancelled";
-    if (isAcpSilentText(text)) text = "";
+    if (isAcpSilentText(text)) {
+      text = "";
+    }
     if (!text.trim() && denied) {
       text = `${params.label} could not complete this turn because permission was not granted.`;
     } else if (!text.trim() && toolMetas.some((tool) => tool.isError)) {

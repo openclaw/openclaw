@@ -55,7 +55,6 @@ import {
   makeUserTurnRecorder,
   projectAgentRunAttemptTerminal,
   runCopilotAttempt,
-  type FakeSdk,
   type FakeSession,
   type SessionEventShape,
 } from "./attempt.test-support.js";

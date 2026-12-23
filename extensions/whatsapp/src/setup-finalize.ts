@@ -336,9 +336,12 @@ export async function finalizeWhatsAppSetup(params: {
               { value: "list", label: t("wizard.whatsapp.setAllowFromNumbers") },
             ],
           });
-    if (mode === "keep" && canKeep) return accessConfig;
-    if (mode === "unset" && pairing)
+    if (mode === "keep" && canKeep) {
+      return accessConfig;
+    }
+    if (mode === "unset" && pairing) {
       return setWhatsAppAllowFrom(accessConfig, accountId, undefined);
+    }
 
     const allowRaw = await prompter.text({
       message: t("wizard.whatsapp.allowedSenderNumbers"),

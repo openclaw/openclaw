@@ -34,10 +34,11 @@ export function buildMinimaxModelDiscovery(
           accepted.set(id, record);
           return true;
         },
-      ).map((listed) => {
+      );
+      for (const [index, listed] of models.entries()) {
         const row = accepted.get(listed.id);
         if (!row || listed.inference?.chat === false) {
-          return listed;
+          continue;
         }
         const exact = fallback.models.find(({ id }) => id === listed.id);
         const caps = asOptionalRecord(row.capabilities);
@@ -113,8 +114,8 @@ export function buildMinimaxModelDiscovery(
               : image
                 ? ["text", "image"]
                 : (exact?.input ?? listed.input);
-        return model;
-      });
+        models[index] = model;
+      }
       if (api === "anthropic-messages") {
         for (const model of models) {
           if (

@@ -1,13 +1,10 @@
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import type { Context, Model } from "openclaw/plugin-sdk/llm";
 import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { asRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { describe, expect, it } from "vitest";
 import plugin from "./index.js";
 import { KILOCODE_BASE_URL } from "./provider-models.js";
-
-function asRecord(value: unknown) {
-  return value as Record<string, unknown>;
-}
 
 async function createPayloadRunner(
   hook: "wrapStreamFn" | "wrapSimpleCompletionStreamFn" = "wrapStreamFn",

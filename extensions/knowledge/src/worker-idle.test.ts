@@ -16,22 +16,22 @@ it("removes cancelled queued work and serves interactive work before background 
     await runtime.retire();
     await fs.rm(base, { recursive: true, force: true });
   });
-  const access = { assertCurrent() {} };
+  const assertCurrent = () => {};
   const controller = new AbortController();
-  const first = runtime.enqueue(access.assertCurrent, async () => {
+  const first = runtime.enqueue(assertCurrent, async () => {
     entered.resolve();
     await release.promise;
   });
   await entered.promise;
-  const background = runtime.enqueue(access.assertCurrent, async () => "background", {
+  const background = runtime.enqueue(assertCurrent, async () => "background", {
     background: true,
   });
   const cancelledWork = vi.fn(async () => "cancelled");
-  const cancelled = runtime.enqueue(access.assertCurrent, cancelledWork, {
+  const cancelled = runtime.enqueue(assertCurrent, cancelledWork, {
     signal: controller.signal,
   });
   const completed: string[] = [];
-  const interactive = runtime.enqueue(access.assertCurrent, async () => "interactive");
+  const interactive = runtime.enqueue(assertCurrent, async () => "interactive");
   void background.then((result) => completed.push(result));
   void interactive.then((result) => completed.push(result));
   controller.abort(new Error("request finished"));
