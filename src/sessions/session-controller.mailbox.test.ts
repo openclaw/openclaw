@@ -516,6 +516,30 @@ describe("controller mailbox scheduling", () => {
       expect(order).toEqual(["person 1", "person 2", "person 3", "person 4", "person 5", "result"]);
     });
 
+    it("lets an older result run when a person's turn keeps being put back", async () => {
+      const active = activeOperation("running-turn");
+      const order: string[] = [];
+      const result = queueTask(order, "result");
+      const person = reserveSource();
+      person.fromPerson = true;
+      let tries = 0;
+      const ask = () => claimSessionControllerTask(person, () => tries++);
+      let next = ask();
+      active.complete();
+      while (!order.length && tries < 20) {
+        const claim = await next;
+        expect(deferSessionControllerClaimBeforeExecution(claim)).toBe(true);
+        const release = releaseClaim(claim);
+        next = ask();
+        await release;
+      }
+      expect(order).toEqual(["result"]);
+      await result.done;
+      const last = await next;
+      retireSessionControllerInput(person);
+      await releaseClaim(last);
+    });
+
     it.each(["result", "person"])(
       "holds a queued %s but not a live turn while a restart is pending",
       async (held) => {

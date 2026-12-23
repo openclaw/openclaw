@@ -141,7 +141,11 @@ export function releaseSessionControllerClaim(claim: SessionControllerMailboxCla
           input.reject = undefined;
           input.claim = undefined;
           input.phase = "waiting";
-          mailbox.personStreak = claim.personStreakBefore ?? mailbox.personStreak;
+          // One put-back is free; an input that keeps failing to start must let others run.
+          if (!input.putBack) {
+            input.putBack = true;
+            mailbox.personStreak = claim.personStreakBefore ?? mailbox.personStreak;
+          }
         } else {
           retireSessionControllerInput(input);
         }

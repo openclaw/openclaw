@@ -512,6 +512,8 @@ export type SessionControllerInput = {
   sourceAdapter?: SessionControllerSourceAdapter;
   /** A person wrote this input, so it runs before waiting results and automation. */
   fromPerson?: boolean;
+  /** Its turn was already put back once before it started. */
+  putBack?: boolean;
   readonly continuationCaller?: Readonly<{
     deliveryRoute?: DeliveryContext;
     run<T>(run: () => Promise<T>): Promise<T>;
