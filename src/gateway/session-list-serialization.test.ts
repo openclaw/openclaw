@@ -595,29 +595,34 @@ it("visits only the requested archive population and preserves viewer isolation 
     await read(true, [0], 2, bob);
     await read("all", [2, 0], 4, bob);
     const scan = {};
-    const page = async (offset: number) => {
+    const page = async (offset: number, accept = true) => {
       const request = { offset, limit: 1, archived: false };
-      sessionToolInventoryPages.set(request, { scan });
+      sessionToolInventoryPages.set(request, { scan, pending: [] });
       const result = await readList(context, alice, request, false);
-      return [
-        result.totalCount,
-        result.sessions.length,
-        sessionToolInventoryPages.get(request)?.verified,
-      ];
+      const staged = sessionToolInventoryPages.get(request)!;
+      if (accept && result.hasMore) {
+        staged.accept?.(offset + result.sessions.length);
+      }
+      return result.hasMore || staged.verify?.();
     };
-    expect(await page(0)).toEqual([2, 1, true]);
+    await page(0);
     entries[1]!.archivedAt = 1;
     put(1);
-    expect(await page(1)).toEqual([1, 0, true]);
+    expect(await page(1)).toBe(true);
     entries[1]!.archivedAt = undefined;
     put(1);
     await page(0);
     entries[2]!.archivedAt = 1;
     put(2);
-    expect(await page(1)).toEqual([1, 0, false]);
+    await page(0, false);
+    expect(await page(1)).toBe(false);
     entries[0]!.archivedAt = undefined;
     put(0);
-    expect(await page(1)).toEqual([2, 1, false]);
+    expect(await page(1)).toBe(false);
+    await page(0);
+    entries[1]!.updatedAt++;
+    put(1);
+    expect(await page(1)).toBe(false);
   }));
 
 it("shares encoded socket lists by identity and refreshes compact, published, and clock facts", async () => {

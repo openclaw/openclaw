@@ -173,12 +173,16 @@ export class ConversationScribeWork {
       }
       if (inventoryPage && data.hasMore === false) {
         for (const key of this.listed.keys()) {
+          const window = this.windows.get(key);
+          if (
+            window &&
+            outstanding(window) &&
+            (!this.seen.get(key) || !validActivity(this.listed.get(key)))
+          ) {
+            window.released = true;
+          }
           if (!this.seen.get(key)) {
             this.invalidatePlan();
-            const window = this.windows.get(key);
-            if (window && outstanding(window)) {
-              window.released = true;
-            }
             this.listed.delete(key);
             this.created.delete(key);
           }

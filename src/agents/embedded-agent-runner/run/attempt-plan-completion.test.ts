@@ -553,6 +553,28 @@ it.each([false, true])("keeps the batch reserved (empty refill: %s)", (emptyRefi
   expect(() => work.publicationWindow(empty, 0)).toThrow("No complete read");
   expect(work.check()).toContain(readable);
   expect(work.publicationWindow(readable, 1234)).toBe(3000);
+  const refresh = (updatedAt?: number) =>
+    observe("sessions_list", {
+      sessions: [
+        { key: empty, updatedAt: 2000 },
+        { key: readable, updatedAt },
+      ],
+      listOffset: 0,
+      archived: false,
+      fullInventory: true,
+      hasMore: false,
+    });
+  refresh();
+  expect(work.inventory()).toMatchObject({ outstanding: [], unavailable: 1 });
+  expect(() => work.publicationWindow(readable, 1234)).toThrow("No complete read");
+  refresh(3000);
+  expect(work.inventory()?.outstanding).toEqual([readable]);
+  observe("knowledge_plan_conversations", {
+    pending: [readable],
+    covered: [],
+    coveredCount: 0,
+    remaining: 0,
+  });
   const receipt = {
     state: "published",
     sessionKey: readable,

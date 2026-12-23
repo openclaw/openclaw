@@ -15,6 +15,7 @@ import { classifySessionKeyShape, isIncognitoSessionKey } from "../../routing/se
 import { getSessionStateVersions } from "../../sessions/session-state-events.js";
 import { largestFittingValue } from "../../shared/largest-fitting-value.js";
 import {
+  type SessionToolInventoryPage,
   sessionToolInventoryPages,
   sessionToolListPages,
 } from "../../shared/session-tool-list-page.js";
@@ -274,6 +275,8 @@ export function createSessionsListTool(opts?: {
       }> = [];
       const seenSessions = new Set<string>();
       const scan = opts?.inventoryScan?.();
+      const inventory: SessionToolInventoryPage | undefined =
+        scan && typeof scan === "object" ? { scan, pending: [] } : undefined;
       let unstable = false;
       const outputLimit = Math.min(limit ?? 100, 200);
       const splitFirstPage = requireSessionReadOwner && Boolean(search) && outputLimit < 200;
@@ -313,8 +316,9 @@ export function createSessionsListTool(opts?: {
         if (search) {
           sessionToolListPages.add(pageParams);
         }
-        if (scan && typeof scan === "object") {
-          sessionToolInventoryPages.set(pageParams, { scan });
+        if (inventory) {
+          inventory.verify = undefined;
+          sessionToolInventoryPages.set(pageParams, inventory);
         }
         const page = await gatewayCall<{
           sessions?: GatewaySessionListRow[];
@@ -325,7 +329,7 @@ export function createSessionsListTool(opts?: {
           ...(signal ? { signal } : {}),
           params: pageParams,
         });
-        if (scan && offset > 0 && !sessionToolInventoryPages.get(pageParams)?.verified) {
+        if (inventory && !inventory.verify) {
           unstable = true;
         }
         const pageSessions = Array.isArray(page?.sessions) ? page.sessions : [];
@@ -709,7 +713,10 @@ export function createSessionsListTool(opts?: {
               createdAt,
             })),
             listOffset: initialOffset,
-            unstable: unstable || retainedRows.length !== rows.length,
+            unstable:
+              unstable ||
+              retainedRows.length !== rows.length ||
+              (inventory !== undefined && nextOffset === undefined && !inventory.verify?.()),
             archived,
             fullInventory:
               agentId === requesterAgentId &&
@@ -729,6 +736,9 @@ export function createSessionsListTool(opts?: {
               typeof params.hasBoard !== "boolean",
           })
         ) {
+          if (nextOffset !== undefined) {
+            inventory?.accept?.(nextOffset);
+          }
           const page = { ...result, sessions: [], batchInventory: true as const };
           return textResult(JSON.stringify(page), page);
         }
