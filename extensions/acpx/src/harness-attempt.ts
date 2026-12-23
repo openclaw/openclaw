@@ -34,6 +34,7 @@ import {
   resolveBootstrapContextForRun,
   resolveAgentDir,
   resolveAgentHarnessBeforePromptBuildResult,
+  resolveAgentRunAbortLifecycleFields,
   resolveCompactionTimeoutMs,
   runAgentEndSideEffectsAsync,
   setActiveEmbeddedRun,
@@ -642,6 +643,7 @@ export async function runAcpHarnessAttempt(params: {
   let approvalFailure: Error | undefined;
   let failure: unknown;
   let cancelled = false;
+  let failedToolReply = false;
   let terminalAnchor: EmbeddedRunAttemptResult["contextEngineTerminalAnchor"];
   // The switch view this attempt seeds, which its reply records for the run's later seeds.
   let handoffRecord: ContextHandoffRecord | undefined;
@@ -795,6 +797,16 @@ export async function runAcpHarnessAttempt(params: {
     queueMessageAsync: (steerText, options, preparation) =>
       steer(steerText, options, preparation.assertCurrent, preparation.prepareCurrent),
   } satisfies ActiveRunInjection;
+  const abort: NonNullable<Parameters<typeof setActiveEmbeddedRun>[1]["cancel"]> = (reason) => {
+    controller.abort(
+      reason === "restart"
+        ? Object.assign(new Error("agent run aborted for restart"), {
+            name: "AbortError",
+            code: "OPENCLAW_RESTART_ABORT",
+          })
+        : undefined,
+    );
+  };
   const activeRun = {
     kind: "embedded" as const,
     runId: input.runId,
@@ -815,8 +827,8 @@ export async function runAcpHarnessAttempt(params: {
             Date.now() - lastActivityAtMs <
               (runningTools.size ? ACP_QUIET_TOOL_MS : ACP_ACTIVITY_GRACE_MS)))),
     isCompacting: () => compacting,
-    cancel: () => controller.abort(),
-    abort: () => controller.abort(),
+    cancel: abort,
+    abort,
     sourceReplyDeliveryMode: input.sourceReplyDeliveryMode,
     taskSuggestionDeliveryMode: input.taskSuggestionDeliveryMode,
   };
@@ -1998,13 +2010,14 @@ export async function runAcpHarnessAttempt(params: {
       throw new AgentHarnessPreflightError(message, { userMessage: message });
     }
     if (
-      (emptyReply ||
+      ((emptyReply && !cancelled) ||
         (text === SILENT_REPLY_TOKEN &&
           (input.trigger === "cron" || cancelled) &&
           toolFacts?.didSendViaMessagingTool)) &&
       [...toolUpdates.values()].some((tool) => tool.isError) &&
       !toolFacts?.didDeliverSourceReplyViaMessageTool
     ) {
+      failedToolReply = true;
       text = `${params.label} reported a failed tool operation and did not return an answer.`;
     }
     const usageBudgetMs = Math.min(
@@ -2189,11 +2202,16 @@ export async function runAcpHarnessAttempt(params: {
 
   const { toolCallCount = 0, ...deliveredFacts } = toolFacts ?? {};
   const toolMetas = [...toolUpdates.values()];
+  const restarted = resolveAgentRunAbortLifecycleFields(signal).stopReason === "restart";
   const result: EmbeddedRunAttemptResult = {
     terminal: timedOut
       ? { kind: "timeout", phase: "prompt", source: "runtime", aborted: true }
       : signal.aborted || cancelled
-        ? { kind: "aborted", source: "external" }
+        ? {
+            kind: "aborted",
+            source: "external",
+            ...(restarted ? { failure: { source: "prompt" as const, error: signal.reason } } : {}),
+          }
         : failure
           ? { kind: "failed", source: "prompt", error: failure }
           : { kind: "ok" },
@@ -2210,7 +2228,7 @@ export async function runAcpHarnessAttempt(params: {
           }
       : {}),
     messagesSnapshot: messages,
-    assistantTexts: text ? [text] : [],
+    assistantTexts: text && !(restarted && failedToolReply) ? [text] : [],
     lastAssistant: assistant,
     currentAttemptAssistant: assistant,
     ...(attemptUsage ? { attemptUsage } : {}),

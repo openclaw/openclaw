@@ -777,6 +777,38 @@ it.each([
   },
 );
 
+it("does not report a failed tool when ACP cancels without an answer", async () => {
+  failedToolStream(undefined, "cancelled");
+  const result = await runAttempt(makeInput());
+  expect(result.terminal).toEqual({ kind: "aborted", source: "external" });
+  expect(result.assistantTexts).toEqual([]);
+});
+
+it.each(["cancel", "abort"] as const)(
+  "preserves a restart during failed-tool settlement via %s",
+  async (method) => {
+    const runtime = makeRuntime();
+    await captureActiveRun((handle) => {
+      vi.mocked(runtime.getStatus)
+        .mockResolvedValueOnce({
+          models: { currentModelId: "test-model", availableModelIds: ["test-model"] },
+        })
+        .mockImplementationOnce(async () => {
+          handle[method]?.("restart");
+          return {};
+        });
+    });
+    failedToolStream();
+    const result = await runAttempt(makeInput(), runtime);
+    expect.soft(result.terminal).toMatchObject({
+      kind: "aborted",
+      failure: { error: { code: "OPENCLAW_RESTART_ABORT" } },
+    });
+    expect.soft(result.assistantTexts).toEqual([]);
+    expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+  },
+);
+
 it("commits nothing when a Stop lands during the final status lookup", async () => {
   const controller = new AbortController();
   streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
