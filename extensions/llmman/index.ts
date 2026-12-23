@@ -34,6 +34,8 @@ export default defineSingleProviderPluginEntry({
         const {
           buildOpenAICompatibleLiveModels,
           LiveModelCatalogHttpError,
+          readLiveModelCatalogPositiveSafeIntegerField: readLimit,
+          readLiveModelContextWindow,
           runLiveProviderCatalog,
         } = await import("openclaw/plugin-sdk/provider-catalog-live-runtime");
         const auth = ctx.resolveProviderApiKey(PROVIDER_ID);
@@ -64,14 +66,21 @@ export default defineSingleProviderPluginEntry({
                       return;
                     }
                     for (const row of listing.catalogRows) {
-                      const served = row.model.context_length;
+                      for (const model of row.peers ?? [row.model]) {
+                        const served =
+                          readLimit(model, "max_model_len") ??
+                          readLimit(model.meta, "n_ctx") ??
+                          readLimit(model, "context_length");
+                        if (served !== undefined) {
+                          row.servingTokens = Math.min(row.servingTokens ?? served, served);
+                        }
+                      }
+                      const trained = readLimit(row.model.meta, "n_ctx_train");
                       if (
-                        row.servingTokens === undefined &&
-                        typeof served === "number" &&
-                        Number.isSafeInteger(served) &&
-                        served > 0
+                        trained !== undefined &&
+                        readLiveModelContextWindow(row.model) === undefined
                       ) {
-                        row.servingTokens = served;
+                        row.model = { ...row.model, context_window: trained };
                       }
                     }
                   },

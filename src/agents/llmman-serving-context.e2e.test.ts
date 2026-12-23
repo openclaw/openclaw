@@ -29,11 +29,11 @@ it.each([
           createServer((req, res) => {
             res.setHeader("Content-Type", "application/json");
             if (req.url === "/v1/models") {
-              res.end(
-                JSON.stringify({
-                  data: [{ id, ...shape(slot) }],
-                }),
-              );
+              const data = [{ id, ...shape(slot) }];
+              if (slot === 8192) {
+                data.unshift({ id, ...shape(32768) });
+              }
+              res.end(JSON.stringify({ data }));
               return;
             }
             res.writeHead(404).end();

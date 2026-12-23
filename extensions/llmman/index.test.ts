@@ -172,10 +172,18 @@ it("discovers models, keeping their ids and shortening only the display names", 
 });
 
 it("sizes a model by the trained context llmman reports", async () => {
-  const server = await stub([{ id: "qwen3.8", meta: { n_ctx: 32768, n_ctx_train: 262144 } }]);
+  const server = await stub([
+    { id: "explicit", contextWindow: 8192, meta: { n_ctx_train: 65536 } },
+    { id: "qwen3.8", meta: { n_ctx: 32768, n_ctx_train: 262144 } },
+    { id: "trained-only", context_window: null, meta: { n_ctx_train: 65536 } },
+  ]);
   const result = await catalog(wildcardConfig(server.baseUrl), "llmman-local");
   const models = result && "provider" in result ? result.provider.models : [];
-  expect(models).toMatchObject([{ id: "qwen3.8", contextWindow: 262144 }]);
+  expect(models).toMatchObject([
+    { id: "explicit", contextWindow: 8192 },
+    { id: "qwen3.8", contextWindow: 262144 },
+    { id: "trained-only", contextWindow: 65536 },
+  ]);
 });
 
 it.each([
