@@ -128,12 +128,11 @@ function findingFor(entry: ConfiguredPath): HealthFinding {
   return {
     checkId: CHECK_ID,
     severity: "warning",
-    category: "recommended",
     message: `${agentPrefix}${entry.label} points at ${entry.resolved}, which does not exist. A restored backup or moved OPENCLAW_STATE_DIR can leave configured paths dangling.`,
     path: entry.label,
     ...(entry.agentId ? { target: entry.agentId } : {}),
     fixHint:
-      "Re-point the config at the restored location using the paths recorded in the backup manifest, or re-run `openclaw agents add` / edit the config so the workspace/agentDir resolves to an existing directory.",
+      "Re-point the config at the restored location after verifying the copied folders. For a backup, check manifest.json.",
     docsUrl: "https://docs.openclaw.ai/install/backups#restore-a-full-archive",
   };
 }
