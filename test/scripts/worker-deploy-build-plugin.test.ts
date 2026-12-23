@@ -9,6 +9,7 @@ import * as tar from "tar";
 import { build } from "tsdown";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
+import { formatNodeSecurityWarning } from "../../node-version.mjs";
 import { rawDataToString } from "../../packages/gateway-client/src/websocket-data.js";
 import {
   createWorkerDeployBuildPlugin,
@@ -822,14 +823,13 @@ console.log("portable worker highlighting and shell analysis passed");
 `,
           path.join(root, "dist/worker/worker.mjs"),
         ],
-        {
-          cwd: root,
-          timeout: 30_000,
-          env: workerEnv(root),
-        },
+        { cwd: root, timeout: 30_000, env: workerEnv(root) },
       );
       expect(result.stdout.trim()).toBe("portable worker highlighting and shell analysis passed");
-      expect(result.stderr).toBe("");
+      const warning = process.versions.bun
+        ? null
+        : formatNodeSecurityWarning(process.versions.node);
+      expect(result.stderr).toBe(warning ? `openclaw: SECURITY WARNING: ${warning}\n` : "");
     });
 
     it("preserves WebSocket, desktop, and lazy transcription in relocated worker output", async () => {
