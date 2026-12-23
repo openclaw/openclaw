@@ -46,7 +46,7 @@ export type AcpDispatchDeliveryState = {
   accumulatedBlockTtsText: string;
   sourceText: string;
   sourceCursor: number;
-  sourceBoundaries: number;
+  sourceBoundaries: Set<number>;
   claimedSourceContents: Set<string>;
   accumulatedFinalText: string;
   accumulatedDeliveredFinalText: string;

@@ -426,6 +426,29 @@ describe("createAcpDispatchDeliveryCoordinator", () => {
     expect(coordinator.getAccumulatedTranscriptText()).toBe("Repeat. Extra.\nRepeat.");
   });
 
+  it("keeps the position of a block that extends an earlier one", async () => {
+    const coordinator = await createCoordinator();
+    coordinator.appendSourceText("Check. Next. Check. Done. End.");
+
+    for (const text of ["Check. ", "Next. ", "Check. Done. ", "End."]) {
+      await coordinator.deliver("block", { text }, { skipTts: true });
+    }
+
+    expect(coordinator.getAccumulatedTranscriptText()).toBe("Check. Next. Check. Done. End.");
+  });
+
+  it("locates a block that spans a tool boundary", async () => {
+    const coordinator = await createCoordinator();
+    coordinator.appendSourceText("Working");
+    coordinator.markSourceBoundary();
+    coordinator.appendSourceText(" already. Done.");
+
+    await coordinator.deliver("block", { text: "Working already. " }, { skipTts: true });
+    await coordinator.deliver("block", { text: "Done." }, { skipTts: true });
+
+    expect(coordinator.getAccumulatedTranscriptText()).toBe("Working already. Done.");
+  });
+
   it("stops capturing the runtime stream at the ACP output limit", async () => {
     const coordinator = await createCoordinator();
     coordinator.appendSourceText("x".repeat(23_999));

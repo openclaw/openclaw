@@ -86,11 +86,16 @@ export async function shouldTreatDeliveredTextAsVisible(params: {
   return visibilityOverride?.({ kind: params.kind, text: params.text }) ?? false;
 }
 
+type AcpTranscriptSource = {
+  sourceText: string;
+  sourceBoundaries: ReadonlySet<number>;
+};
+
 export function getAcpBlockTranscriptText(
   blocks: AcpBlockText[],
   pendingBlockSource: BlockReplySource | undefined,
   confirmedOnly = false,
-  sourceText = "",
+  source: AcpTranscriptSource = { sourceText: "", sourceBoundaries: new Set() },
 ) {
   const deliveredSources = new Set(
     blocks.filter((block) => block.delivered).map((block) => block.source),
@@ -117,12 +122,12 @@ export function getAcpBlockTranscriptText(
           : undefined;
     return text ? [{ text, sourceStart: block.sourceStart }] : [];
   });
-  return joinAcpTranscriptFragments(fragments, sourceText);
+  return joinAcpTranscriptFragments(fragments, source);
 }
 
 function joinAcpTranscriptFragments(
   fragments: { text: string; sourceStart?: number }[],
-  sourceText: string,
+  { sourceText, sourceBoundaries }: AcpTranscriptSource,
 ) {
   let joined = "";
   let previousEnd: number | undefined;
@@ -134,7 +139,10 @@ function joinAcpTranscriptFragments(
       previousEnd !== undefined && start >= previousEnd
         ? sourceText.slice(previousEnd, start)
         : undefined;
-    if (gap !== undefined && !gap.trim()) {
+    const crossesBoundary = [...sourceBoundaries].some(
+      (boundary) => previousEnd !== undefined && boundary >= previousEnd && boundary <= start,
+    );
+    if (gap !== undefined && !gap.trim() && !crossesBoundary) {
       joined = joined.trimEnd() + gap + content;
     } else {
       joined += index ? `\n${text}` : text;
