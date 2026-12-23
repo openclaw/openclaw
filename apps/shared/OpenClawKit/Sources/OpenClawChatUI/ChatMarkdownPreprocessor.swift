@@ -105,7 +105,7 @@ enum ChatMarkdownPreprocessor {
 
     static func lastPreviewLink(in text: String, before end: String.Index) -> Range<String.Index>? {
         guard text[..<end].contains("[") else { return nil }
-        let excerpt = String(text[..<end] + text[end...].prefix(700))
+        let excerpt = text
         let source = MarkdownSourceMap(excerpt)
         func lastRange(_ node: any Markup) -> Range<String.Index>? {
             if node is Markdown.Link || node is Markdown.Image,
