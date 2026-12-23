@@ -832,6 +832,7 @@ else
   run_prestart_cli onboard \
     --mode local \
     --no-install-daemon \
+    --gateway-bind "$OPENCLAW_GATEWAY_BIND" \
     --gateway-auth token \
     --gateway-token-ref-env OPENCLAW_GATEWAY_TOKEN \
     --skip-ui \
