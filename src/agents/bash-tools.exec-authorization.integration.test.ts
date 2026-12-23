@@ -290,7 +290,7 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     expect(callGatewayTool).not.toHaveBeenCalled();
   });
 
-  it("executes static assignments and blocks recursive assignments before process creation", async () => {
+  it("executes an allowed command but blocks standalone assignments and arithmetic loops", async () => {
     const echoPath = fs.realpathSync("/bin/echo");
     saveExecApprovals({
       version: 1,
@@ -299,8 +299,8 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     });
     const review = reviewer();
 
-    const allowed = await tool(review, "allowlist").execute("static-assignment", {
-      command: `STATIC=value; ${echoPath} static-ok`,
+    const allowed = await tool(review, "allowlist").execute("direct-echo", {
+      command: `${echoPath} static-ok`,
     });
     if (allowed.details.status !== "completed") {
       throw new Error(`Unexpected exec status: ${allowed.details.status}`);
@@ -310,6 +310,18 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     expect(boundary.spawn).toHaveBeenCalledOnce();
     expect(review).not.toHaveBeenCalled();
     expect(callGatewayTool).not.toHaveBeenCalled();
+
+    for (const command of [
+      `STATIC=value; ${echoPath} static-ok`,
+      `for ((; 0; )); do ${echoPath} static-ok; done`,
+    ]) {
+      boundary.spawn.mockClear();
+      const denied = await tool(review, "allowlist").execute("unsupported-shell", { command });
+      expect(denied.details.status).toBe("failed");
+      expect(boundary.spawn).not.toHaveBeenCalled();
+      expect(review).not.toHaveBeenCalled();
+      expect(callGatewayTool).not.toHaveBeenCalled();
+    }
 
     const expectBlocked = async (id: string, command: string, marker: string) => {
       boundary.spawn.mockClear();
