@@ -1,4 +1,5 @@
 #if canImport(WebKit) && (os(iOS) || os(macOS))
+import OpenClawKit
 import SwiftUI
 import WebKit
 #if os(macOS)
@@ -184,14 +185,16 @@ struct ChatMermaidBlockView: View {
         let isClipped = rendered.size.height > Self.wholeHeight
         let isPartial = isClipped || rendered.scale < Self.readableScale
         let scale = isClipped && rendered.scale == 1 ? Self.clippedScale : 1
+        let bitmap = rendered.image.size
         return Button {
             self.reader?.open(self.codeBlock, svg: Self.readerSVG(rendered.svg), isShort: !isPartial)
         } label: {
             ChatContentBlock {
                 OpenClawPlatformImageFactory.image(rendered.image)
                     .resizable()
-                    .scaledToFit()
-                    .frame(width: rendered.size.width * scale)
+                    .frame(
+                        width: rendered.size.width * scale,
+                        height: rendered.size.width * scale * bitmap.height / bitmap.width)
                     .padding(.vertical, ChatContentBlockMetrics.inset)
                     .frame(
                         maxWidth: .infinity,
@@ -270,9 +273,11 @@ struct ChatMermaidBlockView: View {
 
     #if os(iOS)
     static let surface = OpenClawChatTheme.contentBlock
+    private static let lines = Color(uiColor: OpenClawIOSBrand.tertiaryText)
     private static let visibleHeight: Double? = 280
     #else
     static let surface = OpenClawChatTheme.assistantBubble
+    private static let lines = Color.secondary
     private static let visibleHeight: Double? = nil
     #endif
 
@@ -299,7 +304,7 @@ struct ChatMermaidBlockView: View {
             theme: ChatMermaidTheme(
                 background: self.cssColor(Self.surface),
                 foreground: self.cssColor(OpenClawChatTheme.assistantText),
-                muted: self.cssColor(.secondary),
+                muted: self.cssColor(Self.lines),
                 border: self.cssColor(OpenClawChatTheme.divider),
                 accent: self.cssColor(OpenClawChatTheme.accent),
                 fontFamily: "sans-serif",
@@ -311,9 +316,9 @@ struct ChatMermaidBlockView: View {
         let resolved = color.resolve(in: self.environment)
         return String(
             format: "#%02x%02x%02x",
-            Int(resolved.red * 255),
-            Int(resolved.green * 255),
-            Int(resolved.blue * 255))
+            Int((resolved.red * 255).rounded()),
+            Int((resolved.green * 255).rounded()),
+            Int((resolved.blue * 255).rounded()))
     }
 
     private func render(_ request: ChatMermaidRequest?, retry: Bool = false) {

@@ -1,3 +1,4 @@
+import OpenClawKit
 import SwiftMath
 import SwiftUI
 #if os(macOS)
@@ -94,6 +95,7 @@ extension ChatCodeBlockView {
     }
 }
 
+#if os(iOS)
 /// The quiet row under a block that shows only part of its content.
 struct ChatBlockFooter: View {
     let title: String
@@ -118,18 +120,17 @@ struct ChatBlockFooterLabel: View {
                 .monospacedDigit()
             Image(systemName: "chevron.right")
                 .font(OpenClawChatTypography.caption2)
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(Color(uiColor: OpenClawIOSBrand.tertiaryText))
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: self.title))
-        .foregroundStyle(.secondary)
+        .foregroundStyle(Color(uiColor: OpenClawIOSBrand.secondaryText))
         .padding(.horizontal, ChatContentBlockMetrics.inset)
         .frame(maxWidth: .infinity, minHeight: Self.height, alignment: .leading)
         .contentShape(Rectangle())
     }
 }
 
-#if os(iOS)
 /// A diagram's clipped source has no footer, because its drawing is about to take the same height. Tapping it
 /// still opens the whole source.
 struct ChatClippedSourceTap: ViewModifier {
