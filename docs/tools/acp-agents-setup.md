@@ -87,7 +87,7 @@ Then choose an `acp-antigravity/<model-id>` entry. Conversations continue after 
 
 - **Permissions** also cover Antigravity's browser, scheduling, subagent, and image tools.
 - **Fixed-choice questions** that Antigravity asks through ACP permission requests are canceled, with a note that the answer needs an interactive Antigravity client.
-- **Backend failures:** after a temporary failure (HTTP 429, a 5xx status, or a 404 partway through a turn), OpenClaw waits briefly and sends `continue` once. If that fails, or the failure is not temporary, the turn fails with the provider error, and a configured fallback model can answer.
+- **Backend failures:** after a temporary failure (HTTP 429, a 5xx status, or a 404 partway through a turn), OpenClaw waits briefly and sends `continue` once. If that fails, or the failure is not temporary (such as a spent subscription quota), the turn fails with the provider error, and a configured fallback model can answer.
 - **`⚠ Verification Required`** fails the turn with steps to verify the Google account.
 
 ### Registry runtime fallback

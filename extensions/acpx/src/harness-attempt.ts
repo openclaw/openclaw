@@ -137,9 +137,8 @@ const CONTAINED_HOST_OWNED_TOOLS = [
 ];
 const AGY_NOTICE = /(?:^|\n)⚠ ?([^\n]*?)\s*$/;
 const AGY_BACKEND_ERROR = /^([A-Z][A-Z_]*) \(code (\d{3})\): (.+)$/;
-const AGY_QUOTA = /^⚠️? *individual quota reached\b/i;
-const AGY_QUOTA_DETAIL =
-  /^[.!: –-]*(?:please upgrade your subscription to increase your limits[.!] *)?resets? in ((?:\d{1,4}[dhms]){1,4})[.!]?(?:\r?\nError ID: [\w-]+)?$/i;
+const AGY_QUOTA =
+  /(?:^|\n)⚠ ?(Individual quota reached\. Please upgrade your subscription to increase your limits\. Resets in ((?:\d+[dhms])+)\.)(?:\s+Error ID:[^\n]*)?\s*$/;
 const AGY_VERIFICATION_REQUIRED = "Verification Required";
 const AGY_RETRY_BACKOFF_MS = 2_000;
 const AGY_RETRY_PROMPT = "continue";
@@ -576,7 +575,6 @@ export async function runAcpHarnessAttempt(params: {
     throw new Error("ACP chat requires its admitted transcript recorder");
   }
   let replaySafe = true;
-  let interacted = false;
   let staleRetried = false;
   let text = "";
   let preToolFallbackText = "";
@@ -608,10 +606,7 @@ export async function runAcpHarnessAttempt(params: {
       return joinedText();
     }
     const joined = joinedText().trimEnd();
-    if (joined.length <= 512 && AGY_QUOTA.test(joined.trimStart())) {
-      return "";
-    }
-    const notice = AGY_NOTICE.exec(joined);
+    const notice = AGY_QUOTA.exec(joined) ?? AGY_NOTICE.exec(joined);
     if (!notice) {
       return joined;
     }
@@ -749,7 +744,6 @@ export async function runAcpHarnessAttempt(params: {
             throw new Error(`${params.label} is not accepting input for this turn`);
           }
           submitting = true;
-          interacted = true;
         },
       });
       if (deadline) {
@@ -1589,7 +1583,6 @@ export async function runAcpHarnessAttempt(params: {
       ),
     );
     const onPermissionRequest: AcpPermissionHandler = async (request, context) => {
-      interacted = true;
       replaySafe = false;
       // Prefer the exact tool name when the agent sends one: Antigravity titles
       // OpenClaw calls "Run mcp_openclaw_<tool>", and a native command's title
@@ -1727,7 +1720,6 @@ export async function runAcpHarnessAttempt(params: {
       assertActive,
       onPermissionRequest,
       onElicitation: (request, context) => {
-        interacted = true;
         replaySafe = false;
         return awaitUser(() => elicit(request, context));
       },
@@ -1907,13 +1899,13 @@ export async function runAcpHarnessAttempt(params: {
     } satisfies Parameters<typeof consumeAcpTurnStream>[0];
     let requestToolStart = 0;
     const takeBackendError = (mayRetry: boolean) => {
-      const notice = antigravity ? AGY_NOTICE.exec(text) : null;
-      const body = notice?.[1] ?? "";
+      const notice = antigravity ? (AGY_QUOTA.exec(text) ?? AGY_NOTICE.exec(text)) : null;
+      const [, body = "", resetsIn] = notice ?? [];
       const backend = AGY_BACKEND_ERROR.exec(body);
       if (
         !notice ||
         (!backend &&
-          (body !== AGY_VERIFICATION_REQUIRED ||
+          ((body !== AGY_VERIFICATION_REQUIRED && !resetsIn) ||
             text.slice(requestTextStart, notice.index).trim() ||
             toolUpdates.size > requestToolStart))
       ) {
@@ -1923,6 +1915,14 @@ export async function runAcpHarnessAttempt(params: {
       if (isSilentReplyText(plainSilentLine(text))) {
         sawSilentSegment = true;
         text = "";
+      }
+      if (resetsIn) {
+        const headers = { "retry-after-ms": String(parseDurationMs(resetsIn)) };
+        const error = new Error(`${params.label}: ${body}`);
+        return {
+          retry: false,
+          error: Object.assign(error, { status: 429, code: "RESOURCE_EXHAUSTED", headers }),
+        };
       }
       if (!backend) {
         return {
@@ -1983,29 +1983,6 @@ export async function runAcpHarnessAttempt(params: {
     }
     decideSteerGate("closed");
     cancelled = outcome.terminalStatus === "cancelled" && !promptStop.signal.aborted;
-    const safe = !interacted && !toolUpdates.size && !publishedLength && !delivered?.aborted;
-    if (antigravity && safe && !backendError && !cancelled && text.length <= 512) {
-      const body = text.trim();
-      const heading = AGY_QUOTA.exec(body);
-      const detail = heading && AGY_QUOTA_DETAIL.exec(body.slice(heading[0].length));
-      if (detail) {
-        toolFacts = await closeLoopback();
-        if (!toolFacts?.toolCallCount) {
-          const retryAfterMs = detail[1] ? parseDurationMs(detail[1]) : 0;
-          const headers = retryAfterMs > 0 ? { "retry-after-ms": String(retryAfterMs) } : undefined;
-          const message = /\bsubscription\b/i.test(body)
-            ? `${params.label}: ${body}`
-            : `${params.label} subscription quota: ${body}`;
-          const error = Object.assign(new Error(message), {
-            status: 429,
-            code: "RESOURCE_EXHAUSTED",
-            headers,
-          });
-          text = "";
-          backendError = { retry: false, error };
-        }
-      }
-    }
     if (backendError) {
       backendFailed = true;
       throw approvalFailure ?? backendError.error;
@@ -2023,7 +2000,7 @@ export async function runAcpHarnessAttempt(params: {
       throw approvalFailure;
     }
     clearTimeout(timer);
-    toolFacts ??= await closeLoopback();
+    toolFacts = await closeLoopback();
     assertActive();
     await toolCalls.settle();
     const emptyReply = !text.trim();

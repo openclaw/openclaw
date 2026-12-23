@@ -3539,7 +3539,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     [agy, `\n${quota} Resets in 98h36m33s.\n`, 354_993_000],
     [agy, `${quota} Resets in 40s.\nError ID: ab12-3456`, 40_000],
     [agy, `Example:\n${quota} Resets in 7h17m47s.`, null],
-    [agy, "⚠ Usage limit reached. Please upgrade your Dropbox plan. Resets in 1h.", null],
+    [agy, `${quota.replace("increase your limits", "Dropbox Plus")} Resets in 1h.`, null],
     [[...agy, "--tool-call"], `${quota} Resets in 40s.`, null],
     [[], `${quota} Resets in 40s.`, null],
   ] as const)("handles ACP quota notices: %j %s", async (flags, text, retryAfterMs) => {
@@ -3551,11 +3551,10 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
       expect(result).toMatchObject({ terminal: { kind: "ok" }, assistantTexts: [text] });
       return;
     }
-    const headers = retryAfterMs > 0 ? { "retry-after-ms": String(retryAfterMs) } : undefined;
     const error = {
       status: 429,
       code: "RESOURCE_EXHAUSTED",
-      headers,
+      headers: { "retry-after-ms": String(retryAfterMs) },
       message: expect.stringMatching(/subscription/i),
     };
     expect(result.terminal).toMatchObject({ kind: "failed", error });
