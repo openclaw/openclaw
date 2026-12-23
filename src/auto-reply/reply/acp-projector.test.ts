@@ -310,7 +310,7 @@ describe("createAcpReplyProjector", () => {
     }
     await emitTool(projector);
     await emitText(projector, " done.");
-    await projector.flush(true);
+    await projector.flush();
 
     expect(deliveries).toEqual(expected);
   });
