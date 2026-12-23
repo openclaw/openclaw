@@ -983,9 +983,10 @@ request from the same account replaces its own waiting approval request, so the 
 code can no longer be approved. A kit request, or an approval the Gateway has claimed, returns `409` until it
 settles or expires.
 
-A member's request can outlast the 15-minute browser session. When the session ends, the
-page stops polling and says the request is still open. The request, its code and its
-deadline don't change. Until that deadline, the same browser can redeem a new `member`
+A member's request can outlast the 15-minute browser session. If the session ends while the
+page is polling for the owner's approval, polling stops and the page says the request is
+still open. If it ends earlier, the page asks for a new sign-in. Either way, the request,
+its code and its deadline don't change. Until that deadline, the same browser can redeem a new `member`
 ticket and continue the saved request: read the challenge, submit proof or read the result.
 It doesn't create another request. The owner may approve while the page isn't polling, but
 enrollment completes only after the device has submitted its proof. If the owner's
