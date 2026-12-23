@@ -207,7 +207,10 @@ export function configureFakeMcp(params: ReturnType<typeof createParams>) {
   params.cleanupBundleMcpOnRunEnd = true;
   params.runtimePlan = createCodexRuntimePlanFixture();
   const metadataSnapshot = createPluginMetadataSnapshotFixture();
-  params.preparedModelRuntime = { metadataSnapshot } as never;
+  params.preparedModelRuntime = {
+    metadataSnapshot,
+    modelCatalog: { entries: [], routeVariants: [] },
+  } as never;
   params.config = {
     ...params.config,
     mcp: {
