@@ -15,11 +15,7 @@ import { isGatewayTransportError } from "../../gateway/transport-error.js";
 import { jsonUtf8Bytes } from "../../infra/json-utf8-bytes.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { renderCreatorReadAudienceRefusal } from "../../plugin-sdk/session-visibility-internal.js";
-import {
-  isIncognitoSessionKey,
-  isUnscopedSessionKeySentinel,
-  parseAgentSessionKey,
-} from "../../routing/session-key.js";
+import { isIncognitoSessionKey, parseAgentSessionKey } from "../../routing/session-key.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import { optionalPositiveIntegerSchema, requesterProfileSchema } from "../schema/typebox.js";
 import { getSessionReadInvocationPolicy } from "../session-read-invocation-policy.js";
@@ -268,6 +264,17 @@ export function createSessionsSearchTool(opts?: {
         }
         const recoverCurrent = params.recoverCurrent === true;
         const inputKey = readToolStringParam(params, "sessionKey");
+        const {
+          cfg,
+          mainKey,
+          alias,
+          effectiveRequesterKey,
+          mainSessionKey,
+          restrictToSpawned,
+          sessionVisibility: visibility,
+          a2aPolicy,
+          creatorReads,
+        } = await resolveSessionReadToolContext(opts, gatewayCall);
         if (recoverCurrent) {
           if (inputKey && inputKey !== "current") {
             throw new ToolInputError("Omit sessionKey when using recoverCurrent");
@@ -279,7 +286,8 @@ export function createSessionsSearchTool(opts?: {
           if (
             !key ||
             !parsed ||
-            isUnscopedSessionKeySentinel(parsed.rest) ||
+            parsed.rest === "unknown" ||
+            isSessionToolMainAlias(parsed.rest, { mainKey, alias }) ||
             isIncognitoSessionKey(key) ||
             (opts?.agentId && opts.agentId !== parsed.agentId) ||
             (caller && (caller.sessionKey !== key || caller.agentId !== parsed.agentId)) ||
@@ -299,17 +307,6 @@ export function createSessionsSearchTool(opts?: {
             max: SESSIONS_SEARCH_MAX_LIMIT,
           }) ?? SESSIONS_SEARCH_DEFAULT_LIMIT;
         const limit = recoverCurrent ? Math.min(requestedLimit, RECOVERY_LIMIT) : requestedLimit;
-        const {
-          cfg,
-          mainKey,
-          alias,
-          effectiveRequesterKey,
-          mainSessionKey,
-          restrictToSpawned,
-          sessionVisibility: visibility,
-          a2aPolicy,
-          creatorReads,
-        } = await resolveSessionReadToolContext(opts, gatewayCall);
         const requestedSessionKey = recoverCurrent
           ? "current"
           : inputKey ||

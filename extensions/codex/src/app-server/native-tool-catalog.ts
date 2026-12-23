@@ -9,6 +9,7 @@ import {
   buildCodexAppServerRuntimeFingerprint,
 } from "./plugin-app-cache-key.js";
 import {
+  flattenCodexDynamicToolFunctions,
   isJsonObject,
   type CodexDynamicToolFunctionSpec,
   type CodexDynamicToolSpec,
@@ -16,6 +17,40 @@ import {
 import type { CodexBindingAuthority, CodexAppServerThreadBinding } from "./session-binding.js";
 import { retainSharedCodexAppServerClientByInstanceId } from "./shared-client-lifecycle.js";
 import { codexDynamicToolsFingerprint } from "./thread-fingerprints.js";
+
+export function resolveReviewedSearchCatalog(
+  tools: CodexDynamicToolSpec[],
+  reviewedFingerprint: string,
+): CodexDynamicToolSpec[] {
+  const previous = structuredClone(tools);
+  const search = flattenCodexDynamicToolFunctions(previous).find(
+    (tool) => tool.name === "sessions_search",
+  );
+  if (!search || !isJsonObject(search.inputSchema)) {
+    return tools;
+  }
+  const properties = search.inputSchema.properties;
+  if (
+    !isJsonObject(properties) ||
+    !isJsonObject(properties.recoverCurrent) ||
+    properties.recoverCurrent.type !== "boolean"
+  ) {
+    return tools;
+  }
+  const introduction =
+    "For an unresolved follow-up in this conversation, use recoverCurrent: true with a distinctive word, not a broad search. Honor the latest applicable user correction. If unclear, ask one focused question. Skip recovery when context suffices. ";
+  if (!search.description.startsWith(introduction)) {
+    return tools;
+  }
+  delete properties.recoverCurrent;
+  search.description = search.description
+    .slice(introduction.length)
+    .replace(
+      "Follow up with sessions_history only if needed, using a returned sessionKey, sessionId, and messageId with a small limit for neighboring context.",
+      "Follow up with sessions_history using a returned sessionKey, sessionId, and messageId for neighboring context.",
+    );
+  return codexDynamicToolsFingerprint(previous) === reviewedFingerprint ? previous : tools;
+}
 
 export function hasCodexNativeToolCatalog(
   binding: CodexAppServerThreadBinding | undefined,

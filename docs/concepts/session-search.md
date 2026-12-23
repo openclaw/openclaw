@@ -38,7 +38,7 @@ empty.
 
 - Query words are literal text. Punctuation is not query syntax.
 - Pass `sessionKey` to search one session.
-- For a missing detail in the active conversation, use `recoverCurrent: true` without `sessionKey`. This limits the search to that session (including its topic) and at most five hits. If OpenClaw cannot verify the current session, the search is refused rather than widened. The option applies only to that search. For a separate `sessions_history` read, pass the returned IDs and a small `limit`.
+- For a missing detail in the active conversation, use `recoverCurrent: true` without `sessionKey`. This limits the search to that session (including its topic) and at most five hits. Recovery refuses shared main and global sessions, or a session it cannot verify, rather than widening the search. You can still request an authorized search of a shared session explicitly. The option applies only to that search. For a separate `sessions_history` read, pass the returned IDs and a small `limit`.
 - A search without `sessionKey` can match the question you just asked. If all hits come from the current session, use more distinctive words, or find the session with `sessions_list`.
 - If the search times out, narrow it. A timeout does not mean that nothing matches.
 - `indexing: true`, or a completeness warning, means that results may be incomplete. Retry shortly.

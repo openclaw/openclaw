@@ -9,6 +9,7 @@ import type { callGateway as gatewayCall } from "../../gateway/call.js";
 import { waitForGatewayDispatch } from "../../gateway/server-in-process-dispatch.js";
 import { GatewayTransportError } from "../../gateway/transport-error.js";
 import { createSessionVisibilityChecker } from "../../plugin-sdk/session-visibility.js";
+import { buildAgentPeerSessionKey } from "../../routing/session-key.js";
 import { finalizeAgentTools } from "../agent-tools.finalize.js";
 import { wrapToolWithSessionReadInvocationPolicy } from "../session-read-invocation-policy.js";
 import { describeSessionLinkRule } from "../tool-description-presets.js";
@@ -209,6 +210,35 @@ describe("sessions_search tool", () => {
     );
     expect(requests).toEqual([]);
     expect(result.details).toMatchObject({ status: "forbidden" });
+  });
+
+  it.each(["main", "home"])("keeps shared group routes out of recovery (%s)", async (mainKey) => {
+    const route = (peerId: string) =>
+      buildAgentPeerSessionKey({
+        agentId: "main",
+        channel: "telegram",
+        peerKind: "group",
+        peerId,
+        mainKey,
+        groupScope: "main",
+      });
+    const shared = route("-100001:topic:31");
+    expect(route("-100001:topic:32")).toBe(shared);
+    const requests: CallGatewayRequest[] = [];
+    const tool = createTool({
+      config: { ...fixtureConfig("all"), session: { groupScope: "main", mainKey } },
+      agentSessionKey: shared,
+      requests,
+      results: [hit({ sessionKey: shared })],
+    });
+    expect((await search(tool, { recoverCurrent: true })).details).toMatchObject({
+      status: "forbidden",
+    });
+    expect(requests).toEqual([]);
+    expect((await search(tool, { sessionKey: "current" })).details).toMatchObject({
+      results: [{ messageId: "message-1" }],
+    });
+    expectSearch(requests, "main", [shared]);
   });
 
   it("keeps global-session reads explicit when different conversations share a key", async () => {

@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { createOpenClawCodingTools } from "openclaw/plugin-sdk/agent-harness";
 import {
   AgentHarnessPreflightError,
   type AgentHarnessAttemptParamsV2,
@@ -26,13 +27,16 @@ import {
   createFakeCodexAppServerClient,
   disabledMcpServerStatus,
 } from "./codex-app-server.test-fixtures.js";
+import { createCodexDynamicToolBridge } from "./dynamic-tools.js";
 import { createModelFixture } from "./model-fixture.test-support.js";
 import { resolveCodexNativeSkillIsolation } from "./native-skill-isolation.js";
-import type {
-  CodexDynamicToolFunctionSpec,
-  JsonObject,
-  JsonValue,
-  RpcRequest,
+import {
+  flattenCodexDynamicToolFunctions,
+  isJsonObject,
+  type CodexDynamicToolFunctionSpec,
+  type JsonObject,
+  type JsonValue,
+  type RpcRequest,
 } from "./protocol.js";
 import {
   createAgentLifecycleHarness,
@@ -2902,8 +2906,8 @@ describe("Codex app-server thread lifecycle bindings", () => {
     ]);
   });
 
-  it.each(["catalog drift", "resume failure"] as const)(
-    "preserves the reviewed thread before refusing acknowledgment after %s",
+  it.each(["catalog drift", "resume failure", "direct", "searchable"] as const)(
+    "preserves the reviewed thread on acknowledgment after %s",
     async (change) => {
       const { sessionFile, workspaceDir } = createPaths();
       const params = createParams(sessionFile, workspaceDir);
@@ -2917,7 +2921,35 @@ describe("Codex app-server thread lifecycle bindings", () => {
         }
         return threadStartResult("thread-1");
       });
-      const dynamicTools = [createNamedDynamicTool("message")];
+      const dynamicTools: LifecycleInput["dynamicTools"] = [createNamedDynamicTool("message")];
+      const upgraded =
+        change === "direct" || change === "searchable"
+          ? createCodexDynamicToolBridge({
+              tools: createOpenClawCodingTools({
+                sessionKey: "agent:main:main",
+                runId: "catalog-upgrade",
+                config: { agents: { entries: { main: {} } } },
+              }).filter((tool) => tool.name === "sessions_search"),
+              signal: new AbortController().signal,
+              loading: change,
+            }).specs
+          : undefined;
+      if (upgraded) {
+        const prior = structuredClone(upgraded);
+        const [search] = flattenCodexDynamicToolFunctions(prior);
+        if (
+          !search ||
+          !isJsonObject(search.inputSchema) ||
+          !isJsonObject(search.inputSchema.properties)
+        ) {
+          throw new Error("Missing search tool");
+        }
+        search.description =
+          "Search visible past sessions for matching user and assistant text. Follow up with sessions_history using a returned sessionKey, sessionId, and messageId for neighboring context. For memory session hits, search distinctive snippet text (sessionKey = transcript ID when known), then use sessions_history if available with the returned sessionKey, messageId and sessionId. Without history, hits are snippets only. Search line numbers are not history offsets; never read raw transcript files.";
+        expect(search.inputSchema.properties).toHaveProperty("recoverCurrent");
+        delete search.inputSchema.properties.recoverCurrent;
+        dynamicTools.push(...prior);
+      }
       await startOrResumeThread({ client, params, dynamicTools });
       await endTurn("thread-1");
       const reviewedBinding = await readCodexAppServerBinding(sessionFile);
@@ -2948,6 +2980,31 @@ describe("Codex app-server thread lifecycle bindings", () => {
       };
       params.providerReviewAcknowledgment = Object.freeze(methods) as Acknowledgment;
       request.mockClear();
+      if (upgraded) {
+        const updated = [dynamicTools[0]!, ...upgraded];
+        await expect(
+          startOrResumeThread({
+            client,
+            params,
+            dynamicTools: [...updated, createNamedDynamicTool("web_search")],
+          }),
+        ).rejects.toThrow("restore its original tools");
+        const resumed = await startOrResumeThread({ client, params, dynamicTools: updated });
+        expect(resumed.threadId).toBe("thread-1");
+        expect(resumed.lifecycle.action).toBe("resumed");
+        expect(request.mock.calls.map(([method]) => method)).not.toContain("thread/start");
+        expect((await readCodexAppServerBinding(sessionFile))?.dynamicToolsFingerprint).toBe(
+          reviewedBinding?.dynamicToolsFingerprint,
+        );
+        await endTurn("thread-1");
+        delete params.providerReviewAcknowledgment;
+        const next = await startOrResumeThread({ client, params, dynamicTools: updated });
+        expect(next.threadId).toBe("thread-2");
+        expect((await readCodexAppServerBinding(sessionFile))?.dynamicToolsFingerprint).not.toBe(
+          reviewedBinding?.dynamicToolsFingerprint,
+        );
+        return;
+      }
 
       await expect(
         startOrResumeThread({

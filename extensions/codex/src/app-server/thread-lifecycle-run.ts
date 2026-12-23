@@ -9,7 +9,11 @@ import {
 } from "./client-runtime.js";
 import { injectCodexHistoryDelta } from "./context-engine-history.js";
 import { joinPresentSections } from "./developer-instruction-sections.js";
-import { hasCodexNativeToolCatalog, loadCodexNativeToolCatalog } from "./native-tool-catalog.js";
+import {
+  hasCodexNativeToolCatalog,
+  loadCodexNativeToolCatalog,
+  resolveReviewedSearchCatalog,
+} from "./native-tool-catalog.js";
 import { buildCodexAppServerConnectionFingerprint } from "./plugin-app-cache-key.js";
 import {
   isCodexPluginThreadBindingStale,
@@ -110,6 +114,11 @@ export async function startOrResumeThread(
           "Saved Codex declarations changed after tool preparation; retry the turn on its preserved native thread.",
         );
       }
+    } else if (params.params.providerReviewAcknowledgment && binding?.dynamicToolsFingerprint) {
+      params.dynamicTools = resolveReviewedSearchCatalog(
+        params.dynamicTools,
+        binding.dynamicToolsFingerprint,
+      );
     }
     const preflight = await prepareCodexThreadLifecyclePreflight(params);
     const callerConfig = params.config;
