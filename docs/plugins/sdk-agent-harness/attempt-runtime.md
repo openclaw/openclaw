@@ -45,6 +45,9 @@ valid only while its source is. Never relabel source-bound input as ordinary inp
   cancelling the others.
 - Call `options.onQueueSettled()` once, after the input commits, is canceled, or is
   finally rejected. `onQueueAccepted(true)` only reports admission.
+- If the provider confirms reading later than it receives the input, call
+  `options.onInputSubmitted()` once it has the input. A waiting sender then knows it was
+  sent, and the next queued input can follow.
 - If your runtime cannot check the assertion at the point of dispatch, do not
   implement V2.
 
