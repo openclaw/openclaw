@@ -8,6 +8,7 @@ import {
 import { collectErrorGraphCandidates } from "openclaw/plugin-sdk/error-runtime";
 import * as sessionCorpus from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { openMemoryCoreStateStore } from "./memory-core-state-store.js";
 import {
   SHORT_TERM_LOCK_MAX_ENTRIES,
   SHORT_TERM_LOCK_NAMESPACE,
@@ -15,13 +16,12 @@ import {
   SESSION_BACKFILL_FILES_NAMESPACE,
   readMemoryCoreWorkspaceEntries,
   writeMemoryCoreWorkspaceEntry,
-} from "./dreaming-state.js";
-import { openMemoryCoreStateStore } from "./memory-core-state-store.js";
+} from "./memory-core-state.js";
+import { commitMemoryContent } from "./memory-file-write.js";
 import { createMemoryForgetFixture } from "./memory-forget.test-helpers.js";
 import { withMemoryMutationAuthority } from "./memory-mutation-authority.js";
 import { executeSessionBackfillBatch } from "./session-backfill.js";
 import { seedCanonicalTranscript } from "./session-ingestion.test-support.js";
-import { commitMemoryContent } from "./short-term-promotion-memory-write.js";
 import { resetMemoryCoreStateForTests } from "./test-helpers.js";
 
 let fixture: Awaited<ReturnType<typeof createMemoryForgetFixture>>;

@@ -9,6 +9,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { drainAgentRunTerminalWrites } from "../../infra/agent-run-terminal-writes.js";
 import { adoptExecRequestSession } from "../../infra/exec-request-context.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { bindGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
 import { createPluginRuntime } from "../../plugins/runtime/index.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import {
@@ -251,6 +252,7 @@ export function createTalkClientAgentRuntime(params: {
               },
               onAdmittedRunContext: (context) => {
                 admitted = context;
+                bindGatewayContextResolver(context, params.resolveGatewayContext);
                 if (runParams.abortSignal?.aborted) {
                   revoke();
                 }

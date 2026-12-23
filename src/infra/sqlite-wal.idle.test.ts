@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { performance } from "node:perf_hooks";
 import { constants } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
@@ -10,8 +11,11 @@ import {
   sqliteMaintenanceFixture,
   sqliteSchedulerClock,
 } from "./sqlite-maintenance-fixture.test-support.js";
-import { registerDeferredSqliteWalWriteAdmission } from "./sqlite-wal-write-admission.js";
-import { configureSqliteWalMaintenance } from "./sqlite-wal.js";
+import {
+  createSqliteWalMaintenanceScheduler,
+  registerDeferredSqliteWalWriteAdmission,
+} from "./sqlite-wal-write-admission.js";
+import { configureSqliteWalMaintenance, EMERGENCY_SQLITE_WAL_BYTES } from "./sqlite-wal.js";
 
 const resources = sqliteMaintenanceFixture();
 const tick = { maxPages: 0, checkpointMode: "PASSIVE" as const };
@@ -247,6 +251,96 @@ describe("idle WAL checkpoint ticks", () => {
     expect(counts.checkpoint).toBe(1);
   });
 
+  it.each(["COMMIT", "ROLLBACK"])(
+    "leaves pending frames for the next tick when a sibling writer settles with %s",
+    async (finish) => {
+      const clock = sqliteSchedulerClock();
+      const { writer, sibling, maintenance } = fixture();
+      const { counts } = countCheckpoints(writer);
+      const other = countCheckpoints(fixture().writer);
+      sibling.exec("BEGIN IMMEDIATE; INSERT INTO events VALUES ('in flight')");
+      await clock.advanceBy(10_000);
+      expect(counts.checkpoint).toBe(0);
+      expect(other.counts.checkpoint).toBe(1);
+      expect(maintenance.health).toBeUndefined();
+      sibling.exec(finish);
+      await clock.advanceBy(9_999);
+      expect(counts.checkpoint).toBe(0);
+      await clock.advanceBy(1);
+      expect(counts.checkpoint).toBe(1);
+      expect(maintenance.health?.state).toBe("complete");
+      expect(writer.prepare("SELECT value FROM events").all()).toEqual(
+        finish === "COMMIT" ? [{ value: "in flight" }] : [],
+      );
+    },
+  );
+
+  it("yields only one scheduled tick and still admits explicit checkpoints", async () => {
+    const clock = sqliteSchedulerClock();
+    const { writer, sibling, maintenance } = fixture();
+    const { counts } = countCheckpoints(writer);
+    sibling.exec("BEGIN IMMEDIATE; INSERT INTO events VALUES ('held')");
+    try {
+      await clock.advanceBy(10_000);
+      expect(counts.checkpoint).toBe(0);
+      await clock.advanceBy(10_000);
+      expect(counts.checkpoint).toBe(1);
+    } finally {
+      sibling.exec("ROLLBACK");
+    }
+    writer.exec("INSERT INTO events VALUES ('explicit')");
+    sibling.exec("BEGIN IMMEDIATE; INSERT INTO events VALUES ('held again')");
+    try {
+      maintenance.maintainPeriodic?.(tick);
+      expect(counts.checkpoint).toBe(2);
+    } finally {
+      sibling.exec("ROLLBACK");
+    }
+  });
+
+  it("finishes an explicit checkpoint without requesting missing tick state", () => {
+    const { maintenance } = fixture();
+    const exchange = vi.fn(() => {
+      throw new Error("unavailable checkpoint state");
+    });
+    const completed = withSqliteDatabaseAdmissionExchange(exchange, () => maintenance.checkpoint());
+    expect(completed).toBe(true);
+    expect(maintenance.health?.state).toBe("complete");
+    expect(exchange).not.toHaveBeenCalled();
+  });
+
+  it.each(["passive", "explicit", "reclaim"])(
+    "allows a fresh yield after a sibling completes a %s checkpoint",
+    async (mode) => {
+      const clock = sqliteSchedulerClock();
+      const { writer, sibling, databasePath } = fixture();
+      const peer = maintain(sibling, { databasePath, checkpointIntervalMs: 0 });
+      const { counts } = countCheckpoints(writer);
+      sibling.exec("BEGIN IMMEDIATE; INSERT INTO events VALUES ('first')");
+      await clock.advanceBy(10_000);
+      expect(counts.checkpoint).toBe(0);
+      sibling.exec("COMMIT");
+      if (mode === "explicit") {
+        expect(peer.checkpoint()).toBe(true);
+      } else {
+        peer.maintainPeriodic?.(mode === "reclaim" ? { ...tick, maxPages: 1 } : tick);
+      }
+      expect(peer.health?.state).toBe("complete");
+
+      sibling.exec("INSERT INTO events VALUES ('next')");
+      sibling.exec("BEGIN IMMEDIATE; INSERT INTO events VALUES ('second')");
+      await clock.advanceBy(10_000);
+      expect(counts.checkpoint).toBe(0);
+      sibling.exec("COMMIT; BEGIN IMMEDIATE; INSERT INTO events VALUES ('third')");
+      try {
+        await clock.advanceBy(10_000);
+        expect(counts.checkpoint).toBe(1);
+      } finally {
+        sibling.exec("ROLLBACK");
+      }
+    },
+  );
+
   it("rechecks a sibling's deadline when an already queued tick is admitted", async () => {
     const clock = sqliteSchedulerClock();
     const setElapsed = checkpointClock(clock);
@@ -471,5 +565,170 @@ describe("idle WAL checkpoint ticks", () => {
     const statements = countCheckpoints(writer);
     await vi.advanceTimersByTimeAsync(30_000);
     expect(statements.counts.checkpoint).toBe(3);
+  });
+
+  it.each([0, 512])(
+    "excludes admission waits from scheduled checkpoint timing (%i pages)",
+    (maxPages) => {
+      const setElapsed = checkpointClock(sqliteSchedulerClock());
+      const { maintenance } = fixture({ checkpointIntervalMs: 0 });
+      const maintainPlanner = vi.fn();
+      const result = maintenance.maintainPeriodic?.(
+        { ...tick, scheduled: true, maxPages },
+        () => setElapsed(3000),
+        maintainPlanner,
+      );
+      expect(result?.deferred).toBeUndefined();
+      expect(maintainPlanner).toHaveBeenCalledTimes(maxPages ? 1 : 0);
+    },
+  );
+
+  it("arms slow-checkpoint backoff and returns deferred for scheduled worker maintainPeriodic calls", async () => {
+    const clock = sqliteSchedulerClock();
+    const setElapsed = checkpointClock(clock);
+    const { writer, maintenance, sibling, databasePath } = fixture({
+      checkpointIntervalMs: 0,
+      autoCheckpointPages: 0,
+    });
+    const peer = maintain(sibling, { databasePath, checkpointIntervalMs: 0 });
+    let cost = 400;
+    const statements = observeCheckpoints(writer, () => setElapsed(cost));
+
+    writer.exec("PRAGMA auto_vacuum = INCREMENTAL; VACUUM;");
+    writer.exec("INSERT INTO events VALUES ('first')");
+    writer.exec("INSERT INTO events VALUES (zeroblob(65536)); DELETE FROM events");
+    expect(Number(writer.prepare("PRAGMA freelist_count").get()?.freelist_count)).toBeGreaterThan(
+      0,
+    );
+    const first = maintenance.maintainPeriodic?.({
+      ...tick,
+      maxPages: 512,
+      continuation: true,
+      scheduled: true,
+    });
+    expect(first?.reclaimedPages).toBe(0);
+    expect(first?.deferred).toBe(true);
+    expect(statements.counts.checkpoint).toBe(1);
+
+    writer.exec("INSERT INTO events VALUES ('during-backoff')");
+    expect(
+      peer.maintainPeriodic?.({ ...tick, maxPages: 512, continuation: true, scheduled: true })
+        ?.deferred,
+    ).toBe(true);
+    const skipped = maintenance.maintainPeriodic?.({ ...tick, scheduled: true });
+    expect(skipped?.deferred).toBe(true);
+    expect(statements.counts.checkpoint).toBe(1);
+
+    const peerCheckpoints = countCheckpoints(sibling);
+    const initialPeriodic = peer.maintainPeriodic?.({ ...tick, maxPages: 512, scheduled: true });
+    expect(peerCheckpoints.counts.checkpoint).toBeGreaterThan(0);
+    expect(initialPeriodic?.reclaimedPages).toBeGreaterThan(0);
+
+    peer.maintainPeriodic?.({
+      ...tick,
+      maxPages: 512,
+      continuation: true,
+      scheduled: true,
+      emergency: true,
+    });
+    expect(peerCheckpoints.counts.checkpoint).toBeGreaterThan(1);
+    writer.exec("INSERT INTO events VALUES ('after-emergency')");
+    cost = 0;
+    setElapsed(0);
+    await clock.advanceBy(10_400);
+    const resumed = maintenance.maintainPeriodic?.({ ...tick, scheduled: true });
+    expect(resumed?.deferred).toBeUndefined();
+    expect(statements.counts.checkpoint).toBe(2);
+  });
+
+  it("defers chained TRUNCATE after a slow scheduled PASSIVE below emergency WAL size and recycles after backoff", async () => {
+    const clock = sqliteSchedulerClock();
+    const setElapsed = checkpointClock(clock);
+    const { databasePath, writer, maintenance } = fixture({
+      checkpointIntervalMs: 0,
+      autoCheckpointPages: 0,
+    });
+    const journalSizeLimit = Number(
+      writer.prepare("PRAGMA journal_size_limit;").get()?.journal_size_limit,
+    );
+    expect(journalSizeLimit).toBeGreaterThan(0);
+    const modes: string[] = [];
+    let slowPassive = true;
+    const counter = trackSqliteStatementExecutions(writer, ["checkpoint"], (sql) => {
+      const match = /wal_checkpoint\((PASSIVE|TRUNCATE)\)/iu.exec(sql);
+      if (!match) {
+        return null;
+      }
+      const mode = match[1]!.toUpperCase();
+      modes.push(mode);
+      if (mode === "PASSIVE" && slowPassive) {
+        setElapsed(400);
+      }
+      return "checkpoint";
+    });
+    resources.retain(counter.restore);
+
+    const realStatSync = fs.statSync.bind(fs);
+    let simulatedWalBytes = journalSizeLimit + 8 * 1024 * 1024;
+    const statSpy = vi.spyOn(fs, "statSync").mockImplementation(((
+      target: fs.PathLike,
+      ...rest: unknown[]
+    ) => {
+      if (String(target) === `${databasePath}-wal`) {
+        return { size: simulatedWalBytes } as fs.Stats;
+      }
+      return (realStatSync as (...args: unknown[]) => fs.Stats)(target, ...rest);
+    }) as typeof fs.statSync);
+    resources.retain(() => statSpy.mockRestore());
+
+    writer.exec("INSERT INTO events VALUES ('oversized-but-not-emergency')");
+    const deferredResult = maintenance.maintainPeriodic?.({ ...tick, scheduled: true });
+    expect(deferredResult?.checkpoint?.health.walBytes).toBe(simulatedWalBytes);
+    expect(deferredResult?.deferred).toBe(true);
+    expect(modes).toEqual(["PASSIVE"]);
+
+    slowPassive = false;
+    setElapsed(0);
+    await clock.advanceBy(10_400);
+    const recycled = maintenance.maintainPeriodic?.({ ...tick, scheduled: true });
+    expect(recycled?.deferred).toBeUndefined();
+    expect(modes).toEqual(["PASSIVE", "PASSIVE", "TRUNCATE"]);
+
+    modes.length = 0;
+    slowPassive = true;
+    simulatedWalBytes = EMERGENCY_SQLITE_WAL_BYTES;
+    writer.exec("INSERT INTO events VALUES ('emergency-wal')");
+    const emergencyResult = maintenance.maintainPeriodic?.({ ...tick, scheduled: true });
+    expect(emergencyResult?.deferred).toBe(true);
+    expect(modes).toEqual(["PASSIVE", "TRUNCATE"]);
+
+    modes.length = 0;
+    setElapsed(0);
+    simulatedWalBytes = journalSizeLimit + 1;
+    writer.exec("INSERT INTO events VALUES ('lagging-health')");
+    maintenance.maintainPeriodic?.({ ...tick, scheduled: true, emergency: true });
+    expect(modes).toEqual(["PASSIVE", "TRUNCATE"]);
+  });
+
+  it("stops scheduler continuation passes immediately when a pass reports deferred", async () => {
+    const databasePath = resources.file();
+    const db = resources.open(databasePath);
+    let calls = 0;
+    const run = createSqliteWalMaintenanceScheduler(
+      db,
+      () => {
+        calls += 1;
+        return { reclaimedPages: 100, deferred: true };
+      },
+      (maxPages) => ({ maxPages, scheduled: true, checkpointMode: "PASSIVE" }),
+      () => {},
+      (error) => {
+        throw error;
+      },
+      () => 500,
+      () => {},
+    );
+    await run();
+    expect(calls).toBe(1);
   });
 });

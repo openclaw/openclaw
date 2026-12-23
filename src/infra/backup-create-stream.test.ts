@@ -10,6 +10,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { formatCliJsonFailure } from "../cli/failure-output.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
+import { restoreTimersAndMocks } from "../test-utils/mock-cleanup.js";
 import { appendBackupManifest, writeArchiveStreamToFile } from "./backup-create-stream.js";
 import { writeTarArchiveWithRetry } from "./backup-tar-retry.js";
 import { formatErrorMessage } from "./errors.js";
@@ -27,10 +28,7 @@ vi.mock("node:fs", async (importOriginal) => {
   };
 });
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+afterEach(restoreTimersAndMocks);
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const archivePathFor = (prefix: string) => path.join(tempDirs.make(prefix), "partial.tar.gz");
 type ReportProgress = Parameters<

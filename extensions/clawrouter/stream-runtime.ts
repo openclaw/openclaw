@@ -7,6 +7,7 @@ import { buildProviderStreamFamilyHooks } from "openclaw/plugin-sdk/provider-str
 import {
   createAnthropicThinkingPrefillPayloadWrapper,
   createOpenAIHostedWebSearchWrapper,
+  inlineOpenAIResponsesAudio,
   wrapProviderPayloadHook,
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
@@ -208,7 +209,21 @@ export function wrapClawRouterStream(
       headers,
       options,
     });
-    const response = stream({ ...preparedModel, headers }, context, requestOptions);
+    const response = stream(
+      { ...preparedModel, headers },
+      context,
+      model.api === "openai-responses" && model.id.startsWith("openai/")
+        ? {
+            ...requestOptions,
+            onPayload: wrapProviderPayloadHook(
+              requestOptions?.onPayload,
+              inlineOpenAIResponsesAudio,
+              undefined,
+              true,
+            ),
+          }
+        : requestOptions,
+    );
     if (preparedModel.id === model.id) {
       return response;
     }

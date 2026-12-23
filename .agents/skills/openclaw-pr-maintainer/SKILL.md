@@ -45,10 +45,11 @@ ghx issue view <issue> --repo openclaw/openclaw \
 - **Already fixed:** prove current-main repair; canonical commit/PR + matching source/runnable proof. For released/candidate status, use [fix-inclusion tracing](../release-openclaw-maintainer/references/fix-inclusion.md). Closure authority → comment evidence + close; otherwise report.
 - **Real defect:** reproduce → repair owning invariant → prove path/siblings. Simplification over symptom guard; size/LOC ≠ correctness gate.
 - **Useful PR:** improve editable branch; unsafe → authorized credited replacement before closure. Replaced ancestry → maintainer-owned replacement, never squash contributor PR.
+- **No real failure:** bug PR with no real-use report or maintainer-accepted issue → [PR farming](references/triage.md#pr-farming).
 - **Uncertain/product decision:** state gap; no speculative merge/automatic out-of-scope close.
 - Follow `$openclaw-testing` for proof and isolation and [landing](references/landing.md#red-main-and-inherited-failures) for CI. Never run untrusted source locally. Optional live gap: prove the boundary and state the limitation. Explicit live, external API and authenticated-risk proof remain mandatory. Mocks, skips and old heads do not count.
 - Added or changed error, empty, or loading states: [state-by-state capture](references/media.md#error-empty-and-loading-states), including copy-only edits and real-channel notice/link forms.
-- Behavioral changes: [boundary-proof contract](../../../contributing/help/testing/writing-tests.md#prove-behavior-at-the-owning-boundary) + `$test-audit`. Requested behavior and repo standards: check separately.
+- Behavioral changes: check the requested outcome separately from repo standards. For test changes, compare [failure detection and setup cost](../../../contributing/help/testing/writing-tests.md#cost-budget).
 
 ## CODEOWNERS review
 

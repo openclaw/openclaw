@@ -18,7 +18,9 @@ import {
   buildSessionCreationStamp,
   inheritSessionCreationPolicy,
 } from "../config/sessions/session-entry-provenance.js";
+import type { SessionWorkTargetOptions } from "../config/sessions/session-work-start.js";
 import type { SessionEntry } from "../config/sessions/types.js";
+import { formatSessionWorkStartChange } from "../config/sessions/work-start-error.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { RuntimeLogger, PluginRuntimeCore } from "../plugins/runtime/types-core.js";
 import {
@@ -238,7 +240,7 @@ function assertRealtimeVoiceConsultNotInterrupted(
   }
 }
 
-type ConsultRealtimeVoiceAgentParams = {
+type ConsultRealtimeVoiceAgentParams = SessionWorkTargetOptions & {
   cfg: OpenClawConfig;
   agentRuntime: RealtimeVoiceAgentConsultRuntime;
   logger: Pick<RuntimeLogger, "warn">;
@@ -342,14 +344,17 @@ async function runRealtimeVoiceAgentConsult(
   if (runsAgentTurn && params.prepareToolContext) {
     throw new Error("An agent-turn consult cannot adapt embedded tool context.");
   }
-  const [{ beginSessionEffect }, { resolveSessionWorkStartError }, { readIngressSenderAdmission }] =
-    await Promise.all([
-      import("../sessions/session-controller.lifecycle.js"),
-      import("../config/sessions/lifecycle.js"),
-      import("../gateway/operator-admission.js"),
-    ]);
+  const [
+    { beginSessionEffect },
+    { captureSessionWorkTarget, resolveSessionWorkStartError },
+    { readIngressSenderAdmission },
+  ] = await Promise.all([
+    import("../sessions/session-controller.lifecycle.js"),
+    import("../config/sessions/session-work-start.js"),
+    import("../gateway/operator-admission.js"),
+  ]);
   const senderIsOwner =
-    params.senderIsOwner === true ||
+    params.senderIsOwner ??
     readIngressSenderAdmission(params.cfg, {
       messageChannel: params.messageProvider,
       senderId: params.senderId,
@@ -366,6 +371,8 @@ async function runRealtimeVoiceAgentConsult(
     sessionKey: params.sessionKey,
     readConsistency: "latest",
   });
+  const target = captureSessionWorkTarget(params);
+  target?.assertAvailable(params.sessionKey, initialSessionEntry);
   const resolvedDeliveryContext =
     (await (async () => {
       const { cfg, agentRuntime, sessionKey, spawnedBy } = params;
@@ -450,11 +457,13 @@ async function runRealtimeVoiceAgentConsult(
         sessionKey: params.sessionKey,
         readConsistency: "latest",
       });
-      const changed = initialSessionEntry
-        ? !currentEntry || currentEntry.sessionId !== initialSessionEntry.sessionId
-        : Boolean(currentEntry);
-      if (changed) {
-        throw new Error(`Session "${params.sessionKey}" changed while starting work. Retry.`);
+      const change = initialSessionEntry
+        ? !currentEntry
+          ? "session removed"
+          : currentEntry.sessionId !== initialSessionEntry.sessionId && "session replaced"
+        : currentEntry && "session created";
+      if (change) {
+        throw new Error(formatSessionWorkStartChange(params.sessionKey, change));
       }
       const archivedSessionError = resolveSessionWorkStartError(params.sessionKey, currentEntry);
       if (archivedSessionError) {
@@ -524,6 +533,7 @@ async function runRealtimeVoiceAgentConsult(
             }
           : {};
         const shouldFork =
+          !target &&
           contextMode === "fork" &&
           requesterSessionKey &&
           (!requesterAgentId || requesterAgentId === agentId);
@@ -579,6 +589,7 @@ async function runRealtimeVoiceAgentConsult(
             },
           },
           prepare: (entry) => {
+            target?.assertAvailable(params.sessionKey, entry);
             if (entry.sessionId?.trim()) {
               return { ...deliveryFields, updatedAt: now };
             }
@@ -624,6 +635,17 @@ async function runRealtimeVoiceAgentConsult(
       try {
         abortSignal.throwIfAborted();
         await assertConsultModelSelectionUnlocked(modelLockParams);
+        if (target) {
+          target.assertAvailable(
+            params.sessionKey,
+            await params.agentRuntime.session.getSessionEntryAsync({
+              agentId,
+              storePath,
+              sessionKey: params.sessionKey,
+              readConsistency: "latest",
+            }),
+          );
+        }
         abortSignal.throwIfAborted();
         if (runsAgentTurn) {
           runPromise = params.agentRuntime.runCommandFromIngress(
@@ -631,6 +653,7 @@ async function runRealtimeVoiceAgentConsult(
               message: buildRealtimeVoiceAgentConsultPrompt(params),
               agentId,
               sessionKey: params.sessionKey,
+              ...(target ? { sessionId: target.requiredSessionId } : {}),
               messageProvider: toolAuthorityOverlay.messageProvider,
               runContext: {
                 senderId: params.senderId ?? undefined,

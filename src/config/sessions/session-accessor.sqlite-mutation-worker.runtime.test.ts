@@ -36,6 +36,7 @@ vi.mock("../../infra/kysely-sync-cache-state.js", () => ({
 }));
 vi.mock("../../state/openclaw-agent-canonical-validation-receipt.js", () => ({}));
 vi.mock("../../state/openclaw-agent-db-readonly-open.js", () => ({}));
+// mock-isolation: Observe checkpoint requests without registering the process SQLite cache.
 vi.mock("../../state/openclaw-state-db-cache.js", () => ({
   closeOpenClawStateDatabaseByPath: vi.fn(),
 }));
@@ -85,6 +86,7 @@ vi.mock("./session-accessor.sqlite-reclamation.js", () => ({
   },
 }));
 
+// mock-isolation: Exercise the worker port without opening or mutating a cold transcript store.
 vi.mock("./session-cold-storage-worker.js", () => ({
   assertSessionColdSourceCurrent: () => {},
   prepareColdBatchCommit: () => assert.fail("unexpected batch preparation"),

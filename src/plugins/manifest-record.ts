@@ -373,6 +373,9 @@ export function buildPluginManifestRecord(params: {
   return {
     id: pluginId,
     categories: params.manifest.categories,
+    homepage: params.manifest.homepage,
+    privacyPolicyUrl: params.manifest.privacyPolicyUrl,
+    termsOfServiceUrl: params.manifest.termsOfServiceUrl,
     backupResources: params.manifest.backupResources,
     doctorContract: params.manifest.doctorContract,
     doctorHealthChecks: params.manifest.doctorHealthChecks,

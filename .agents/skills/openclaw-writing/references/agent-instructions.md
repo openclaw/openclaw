@@ -21,7 +21,7 @@ When an agent misses the goal, look at what it knew when it made the decision. C
 
 ## Pointers
 
-A pointer is a line the agent always has in context that names material it does not: a skill's description, or an `AGENTS.md` line that links a guide. Its wording decides when the agent reads the material.
+A pointer tells the agent when to read a guide or use a skill. Put essential routes in the applicable `AGENTS.md`.
 
 - Say what the material is, then list the cases that should send the agent to it.
 - Put the triggering word first.
@@ -52,7 +52,7 @@ A pointer is a line the agent always has in context that names material it does 
 ## Skills
 
 - A skill is a folder under `.agents/skills/` with a `SKILL.md` whose front matter has `name` and `description`.
-- The description is the skill's pointer and is always loaded. Write it for the model, with one trigger per case.
+- Name the skill for its task. Keep the description concise and specific. Some clients initially list only names and locations.
 - Keep `SKILL.md` short. Reference material goes in sibling files that the main file points to.
 
 ## Checks

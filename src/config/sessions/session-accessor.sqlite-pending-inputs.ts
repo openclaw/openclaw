@@ -289,6 +289,24 @@ export function hasRegisteredSessionPendingInputOwner(
   );
 }
 
+export function projectLivePendingInputMedia(
+  databasePath: string,
+  row: SessionPendingInputRow,
+): SessionPendingInputRow {
+  const owner = owners.live.get(row.input_id);
+  if (
+    row.state !== "queued" ||
+    !owner?.redeliveredMedia ||
+    owner.consumed ||
+    owner.messageJson !== row.message_json ||
+    !hasRegisteredSessionPendingInputOwner(databasePath, row)
+  ) {
+    return row;
+  }
+  const message = parseSessionPendingInputMessage(row.message_json, owner.redeliveredMedia);
+  return { ...row, message_json: JSON.stringify(message) };
+}
+
 export function listLiveSessionPendingInputs(
   databasePath: string,
   sessionKey: string,
@@ -731,7 +749,10 @@ export function resolveSessionPendingInputAppend(
   if (row) {
     assertPendingInputOwnerCurrent(owner);
   }
-  const input = parseSessionPendingInputMessage(row?.message_json ?? owner.messageJson);
+  const input = parseSessionPendingInputMessage(
+    row?.message_json ?? owner.messageJson,
+    owner.redeliveredMedia,
+  );
   const requesterSettleRecovery =
     row?.origin_source_json &&
     row.run_id.startsWith("announce:requester-settle:") &&

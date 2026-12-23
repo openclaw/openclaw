@@ -13,6 +13,7 @@ export function createTelegramDelivery(): NonNullable<CronJobCreate["delivery"]>
 }
 
 type FailureAlertParams = {
+  delivery?: NonNullable<Deps["cronConfig"]>["delivery"];
   failureAlert?: NonNullable<Deps["cronConfig"]>["failureAlert"];
   runResult?: Awaited<ReturnType<JobRunner>>;
   scriptRunnerUnavailable?: boolean;
@@ -33,28 +34,33 @@ export function setupFailureAlertSuite() {
     };
     const mocks = {
       sendCronFailureAlert: vi.fn<NonNullable<Deps["sendCronFailureAlert"]>>(async () => undefined),
-      enqueueSystemEvent: vi.fn(),
+      enqueueSystemEvent: vi.fn<Deps["enqueueSystemEvent"]>(),
       enqueueSessionEvent: vi.fn<NonNullable<Deps["enqueueSessionEvent"]>>(async () => ({
         ok: true,
       })),
-      requestHeartbeat: vi.fn(),
+      requestHeartbeat: vi.fn<() => void>(),
       runCronFailureRepair: vi.fn<NonNullable<Deps["runCronFailureRepair"]>>(async () => undefined),
       runIsolatedAgentJob: vi.fn<JobRunner>(async () => runResult),
       runSessionEvent: vi.fn<NonNullable<Deps["runSessionEvent"]>>(async () => runResult),
       runScriptJob: vi.fn<NonNullable<Deps["runScriptJob"]>>(async () => runResult),
     };
     const { sendCronFailureAlert, runScriptJob, ...deps } = mocks;
-    const cron = new CronService({
-      ...cronTestDeps({ storePath }),
-      cronConfig:
-        params.failureAlert === undefined ? undefined : { failureAlert: params.failureAlert },
-      log: noopLogger,
-      ...deps,
-      ...(params.scriptRunnerUnavailable ? {} : { runScriptJob }),
-      ...(params.useFallback ? {} : { sendCronFailureAlert }),
-    });
+    const createService = () =>
+      new CronService({
+        ...cronTestDeps({ storePath }),
+        cronConfig:
+          params.failureAlert || params.delivery
+            ? { failureAlert: params.failureAlert, delivery: params.delivery }
+            : undefined,
+        log: noopLogger,
+        ...deps,
+        ...(params.scriptRunnerUnavailable ? {} : { runScriptJob }),
+        ...(params.useFallback ? {} : { sendCronFailureAlert }),
+      });
+    const cron = createService();
     return {
       cron,
+      createService,
       ...mocks,
       addJob: (name: string, overrides?: Partial<CronJobCreate>) =>
         cron.add({

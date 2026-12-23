@@ -30,6 +30,7 @@ import {
   TOOL_FAILURE_INSTRUCTION,
   turnHoldsToolFailureInstruction,
 } from "../../tool-outcome-instructions.js";
+import { isResumingAlreadyPendingSessionsYieldResult } from "../../tools/sessions-yield-tool.js";
 import { isZeroUsageEmptyStopAssistantTurn } from "../empty-assistant-turn.js";
 import { log } from "../logger.js";
 import { assessLastAssistantMessage } from "../thinking.js";
@@ -259,7 +260,6 @@ function resolveReasoningOnlyRetryInstruction(params: IncompleteTurnRecoveryPara
 }
 
 type SettledToolCall = { id: string | null; name: string | null };
-type SettledToolResult = { toolCallId?: unknown; toolName?: unknown; isError?: unknown };
 
 function readSettledToolCalls(
   message: EmbeddedRunAttemptResult["currentAttemptAssistant"] | null | undefined,
@@ -304,17 +304,14 @@ export function isEmptyLengthStop(
   );
 }
 
-/**
- * Settled tool results let the run owner continue the same transcript unless the
- * batch ended the turn, started async work, or sent an approval prompt.
- */
 export function settledToolsAllowContinuation(
   attempt: Pick<EmbeddedRunAttemptResult, "toolMetas" | "didSendDeterministicApprovalPrompt">,
   settledEvidence: { intentionalTermination: boolean },
+  allowSettledAsync = false,
 ): boolean {
   return (
     !settledEvidence.intentionalTermination &&
-    !hasAsyncActivity(attempt.toolMetas) &&
+    (allowSettledAsync || !hasAsyncActivity(attempt.toolMetas)) &&
     !attempt.didSendDeterministicApprovalPrompt
   );
 }
@@ -330,15 +327,29 @@ export function canContinueSettledTranscript(
     | "currentAttemptReplayMetadata"
   >,
   settledEvidence: { intentionalTermination: boolean; allToolsProvenSettled: boolean },
+  allowSettledAsync = false,
 ): boolean {
   return (
     (isCurrentAttemptReplaySafe(attempt) || settledEvidence.allToolsProvenSettled) &&
     attempt.itemLifecycle.activeCount === 0 &&
-    settledToolsAllowContinuation(attempt, settledEvidence)
+    settledToolsAllowContinuation(attempt, settledEvidence, allowSettledAsync)
   );
 }
 
 /** Proves settlement and intentional termination for the exact current-turn tool-call batch. */
+/**
+ * A recorded structured_output is the collector's answer: its run ends without closing text,
+ * beside any sibling call. Attempt-wide because harnesses differ in call IDs and message grouping.
+ */
+export function hasRecordedCollectorResult(
+  toolMetas: EmbeddedRunAttemptResult["toolMetas"],
+): boolean {
+  return toolMetas.some(
+    (entry) =>
+      entry.toolName === "structured_output" && entry.terminate === true && entry.isError !== true,
+  );
+}
+
 export function resolveSettledToolBatchEvidence(
   attempt: IncompleteTurnAttempt,
   options?: { midTurn?: boolean },
@@ -364,11 +375,10 @@ export function resolveSettledToolBatchEvidence(
   const requestedToolCalls = readSettledToolCalls(assistant);
   const settledToolResults = new Map(
     (assistantIndex >= 0 ? snapshot.slice(assistantIndex + 1) : []).flatMap((message) => {
-      const { toolCallId, toolName, isError } = message as SettledToolResult;
       return message.role === "toolResult" &&
-        typeof toolCallId === "string" &&
-        typeof toolName === "string"
-        ? [[toolCallId, { toolName, isError: isError === true }] as const]
+        typeof message.toolCallId === "string" &&
+        typeof message.toolName === "string"
+        ? [[message.toolCallId, message] as const]
         : [];
     }),
   );
@@ -411,15 +421,16 @@ export function resolveSettledToolBatchEvidence(
   const intentionalTermination =
     allToolsProvenSettled &&
     assistant?.stopReason === "toolUse" &&
-    failedToolNames.size === 0 &&
-    !hasUnsettledToolError &&
     !hasAsyncActivity(attempt.toolMetas) &&
-    requestedToolCalls.every(({ id, name }) => {
-      const metadata = attempt.toolMetas.findLast(
-        (entry) => entry.toolCallId === id && entry.toolName === name,
-      );
-      return metadata?.terminate === true && metadata.isError !== true;
-    });
+    (hasRecordedCollectorResult(attempt.toolMetas) ||
+      (failedToolNames.size === 0 &&
+        !hasUnsettledToolError &&
+        requestedToolCalls.every(({ id, name }) => {
+          const metadata = attempt.toolMetas.findLast(
+            (entry) => entry.toolCallId === id && entry.toolName === name,
+          );
+          return metadata?.terminate === true && metadata.isError !== true;
+        })));
   return {
     assistant,
     allToolCallsRecorded,
@@ -429,6 +440,14 @@ export function resolveSettledToolBatchEvidence(
     hasStaleToolError,
     hasUnsettledToolError,
     intentionalTermination,
+    terminatedAtPendingYield:
+      intentionalTermination &&
+      requestedToolCalls.some(
+        ({ id, name }) =>
+          id !== null &&
+          name === "sessions_yield" &&
+          isResumingAlreadyPendingSessionsYieldResult(name, settledToolResults.get(id)),
+      ),
   };
 }
 

@@ -44,6 +44,19 @@ it("ignores retired settings without requesting an unsafe rewrite of split inclu
   });
   expect(config.dreaming).toEqual({ enabled: false });
   expect(findLegacyConfigIssues(resolved, source)).toEqual([]);
+  const wiki = validateConfigObjectWithPlugins({
+    plugins: {
+      entries: {
+        "memory-wiki": {
+          enabled: true,
+          config: { bridge: { indexDreamReports: true, indexDailyNotes: false } },
+        },
+      },
+    },
+  });
+  expect(wiki.ok && wiki.config.plugins?.entries?.["memory-wiki"]?.config).toEqual({
+    bridge: { indexDailyNotes: false },
+  });
   const invalid = { ...config, misspelledPolicy: true };
   expect(
     validateConfigObjectWithPlugins({

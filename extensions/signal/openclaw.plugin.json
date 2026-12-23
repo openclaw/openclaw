@@ -3,6 +3,9 @@
   "categories": ["channels"],
   "name": "Signal",
   "description": "OpenClaw Signal channel plugin.",
+  "homepage": "https://signal.org/",
+  "privacyPolicyUrl": "https://signal.org/legal/#privacy-policy",
+  "termsOfServiceUrl": "https://signal.org/legal/#terms-of-service",
   "doctorContract": {
     "configRepair": true
   },

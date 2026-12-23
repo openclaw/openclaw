@@ -203,21 +203,6 @@ export function SettingsSection(
   );
 }
 
-export function SettingsSummary(props: { items: ReadonlyArray<{ label: string; value: number }> }) {
-  return (
-    <dl class="settings-summary">
-      <For each={props.items}>
-        {(item) => (
-          <div class="settings-group settings-summary__tile">
-            <dt>{item.label}</dt>
-            <dd>{item.value}</dd>
-          </div>
-        )}
-      </For>
-    </dl>
-  );
-}
-
 export function SettingsGroup(props: { children?: JSX.Element; carapace?: boolean }) {
   return (
     <div class={["settings-group", { "oc-settings-group": props.carapace }]}>{props.children}</div>

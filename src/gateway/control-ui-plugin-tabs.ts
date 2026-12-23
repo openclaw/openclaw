@@ -215,6 +215,7 @@ export function listControlUiPluginWidgetKinds(
 
 export function listControlUiPluginTabAuthGrants(
   callerScopes: readonly string[],
+  basePath = getRuntimeConfigSnapshot()?.gateway?.controlUi?.basePath,
 ): ControlUiPluginTabAuthGrant[] {
   const registry = getPluginRegistryForContext();
   if (
@@ -224,7 +225,6 @@ export function listControlUiPluginTabAuthGrants(
     return [];
   }
   const grants = new Map<string, ControlUiPluginTabAuthGrant>();
-  const basePath = getRuntimeConfigSnapshot()?.gateway?.controlUi?.basePath;
   for (const plugin of registry.plugins) {
     if (
       !plugin.enabled ||

@@ -138,7 +138,7 @@ test.each([
     await started;
     expect(await result).toEqual({ ok: true });
     expect(startup.request.mock.calls).toEqual([
-      ["sessions.subscribe", {}],
+      ["sessions.subscribe", { includeMessageBodies: true }],
       [`${kind}.approval.resolve`, { id: "pending-approval", decision }],
     ]);
   },
