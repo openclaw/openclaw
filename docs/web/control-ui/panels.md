@@ -9,8 +9,10 @@ title: "Panels and docks"
 sidebarTitle: "Panels and docks"
 ---
 
-On a narrow tablet in portrait mode, open **Home**, **Ask OpenClaw**, or a plugin
-conversation from chat to see it full screen. Use **Back** to return to your draft.
+On a narrow tablet in portrait mode, **Home**, **Ask OpenClaw**, and plugin
+conversations open full screen from chat. To return to your draft, open the
+top-left menu. In **Ask OpenClaw**, tap the arrow beside **Settings**.
+In **Home** or a plugin conversation, select your original chat under **Sessions**.
 Tools such as **Files** and **Review** still open below the chat.
 
 ## Chat side panel

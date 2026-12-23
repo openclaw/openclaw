@@ -60,7 +60,7 @@ export function AttachmentPreview(
     }));
   });
   return (
-    <Show when={entries().length > 0}>
+    <Show when={entries().length > 0 || props.pageReference}>
       <ChatLazyBoundary>
         <AttachmentPreviewStrip entries={entries()} controls={props} />
       </ChatLazyBoundary>

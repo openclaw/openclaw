@@ -31,6 +31,7 @@ import {
   CHAT_TRANSCRIPT_LOADING_CHANGED_EVENT,
 } from "../pages/chat/chat-history-events.ts";
 import type { ChatPaneElement } from "../pages/chat/chat-pane-elements.ts";
+import { buildHomeWorkContext } from "../pages/chat/chat-work-context.ts";
 import type { CustodianSessionStore } from "../pages/custodian/custodian-session-store.ts";
 import { subscribePluginHelp } from "../pages/custodian/plugin-help-state.ts";
 import { ASSISTANT_SHEET_MAX_WIDTH, createDockLayout } from "./dock-layout.ts";
@@ -530,7 +531,11 @@ export function createAssistantPanel(
       return;
     }
     const { sessionKey, agentId } = target;
-    const { pageRouteId, pageSessionKey } = props;
+    const { pageRouteId, pageSessionKey, pageAgentId } = props;
+    const pageReference =
+      plugin && !plugin.context
+        ? buildHomeWorkContext(context, pageRouteId, pageSessionKey, pageAgentId)
+        : undefined;
     const { client, hello } = context.gateway.snapshot;
     runSessionNavigationIntent(element, {
       face: "chat",
@@ -548,7 +553,7 @@ export function createAssistantPanel(
           return false;
         }
         prepareSessionNavigationHandoff(context.gateway, target.options.pathname, sessionKey);
-        if (selection || plugin?.context) {
+        if (selection || plugin) {
           void context
             .navigateAndWait("chat", target.options)
             .then(async () => {
@@ -562,6 +567,7 @@ export function createAssistantPanel(
                 props.getPrimaryChatPane?.(sessionKey) === pane
               ) {
                 if (plugin) {
+                  pane.workContext = pageReference;
                   pane.workContextAttachment = plugin.context;
                 } else if (selection) {
                   pane.stageSelectionComment?.({
