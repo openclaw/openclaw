@@ -313,9 +313,9 @@ Channels and other exclusive resources are still replaced one after the other. S
 
 Before installation, prompts appear only if the registry publishes `recommendedPrompts` in its `pluginManifestSummary`. For Codex-compatible input, see [Plugin bundles](/plugins/bundles#recommended-prompts).
 
-In the Control UI, choosing a prompt runs the normal install or enable flow, including capability review, then opens a new chat with the plugin mention and text in the composer. It never sends automatically.
+Choosing a prompt in the Control UI runs the usual install or enable flow, including capability review, then opens an unsent chat draft with the plugin mention and prompt.
 
-On macOS, ClawHub can open the same flow with `openclaw://plugins/try?name=<package>&example=<digest>`. The digest is the lowercase hex SHA-256 of the normalized prompt's UTF-8 bytes. For installed ClawHub bundles, only matching prompts from the installed release open a draft. Otherwise, as with `openclaw://plugins/install`, only the plugin page opens.
+On macOS, `openclaw://plugins/try?name=<package>&example=<digest>` uses the normalized prompt’s lowercase SHA-256 hex digest (UTF-8). For installed ClawHub bundles, a stale example opens only the plugin page, like `openclaw://plugins/install`.
 
 ## Recipes
 
