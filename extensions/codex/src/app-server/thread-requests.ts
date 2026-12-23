@@ -26,7 +26,7 @@ import {
   isMessageOnlyCodexSourceReply,
   isSystemAgentOnlyCodexDynamicToolAllowlist,
 } from "./dynamic-tool-profile.js";
-import { mergeCodexThreadConfigs } from "./plugin-thread-config.js";
+import { buildDisabledAppsConfigPatch, mergeCodexThreadConfigs } from "./plugin-thread-config.js";
 import { buildCodexProjectDocThreadConfig } from "./project-doc-thread-config.js";
 import {
   CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE,
@@ -514,6 +514,9 @@ export function buildCodexRuntimeThreadConfigForRun(
             restrictedToolSurfaceMcpServerNames,
           ),
       restrictedTurnDisablesProjectDocs ? CODEX_NO_PROJECT_DOCS_CONFIG : undefined,
+      params.trigger === "cron" && !params.scheduledRuntimeAuthority
+        ? buildDisabledAppsConfigPatch()
+        : undefined,
       params.authoredContextTokenCap === undefined
         ? undefined
         : { model_context_window: params.authoredContextTokenCap },

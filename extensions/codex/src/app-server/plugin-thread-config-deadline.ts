@@ -73,11 +73,8 @@ export function resolveCodexPluginThreadConfigStartupPolicy(params: {
   nativeToolSurfaceEnabled: boolean;
   hostedAppsSupported?: boolean;
   scheduledRuntimeAuthority?: EmbeddedRunAttemptParams["scheduledRuntimeAuthority"];
-  scheduledRun?: boolean;
 }) {
-  const hostedAppsAllowed =
-    params.hostedAppsSupported !== false &&
-    (!params.scheduledRun || Boolean(params.scheduledRuntimeAuthority));
+  const hostedAppsAllowed = params.hostedAppsSupported !== false;
   const pluginThreadConfigPluginConfig =
     hostedAppsAllowed && (params.nativeToolSurfaceEnabled || params.scheduledRuntimeAuthority)
       ? params.pluginConfig

@@ -193,7 +193,6 @@ export async function startCodexAttemptThread(params: {
           nativeToolSurfaceEnabled: params.nativeToolSurfaceEnabled,
           hostedAppsSupported: !isCodexResponsesOAuth(params.clientOptions.preparedAuth),
           scheduledRuntimeAuthority: pluginAttemptParams.scheduledRuntimeAuthority,
-          scheduledRun: pluginAttemptParams.trigger === "cron",
         });
         const { resolvedPluginPolicy } = pluginStartupPolicy;
         const mcpElicitationDelegationRequired =
