@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import {
   createPublication,
   publicationReplacement,
+  publicationState,
 } from "./manager-publication-fixture.test-support.js";
 import { readMemoryDatabaseFacts } from "./manager-retrieval-read.js";
 
@@ -64,6 +65,25 @@ it("refreshes cached facts once per published revision and matches fresh readers
     check({ ...expected, hasIndexedChunks: true });
   }
   expect(visits).toEqual({ model: 17, hash: 9 });
+  const remove = () =>
+    writer.backend.execute({
+      type: "source.delete",
+      input: {
+        path: "memory/first.md",
+        source: "memory",
+        expectedHash: undefined,
+        state: { ...publicationState, fts: { enabled: false, available: false } },
+      },
+    });
+  writer.db.exec("DELETE FROM memory_index_sources WHERE path = 'memory/first.md'");
+  const { revision } = readMemoryDatabaseFacts(writer.db);
+  expect(remove()).toMatchObject({ ok: true, value: true, facts: { revision: revision + 1 } });
+  check({ revision: revision + 1, hasIndexedChunks: true });
+  const settled = { ...visits };
+  const unchanged = remove();
+  facts();
+  expect(visits).toEqual(settled);
+  expect(unchanged).toMatchObject({ ok: true, value: false, facts: { revision: revision + 1 } });
 });
 
 it("does not reuse transactional facts after a refused inline publication reuses its revision", () => {
