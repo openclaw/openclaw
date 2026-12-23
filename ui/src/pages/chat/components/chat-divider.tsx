@@ -8,9 +8,7 @@ import {
   providerDisplayLabel,
 } from "../../../components/provider-icon-data.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
-import { MarkdownHtml } from "../../../components/solid/markdown-html.tsx";
 import { ProviderBrandIcon } from "../../../components/solid/provider-icon.tsx";
-import { SessionLink } from "../../../components/solid/session-link.tsx";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import type { ChatItem } from "../../../lib/chat/chat-types.ts";
 import {
@@ -18,13 +16,9 @@ import {
   normalizeChatModelProviderId,
 } from "../../../lib/chat/model-ref.ts";
 import { formatTimeMs } from "../../../lib/format.ts";
-import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
-import { parseAgentSessionKey } from "../../../lib/sessions/session-key.ts";
-import { detectTextDirection } from "../../../lib/text-direction.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { ChatPermissionCard } from "./chat-message-deferred.tsx";
-import { registerChatSearchTextBlock } from "./chat-search-highlight.ts";
 import type { ChatThreadProps } from "./chat-thread-interactions.ts";
 
 registerEnglishCatalog(registerChatMessageMetadataEnglish);
@@ -118,43 +112,7 @@ export function ChatDivider(props: { item: Extract<ChatItem, { kind: "divider" }
   );
 }
 
-function NoticeBody(props: { text: string }) {
-  const undelivered = () =>
-    /^(OpenClaw did not deliver a message this chat sent to )(.+) \(runId [^)\r\n]+\)(.*)$/su.exec(
-      props.text,
-    );
-  return (
-    <Show
-      when={undelivered()}
-      keyed
-      fallback={
-        <MarkdownHtml
-          ref={elementRef(registerChatSearchTextBlock)}
-          class="chat-text chat-notice__body"
-          dir={detectTextDirection(props.text)}
-          markdown={props.text}
-          options={{ codeBlockChrome: "none" }}
-        />
-      }
-    >
-      {(notice) => (
-        <div
-          ref={elementRef(registerChatSearchTextBlock)}
-          class="chat-text chat-notice__body"
-          dir={detectTextDirection(props.text)}
-        >
-          <p>
-            {notice[1]}
-            <Show when={parseAgentSessionKey(notice[2])} fallback={t("tabs.chat")}>
-              <SessionLink sessionKey={notice[2]} label={t("tabs.chat")} />
-            </Show>
-            {notice[3]}
-          </p>
-        </div>
-      )}
-    </Show>
-  );
-}
+const NoticeBody = lazy(() => import("../chat-notice-content.tsx"), { export: "NoticeBody" });
 
 function InlineNotice(props: ChatNoticeProps) {
   return (
