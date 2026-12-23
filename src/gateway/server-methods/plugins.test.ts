@@ -194,6 +194,25 @@ describe("plugin management Gateway handlers", () => {
     });
   });
 
+  it("reports the loaded version only when the caller opts in", async () => {
+    inventory([{ ...workboard, enabled: true, state: "enabled", version: "0.13.0" }]);
+    const registry = createEmptyPluginRegistry();
+    registry.plugins.push(
+      createPluginRecord({ id: "workboard", version: "0.13.0", packageVersion: "0.14.0" }),
+    );
+    const legacy = await callHandler("plugins.list", {}, registry);
+    expect(
+      (legacy.response as { plugins: Array<{ runtime?: unknown }> }).plugins[0]?.runtime,
+    ).toEqual({ state: "active" });
+    const result = await callHandler("plugins.list", { runtimeVersion: true }, registry);
+    expect(result.response).toMatchObject({
+      plugins: [
+        { id: "workboard", version: "0.13.0", runtime: { state: "active", version: "0.14.0" } },
+      ],
+    });
+    expect(Compile(PluginsListResultSchema).Check(result.response)).toBe(true);
+  });
+
   it.each([
     {
       params: { source: "clawhub", packageName: "community/plugin", version: "1.2.3" },

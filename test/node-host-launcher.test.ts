@@ -83,7 +83,8 @@ async function writePackage(root: string, version: string, body: string, schema 
       version,
       openclaw: {
         nodeLauncherTransport: "byte-pipe-v1",
-        schemaVersions: { state: schema, agent: schema },
+        // Every release changes the agent schema; only the state schema may block activation.
+        schemaVersions: { state: schema, agent: Number(version.split(".")[2]) },
       },
     }),
   );
@@ -638,12 +639,21 @@ ${requestUpdate}
     await expectSelection(selectedPath, current.prefix);
   });
 
-  it("rejects automatic activation across database schema versions", async () => {
+  it("rejects automatic activation across state database schema versions", async () => {
     const f = await fixture(requestUpdate);
     const candidate = await f.release("throw new Error('must not launch');", undefined, 2);
     const result = await completed(f.update(candidate), 2);
     expect(jsonLines(result.stdout)).toEqual([expect.objectContaining({ ok: false })]);
     expect(result.stdout).toContain("schema");
+  });
+
+  it("updates a node that never connected, past a lock its crashed owner left behind", async () => {
+    const f = await fixture("await restartAndExit();");
+    const candidate = await f.release("await ready(); process.exit(0);");
+    await fs.writeFile(f.lock, "999999999:crashed-owner");
+    await completed(f.update(candidate));
+    await expectSelection(f.current, candidate.prefix);
+    await expectMissing(f.lock);
   });
 
   it("serializes competing parents until the candidate reconnects", async () => {

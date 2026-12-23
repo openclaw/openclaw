@@ -509,6 +509,10 @@ export type SessionControllerInput = {
   target?: SessionTarget;
   source?: FollowupRun;
   sourceAdapter?: SessionControllerSourceAdapter;
+  /** A person wrote this input, so it runs before waiting results and automation. */
+  fromPerson?: boolean;
+  /** Its turn was already put back once before it started. */
+  putBack?: boolean;
   readonly continuationCaller?: Readonly<{
     deliveryRoute?: DeliveryContext;
     run<T>(run: () => Promise<T>): Promise<T>;
@@ -530,9 +534,11 @@ export type SessionControllerInput = {
   steerOutcome?: Extract<ChatSteerResult, { status: "queued" }>;
   /** Queued behind an operation whose cleanup is exhausted; shown on its pending input. */
   queuedBehindStuckRun?: true;
+  scheduledAtAdmission?: true;
   steer?: {
     timing?: ReplyBackendQueueMessageOptions["steeringTiming"];
     requestedAtSequence?: number;
+    waitsForAutomation?: () => boolean;
     retry: (
       target: ReplyMessageInjectionTarget,
       assertCurrent: () => void,
@@ -582,6 +588,8 @@ export type SessionControllerMailboxClaim = {
   released: boolean;
   releaseRequested?: boolean;
   retryBeforeExecution?: boolean;
+  /** The mailbox's `personStreak` before this claim, restored when its turn is first put back. */
+  personStreakBefore?: number;
 };
 
 export type SessionControllerMailbox = {
@@ -592,7 +600,11 @@ export type SessionControllerMailbox = {
   entries: SessionControllerInput[];
   claim?: SessionControllerMailboxClaim;
   priority?: SessionControllerInput;
+  /** People's inputs run in a row while something else waited. */
+  personStreak: number;
   preparing?: boolean;
+  /** A wake is already due if the pending restart is called off. */
+  restartWait?: boolean;
   /** Why the last selection pass selected nothing and the input it refused, for wait diagnostics only. */
   selectionRefusal?: { reason: string; input: SessionControllerInput };
   wake(): void;

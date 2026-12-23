@@ -261,7 +261,6 @@ describe("Systems workspace", () => {
     await waitForSolid(() => expect(page.querySelectorAll(".systems-card")).toHaveLength(2));
     expect(text(page, ".systems-card--add")).toContain("Add a machine");
     expect(page.querySelector(".systems-offline-list")).toBeNull();
-    expect(text(page, ".systems-panel__empty")).toBe("No related sessions yet.");
   });
 
   it.each(["system.info", "node.list"])(

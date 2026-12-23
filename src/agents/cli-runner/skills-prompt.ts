@@ -1,3 +1,5 @@
+import { mergeSkillFilters } from "../../auto-reply/reply/skill-filter.js";
+import { resolveEffectiveAgentSkillFilter } from "../../skills/discovery/agent-filter.js";
 import { resolveSessionSkillExecutionWorkspace } from "../../skills/loading/workspace-skill-roots.js";
 import { resolveReusableWorkspaceSkillSnapshot } from "../../skills/runtime/session-snapshot.js";
 import type { SkillSnapshot, SkillUsagePath } from "../../skills/types.js";
@@ -12,13 +14,17 @@ import type { PreparedCliRunContext, RunCliAgentParams } from "./types.js";
 
 export function recordCliMcpSkillRead(
   context: PreparedCliRunContext,
-  call: { args: unknown; result?: unknown; correlationId?: string },
+  call: { toolName: string; args: unknown; result?: unknown; correlationId?: string },
 ): void {
-  const toolName = "read";
+  const { toolName } = call;
   const match = findSkillUsageMatch({
     toolName,
     toolParams: call.args,
-    ctx: { cwd: context.cwd ?? context.workspaceDir, ...context.mcpSkillReadContext },
+    ctx: {
+      cwd: context.cwd ?? context.workspaceDir,
+      skillsSnapshot: toolName === "skills_read" ? context.params.skillsSnapshot : undefined,
+      ...context.mcpSkillReadContext,
+    },
   });
   if (match) {
     recordSkillUsed({
@@ -31,17 +37,18 @@ export function recordCliMcpSkillRead(
   }
 }
 
-export async function resolveCliSkillsPrompt(params: {
+type CliSkillSource = {
   agentId: string;
   config: RunCliAgentParams["config"];
-  sessionKey: string;
   run: Pick<RunCliAgentParams, "skillsSnapshot" | "sessionEntry">;
-  workspaceDir: string;
   executionWorkspaceDir: string;
-}): Promise<{ prompt: string; usagePaths?: SkillUsagePath[]; skillsSnapshot?: SkillSnapshot }> {
+};
+
+export async function resolveCliSkillInputs(params: CliSkillSource) {
+  const { sessionEntry } = params.run;
   const agentWorkspaceDir = resolveAgentWorkspaceDir(params.config ?? {}, params.agentId);
   const executionWorkspace = resolveSessionSkillExecutionWorkspace(
-    params.run.sessionEntry,
+    sessionEntry,
     params.executionWorkspaceDir,
   );
   const skillsSnapshot =
@@ -52,9 +59,23 @@ export async function resolveCliSkillsPrompt(params: {
         ...executionWorkspace,
         config: params.config ?? {},
         agentId: params.agentId,
+        skillFilter: mergeSkillFilters(
+          sessionEntry?.skillsSnapshot?.skillFilter,
+          resolveEffectiveAgentSkillFilter(params.config, params.agentId),
+        ),
+        skillOverrides: sessionEntry?.toolOverrides?.skills,
+        librarySelections: sessionEntry?.skillLibrarySelections,
         watch: false,
       })
     ).snapshot;
+  return { agentWorkspaceDir, executionWorkspace, skillsSnapshot };
+}
+
+export async function resolveCliSkillsPrompt(
+  params: CliSkillSource & { sessionKey: string; workspaceDir: string },
+): Promise<{ prompt: string; usagePaths?: SkillUsagePath[]; skillsSnapshot?: SkillSnapshot }> {
+  const { agentWorkspaceDir, executionWorkspace, skillsSnapshot } =
+    await resolveCliSkillInputs(params);
   const sandboxWorkspace = await ensureSandboxWorkspaceForSession({
     skillsSnapshot,
     config: params.config,

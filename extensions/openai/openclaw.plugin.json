@@ -3,6 +3,8 @@
   "doctorHealthChecks": true,
   "doctorContract": { "configRepair": true },
   "categories": ["models"],
+  "homepage": "https://openai.com/api/",
+  "termsOfServiceUrl": "https://openai.com/policies/services-agreement/",
   "capabilityCatalogEntry": "./capability-catalog.ts",
   "providerCatalogEntry": "./provider-discovery.ts",
   "sessionRouteStateOwners": [
@@ -229,6 +231,67 @@
               "supportsTemperature": false,
               "codeMode": "preferred",
               "cachesInstructions": false
+            }
+          },
+          {
+            "id": "gpt-6.2-cyber",
+            "name": "GPT-6.2 Cyber",
+            "inference": {
+              "chat": true,
+              "chatEvidence": "unlikely"
+            },
+            "reasoning": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "contextWindow": 1050000,
+            "contextTokens": 272000,
+            "maxTokens": 128000,
+            "cost": {
+              "input": 40,
+              "output": 200,
+              "cacheRead": 2,
+              "cacheWrite": 50,
+              "tieredPricing": [
+                {
+                  "range": [
+                    0,
+                    272001
+                  ],
+                  "input": 40,
+                  "output": 200,
+                  "cacheRead": 2,
+                  "cacheWrite": 50
+                },
+                {
+                  "range": [
+                    272001
+                  ],
+                  "input": 80,
+                  "output": 300,
+                  "cacheRead": 4,
+                  "cacheWrite": 100
+                }
+              ]
+            },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": "low",
+              "xhigh": "xhigh",
+              "max": "max"
+            },
+            "compat": {
+              "defaultThinkingLevel": "medium",
+              "supportsReasoningEffort": true,
+              "supportedReasoningEfforts": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ],
+              "supportsTemperature": false
             }
           },
           {

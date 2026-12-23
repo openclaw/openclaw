@@ -1,7 +1,8 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { showToast } from "../../lib/toast.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { meetingEntry } from "../../test-helpers/transcripts.test-support.ts";
 import { button, meetingPage, mount } from "./meetings-page.test-support.tsx";
@@ -55,12 +56,7 @@ beforeEach(() => {
   vi.mocked(showToast).mockClear();
 });
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ clearBody: true, realTimers: true, unstubGlobals: true });
 
 it.each(["success", "denial"])(
   "ignores an export %s after the selected transcript changes",

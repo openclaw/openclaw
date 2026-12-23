@@ -6,7 +6,7 @@ import type { TuiOptions } from "../tui/tui-types.js";
 import { formatDocsHelp } from "./help-format.js";
 import { parseOptionalPositiveInteger } from "./parse-positive-integer.js";
 import { parseTimeoutMs } from "./parse-timeout.js";
-import { requireInteractiveTty, TUI_REQUIRES_TTY } from "./run-main-policy.js";
+import { requireInteractiveTty, formatTuiRequiresTty } from "./run-main-policy.js";
 import { addTuiOptions } from "./tui-cli-options.js";
 
 export type TuiCliOptions = Omit<
@@ -22,7 +22,7 @@ export async function runTuiCliAction(
   opts: TuiCliOptions,
   invokedSubcommand = "tui",
 ): Promise<void> {
-  if (!requireInteractiveTty(TUI_REQUIRES_TTY)) {
+  if (!requireInteractiveTty(formatTuiRequiresTty())) {
     return;
   }
   const invokedAsLocalAlias = invokedSubcommand === "terminal" || invokedSubcommand === "chat";

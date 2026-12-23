@@ -26,8 +26,8 @@ extension OpenClawChatViewModel {
             return nil
         }
         switch evt {
-        case .personalPinsChanged:
-            break // The Mac sidebar owner refreshes in handleSidebarEvent.
+        case .personalPinsChanged, .modelFavoritesChanged:
+            return self.handlePreferenceEvent(evt)
         case let .health(ok):
             self.handleTransportHealth(ok)
         case .tick:

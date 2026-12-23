@@ -15,35 +15,20 @@ Computer use lets an agent with a vision-capable model see and control the Gatew
 
 A failed CUA action is never retried through Peekaboo.
 
-**Cloud sessions.** In a [cloud session](/gateway/cloud-sessions#desktop-and-computer-control), the tool always uses the session's own desktop. A conversation whose agent stays on the Gateway can attach a temporary Crabbox by passing its `environmentId` on the first `computer` call; a missing or stopped attachment never redirects input to another computer. See [Cloud Worker Desktop](/gateway/cloud-workers/desktop).
+**Cloud sessions.** In a [cloud session](/gateway/cloud-sessions#desktop-and-computer-control), the tool always uses the session's own desktop. A conversation on the Gateway can attach a temporary Crabbox by passing its `environmentId` on the first `computer` call. See [Cloud Worker Desktop](/gateway/cloud-workers/desktop).
 
-Taking control in the Desktop panel pauses ordinary agent input to that desktop. Cloud environments also cancel pending input; input already dispatched on a Gateway host or paired node may finish. The agent can still observe the screen. When asked to resume, it calls `action: "take_control"` to return your viewer to view-only and capture a fresh screenshot of the same desktop. You can take control again at any time. Interrupted actions are not replayed.
+**Taking control.** When you take control in the Desktop panel, the agent's input to that desktop pauses, but it can still see the screen. Input that was already sent may finish. Ask the agent to resume when you are done; your viewer then becomes view-only. Interrupted actions are not repeated.
 
 ## Show the desktop on a phone
 
-On a compatible iOS or Android build that advertises `ui-desktop-commands`, ask
-the agent to show the selected desktop. The agent uses
-`screen` with `action: "desktop_show"` and an exact `environmentId`: `gateway`,
-`node:<nodeId>`, or the task's cloud environment ID. The native viewer opens
-view-only in the requesting foreground conversation. **Take control** explicitly
-enables human input. Hiding or reopening the viewer never answers a question.
-A real human-only blocker can instead use the same source in an
-[`ask_user` manual-step handoff](/tools/ask-user#required-manual-steps).
+On an iOS or Android app that supports it, ask the agent to show the desktop. It opens view-only in the current conversation. Tap **Take control** to use it yourself. The agent can also open it when it needs you for a [manual step](/tools/ask-user#required-manual-steps).
 
-This reuses existing authenticated desktop streaming on macOS, Windows, and
-Linux. Configure the existing Screen Sharing/VNC service and computer provider
-for the **same interactive desktop**. macOS Screen Sharing, Windows TightVNC,
-and Linux TigerVNC remain platform setup prerequisites; the mobile handoff does
-not install them, grant OS permissions, unlock a machine, or create a desktop.
-A Gateway running as a service outside the graphical session may have no usable
-desktop. Windows secure/UAC screens and locked sessions can be unavailable.
-Managed desktop creation remains Linux-only.
+Agents use the `screen` tool with `action: "desktop_show"` and an `environmentId`: `gateway`, `node:<nodeId>`, or the cloud environment ID.
 
-External VNC and native computer providers do not inherently identify the same
-framebuffer. Verify that alignment before claiming a human-to-agent recheck;
-the managed Gateway route continues to refuse an external-VNC mismatch. Android
-connections saved with a TLS fingerprint continue to refuse embedded pages;
-use a separately authorized supported trust route for positive viewer tests.
+- Set up the screen sharing service first: macOS Screen Sharing, Windows TightVNC, or Linux TigerVNC. It must show the **same desktop** that the agent controls.
+- A Gateway that runs as a service outside the graphical session may have no desktop to show.
+- Windows UAC screens and locked sessions may not be visible.
+- An Android connection saved with a TLS fingerprint cannot show the desktop.
 
 ## Requirements
 
@@ -64,13 +49,13 @@ openclaw doctor --lint --only cua-computer/driver-artifacts
 
 On a headless Linux Gateway, also enable the [managed desktop](/gateway/config-browser-ui-desktop#desktop). Computer control then uses the same display as the Control UI Desktop panel, with no node or pairing. Closing the panel does not stop active computer use; stopping or restarting the desktop does.
 
-For an existing native desktop, the provider uses the Gateway process's desktop environment and permissions. A visible VNC stream does not prove computer control is available.
+For an existing native desktop, the provider uses the desktop session and permissions of the Gateway process. Seeing the desktop over VNC does not mean that computer control works.
 
 RPC clients can call `computer.status`. `probe: false` only reads the status; `probe: true` (the default) prepares the computer and waits up to one minute for readiness.
 
 ## The `computer` agent tool
 
-The tool takes one action per call. Pass `target: "gateway"` for the Gateway desktop, or `target: "node"` or `node` for a paired node. With neither, the first call uses the configured Gateway computer, otherwise the only connected computer-capable node; with several nodes, `node` is required. Later calls keep the selected host. An unavailable Gateway computer never redirects input to a node.
+The tool takes one action per call. Pass `target: "gateway"` for the Gateway desktop, or `target: "node"` or `node` for a paired node. Without either, the first call uses the Gateway desktop if configured, otherwise the only connected node that supports computer control. With several nodes, `node` is required. Later calls keep the same host.
 
 Screen actions available from each provider:
 
@@ -107,29 +92,29 @@ An unsupported action returns a refusal that lists the available ones. Recording
 - On Windows and Linux, window-scoped cursor motion moves an agent overlay. To hover with the real pointer, use desktop `mouse_move`.
 - On macOS, use CUA to inspect or control OpenClaw's own windows; Peekaboo excludes them. Peekaboo background scrolling requires a window and an element from its current observation.
 
-Window input returns a new observation when supported; other input returns a fresh screenshot, or "screen unchanged since previous frame". If the follow-up view fails, observe again without repeating the input. Screenshots go to the model only and are never sent to the chat.
+Input returns a new view of the window or screen, or "screen unchanged since previous frame". If that view fails, look again without repeating the input. Screenshots go to the model only and are never sent to the chat.
 
 ## CUA Driver provider
 
 ### macOS app-owned daemon
 
-Select **CUA** in the Computer Control provider picker. The signed app runs the bundled driver itself, so it uses OpenClaw's macOS permissions. The CUA commands disappear while the driver is not ready, for example after a permission change.
+Select **CUA** in the Computer Control provider picker. It uses OpenClaw's macOS permissions. CUA actions are missing while the driver is not ready, for example after a permission change.
 
 #### Trust model
 
-The Gateway authorizes computer use through tool exposure, the dangerous-command allowlist, device and command pairing approval, node-local provider enablement, and OS permissions. The driver only executes: it runs in unrestricted mode with its own approvals bypassed, and no action gets its own prompt. The model cannot choose the driver endpoint or arguments.
+You authorize computer use as a whole: by exposing the tool, approving the node, enabling the provider, and granting OS permissions. After that, no single action asks for approval. The CUA driver runs unrestricted.
 
-The driver socket excludes remote clients and other local users, but not processes running as the same logged-in user. CUA does not contain a compromised user account.
+Other users and remote clients cannot reach the driver, but programs running as your own user can. CUA does not contain a compromised user account.
 
-A Gateway client on `127.0.0.1` does not receive `operator.write` automatically; it must authenticate and pass [device pairing and scope approval](/gateway/pairing).
+A Gateway client on `127.0.0.1` does not get `operator.write` automatically. It must sign in and pass [device pairing and scope approval](/gateway/pairing).
 
-`deliveryMode` applies only to window input; desktop input always uses the foreground. An acknowledged input does not prove that the application responded, so check the visible change before repeating it.
+`deliveryMode` applies only to window input; desktop input always uses the foreground. Check the visible result before repeating an action, because an accepted input does not prove that the app responded.
 
 CUA cannot hold keys. On Linux, `left_mouse_down` and `left_mouse_up` work only on a background window, with `windowRef` and a current `observationId` that includes an image.
 
 #### Browser profiles
 
-`browser_prepare` can launch a separate Chromium with a new ephemeral or named isolated profile. It never modifies, copies, terminates, or attaches to an existing browser profile.
+`browser_prepare` can start a separate Chromium with a new temporary or named profile. It never uses or changes your existing browser profiles.
 
 ### Windows and Linux (experimental, direct SDK)
 
@@ -160,7 +145,7 @@ On a Linux or non-MSIX Windows node:
 
 This provider controls only the primary display. `hold_key`, `left_mouse_down`, and `left_mouse_up` are unavailable, and clicks, scrolling, and dragging with held modifiers are rejected. `key` accepts named keys, letters, and combos such as `cmd+c` or `Return`; send digits and punctuation through `type`.
 
-Updating OpenClaw updates the driver and keeps desktop configuration, plugin enablement, and pairing. To roll back, install the previous OpenClaw package, rerun the doctor check, and restart the node.
+Updating OpenClaw also updates the driver. To roll back, install the previous OpenClaw package, rerun the doctor check, and restart the node.
 
 ## The `computer.act` node command
 
@@ -171,7 +156,7 @@ For direct `node.invoke` calls:
 - Include an `executionId` UUID in the action parameters.
 - For CUA, use the same `executionId` in the preceding `screen.snapshot` call. Copy its `displayFrameId` into the action and its `width` into `refWidth`. A snapshot without an `executionId` cannot authorize later input.
 
-For node implementers: descriptors declare `contractVersion: 2`. Invalid descriptors or result envelopes, including unknown fields and invalid types, are rejected with `COMPUTER_CONTRACT_MISMATCH`. Results may include optional numeric `cursorX` and `cursorY`.
+For node implementers: descriptors declare `contractVersion: 2`. Invalid descriptors or results, including unknown fields, are rejected with `COMPUTER_CONTRACT_MISMATCH`. Results may include optional numeric `cursorX` and `cursorY`.
 
 ## Authorization
 
@@ -189,7 +174,7 @@ For node implementers: descriptors declare `contractVersion: 2`. Invalid descrip
    }
    ```
 
-No `gateway.nodes.commands.allow` entry is needed, and `gateway.nodes.commands.deny` always wins. Once approved, `computer.act` stays available with no expiry and no per-action confirmation. On macOS, a paired Gateway can drive the pointer and keyboard as soon as the macOS grants exist.
+No `gateway.nodes.commands.allow` entry is needed. Once approved, `computer.act` stays available with no expiry and no confirmation for each action.
 
 To stop it, turn off **Allow Computer Control** or disable the plugin on the node, or deny the command on the Gateway. A deny always wins:
 
@@ -206,10 +191,9 @@ An authenticated operator with `operator.write` can invoke an enabled, paired co
 ## Safety
 
 - Treat screen content as untrusted; it can carry prompt injection.
-- Peekaboo cannot see OpenClaw's macOS approval panels, and its input is refused while an approval is pending. You can still click or press **Command-Return**. These guards do not cover browser automation, the CUA driver, or third-party automation. Do not combine ask-mode exec with unrestricted computer use for a model you do not trust.
-- Cancelling, disconnecting, pausing, or disabling stops macOS text input before the next character.
-- On macOS, capture and input require an unlocked desktop. The Mac is kept awake during computer use for at most one hour. Lock, logout, or an unknown state ends the execution.
-- CUA recording, replay, upload, and download files stay on the computer host; the model receives only opaque `openclaw:computer-resource` handles.
+- Peekaboo cannot see OpenClaw's macOS approval panels, and its input is refused while an approval is pending. You can still click or press **Command-Return**. This does not cover browser automation, the CUA driver, or third-party automation. Do not combine ask-mode exec with unrestricted computer use for a model you do not trust.
+- On macOS, computer use needs an unlocked desktop and ends when the Mac locks. It keeps the Mac awake for at most one hour.
+- CUA recordings and transferred files stay on the computer host. The model gets only `openclaw:computer-resource` handles.
 
 ## Troubleshooting
 
@@ -238,7 +222,7 @@ Run the [Gateway desktop](#gateway-desktop) commands and check the Gateway logs 
 
 ### Desktop stream
 
-If the web Desktop panel disconnects, check the [Gateway logs](/gateway/logging) for `desktop observer closed` and `node stream closed`, and the node logs for `node stream closed`. Records include the `trigger` and `closeCode`; observer records add `cleanupCode`. A `closeCode` of `1006` alone does not prove a network or proxy failure.
+If the web Desktop panel disconnects, check the [Gateway logs](/gateway/logging) for `desktop observer closed` and `node stream closed`, and the node logs for `node stream closed`. The `trigger` field shows why. A `closeCode` of `1006` alone does not prove a network or proxy failure.
 
 ### macOS desktop availability
 
