@@ -70,4 +70,12 @@ struct ChatUserMessageDisclosurePolicyTests {
         let text = prefix + " conditions](https://example.org/)"
         #expect(ChatMarkdownPreprocessor.accessibleExcerpt(prefix, from: text) == "[Map Trail](<https://example.org/>)")
     }
+
+    @Test func `accessible labels clip inline code and encoded text at the source boundary`() {
+        let text = "[A &amp; Trail `openclaw doctor`](https://example.org/)"
+        #expect(ChatMarkdownPreprocessor.accessibleExcerpt("[A &amp; Tr", from: text) ==
+            "[A \\& Tr](<https://example.org/>)")
+        #expect(ChatMarkdownPreprocessor.accessibleExcerpt("[A &amp; Trail `openclaw", from: text) ==
+            "[A \\& Trail openclaw](<https://example.org/>)")
+    }
 }
