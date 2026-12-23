@@ -14,6 +14,7 @@ import {
 } from "openclaw/plugin-sdk/fetch-runtime";
 import { resolveConfiguredHttpTimeoutMs } from "./client-timeout.js";
 import { captureFeishuSendContext } from "./send-context.js";
+import { createSdkTokenCache } from "./tenant-token.js";
 import type { FeishuConfig, FeishuDomain, ResolvedFeishuAccount } from "./types.js";
 
 const require = createRequire(import.meta.url);
@@ -190,6 +191,7 @@ const clientCache = new Map<
   string,
   {
     client: Lark.Client;
+    tokens: ReturnType<typeof createSdkTokenCache>;
     config: { appId: string; appSecret: string; domain?: FeishuDomain; httpTimeoutMs: number };
   }
 >();
@@ -403,17 +405,18 @@ export function createFeishuClient(creds: FeishuClientCredentials): Lark.Client 
   }
 
   const cached = clientCache.get(accountId);
-  if (
+  const sameCredentials =
     cached &&
     cached.config.appId === appId &&
     cached.config.appSecret === appSecret &&
-    cached.config.domain === domain &&
-    cached.config.httpTimeoutMs === defaultHttpTimeoutMs
-  ) {
+    cached.config.domain === domain;
+  if (sameCredentials && cached.config.httpTimeoutMs === defaultHttpTimeoutMs) {
     return cached.client;
   }
 
+  const tokenCache = sameCredentials ? cached.tokens : createSdkTokenCache(appId);
   const client = new Lark.Client({
+    cache: tokenCache.cache,
     appId,
     appSecret,
     appType: Lark.AppType.SelfBuild,
@@ -421,8 +424,10 @@ export function createFeishuClient(creds: FeishuClientCredentials): Lark.Client 
     httpInstance: createFeishuHttpInstance(defaultHttpTimeoutMs, domain),
   });
 
+  tokenCache.bind(client);
   clientCache.set(accountId, {
     client,
+    tokens: tokenCache,
     config: { appId, appSecret, domain, httpTimeoutMs: defaultHttpTimeoutMs },
   });
 

@@ -13,6 +13,11 @@ import {
   type FeishuReplyDeliveryResult,
 } from "./reply-delivery-result.js";
 import type { CardHeaderConfig } from "./send.js";
+import {
+  captureTenantReplayAuthority,
+  createManagedMessageAttempt,
+  INVALID_TENANT_TOKEN,
+} from "./tenant-token.js";
 import type { FeishuDomain } from "./types.js";
 
 type Credentials = {
@@ -30,7 +35,8 @@ type CardState = {
   hasNote: boolean;
 };
 
-type CardKitResponse = { code?: number; msg?: string };
+type CardKitResponse = { code?: number; msg?: string; data?: { card_id?: string } };
+type TenantToken = { token: string; expiresAt: number };
 
 type StreamingStartOptions = {
   replyToMessageId?: string;
@@ -45,7 +51,43 @@ const STREAMING_SIGNIFICANT_DELTA_CHARS = 18;
 const FEISHU_STREAMING_TOKEN_DEFAULT_LIFETIME_SECONDS = 7200;
 const STREAMING_CLOSED_ERROR = /\(code=(200850|300309)\)$/;
 
-const tokenCache = new Map<string, { token: string; expiresAt: number }>();
+function createCardTokens(creds: Credentials) {
+  let cached: TenantToken | undefined;
+  let pending: Promise<TenantToken> | undefined;
+  return (rejected?: TenantToken) => {
+    if (rejected && cached === rejected) {
+      cached = undefined;
+    }
+    if (cached && cached.expiresAt > Date.now() + 60_000) {
+      return Promise.resolve(cached);
+    }
+    return (pending ??= fetchToken(creds)
+      .then((next) => (cached = next))
+      .finally(() => {
+        pending = undefined;
+      }));
+  };
+}
+
+const clientTokens = new WeakMap<
+  Client,
+  { creds: Credentials; get: ReturnType<typeof createCardTokens> }
+>();
+function getCardTokens(client: Client, creds: Credentials) {
+  const existing = clientTokens.get(client);
+  if (
+    existing &&
+    existing.creds.appId === creds.appId &&
+    existing.creds.appSecret === creds.appSecret &&
+    existing.creds.domain === creds.domain &&
+    existing.creds.httpTimeoutMs === creds.httpTimeoutMs
+  ) {
+    return existing.get;
+  }
+  const get = createCardTokens(creds);
+  clientTokens.set(client, { creds, get });
+  return get;
+}
 
 function resolveStreamingTokenExpiresAt(value: unknown, nowMs = Date.now()): number {
   if (typeof value === "number" && Number.isFinite(value) && value <= 0) {
@@ -87,29 +129,8 @@ function cancelUnreadResponseBody(response: Response): void {
   }
 }
 
-async function assertSuccessfulCardKitResponse(
-  response: Response,
-  auditContext: string,
-  action: string,
-): Promise<void> {
-  if (!response.ok && response.status !== 400) {
-    cancelUnreadResponseBody(response);
-    throw new Error(`${action} failed with HTTP ${response.status}`);
-  }
-  const data = await readProviderJsonResponse<CardKitResponse>(response, auditContext);
-  if (data.code !== 0) {
-    throw new Error(`${action} failed: ${data.msg ?? "unknown error"} (code=${String(data.code)})`);
-  }
-}
-
-async function getToken(creds: Credentials): Promise<string> {
-  const key = `${creds.domain ?? "feishu"}|${creds.appId}`;
-  const cached = tokenCache.get(key);
+async function fetchToken(creds: Credentials): Promise<TenantToken> {
   const now = Date.now();
-  if (cached && cached.expiresAt > now + 60_000) {
-    return cached.token;
-  }
-
   const { response, release } = await fetchWithSsrFGuard({
     url: `${resolveApiBase(creds.domain)}/auth/v3/tenant_access_token/internal`,
     init: {
@@ -139,11 +160,10 @@ async function getToken(creds: Credentials): Promise<string> {
   if (data.code !== 0 || !data.tenant_access_token) {
     throw new Error(`Token error: ${data.msg}`);
   }
-  tokenCache.set(key, {
+  return {
     token: data.tenant_access_token,
     expiresAt: resolveStreamingTokenExpiresAt(data.expire, now),
-  });
-  return data.tenant_access_token;
+  };
 }
 
 function truncateSummary(text: string, max = 50): string {
@@ -162,6 +182,7 @@ function shouldPushStreamingUpdate(previousText: string, nextText: string): bool
 export class FeishuStreamingSession {
   private client: Client;
   private creds: Credentials;
+  private readonly getToken: ReturnType<typeof createCardTokens>;
   private state: CardState | null = null;
   private queue: Promise<void> = Promise.resolve();
   private closed = false;
@@ -174,39 +195,75 @@ export class FeishuStreamingSession {
   constructor(client: Client, creds: Credentials, log?: (msg: string) => void) {
     this.client = client;
     this.creds = creds;
+    this.getToken = getCardTokens(client, creds);
     this.log = log;
   }
 
-  private async requestCardKit<T>(
+  private async requestCardKit(
     path: string,
     operation: string,
+    action: string,
     method: "POST" | "PUT" | "PATCH",
-    body: () => Record<string, unknown>,
-    readResponse: (response: Response, auditContext: string) => Promise<T>,
-    token?: string,
-  ): Promise<T> {
+    payload: Record<string, unknown>,
+    initialToken?: TenantToken,
+  ): Promise<CardKitResponse> {
     const auditContext = `feishu.streaming-card.${operation}`;
-    const { response, release } = await fetchWithSsrFGuard({
-      url: `${resolveApiBase(this.creds.domain)}/cardkit/v1/cards${path}`,
-      init: {
-        method,
-        headers: {
-          Authorization: `Bearer ${token ?? (await getToken(this.creds))}`,
-          "Content-Type":
-            method === "PATCH" ? "application/json; charset=utf-8" : "application/json",
-          "User-Agent": getFeishuUserAgent(),
+    const body = JSON.stringify(payload);
+    const assertReplay = captureTenantReplayAuthority();
+    const request = async ({ token }: TenantToken) => {
+      const { response, release } = await fetchWithSsrFGuard({
+        url: `${resolveApiBase(this.creds.domain)}/cardkit/v1/cards${path}`,
+        init: {
+          method,
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type":
+              method === "PATCH" ? "application/json; charset=utf-8" : "application/json",
+            "User-Agent": getFeishuUserAgent(),
+          },
+          body,
         },
-        body: JSON.stringify(body()),
-      },
-      policy: { allowedHostnames: resolveAllowedHostnames(this.creds.domain) },
-      auditContext,
-      timeoutMs: this.creds.httpTimeoutMs ?? FEISHU_HTTP_TIMEOUT_MS,
-    });
-    try {
-      return await readResponse(response, auditContext);
-    } finally {
-      await release();
+        policy: { allowedHostnames: resolveAllowedHostnames(this.creds.domain) },
+        auditContext,
+        timeoutMs: this.creds.httpTimeoutMs ?? FEISHU_HTTP_TIMEOUT_MS,
+      });
+      try {
+        const httpFailure = !response.ok && (method === "POST" || response.status !== 400);
+        const httpError = () =>
+          new Error(
+            `${action}${method === "POST" ? " request" : ""} failed with HTTP ${response.status}`,
+          );
+        if (httpFailure && response.status !== 400 && response.status !== 401) {
+          cancelUnreadResponseBody(response);
+          throw httpError();
+        }
+        const data = await readProviderJsonResponse<CardKitResponse>(response, auditContext).catch(
+          (error: unknown) => {
+            throw httpFailure ? httpError() : error;
+          },
+        );
+        if (httpFailure && data.code !== INVALID_TENANT_TOKEN) {
+          throw httpError();
+        }
+        return data;
+      } finally {
+        await release();
+      }
+    };
+    const token = initialToken ?? (await this.getToken());
+    let data = await request(token);
+    if (data.code === INVALID_TENANT_TOKEN) {
+      assertReplay();
+      const next = await this.getToken(token);
+      assertReplay();
+      data = await request(next);
     }
+    if (data.code !== 0 && method !== "POST") {
+      throw new Error(
+        `${action} failed: ${data.msg ?? "unknown error"} (code=${String(data.code)})`,
+      );
+    }
+    return data;
   }
 
   async start(
@@ -245,23 +302,10 @@ export class FeishuStreamingSession {
       };
     }
 
-    const createData = await this.requestCardKit(
-      "",
-      "create",
-      "POST",
-      () => ({ type: "card_json", data: JSON.stringify(cardJson) }),
-      async (response, auditContext) => {
-        if (!response.ok) {
-          cancelUnreadResponseBody(response);
-          throw new Error(`Create card request failed with HTTP ${response.status}`);
-        }
-        return await readProviderJsonResponse<{
-          code: number;
-          msg: string;
-          data?: { card_id: string };
-        }>(response, auditContext);
-      },
-    );
+    const createData = await this.requestCardKit("", "create", "Create card", "POST", {
+      type: "card_json",
+      data: JSON.stringify(cardJson),
+    });
     if (createData.code !== 0 || !createData.data?.card_id) {
       throw new Error(`Create card failed: ${createData.msg}`);
     }
@@ -294,22 +338,22 @@ export class FeishuStreamingSession {
     operation: string,
     action: string,
     body: (sequence: number) => Record<string, unknown>,
-    token?: string,
+    token?: TenantToken,
   ): Promise<void> {
     const state = this.state!;
-    const put = () => {
+    const put = (initialToken?: TenantToken) => {
       state.sequence += 1;
       return this.requestCardKit(
         `/${state.cardId}/elements/${element}`,
         operation,
+        action,
         "PUT",
-        () => body(state.sequence),
-        (response, auditContext) => assertSuccessfulCardKitResponse(response, auditContext, action),
-        token,
+        body(state.sequence),
+        initialToken,
       );
     };
     try {
-      await put();
+      await put(token);
     } catch (error) {
       if (!STREAMING_CLOSED_ERROR.test(String(error))) {
         throw error;
@@ -328,17 +372,11 @@ export class FeishuStreamingSession {
   ): Promise<void> {
     const state = this.state!;
     state.sequence += 1;
-    await this.requestCardKit(
-      `/${state.cardId}/settings`,
-      operation,
-      "PATCH",
-      () => ({
-        settings: JSON.stringify({ config }),
-        sequence: state.sequence,
-        uuid: `c_${state.cardId}_${state.sequence}`,
-      }),
-      (response, auditContext) => assertSuccessfulCardKitResponse(response, auditContext, action),
-    );
+    await this.requestCardKit(`/${state.cardId}/settings`, operation, action, "PATCH", {
+      settings: JSON.stringify({ config }),
+      sequence: state.sequence,
+      uuid: `c_${state.cardId}_${state.sequence}`,
+    });
   }
 
   private async writeCardContent(
@@ -438,7 +476,7 @@ export class FeishuStreamingSession {
     if (!this.state || !this.state.hasNote) {
       return;
     }
-    const token = await getToken(this.creds);
+    const token = await this.getToken();
     await this.putElement(
       "note/content",
       "note-update",
@@ -536,9 +574,10 @@ export class FeishuStreamingSession {
     await this.queue;
 
     try {
-      const response = await this.client.im.message.delete({
-        path: { message_id: messageId },
-      });
+      const remove = createManagedMessageAttempt(this.client, (...options) =>
+        this.client.im.message.delete({ path: { message_id: messageId } }, ...options),
+      );
+      const response = await remove();
       if (response.code !== undefined && response.code !== 0) {
         throw new Error(`Delete streaming card message failed: ${response.msg ?? response.code}`);
       }
