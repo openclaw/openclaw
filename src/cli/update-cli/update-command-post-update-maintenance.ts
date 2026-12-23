@@ -62,7 +62,8 @@ function appendNodeOnlyPackageUpdateAdvice(
     executable,
   );
   const restart = formatCliCommand("openclaw node restart", env).replace("openclaw", executable);
-  const advice = `This package update does not restart a running node. Wait for its work to finish. If it runs in a terminal, stop it and run \`openclaw node run\`. That uses the saved pairing, so leave out pairing codes and join links, but repeat other options such as \`--session-host\`. If it runs as a service, run \`${install}\`, then \`${restart}\`.`;
+  const run = formatCliCommand("openclaw node run", env).replace("openclaw", executable);
+  const advice = `This package update does not restart a running node. Wait for its work to finish. If it runs in a terminal, stop it and run \`${run}\`. That uses the saved pairing, so leave out pairing codes and join links, but repeat other options such as \`--session-host\`. If it runs as a service, run \`${install}\`, then \`${restart}\`.`;
   result.steps.push({
     name: "advisory:node-restart",
     command: "describe node package activation",
