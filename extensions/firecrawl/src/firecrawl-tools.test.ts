@@ -128,8 +128,8 @@ describe("firecrawl tools", () => {
     ).toEqual({ path: "plugins.entries.firecrawl.config.webFetch.apiKey", value });
     expect(applied).toMatchObject({
       plugins: { entries: { firecrawl: { enabled: true } } },
-      tools: { web: { fetch: { provider: "firecrawl" } } },
     });
+    expect(applied.tools?.web?.fetch?.provider).toBeUndefined();
 
     const preservedFetchProvider = provider.applySelectionConfig({
       tools: { web: { fetch: { provider: "other" } } },

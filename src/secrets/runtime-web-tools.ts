@@ -35,8 +35,7 @@ import {
   classifySecretOwnerDegradationState,
   warnDegradedSecretOwner,
 } from "./runtime-owner-assignments.js";
-import { hasCredentialBearingObjectValue } from "./runtime-secret-scan.js";
-import { pushWarning, type ResolverContext, type SecretDefaults } from "./runtime-shared.js";
+import { pushWarning, type ResolverContext } from "./runtime-shared.js";
 import { getActiveSecretsRuntimeSnapshotState } from "./runtime-state.js";
 import { runtimeWebSecretOwnerId } from "./runtime-web-secret-owner.js";
 import type {
@@ -195,31 +194,7 @@ function associateWebProviderResolutionError(params: {
   associateSecretResolutionErrorOwners(params.error, [...owners, ...activeCoOwners]);
 }
 
-function needsRuntimeWebFetchProviderDiscovery(params: {
-  fetch: FetchConfig;
-  rawProvider: string;
-  hasPluginWebFetchConfig: boolean;
-  defaults: SecretDefaults | undefined;
-}): boolean {
-  if (isRecord(params.fetch) && params.fetch.enabled === false) {
-    return false;
-  }
-  if (params.hasPluginWebFetchConfig) {
-    return true;
-  }
-  if (!isRecord(params.fetch)) {
-    return false;
-  }
-  if (params.rawProvider) {
-    return true;
-  }
-  return hasCredentialBearingObjectValue(params.fetch, params.defaults);
-}
-
-function hasPluginScopedWebToolConfig(
-  config: OpenClawConfig,
-  key: "webSearch" | "webFetch",
-): boolean {
+function hasPluginScopedWebSearchConfig(config: OpenClawConfig): boolean {
   const entries = config.plugins?.entries;
   if (!entries) {
     return false;
@@ -229,14 +204,11 @@ function hasPluginScopedWebToolConfig(
       return false;
     }
     const pluginConfig = isRecord(entry.config) ? entry.config : undefined;
-    return Boolean(pluginConfig?.[key]);
+    return Boolean(pluginConfig?.webSearch);
   });
 }
 
-function inferSingleBundledPluginScopedWebToolConfigOwner(
-  config: OpenClawConfig,
-  key: "webSearch" | "webFetch",
-): string | undefined {
+function inferSingleBundledWebSearchOwner(config: OpenClawConfig): string | undefined {
   const entries = config.plugins?.entries;
   if (!entries) {
     return undefined;
@@ -247,7 +219,7 @@ function inferSingleBundledPluginScopedWebToolConfigOwner(
       continue;
     }
     const pluginConfig = isRecord(entry.config) ? entry.config : undefined;
-    if (!isRecord(pluginConfig?.[key])) {
+    if (!isRecord(pluginConfig?.webSearch)) {
       continue;
     }
     matches.push(pluginId);
@@ -321,18 +293,16 @@ async function resolveBundledWebProviders(params: {
   loadMigrationReadiness: () => ReturnType<typeof readPluginStateMigrationReadinessAsync>;
 }): Promise<Array<PluginWebSearchProviderEntry | PluginWebFetchProviderEntry>> {
   const env = { ...process.env, ...params.context.env };
-  const onlyPluginIds =
-    params.configuredBundledPluginId !== undefined &&
-    (params.kind === "search" || params.configuredBundledPluginId)
-      ? [params.configuredBundledPluginId]
-      : undefined;
+  const onlyPluginIds = params.configuredBundledPluginId
+    ? [params.configuredBundledPluginId]
+    : undefined;
   const origin =
-    onlyPluginIds || !params.hasCustomPluginRisk
+    params.configuredBundledPluginId || !params.hasCustomPluginRisk
       ? "bundled"
       : params.kind === "fetch"
         ? "bundled-or-official"
         : undefined;
-  if (onlyPluginIds) {
+  if (onlyPluginIds && origin === "bundled") {
     const resolve =
       params.kind === "search"
         ? resolveBundledExplicitWebSearchProvidersFromPublicArtifacts
@@ -392,8 +362,7 @@ export async function resolveRuntimeWebTools(params: {
 
   const sourceTools = isRecord(params.sourceConfig.tools) ? params.sourceConfig.tools : undefined;
   const sourceWeb = isRecord(sourceTools?.web) ? sourceTools.web : undefined;
-  const hasPluginWebSearchConfig = hasPluginScopedWebToolConfig(params.sourceConfig, "webSearch");
-  const hasPluginWebFetchConfig = hasPluginScopedWebToolConfig(params.sourceConfig, "webFetch");
+  const hasPluginWebSearchConfig = hasPluginScopedWebSearchConfig(params.sourceConfig);
   const search = isRecord(sourceWeb?.search) ? sourceWeb.search : undefined;
   const fetch = isRecord(sourceWeb?.fetch) ? (sourceWeb.fetch as FetchConfig) : undefined;
   const webTools: RuntimeWebToolsMetadata = {
@@ -402,7 +371,7 @@ export async function resolveRuntimeWebTools(params: {
     diagnostics,
   };
   const result = { metadata: webTools, degradedOwners, secretOwners };
-  if (!search && !fetch && !hasPluginWebSearchConfig && !hasPluginWebFetchConfig) {
+  if (!search && !fetch && !hasPluginWebSearchConfig) {
     return result;
   }
   let installRecords: Record<string, PluginInstallRecord> | undefined;
@@ -412,16 +381,12 @@ export async function resolveRuntimeWebTools(params: {
   for (const kind of ["search", "fetch"] as const) {
     const toolConfig = kind === "search" ? search : fetch;
     const rawProvider = normalizeLowercaseStringOrEmpty(toolConfig?.provider);
-    const contract = kind === "search" ? "webSearchProviders" : "webFetchProviders";
+    const isSearch = kind === "search";
+    const contract = isSearch ? "webSearchProviders" : "webFetchProviders";
     const discoverProviders =
       kind === "search"
         ? search || hasPluginWebSearchConfig
-        : needsRuntimeWebFetchProviderDiscovery({
-            fetch,
-            rawProvider,
-            hasPluginWebFetchConfig,
-            defaults,
-          });
+        : fetch?.enabled !== false && rawProvider;
     if (!discoverProviders) {
       continue;
     }
@@ -430,11 +395,14 @@ export async function resolveRuntimeWebTools(params: {
       installRecords = await loadInstalledPluginIndexInstallRecords({ env });
       activateDiscovery();
     }
-    const hasCustomPluginRisk = await hasCustomWebProviderPluginRisk({
+    const discoveryConfig = {
       contract,
       config: params.sourceConfig,
       env,
       manifestRecords: params.context.manifestRegistry?.plugins,
+    } as const;
+    const hasCustomPluginRisk = await hasCustomWebProviderPluginRisk({
+      ...discoveryConfig,
       installRecords,
     });
     let configuredBundledPluginIdHint: string | undefined;
@@ -448,38 +416,31 @@ export async function resolveRuntimeWebTools(params: {
           }
         }
       }
-      configuredBundledPluginIdHint ??= inferSingleBundledPluginScopedWebToolConfigOwner(
-        params.sourceConfig,
-        "webSearch",
-      );
+      configuredBundledPluginIdHint ??= inferSingleBundledWebSearchOwner(params.sourceConfig);
     }
     const metadata = webTools[kind];
-    const isSearch = kind === "search";
     let configuredBundledPluginId = configuredBundledPluginIdHint;
     const resolveManifestOwner = async () => {
       const { resolveManifestContractOwnerPluginId } = await loadRuntimeWebToolsManifest();
       return resolveManifestContractOwnerPluginId({
-        contract,
+        ...discoveryConfig,
         value: rawProvider,
         origin: "bundled",
-        config: params.sourceConfig,
-        env: { ...process.env, ...params.context.env },
-        manifestRecords: params.context.manifestRegistry?.plugins,
       });
     };
     const providerInstallRecords = installRecords;
-    const resolveProviders = async () =>
-      sortPluginEntriesForAutoDetect(
-        await resolveBundledWebProviders({
-          kind,
-          sourceConfig: params.sourceConfig,
-          context: params.context,
-          configuredBundledPluginId,
-          hasCustomPluginRisk,
-          installRecords: providerInstallRecords,
-          loadMigrationReadiness,
-        }),
-      );
+    const resolveProviders = async () => {
+      const entries = await resolveBundledWebProviders({
+        kind,
+        sourceConfig: params.sourceConfig,
+        context: params.context,
+        configuredBundledPluginId,
+        hasCustomPluginRisk,
+        installRecords: providerInstallRecords,
+        loadMigrationReadiness,
+      });
+      return isSearch ? sortPluginEntriesForAutoDetect(entries) : entries;
+    };
     if (!configuredBundledPluginId && rawProvider) {
       configuredBundledPluginId = await resolveManifestOwner();
     }
@@ -493,6 +454,7 @@ export async function resolveRuntimeWebTools(params: {
       configuredBundledPluginId = undefined;
     }
     if (
+      isSearch &&
       rawProvider &&
       !configuredBundledPluginId &&
       !allProviders.some((provider) => provider.id === rawProvider)
@@ -501,10 +463,11 @@ export async function resolveRuntimeWebTools(params: {
       allProviders = await resolveProviders();
     }
     const hasConfiguredSurface =
+      !isSearch ||
       Boolean(toolConfig) ||
       allProviders.some(
         (provider) =>
-          !(isSearch && provider.requiresCredential === false) &&
+          provider.requiresCredential !== false &&
           (readConfiguredProviderCredential({
             provider,
             config: params.sourceConfig,
@@ -512,21 +475,14 @@ export async function resolveRuntimeWebTools(params: {
           }) !== undefined ||
             provider.getConfiguredCredentialFallback?.(params.sourceConfig)?.value !== undefined),
       );
-    const providers = hasConfiguredSurface || !isSearch ? allProviders : [];
-    const configuredProvider =
-      rawProvider &&
-      (isSearch ? providers : allProviders).some((provider) => provider.id === rawProvider)
-        ? rawProvider
-        : undefined;
-    const invalidConfiguredProvider = isSearch && Boolean(rawProvider) && !configuredProvider;
-    if (rawProvider && !configuredProvider) {
+    const configuredEntry = rawProvider
+      ? allProviders.find((provider) => provider.id === rawProvider)
+      : undefined;
+    const invalidConfiguredProvider = Boolean(rawProvider) && !configuredEntry;
+    if (invalidConfiguredProvider) {
       const diagnostic = {
-        code: isSearch
-          ? "WEB_SEARCH_PROVIDER_INVALID_AUTODETECT"
-          : "WEB_FETCH_PROVIDER_INVALID_AUTODETECT",
-        message: invalidConfiguredProvider
-          ? `tools.web.${kind}.provider is "${rawProvider}". No provider will be selected.`
-          : `tools.web.${kind}.provider is "${rawProvider}". Falling back to auto-detect precedence.`,
+        code: isSearch ? "WEB_SEARCH_PROVIDER_INVALID_AUTODETECT" : "WEB_FETCH_PROVIDER_INVALID",
+        message: `tools.web.${kind}.provider is "${rawProvider}". No provider will be selected.`,
         path: `tools.web.${kind}.provider`,
       } satisfies RuntimeWebDiagnostic;
       diagnostics.push(diagnostic);
@@ -542,8 +498,8 @@ export async function resolveRuntimeWebTools(params: {
       kind,
       toolConfig,
       enabled: hasConfiguredSurface && !invalidConfiguredProvider && toolConfig?.enabled !== false,
-      providers,
-      configuredProvider,
+      providers: allProviders,
+      configuredProvider: configuredEntry?.id,
       metadata,
       diagnostics,
       sourceConfig: params.sourceConfig,

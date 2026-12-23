@@ -133,9 +133,11 @@ export function detectThinHtmlContent(params: {
   return undefined;
 }
 
-export function formatThinContentWarning(reason: ThinContentReason): string | undefined {
+export function formatThinContentWarning(
+  reason: ThinContentReason,
+  providerHint = "",
+): string | undefined {
   return reason === "short-text"
     ? undefined
-    : "This page appears to need JavaScript to render, so the extracted text may be incomplete. " +
-        "To read the rendered page, open it with the browser tool if it is available.";
+    : `This page appears to need JavaScript to render.${providerHint} The browser tool can render it if available.`;
 }

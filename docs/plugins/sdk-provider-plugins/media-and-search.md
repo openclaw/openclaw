@@ -304,7 +304,14 @@ merge a nested value such as voice settings.
     `getCredentialValue`, `setCredentialValue`, and `createTool` are all
     required.
 
-    During automatic web fetch fallback, `context.sourceMaxChars` is the most
+    Declare your provider IDs in `contracts.webFetchProviders` and
+    `contracts.webSearchProviders`. At runtime, only `tools.web.fetch.provider`
+    selects a fetch fallback. A readable direct response does not call your provider.
+    Fetch `autoDetectOrder` is deprecated but still accepted: OpenClaw uses it
+    only to identify the previous credential-based choice for the upgrade notice
+    and Doctor migration. Web search auto-detection is independent.
+
+    During web fetch fallback, `context.sourceMaxChars` is the most
     extracted text the host needs. Return it unwrapped in `text` and set
     `truncated` if the body is incomplete. The host wraps it and enforces
     `maxChars`. When your provider is called directly, it owns wrapping and limits.

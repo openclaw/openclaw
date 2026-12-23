@@ -51,13 +51,28 @@ Hooks and Code Mode do. `text`, `title`, and `warning` share the `maxChars` limi
 
 ## How it works
 
-1. OpenClaw sends an HTTP GET with a Chrome-like User-Agent. It blocks private and internal hosts, and checks every redirect.
-2. It extracts the main content with Readability.
-3. If that fails, or the page needs JavaScript, it tries a fetch provider such as Firecrawl when one is available.
+1. OpenClaw sends a direct HTTP GET. It checks the destination and every redirect against your network policy.
+2. For HTML, it extracts the main content locally with Readability. A readable page needs no provider call.
+3. If the request fails, the page yields no useful text (for example, only a JavaScript placeholder), or the response is a PDF or Office document, OpenClaw can retry the public URL through your [selected fetch provider](#provider-selection).
 4. It caches the result for 15 minutes. Set `tools.web.fetch.cacheTtlMinutes: 0` to turn the cache off. A provider can have its own cache, such as Firecrawl's `maxAgeMs`.
+
+Local, private, and tailnet URLs are never sent to a provider. If your network policy allows one, OpenClaw can fetch it directly; a blocked URL stays blocked. A hostname allowlist or `ssrfPolicy.blockedHostnames` also disables provider fallback, because OpenClaw cannot check redirects followed by the provider.
 
 If a fetch takes more than five seconds, the channel shows
 `Fetching page content...`.
+
+## Provider selection
+
+If `tools.web.fetch.provider` is unset, `web_fetch` uses only the built-in fetcher. Changing the search provider or adding an API key does not select a fetch fallback. For example, you can use Brave for search and TinyFish for fetch.
+
+Installing a plugin from a **chat card** can replace the search provider, fetch provider, or both, depending on which providers are ready and which tools are enabled. The agent tells you which providers changed. See [TinyFish](/tools/tinyfish#search-without-a-key) for a keyless and a keyed example.
+
+If you install the plugin from the CLI or add credentials in Settings, choose the fetch fallback explicitly:
+
+- **Settings:** Open **Agents → Agent defaults → Tools → Web tools → Fetch** and enter the provider ID in **Web fetch provider**. The [search provider setting](/tools/web#search-settings) is separate.
+- **CLI:** Run `openclaw infer web providers` to list IDs, then `openclaw config set tools.web.fetch.provider <id>`. To use only the built-in fetcher, run `openclaw config unset tools.web.fetch.provider`.
+
+On upgrade, if an older installation relied on credentials to choose a fallback, the runtime notice names that provider and shows the command to select it. `openclaw doctor --fix` saves that same provider once. It does not replace an explicit choice or restore a selection you later remove.
 
 ## Config
 
@@ -67,7 +82,7 @@ If a fetch takes more than five seconds, the channel shows
     web: {
       fetch: {
         enabled: true, // default: true
-        provider: "firecrawl", // optional; omit for auto-detect
+        provider: "firecrawl", // optional fetch fallback
         maxChars: 20000, // default output chars; capped by maxCharsCap
         maxCharsCap: 20000, // hard cap for maxChars param
         maxResponseBytes: 750000, // max download size before truncation (32000-10000000)
@@ -96,8 +111,8 @@ If a fetch takes more than five seconds, the channel shows
 ## JavaScript-rendered pages
 
 Some pages show their content only after JavaScript runs. If `web_fetch` gets only a
-placeholder such as "Loading…", it retries through a fetch provider when one is
-available. Otherwise it returns what it found, usually with a `warning` that the page
+placeholder such as "Loading…", it can retry through your selected fetch provider.
+Otherwise it returns what it found, usually with a `warning` that the page
 needs JavaScript. Use the [browser tool](/tools/browser) for those pages.
 
 This retry is skipped when you set [custom request headers](#custom-request-headers),
@@ -113,7 +128,7 @@ If Readability extraction fails, `web_fetch` can fall back to
   tools: {
     web: {
       fetch: {
-        provider: "firecrawl", // optional; omit for auto-detect from available credentials
+        provider: "firecrawl",
       },
     },
   },
@@ -153,18 +168,13 @@ Hosted Firecrawl traffic uses `https://api.firecrawl.dev`. A `baseUrl` override
 must target a private or internal endpoint, and `http://` is accepted only there.
 
 **Documents.** PDF, Word (`.doc`, `.docx`), Excel (`.xls`, `.xlsx`), and
-PowerPoint (`.ppt`, `.pptx`) files are sent to the fetch provider to read. Without a
-provider, `web_fetch` reports that it cannot read the document.
+PowerPoint (`.ppt`, `.pptx`) files cannot be extracted locally. For a public document,
+`web_fetch` can ask the selected provider to read it. Without one, it reports that it cannot read the document.
 
-Provider selection:
+Provider limits:
 
-- `tools.web.fetch.provider` selects the provider explicitly.
-- Without it, OpenClaw uses the first provider that is ready.
 - Providers run on the Gateway, outside the agent's sandbox.
-- With Readability disabled, `web_fetch` goes straight to the provider. If no
-  provider is available, the request fails.
-- When `ssrfPolicy.blockedHostnames` or a hostname allowlist is set, the provider
-  fallback is skipped, because providers follow redirects that OpenClaw cannot check.
+- With Readability disabled, HTML still gets a direct GET, but extracting its text requires a selected provider.
 
 ## Custom request headers
 

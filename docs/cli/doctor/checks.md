@@ -70,6 +70,7 @@ For other service problems, see [Gateway and service recovery](/cli/doctor/recov
 - `--fix` changes the old tool name `image` to `view_image` in tool policies and cron jobs.
 - For older configs, `--fix` adds `skill_library` to policies that name `skill_workshop`. See [Skill library tool split](/gateway/doctor/config-migrations#skill-library-tool-split).
 - On Linux, remove `~/.openclaw/bin/ensure-whatsapp.sh` from your crontab if Doctor finds it. It can wrongly report `Gateway inactive`.
+- On upgrade, `--fix` writes the previously auto-detected [web fetch provider](/tools/web-fetch#provider-selection) to `tools.web.fetch.provider`. It never replaces an existing selection.
 - If proxy variables are set but `tools.web.fetch.useTrustedEnvProxy` is off, `web_fetch` still connects directly. Doctor tells you how to change this.
 - **No channel command owner:** set `commands.ownerAllowFrom` to your own channel account. Only owners can run owner commands and approve dangerous actions; pairing alone does not give that right. You do not need this for the Control UI. For administrator access there, run `openclaw dashboard`, or see [Control UI pairing](/web/control-ui/connect-and-pair).
 

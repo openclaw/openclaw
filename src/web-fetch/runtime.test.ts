@@ -1,152 +1,120 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.js";
+import { logWarn } from "../logger.js";
 import type { PluginWebFetchProviderEntry } from "../plugins/types.js";
-import type { RuntimeWebFetchMetadata } from "../secrets/runtime-web-tools.types.js";
-import { clearSecretsRuntimeSnapshot } from "../secrets/runtime.js";
-import { withEnv } from "../test-utils/env.js";
-import {
-  createWebFetchTestProvider,
-  type WebFetchTestProviderParams,
-} from "../test-utils/web-provider-runtime.test-helpers.js";
+import { createWebFetchTestProvider } from "../test-utils/web-provider-runtime.test-helpers.js";
 
-const firecrawlCredential = { getConfiguredCredentialValue: () => "firecrawl-key" };
-
-const { pluginProviders } = vi.hoisted(() => ({
-  pluginProviders: vi.fn<() => PluginWebFetchProviderEntry[]>(() => []),
+const { fetchProviders } = vi.hoisted(() => ({
+  fetchProviders: vi.fn<() => PluginWebFetchProviderEntry[]>(),
+}));
+vi.mock("../plugins/web-fetch-providers.runtime.js", async (original) => ({
+  ...(await original<typeof import("../plugins/web-fetch-providers.runtime.js")>()),
+  resolvePluginWebFetchProviders: fetchProviders,
+}));
+vi.mock("../logger.js", async (original) => ({
+  ...(await original<typeof import("../logger.js")>()),
+  logWarn: vi.fn(),
 }));
 
-vi.mock("../plugins/web-fetch-providers.runtime.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../plugins/web-fetch-providers.runtime.js")>()),
-  resolvePluginWebFetchProviders: pluginProviders,
-}));
-
-function createProvider(
-  id: "firecrawl" | "thirdparty" = "firecrawl",
-  overrides: Partial<WebFetchTestProviderParams> = {},
-): PluginWebFetchProviderEntry {
-  const pluginId = id === "firecrawl" ? id : "third-party-fetch";
-  return createWebFetchTestProvider({
-    pluginId,
+function provider(id: string, autoDetectOrder?: number, ready = true) {
+  const entry = createWebFetchTestProvider({
+    pluginId: id,
     id,
-    credentialPath: `plugins.entries.${pluginId}.config.webFetch.apiKey`,
-    autoDetectOrder: id === "firecrawl" ? 1 : 0,
-    ...(id === "thirdparty" ? { getConfiguredCredentialValue: () => "runtime-key" } : {}),
-    ...overrides,
+    credentialPath: `plugins.entries.${id}.config.webFetch.apiKey`,
+    autoDetectOrder,
+    getConfiguredCredentialValue: () => (ready ? "test-key" : undefined),
   });
+  return { ...entry, envVars: [], createTool: vi.fn(entry.createTool) };
 }
-
-function selectedProviderConfig(provider: string) {
-  return { tools: { web: { fetch: { provider } } } };
-}
-
-function runtimeOptions(config: OpenClawConfig = {}, selectedProvider = "firecrawl") {
-  return {
-    config,
-    runtimeWebFetch: {
-      providerSource: "auto-detect",
-      selectedProvider,
-      selectedProviderKeySource: "env",
-      diagnostics: [],
-    } satisfies RuntimeWebFetchMetadata,
-  };
-}
+const oldConfig = { meta: { lastTouchedVersion: "2026.12.18" } };
+const runtimeWebFetch = {
+  providerSource: "auto-detect" as const,
+  selectedProvider: "late",
+  diagnostics: [],
+};
 
 describe("web fetch runtime", () => {
   let resolveWebFetchDefinition: typeof import("./runtime.js").resolveWebFetchDefinition;
-
-  function expectProvider(
-    options: Parameters<typeof resolveWebFetchDefinition>[0],
-    id = "firecrawl",
-  ) {
-    expect(resolveWebFetchDefinition(options)?.provider.id).toBe(id);
-  }
-
-  function useFirecrawl(overrides: Partial<WebFetchTestProviderParams> = {}) {
-    pluginProviders.mockReturnValue([createProvider("firecrawl", overrides)]);
-  }
-
-  beforeAll(async () => {
+  beforeEach(async () => {
+    vi.resetModules();
+    vi.clearAllMocks();
     ({ resolveWebFetchDefinition } = await import("./runtime.js"));
   });
-
-  beforeEach(() => {
-    pluginProviders.mockReset().mockReturnValue([]);
-  });
-
-  afterEach(clearSecretsRuntimeSnapshot);
-
-  it("does not auto-detect providers from plugin-owned env SecretRefs without runtime metadata", () => {
-    useFirecrawl({
-      getConfiguredCredentialValue: () => ({
-        source: "env",
-        provider: "default",
-        id: "AWS_SECRET_ACCESS_KEY",
-      }),
-    });
-
-    withEnv({ FIRECRAWL_API_KEY: "" }, () => {
-      expect(resolveWebFetchDefinition({ config: {} })).toBeNull();
-    });
-  });
-
   it.each([
-    { selection: "runtime", config: {}, expected: "firecrawl" },
-    {
-      selection: "configured",
-      config: selectedProviderConfig("thirdparty"),
-      expected: "thirdparty",
+    [true, "early"],
+    [false, "firecrawl"],
+  ] as const)(
+    "only reports the historical choice (early credential=%s)",
+    (earlyReady, expected) => {
+      const entries = [
+        provider("late", 55),
+        provider("firecrawl"),
+        provider("early", 45, earlyReady),
+      ];
+      fetchProviders.mockReturnValue(entries);
+      const config = { ...oldConfig, tools: { web: { search: { provider: "late" } } } };
+      for (let i = 0; i < 2; i++) {
+        expect(resolveWebFetchDefinition({ config, runtimeWebFetch })).toBeNull();
+      }
+      expect(logWarn).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining(`openclaw config set tools.web.fetch.provider ${expected}`),
+      );
+      expect(fetchProviders).toHaveBeenCalledTimes(1);
+      for (const entry of entries) {
+        expect(entry.createTool).not.toHaveBeenCalled();
+      }
     },
-  ])("prefers $selection selection without probing credentials", ({ config, expected }) => {
-    const unrelated = createProvider("thirdparty", {
-      getConfiguredCredentialValue: () => {
-        throw new Error("selected provider resolution probed unrelated credentials");
-      },
-    });
-    const provider = createProvider();
-    pluginProviders.mockReturnValue([unrelated, provider]);
-
-    expectProvider(runtimeOptions(config), expected);
+  );
+  it("retries a missing credential without interpreting keyless support as a legacy choice", () => {
+    const keyless = { ...provider("keyless", 1, false), requiresCredential: false };
+    fetchProviders.mockReturnValueOnce([keyless]).mockReturnValueOnce([keyless, provider("late")]);
+    expect(resolveWebFetchDefinition({ config: oldConfig })).toBeNull();
+    expect(logWarn).not.toHaveBeenCalled();
+    expect(resolveWebFetchDefinition({ config: oldConfig })).toBeNull();
+    expect(logWarn).toHaveBeenCalledWith(
+      expect.stringContaining("config set tools.web.fetch.provider late"),
+    );
   });
-
-  it("auto-detects providers from provider-declared env vars", () => {
-    useFirecrawl();
-    withEnv({ FIRECRAWL_API_KEY: "firecrawl-env-key" }, () => {
-      expectProvider({ config: {} });
-    });
-  });
-
-  it("uses an explicitly configured keyless provider without an API key", () => {
-    useFirecrawl({ requiresCredential: false });
-    expectProvider({ config: selectedProviderConfig("firecrawl") });
-  });
-
-  it("does not auto-detect a keyless provider without a credential", () => {
-    useFirecrawl({ requiresCredential: false });
-    expect(resolveWebFetchDefinition({ config: {} })).toBeNull();
-  });
-
-  it("retries provider discovery after an empty plugin snapshot", () => {
-    const provider = createProvider("firecrawl", firecrawlCredential);
-    const config = {};
-    pluginProviders.mockReturnValueOnce([]).mockReturnValueOnce([provider]);
-
+  it.each([
+    { meta: { lastTouchedVersion: "2099.1.1" } },
+    { meta: { ...oldConfig.meta, migrations: { webFetchProvider: true } } },
+    { ...oldConfig, tools: { web: { fetch: { enabled: false } } } },
+    { ...oldConfig, plugins: { enabled: false } },
+  ] satisfies OpenClawConfig[])("skips discovery when no upgrade notice applies", (config) => {
     expect(resolveWebFetchDefinition({ config })).toBeNull();
-    expectProvider({ config });
+    expect(fetchProviders).not.toHaveBeenCalled();
+    expect(logWarn).not.toHaveBeenCalled();
   });
-
-  it("auto-detects fallback credentials when the primary fetch key is blank", () => {
-    useFirecrawl({
-      getConfiguredCredentialValue: () => "",
-      getConfiguredCredentialFallback: () => ({
-        path: "plugins.entries.firecrawl.config.webSearch.apiKey",
-        value: "shared-firecrawl-key",
-      }),
-    });
-    expectProvider({ config: {} });
+  it("uses only a ready explicit selection, regardless of search or stale runtime metadata", () => {
+    const ready = provider("ready");
+    const keyless = { ...provider("keyless", 1, false), requiresCredential: false };
+    const unready = provider("unready", 1, false);
+    fetchProviders.mockReturnValue([unready, ready, keyless]);
+    for (const [selected, expected] of [
+      ["unready", null],
+      ["missing", null],
+      ["ready", "ready"],
+      ["keyless", "keyless"],
+    ] as const) {
+      const config = {
+        tools: { web: { search: { provider: "ready" }, fetch: { provider: selected } } },
+      };
+      expect(resolveWebFetchDefinition({ config, runtimeWebFetch })?.provider.id ?? null).toBe(
+        expected,
+      );
+    }
+    expect(unready.createTool).not.toHaveBeenCalled();
+    expect(ready.createTool).toHaveBeenCalledWith(
+      expect.objectContaining({ runtimeMetadata: undefined }),
+    );
+    expect(logWarn).not.toHaveBeenCalled();
   });
-
-  it("falls back to auto-detect when the configured provider is invalid", () => {
-    useFirecrawl(firecrawlCredential);
-    expectProvider({ config: selectedProviderConfig("does-not-exist") });
+  it("honors an explicit per-call override without changing the config", () => {
+    const config = { tools: { web: { fetch: { provider: "saved" } } } };
+    fetchProviders.mockReturnValue([provider("saved"), provider("override")]);
+    expect(resolveWebFetchDefinition({ config, providerId: "override" })?.provider.id).toBe(
+      "override",
+    );
+    expect(config.tools.web.fetch.provider).toBe("saved");
   });
 });

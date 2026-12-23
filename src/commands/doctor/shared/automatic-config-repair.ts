@@ -34,6 +34,7 @@ import {
 } from "../../../plugins/doctor-contract-registry.js";
 import { dedupeByKey } from "../../../shared/dedupe-by-key.js";
 import { withArtifactPreservingStateReads } from "../../../state/artifact-preserving-state-reads.js";
+import { preserveLegacyWebFetchProvider } from "../../../update/legacy-web-fetch-provider.js";
 import { tryProjectRetiredHeartbeatConfig } from "../../doctor-heartbeat-legacy.js";
 import {
   prepareDoctorConfigReferenceSource,
@@ -97,12 +98,14 @@ async function planConfigRepair(
     reportValidationFailure,
     env = process.env,
     preserveImplicitPrimary = true,
+    stateAppVersion,
   }: {
     pluginContracts: boolean;
     backupDiscovery?: true;
     reportValidationFailure?: true;
     env?: NodeJS.ProcessEnv;
     preserveImplicitPrimary?: boolean;
+    stateAppVersion?: string;
   },
   additionalMigration?: { config: OpenClawConfig; changes: string[]; pendingStateMigration?: true },
 ): Promise<AutomaticConfigRepairPlan | null> {
@@ -150,9 +153,10 @@ async function planConfigRepair(
   const googleAdaptive = pluginContracts
     ? await repairGoogleAdaptiveConfig(primary.config, { env })
     : { config: primary.config, changes: [] };
-  const config = backupDiscovery
-    ? tryProjectRetiredHeartbeatConfig(googleAdaptive.config)
-    : googleAdaptive.config;
+  const fetch = pluginContracts
+    ? await preserveLegacyWebFetchProvider(googleAdaptive.config, env, stateAppVersion)
+    : { config: googleAdaptive.config, changes: [] };
+  const config = backupDiscovery ? tryProjectRetiredHeartbeatConfig(fetch.config) : fetch.config;
   if (!config) {
     return null;
   }
@@ -221,6 +225,7 @@ async function planConfigRepair(
       ...migration.changes,
       ...primary.changes,
       ...googleAdaptive.changes,
+      ...fetch.changes,
     ],
     snapshot: {
       ...snapshot,
@@ -253,7 +258,12 @@ export async function planAutomaticConfigRepair(
     () =>
       planConfigRepair(
         snapshot,
-        { pluginContracts: true, env, preserveImplicitPrimary },
+        {
+          pluginContracts: true,
+          env,
+          preserveImplicitPrimary,
+          stateAppVersion: startupStateAppVersion,
+        },
         additionalMigration,
       ),
     { agentDatabases: true },

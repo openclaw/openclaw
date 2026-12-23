@@ -30,12 +30,12 @@ on the next startup. See [Apply changes and inspect](/plugins/manage-plugins#app
 
 ## Keyless access and API keys
 
-| Feature                                         | API key                                                                                  |
-| ----------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| **Firecrawl Search** (`firecrawl`)              | Required. Selected automatically when a key is present.                                  |
-| **Firecrawl Search (Free)** (`firecrawl-free`)  | Not needed. You must select it, because it sends your searches to Firecrawl's free tier. |
-| `web_fetch` fallback                            | Optional, for higher limits. You must select it to use it without a key.                 |
-| `firecrawl_search` and `firecrawl_scrape` tools | Required.                                                                                |
+| Feature                                         | API key                                                                     |
+| ----------------------------------------------- | --------------------------------------------------------------------------- |
+| **Firecrawl Search** (`firecrawl`)              | Required for keyed search.                                                  |
+| **Firecrawl Search (Free)** (`firecrawl-free`)  | Not needed. Searches use Firecrawl's free tier.                             |
+| `web_fetch` fallback                            | Optional, for higher limits. Set `tools.web.fetch.provider` to `firecrawl`. |
+| `firecrawl_search` and `firecrawl_scrape` tools | Required.                                                                   |
 
 Get a key from the [Firecrawl dashboard](https://www.firecrawl.dev/app/api-keys). Set `FIRECRAWL_API_KEY` in the
 Gateway environment, or add it to the config.
@@ -85,7 +85,7 @@ Notes:
   tools: {
     web: {
       fetch: {
-        provider: "firecrawl", // explicit selection enables keyless fallback
+        provider: "firecrawl",
       },
     },
   },
@@ -168,11 +168,10 @@ credits. Searches have no `proxy` option. `storeInCache` is `true` by default.
 `web_fetch` extraction order:
 
 1. Readability (local)
-2. Configured fetch provider, such as Firecrawl (when selected, or auto-detected from configured credentials)
+2. Selected fetch provider, if any
 3. Basic HTML cleanup (last fallback)
 
-To choose the provider, set `tools.web.fetch.provider`. If you omit it, OpenClaw uses the first provider with
-credentials.
+You can use Firecrawl for fetch with any search provider. Choosing Firecrawl for search does not select it for fetch. See [fetch provider selection](/tools/web-fetch#provider-selection).
 
 ## Related
 

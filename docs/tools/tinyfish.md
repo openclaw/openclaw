@@ -10,7 +10,7 @@ title: "TinyFish"
 
 ## Search without a key
 
-Ask your agent to **install TinyFish** and click **Install** on the official `@tiny-fish` card. TinyFish becomes your web search provider unless web search is disabled. If it replaced another provider, the agent names it and can switch back if you ask. With `TINYFISH_API_KEY` already set, the install selects the keyed `tinyfish` provider for search and fetch instead of the free one.
+Ask your agent to **install TinyFish** and click **Install** on the official `@tiny-fish` chat card. Without a key, the install selects `tinyfish-free` for search and leaves fetch unchanged. With `TINYFISH_API_KEY` already set, it selects `tinyfish` for both search and fetch. The card can replace existing selections for enabled tools; the agent names the previous providers so you can switch back.
 
 To install the plugin (`@tiny-fish/openclaw-plugin`) and select free search from the CLI:
 
@@ -29,7 +29,7 @@ Create a [TinyFish API key](https://agent.tinyfish.ai/api-keys) and set `TINYFIS
 openclaw config set tools.web.search.provider tinyfish
 ```
 
-To let OpenClaw use TinyFish when `web_fetch` cannot read a page directly, select the fetch provider separately:
+TinyFish fetch requires an API key even when you use free search. To use TinyFish for fetch without changing your search provider:
 
 ```bash
 openclaw config set tools.web.fetch.provider tinyfish

@@ -331,7 +331,7 @@ If startup warns that a configured provider's plugin is missing, reinstall it or
 - Gemini can reuse `models.providers.google.apiKey` and `models.providers.google.baseUrl` (see [Gemini search](/tools/gemini-search)).
 - Grok can reuse an xAI OAuth profile from `openclaw models auth login --provider xai --method oauth`.
 - For Kimi, `plugins.entries.moonshot.config.webSearch.model` is deprecated and ignored. Setup can also ask for the Moonshot region (`https://api.moonshot.ai/v1` or `https://api.moonshot.cn/v1`). See [Kimi search](/tools/kimi-search).
-- `web_fetch` provider selection is separate: set `tools.web.fetch.provider` or let OpenClaw auto-detect a [fetch provider](/tools/web-fetch).
+- Changing the search provider does not change the [web fetch provider](/tools/web-fetch#provider-selection).
 - Sandboxed agents need [permission to use each tool](/gateway/config-tools/tool-policy).
 
 ### Storing API keys

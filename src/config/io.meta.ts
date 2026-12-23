@@ -24,6 +24,7 @@ export const AUTO_MANAGED_CONFIG_META_PATHS = [
   ["meta", "migrations", "utilityModelSeparation"],
   ["meta", "migrations", "skillWorkshopPlugin"],
   ["meta", "migrations", "skillLibraryToolSplit"],
+  ["meta", "migrations", "webFetchProvider"],
 ] as const;
 
 export function hasWebhookMigrationProgress(
@@ -68,6 +69,22 @@ export function projectWebhookMigrationIncludeWrite(
   return { config, paths };
 }
 
+function stampWebFetchProviderMigration(cfg: OpenClawConfig, previous: unknown): OpenClawConfig {
+  const prev = asNullableRecord(previous) ?? {};
+  if (
+    getConfigValueAtPath(prev, ["meta", "lastTouchedVersion"]) !== undefined &&
+    getConfigValueAtPath(prev, ["meta", "migrations", "webFetchProvider"]) !== true &&
+    getConfigValueAtPath(prev, ["tools", "web", "fetch", "provider"]) === undefined &&
+    cfg.tools?.web?.fetch?.provider === undefined
+  ) {
+    return cfg;
+  }
+  return {
+    ...cfg,
+    meta: { ...cfg.meta, migrations: { ...cfg.meta?.migrations, webFetchProvider: true } },
+  };
+}
+
 export function stampConfigWriteMetadata(
   cfg: OpenClawConfig,
   version?: string,
@@ -77,13 +94,16 @@ export function stampConfigWriteMetadata(
   const migrationStamped =
     previousConfig === undefined
       ? cfg
-      : materializeSkillLibraryToolSplit(
-          stampSkillWorkshopPluginMigration(
-            materializeModelPolicyAllowlist(cfg, previousConfig).config,
+      : stampWebFetchProviderMigration(
+          materializeSkillLibraryToolSplit(
+            stampSkillWorkshopPluginMigration(
+              materializeModelPolicyAllowlist(cfg, previousConfig).config,
+              previousConfig,
+            ),
             previousConfig,
-          ),
+          ).config,
           previousConfig,
-        ).config;
+        );
   if (resolveUpdateRehearsalRoot(env)) {
     const { meta: beforeMeta, ...before } = cfg;
     const { meta: afterMeta, ...after } = migrationStamped;
@@ -93,7 +113,8 @@ export function stampConfigWriteMetadata(
       (beforeMeta?.migrations?.skillWorkshopPlugin &&
         !afterMeta?.migrations?.skillWorkshopPlugin) ||
       (beforeMeta?.migrations?.skillLibraryToolSplit &&
-        !afterMeta?.migrations?.skillLibraryToolSplit);
+        !afterMeta?.migrations?.skillLibraryToolSplit) ||
+      (beforeMeta?.migrations?.webFetchProvider && !afterMeta?.migrations?.webFetchProvider);
     return !removedMarker && isDeepStrictEqual(before, after) ? cfg : migrationStamped;
   }
   return {

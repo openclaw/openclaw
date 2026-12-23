@@ -8,13 +8,10 @@ export function hasPluginConfigValues(entry: unknown): boolean {
   );
 }
 
-const CREDENTIAL_FIELD_NAMES = new Set(["apikey", "key", "token", "secret", "password"]);
-
 function hasRecursiveSecretValue(
   value: unknown,
   defaults: SecretDefaults | undefined,
   seen: WeakSet<object>,
-  includeCredentialFields = false,
 ): boolean {
   if (isLegacySecretRefWithoutProvider(value) || parseSecretRef(value, defaults)) {
     return true;
@@ -27,18 +24,9 @@ function hasRecursiveSecretValue(
   }
   seen.add(value);
   if (Array.isArray(value)) {
-    return value.some((entry) =>
-      hasRecursiveSecretValue(entry, defaults, seen, includeCredentialFields),
-    );
+    return value.some((entry) => hasRecursiveSecretValue(entry, defaults, seen));
   }
-  return Object.entries(value as Record<string, unknown>).some(
-    ([key, entry]) =>
-      (includeCredentialFields &&
-        CREDENTIAL_FIELD_NAMES.has(key.toLowerCase()) &&
-        entry != null &&
-        entry !== "") ||
-      hasRecursiveSecretValue(entry, defaults, seen, includeCredentialFields),
-  );
+  return Object.values(value).some((entry) => hasRecursiveSecretValue(entry, defaults, seen));
 }
 
 export function hasSecretRefCandidate(
@@ -46,11 +34,4 @@ export function hasSecretRefCandidate(
   defaults: SecretDefaults | undefined,
 ): boolean {
   return hasRecursiveSecretValue(value, defaults, new WeakSet());
-}
-
-export function hasCredentialBearingObjectValue(
-  value: unknown,
-  defaults: SecretDefaults | undefined,
-): boolean {
-  return hasRecursiveSecretValue(value, defaults, new WeakSet(), true);
 }

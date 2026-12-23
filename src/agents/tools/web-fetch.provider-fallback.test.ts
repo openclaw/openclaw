@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFile, realpath, rm } from "node:fs/promises";
 import { createServer } from "node:http";
+import { isIP } from "node:net";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { Value } from "typebox/value";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -53,10 +54,15 @@ type FetchDetails = {
   cached?: boolean;
 };
 type FetchConfig = NonNullable<NonNullable<OpenClawConfig["tools"]>["web"]>["fetch"];
+const lookupFn = async (host: string) => [
+  { address: isIP(host) ? host : "93.184.216.34", family: isIP(host) || 4 },
+];
+
 function fallbackTool(fetch: FetchConfig = {}, spillOwner?: SpillOwner) {
   return createWebFetchTool({
-    config: { tools: { web: { fetch } } },
+    config: { tools: { web: { fetch: { provider: "firecrawl", ...fetch } } } },
     sandboxed: false,
+    lookupFn,
     spillOwner,
   });
 }
@@ -202,9 +208,12 @@ describe("web_fetch", () => {
         reason: "missing test ref",
       },
     ]);
-    const tool = createWebFetchTool({
-      config: { tools: { web: { fetch: { provider: "firecrawl" } } } },
+    const tool = fallbackTool({ cacheTtlMinutes: 0 });
+    global.fetch = withFetchPreconnect(vi.fn(async () => new Response("healthy direct text")));
+    expect((await execute(tool, "healthy-isolated-provider")).details).toMatchObject({
+      text: expect.stringContaining("healthy direct text"),
     });
+    failDirectFetch();
     await expect(
       tool!.execute("call-provider-fallback", { url: "https://example.com" }),
     ).rejects.toMatchObject({
@@ -350,6 +359,7 @@ describe("web_fetch", () => {
     const tool = createWebFetchTool({
       config: { tools: { web: { fetch: { provider: "stale", maxChars: 200 } } } },
       sandboxed: false,
+      lookupFn,
       runtimeWebFetch: metadata("stale"),
       lateBindRuntimeConfig: true,
     });
@@ -383,7 +393,7 @@ describe("web_fetch", () => {
     const executeWithProvider = async (providerId: string) => {
       activateProvider(providerId);
       return fetchDetails(
-        createWebFetchTool({ sandboxed: false, lateBindRuntimeConfig: true }),
+        createWebFetchTool({ lookupFn, sandboxed: false, lateBindRuntimeConfig: true }),
         "https://example.com/provider-cache-scope",
       );
     };
@@ -412,16 +422,18 @@ describe("web_fetch", () => {
   ])("reads document %s", async (path, type, body, extra?: Record<string, string>) => {
     const headers = { "content-type": type, ...extra };
     global.fetch = withFetchPreconnect(vi.fn(async () => new Response(body, { headers })));
-    const tool = fallbackTool({ cacheTtlMinutes: 0 });
-    await expect(execute(tool, path)).rejects.toThrow(/document/i);
-    setProvider(async () => ({ text: "Quarterly revenue: 42" }));
-    expect((await execute(tool, path)).details).toMatchObject({
+    const tool = fallbackTool({ provider: undefined, cacheTtlMinutes: 0 });
+    await expect(execute(tool, path)).rejects.toThrow(/document.*tools\.web\.fetch\.provider/);
+    setProvider(async () => ({ text: "Quarterly revenue: 42" }), "custom-docs");
+    expect(
+      (await execute(fallbackTool({ provider: "custom-docs", cacheTtlMinutes: 0 }), path)).details,
+    ).toMatchObject({
       text: expect.stringContaining("Quarterly revenue: 42"),
     });
   });
 
   it.each(["/download/42", "/download.php?id=42"])(
-    "reads a document redirected to %s",
+    "keeps a loopback document redirected to %s local",
     async (location) => {
       const server = createServer((request, response) => {
         if (request.url === "/report.pdf") {
@@ -439,10 +451,12 @@ describe("web_fetch", () => {
           ssrfPolicy: { allowedHostnames: ["127.0.0.1"] },
         })!;
         await expect(tool.execute("missing-provider", { url })).rejects.toThrow(/document/i);
-        setProvider(async () => ({ text: "Quarterly revenue: 42" }));
-        expect((await tool.execute("read-document", { url })).details).toMatchObject({
-          text: expect.stringContaining("Quarterly revenue: 42"),
-        });
+        const provider = vi.fn(async () => ({ text: "unexpected" }));
+        setProvider(provider);
+        await expect(tool.execute("read-document", { url })).rejects.toThrow(
+          "cannot extract text from this document locally.",
+        );
+        expect(provider).not.toHaveBeenCalled();
       } finally {
         await closeHttpServer(server);
       }
@@ -475,7 +489,8 @@ describe("web_fetch", () => {
       const providerExecute = vi.fn(async (_input: unknown) => ({ text: "provider body" }));
       setProvider(providerExecute);
       const tool = createWebFetchTool({
-        config: { tools: { web: { fetch } } },
+        config: { tools: { web: { fetch: { provider: "firecrawl", ...fetch } } } },
+        lookupFn,
         sandboxed: false,
         hostnameAllowlistRef: { value: hostnameAllowlist },
       });
@@ -530,42 +545,25 @@ describe("web_fetch", () => {
     }
   });
 
-  it("closes a real guarded HTTP response when provider fallback succeeds", async () => {
-    const fetchWithRealGuard = webGuardedFetch.fetchWithWebToolsNetworkGuard;
-    vi.spyOn(webGuardedFetch, "fetchWithWebToolsNetworkGuard").mockImplementation((params) =>
-      fetchWithRealGuard({
-        ...params,
-        policy: { ...params.policy, dangerouslyAllowPrivateNetwork: true },
-      }),
-    );
-
+  it("closes an unread guarded response without sending a local document to the provider", async () => {
     let upstreamClosed = false;
     const server = createServer((_request, response) => {
-      response.writeHead(503, {
-        "content-type": "text/plain; charset=utf-8",
-        "content-length": "1048576",
-      });
-      response.write("unread upstream error\n");
+      response.writeHead(200, { "content-type": "application/pdf", "content-length": "1048576" });
+      response.write("%PDF-1.6");
       response.once("close", () => {
         upstreamClosed = true;
       });
     });
     try {
       const baseUrl = await listenLoopback(server);
-
-      setProvider(async () => ({
-        text: "provider rescued real guarded HTTP",
-        extractor: "custom-provider",
-      }));
-      const tool = fallbackTool();
-      const result = await tool?.execute?.("guarded-http-body-cancellation", {
-        url: `${baseUrl}/fallback`,
-      });
-      expectRescued(result?.details, "provider rescued real guarded HTTP");
-      await vi.waitFor(() => expect(upstreamClosed).toBe(true), {
-        timeout: 2_000,
-        interval: 10,
-      });
+      const provider = vi.fn(async () => ({ text: "unexpected" }));
+      setProvider(provider);
+      const tool = fallbackTool({ ssrfPolicy: { allowedHostnames: ["127.0.0.1"] } });
+      await expect(tool!.execute("private-document", { url: baseUrl })).rejects.toThrow(
+        "cannot extract text from this document locally.",
+      );
+      expect(provider).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(upstreamClosed).toBe(true), { timeout: 2_000, interval: 10 });
     } finally {
       await closeHttpServer(server);
     }
@@ -679,6 +677,34 @@ describe("web_fetch", () => {
       vi.spyOn(webGuardedFetch, "fetchWithWebToolsNetworkGuard").mockImplementation(
         fetchWithWebToolsNetworkGuardMock,
       );
+    });
+
+    it("fails closed when direct transport did not resolve the redirected hostname locally", async () => {
+      fetchWithWebToolsNetworkGuardMock.mockResolvedValue({
+        response: new Response("%PDF-1.6", { headers: { "content-type": "application/pdf" } }),
+        finalUrl: "https://files.example.test/report.pdf",
+        release: async () => {},
+      });
+      const provider = vi.fn(async () => ({ text: "unexpected" }));
+      setProvider(provider, "test-fetch");
+      const lookup = vi.fn(async (host: string) => {
+        if (host === "files.example.test") {
+          throw new Error("DNS unavailable");
+        }
+        return [{ address: "93.184.216.34", family: 4 }];
+      });
+      const tool = createWebFetchTool({
+        lookupFn: lookup,
+        config: { tools: { web: { fetch: { provider: "test-fetch", cacheTtlMinutes: 0 } } } },
+      });
+      await expect(execute(tool, "redirected-document")).rejects.toThrow(
+        /cannot extract text from this document locally\.$/,
+      );
+      expect(lookup.mock.calls.map(([host]) => host)).toEqual([
+        "example.com",
+        "files.example.test",
+      ]);
+      expect(provider).not.toHaveBeenCalled();
     });
 
     it("returns CSV rows when the server labels the download as Excel", async () => {

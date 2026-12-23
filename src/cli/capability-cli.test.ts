@@ -9,6 +9,10 @@ import { setConfigResolutionFacts } from "../config/resolution-facts.js";
 import type { inspectLocalAudioSelection } from "../media-understanding/local-audio.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import {
+  createWebFetchTestProvider,
+  createWebSearchTestProvider,
+} from "../test-utils/web-provider-runtime.test-helpers.js";
+import {
   interruptCapability,
   registerEmbeddingCapabilityCliTests,
 } from "./capability-cli.embedding.test-support.js";
@@ -1983,6 +1987,38 @@ describe("capability cli", () => {
       }
     },
   );
+  it.each([
+    { searchId: undefined, fetchId: undefined, ready: true, expected: undefined },
+    { searchId: "alias", fetchId: undefined, ready: true, expected: undefined },
+    { searchId: "alias", fetchId: undefined, ready: false, expected: undefined },
+    { searchId: "alias", fetchId: "other", ready: true, expected: "other" },
+    { searchId: "alias", fetchId: "missing", ready: true, expected: undefined },
+  ])(
+    "lists effective fetch selection (search=$searchId, fetch=$fetchId, ready=$ready)",
+    async ({ searchId, fetchId, ready, expected }) => {
+      mocks.loadConfig.mockReturnValue({
+        tools: { web: { search: { provider: searchId }, fetch: { provider: fetchId } } },
+      });
+      const search = await import("../web-search/runtime.js");
+      const fetch = await import("../web-fetch/runtime.js");
+      vi.mocked(search.listWebSearchProvidersAsync).mockResolvedValueOnce([
+        createWebSearchTestProvider({ id: "alias", pluginId: "reader-plugin", credentialPath: "" }),
+      ]);
+      vi.mocked(fetch.listWebFetchProviders).mockReturnValueOnce([
+        createWebFetchTestProvider({ id: "other", pluginId: "other-plugin", credentialPath: "" }),
+        createWebFetchTestProvider({ id: "reader", pluginId: "reader-plugin", credentialPath: "" }),
+      ]);
+      mocks.isWebFetchProviderConfigured.mockReturnValueOnce(true).mockReturnValueOnce(ready);
+      await runCapability("web", "providers", "--json");
+      expect(firstJsonOutput()).toMatchObject({
+        fetch: [
+          { id: "other", selected: expected === "other" },
+          { id: "reader", selected: expected === "reader" },
+        ],
+      });
+    },
+  );
+
   it("reports structured web search failures and exits nonzero", async () => {
     const provider = "kitchen-sink-search";
     const message = "Kitchen Sink rate limit.";
@@ -2060,6 +2096,8 @@ describe("capability cli", () => {
     { enabled: true, provider: "nosuch" },
   ])("rejects fetch preflight ($enabled, $provider)", async ({ enabled, provider }) => {
     mocks.loadConfig.mockReturnValue({ tools: { web: { fetch: { enabled } } } });
+    const { listWebFetchProviders } = await import("../web-fetch/runtime.js");
+    vi.mocked(listWebFetchProviders).mockReturnValue([]);
     const args = cliOptions({ url: "https://example.com", provider, json: true });
     const run = runCapability("web", "fetch", ...args);
     await expect(run).rejects.toBeInstanceOf(ExpectedCliError);
@@ -2098,17 +2136,25 @@ describe("capability cli", () => {
       });
       const search = await import("../web-search/runtime.js");
       const fetch = await import("../web-fetch/runtime.js");
-      const execute = vi.fn(async () => ({ content: "ok" }));
+      const { createWebFetchTool } = await import("../agents/tools/web-fetch.js");
+      const execute = vi.fn(async () => ({
+        content: [],
+        details: { text: "ok", externalContent: { provider: "firecrawl" } },
+      }));
       if (action === "search") {
         vi.mocked(search.runWebSearch).mockResolvedValueOnce({
           provider: "firecrawl",
           result: { results: [] },
         });
       } else {
-        vi.mocked(fetch.resolveWebFetchDefinition).mockReturnValueOnce({
-          provider: { id: "firecrawl" },
-          definition: { execute },
-        } as never);
+        vi.mocked(fetch.listWebFetchProviders).mockReturnValueOnce([
+          createWebFetchTestProvider({
+            id: "firecrawl",
+            pluginId: "firecrawl",
+            credentialPath: keyPath,
+          }),
+        ]);
+        vi.mocked(createWebFetchTool).mockReturnValueOnce({ execute } as never);
       }
       await runCap("infer", "web", action, ...args, "--provider", "firecrawl", "--json");
       expect(targets).toHaveBeenCalledWith(config, { providerId: "firecrawl" });
@@ -2127,13 +2173,16 @@ describe("capability cli", () => {
           args: { query: "ping", count: 3, limit: 3 },
         });
       } else {
-        expect(fetch.resolveWebFetchDefinition).toHaveBeenCalledWith({
-          config: resolvedConfig,
-          providerId: "firecrawl",
+        expect(createWebFetchTool).toHaveBeenCalledWith({
+          config: {
+            ...resolvedConfig,
+            tools: { web: { fetch: { enabled: true, provider: "firecrawl" } } },
+          },
         });
         expect(execute).toHaveBeenCalledExactlyOnceWith(
+          "infer-web-fetch",
           { url: "https://example.com", extractMode: "text" },
-          { signal: undefined },
+          undefined,
         );
       }
     },

@@ -6,6 +6,7 @@ import { resolveAgentHarnessPolicy } from "../agents/harness/policy.js";
 import { resolveDefaultModelForAgent } from "../agents/model-selection.js";
 import { hasAuthProfileForProvider } from "../agents/tools/model-config.helpers.js";
 import type { SecretInputMode } from "../commands/onboard-types.js";
+import { setConfigValueAtPath, unsetConfigValueAtPath } from "../config/config-paths.js";
 import { resolveAgentModelPrimaryValue } from "../config/model-input.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -158,7 +159,17 @@ function applySearchProviderSelectionConfig(
     },
   };
   if (providerEntry.applySelectionConfig) {
-    return providerEntry.applySelectionConfig(next);
+    const fetchProvider = config.tools?.web?.fetch?.provider;
+    const applied = providerEntry.applySelectionConfig(next);
+    if (applied.tools?.web?.fetch?.provider !== fetchProvider) {
+      const path = ["tools", "web", "fetch", "provider"];
+      if (fetchProvider === undefined) {
+        unsetConfigValueAtPath(applied, path, config);
+      } else {
+        setConfigValueAtPath(applied, path, fetchProvider);
+      }
+    }
+    return applied;
   }
   if (providerEntry.pluginId) {
     return enablePluginInConfig(next, providerEntry.pluginId).config;

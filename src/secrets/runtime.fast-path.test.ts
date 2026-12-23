@@ -167,6 +167,16 @@ describe("secrets runtime fast path", () => {
     expect(snapshot.webTools.fetch.providerSource).toBe("none");
   });
 
+  it("uses the fast path for an unselected plugin fetch credential", async () => {
+    const snapshot = await prepareSnapshot({
+      ...explicitMainRoster(),
+      plugins: { entries: { firecrawl: { config: { webFetch: { apiKey: "unselected-key" } } } } },
+    });
+
+    expect(runtimePrepareImportMock).not.toHaveBeenCalled();
+    expect(snapshot.webTools.fetch.providerSource).toBe("none");
+  });
+
   it("uses the fast path when web fetch is explicitly disabled", async () => {
     await prepareSnapshot({
       ...explicitMainRoster(),

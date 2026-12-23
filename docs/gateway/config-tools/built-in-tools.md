@@ -106,7 +106,7 @@ by default. Set it for one agent with `agents.entries.*.tools.loopDetection`. Se
       },
       fetch: {
         enabled: true,
-        provider: "firecrawl", // optional; omit for auto-detect
+        provider: "firecrawl", // optional fetch fallback
         maxChars: 20000,
         maxCharsCap: 20000,
         maxResponseBytes: 750000,
@@ -133,6 +133,7 @@ by default. Set it for one agent with `agents.entries.*.tools.loopDetection`. Se
 The `tools.web` values shown are the defaults, except `provider` and `userAgent`.
 
 - Put search API keys under `plugins.entries.<plugin>.config.webSearch`. See [Web search](/tools/web#storing-api-keys).
+- If you omit `tools.web.fetch.provider`, OpenClaw uses only the [built-in fetcher](/tools/web-fetch#provider-selection), regardless of the search provider.
 - `maxChars` cannot exceed `maxCharsCap`. Raise both for longer pages.
 - `maxResponseBytes` must be between 32,000 and 10,000,000.
 

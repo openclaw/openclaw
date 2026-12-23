@@ -32,7 +32,7 @@ function fallback(config: OpenClawConfig | undefined, path: string[]) {
   return value === undefined ? undefined : { path: path.join("."), value };
 }
 
-function baseProvider(id: string, pluginId: string, order: number, surface: Surface) {
+function baseProvider(id: string, pluginId: string, surface: Surface) {
   const credentialPath = `plugins.entries.${pluginId}.config.${surface}.apiKey`;
   return {
     id,
@@ -42,7 +42,6 @@ function baseProvider(id: string, pluginId: string, order: number, surface: Surf
     envVars: [`${id.toUpperCase()}_API_KEY`],
     placeholder: `${id}-...`,
     signupUrl: `https://example.com/${id}`,
-    autoDetectOrder: order,
     credentialPath,
     inactiveSecretPaths: [credentialPath],
     getCredentialValue: (config?: Record<string, unknown>) => config?.apiKey,
@@ -68,7 +67,8 @@ export function createTestProvider(params: {
 }): PluginWebSearchProviderEntry {
   const { provider, pluginId, order } = params;
   return {
-    ...baseProvider(provider, pluginId, order, "webSearch"),
+    ...baseProvider(provider, pluginId, "webSearch"),
+    autoDetectOrder: order,
     ...(provider === "duckduckgo"
       ? {
           requiresCredential: false,
@@ -101,10 +101,14 @@ export function buildTestWebSearchProviders(): PluginWebSearchProviderEntry[] {
   );
 }
 
+export function createTestFetchProvider(id: string, pluginId: string): PluginWebFetchProviderEntry {
+  return baseProvider(id, pluginId, "webFetch");
+}
+
 export function buildTestWebFetchProviders(): PluginWebFetchProviderEntry[] {
   return [
     {
-      ...baseProvider("firecrawl", "firecrawl", 50, "webFetch"),
+      ...createTestFetchProvider("firecrawl", "firecrawl"),
       requiresCredential: false,
       placeholder: "fc-...",
       getConfiguredCredentialFallback: (config) =>

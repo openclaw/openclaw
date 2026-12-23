@@ -164,6 +164,36 @@ function voiceCallMigrationEnv() {
   };
 }
 
+it("preserves an environment-only legacy web fetch provider once across Doctor repairs", () =>
+  withMigrationHome(
+    async (home) => {
+      const { configPath } = await writeFixture(home, {
+        meta: { lastTouchedVersion: "2026.12.16" },
+        gateway: { mode: "local" },
+        tools: { web: { fetch: { maxChars: 4321 } } },
+      });
+      await withDoctorConfigMaintenance(() => runDoctor(configPath, true));
+      const repaired = await readConfigFileSnapshot();
+      expect(repaired.parsed).toMatchObject({
+        tools: { web: { fetch: { provider: "firecrawl", maxChars: 4321 } } },
+      });
+      expect(repaired.raw).not.toContain("fixture-fetch-key");
+      const optedOut = structuredClone(repaired.sourceConfig);
+      delete optedOut.tools?.web?.fetch?.provider;
+      await fs.writeFile(configPath, JSON.stringify(optedOut));
+      await withDoctorConfigMaintenance(() => runDoctor(configPath, true));
+      expect(
+        (await readConfigFileSnapshot()).sourceConfig.tools?.web?.fetch?.provider,
+      ).toBeUndefined();
+    },
+    {
+      OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
+      OPENCLAW_BUNDLED_PLUGINS_DIR: stageBundledPluginSourceRoot("firecrawl"),
+      OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1",
+      FIRECRAWL_API_KEY: "fixture-fetch-key",
+    },
+  ));
+
 it.each([true, undefined])(
   "preserves Voice Call speakers with a blank destination template (repair=%s)",
   (repair) =>

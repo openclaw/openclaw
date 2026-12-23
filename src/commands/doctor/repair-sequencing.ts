@@ -23,6 +23,7 @@ import { prepareProviderModelPolicySurfaces } from "../../plugins/provider-model
 import { isPluginInstallRecordUpdateSource } from "../../plugins/update-source.js";
 import { repairMergedGatewayOwnerProfile } from "../../state/user-profiles-owner-migration.js";
 import { migrateLegacyTailscaleProfileIdentities } from "../../state/user-profiles-tailscale-migration.js";
+import { preserveLegacyWebFetchProvider } from "../../update/legacy-web-fetch-provider.js";
 import {
   collectOpenAICodexAuthProfileStoreIdMap,
   maybeRepairLegacyAuthProfileStores,
@@ -329,6 +330,7 @@ export async function runDoctorRepairSequence(params: {
     applyMutation(repairStalePluginConfig(state.candidate));
   }
   await applyRepairStages([
+    (candidate) => preserveLegacyWebFetchProvider(candidate, env),
     maybeRepairInvalidPluginConfig,
     maybeRepairAllowlistPolicyAllowFrom,
     maybeRepairOpenPolicyAllowFrom,

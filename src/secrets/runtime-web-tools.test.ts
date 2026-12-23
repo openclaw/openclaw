@@ -52,7 +52,11 @@ const { manifestIds, manifestOwner, defaultManifestOwner } = vi.hoisted(() => {
   };
   const resolveOwner = ({ value }: { value: string }) => owners[value];
   return {
-    manifestIds: vi.fn(() => ["brave", "duckduckgo", "google", "moonshot", "perplexity", "xai"]),
+    manifestIds: vi.fn(({ contract }: { contract: string }) =>
+      contract === "webFetchProviders"
+        ? ["firecrawl"]
+        : ["brave", "duckduckgo", "google", "moonshot", "perplexity", "xai"],
+    ),
     manifestOwner: vi.fn(resolveOwner),
     defaultManifestOwner: resolveOwner,
   };
@@ -788,18 +792,54 @@ describe("runtime web tools resolution", () => {
     expect(readFetchKey(resolvedConfig)).toBe("firecrawl-search-ref-key");
   });
 
-  it("resolves plugin-owned web fetch SecretRefs without tools.web.fetch", async () => {
+  it("leaves fetch credentials untouched without a selected provider", async () => {
+    const ref = envRef("FIRECRAWL_API_KEY");
     const { metadata, resolvedConfig } = await runRuntimeWebTools({
-      config: firecrawlConfig(envRef("FIRECRAWL_API_KEY")),
+      config: firecrawlConfig(ref),
       env: { FIRECRAWL_API_KEY: "firecrawl-runtime-key" },
     });
 
-    expect(metadata.fetch).toMatchObject({
-      providerSource: "auto-detect",
-      selectedProvider: "firecrawl",
-      selectedProviderKeySource: "secretRef",
+    expect(metadata.fetch).toEqual({ providerSource: "none", diagnostics: [] });
+    expect(readFetchKey(resolvedConfig)).toEqual(ref);
+    expectNoCalls(explicitFetch, bundledFetch, fallbackFetch);
+  });
+
+  it("does not discover fetch providers or resolve their credentials when search is explicitly selected", async () => {
+    const ref = envRef("FIRECRAWL_API_KEY");
+    const { metadata, resolvedConfig } = await runRuntimeWebTools({
+      config: { ...firecrawlConfig(ref), tools: { web: { search: { provider: "brave" } } } },
+      env: { FIRECRAWL_API_KEY: "fetch-key" },
     });
-    expect(readFetchKey(resolvedConfig)).toBe("firecrawl-runtime-key");
+    expect(metadata.fetch).toEqual({ providerSource: "none", diagnostics: [] });
+    expect(readFetchKey(resolvedConfig)).toEqual(ref);
+    expectNoCalls(explicitFetch, bundledFetch, fallbackFetch);
+  });
+
+  it("does not inherit a fetch provider from auto-detected search", async () => {
+    const { metadata } = await runRuntimeWebTools({
+      config: { tools: { web: { search: {} } } },
+      env: { GEMINI_API_KEY: "search-key", FIRECRAWL_API_KEY: "fetch-key" },
+    });
+
+    expect(metadata.search.selectedProvider).toBe("gemini");
+    expect(metadata.fetch.providerSource).toBe("none");
+    expectNoCalls(explicitFetch, bundledFetch, fallbackFetch);
+  });
+
+  it("does not resolve a ready fetch provider after an invalid explicit fetch id", async () => {
+    const ref = envRef("FIRECRAWL_API_KEY");
+    const { metadata, resolvedConfig } = await runRuntimeWebTools({
+      config: firecrawlConfig(ref, { provider: "unknown" }),
+      env: { FIRECRAWL_API_KEY: "firecrawl-runtime-key" },
+    });
+
+    expect(metadata.fetch.providerSource).toBe("none");
+    expect(metadata.fetch.selectedProvider).toBeUndefined();
+    expect(readFetchKey(resolvedConfig)).toEqual(ref);
+    expectDiagnostic(metadata.fetch.diagnostics, {
+      code: "WEB_FETCH_PROVIDER_INVALID",
+      path: "tools.web.fetch.provider",
+    });
   });
 
   it("rejects env SecretRefs for web fetch provider keys outside provider allowlists", async () => {

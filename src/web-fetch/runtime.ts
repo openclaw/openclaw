@@ -1,6 +1,7 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import type { OpenClawConfig } from "../config/types.js";
-import { sortPluginEntriesForAutoDetect } from "../plugins/plugin-entry-order.js";
+import { logWarn } from "../logger.js";
 import type {
   PluginWebFetchProviderEntry,
   WebFetchProviderToolDefinition,
@@ -8,13 +9,16 @@ import type {
 import { resolvePluginWebFetchProviders } from "../plugins/web-fetch-providers.runtime.js";
 import { getActiveRuntimeWebToolsMetadataFromState } from "../secrets/runtime-web-tools-state.js";
 import type { RuntimeWebFetchMetadata } from "../secrets/runtime-web-tools.types.js";
+import { resolveWebProviderConfig } from "../web/provider-runtime-shared.js";
 import {
-  hasWebProviderEntryCredential,
-  providerRequiresCredential,
-  readWebProviderEnvValue,
-  resolveWebProviderConfig,
-  type WebProviderWithCredential,
-} from "../web/provider-runtime-shared.js";
+  findLegacyWebFetchProvider,
+  isWebFetchProviderConfigured,
+  shouldCheckLegacyWebFetchProvider,
+} from "./provider-selection.js";
+
+export { isWebFetchProviderConfigured };
+
+let warnedAboutUnselectedProvider = false;
 
 type WebFetchConfig = NonNullable<NonNullable<OpenClawConfig["tools"]>["web"]>["fetch"];
 
@@ -28,31 +32,6 @@ type WebFetchDefinitionResolution = {
   definition: WebFetchProviderToolDefinition;
 } | null;
 
-function hasEntryCredential(
-  provider: WebProviderWithCredential,
-  config: OpenClawConfig | undefined,
-): boolean {
-  return hasWebProviderEntryCredential({
-    provider,
-    config,
-    resolveEnvValue: () => readWebProviderEnvValue(provider.envVars),
-  });
-}
-
-export function isWebFetchProviderConfigured(params: {
-  provider: Pick<
-    PluginWebFetchProviderEntry,
-    | "envVars"
-    | "getConfiguredCredentialFallback"
-    | "getConfiguredCredentialValue"
-    | "getCredentialValue"
-    | "requiresCredential"
-  >;
-  config?: OpenClawConfig;
-}): boolean {
-  return hasEntryCredential(params.provider, params.config);
-}
-
 export function listWebFetchProviders(params?: {
   config?: OpenClawConfig;
 }): PluginWebFetchProviderEntry[] {
@@ -64,50 +43,35 @@ export function listWebFetchProviders(params?: {
 export function resolveWebFetchDefinition(
   options?: ResolveWebFetchDefinitionParams,
 ): WebFetchDefinitionResolution {
-  function resolveAutoWebFetchProviderId(): string {
-    const config = options?.config;
-    for (const provider of providers) {
-      const requiresCredential = providerRequiresCredential(provider);
-      if (
-        !hasEntryCredential(
-          requiresCredential ? provider : { ...provider, requiresCredential: true },
-          config,
-        )
-      ) {
-        continue;
-      }
-      return provider.id;
-    }
-
-    return "";
-  }
-
-  const fetch = resolveWebProviderConfig(options?.config, "fetch") as WebFetchConfig;
+  const config = options?.config;
+  const fetch = resolveWebProviderConfig(config, "fetch") as WebFetchConfig;
   if (fetch?.enabled === false) {
+    return null;
+  }
+  const explicit = options?.providerId ?? normalizeLowercaseStringOrEmpty(fetch?.provider);
+  if (!explicit) {
+    if (!warnedAboutUnselectedProvider && shouldCheckLegacyWebFetchProvider(config)) {
+      const previous = findLegacyWebFetchProvider(config, listWebFetchProviders(options));
+      if (previous) {
+        warnedAboutUnselectedProvider = true;
+        logWarn(
+          `[web-fetch] No fetch provider is selected. Earlier releases would have used ${previous} if direct fetching failed. Run openclaw doctor --fix to keep that fallback, or choose it explicitly: openclaw config set tools.web.fetch.provider ${quoteCliArg(previous)}`,
+        );
+      }
+    }
+    return null;
+  }
+  const provider = listWebFetchProviders(options).find((entry) => entry.id === explicit);
+  if (!provider || !isWebFetchProviderConfigured({ provider, config })) {
     return null;
   }
   const runtimeWebFetch =
     options?.runtimeWebFetch ?? getActiveRuntimeWebToolsMetadataFromState()?.fetch;
-  const providers = sortPluginEntriesForAutoDetect(listWebFetchProviders(options));
-  if (providers.length === 0) {
-    return null;
-  }
-  const configuredProviderId = normalizeLowercaseStringOrEmpty(fetch?.provider);
-  const providerId =
-    options?.providerId ??
-    (configuredProviderId
-      ? providers.find((entry) => entry.id === configuredProviderId)?.id
-      : undefined) ??
-    runtimeWebFetch?.selectedProvider ??
-    resolveAutoWebFetchProviderId();
-  const provider = providers.find((entry) => entry.id === providerId);
-  if (!provider) {
-    return null;
-  }
   const definition = provider.createTool({
-    config: options?.config,
+    config,
     fetchConfig: fetch as Record<string, unknown> | undefined,
-    runtimeMetadata: runtimeWebFetch,
+    runtimeMetadata:
+      runtimeWebFetch?.selectedProvider === provider.id ? runtimeWebFetch : undefined,
   });
   return definition ? { provider, definition } : null;
 }
