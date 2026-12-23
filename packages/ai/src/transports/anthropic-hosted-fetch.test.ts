@@ -189,6 +189,13 @@ it("matches a paused server use to the result in a later request", async () => {
   respond([start(0, use), stop(0)], "pause_turn");
   const { message: paused } = await request([question]);
   expect(paused.endTurn).toBe(false);
+  const nextQuestion = { ...question, content: "Use a new topic instead." };
+  const abandoned = await request([question, paused, nextQuestion]);
+  expect(JSON.stringify(abandoned.history)).not.toContain(use.id);
+  expect(abandoned.history.at(-1)).toMatchObject({
+    role: "user",
+    content: [{ type: "text", text: nextQuestion.content }],
+  });
   respond([start(0, result(html)), stop(0), start(1, text), stop(1)]);
   const observe = vi.fn();
   const { activity, history } = await request([question, paused], tools, "session", observe);

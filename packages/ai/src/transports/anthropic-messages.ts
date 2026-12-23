@@ -75,7 +75,7 @@ import {
 } from "./anthropic-payload-policy.js";
 import { applyAnthropicPayloadHook } from "./anthropic-request-body.js";
 import {
-  pendingSearchUses,
+  pendingHostedWebUses,
   restorePausedSearchReplay,
   restoreSearchReplay,
 } from "./anthropic-search-replay.js";
@@ -99,12 +99,12 @@ type AnthropicWireMessage = {
   reasoning_content?: string;
 };
 
-function omitAbandonedSearchUses(
+function omitAbandonedHostedWebUses(
   messages: AnthropicWireMessage[],
   from: number,
   cacheOptOut: Set<number>,
 ): void {
-  const pending = pendingSearchUses(messages, from);
+  const pending = pendingHostedWebUses(messages, from);
   if (!pending.size) {
     return;
   }
@@ -119,7 +119,7 @@ function omitAbandonedSearchUses(
       const content = message.content.filter(
         (block) =>
           block.type !== "server_tool_use" ||
-          block.name !== "web_search" ||
+          (block.name !== "web_search" && block.name !== "web_fetch") ||
           pending.get(block.id) !== i,
       );
       if (!content.length) {
@@ -581,7 +581,7 @@ export async function buildAnthropicRequest(
     immutable?.isDeeplyFrozenPlainData(message) &&
     (typeof message.content === "string" ||
       !message.content.some((block) => block.type === "image"));
-  let searchTurnStart: number | undefined;
+  let hostedTurnStart: number | undefined;
   for (let i = 0; i < transformed.length;) {
     const msg = transformed[i];
     if (!msg) {
@@ -633,11 +633,11 @@ export async function buildAnthropicRequest(
       }
     }
     if (output) {
-      if (msg.role === "user" && output.role === "user" && searchTurnStart !== undefined) {
-        omitAbandonedSearchUses(messages, searchTurnStart, cacheBreakpointOptOutMessageIndexes);
-        searchTurnStart = undefined;
+      if (msg.role === "user" && output.role === "user" && hostedTurnStart !== undefined) {
+        omitAbandonedHostedWebUses(messages, hostedTurnStart, cacheBreakpointOptOutMessageIndexes);
+        hostedTurnStart = undefined;
       } else if (msg.role === "assistant" && msg.providerReplay) {
-        searchTurnStart ??= messages.length;
+        hostedTurnStart ??= messages.length;
       }
       appendMessage(output);
       if (msg.role === "user") {

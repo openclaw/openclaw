@@ -54,7 +54,7 @@ import { anthropicMessageEvents, assertAnthropicPrewarmable } from "./anthropic-
 import { serializeAnthropicRequestBody } from "./anthropic-request-body.js";
 import {
   createHostedWebCollector,
-  pendingSearchUses,
+  pendingHostedWebUses,
   saveHostedWebReplay,
   type HostedWebTool,
 } from "./anthropic-search-replay.js";
@@ -126,7 +126,7 @@ function canOmitRejectedSearch(body: MessageCreateParams): boolean {
       return false;
     }
   }
-  return pendingSearchUses(body.messages).size === 0;
+  return pendingHostedWebUses(body.messages, 0, "web_search").size === 0;
 }
 
 function readRejectedEarlierMessage(errorMessage: string | undefined, sentMessages: number) {

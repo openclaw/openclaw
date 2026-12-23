@@ -204,12 +204,13 @@ function parseEntries(data: string): Entry[] | undefined {
   }
   return entries;
 }
-export function pendingSearchUses(
+export function pendingHostedWebUses(
   messages: readonly {
     role: string;
     content: string | readonly { type: string; name?: string; id?: string; tool_use_id?: string }[];
   }[],
   from = 0,
+  only?: HostedWebTool,
 ): Map<string, number> {
   const pending = new Map<string, number>();
   for (let i = from; i < messages.length; i++) {
@@ -218,10 +219,19 @@ export function pendingSearchUses(
       continue;
     }
     for (const block of message.content) {
-      if (block.type === "server_tool_use" && block.name === "web_search" && block.id) {
+      if (
+        block.type === "server_tool_use" &&
+        (block.name === "web_search" || block.name === "web_fetch") &&
+        (!only || block.name === only) &&
+        block.id
+      ) {
         pending.set(block.id, i);
       }
-      if (block.type === "web_search_tool_result" && block.tool_use_id) {
+      if (
+        block.tool_use_id &&
+        ((block.type === "web_search_tool_result" && only !== "web_fetch") ||
+          (block.type === "web_fetch_tool_result" && only !== "web_search"))
+      ) {
         pending.delete(block.tool_use_id);
       }
     }
