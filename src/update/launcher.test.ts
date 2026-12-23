@@ -432,6 +432,51 @@ describe("resident update launcher", () => {
     expect(await readTrial(prefix)).toEqual(trialBefore);
   });
 
+  it.each([
+    { held: "installation", config: "", starts: true },
+    { held: "installation", config: "the trial's", starts: false },
+    { held: "selected", config: "", starts: false },
+  ])(
+    "another state directory with $config config and a held $held root starts: $starts",
+    async ({ held, config, starts }) => {
+      const { state, prefix, launcher } = await fixture("ready();");
+      const other = path.join(state, "other");
+      const plan = path.join(
+        held === "selected" ? other : state,
+        ".upgrade-new-build-hold",
+        "plan.json",
+      );
+      await fs.mkdir(path.dirname(plan), { recursive: true });
+      const planBefore = JSON.stringify({ appVersion: "2026.11.10", ops: [] });
+      await fs.writeFile(plan, planBefore);
+      const trial = { ...(await pending(prefix)), config: path.join(state, "owner.json") };
+      await writeTrial(trial, prefix);
+      const slotBefore = await fs.realpath(path.join(prefix, "openclaw"));
+
+      const run = start(launcher, undefined, undefined, {
+        HOME: state,
+        OPENCLAW_HOME: "",
+        OPENCLAW_PROFILE: "",
+        OPENCLAW_STATE_DIR: other,
+        OPENCLAW_CONFIG_PATH: config && trial.config,
+      });
+      if (starts) {
+        await output(run.child, "READY", run.stdout);
+        expect(run.stdout()).toContain("READY null");
+        run.child.kill();
+        await run.exited;
+      } else {
+        const [code] = await once(run.child, "close");
+        expect(code).toBe(1);
+        expect(run.stderr()).toMatch(/HOLD:.*2026\.11\.10/u);
+        expect(run.stdout()).not.toContain("OLD");
+      }
+      expect(await readTrial(prefix)).toEqual(trial);
+      expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(slotBefore);
+      expect(await fs.readFile(plan, "utf8")).toBe(planBefore);
+    },
+  );
+
   it("refuses to finish an interrupted release switch while a historical plan is held", async () => {
     const { state, prefix, launcher } = await fixture("process.exit(78);");
     const work = path.join(state, ".upgrade-new-build-hold");
