@@ -7,6 +7,7 @@ import {
   type DirectoryWalkEntry,
   listDirectoryTreeStrict,
   listDirectoryTreeStrictSync,
+  visitDirectoryTreeStrict,
 } from "./directory-walk.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -114,6 +115,22 @@ describe.each([
       ["link", "ERR_DIRECTORY_WALK_ROOT_SYMLINK"],
     ] as const) {
       await expect(run(path.join(root, entry))).rejects.toMatchObject({ code });
+    }
+  });
+});
+
+describe("visitDirectoryTreeStrict", () => {
+  it("walks with asynchronous file operations so the caller can yield", async () => {
+    const root = tree("a/x", "b/y");
+    const syncOpen = vi.spyOn(fs, "opendirSync").mockImplementation(() => {
+      throw new Error("sync directory walk");
+    });
+    try {
+      const entries: DirectoryWalkEntry[] = [];
+      await visitDirectoryTreeStrict(root, (entry) => entries.push(entry));
+      expect(paths(entries)).toEqual(nativePaths(["a", "a/x", "b", "b/y"]));
+    } finally {
+      syncOpen.mockRestore();
     }
   });
 });
