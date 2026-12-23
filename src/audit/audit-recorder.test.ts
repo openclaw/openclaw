@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AgentEventPayload } from "../infra/agent-events.js";
+import { waitForDiagnosticEventsDrained } from "../infra/diagnostic-events.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { createAgentEventAuditRecorder } from "./agent-event-audit.js";
 import type { AuditEventInput } from "./audit-event-types.js";
@@ -122,6 +123,7 @@ describe("buffered agent audit starts", () => {
   it.each(["lifecycle", "tool"] as const)(
     "drains an accepted start when a %s event observes collection disabled",
     async (observer) => {
+      const health = observeAuditHealth();
       let enabled = true;
       agentRecorder({
         getConfig: () => ({ logging: { audit: { enabled } } }),
@@ -129,18 +131,27 @@ describe("buffered agent audit starts", () => {
       recorder.record(runEvent("accepted"));
       expect(inputs).toEqual([]);
       enabled = false;
-      if (observer === "lifecycle") {
-        recorder.record(runEvent("accepted", 2, "end"));
-      } else {
-        recorder.recordTool({
-          type: "tool.execution.started",
-          seq: 2,
-          ts: 2,
-          runId: "accepted",
-          toolName: "exec",
-        });
-      }
+      const recordDisabledEvent = () => {
+        if (observer === "lifecycle") {
+          recorder.record(runEvent("accepted", 2, "end"));
+        } else {
+          recorder.recordTool({
+            type: "tool.execution.started",
+            seq: 2,
+            ts: 2,
+            runId: "accepted",
+            toolName: "exec",
+          });
+        }
+      };
+      recordDisabledEvent();
       expect(inputs.map(({ action }) => action)).toEqual(["agent.run.started"]);
+      await health.waitFor((event) => event.bufferedRunStarts === 0);
+      const samples = health.events.length;
+      recordDisabledEvent();
+      await Promise.resolve();
+      await waitForDiagnosticEventsDrained();
+      expect(health.events).toHaveLength(samples);
       await recorder.stop();
       expect(inputs).toHaveLength(1);
     },

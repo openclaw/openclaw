@@ -121,7 +121,6 @@ export function registerAuditHealthSource(source: AuditHealthSource): () => void
 
 export function recordAuditHealthRows(outcome: AuditHealthRowOutcome, rows: number): void {
   state.rows[outcome] += rows;
-  requestAuditHealthSample();
 }
 
 export function recordAuditHealthAttempt(

@@ -359,6 +359,7 @@ export function createAuditEventWriter(options: {
   schedule();
 
   const enqueue = (message: AuditWriterRequest): boolean => {
+    requestAuditHealthSample();
     const rows = requestRows(message);
     if (stopped || pendingRows + rows > maxPending) {
       recordAuditHealthRows(stopped ? "rejected_stopped" : "rejected_full", rows);
@@ -425,6 +426,7 @@ export function createAuditEventWriter(options: {
           }
           queue.length = 0;
           pendingRows = 0;
+          requestAuditHealthSample();
           if (scheduled) {
             clearImmediate(scheduled);
             scheduled = undefined;

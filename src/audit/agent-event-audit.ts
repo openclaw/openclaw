@@ -298,6 +298,9 @@ export function createAgentEventAuditRecorder(options: {
     requestAuditHealthSample();
   };
   const flushBufferedStarts = (maxRemaining = 0) => {
+    if (bufferedStarts.size === 0) {
+      return;
+    }
     for (const [runInstance, start] of bufferedStarts) {
       if (bufferedStarts.size <= maxRemaining) {
         break;
