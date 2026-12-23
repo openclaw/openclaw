@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { brotliCompressSync } from "node:zlib";
 import { afterEach, expect, it } from "vitest";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -122,6 +123,16 @@ if (isCreate) {
   const snapshot = path.join(path.dirname(archive), "snapshot");
   fs.mkdirSync(path.join(snapshot, stateAsset), { recursive: true });
   fs.cpSync(controls.source, path.join(snapshot, stateAsset), { recursive: true });
+  if (controls.mode === "embed-trajectory") {
+    const file = path.join(snapshot, stateAsset, controls.agentRelative);
+    fs.rmSync(file + ".trajectories", { recursive: true });
+    using db = new DatabaseSync(file);
+    for (let seq = 1; seq <= 7; seq++) {
+      const line = JSON.stringify({ seq });
+      db.prepare("INSERT INTO trajectory_runtime_events VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+        .run("session-one", seq, "run", seq, seq === 7 ? "" : line, seq === 7 ? (await import("node:zlib")).brotliCompressSync(line) : null, seq === 7 ? "br" : null, line.length);
+    }
+  }
   if (controls.transcriptRelative && controls.mode !== "retained-transcript") {
     fs.unlinkSync(path.join(snapshot, stateAsset, controls.transcriptRelative));
   }
@@ -139,6 +150,7 @@ if (isCreate) {
   execFileSync("tar", ["-xzf", archive, "-C", target]);
   if (controls.mode === "lost-transcript") fs.unlinkSync(path.join(state, controls.transcriptRelative));
   using db = new DatabaseSync(path.join(state, controls.agentRelative));
+  if (controls.mode === "changed-trajectory") db.exec("UPDATE trajectory_runtime_events SET event_json = '{}' WHERE seq = 1");
   if (controls.mode === "changed-session") db.exec("UPDATE session_nodes SET current_session_id = 'different-session'");
   if (controls.mode === "missing-legacy") fs.unlinkSync(path.join(state, controls.legacyRelative));
   result = { ok: true, archivePath: archive, targetPath: target, archiveRoot };
@@ -288,6 +300,52 @@ function fixture(withTranscript = false) {
     run,
   };
 }
+
+it.each([false, true])("checks embedded trajectory events (damaged=%s)", (damaged) => {
+  const f = fixture();
+  const file = join(f.state, agentRelative);
+  const db = new DatabaseSync(file);
+  db.exec(`CREATE TABLE session_windows (session_id TEXT PRIMARY KEY);
+    INSERT INTO session_windows VALUES ('session-one');
+    CREATE TABLE trajectory_runtime_events (session_id TEXT, seq INTEGER, run_id TEXT, created_at INTEGER, event_json TEXT, event_payload BLOB, event_codec TEXT, event_utf8_bytes INTEGER);`);
+  db.close();
+  mkdirSync(file + ".trajectories");
+  const name = createHash("sha256").update("session-one").digest("hex") + ".log";
+  const lines = [JSON.stringify({ sessionId: "session-one" })];
+  for (let seq = 1; seq <= 7; seq++) {
+    const line = JSON.stringify({ seq });
+    const meta = {
+      seq,
+      runId: "run",
+      at: seq,
+      observed: seq,
+      bytes: line.length + 1,
+      compressed: seq === 7 ? "br" : undefined,
+    };
+    const payload =
+      seq === 7
+        ? brotliCompressSync(line)
+            .toString("latin1")
+            .replaceAll("~", "~~")
+            .replaceAll("\n", "~n")
+            .replaceAll("\x1e", "~r")
+        : line;
+    lines.push(JSON.stringify(meta) + "\t" + payload);
+  }
+  writeFileSync(join(file + ".trajectories", name), lines.join("\x1e") + "\n", "latin1");
+  f.mode("embed-trajectory");
+  f.captured();
+  if (damaged) {
+    f.mode("changed-trajectory");
+  }
+  const result = f.verify();
+  if (damaged) {
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("restored baseline inventory differs");
+  } else {
+    expectSuccess(result);
+  }
+});
 
 it.each([false, true])("restores history/schema (raw omitted=%s)", (withTranscript) => {
   const f = fixture(withTranscript);

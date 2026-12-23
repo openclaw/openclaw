@@ -41,11 +41,77 @@ function containedPath(root, relative) {
   return result;
 }
 
-function tableInventory(database, table) {
+// Published backups embed committed trajectory sidecars in the snapshot, not the
+// source database. Derive those rows from the fixture, never from the restore.
+function trajectoryRows(database, file) {
+  const directory = `${file}.trajectories`;
+  if (!fs.existsSync(directory)) {
+    return [];
+  }
+  assert(fs.lstatSync(directory).isDirectory(), "invalid trajectory directory");
+  const rows = [];
+  for (const name of fs.readdirSync(directory)) {
+    if (!/^[a-f0-9]{64}\.log$/.test(name)) {
+      continue;
+    }
+    const log = path.join(directory, name);
+    assert(fs.lstatSync(log).isFile(), "invalid trajectory file");
+    const bytes = fs.readFileSync(log, "latin1");
+    assert(bytes.endsWith("\n"), "incomplete trajectory fixture");
+    const [header, ...records] = bytes.slice(0, -1).replaceAll("\x1e", "\n").split("\n");
+    const { sessionId } = JSON.parse(Buffer.from(header, "latin1").toString());
+    assert.equal(name, `${createHash("sha256").update(sessionId).digest("hex")}.log`);
+    assert(
+      database.prepare("SELECT 1 FROM session_windows WHERE session_id = ?").get(sessionId),
+      "orphan trajectory fixture",
+    );
+    for (const record of records) {
+      const tab = record.indexOf("\t");
+      assert(tab > 0, "missing trajectory metadata");
+      const meta = JSON.parse(Buffer.from(record.slice(0, tab), "latin1").toString());
+      const payload = record.slice(tab + 1);
+      assert(!meta.compressed || meta.compressed === "br" || meta.compressed === true);
+      const blob =
+        meta.compressed === true
+          ? Buffer.from(payload, "base64")
+          : meta.compressed === "br"
+            ? Buffer.from(
+                payload.replace(/~([~nr])/gu, (_, code) =>
+                  code === "n" ? "\n" : code === "r" ? "\x1e" : "~",
+                ),
+                "latin1",
+              )
+            : null;
+      const text = blob ? "" : Buffer.from(payload, "latin1").toString();
+      rows.push({
+        session_id: sessionId,
+        seq: BigInt(meta.seq),
+        run_id: meta.runId,
+        created_at: BigInt(meta.at),
+        event_json: meta.escaped ? JSON.parse(text) : text,
+        event_payload: blob ? new Uint8Array(blob) : null,
+        event_codec: blob ? "br" : null,
+        event_utf8_bytes: BigInt(meta.bytes - 1),
+      });
+    }
+  }
+  return rows;
+}
+
+function tableInventory(database, table, sourceFile, sourceHashes) {
   const statement = database.prepare(`SELECT * FROM ${quoteIdentifier(table)}`);
   statement.setReadBigInts(true);
   const columns = statement.columns().map((column) => column.name);
-  const rows = statement.all().map((row) =>
+  const stored = statement.all();
+  if (sourceFile && table === "trajectory_runtime_events") {
+    sourceHashes.push(hashRows(table, columns, stored));
+    stored.push(...trajectoryRows(database, sourceFile));
+  }
+  return hashRows(table, columns, stored);
+}
+
+function hashRows(table, columns, stored) {
+  const rows = stored.map((row) =>
     JSON.stringify(
       columns.map((column) => row[column]),
       (_key, value) => {
@@ -67,7 +133,7 @@ function tableInventory(database, table) {
   return { table, columns, rows: rows.length, sha256: hash.digest("hex") };
 }
 
-function databaseInventory(stateDir, specimen) {
+function databaseInventory(stateDir, specimen, sourceHashes) {
   const file = containedPath(stateDir, specimen.relative);
   if (!fs.existsSync(file)) {
     return { ...specimen, present: false };
@@ -126,14 +192,16 @@ function databaseInventory(stateDir, specimen) {
       contentVersion,
       metadata,
       sessions,
-      tables: logicalTables.map((table) => tableInventory(database, table)),
+      tables: logicalTables.map((table) =>
+        tableInventory(database, table, sourceHashes ? file : undefined, sourceHashes),
+      ),
     };
   });
 }
 
-function inventory(stateDir, specimens, files) {
+function inventory(stateDir, specimens, files, sourceHashes) {
   return {
-    databases: specimens.map((specimen) => databaseInventory(stateDir, specimen)),
+    databases: specimens.map((specimen) => databaseInventory(stateDir, specimen, sourceHashes)),
     files: files.map((file) => ({
       ...file,
       sha256: hashFile(containedPath(stateDir, file.relative)),
@@ -259,7 +327,8 @@ function capture(schemaFile, packageRoot, entry, runtimeRoot, resultFile) {
     .flatMap((agent) => agent.files)
     .filter((file) => file.kind !== "sqlite-runtime")
     .map(({ relative, kind }) => ({ relative, kind }));
-  const before = inventory(schema.stateDir, specimens, files);
+  const sourceHashes = [];
+  const before = inventory(schema.stateDir, specimens, files, sourceHashes);
   for (const file of schema.agents.flatMap((agent) => agent.files)) {
     if (file.kind !== "sqlite-runtime") {
       assert.equal(
@@ -344,11 +413,13 @@ function capture(schemaFile, packageRoot, entry, runtimeRoot, resultFile) {
       reason: "published-2026.9.4-volatile-transcript",
     });
   }
+  const afterHashes = [];
   assert.deepEqual(
-    inventory(schema.stateDir, specimens, files),
+    inventory(schema.stateDir, specimens, files, afterHashes),
     before,
     "backup changed baseline session state",
   );
+  assert.deepEqual(afterHashes, sourceHashes, "backup changed source trajectory rows");
   writeJson(resultFile, {
     status: "captured",
     baselineVersion: runtime.version,
