@@ -3742,7 +3742,16 @@ class ChatController internal constructor(
           count = activeCount,
           hasConfirmedRun =
             hasUnknownAdvertisedRun || liveAdvertisedRunIds.isNotEmpty() ||
-              liveLocalRunIds.any { telemetry[it]?.terminal == false || latestAppliedRunSnapshot?.runId == it },
+              (
+                hasCurrentHistorySnapshot(_sessionKey.value) &&
+                  latestAppliedRunSnapshot?.pendingInputIds?.any { telemetry[it]?.terminal != true } == true
+              ) ||
+              liveLocalRunIds.any { runId ->
+                telemetry[runId]?.terminal == false || latestAppliedRunSnapshot?.runId == runId ||
+                  pendingRunProjectionsByRunId[runId]?.let {
+                    it.owner == currentChatComposerRoutingOwner() && it.outboxItem.status == ChatOutboxStatus.Accepted
+                  } == true
+              },
           runId = selectedRunId,
           clockKey = clockKey,
           outputTokens = selectedRunId?.let { telemetry[it]?.outputTokens },
@@ -3877,7 +3886,10 @@ class ChatController internal constructor(
       val stillProjected =
         optimisticMessagesByRunId.containsKey(runId) &&
           synchronized(pendingRuns) { runId in pendingRuns }
-      if (stillProjected) return
+      if (stillProjected) {
+        publishRunPresentation()
+        return
+      }
 
       optimisticMessagesByRunId[runId] = optimisticMessage
       unresolvedRepliesByRunId[runId] = optimisticMessage
@@ -6703,7 +6715,7 @@ class ChatController internal constructor(
   ) {
     val runId = projection.outboxItem.id
     if (locallyOwnedRun(runId) || locallyOwnedRun(ackRunId)) return
-    pendingRunProjectionsByRunId[runId] = projection
+    pendingRunProjectionsByRunId[runId] = projection.copy(outboxItem = projection.outboxItem.copy(status = ChatOutboxStatus.Accepted))
     armPendingRunProjectionDeadline(runId)
     projectPendingRun(runId)
     // Chat events for this turn arrive under the acknowledged run id; mirroring the direct
@@ -6836,7 +6848,12 @@ class ChatController internal constructor(
         if (direct != null) {
           if (accepted && ackRunId != null && ackRunId != item.id) acknowledgedRunIdByRowId[item.id] = ackRunId
           val actualRunId = ackRunId ?: item.id
-          if (!ack.isTerminal) projectPendingRun(item.id)
+          if (!ack.isTerminal) {
+            pendingRunProjectionsByRunId.computeIfPresent(item.id) { _, current ->
+              current.copy(outboxItem = current.outboxItem.copy(status = ChatOutboxStatus.Accepted))
+            }
+            projectPendingRun(item.id)
+          }
           if (actualRunId != item.id) transferRunOwnership(item.id, actualRunId, direct.projection.optimisticMessage)
           if (ack.isTerminal) {
             settleOutboxRun(actualRunId, direct.projection.owner, terminalSuccess = ack.isTerminalSuccess)

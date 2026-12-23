@@ -83,6 +83,7 @@ class ChatControllerUsageStreamTest {
 
       assertEquals(0, controller.pendingRunCount.value)
       assertEquals(0, controller.selectedActiveRunPresentation.value.count)
+      assertFalse(controller.selectedActiveRunPresentation.value.hasConfirmedRun)
     }
 
   @Test
@@ -260,6 +261,7 @@ class ChatControllerUsageStreamTest {
       assertEquals("server-run", after.runId)
       assertNotNull(before.clockKey)
       assertEquals(before.clockKey, after.clockKey)
+      assertTrue("ACK confirms the rekeyed run before lifecycle", after.hasConfirmedRun)
       controller.handleGatewayEvent("agent", lifecyclePayload("server-run", 1L, "start"))
       assertTrue(controller.selectedActiveRunPresentation.value.hasConfirmedRun)
     }

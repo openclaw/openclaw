@@ -2139,15 +2139,18 @@ class ChatControllerOutboxTest {
         }
       runCurrent()
       assertEquals(1, chat.pendingRunCount.value)
+      assertFalse(chat.selectedActiveRunPresentation.value.hasConfirmedRun)
 
       chat.switchSession("agent:other:main")
       chat.switchSession("agent:main:main")
       assertEquals(1, chat.pendingRunCount.value)
+      assertFalse(chat.selectedActiveRunPresentation.value.hasConfirmedRun)
       gateway.sendGate?.complete(Unit)
       assertTrue(send.await())
 
       assertTrue(chat.messages.value.any { message -> message.content.any { it.text == "already projected turn" } })
       assertEquals(1, chat.pendingRunCount.value)
+      assertTrue("ACK republishes confirmation for the same run ID", chat.selectedActiveRunPresentation.value.hasConfirmedRun)
     }
 
   @Test
@@ -2178,10 +2181,12 @@ class ChatControllerOutboxTest {
       gateway.sendGate?.complete(Unit)
       assertTrue(send.await())
       assertEquals(0, chat.pendingRunCount.value)
+      assertFalse(chat.selectedActiveRunPresentation.value.hasConfirmedRun)
 
       chat.switchSession("agent:main:main")
 
       assertEquals(1, chat.pendingRunCount.value)
+      assertTrue("ACK confirmation stays with the returning owner", chat.selectedActiveRunPresentation.value.hasConfirmedRun)
       assertTrue(chat.messages.value.any { message -> message.content.any { it.text == "return after ack" } })
     }
 
@@ -3520,6 +3525,13 @@ class ChatControllerOutboxTest {
       runCurrent()
 
       assertEquals(ChatOutboxStatus.Accepted, outbox.singleStatus())
+      assertTrue("Queued history confirms work without a local run", chat.selectedActiveRunPresentation.value.hasConfirmedRun)
+
+      chat.switchSession("agent:other:main")
+      assertFalse(chat.selectedActiveRunPresentation.value.hasConfirmedRun)
+      chat.switchSession("main")
+      runCurrent()
+      assertTrue(chat.selectedActiveRunPresentation.value.hasConfirmedRun)
 
       advanceTimeBy(121_000)
       runCurrent()
@@ -3534,6 +3546,9 @@ class ChatControllerOutboxTest {
       runCurrent()
       assertEquals(ChatOutboxStatus.Failed, outbox.singleStatus())
       assertEquals(OUTBOX_DELIVERY_UNCONFIRMED_ERROR, outbox.rows().getValue(queuedId).lastError)
+      chat.refresh()
+      runCurrent()
+      assertFalse(chat.selectedActiveRunPresentation.value.hasConfirmedRun)
       assertTrue(gateway.sentMessages.isEmpty())
     }
 }
