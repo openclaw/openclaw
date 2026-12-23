@@ -1,6 +1,7 @@
 import { markModelPayloadObserver } from "@openclaw/ai/internal/model-request-body";
 import type { StreamFn } from "@openclaw/llm-core";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
+import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 
 type PayloadHook = NonNullable<NonNullable<Parameters<StreamFn>[2]>["onPayload"]>;
 
@@ -35,20 +36,21 @@ export function streamWithPayloadPatch(
       wrapProviderPayloadHook(
         (payload) => originalOnPayload?.(payload, model),
         (payload, result) => {
-          if (result && typeof result === "object" && result !== payload) {
-            // SAFETY: the replacement is an object; patches access named request fields.
-            patchPayload(result as Record<string, unknown>);
-          } else if (originalOnPayload && reconcileEdit && payload && typeof payload === "object") {
+          const replacement = asOptionalObjectRecord(result);
+          const edited = asOptionalObjectRecord(payload);
+          if (replacement && replacement !== payload) {
+            patchPayload(replacement);
+          } else if (originalOnPayload && reconcileEdit && edited) {
             // In-place edits can change independent request fields. A provider
             // may need to repair just one without resetting an accepted effort.
-            const edited = payload as Record<string, unknown>;
             reconcileEdit(edited, () => patchPayload(edited));
           }
           return result;
         },
         (payload) => {
-          if (payload && typeof payload === "object") {
-            patchPayload(payload as Record<string, unknown>);
+          const input = asOptionalObjectRecord(payload);
+          if (input) {
+            patchPayload(input);
           }
         },
       ),

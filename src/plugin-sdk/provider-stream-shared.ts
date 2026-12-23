@@ -486,12 +486,10 @@ export function resolveOpenAICompatibleEffortTiers<
     declared: efforts !== undefined,
     // A hook can select an account tier outside the model's native defaults.
     // Only generated efforts are constrained to the native tier list.
-    acceptsEdit(value: unknown) {
-      return (efforts ?? allowed).some((tier) => tier === value);
-    },
+    acceptsEdit: (value: unknown) => (efforts ?? allowed).some((tier) => tier === value),
     // Reapply the switch in the format the proxy reads. A template can accept
     // the configured or encoded effort even if no native tier is available.
-    applySwitch(payload: Record<string, unknown>, enabled: boolean) {
+    applySwitch: (payload: Record<string, unknown>, enabled: boolean) => {
       if (topLevelSwitch) {
         payload.enable_thinking = enabled;
         return;
