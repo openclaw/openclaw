@@ -2,7 +2,7 @@ import { streamSimple, type Model } from "openclaw/plugin-sdk/llm";
 import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
 import { buildProviderStreamFamilyHooks } from "openclaw/plugin-sdk/provider-stream-family";
 import {
-  createOpenAIHostedWebSearchWrapper,
+  createBudgetedOpenAIHostedWebSearchWrapper,
   inlineOpenAIResponsesAudio,
   mergeTransportHeaders,
   wrapProviderPayloadHook,
@@ -16,7 +16,7 @@ import { TOKEN_SHARING_AUTH_FLOW } from "./token-sharing.js";
 const { wrapStreamFn } = buildProviderStreamFamilyHooks("openai-responses-defaults");
 const SIWC_SERVICE_TIERS = ["default", "priority", "ultrafast", "slow"];
 
-export function addsHostedSearch(ctx: ProviderWrapStreamFnContext, model: Model) {
+function addsHostedSearch(ctx: ProviderWrapStreamFnContext, model: Model) {
   return (
     (model.api === "azure-openai-responses"
       ? ctx.nativeWebSearchAllowedByToolPolicy === true
@@ -245,7 +245,9 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
         );
       }
     : undefined;
-  return createOpenAIHostedWebSearchWrapper(audioStreamFn, ({ model }) =>
-    addsHostedSearch(ctx, model),
+  return createBudgetedOpenAIHostedWebSearchWrapper(
+    audioStreamFn,
+    (model) => addsHostedSearch(ctx, model),
+    (model) => (model.api === "azure-openai-responses" ? model.baseUrl : undefined),
   );
 }

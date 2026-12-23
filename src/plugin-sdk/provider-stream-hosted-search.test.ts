@@ -9,7 +9,8 @@ import { expect, it, vi } from "vitest";
 import { makeProviderModelFixture } from "../agents/test-helpers/provider-model-fixture.js";
 import { createCodexNativeWebSearchWrapper } from "../llm/providers/stream-wrappers/openai.js";
 import { createAssistantMessageEventStream } from "../llm/utils/event-stream.js";
-import { supportsAzureHostedWebSearch } from "./provider-model-metadata.js";
+import type { ProviderPlugin } from "../plugins/provider-plugin.types.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import {
   createAnthropicHostedWebSearchWrapper,
   createOpenAIHostedWebSearchWrapper,
@@ -45,16 +46,25 @@ it("keeps Web IQ on the selected embedded resource without transferring it to a 
         return Response.json({ error: { message: "captured" } }, { status: 400 });
       },
     });
-    const hosted = (base: StreamFn) =>
-      createOpenAIHostedWebSearchWrapper(base, ({ model: selected }) =>
-        supportsAzureHostedWebSearch({
-          provider: selected.provider,
-          api: selected.api,
-          modelId: selected.id,
-          baseUrl: selected.baseUrl,
-          config: { tools: { web: { search: { azureWebIQ: { enabled: true } } } } },
-        }),
-      );
+    const { buildOpenAIProvider } = await loadBundledPluginFacade<{
+      buildOpenAIProvider: () => ProviderPlugin;
+    }>({ pluginId: "openai", artifactBasename: "api.ts" });
+    const provider = buildOpenAIProvider();
+    const hosted = (base: StreamFn) => {
+      const wrapped = provider.wrapStreamFn?.({
+        provider: target.provider,
+        modelId: target.id,
+        model: target,
+        streamFn: base,
+        config: { tools: { web: { search: { azureWebIQ: { enabled: true } } } } },
+        nativeWebSearchAllowedByToolPolicy: true,
+        agentDir: "/tmp/azure-web-iq-test",
+      });
+      if (!wrapped) {
+        throw new Error("Missing OpenAI provider stream wrapper");
+      }
+      return wrapped;
+    };
     const run = async (stream: StreamFn) =>
       (
         await stream(
@@ -82,6 +92,12 @@ it("keeps Web IQ on the selected embedded resource without transferring it to a 
     expect(captured).toHaveLength(2);
     await run(hosted(pkg.streamSimple));
     expect(captured[2]).toEqual(captured[0]);
+    vi.stubEnv("AZURE_OPENAI_BASE_URL", override);
+    await run(createOpenAIHostedWebSearchWrapper(pkg.streamSimple, () => true));
+    expect(captured[3]).toEqual({
+      url: override + "/responses?api-version=v1",
+      tools: [{ type: "web_search" }],
+    });
   } finally {
     configureAiTransportHost(previous);
     vi.unstubAllEnvs();

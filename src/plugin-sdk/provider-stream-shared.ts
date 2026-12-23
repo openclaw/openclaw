@@ -10,6 +10,7 @@ import {
 import {
   createEmptyTransportUsage,
   resolveOpenAIReasoningEffortMap,
+  type TransportStream,
 } from "@openclaw/ai/transports";
 import {
   asOptionalObjectRecord,
@@ -317,9 +318,61 @@ export function createAnthropicHostedWebSearchWrapper(
   };
 }
 
+type AzureWebIQTargetResolver = (model: Model) => string | undefined;
+
+function projectOpenAIHostedSearchTool(payload: Record<string, unknown>): void {
+  const existingTools = Array.isArray(payload.tools) ? payload.tools : [];
+  const filteredTools = existingTools.filter((tool) => {
+    const record = asOptionalObjectRecord(tool);
+    return record?.type !== "function" || record.name !== "web_search";
+  });
+  if (filteredTools.some((tool) => asOptionalObjectRecord(tool)?.type === "web_search")) {
+    if (filteredTools.length !== existingTools.length) {
+      payload.tools = filteredTools;
+    }
+  } else {
+    payload.tools = [...filteredTools, { type: "web_search" }];
+  }
+}
+
 export function createOpenAIHostedWebSearchWrapper(
   baseStreamFn: StreamFn | undefined,
   shouldPatch: HostedSearchPredicate,
+): StreamFn {
+  return createAdmittedOpenAIHostedSearchStream(baseStreamFn, shouldPatch);
+}
+
+export function createBudgetedOpenAIHostedWebSearchWrapper(
+  baseStreamFn: StreamFn | undefined,
+  admit: (model: Model) => boolean,
+  resolveAzureWebIQTarget?: AzureWebIQTargetResolver,
+) {
+  const stream = createAdmittedOpenAIHostedSearchStream(
+    baseStreamFn,
+    ({ model }) => admit(model),
+    resolveAzureWebIQTarget,
+  );
+  const reserve: NonNullable<TransportStream["resolveOutputTokens"]> = (model, _options, limit) => {
+    if (!supportsModelTools(model) || !admit(model)) {
+      return limit;
+    }
+    const budget = limit && typeof limit === "object" ? limit : { maxTokens: limit };
+    const priorInput = budget.additionalInput;
+    const fields = asOptionalRecord(priorInput);
+    const input = { ...fields };
+    projectOpenAIHostedSearchTool(input);
+    return {
+      ...budget,
+      additionalInput: priorInput !== undefined && !fields ? [priorInput, input] : input,
+    };
+  };
+  return Object.assign(stream, { resolveRequestOutputTokens: reserve });
+}
+
+function createAdmittedOpenAIHostedSearchStream(
+  baseStreamFn: StreamFn | undefined,
+  shouldPatch: HostedSearchPredicate,
+  resolveAzureWebIQTarget?: AzureWebIQTargetResolver,
 ): StreamFn {
   const underlying = baseStreamFn ?? streamSimple;
   return (
@@ -331,24 +384,12 @@ export function createOpenAIHostedWebSearchWrapper(
     if (!supportsModelTools(model) || !shouldPatch({ model, context, options })) {
       return underlying(model, context, options);
     }
+    const target = resolveAzureWebIQTarget?.(model);
     const requestOptions =
-      model.api === "azure-openai-responses"
-        ? { ...options, [AZURE_WEB_IQ_TARGET]: model.baseUrl }
-        : options;
+      target === undefined ? options : { ...options, [AZURE_WEB_IQ_TARGET]: target };
     return streamWithPayloadPatch(underlying, model, context, requestOptions, (payload) => {
       options?.openclawCodeModeAllowedHostedToolTypes?.add("web_search");
-      const existingTools = Array.isArray(payload.tools) ? payload.tools : [];
-      const filteredTools = existingTools.filter((tool) => {
-        const record = asOptionalObjectRecord(tool);
-        return record?.type !== "function" || record.name !== "web_search";
-      });
-      if (filteredTools.some((tool) => asOptionalObjectRecord(tool)?.type === "web_search")) {
-        if (filteredTools.length !== existingTools.length) {
-          payload.tools = filteredTools;
-        }
-      } else {
-        payload.tools = [...filteredTools, { type: "web_search" }];
-      }
+      projectOpenAIHostedSearchTool(payload);
       const reasoning = asOptionalObjectRecord(payload.reasoning);
       if (reasoning?.effort === "minimal") {
         reasoning.effort = "low";

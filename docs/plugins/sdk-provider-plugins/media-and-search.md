@@ -319,7 +319,9 @@ merge a nested value such as voice settings.
     In `wrapStreamFn`, use `createOpenAIHostedWebSearchWrapper` from
     `openclaw/plugin-sdk/provider-stream-shared` with the same eligibility check.
     It replaces the managed `web_search` function with the hosted one and raises
-    `minimal` reasoning to `low`, which search requires.
+    `minimal` reasoning to `low`, which search requires. The decorator does not bind the request to a provider resource.
+    For model-based admission, `createBudgetedOpenAIHostedWebSearchWrapper` also reports the hosted tool to the
+    [request budget](/plugins/sdk-provider-plugins/runtime-hooks#request-output-limits) using the same predicate.
 
     Search tools limited to ten results can spread
     `WEB_SEARCH_QUERY_COUNT_PROPERTIES` from

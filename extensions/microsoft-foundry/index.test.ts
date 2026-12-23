@@ -897,12 +897,22 @@ describe("microsoft-foundry plugin", () => {
               web: { search: { azureWebIQ: { enabled: true }, ...config?.tools.web.search } },
             },
           };
-      await wrapStream(
-        stream,
-        model,
-        runConfig,
-        utility ? undefined : !denied,
-      )?.(model, { messages: [] }, {});
+      const wrapped = wrapStream(stream, model, runConfig, utility ? undefined : !denied);
+      await wrapped?.(model, { messages: [] }, {});
+      const limit = {
+        maxTokens: 512,
+        contextWindow: 8192,
+        additionalInput: { metadata: { route: "fixture" } },
+      };
+      const budget = (await wrapped?.resolveRequestOutputTokens?.(model, {}, limit)) ?? limit;
+      expect(budget).toEqual(
+        hosted
+          ? {
+              ...limit,
+              additionalInput: { metadata: { route: "fixture" }, tools: [{ type: "web_search" }] },
+            }
+          : limit,
+      );
       expect(payload.tools).toEqual(
         hosted ? [lookup, { type: "web_search" }] : managed ? [lookup, search] : [lookup],
       );
