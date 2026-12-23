@@ -91,7 +91,10 @@ export function createChatSendSessionInitialization(params: {
 }): () => ReturnType<typeof params.getSessionInitializationOptions> &
   Pick<
     InternalGetReplyOptions,
-    "bindSessionCreation" | "onDatabaseRegistration" | "onSessionCreated"
+    | "adoptConcurrentSessionCreation"
+    | "bindSessionCreation"
+    | "onDatabaseRegistration"
+    | "onSessionCreated"
   > {
   const { authorization } = params;
   const target = { sessionKey: params.sessionKey, agentId: params.agentId };
@@ -109,6 +112,12 @@ export function createChatSendSessionInitialization(params: {
           onSessionCreated: (created) => {
             authorization.recordCreatedSession?.(created);
           },
+          ...(authorization.adoptConcurrentSessionCreation
+            ? {
+                adoptConcurrentSessionCreation: () =>
+                  authorization.adoptConcurrentSessionCreation!(target),
+              }
+            : {}),
         }
       : {}),
   });

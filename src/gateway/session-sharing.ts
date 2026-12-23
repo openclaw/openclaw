@@ -418,6 +418,7 @@ export function resolveSessionMutationAuthorization(
     supplied?: typeof committingFacts,
     currentTalkTarget?: PreparedTalkSessionTarget,
     bindSessionIdentity = true,
+    adoptCreatedTarget = false,
   ): void => {
     const prepared = committingFacts ?? supplied;
     if (!prepared && !consuming.sharing && params.preparedTargets) {
@@ -435,6 +436,7 @@ export function resolveSessionMutationAuthorization(
           { target: read.target, members: read.members.map((member) => member.identityId) },
           currentTalkTarget,
           bindSessionIdentity,
+          adoptCreatedTarget,
         );
       });
     }
@@ -481,6 +483,40 @@ export function resolveSessionMutationAuthorization(
                 throw targetChanged(targetRef.sessionKey);
               })();
     params.assertPrincipalTargetCurrent?.(current);
+    if (
+      adoptCreatedTarget &&
+      current &&
+      expected?.absentTarget &&
+      expected === chatTarget &&
+      !expected.created &&
+      expected.resolved === null &&
+      current.agentId === expected.absentTarget.agentId &&
+      current.canonicalKey === expected.absentTarget.canonicalKey &&
+      current.storePath === expected.absentTarget.storePath
+    ) {
+      const adopted: AuthorizedSessionMutationTarget = {
+        ...expected,
+        resolved: {
+          agentId: current.agentId,
+          canonicalKey: current.canonicalKey,
+          storeKey: current.storeKey,
+          storePath: current.storePath,
+          readSource: current.readSource,
+        },
+        sessionId: current.entry.sessionId?.trim() || null,
+        lifecycleRevision: current.entry.lifecycleRevision,
+      };
+      assertTargetCurrent(
+        targetRef,
+        adopted,
+        currentCfg,
+        ensuredSessionId,
+        supplied,
+        currentTalkTarget,
+      );
+      Object.assign(expected, adopted);
+      return;
+    }
     const ensuredTarget =
       talkSessionTarget && authorizesAgentRun && expected?.sessionId === null && ensuredSessionId
         ? {
@@ -771,6 +807,25 @@ export function resolveSessionMutationAuthorization(
         ),
       );
     },
+    ...(chatTarget
+      ? {
+          adoptCreatedChatTarget: () => {
+            const currentCfg = params.context.getRuntimeConfig();
+            withSelectedStorage(() =>
+              assertTargetCurrent(
+                chatTarget,
+                chatTarget,
+                currentCfg,
+                undefined,
+                undefined,
+                undefined,
+                true,
+                true,
+              ),
+            );
+          },
+        }
+      : {}),
   };
   authorization.admittedInputAuthority = createSessionSharingInputAuthority(
     params,

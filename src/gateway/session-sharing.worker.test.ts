@@ -688,3 +688,44 @@ it.each(["role", "agent", "sandbox", "unprepared-role"] as const)(
       }
     }),
 );
+
+it.each([
+  { creator: "sender", refusal: undefined },
+  { creator: "another profile", refusal: "for this connection" },
+  { creator: "sharing", refusal: "session changed before chat.send" },
+] as const)(
+  "chat.send admitted for an absent session adopts a $creator creation only when it may write there",
+  ({ creator, refusal }) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const cfg = rolePolicyConfig();
+      const client = roleClient("view", "concurrent-sender");
+      const senderId = client.authenticatedUserProfile!.profileId;
+      const otherId = ensureProfileForEmail("concurrent-other@example.test").id;
+      const authorization = await authorize(client, session, () => cfg);
+      using _ = { [Symbol.dispose]: () => authorization.release?.() };
+      authorization.assertCurrent();
+      replaceSessionEntrySync(session, {
+        sessionId: "concurrent",
+        updatedAt: 1,
+        createdActor: createdActor(creator === "another profile" ? otherId : senderId),
+      });
+      if (creator === "sharing") {
+        await addSessionMember(session, { identityId: otherId, addedBy: senderId });
+      }
+      expect(() => authorization.assertCurrent()).toThrow("session changed before chat.send");
+      const adoption = authorization.adoptConcurrentSessionCreation!(session);
+      if (refusal) {
+        await expect(adoption).rejects.toThrow(refusal);
+        expect(() => authorization.assertCurrent()).toThrow("session changed before chat.send");
+        return;
+      }
+      await adoption;
+      authorization.assertCurrent();
+      replaceSessionEntrySync(session, {
+        sessionId: "replacement",
+        updatedAt: 2,
+        createdActor: createdActor(senderId),
+      });
+      expect(() => authorization.assertCurrent()).toThrow("session changed before chat.send");
+    }),
+);

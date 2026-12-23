@@ -79,6 +79,8 @@ import { admittedSessionSend, sharingIdentity } from "./session-sharing-policy.j
 import {
   prepareSessionMutationFacts,
   SessionMutationFactsUnavailableError,
+  type PreparedSessionSourceFacts,
+  type SessionFactsRead,
 } from "./session-sharing-preparation.js";
 import { prepareSessionSharingProfiles } from "./session-sharing-read.js";
 import {
@@ -508,6 +510,48 @@ export async function resolveSessionMutationAuthorizationAsync({
     };
   };
   const releaseRequest = retain();
+  const readPreparedTargetFacts = (
+    retained: SessionFactsRead<PreparedSessionSourceFacts>,
+    readSource: PreparedSessionSourceFacts["readSource"],
+    sessionKey: string,
+  ) => {
+    const readCurrent = () => {
+      try {
+        return retained.readCurrent(params.context.getRuntimeConfig());
+      } catch (error) {
+        if (error instanceof SessionMutationFactsUnavailableError) {
+          throw sessionMutationTargetChanged(params.method, sessionKey);
+        }
+        throw error;
+      }
+    };
+    let previousFacts: ReturnType<typeof readCurrent> | undefined;
+    let preparedRead: import("./session-sharing-read.js").PreparedMutationSharing;
+    return {
+      storageTarget: retained.storageTarget,
+      readSource,
+      bindCreation: retained.bindCreation,
+      followRegistration: retained.followRegistration,
+      prepareRead: retained.prepareRead,
+      read: () => {
+        const facts = readCurrent();
+        if (facts === previousFacts) {
+          return preparedRead;
+        }
+        previousFacts = facts;
+        return (preparedRead = {
+          target: facts.target && { ...facts.target, readSource },
+          storageTarget: retained.storageTarget,
+          members: [],
+          isMember: (identityId: string) => facts.membership.has(identityId),
+          memberAccess: (identityId: string) => facts.memberAccess?.[identityId],
+          assertCurrent: () => {
+            readCurrent();
+          },
+        });
+      },
+    };
+  };
   try {
     const uniqueTargets = targets.filter(
       (target, index) =>
@@ -519,6 +563,7 @@ export async function resolveSessionMutationAuthorizationAsync({
     const preparedTargets: (NonNullable<
       SessionMutationAuthorizationParams["preparedTargets"]
     >[number] & {
+      absent?: boolean;
       storageTarget: import("./session-sharing-read.js").PreparedMutationSharing["storageTarget"];
     })[] = [];
     let invitedSessionWriter = false;
@@ -611,43 +656,10 @@ export async function resolveSessionMutationAuthorizationAsync({
           ]),
         };
       }
-      const readCurrent = () => {
-        try {
-          return retained.readCurrent(params.context.getRuntimeConfig());
-        } catch (error) {
-          if (error instanceof SessionMutationFactsUnavailableError) {
-            throw sessionMutationTargetChanged(params.method, target.sessionKey);
-          }
-          throw error;
-        }
-      };
-      const readSource = initialFacts.readSource;
-      let previousFacts: typeof initialFacts | undefined;
-      let preparedRead: import("./session-sharing-read.js").PreparedMutationSharing;
       preparedTargets.push({
         ...target,
-        storageTarget: retained.storageTarget,
-        readSource,
-        bindCreation: retained.bindCreation,
-        followRegistration: retained.followRegistration,
-        prepareRead: retained.prepareRead,
-        read: () => {
-          const facts = readCurrent();
-          if (facts === previousFacts) {
-            return preparedRead;
-          }
-          previousFacts = facts;
-          return (preparedRead = {
-            target: facts.target && { ...facts.target, readSource },
-            storageTarget: retained.storageTarget,
-            members: [],
-            isMember: (identityId: string) => facts.membership.has(identityId),
-            memberAccess: (identityId: string) => facts.memberAccess?.[identityId],
-            assertCurrent: () => {
-              readCurrent();
-            },
-          });
-        },
+        absent: !initialFacts.target,
+        ...readPreparedTargetFacts(retained, initialFacts.readSource, target.sessionKey),
       });
     }
     phases.mark("sessionAuthority.policy");
@@ -721,6 +733,50 @@ export async function resolveSessionMutationAuthorizationAsync({
           authorization.assertTargetCurrent(selected);
           return selected.read();
         },
+        ...(params.method === "chat.send"
+          ? {
+              adoptConcurrentSessionCreation: async ({ sessionKey, agentId }) => {
+                const selected = findStorageTarget(sessionKey, agentId);
+                if (!active || !selected) {
+                  throw sessionMutationTargetChanged(params.method, sessionKey);
+                }
+                if (selected.absent) {
+                  const currentCfg = params.context.getRuntimeConfig();
+                  const retained = await prepareSessionMutationFacts({
+                    cfg: currentCfg,
+                    sessionKey: selected.storageTarget.canonicalKey,
+                    agentId: selected.storageTarget.agentId,
+                    allowMissing: true,
+                    followLifecycle: true,
+                    followTranscript: true,
+                    sessionAccessOnly,
+                  });
+                  if (!active) {
+                    retained.release();
+                    throw sessionMutationTargetChanged(params.method, sessionKey);
+                  }
+                  reads.push(retained);
+                  const facts = retained.readCurrent(currentCfg);
+                  if (
+                    !facts.target ||
+                    facts.membership.size > 0 ||
+                    facts.target.entry.delegatedOperatorSource
+                  ) {
+                    throw sessionMutationTargetChanged(params.method, sessionKey);
+                  }
+                  Object.assign(
+                    selected,
+                    readPreparedTargetFacts(retained, facts.readSource, sessionKey),
+                  );
+                  selected.absent = false;
+                }
+                if (!authorization.adoptCreatedChatTarget) {
+                  throw sessionMutationTargetChanged(params.method, sessionKey);
+                }
+                authorization.adoptCreatedChatTarget();
+              },
+            }
+          : {}),
         retain,
         retainForRun: () => ({
           ...((startsSessionRun ||
