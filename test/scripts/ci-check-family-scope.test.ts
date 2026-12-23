@@ -39,6 +39,7 @@ it.each(
     "cli-invocation.mjs": { fastTasks: expect.arrayContaining(["bun-launcher"]) },
     "src/infra/sqlite-existing-database.ts": { fastTasks: ["bun-launcher"] },
     "src/infra/process-clock.ts": { fastTasks: ["bun-launcher"] },
+    "src/infra/update-managed-service-handoff.ts": { fastTasks: ["bun-launcher"] },
   } satisfies Record<string, Scope>),
 )("selects the check families owned by %s", (file, expected) => {
   expect(resolveCiCheckFamilyScope([file])).toMatchObject(expected);
