@@ -128,7 +128,7 @@ it("publishes retention after its scheduler callback finishes", async () => {
   const coordinator = createNodeWorkspaceRetainCoordinator({
     gatewayNamespace: "gateway-retention",
     placements,
-    environments: { list: () => [] },
+    environments: { list: () => [], listSessionAttachmentRecords: () => [] },
     warn,
     bundleRetention: {
       currentBuild: async () => {
@@ -220,7 +220,7 @@ it("publishes retention without host SQL and fences drained dispatch", async () 
   const coordinator = createNodeWorkspaceRetainCoordinator({
     gatewayNamespace: "gateway-retention",
     placements: store,
-    environments: { list: () => [nodeEnvironment] },
+    environments: { list: () => [nodeEnvironment], listSessionAttachmentRecords: () => [] },
     warn,
   });
   coordinator.bindTransport(

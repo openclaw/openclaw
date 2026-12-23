@@ -148,6 +148,11 @@ function boundedInventory(
 function createHarness(
   params: {
     environments?: unknown[];
+    attachments?: ReturnType<
+      Parameters<
+        typeof createNodeWorkspaceRetainCoordinator
+      >[0]["environments"]["listSessionAttachmentRecords"]
+    >;
     placements?: unknown[];
     pendingResults?: Awaited<ReturnType<PlacementStore["listPendingWorkspaceResultsAsync"]>>;
     prepareResultAuthority?: () => () => void;
@@ -235,6 +240,7 @@ function createHarness(
   const coordinator = createNodeWorkspaceRetainCoordinator({
     gatewayNamespace: "gateway-test",
     environments: {
+      listSessionAttachmentRecords: () => params.attachments ?? [],
       list: () => (params.environments ?? [environment()]) as never,
     },
     placements,
@@ -269,6 +275,34 @@ function prefetchHarness(
 }
 
 describe("node workspace retain coordinator", () => {
+  it("retains an attached workspace by owner epoch between commands until destroy", async () => {
+    const environments = [environment({ attachedSessionIds: [] })];
+    const { coordinator, invoke } = await startHarness({
+      environments,
+      placements: [],
+      attachments: [
+        {
+          environmentId: "environment-1",
+          sessionId: "secondary",
+          sessionKey: "agent:main:secondary",
+          agentId: "main",
+          generation: 3,
+          createdAtMs: 1,
+          lastUsedAtMs: 2,
+          closedAtMs: null,
+        },
+      ],
+    });
+    const entry = { ...retainEntry, sessionId: "secondary", manifestRefs: null };
+    expect(requestParams(invoke)).toMatchObject({ retain: [entry] });
+    environments[0] = environment({ attachedSessionIds: [], ownerEpoch: 8 });
+    await coordinator.schedule(node.nodeId);
+    expect(requestParams(invoke, 1)).toMatchObject({ retain: [{ ...entry, generation: 8 }] });
+    environments[0] = environment({ state: "destroyed" });
+    await coordinator.schedule(node.nodeId);
+    expect(requestParams(invoke, 2)).toMatchObject({ retain: [] });
+  });
+
   it("publishes the durable snapshot and accepts status after placement metadata changes", async () => {
     const bundleHash = currentHash;
     const placements = [placement()];
