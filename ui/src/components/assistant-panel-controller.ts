@@ -494,11 +494,7 @@ export function createAssistantPanel(
   }
 
   function resolveHomePageSelection(source: Node) {
-    if (
-      (!sheet && !homeAsPage()) ||
-      !props.homeAvailable ||
-      !primaryPane()?.contains(source)
-    ) {
+    if ((!sheet && !homeAsPage()) || !props.homeAvailable || !primaryPane()?.contains(source)) {
       return undefined;
     }
     const target = homePage();
