@@ -142,6 +142,29 @@ export async function prepareArtifactPreservingSqliteRead(
   if (findArtifactSnapshot(scope, sourceIdentity)) {
     return;
   }
+  const pending = scope.pendingAgentImage;
+  if (
+    pending &&
+    (pending.identity.canonicalPath === sourceIdentity.canonicalPath ||
+      pending.pathname === pathname)
+  ) {
+    resolveSqliteInspectionSignal(signal)?.throwIfAborted();
+    if (
+      pending.identity.canonicalPath === sourceIdentity.canonicalPath &&
+      pending.identity.key === sourceIdentity.key &&
+      pending.identity.birthtime === sourceIdentity.birthtime &&
+      captureReusableSqliteSource(pathname)?.fingerprint === pending.fingerprint &&
+      fs.existsSync(pending.prepared.location)
+    ) {
+      retainArtifactSnapshot(scope, pending.prepared, sourceIdentity);
+      scope.pendingAgentImage = undefined;
+      return;
+    }
+    if (!(await pending.prepared.cleanupAsync())) {
+      throw new SqliteSnapshotCleanupError("SQLite inspection snapshot cleanup failed.");
+    }
+    scope.pendingAgentImage = undefined;
+  }
   const prepared = await prepareSqliteReadOnlyLocation(pathname, {
     preserveSourceArtifacts: true,
     signal,

@@ -11,12 +11,12 @@ import {
   retainSnapshotWork,
 } from "../infra/sqlite-readonly-location-cleanup.js";
 import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
-import {
-  captureReusableSqliteSource,
-  publishReusableSqliteSnapshot,
-  captureFamily,
-} from "../infra/sqlite-snapshot-reuse.js";
+import { captureReusableSqliteSource, captureFamily } from "../infra/sqlite-snapshot-reuse.js";
 import { createSqliteSnapshotStagingDirectorySync } from "../infra/sqlite-snapshot-staging.js";
+import {
+  readDatabasePathIdentitySync,
+  assertDatabaseFileIdentity,
+} from "../infra/sqlite-worker-identity.js";
 import { WorkerTaskPool } from "../infra/worker-task-pool.js";
 import { resolveCommandProcessSignal } from "../process/exec-spawn.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
@@ -34,26 +34,34 @@ export type {
 
 function prepareAgentInspection(input: DoctorDatabaseEngineInspectionInput) {
   const scope = artifactPreservingReads.getStore();
-  if (!scope || !scope.agentDatabases || isUpdateDoctorLintPass(input.env)) {
+  if (
+    !scope ||
+    !scope.agentDatabases ||
+    scope.pendingAgentImage ||
+    isUpdateDoctorLintPass(input.env)
+  ) {
     return undefined;
   }
   const agentId = tryResolveSoleAgentId(input.config);
   if (!agentId) {
     return undefined;
   }
-  const source = resolveOpenClawAgentSqlitePath({
+  const pathname = resolveOpenClawAgentSqlitePath({
     agentId,
     env: { ...input.env, OPENCLAW_STATE_DIR: input.stateDir },
   });
-  if (scope.snapshots.has(source)) {
-    return undefined;
-  }
-  const before = captureReusableSqliteSource(source);
+  const before = captureReusableSqliteSource(pathname);
   if (!before) {
     return undefined;
   }
   let directory: string;
+  let identity;
   try {
+    identity = readDatabasePathIdentitySync(pathname);
+    if (scope.snapshots.has(identity.canonicalPath)) {
+      return undefined;
+    }
+    assertDatabaseFileIdentity(before.main, identity);
     directory = createSqliteSnapshotStagingDirectorySync();
   } catch (error) {
     if (error instanceof SqliteSnapshotCleanupError || error instanceof AggregateError) {
@@ -62,7 +70,11 @@ function prepareAgentInspection(input: DoctorDatabaseEngineInspectionInput) {
     return undefined;
   }
   const prepared = adoptPreparedLocation(path.join(directory, "database.sqlite"), directory, true);
-  return { target: { source, directory }, before, prepared };
+  return {
+    scope,
+    target: { source: identity.canonicalPath, directory },
+    image: { pathname, identity, fingerprint: before.fingerprint, prepared },
+  };
 }
 
 export async function inspectDoctorDatabaseEngines(
@@ -94,8 +106,7 @@ export async function inspectDoctorDatabaseEngines(
   if (!snapshot) {
     return run();
   }
-  const { target, before, prepared } = snapshot;
-  let published = false;
+  const { scope, target, image } = snapshot;
   try {
     const result = await retainSnapshotWork(run(target));
     signal?.throwIfAborted();
@@ -105,18 +116,16 @@ export async function inspectDoctorDatabaseEngines(
     if (
       observed?.observed === "sqlite" &&
       !observed.issues.length &&
-      captureReusableSqliteSource(target.source)?.fingerprint === before.fingerprint
+      captureReusableSqliteSource(image.pathname)?.fingerprint === image.fingerprint &&
+      !scope.pendingAgentImage &&
+      captureFamily(image.prepared)
     ) {
-      prepared.privateFamily = captureFamily(prepared);
-      if (prepared.privateFamily) {
-        publishReusableSqliteSnapshot(target.source, before, prepared, prepared.cleanup).cleanup();
-        published = true;
-      }
+      scope.pendingAgentImage = image;
     }
     return result;
   } finally {
-    if (!published) {
-      await prepared.cleanupAsync();
+    if (scope.pendingAgentImage !== image) {
+      await image.prepared.cleanupAsync();
     }
   }
 }
