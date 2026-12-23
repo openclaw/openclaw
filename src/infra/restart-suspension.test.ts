@@ -29,7 +29,7 @@ import {
   resumeGatewaySuspend,
 } from "./gateway-suspend-coordinator.js";
 import { inspectors } from "./gateway-suspend-coordinator.test-support.js";
-import { hasPendingGatewayRestart } from "./restart-pending.js";
+import { beginGatewayUpdatePreparation, hasPendingGatewayRestart } from "./restart-pending.js";
 import {
   isGatewayRestartExternallyAllowed,
   setGatewayRestartPolicy,
@@ -37,6 +37,7 @@ import {
   consumeGatewayRestartIntent,
   deferGatewayRestartUntilIdle,
   markGatewayRestartHandled,
+  peekGatewayRestartReason,
   requestGatewayRestartWithSignalAdmission,
   resetGatewayRestartStateForInProcessRestart,
   scheduleGatewayRestart,
@@ -149,6 +150,35 @@ describe("deferGatewayRestartUntilIdle timeout", () => {
       }
     },
   );
+
+  it("restarts once for the prepared update even after the reload deadline expires", async () => {
+    const recovery = forceAfterBudget({ emitRestart }, () => 1);
+    {
+      using _ = beginGatewayUpdatePreparation();
+      await advanceRestart(6_000, 0);
+      expect(recovery.onTimeout).not.toHaveBeenCalled();
+      scheduleGatewayRestart({ reason: "update.run", updateRunId: "prepared", delayMs: 1_000 });
+    }
+    await advanceRestart(500, 0);
+    expect(emitRestart).not.toHaveBeenCalled();
+    await advanceRestart(500, 1);
+    expect(consumeGatewayRestartIntent()).toMatchObject({ updateRunId: "prepared" });
+    await advanceRestart(6_000, 1);
+    expect(emitRestart).not.toHaveBeenCalled();
+  });
+
+  it("releases a scheduled restart after the last active update stops", async () => {
+    const stopped = new AbortController();
+    using _first = beginGatewayUpdatePreparation(stopped.signal);
+    scheduleGatewayRestart({ reason: "config.patch", delayMs: 0 });
+    {
+      using _second = beginGatewayUpdatePreparation();
+      stopped.abort();
+      await advanceRestart(1_000, 0);
+    }
+    await advanceRestart(500, 1);
+    expect(peekGatewayRestartReason()).toBe("config.patch");
+  });
 
   it("waits indefinitely when maxWaitMs is not specified", () => {
     const hooks: RestartDeferralHooks = {

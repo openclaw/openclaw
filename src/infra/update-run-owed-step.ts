@@ -99,7 +99,6 @@ export function owesAutomaticPluginRetry(
   for (const run of runs) {
     retried ||=
       run.trigger === "campaign" &&
-      !(run.status === "skipped" && run.reason === "restart-pending") &&
       run.target.version === version &&
       run.before.version === version;
     const row = updateRunOwesSteps(run)

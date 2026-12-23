@@ -228,24 +228,6 @@ describe("automatic retry of owed plugin steps", () => {
     },
   );
 
-  it("keeps the automatic plugin retry after a pending restart prevented preparation", async () => {
-    const owner = owedUpdate();
-    const { runId } = ledger.createUpdateRun({
-      trigger: "campaign",
-      target: { channel: "stable", kind: "package", version: "2.0.0" },
-      before: { version: "2.0.0" },
-    });
-    ledger.finishUpdateRun(runId, { status: "skipped", reason: "restart-pending" });
-    clock.setTime(Date.now() + 2 * HOUR_MS);
-
-    await hourlyCheck();
-    expect(runAuto).toHaveBeenCalledOnce();
-    const [retry] = ledger.listUpdateRuns();
-    finishHandoff(retry!.runId, owner, "failed");
-    await hourlyCheck();
-    expect(runAuto).toHaveBeenCalledOnce();
-  });
-
   it("retries once more after a manual same-version update owes the row again", async () => {
     const owner = owedUpdate();
     await hourlyCheck();

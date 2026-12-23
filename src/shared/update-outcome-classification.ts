@@ -8,7 +8,6 @@ export const SKIPPED_UPDATE_OUTCOMES: Readonly<Record<string, "pending" | "noop"
   "managed-service-handoff-cancelled": "noop",
   "managed-service-handoff-unavailable": "noop",
   "immutable-native-updater-required": "noop",
-  "restart-pending": "noop",
   "restart-disabled": "noop",
   "downgrade-confirmation-required": "noop",
   "container-image-install": "noop",

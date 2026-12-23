@@ -28,6 +28,10 @@ the run finishes `skipped` with reason `already-current`.
 
 ## Validation and activation
 
+If a plugin reload needs a Gateway restart while an update is preparing, the
+restart waits. When the release is ready, the update restarts the Gateway once
+for both changes. If preparation fails, the pending restart can still proceed.
+
 The old Gateway keeps serving until `activating`:
 
 | Phase        | What happens                                                                              |

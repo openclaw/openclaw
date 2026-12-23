@@ -11,7 +11,6 @@ import {
   readWindowsTaskSupervisorRestartExitCode,
 } from "../daemon/windows-task-supervisor-contract.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
-import { UPDATE_RESTART_PENDING_GUIDANCE } from "../shared/update-outcome.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import {
   probeChildRuntimeExecutable,
@@ -35,7 +34,6 @@ import {
 } from "./gateway-supervision.js";
 import { rewritePnpmVersionedOpenClawEntryPath } from "./openclaw-root.js";
 import type { GatewayRestartIntent } from "./restart-lifecycle.types.js";
-import { hasPendingGatewayRestart } from "./restart-pending.js";
 import { requestGatewayRestartWithSignalAdmission, triggerOpenClawRestart } from "./restart.js";
 import { detectGatewayRespawnSupervisor, type RespawnSupervisor } from "./supervisor-markers.js";
 
@@ -109,9 +107,6 @@ export function resolveGatewayUpdateRefusal(): { reason: string; message: string
       message:
         "This Gateway cannot restart because OPENCLAW_NO_RESPAWN is enabled. Stop the Gateway, run openclaw update, then start it again. To allow updates from the Gateway, relaunch it without OPENCLAW_NO_RESPAWN.",
     };
-  }
-  if (hasPendingGatewayRestart()) {
-    return { reason: "restart-pending", message: UPDATE_RESTART_PENDING_GUIDANCE };
   }
   return undefined;
 }

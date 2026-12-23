@@ -271,24 +271,6 @@ it("refuses immutable activation before manager delegation, history, or preparat
   );
 });
 
-it("leaves no update to interrupt while a config restart waits for active work", async () => {
-  const restart = deferGatewayRestartUntilIdle({
-    getPendingCount: () => 1,
-    reason: "config reload: hot reload recovery",
-  });
-  try {
-    const { payload, broadcast } = await invoke({});
-    expect(payload).toMatchObject({ runId: null, ok: false, code: "restart-pending" });
-    expect(await listUpdateRunsAsync()).toEqual([]);
-    expect(broadcast).not.toHaveBeenCalled();
-    expect(prepareUpdate).not.toHaveBeenCalled();
-  } finally {
-    restart.cancel();
-  }
-  await invoke({});
-  await vi.waitFor(() => expect(prepareUpdate).toHaveBeenCalledOnce());
-});
-
 it("refuses before preparing a release when the Gateway may not replace its process", async () => {
   vi.stubEnv("OPENCLAW_NO_RESPAWN", "1");
   const { payload } = await invoke({});
@@ -408,6 +390,43 @@ it.each(["git", "package"] as const)(
         expect.objectContaining(kind === "git" ? { sha } : { tag: version }),
       ),
     );
+  },
+);
+
+it.each(["before", "during"])(
+  "keeps one update running when plugin recovery requests a restart %s preparation",
+  async (order) => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance"] });
+    const recovery = vi.fn(() => ({ status: "failed" as const }));
+    const defer = () =>
+      deferGatewayRestartUntilIdle({
+        reason: "config reload: hot reload recovery",
+        getPendingCount: () => (order === "before" ? 1 : 0),
+        maxWaitMs: 300_000,
+        timeoutIntent: { force: true, reason: "config reload forced restart" },
+        emitHooks: { emitRestart: recovery },
+      });
+    const build = createDeferred<{ status: string }>();
+    prepareUpdate.mockImplementationOnce(() => build.promise);
+    let restart = order === "before" ? defer() : undefined;
+    try {
+      const { payload } = await invoke({});
+      expect(payload).toMatchObject({ ok: true, runId: expect.any(String) });
+      expect(prepareUpdate).toHaveBeenCalledOnce();
+      restart ??= defer();
+      await vi.advanceTimersByTimeAsync(301_000);
+      expect(recovery).not.toHaveBeenCalled();
+      build.resolve({ status: "pending" });
+      await vi.waitFor(() =>
+        expect(scheduleGatewayRestart).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ reason: "update.run", updateRunId: payload.runId }),
+        ),
+      );
+    } finally {
+      restart?.cancel();
+      build.resolve({ status: "failed" });
+      vi.useRealTimers();
+    }
   },
 );
 

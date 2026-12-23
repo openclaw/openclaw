@@ -10,7 +10,7 @@ import {
 import { formatErrorMessage } from "./errors.js";
 import { resolveGatewayRestartDeferralTimeoutMs } from "./restart-budget.js";
 import { type GatewayRestartIntent, normalizeRestartIntentReason } from "./restart-intent.js";
-import { pendingGatewayRestart } from "./restart-pending.js";
+import { isGatewayUpdatePreparing, pendingGatewayRestart } from "./restart-pending.js";
 import {
   GatewayRestartRequest,
   PendingGatewayRestart,
@@ -63,6 +63,10 @@ let restartTransientGeneration = 0;
 const UPDATE_RESTART_DEFERRAL_TIMEOUT_MS = 60_000;
 const isUpdateRestart = (reason?: string) => reason === "update.run" || reason === "update.auto";
 
+export function shouldDeferConfigRestart(): boolean {
+  return isGatewayUpdatePreparing() || pendingRestartRequest?.updateRunId !== undefined;
+}
+
 function shouldPreferRestartReason(next?: string, current?: string): boolean {
   return isUpdateRestart(next) && !isUpdateRestart(current);
 }
@@ -109,7 +113,7 @@ function armPendingRestartTimer(requestedDueAt: number, nowMs: number): void {
       pendingRestartSkipDeferral = false;
       pendingRestartPreparing = true;
       const pendingCheck = preRestartCheck;
-      if (scheduledSkipDeferral || !pendingCheck) {
+      if (scheduledSkipDeferral || (!pendingCheck && !isGatewayUpdatePreparing())) {
         void emitPreparedGatewayRestart(undefined, scheduledReason, undefined, {
           scheduledRequest: request,
         });
@@ -120,7 +124,7 @@ function armPendingRestartTimer(requestedDueAt: number, nowMs: number): void {
       deferGatewayRestartUntilIdle(
         {
           getPendingCount: () => {
-            const pending = pendingCheck();
+            const pending = pendingCheck?.() ?? 0;
             if (pending > 0 && !deferred) {
               deferred = true;
               restartLog.info(`${label} deferring for active work pending=${pending}`);
@@ -648,6 +652,10 @@ export function deferGatewayRestartUntilIdle(
       return undefined;
     }
   };
+  const waitingForUpdate = () =>
+    scheduledRequest
+      ? scheduledRequest.updateRunId === undefined && isGatewayUpdatePreparing()
+      : shouldDeferConfigRestart();
   const isIdleOutsideCaller = () => {
     const current = readPendingCount();
     return (
@@ -750,6 +758,10 @@ export function deferGatewayRestartUntilIdle(
     if (cancelled) {
       return;
     }
+    if (waitingForUpdate()) {
+      prepared = false;
+      return;
+    }
     const current = readPendingCount();
     const now = monotonicNow();
     const elapsedMs = now - startedAt;
@@ -779,7 +791,7 @@ export function deferGatewayRestartUntilIdle(
   const pending = readPendingCount();
   poll = setInterval(inspectPending, DEFAULT_DEFERRAL_POLL_MS);
   pendingGatewayRestart.deferralPolls.add(poll);
-  if (pending !== undefined && pending <= 0) {
+  if (pending !== undefined && pending <= 0 && !waitingForUpdate()) {
     attemptEmission(false);
   }
   return {

@@ -6,6 +6,7 @@ import {
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayActiveWorkSnapshot } from "../infra/gateway-active-work.js";
 import { beginLifecycleWriteCustody } from "../infra/lifecycle-write-custody.js";
+import { beginGatewayUpdatePreparation } from "../infra/restart-pending.js";
 import * as restartModule from "../infra/restart.js";
 import {
   resetGatewayWorkAdmission,
@@ -263,6 +264,18 @@ describe("gateway restart readiness preflight", () => {
       release();
     }
     expect(tracker.formatDeferredWorkStatus("active")).toBe("no active work");
+  });
+
+  it("leaves recovery armed when an update ends without scheduling a restart", async () => {
+    const coordinator = createCoordinator();
+    {
+      using _ = beginGatewayUpdatePreparation();
+      coordinator.request();
+      await vi.advanceTimersByTimeAsync(301_000);
+      expect(coordinator.requestRecoveryRestart).not.toHaveBeenCalled();
+    }
+    await vi.advanceTimersByTimeAsync(500);
+    expect(coordinator.requestRecoveryRestart).toHaveBeenCalledOnce();
   });
 
   it("forces the restart at the deadline when production timeout diagnostics cannot inspect work", async () => {
