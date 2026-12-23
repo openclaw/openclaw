@@ -2,7 +2,7 @@ import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { defineCodexBuildState } from "../build-state.js";
 import type { CodexRunAttemptParams } from "./attempt-params.js";
 import type { CodexAppServerClient } from "./client.js";
-import type { CodexAppServerModel } from "./models.js";
+import { CODEX_MODEL_CACHE_TTL_MS, type CodexAppServerModel } from "./models.js";
 
 export class CodexAccessProgramUnavailableError extends Error {}
 
@@ -33,8 +33,6 @@ export function resolveCodexCyberAccessProgram(
         ? "standard"
         : undefined;
 }
-
-export const CODEX_MODEL_CACHE_TTL_MS = 300_000;
 
 export type CodexAccessProgramCatalog = {
   account: string;

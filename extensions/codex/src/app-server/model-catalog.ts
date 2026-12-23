@@ -5,7 +5,7 @@ import {
   type AuthProfileStore,
 } from "openclaw/plugin-sdk/provider-auth";
 import type { ProviderCatalogOutcome } from "openclaw/plugin-sdk/provider-catalog-shared";
-import { CODEX_MODEL_CACHE_TTL_MS, rememberCodexAccessProgramCatalog } from "./access-program.js";
+import { rememberCodexAccessProgramCatalog } from "./access-program.js";
 import { resolveCodexChatgptUserId } from "./auth-bridge.js";
 import {
   resolveCodexAppServerAuthProfileId,
@@ -20,6 +20,7 @@ import { resolveCodexAppServerRuntimeOptions } from "./config-runtime.js";
 import { ownsCodexAppServerProcess, readCodexAppServerConfigOptions } from "./launch-args.js";
 import { buildCodexRuntimeModelParams } from "./model-runtime.js";
 import {
+  CODEX_MODEL_CACHE_TTL_MS,
   DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS,
   listAllCodexAppServerModels,
   type CodexAppServerModel,

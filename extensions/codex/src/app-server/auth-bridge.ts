@@ -688,7 +688,7 @@ async function resolveOAuthCredentialForCodexAppServer(
   const expectedUserId = params.authHandoff?.chatgptUserId ?? currentUserId;
   if (currentUserId && currentUserId !== expectedUserId) {
     throw new Error(
-      "ChatGPT user changed before token refresh. Select the original profile and retry.",
+      "ChatGPT user changed. Token refresh stopped. Select the original profile and retry.",
     );
   }
   const validate = (candidate: OAuthCredential) => {

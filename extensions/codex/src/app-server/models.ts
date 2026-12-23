@@ -4,7 +4,6 @@ import {
   normalizeOptionalString,
   normalizeUniqueTrimmedStringList,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { CODEX_MODEL_CACHE_TTL_MS } from "./access-program.js";
 import type { resolveCodexAppServerAuthProfileIdForAgent } from "./auth-profile.js";
 import type { CodexAppServerAuthRequirement } from "./auth-types.js";
 import type { CodexAppServerClient } from "./client.js";
@@ -12,6 +11,8 @@ import type { CodexAppServerStartOptions } from "./config.js";
 import { assertCodexModelListResponse } from "./protocol-validators.js";
 import type { CodexModel } from "./protocol.js";
 import type { CodexAppServerScopedRequest } from "./request.js";
+
+export const CODEX_MODEL_CACHE_TTL_MS = 300_000;
 
 const loadSharedClient = createLazyRuntimeModule(() => import("./shared-client.js"));
 const loadRequest = createLazyRuntimeModule(() => import("./request.js"));
