@@ -18,8 +18,13 @@ import {
   type AgentRunTerminalOutcome,
 } from "../agents/agent-run-terminal-outcome.js";
 import { resolveAgentVerboseDefault, resolveDefaultAgentId } from "../agents/agent-scope-config.js";
-import { resolveAgentDir, resolveSessionAgentId } from "../agents/agent-scope.js";
+import {
+  resolveAgentDir,
+  resolveAgentWorkspaceDir,
+  resolveSessionAgentId,
+} from "../agents/agent-scope.js";
 import { ensureContextWindowCacheLoaded } from "../agents/context.js";
+import { resolveManifestModelCatalogProviderAliasMetadata } from "../agents/embedded-agent-runner/model.manifest-alias.js";
 import { resolveRunEntryCliRuntime } from "../agents/embedded-agent-runner/run-entry-runtime.js";
 import { claimPendingEmbeddedAgentQuestionAnswer } from "../agents/embedded-agent-runner/runs.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
@@ -613,6 +618,15 @@ export class EmbeddedTuiBackend implements TuiBackend {
             pinnedHarnessId: projected.entry.agentHarnessId,
           }).useCliExecution
         ) {
+          const alias = resolveManifestModelCatalogProviderAliasMetadata({
+            provider: selected.provider,
+            modelId: selected.model,
+            cfg,
+            workspaceDir: resolveAgentWorkspaceDir(cfg, target.agentId),
+          });
+          if (!alias.ambiguous && (alias.transport || alias.provider !== selected.provider)) {
+            return projected;
+          }
           return {
             ok: false,
             error: errorShape(

@@ -15,8 +15,9 @@ import {
   clearEmbeddedQuestionBroker,
   getEmbeddedQuestionBroker,
 } from "../infra/embedded-question-broker.js";
+import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
-import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
+import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { defaultRuntime } from "../runtime.js";
 import { AGENT_HARNESS_SESSION_KEY_RESERVED_MESSAGE } from "../sessions/agent-harness-session-key.js";
@@ -826,6 +827,9 @@ describe("EmbeddedTuiBackend", () => {
 
   it.each([
     { provider: "nosuch", source: "nowhere", accepted: false },
+    { provider: "fixture-alias", source: "a manifest alias", accepted: true },
+    { provider: "conflict", source: "conflicting manifest aliases", accepted: false },
+    { provider: "acme", source: "an embedded runtime pin", accepted: false, runtime: "openclaw" },
     { provider: "configured", source: "the config", accepted: true },
     { provider: "cataloged", source: "the model catalog", accepted: true },
     { provider: "acme-cli", source: "a standalone CLI backend", accepted: true },
@@ -845,6 +849,7 @@ describe("EmbeddedTuiBackend", () => {
       updatedAt: embeddedEventTimestamp,
       providerOverride: provider,
       modelOverride: model,
+      agentRuntimeOverride: testCase.runtime,
     };
     projectSessionsPatchEntryMock.mockImplementationOnce(
       async (params: { loadGatewayModelCatalogSnapshot: () => Promise<unknown> }) => {
@@ -860,7 +865,11 @@ describe("EmbeddedTuiBackend", () => {
       source: "test",
     });
     const key = "agent:main:main";
-    const savedEntry = { ...entry, providerOverride: "configured", modelOverride: "original" };
+    const savedEntry = {
+      ...entry,
+      providerOverride: testCase.runtime ? provider : "configured",
+      modelOverride: "original",
+    };
     const store: Record<string, SessionEntry> = { [key]: structuredClone(savedEntry) };
     const commit = vi.fn((next: SessionEntry) => {
       store[key] = structuredClone(next);
@@ -885,8 +894,30 @@ describe("EmbeddedTuiBackend", () => {
       },
     );
     const backend = new EmbeddedTuiBackend();
-    const patched = withPluginRuntimeRegistryScope(registry, () =>
-      backend.patchSession({ key, model: `${provider}/${model}` }),
+    const metadataSnapshot = createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          id: "fixture",
+          enabledByDefault: true,
+          providers: ["configured"],
+          modelCatalog: {
+            aliases: {
+              "fixture-alias": { provider: "configured" },
+              conflict: { provider: "configured" },
+            },
+          },
+        },
+        {
+          id: "other",
+          enabledByDefault: true,
+          providers: ["other"],
+          modelCatalog: { aliases: { conflict: { provider: "other" } } },
+        },
+      ],
+    });
+    const patched = withPluginRuntimeGenerationScope(
+      { metadataSnapshot, pluginRegistry: registry },
+      () => backend.patchSession({ key, model: `${provider}/${model}` }),
     );
 
     if (accepted) {
@@ -898,7 +929,12 @@ describe("EmbeddedTuiBackend", () => {
       expect(commit).not.toHaveBeenCalled();
       expect(store[key]).toEqual(savedEntry);
 
-      const recoveredEntry = { ...savedEntry, modelOverride: "recovered" };
+      const recoveredEntry = {
+        sessionId: entry.sessionId,
+        updatedAt: entry.updatedAt,
+        providerOverride: "configured",
+        modelOverride: "recovered",
+      };
       projectSessionsPatchEntryMock.mockResolvedValueOnce({ ok: true, entry: recoveredEntry });
       await expect(
         backend.patchSession({ key, model: "configured/recovered" }),
