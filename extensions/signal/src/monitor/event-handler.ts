@@ -738,6 +738,7 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
         sender,
         groupId,
         isGroup,
+        isReaction: Boolean(reaction),
         cfg,
         hasControlCommand: hasControlCommandInMessage,
         contextBinding,

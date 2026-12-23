@@ -857,49 +857,63 @@ describe("signal createSignalEventHandler inbound context", () => {
     );
   });
 
-  it("checks approval reactions before dropping defaultTo-only senders at the generic access gate", async () => {
-    approvalReactionMocks.maybeResolveSignalApprovalReaction.mockResolvedValueOnce(true);
-    const cfg = {
-      messages: { inbound: { debounceMs: 0 } },
-      channels: {
-        signal: {
-          dmPolicy: "allowlist",
-          allowFrom: [],
-          defaultTo: "+15550001111",
+  it.each(["allowlist", "pairing"] as const)(
+    "checks %s approval reactions during a store-read failure",
+    async (dmPolicy) => {
+      approvalReactionMocks.maybeResolveSignalApprovalReaction.mockResolvedValueOnce(true);
+      const cfg = {
+        messages: { inbound: { debounceMs: 0 } },
+        channels: {
+          signal: {
+            dmPolicy,
+            allowFrom: [],
+            defaultTo: "+15550001111",
+          },
         },
-      },
-    };
-    const handler = createTestHandler({
-      cfg: cfg as OpenClawConfig,
-      dmPolicy: "allowlist",
-      allowFrom: [],
-      reactionMode: "all",
-    });
+      };
+      const runtime = createPluginRuntimeMock();
+      const ingress = runtime.channel.inbound.ingress;
+      const createResolver = ingress.createResolver;
+      vi.spyOn(ingress, "createResolver").mockImplementation((params) =>
+        createResolver({
+          ...params,
+          readStoreAllowFrom: async () => {
+            throw new Error("approval list unavailable");
+          },
+        }),
+      );
+      const handler = createSignalEventHandler(
+        createBaseSignalEventHandlerDeps(
+          { cfg: cfg as OpenClawConfig, dmPolicy, allowFrom: [], reactionMode: "all" },
+          runtime,
+        ),
+      );
 
-    await handler(
-      createSignalReceiveEvent({
-        reactionMessage: {
-          emoji: "👍",
+      await handler(
+        createSignalReceiveEvent({
+          reactionMessage: {
+            emoji: "👍",
+            targetAuthor: "+15550009999",
+            targetSentTimestamp: 1700000000000,
+          },
+        }),
+      );
+
+      expect(approvalReactionMocks.maybeResolveSignalApprovalReaction).toHaveBeenCalledWith(
+        expect.objectContaining({
+          cfg,
+          accountId: "default",
+          conversationKey: "+15550001111",
+          messageId: "1700000000000",
+          reactionKey: "👍",
+          actorId: "+15550001111",
           targetAuthor: "+15550009999",
-          targetSentTimestamp: 1700000000000,
-        },
-      }),
-    );
-
-    expect(approvalReactionMocks.maybeResolveSignalApprovalReaction).toHaveBeenCalledWith(
-      expect.objectContaining({
-        cfg,
-        accountId: "default",
-        conversationKey: "+15550001111",
-        messageId: "1700000000000",
-        reactionKey: "👍",
-        actorId: "+15550001111",
-        targetAuthor: "+15550009999",
-      }),
-    );
-    expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
-    expect(enqueueSystemEventMock).not.toHaveBeenCalled();
-  });
+        }),
+      );
+      expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+      expect(enqueueSystemEventMock).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["allowlist", "allowlist_quote"] as const)(
     "renders quote-only native mentions subject to %s visibility",

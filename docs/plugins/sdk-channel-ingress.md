@@ -88,6 +88,18 @@ Unqualified calls remain policy-only. Retired instances and stale or mismatched
 handoffs cannot attach trusted identity. New receive paths should use the
 explicit runtime methods above; existing standalone callers remain supported.
 
+If `readStoreAllowFrom` or `useDefaultPairingStore` fails, the resolver rejects when
+it would otherwise request pairing. Keep the message pending through your ingress
+retry flow. Do not replace the failure with an empty allowlist or send a pairing
+code: a failed lookup does not establish that the sender needs approval. Configured
+allowlist access and decisions that block pairing remain unchanged.
+
+Reuse the same read promise when resolving one message again to bind its final
+context. A new message or retry starts a new resolution. The legacy
+`readChannelIngressStoreAllowFromForDmPolicy` helper still returns an empty list on
+failure; use the runtime resolver for receive paths that need retryable failures.
+
+
 For a result that will enter a host context, resolve after the channel's route
 owner has selected the final agent and session. `contextBinding` freezes those
 facts with the final host-context message id (after any reply-ID mapping) and

@@ -72,9 +72,7 @@ it("returns no permission without creating a missing store and still validates k
 it.each(["__proto__", "constructor"])("rejects inherited account %s", async (accountId) => {
   expect(() => readAllowlistSync("demo", env, accountId)).toThrow(TypeError);
   await expect(readAllowlist("demo", env, accountId)).rejects.toBeInstanceOf(TypeError);
-  const ingress = await resolveIngress(accountId);
-  expect(ingress.senderAccess).toMatchObject({ allowed: false, effectiveAllowFrom: [] });
-  expect(ingress.ingress.admission).not.toBe("dispatch");
+  await expect(resolveIngress(accountId)).rejects.toBeInstanceOf(TypeError);
   const missing = path.join(root, `missing-${accountId}`);
   await expect(
     readAllowlist("demo", { ...env, OPENCLAW_STATE_DIR: missing }, accountId),
