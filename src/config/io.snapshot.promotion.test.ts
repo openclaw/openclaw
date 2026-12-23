@@ -3,12 +3,14 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
 import * as stateReads from "../state/openclaw-state-db-readonly.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
 } from "../state/openclaw-state-db.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import * as worker from "../state/openclaw-state-worker-store.js";
 import { createConfigIO } from "./io.factory.js";
 import { readConfigHealthStateFromStore } from "./io.health-state.js";
@@ -112,6 +114,54 @@ describe("config observe recovery promotion", () => {
 
     const restoredEntry = readConfigHealthStateFromStore(deps).entries?.[configPath];
     expect(restoredEntry?.lastKnownGood?.hash).toBe(newerBaseline?.hash);
+  });
+
+  it("rereads the health row after a conditional conflict instead of reusing the cached snapshot", async () => {
+    const home = tempDirs.make("openclaw-config-lgg-conflict-reread-");
+    const warn = vi.fn();
+    const error = vi.fn();
+    const deps = normalizeConfigIoDeps({ env: {}, homedir: () => home, logger: { warn, error } });
+    const configPath = path.join(home, ".openclaw", "openclaw.json");
+    const healthyConfig = createRecoveryBaselineConfig();
+    const healthy = await makeSnapshot(configPath, healthyConfig);
+    await expectPromotion(createConfigIO(deps), healthy);
+
+    const grown = await makeSnapshot(configPath, grownConfig(healthyConfig));
+    const capture = await captureConfigHealthBaselineForWrite(deps, configPath);
+
+    requireNodeSqlite();
+    const { DatabaseSync } = await import("node:sqlite");
+    const databasePath = resolveOpenClawStateSqlitePath({ HOME: home });
+    const external = new DatabaseSync(databasePath);
+    try {
+      const row = external
+        .prepare(
+          "SELECT last_known_good_json, updated_at_ms FROM config_health_entries WHERE config_path = ?",
+        )
+        .get(configPath) as { last_known_good_json: string; updated_at_ms: number };
+      const fingerprint = JSON.parse(row.last_known_good_json) as { hash: string };
+      fingerprint.hash = `${fingerprint.hash}-external`;
+      external
+        .prepare(
+          "UPDATE config_health_entries SET last_known_good_json = ?, updated_at_ms = ? WHERE config_path = ?",
+        )
+        .run(JSON.stringify(fingerprint), row.updated_at_ms + 1, configPath);
+    } finally {
+      external.close();
+    }
+
+    const compensation = await advanceConfigHealthBaselineForAcceptedWrite(deps, capture, {
+      sourceSnapshot: healthy,
+      raw: grown.raw,
+      parsed: grown.parsed,
+      resolved: grown.resolved,
+    });
+    expect(compensation).toBeDefined();
+    expect(warn.mock.calls.map(([message]) => String(message)).join("\n")).not.toContain(
+      "baseline advance did not settle",
+    );
+    const entry = readConfigHealthStateFromStore(deps).entries?.[configPath];
+    expect(entry?.lastKnownGood?.hash).toContain("-external");
   });
 });
 

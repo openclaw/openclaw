@@ -115,6 +115,7 @@ export function patchConfigHealthEntryToStore(
 
 type ConfigHealthStateStore = {
   assertCurrent: () => void;
+  forgetSnapshot(): void;
   read(): Promise<ConfigHealthSnapshot>;
   update(
     changes: ConfigHealthEntryChanges,
@@ -150,6 +151,13 @@ export function captureConfigHealthStateStore(
   };
   const store: ConfigHealthStateStore = {
     assertCurrent,
+    forgetSnapshot(): void {
+      if ("context" in captured) {
+        healthSnapshots
+          .get(captured.context.admission)
+          ?.delete(captured.context.databaseEngineSelection);
+      }
+    },
     async read(): Promise<ConfigHealthSnapshot> {
       try {
         if ("error" in captured) {
