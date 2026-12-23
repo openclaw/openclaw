@@ -3,6 +3,7 @@ import { captureSessionActiveSteerTarget } from "../../config/sessions/session-a
 import type { ReplyMessageInjectionTarget } from "../../sessions/session-controller.js";
 import { captureCurrentReplyMessageInjectionTarget } from "../../sessions/session-controller.message-injection.js";
 import type { RpcSourceRef } from "../../sessions/session-controller.rpc-sources.js";
+import { hasScheduledReplyOwner } from "../../sessions/session-controller.steer.js";
 import type { NormalizedChatSendRequest } from "./chat-send-request.js";
 import type { RespondFn } from "./response-types.js";
 
@@ -11,6 +12,13 @@ export function captureChatSendReplyTargets(
   steer: ReplyMessageInjectionTarget | undefined,
   entry: RpcSourceRef | undefined,
 ) {
+  if (
+    entry &&
+    request.p.queueMode === "steer" &&
+    hasScheduledReplyOwner(entry.input.mailbox.owner.active)
+  ) {
+    entry.input.scheduledAtAdmission = true;
+  }
   return {
     expectedActiveReplyOperation: entry?.input.mailbox.owner.active,
     target: request.activeSteer
