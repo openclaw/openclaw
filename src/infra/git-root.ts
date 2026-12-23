@@ -53,7 +53,11 @@ export async function findGitRootAsync(startDir: string): Promise<string | null>
   }
 }
 
-export function readGitMetadataFile(filePath: string, limit = 1024 * 1024, flags = 0): Buffer {
+export function readGitMetadataFile(
+  filePath: string | Buffer,
+  limit = 1024 * 1024,
+  flags = 0,
+): Buffer {
   const fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | flags);
   try {
     const stat = fs.fstatSync(fd);

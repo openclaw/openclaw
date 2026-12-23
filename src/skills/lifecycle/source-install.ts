@@ -54,7 +54,7 @@ type InstalledSkillSource = {
 async function installLocalSkillDir(
   params: Omit<SkillSourceInstallParams, "spec"> & {
     sourceDir: string;
-    sourceOriginPath?: string;
+    sourceOriginPath?: string | Buffer;
     sourceSpec: string;
     source: "path" | "git";
     fallbackLabel: string;

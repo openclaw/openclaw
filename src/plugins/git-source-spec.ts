@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { hasHttpUrlPrefix } from "@openclaw/net-policy/url-protocol";
@@ -63,22 +64,32 @@ export function formatLocalGitSpecForDisplay(spec: string): string | undefined {
   }
   const { base, ref } = splitGitSpecRef(spec.slice(GIT_SPEC_PREFIX.length));
   const localPath = resolveLocalGitSourcePath(base);
+  if (Buffer.isBuffer(localPath)) {
+    return undefined;
+  }
   return localPath && ref ? `${localPath} (ref: ${ref})` : localPath;
 }
 
-export function resolveLocalGitSourcePath(url: string): string | undefined {
+export function resolveLocalGitSourcePath(url: string): string | Buffer | undefined {
   if (/^file:\/\//i.test(url)) {
     try {
-      // Git leaves unmatched escapes and %00 literal. Decode valid escapes only once.
-      const escaped = url.replace(/%(?![a-f0-9]{2})|%(?=00)/gi, "%25");
       if (path.sep === "\\") {
+        const escaped = url.replace(/%(?![a-f0-9]{2})|%(?=00)/gi, "%25");
         return fileURLToPath(escaped.replace(/%2f|%5c/gi, "/"));
       }
-      // Git decodes before discarding the host. Leave ".." for the filesystem
-      // because the preceding component may be a symlink.
-      const decoded = decodeURIComponent(escaped.slice("file://".length));
+      // Git unescapes bytes before discarding the host, leaving %00 and
+      // unmatched escapes literal. Latin-1 maps each byte to one code unit.
+      const decoded = Buffer.from(url.slice("file://".length))
+        .toString("latin1")
+        .replace(/%(?!00)([a-f0-9]{2})/gi, (_, hex: string) =>
+          String.fromCharCode(Number.parseInt(hex, 16)),
+        );
       const start = decoded.indexOf("/");
-      return start === -1 || decoded.includes("\0") ? undefined : decoded.slice(start);
+      if (start === -1 || decoded.includes("\0")) {
+        return undefined;
+      }
+      const bytes = Buffer.from(decoded.slice(start), "latin1");
+      return isUtf8(bytes) ? bytes.toString() : bytes;
     } catch {
       return undefined;
     }

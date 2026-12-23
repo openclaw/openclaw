@@ -23,10 +23,12 @@ export async function acquireGitSource(params: {
   cloneSeparator?: boolean;
   cloneNoHardlinks?: boolean;
   recordCommit?: boolean;
-  resolveOriginPath?: (url: string) => string | undefined;
+  resolveOriginPath?: (url: string) => string | Buffer | undefined;
   formatFailure?: (failure: GitSourceFailure) => string;
   cleanupOnFailure?: () => Promise<void>;
-}): Promise<{ ok: true; commit?: string; originPath?: string } | { ok: false; error: string }> {
+}): Promise<
+  { ok: true; commit?: string; originPath?: string | Buffer } | { ok: false; error: string }
+> {
   const run = (argv: string[], cwd?: string, work = false) =>
     runCommandWithTimeout(argv, {
       ...params.commandEnv?.(),
@@ -74,7 +76,7 @@ export async function acquireGitSource(params: {
 
   // Ask the fresh clone for its fetch URL. This expands insteadOf without
   // contacting the remote or picking up an unrelated caller's .git/config.
-  let originPath: string | undefined;
+  let originPath: string | Buffer | undefined;
   if (params.resolveOriginPath) {
     const origin = await run(["git", "ls-remote", "--get-url"], params.repoDir);
     if (origin.code !== 0) {
@@ -91,7 +93,7 @@ export async function acquireGitSource(params: {
           "Cannot resolve the Git source. Check the checkout path and Git URL rewrites, then retry.",
       };
     }
-    if (originPath) {
+    if (typeof originPath === "string") {
       // Git tries the exact worktree or bare repo before falling back to <path>.git.
       // Keep symlink/.. components intact until the filesystem resolves them.
       const base = originPath.replace(process.platform === "win32" ? /[\\/]+$/ : /\/+$/, "");

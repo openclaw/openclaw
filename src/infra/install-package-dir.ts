@@ -10,6 +10,7 @@ import { resolvePathViaExistingAncestorSync } from "./boundary-path.js";
 import { hasErrnoCode } from "./errno.js";
 import { isRemovalIoError, removePathWithinRoot } from "./fs-safe-remove.js";
 import { FsSafeError, pathExists } from "./fs-safe.js";
+import { readGitMetadataDirectories, readGitMetadataFile } from "./git-root.js";
 import { resolveInstallWorkTimeoutMs } from "./install-mode-options.js";
 import { sanitizeManifestForNpmInstall } from "./install-package-manifest.js";
 import { withInstallActivity, type InstallActivityObserver } from "./install-progress.js";
@@ -91,13 +92,51 @@ function isInstallBaseChangedError(error: unknown): boolean {
   return error instanceof Error && error.message === INSTALL_BASE_CHANGED_ERROR_MESSAGE;
 }
 
+// Non-UTF-8 POSIX file URLs cannot go through path.resolve. Compare the
+// physical checkout and its link entry without replacing invalid bytes.
+function bytePathOverlapsTarget(origin: Buffer, targetDir: string): boolean {
+  const root = Buffer.from(targetDir).toString("latin1");
+  const bytes = (name: string) => Buffer.from(name, "latin1");
+  const real = (name: string) =>
+    fsSync.realpathSync.native(bytes(name), { encoding: "buffer" }).toString("latin1");
+  const inside = (name: string) =>
+    isPathInside(root, real(name)) ||
+    isPathInside(root, path.join(real(path.dirname(name)), path.basename(name)));
+  const exists = (name: string) => fsSync.existsSync(bytes(name));
+  const pointer = (file: string, prefix: string) => {
+    const raw = readGitMetadataFile(bytes(file))
+      .toString("latin1")
+      .replace(/[\r\n]+$/, "");
+    if (!raw.startsWith(prefix) || raw.length === prefix.length) {
+      throw new Error("Cannot resolve the Git directory. Check the checkout and retry.");
+    }
+    const target = raw.slice(prefix.length);
+    return path.isAbsolute(target) ? target : `${path.dirname(file)}/${target}`;
+  };
+
+  const raw = origin.toString("latin1").replace(/\/+$/, "");
+  const exact = exists(`${raw}/.git`) || exists(`${raw}/HEAD`);
+  const checkout = !exact && exists(`${raw}.git`) ? `${raw}.git` : raw;
+  if (inside(checkout)) {
+    return true;
+  }
+  const marker = `${real(checkout)}/.git`;
+  const stat = fsSync.statSync(bytes(marker), { throwIfNoEntry: false });
+  if (!stat) {
+    return false;
+  }
+  const gitDir = stat.isFile() ? pointer(marker, "gitdir: ") : marker;
+  const common = `${real(gitDir)}/commondir`;
+  return inside(gitDir) || (exists(common) && inside(pointer(common, "")));
+}
+
 // A source nested inside the target would be deleted with the backup after publish.
 // Only a verbatim directory copy can safely replace its own source.
 // A recursive copy must not include its staging directory. Git clones only committed files.
 export function describeInstallSourceOverlap(params: {
   sourceDir?: string;
   sourceArchivePath?: string;
-  sourceOriginPath?: string;
+  sourceOriginPath?: string | Buffer;
   targetDir: string;
   stageParentDir: string;
 }): string | undefined {
@@ -118,16 +157,23 @@ export function describeInstallSourceOverlap(params: {
       return `source ${input} is inside the install directory ${params.targetDir}`;
     }
   }
-  if (params.sourceOriginPath !== undefined) {
-    const origin = params.sourceOriginPath;
-    // Resolve the parent natively before path.resolve can fold a symlink/..
-    // pair. Keep the last entry so the overlap check protects a link too.
+  function gitOverlaps(origin: string | Buffer): boolean {
+    if (Buffer.isBuffer(origin)) {
+      return bytePathOverlapsTarget(origin, targetDir);
+    }
+    // Resolve symlink/.. before normalizing the final link entry.
     const input = origin.split(path.sep).includes("..")
       ? path.join(fsSync.realpathSync.native(path.dirname(origin)), path.basename(origin))
       : origin;
     if (overlaps(input, isPathInside)) {
-      return `source ${origin} overlaps the install directory ${params.targetDir}. Move or clone the checkout outside the install directory and retry.`;
+      return true;
     }
+    // A worktree can keep its Git directory or shared storage inside the target.
+    const metadata = readGitMetadataDirectories(input);
+    return metadata?.paths.some((entry) => isPathInside(targetDir, entry)) ?? false;
+  }
+  if (params.sourceOriginPath !== undefined && gitOverlaps(params.sourceOriginPath)) {
+    return `source ${params.sourceOriginPath.toString()} overlaps the install directory ${params.targetDir}. Move or clone the checkout outside the install directory and retry.`;
   }
   if (
     params.sourceDir !== undefined &&
@@ -215,7 +261,7 @@ export async function installPackageDir<
   sourceDir?: string;
   /** Local archive that sourceDir was extracted from; the install must not delete it. */
   sourceArchivePath?: string;
-  sourceOriginPath?: string;
+  sourceOriginPath?: string | Buffer;
   targetDir: string;
   installBaseMode?: number;
   mode: "install" | "update";

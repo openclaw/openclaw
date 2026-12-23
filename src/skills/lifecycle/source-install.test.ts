@@ -161,7 +161,13 @@ describe("installSkillFromSource", () => {
     "nested",
     ...(process.platform === "win32"
       ? []
-      : ["colon", "symlink before ..", "insteadOf", "repository suffix"]),
+      : [
+          "colon",
+          "symlink before ..",
+          "insteadOf",
+          "repository suffix",
+          ...(process.platform === "linux" ? ["non-UTF-8 alias"] : []),
+        ]),
   ])("preserves a %s Git checkout that a forced install would replace", async (kind) => {
     const nested = kind === "nested" || kind === "colon";
     const relative = nested
@@ -182,6 +188,10 @@ describe("installSkillFromSource", () => {
       await fs.mkdir(child);
       await fs.symlink(child, sourceDir);
       input = `${pathToFileURL(sourceDir).href}%2F..%2Fdemo`;
+    } else if (kind === "non-UTF-8 alias") {
+      const alias = Buffer.concat([Buffer.from(sourceDir), Buffer.from([0xff])]);
+      await fs.symlink(repo, alias);
+      input = `${pathToFileURL(sourceDir).href}%FF`;
     } else if (kind === "repository suffix") {
       await fs.symlink(repo, `${sourceDir}.git`);
       input = pathToFileURL(sourceDir).href;
@@ -207,6 +217,34 @@ describe("installSkillFromSource", () => {
     expect(await fs.readFile(path.join(repo, "SKILL.md"), "utf8")).toContain("local edits");
     expect(await fs.readFile(path.join(repo, "notes.txt"), "utf8")).toBe("untracked");
   });
+
+  it.each(process.platform === "linux" ? ["external", "non-UTF-8"] : ["external"])(
+    "keeps the Git metadata of a separate %s worktree inside the skill being replaced",
+    async (kind) => {
+      const target = path.join(workspaceDir, "skills", "demo");
+      await writeSkill(target, { name: "existing" });
+      await initGitSkillRepo(sourceDir, "demo");
+      await runGitOk(sourceDir, ["init", "--separate-git-dir", path.join(target, "git-data")]);
+      const head = await runGitOk(sourceDir, ["rev-parse", "HEAD"]);
+      let spec = `git:${pathToFileURL(sourceDir).href}`;
+      const native = Buffer.concat([Buffer.from(sourceDir), Buffer.from([0xff])]);
+      if (kind === "non-UTF-8") {
+        await fs.rename(sourceDir, native);
+        spec += "%FF";
+      }
+      try {
+        await expect(install({ spec, force: true })).rejects.toThrow(
+          "overlaps the install directory",
+        );
+      } finally {
+        if (kind === "non-UTF-8") {
+          await fs.rename(native, sourceDir);
+        }
+      }
+      expect(await runGitOk(sourceDir, ["rev-parse", "HEAD"])).toBe(head);
+      expect(await fs.readFile(path.join(target, "SKILL.md"), "utf8")).toContain("name: existing");
+    },
+  );
 
   it("installs a Git export when the checkout contains the workspace skills directory", async () => {
     await initGitSkillRepo(workspaceDir, "demo");

@@ -269,6 +269,12 @@ describe("parseGitPluginSpec", () => {
     expect(resolveLocalGitSourcePath(`${url}%00`)).toBe(path.resolve("a repo%ZZ%00"));
   });
 
+  it.skipIf(process.platform === "win32")("keeps non-UTF-8 Git file URL bytes on POSIX", () => {
+    const url = "file:///checkouts/demo%FF";
+    expect(resolveLocalGitSourcePath(url)).toEqual(Buffer.from("/checkouts/demo\xff", "latin1"));
+    expect(expectParsedGitSpec(`git:${url}`).normalizedSpec).toBe(`git:${url}`);
+  });
+
   it("treats a drive-relative Git source as local only on Windows", () => {
     const { url } = expectParsedGitSpec("git:C:demo.git");
     expect(resolveLocalGitSourcePath(url)).toBe(
@@ -604,7 +610,7 @@ describe("installPluginFromGitSpec", () => {
     const target = expectedGitRepoDir(gitDir, normalizedDemoSpec);
     await fs.mkdir(target, { recursive: true });
     await fs.writeFile(path.join(target, "note"), "keep");
-    mockGitCommands("", "file:///repo%FF");
+    mockGitCommands("", "file://");
     const result = await install({ spec: normalizedDemoSpec, gitDir, mode: "update" });
     expectFailure(result, "Check the checkout path and Git URL rewrites, then retry.");
     await expect(read(target, "note")).resolves.toBe("keep");

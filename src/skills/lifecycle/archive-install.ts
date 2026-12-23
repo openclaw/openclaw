@@ -42,7 +42,7 @@ export { CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS } from "./clawhub-store.js";
 // The original inputs belong to the installing host, never to a workspace provider.
 type LocalSkillInputs = {
   sourceArchivePath?: string;
-  sourceOriginPath?: string;
+  sourceOriginPath?: string | Buffer;
 };
 
 type SkillArchiveInstallPolicy = {
