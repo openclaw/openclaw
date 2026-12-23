@@ -26,17 +26,8 @@ export async function preserveLegacyWebFetchProvider(
     config.meta?.lastTouchedVersion === undefined &&
     config.wizard?.lastRunVersion === undefined
   ) {
-    const [
-      { withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync },
-      { readStateSchemaVersionMetadata },
-    ] = await Promise.all([
-      import("../state/openclaw-state-db-readonly.js"),
-      import("../state/openclaw-state-db-schema-version.js"),
-    ]);
-    priorWriter = await withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync(
-      ({ db }) => readStateSchemaVersionMetadata(db)?.app_version,
-      { env },
-    );
+    const { readExistingStateWriterVersion } = await import("../state/existing-state-writer.js");
+    priorWriter = await readExistingStateWriterVersion(env);
   }
   if (!shouldCheckLegacyWebFetchProvider(config, priorWriter)) {
     return unchanged;

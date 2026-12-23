@@ -99,6 +99,7 @@ async function planConfigRepair(
     env = process.env,
     preserveImplicitPrimary = true,
     stateAppVersion,
+    onAdvisory,
   }: {
     pluginContracts: boolean;
     backupDiscovery?: true;
@@ -106,6 +107,7 @@ async function planConfigRepair(
     env?: NodeJS.ProcessEnv;
     preserveImplicitPrimary?: boolean;
     stateAppVersion?: string | null;
+    onAdvisory?: (message: string) => void;
   },
   additionalMigration?: { config: OpenClawConfig; changes: string[]; pendingStateMigration?: true },
 ): Promise<AutomaticConfigRepairPlan | null> {
@@ -166,9 +168,12 @@ async function planConfigRepair(
   }
   if (
     !additionalMigration?.pendingStateMigration &&
-    !migrationWarnings.length &&
+    !migration.warnings?.length &&
     isDeepStrictEqual(config, snapshot.sourceConfig)
   ) {
+    for (const message of fetch.warnings ?? []) {
+      onAdvisory?.(message);
+    }
     return null;
   }
   copyConfigResolutionFactsThroughRewrite(snapshot.sourceConfig, config);
@@ -249,8 +254,9 @@ export async function planAutomaticConfigRepair(
   snapshot: ConfigFileSnapshot,
   additionalMigration?: { config: OpenClawConfig; changes: string[]; pendingStateMigration?: true },
   env: NodeJS.ProcessEnv = process.env,
-  startupState?: { stateAppVersion?: string },
+  options?: { startupState?: { stateAppVersion?: string }; onAdvisory?: (message: string) => void },
 ): Promise<AutomaticConfigRepairPlan | null> {
+  const startupState = options?.startupState;
   const startupStateAppVersion = startupState?.stateAppVersion;
   const preserveImplicitPrimary =
     !startupState ||
@@ -263,6 +269,7 @@ export async function planAutomaticConfigRepair(
           pluginContracts: true,
           env,
           preserveImplicitPrimary,
+          onAdvisory: options?.onAdvisory,
           stateAppVersion: startupState ? (startupStateAppVersion ?? null) : undefined,
         },
         additionalMigration,
@@ -367,7 +374,9 @@ export async function repairNodeStartupConfig(
     return null;
   }
   // Startup policy without writer evidence: never pin a model the user did not choose.
-  const plan = await planAutomaticConfigRepair(snapshot, undefined, undefined, {});
+  const plan = await planAutomaticConfigRepair(snapshot, undefined, undefined, {
+    startupState: {},
+  });
   if (plan) {
     await commitAutomaticConfigRepair(plan, snapshot);
   }

@@ -400,7 +400,7 @@ describe("web_fetch extraction fallbacks", () => {
         const { details } = await fetchPage(`thin-${label.replaceAll(" ", "-")}`, {
           provider: execute ? "test-fetch" : undefined,
         });
-        expect(details.nextStep).toBe(PUBLIC_NEXT_STEP);
+        expect(details.nextStep).toBe(execute ? DIRECT_NEXT_STEP : PUBLIC_NEXT_STEP);
 
         expect(details).toMatchObject({
           extractor: "readability",
@@ -521,7 +521,7 @@ describe("web_fetch extraction fallbacks", () => {
       throw new Error("provider offline");
     });
     await expect(fetchPage("provider-offline")).rejects.toThrow(
-      "Fetch provider test-fetch failed: provider offline\n" + PUBLIC_NEXT_STEP,
+      "Fetch provider test-fetch failed: provider offline\n" + DIRECT_NEXT_STEP,
     );
   });
 
@@ -559,6 +559,10 @@ describe("web_fetch extraction fallbacks", () => {
       }
       const run = fetchPage(`missing-content-${scenario}`, { readability: enabled });
       await expect(run).rejects.toThrow(expected);
+      if (scenario === "quota") {
+        await expect(run).rejects.toThrow(/browser tool.*retry.*quota/is);
+        await expect(run).rejects.not.toThrow("set up a fetch provider");
+      }
       await expect(run).rejects.not.toThrow("upstream detail is not recovery guidance");
     },
   );

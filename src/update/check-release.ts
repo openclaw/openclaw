@@ -12,7 +12,7 @@ import {
   resolveConfigPathForDeps,
 } from "../config/io.read-helpers.js";
 import { configRepairMountRefusal, resolveConfigIncludeWriteBoundary } from "../config/mutate.js";
-import { resolveStateDir } from "../config/paths.js";
+import { resolveIsConfigReadOnly, resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { validateConfigObjectRaw } from "../config/validation-core.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -25,6 +25,7 @@ import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { buildPluginRegistrySnapshotReport } from "../plugins/status-snapshot.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import { isUpgradeRestorePath, preflightStateUpgrade } from "../state/state-upgrade-databases.js";
+import { shouldCheckLegacyWebFetchProvider } from "../web-fetch/provider-selection.js";
 import { restoreBundledFiles } from "./bundled-files.js";
 
 type ReleaseSurface = { plugin: string; surface: string; error?: string };
@@ -58,7 +59,8 @@ export async function checkRelease(): Promise<CheckReleaseResult> {
   try {
     const deps = normalizeConfigIoDeps({ env, observe: false });
     const configPath = resolveConfigPathForDeps(deps);
-    const parsed = parseConfigJson5(readConfigFileIfPresent(deps, configPath) ?? "{}");
+    const raw = readConfigFileIfPresent(deps, configPath);
+    const parsed = parseConfigJson5(raw ?? "{}");
     if (!parsed.ok) {
       return refuse(`config-invalid: ${parsed.error}`);
     }
@@ -118,7 +120,7 @@ export async function checkRelease(): Promise<CheckReleaseResult> {
       }
       config = projected;
     }
-    const { metadataRows } = await preflightStateUpgrade(env, config);
+    const { metadataRows, stateAppVersion } = await preflightStateUpgrade(env, config);
     return await withPluginCache(createPluginCache(), async () => {
       const activateDiscovery = await prepareBundledDiscoveryMode(env, async () =>
         metadataRows.find((row) => row.state_key === "plugins.bundledDiscovery"),
@@ -127,7 +129,21 @@ export async function checkRelease(): Promise<CheckReleaseResult> {
       getPersistedInstalledPluginIndexCacheEntry({ env }, () =>
         metadataRows.find((row) => row.state_key === "plugins.installedIndex"),
       );
-      return withArtifactPreservingStateReads(() => {
+      return withArtifactPreservingStateReads(async () => {
+        if (
+          raw &&
+          shouldCheckLegacyWebFetchProvider(config, stateAppVersion) &&
+          (resolveIsConfigReadOnly(env) || configRepairMountRefusal(configPath))
+        ) {
+          const { preserveLegacyWebFetchProvider } = await import("./legacy-web-fetch-provider.js");
+          const repair = await preserveLegacyWebFetchProvider(config, env, stateAppVersion ?? null);
+          const provider = repair.config.tools?.web?.fetch?.provider;
+          if (repair.changes.length && provider) {
+            return refuse(
+              `The fetch fallback cannot be saved to this read-only or single-file-mounted config. In the authoritative config, set tools.web.fetch.provider to ${JSON.stringify(provider)} before retrying the update. Nothing live was changed.`,
+            );
+          }
+        }
         const report = buildPluginRegistrySnapshotReport({
           config,
           env,

@@ -234,9 +234,9 @@ function resolveFetchHeaders(fetch?: WebFetchConfig): Record<string, string> | u
   return entries.length > 0 ? Object.fromEntries(entries) : undefined;
 }
 
-function webFetchFailureStatus(error: unknown): string {
+function webFetchFailure(error: unknown): { hint: string; limited?: true } {
   if (!isRecord(error)) {
-    return "";
+    return { hint: "" };
   }
   const status = error.status ?? error.statusCode;
   if (
@@ -247,16 +247,18 @@ function webFetchFailureStatus(error: unknown): string {
     (status >= 200 && status < 300)
   ) {
     return error.code === "insufficient_quota" || error.code === "rate_limit_exceeded"
-      ? ": rate limit or quota"
-      : "";
+      ? { hint: ": rate limit or quota", limited: true }
+      : { hint: "" };
   }
   if (error.code === "target_http_status") {
-    return `: target HTTP ${status}`;
+    return { hint: `: target HTTP ${status}` };
   }
-  return `: HTTP ${status}${status === 429 ? " (rate limit or quota)" : ""}`;
+  return status === 429
+    ? { hint: ": HTTP 429 (rate limit or quota)", limited: true }
+    : { hint: `: HTTP ${status}` };
 }
 
-type FetchRecovery = "direct" | "setup" | "credential";
+type FetchRecovery = "direct" | "setup" | "credential" | "limit";
 
 function unreadablePageNextStep(
   config: OpenClawConfig | undefined,
@@ -264,6 +266,9 @@ function unreadablePageNextStep(
 ): string {
   const action =
     "If the browser tool is available this turn, use it to open the page first. If it is unavailable or cannot read the page, tell the user the page could not be read";
+  if (recovery === "limit") {
+    return action + "; ask them to retry later or check the selected fetch provider's quota.";
+  }
   if (recovery === "credential") {
     return (
       action +
@@ -724,8 +729,8 @@ export function createWebFetchTool(options?: {
             if (!(await hasPublicTargets(Boolean(explicitProvider && providerFallback)))) {
               return null;
             }
-            recovery = "setup";
             if (!explicitProvider || !providerFallback) {
+              recovery = "setup";
               unavailableFallbackHint = explicitProvider
                 ? ` Fetch provider ${explicitProvider} is unavailable.`
                 : "";
@@ -739,7 +744,11 @@ export function createWebFetchTool(options?: {
               );
             } catch (error) {
               throwIfFetchAborted(signal);
-              unavailableFallbackHint = ` Fetch provider ${explicitProvider} failed${webFetchFailureStatus(error)}.`;
+              const failure = webFetchFailure(error);
+              if (failure.limited) {
+                recovery = "limit";
+              }
+              unavailableFallbackHint = ` Fetch provider ${explicitProvider} failed${failure.hint}.`;
               throw new Error(
                 `Fetch provider ${explicitProvider} failed: ${error instanceof Error ? error.message : String(error)}\n${nextStep()}`,
                 { cause: error },
@@ -1090,7 +1099,12 @@ export function createWebFetchTool(options?: {
           return payload;
         };
         const { recovery, ...result } = await runWebFetch();
-        if (recovery === "direct" || recovery === "setup" || recovery === "credential") {
+        if (
+          recovery === "direct" ||
+          recovery === "setup" ||
+          recovery === "credential" ||
+          recovery === "limit"
+        ) {
           result.nextStep = unreadablePageNextStep(config, recovery);
         }
         const {

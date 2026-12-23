@@ -1,20 +1,23 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { isToolAllowed, resolveSandboxToolPolicyForAgent } from "../agents/sandbox/tool-policy.js";
 import { readConfigFileSnapshot } from "../config/config.js";
 import { findLegacyConfigIssues } from "../config/legacy.js";
 import { writeOpenClawConfig } from "../config/test-helpers.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveCronStoreSelectionInDatabase } from "../cron/store/paths.js";
 import { readPersistedInstalledPluginIndexInstallRecordsAsync } from "../plugins/installed-plugin-index-records.js";
 import { seedInstalledPluginIndex } from "../plugins/test-helpers/installed-plugin-index.js";
 import { stageBundledPluginSourceRoot } from "../plugins/test-helpers/vitest-plugin-host-graph.js";
+import * as fetchProviders from "../plugins/web-fetch-providers.runtime.js";
 import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { getFreePort } from "../test-utils/ports.js";
+import { createWebFetchTestProvider } from "../test-utils/web-provider-runtime.test-helpers.js";
 import {
   prepareDoctorContext,
   withDoctorConfigMaintenance,
@@ -172,16 +175,36 @@ it.each(["config", "shared state"])(
   (evidence) =>
     withMigrationHome(
       async (home) => {
-        const { configPath } = await writeFixture(home, {
+        const { configPath, original } = await writeFixture(home, {
           ...(evidence === "config" ? { meta: { lastTouchedVersion: "2026.12.16" } } : {}),
           gateway: { mode: "local" },
           tools: { web: { fetch: { maxChars: 4321 } } },
         });
         await withDoctorConfigMaintenance(async () => {
           if (evidence === "shared state") {
-            openOpenClawStateDatabase()
-              .db.prepare("UPDATE schema_meta SET app_version = ? WHERE meta_key = 'primary'")
-              .run("2026.12.18");
+            const { db } = openOpenClawStateDatabase();
+            expect(resolveCronStoreSelectionInDatabase(db, undefined).status).toBe("ready");
+            db.prepare("UPDATE schema_meta SET app_version = ? WHERE meta_key = 'primary'").run(
+              "2026.12.18",
+            );
+            const competing = vi
+              .spyOn(fetchProviders, "resolvePluginWebFetchProvidersAsync")
+              .mockResolvedValue(
+                ["first", "second"].map((id) =>
+                  createWebFetchTestProvider({
+                    id,
+                    pluginId: id,
+                    credentialPath: "",
+                    getConfiguredCredentialValue: () => "fixture",
+                  }),
+                ),
+              );
+            try {
+              await runDoctor(configPath, true);
+              expect(await fs.readFile(configPath, "utf8")).toBe(original);
+            } finally {
+              competing.mockRestore();
+            }
           }
           await runDoctor(configPath, true);
         });

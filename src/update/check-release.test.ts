@@ -5,10 +5,12 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { listDirectoryTreeStrictSync } from "../infra/directory-walk.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { mockLinuxMountInfo } from "../plugins/test-helpers/linux-mountinfo.js";
+import * as fetchProviders from "../plugins/web-fetch-providers.runtime.js";
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
 } from "../state/openclaw-schema-versions.js";
+import { createWebFetchTestProvider } from "../test-utils/web-provider-runtime.test-helpers.js";
 import { checkRelease } from "./check-release.js";
 
 let root: string;
@@ -95,6 +97,42 @@ it.runIf(process.platform === "linux")(
     });
   },
 );
+
+it("keeps the current release serving until a read-only config preserves the verified fetch slot", async ({
+  onTestFinished,
+}) => {
+  vi.stubEnv("OPENCLAW_CONFIG_READONLY", "1");
+  const providers = vi
+    .spyOn(fetchProviders, "resolvePluginWebFetchProvidersAsync")
+    .mockResolvedValue([
+      createWebFetchTestProvider({
+        id: "reader",
+        pluginId: "reader",
+        credentialPath: "plugins.entries.reader.config.webFetch.apiKey",
+        getConfiguredCredentialValue: () => "fixture",
+      }),
+    ]);
+  onTestFinished(() => providers.mockRestore());
+  const config = {
+    meta: { lastTouchedVersion: "2026.12.18" },
+    tools: { web: { fetch: { maxChars: 4321 } } },
+  };
+  const original = JSON.stringify(config);
+  await fs.writeFile(configPath, original);
+  expect(await checkRelease()).toMatchObject({
+    ok: false,
+    reason: expect.stringMatching(/authoritative config.*tools.web.fetch.provider.*reader/),
+  });
+  expect(await fs.readFile(configPath, "utf8")).toBe(original);
+  await fs.writeFile(
+    configPath,
+    JSON.stringify({
+      ...config,
+      tools: { web: { fetch: { ...config.tools.web.fetch, provider: "reader" } } },
+    }),
+  );
+  expect(await checkRelease()).toMatchObject({ ok: true });
+});
 
 it("accepts a config whose agents section has no entries, like every other config reader", async () => {
   await fs.writeFile(

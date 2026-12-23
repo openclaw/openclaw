@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   getOfficialExternalPluginCatalogEntry: vi.fn(),
   repairMissingPluginInstallsForIds: vi.fn(),
   resolveProviderInstallCatalogEntries: vi.fn(),
+  readExistingStateWriterVersion: vi.fn(),
 }));
 
 function useOfficialLobsterCatalog() {
@@ -58,6 +59,10 @@ vi.mock("../../../config/plugin-auto-enable.js", () => ({
   detectPluginAutoEnableCandidates: mocks.detectPluginAutoEnableCandidates,
 }));
 
+vi.mock("../../../state/existing-state-writer.js", () => ({
+  readExistingStateWriterVersion: mocks.readExistingStateWriterVersion,
+}));
+
 vi.mock("../../../plugins/provider-install-catalog.js", () => ({
   resolveProviderInstallCatalogEntries: mocks.resolveProviderInstallCatalogEntries,
 }));
@@ -77,6 +82,7 @@ vi.mock("./missing-configured-plugin-install.js", () => ({
 describe("configured plugin install release step", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.readExistingStateWriterVersion.mockResolvedValue(undefined);
     mocks.detectPluginAutoEnableCandidates.mockReturnValue([]);
     mocks.getOfficialExternalPluginCatalogEntry.mockReturnValue(undefined);
     mocks.resolveProviderInstallCatalogEntries.mockReturnValue([]);
@@ -114,6 +120,25 @@ describe("configured plugin install release step", () => {
       touchedVersion: stamped.meta?.lastTouchedVersion,
     });
     expect(second.touchedConfig).toBe(false);
+  });
+
+  it("repairs missing installs without stamping an unstamped profile already past the backfill", async () => {
+    mocks.readExistingStateWriterVersion.mockResolvedValue("2026.12.18");
+    mocks.repairMissingPluginInstallsForIds.mockResolvedValue({
+      changes: ["restored fixture"],
+      warnings: [],
+      pluginInventoryChanged: true,
+    });
+    const result = await run({
+      cfg: { plugins: { entries: { lobster: { enabled: true } } } },
+      touchedVersion: undefined,
+      currentVersion: "2026.12.19",
+    });
+    expect(result).toMatchObject({
+      touchedConfig: false,
+      pluginInventoryChanged: true,
+      changes: ["restored fixture"],
+    });
   });
 
   it("collects used plugin ids without treating allow-only entries as usage", async () => {

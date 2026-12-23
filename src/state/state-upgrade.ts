@@ -209,7 +209,10 @@ export async function upgradeStateDirectory(params: {
       configRepair = await measureStateUpgradeStep("config-plan", async () => {
         const { planAutomaticConfigRepair } =
           await import("../commands/doctor/shared/automatic-config-repair.js");
-        return planAutomaticConfigRepair(snapshot, heartbeatMigration, env, inventory);
+        return planAutomaticConfigRepair(snapshot, heartbeatMigration, env, {
+          startupState: inventory,
+          onAdvisory: (message) => log.warn(`config migration: ${message}`),
+        });
       });
     } catch (error) {
       if (!snapshot.valid) {
