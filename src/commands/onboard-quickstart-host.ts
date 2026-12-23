@@ -1,4 +1,5 @@
 import { readConfigFileSnapshot, resolveGatewayPort } from "../config/config.js";
+import { CONTAINER_SERVICE_DOCS_URL, detectServiceContainer } from "../daemon/container-host.js";
 import {
   formatUserCliCommand,
   formatUserRecoveryCliCommand,
@@ -101,6 +102,11 @@ export async function runQuickstartForegroundGateway(params: {
           command: await formatUserRecoveryCliCommand("gateway install"),
         }),
       );
+      if (detectServiceContainer(process.env)) {
+        runtime.log(
+          t("wizard.finalize.containerInstallDaemonNote", { url: CONTAINER_SERVICE_DOCS_URL }),
+        );
+      }
       runtime.log(
         t("wizard.guided.quickstartReopen", {
           tuiCommand: await formatUserCliCommand(),
