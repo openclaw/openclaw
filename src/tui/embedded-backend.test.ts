@@ -827,6 +827,16 @@ describe("EmbeddedTuiBackend", () => {
 
   it.each([
     { provider: "nosuch", source: "nowhere", accepted: false },
+    {
+      provider: "runtime-only",
+      source: "a harness activation without provider ownership",
+      accepted: false,
+    },
+    {
+      provider: "runtime-provider",
+      source: "a harness plugin's separate provider",
+      accepted: true,
+    },
     { provider: "native", source: "an enabled harness before catalog publication", accepted: true },
     { provider: "native", source: "a disabled harness", accepted: false, disabled: true },
     {
@@ -975,6 +985,12 @@ describe("EmbeddedTuiBackend", () => {
     const backend = new EmbeddedTuiBackend();
     const metadataSnapshot = createPluginMetadataSnapshotFixture({
       plugins: [
+        {
+          id: "runtime-owner",
+          enabledByDefault: true,
+          activation: { onAgentHarnesses: ["runtime-only", "acme-cli"] },
+          providers: ["runtime-provider"],
+        },
         {
           id: "native-owner",
           origin: testCase.workspace ? "workspace" : "bundled",

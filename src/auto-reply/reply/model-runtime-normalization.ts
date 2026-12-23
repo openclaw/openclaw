@@ -136,7 +136,7 @@ export function isKnownModelSelectionProvider(params: {
         isManifestPluginAvailableForControlPlane({ snapshot, plugin, config: params.cfg }),
     ) ||
     (params.includeAgentHarnesses === true &&
-      isAgentHarnessProvider(provider, params.cfg, snapshot))
+      isAgentHarnessProvider(provider, params.cfg, snapshot, process.env, "provider-id"))
   );
 }
 
