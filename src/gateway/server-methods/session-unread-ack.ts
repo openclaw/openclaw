@@ -1,5 +1,6 @@
 import type { SessionsPatchParams } from "../../../packages/gateway-protocol/src/index.js";
 import type { SessionEntry } from "../../config/sessions.js";
+import { SESSION_PATCH_ADDRESS_KEYS } from "../session-method-policy.js";
 
 export type SessionPatchTargetIdentity = Pick<
   SessionsPatchParams,
@@ -17,13 +18,6 @@ export type SessionPatchTargetIdentity = Pick<
   | "expectedToolOverrides"
   | "key"
 >;
-
-export const SESSION_PATCH_ADDRESS_KEYS = [
-  "key",
-  "agentId",
-  "expectedSessionId",
-  "expectedLifecycleRevision",
-] as const;
 
 const CONDITIONAL_UNREAD_ACK_ALLOWED_KEYS = new Set([
   ...SESSION_PATCH_ADDRESS_KEYS,

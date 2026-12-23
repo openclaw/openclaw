@@ -1,7 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { SessionsPatchParams } from "../../packages/gateway-protocol/src/index.js";
-import { SESSION_PATCH_ADDRESS_KEYS } from "./server-methods/session-unread-ack.js";
 import type { GatewayClient } from "./server-methods/shared-types.js";
 
 export function isAuthenticatedBrowserOperator(client: GatewayClient | null) {
@@ -245,6 +244,13 @@ export function sessionMethodDatabaseAdmission(method: string): "read" | "write"
     ? "read"
     : "write";
 }
+
+export const SESSION_PATCH_ADDRESS_KEYS = [
+  "key",
+  "agentId",
+  "expectedSessionId",
+  "expectedLifecycleRevision",
+] as const;
 
 const SINGLE_QUEUE_PATCH_FIELDS: ReadonlySet<string> = new Set([
   ...SESSION_PATCH_ADDRESS_KEYS,
