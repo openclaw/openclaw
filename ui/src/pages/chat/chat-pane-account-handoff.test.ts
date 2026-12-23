@@ -238,3 +238,33 @@ it.each(["switch", "send", "submit"] as const)(
     }
   },
 );
+
+it("saves an edit typed after a verified connection drops", async () => {
+  vi.stubGlobal("sessionStorage", createStorageMock());
+  const database = new IDBFactory();
+  vi.stubGlobal("indexedDB", database);
+  const client = createTestGatewayClient(async () => ({}));
+  const ready = vi.spyOn(client, "recoveryScopeReady", "get").mockReturnValue(true);
+  vi.spyOn(client, "offlineRecoveryScope", "get").mockReturnValue(client.recoveryScope);
+  const { pane, state } = createTestChatPane({ client });
+  const persistence = pane.chatState.composerPersistence;
+  try {
+    pane.applyGatewaySnapshot({ ...pane.context.gateway.snapshot, client, phase: "connected" });
+    persistence.start();
+    await persistence.restoring;
+    const scope = persistence.durableScope!;
+    ready.mockReturnValue(false);
+    pane.applyGatewaySnapshot({ ...pane.context.gateway.snapshot, client, phase: "reconnecting" });
+    state.handleChatDraftChange("typed while offline");
+    persistence.persistNow();
+    expect(loadChatComposerState(state, state.sessionKey).snapshot?.draft).toBe(
+      "typed while offline",
+    );
+    await expect
+      .poll(() => drafts.readDurableComposerDraft(scope))
+      .toMatchObject({ status: "found", draft: { text: "typed while offline" } });
+  } finally {
+    persistence.stop();
+    await requestResult(database.deleteDatabase((await openControlUiDatabase()).name));
+  }
+});
