@@ -672,10 +672,8 @@ actor LocalFixtureChatStore {
         if let sent = try ToolActivityFixtures.sentMessageHistory() {
             historyWireMessages = sent
         }
-        if arguments.contains("--openclaw-tool-sheet-fixture") {
-            historyWireMessages = try ToolActivityFixtures.toolSheetHistory(sessionKey: normalizedSessionKey)
-        } else if arguments.contains("--openclaw-single-command-fixture") {
-            historyWireMessages = try ToolActivityFixtures.singleCommand()
+        if let commands = try ToolActivityFixtures.commandHistory(sessionKey: normalizedSessionKey) {
+            historyWireMessages = commands
         }
         if let clockMedia = try ScreenshotFixtureMode.clockMediaHistory() {
             historyWireMessages = clockMedia

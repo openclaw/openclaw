@@ -486,7 +486,15 @@ enum ToolActivityFixtures {
         return nil
     }
 
-    static func toolSheetHistory(sessionKey: String) throws -> [AnyCodable] {
+    static func commandHistory(sessionKey: String) throws -> [AnyCodable]? {
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("--openclaw-tool-sheet-fixture") {
+            return try self.toolSheetHistory(sessionKey: sessionKey)
+        }
+        return arguments.contains("--openclaw-single-command-fixture") ? try self.singleCommand() : nil
+    }
+
+    private static func toolSheetHistory(sessionKey: String) throws -> [AnyCodable] {
         if sessionKey == "agent:main:subagent:fixture-prices" {
             return [AnyCodable(["role": "assistant", "content": "The nonstop fare is $340."])]
         }
