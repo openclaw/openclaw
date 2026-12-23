@@ -120,6 +120,42 @@ describe("browser Talk provider item ordering", () => {
 
   it.each([
     {
+      name: "public Live turns",
+      speak: (peer: Peer) => {
+        emit(peer, { type: "turn.done", turn: { id: "t-1", role: "user", transcript: "Hi Tars" } });
+        emit(peer, {
+          type: "turn.done",
+          turn: { id: "t-2", role: "assistant", transcript: "Hi there." },
+        });
+      },
+    },
+    {
+      name: "provider items",
+      speak: (peer: Peer) => {
+        item(peer, "u-1", "user", null);
+        item(peer, "a-1", "assistant", "u-1");
+        final(peer, "u-1", "user", "Hi Tars");
+        final(peer, "a-1", "assistant", "Hi there.");
+      },
+    },
+  ])("tags $name captions with the id of their persisted message", async ({ speak }) => {
+    const { peer, entryStates, writes } = await start();
+    speak(peer);
+    await waitForFast(() => expect(writes()).toHaveLength(2));
+    const persistedIds = new Map(
+      writes().map(({ params }) => [
+        params.text,
+        `voice:${params.voiceSessionId}:${params.entryId}`,
+      ]),
+    );
+    expect(entryStates().map(({ text, transcriptId }) => ({ text, transcriptId }))).toEqual([
+      { text: "Hi Tars", transcriptId: persistedIds.get("Hi Tars") },
+      { text: "Hi there.", transcriptId: persistedIds.get("Hi there.") },
+    ]);
+  });
+
+  it.each([
+    {
       name: "repeated fragments",
       user: ["ha", "ha"],
       assistant: ["no", "no"],
