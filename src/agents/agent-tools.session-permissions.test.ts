@@ -233,7 +233,8 @@ it.each([
     const authorized = toolsFor("workspace", options);
     const visible = new Set<string>(presented);
     const tools = toToolDefinitions(authorized.filter(({ name }) => visible.has(name)));
-    expect(tools.map(({ name }) => name).toSorted()).toEqual(presented.toSorted());
+    expect(tools).toHaveLength(visible.size);
+    expect(new Set(tools.map(({ name }) => name))).toEqual(visible);
     const execute = (name: string, input: Parameters<(typeof tools)[number]["execute"]>[1]) => {
       const definition = expectDefined(
         tools.find((entry) => entry.name === name),
