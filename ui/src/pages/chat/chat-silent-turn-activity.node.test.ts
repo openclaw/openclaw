@@ -294,7 +294,9 @@ it.each([
   const rows = sessionMessageTurns(1700000000000)
     .filter((row) => idOf(row) !== "work-result")
     .map((row) => (idOf(row) === "work" ? Object.assign(row, work) : row));
-  const { messages } = projectChatDisplayMessagesWithState(rows);
+  const { messages } = projectChatDisplayMessagesWithState(rows, {
+    includeCommentaryFallbacks: true,
+  });
   for (const [persistCommentary, shown] of [
     [false, off],
     [true, on],
