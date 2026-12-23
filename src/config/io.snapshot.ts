@@ -433,11 +433,11 @@ async function readConfigSnapshot(
         message = [
           message,
           "",
-          "OpenClaw's state database is not readable by the current user. This can happen",
-          "after an earlier command ran with sudo. If this user should own OpenClaw's state,",
-          "fix ownership with:",
+          "OpenClaw's state database is not readable by the current user. Check read access to",
+          "the database and its directory. If they belong to another user, for example after a",
+          "command ran with sudo, and this user should own OpenClaw's state, fix ownership with:",
           `  sudo chown -R ${uidHint} ${shellEscape(path.dirname(stateDatabasePath))}`,
-          "Then restart the gateway. Otherwise, run OpenClaw as the user that should own it.",
+          "Then restart the gateway. If another user should own it, run OpenClaw as that user.",
         ].join("\n");
         deps.logger.error(message);
       } else if (fallbackRaw === null) {

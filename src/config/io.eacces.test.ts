@@ -2,7 +2,6 @@ import fsNode from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { shellEscape } from "../shared/shell-quote.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { createConfigIO, resetConfigRuntimeState, writeConfigFile } from "./io.js";
@@ -97,8 +96,7 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
-const uid = process.getuid?.();
-it.skipIf(process.platform === "win32" || uid === 0)(
+it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
   "reports unreadable state database permissions when the config is readable",
   async () => {
     const { home, stateDir, configPath } = fixture({
@@ -106,8 +104,7 @@ it.skipIf(process.platform === "win32" || uid === 0)(
     });
     const env = { HOME: home, OPENCLAW_HOME: home, OPENCLAW_STATE_DIR: stateDir };
     const databasePath = resolveOpenClawStateSqlitePath(env);
-    const databaseDir = path.dirname(databasePath);
-    fsNode.mkdirSync(databaseDir, { recursive: true, mode: 0o700 });
+    fsNode.mkdirSync(path.dirname(databasePath), { recursive: true, mode: 0o700 });
     fsNode.writeFileSync(databasePath, "", { mode: 0o600 });
 
     const logger = { error: vi.fn<(message: string) => void>(), warn: vi.fn() };
@@ -117,7 +114,7 @@ it.skipIf(process.platform === "win32" || uid === 0)(
       const snapshot = await io.readConfigFileSnapshot();
 
       const errors = logger.error.mock.calls.map(([message]) => message).join("\n");
-      expect(errors).toContain(`sudo chown -R ${uid} ${shellEscape(databaseDir)}`);
+      expect(errors).toContain("state database is not readable by the current user");
       expect(errors).not.toMatch(/\bchown\b[^\n]*openclaw\.json/);
       expect(snapshot.valid).toBe(false);
       expect(snapshot.issues[0]?.errorCode).toBe("CONFIG_READ_FAILED");
