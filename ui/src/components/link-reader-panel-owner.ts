@@ -149,7 +149,7 @@ export function createLinkReaderPanel(
       resetTabViews();
     }
     if (changed.has("available") && !props.available) {
-      abortRequest();
+      abortRequest(true);
       for (const tab of state.tabs) {
         tab.reloadPending = Boolean(tabTarget(tab));
       }
@@ -277,9 +277,11 @@ export function createLinkReaderPanel(
       anchor?.scrollIntoView?.({ block: "start" });
     }
   }
-  function abortRequest(): void {
-    fallback?.doc?.defaultView?.close();
-    fallback = undefined;
+  function abortRequest(reconnecting = false): void {
+    if (!reconnecting) {
+      fallback?.doc?.defaultView?.close();
+      fallback = undefined;
+    }
     const active = activeTab();
     if (active?.view.status === "ready" && active.view.refreshing) {
       active.reloadPending = true;
@@ -689,11 +691,20 @@ export function createLinkReaderPanel(
       }
     } catch (error) {
       if (isCurrent()) {
+        const retryable =
+          !(error instanceof GatewayRequestError) ||
+          error.retryable ||
+          (isRecord(error.details) && error.details.retryable === true);
         if (fallback && !section) {
           const { doc, previousId } = fallback;
           fallback = undefined;
-          closeTab(tab.id, "external", previousId);
-          const link = doc?.querySelector("a");
+          if (previous && retryable) {
+            previous.refreshing = false;
+            publish();
+          } else {
+            closeTab(tab.id, "external", previousId);
+          }
+          const link = doc?.links.item(0);
           if (doc?.defaultView && !doc.defaultView.closed && link) {
             link.click();
           } else if (!doc) {
@@ -711,7 +722,9 @@ export function createLinkReaderPanel(
               ? t("linkReader.reconnectGitHub")
               : message.includes("gateway.controlUi.github.token")
                 ? t("linkReader.checkGitHubToken")
-                : /^(GitHub API rate limit exceeded|GitHub access denied) /.test(message)
+                : /^(GitHub API rate limit exceeded|GitHub access denied|GitHub identity verification is rate limited|GitHub identity changed)\b/.test(
+                      message,
+                    )
                   ? linkReaderErrorMessage(error)
                   : undefined;
             if (guidance) {
@@ -725,10 +738,6 @@ export function createLinkReaderPanel(
           }
           return;
         }
-        const retryable =
-          !(error instanceof GatewayRequestError) ||
-          error.retryable ||
-          (isRecord(error.details) && error.details.retryable === true);
         if (previous && retryable) {
           previous.refreshing = false;
           if (section) {

@@ -449,7 +449,7 @@ export function createPageState(
     if (
       previous.resourceAutoOpenDismissed ||
       (options?.persist !== false &&
-        ((previous.open && !normalized.open) ||
+        ((previous.open && !normalized.open && !options?.externalFallback) ||
           (includesResource(previous, "desktop") && !includesResource(normalized, "desktop")) ||
           (includesResource(previous, "browser") && !includesResource(normalized, "browser"))))
     ) {

@@ -394,7 +394,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         if (reason === "external") {
           mobileHost?.close();
           this.commitSidebarLayout(closeSlot(state.sidebarLayout, "link-reader"), {
-            persist: false,
+            externalFallback: true,
           });
           return;
         }
