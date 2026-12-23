@@ -2360,7 +2360,7 @@ EOF
   });
 
   it("stops when npm is missing even if Node.js is compatible", () => {
-    const result = runInstallShell(`${strictInstaller}
+    const result = runInstallShell(`set -euo pipefail; source "${SCRIPT_PATH}"
       ln -s "${nodeExecutable}" "$HOME/node"
       ln -s "$(command -v cut)" "$HOME/cut"
       PATH="$HOME" NVM_DIR="" OS=linux INSTALL_METHOD=npm ensure_node
