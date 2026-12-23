@@ -264,7 +264,7 @@ describe("scribes catalog", () => {
       ),
     ];
     const digest = createHash("sha256").update(messages.join("\n\u0000\n")).digest("hex");
-    expect(digest).toBe("90b3b8f271cfa8bf7753a5837698de3b460c91449795b45cfccaf72eaff00ee2");
+    expect(digest).toBe("c628a138bfe30d8eede3e6871ba5772808df108b2e47ee3c74da5f94a6196b25");
   });
 
   it("recognizes run messages earlier versions generated and keeps edited ones", () => {

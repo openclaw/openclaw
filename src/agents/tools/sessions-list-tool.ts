@@ -678,7 +678,10 @@ export function createSessionsListTool(opts?: {
         let count = retainedRows.length;
         let result = resultFor(count);
         if (opts?.compact?.()) {
-          return textResult(JSON.stringify({ ...result, sessions: undefined }), result);
+          return textResult(
+            JSON.stringify({ ...result, sessions: undefined, batchInventory: true }),
+            result,
+          );
         }
         let text = JSON.stringify(result);
         if (fitsText(text)) {

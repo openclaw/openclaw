@@ -17,7 +17,7 @@ export class ConversationScribeWork {
   >();
   private readonly nextHistoryOffset = new Map<string, number>();
   private planned = false;
-  private batchPlanned = false;
+  private remaining?: number;
   private more = true;
   private lastHint?: string;
   private stalls = 0;
@@ -106,13 +106,16 @@ export class ConversationScribeWork {
         return;
       }
       this.planned = true;
-      this.batchPlanned =
-        this.batch > 0 &&
+      if (
+        this.batch &&
         !this.more &&
         typeof data.remaining === "number" &&
         typeof data.coveredCount === "number" &&
         data.pending.length + data.remaining + data.coveredCount ===
-          this.inventory()?.sources.length;
+          this.inventory()?.sources.length
+      ) {
+        this.remaining = data.remaining;
+      }
       for (const key of data.pending) {
         if (typeof key === "string" && !this.pending.has(key)) {
           this.pending.set(key, this.listed.get(key));
@@ -244,16 +247,23 @@ export class ConversationScribeWork {
     if (this.more) {
       throw new Error("Finish sessions_list pagination before planning the batch.");
     }
-    const sources = Array.from(this.listed, ([sessionKey, updatedAt]) => ({
-      sessionKey,
-      updatedAt,
-    })).filter(
-      ({ sessionKey }) =>
-        !this.missing.has(sessionKey) &&
-        !this.emptyHistory.has(sessionKey) &&
-        !this.incompleteHistory.has(sessionKey),
-    );
-    return { sources, batchLimit: Math.max(0, this.batch - this.published.size) };
+    const sources = [];
+    let batchLimit = this.batch;
+    for (const [sessionKey, updatedAt] of this.listed) {
+      if (
+        this.missing.has(sessionKey) ||
+        this.emptyHistory.has(sessionKey) ||
+        this.incompleteHistory.has(sessionKey)
+      ) {
+        continue;
+      }
+      if (this.pending.has(sessionKey)) {
+        batchLimit--;
+      } else if (sessionKey.length <= 512 && /^\S+$/.test(sessionKey) && updatedAt !== undefined) {
+        sources.push({ sessionKey, updatedAt });
+      }
+    }
+    return { sources, batchLimit: Math.max(0, batchLimit) };
   }
 
   isListedAt(key: string, updatedAt: number): boolean {
@@ -282,7 +292,7 @@ export class ConversationScribeWork {
   }
 
   check(allowIncomplete = false): string | undefined {
-    if (allowIncomplete && !this.incompleteHistory.size) {
+    if (!this.batch && allowIncomplete && !this.incompleteHistory.size) {
       return undefined;
     }
     let hint: string | undefined;
@@ -292,7 +302,7 @@ export class ConversationScribeWork {
       hint =
         "Call knowledge_plan_conversations for the eligible rows from your in-scope session list before ending.";
     } else {
-      for (const key of (this.batchPlanned ? this.pending : this.listed).keys()) {
+      for (const key of (this.remaining !== undefined ? this.pending : this.listed).keys()) {
         if (this.missing.has(key) || this.covered.has(key)) {
           continue;
         }
@@ -322,6 +332,9 @@ export class ConversationScribeWork {
           break;
         }
       }
+    }
+    if (!hint && this.remaining && this.published.size < this.batch) {
+      hint = `Skipped histories left slots open with ${this.remaining} remaining. Call knowledge_plan_conversations with sources: [] to refill this batch before ending.`;
     }
     if (!hint && this.incompleteHistory.size && !allowIncomplete) {
       hint =

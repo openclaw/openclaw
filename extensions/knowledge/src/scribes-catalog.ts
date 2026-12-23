@@ -476,7 +476,7 @@ const RUN_WORDINGS: readonly RunWording[] = [
     ...EARLIER_WORDINGS.at(-1)!,
     work: {
       conversations:
-        "Read references/learning.md from knowledge-ingest with skills_read. List every selected page with sessions_list (limit 200). The run collects eligible rows. After the last page call knowledge_plan_conversations with an empty sources array. Learn only the returned pending batch, oldest activity first, using sessions_history and knowledge_finish_conversation as the skill directs. A finished batch is on even when remaining is positive.",
+        "Read references/learning.md from knowledge-ingest with skills_read. List every selected page with sessions_list (limit 200). If sessions_list says batchInventory, follow nextOffset to the end, then call knowledge_plan_conversations with an empty sources array. Otherwise submit each visible page explicitly as the skill directs. Learn pending chats with sessions_history and knowledge_finish_conversation. Finish the batch including refills; report on even when remaining is positive.",
     },
     counts: {
       conversations:
@@ -502,10 +502,13 @@ const FAILED =
 const numbered = (steps: string[]) =>
   steps.map((step, i) => `${i + 1}. ${step.replaceAll("\n", "\n   ")}`);
 
-export function runPrompt(setup: ScribeSetup, wording = CURRENT_WORDING, amounts = true) {
+export function runPrompt(setup: ScribeSetup, version?: RunWording, amounts = true) {
   const scribe = scribeById(setup.scribe)!;
+  const batch =
+    setup.scribe === "conversations" && "since" in setup.options && setup.options.since === "all";
+  const wording = version ?? (batch ? CURRENT_WORDING : EARLIER_WORDINGS.at(-1)!);
   const settings = workSettings(setup, wording, amounts);
-  if (setup.scribe === "conversations" && wording === CURRENT_WORDING) {
+  if (batch && wording === CURRENT_WORDING) {
     settings.push(`${EACH_RUN} learn up to 8 pending conversations.`);
   }
   return [

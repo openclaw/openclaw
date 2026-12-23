@@ -377,7 +377,7 @@ Per-run targets:
 
 | Scribe                  | Scheduled run                                         | One-time run          |
 | ----------------------- | ----------------------------------------------------- | --------------------- |
-| Learn from chat history | 8 pending chats, oldest activity first                | Every pending chat    |
+| Learn from chat history | All time: 8 pending chats, oldest activity first      | Every pending chat    |
 | Learn from Granola      | 4 meetings                                            | Every pending meeting |
 | Learn from Mail         | 10 threads, oldest change first; triages at most 80   | Every listed thread   |
 | Learn from Notion       | 8 pages, oldest edit first; fetches at most 40        | Every listed page     |

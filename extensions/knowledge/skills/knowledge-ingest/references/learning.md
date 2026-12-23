@@ -42,7 +42,8 @@ how far back to start (today, the last 30 or 90 days, or any time, in the
 owner's time zone).
 
 1. **Checkpoint.** For scheduled batches, the planner reads checkpoints and
-   returns the relevant cursors. Go to step 2. Otherwise look up `Knowledge scribe checkpoint · Learn from conversations`
+   returns the relevant cursors. Go to step 2. Otherwise look up
+   `Knowledge scribe checkpoint · Learn from conversations`
    with `knowledge_lookup`. If found, read its body with `knowledge_record`; if
    missing, start with no cursors. Each entry records the session key and the
    time of the last learned message. New rows also carry the observed list
@@ -57,15 +58,15 @@ owner's time zone).
    `nextOffset` and keep only rows whose `agentId` matches this agent and whose
    activity is inside the prompt's window. Exclude this run, sessions whose
    `displayName` or `label` starts with `Scribe · `.
-   For scheduled batches, follow `nextOffset` to the end even when only counts
-   are shown. The run collects the eligible rows. Call `knowledge_plan_conversations`
+   When `batchInventory: true` is returned, the run collects the eligible
+   rows. Follow `nextOffset` to the end. Call `knowledge_plan_conversations`
    with `sources: []` after the last page. Finish every returned `pending`
    conversation. If skipped or incomplete chats left slots free and `remaining`
    is positive, plan again with `sources: []` to fill those slots until the
    target is reached or no candidates remain. Use the last `remaining` count.
    Report `Scribe status: on` with learned and remaining counts when the batch
    succeeds. Never checkpoint deferred rows.
-   For runs without a batch target, for each page send all eligible keys
+   When the list returns session rows instead, send every page’s eligible keys
    and their listed `updatedAt` to `knowledge_plan_conversations` as `sources`
    (`sessionKey`, `updatedAt`). An empty inventory is an empty plan. Only keys
    it returns as `pending` need work. A `covered` entry is already learned;
