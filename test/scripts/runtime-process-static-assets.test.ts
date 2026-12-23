@@ -38,6 +38,8 @@ it("stages compiled process entries and retains genuinely static launchers", () 
     vaultSecretResolver: "vault",
   };
   fs.mkdirSync(path.join(runtimeRoot, "dist", "extensions"), { recursive: true });
+  // Emitted .js files are ES modules because the published package root says so.
+  fs.writeFileSync(path.join(rootDir, "package.json"), '{ "type": "module" }\n');
   for (const [name, entry] of Object.entries(pluginRuntimeProcessManifest)) {
     if (!("build" in entry)) {
       continue;
