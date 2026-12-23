@@ -693,7 +693,22 @@ export function resolveInstalledPluginPresentation(params: {
     record.packageVersion ??
     manifest?.version;
   return {
-    plugin: { name, ...(description ? { description } : {}), ...(version ? { version } : {}) },
+    plugin: {
+      name,
+      ...(description ? { description } : {}),
+      ...(version ? { version } : {}),
+      ...(release
+        ? {
+            clawhubRelease: {
+              packageName: release.packageName,
+              version: release.version,
+              ...(release.recommendedPrompts
+                ? { recommendedPrompts: release.recommendedPrompts }
+                : {}),
+            },
+          }
+        : {}),
+    },
     longDescription: release?.longDescription,
     recommendedPrompts: release?.recommendedPrompts ?? manifest?.recommendedPrompts,
     clawhubBundle,

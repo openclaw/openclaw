@@ -12,8 +12,13 @@ it("only presents a differing inspected release for its own current installation
     version: "1.2.3",
     clawhubPackage: "@example/workboard",
   });
+  const published = {
+    packageName: "@example/workboard",
+    version: "1.2.5",
+    recommendedPrompts: ["Plan."],
+  };
   const read = createInspectResult({
-    plugin: { ...owner, version: "1.2.5" },
+    plugin: { ...owner, version: "1.2.5", clawhubRelease: published },
     source: {
       kind: "clawhub",
       packageName: owner.clawhubPackage,
@@ -23,6 +28,13 @@ it("only presents a differing inspected release for its own current installation
     overview: { recommendedPrompts: ["Plan."] },
   });
   const release = inspectedClawHubRelease(owner, read);
+  const cached = { ...owner, version: published.version, clawhubRelease: published };
+  const local = {
+    ...read,
+    plugin: { ...read.plugin, clawhubRelease: undefined },
+    overview: { recommendedPrompts: ["Local fallback"] },
+  };
+  expect(presentedInstalledPlugin(cached, inspectedClawHubRelease(cached, local))).toBe(cached);
   expect(presentedInstalledPlugin(owner, release)).toMatchObject({
     version: "1.2.5",
     recommendedPrompts: ["Plan."],
@@ -32,6 +44,12 @@ it("only presents a differing inspected release for its own current installation
     { ...read, source: { kind: "git" as const } },
     { ...read, source: { ...read.source!, packageName: "@other/workboard" } },
     { ...read, source: { ...read.source!, integrity: undefined } },
+    { ...read, plugin: { ...read.plugin, clawhubRelease: undefined } },
+    {
+      ...read,
+      plugin: { ...read.plugin, clawhubRelease: { ...published, packageName: "@other/workboard" } },
+    },
+    { ...read, plugin: { ...read.plugin, clawhubRelease: { ...published, version: "1.2.3" } } },
     { ...read, plugin: { ...read.plugin, id: "sibling" } },
     { ...read, plugin: { ...read.plugin, installed: false } },
   ]) {

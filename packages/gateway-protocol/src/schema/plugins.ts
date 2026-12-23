@@ -236,11 +236,18 @@ export const PluginRuntimeStatusSchema = closedObject({
   error: Type.Optional(Type.String()),
 });
 
+const InstalledClawHubReleaseSchema = closedObject({
+  packageName: NonEmptyString,
+  version: NonEmptyString,
+  recommendedPrompts: Type.Optional(RecommendedPromptsSchema),
+});
+
 export const PluginCatalogEntrySchema = closedObject({
   id: NonEmptyString,
   name: NonEmptyString,
   packageName: Type.Optional(NonEmptyString),
   clawhubPackage: Type.Optional(NonEmptyString),
+  clawhubRelease: Type.Optional(InstalledClawHubReleaseSchema),
   clawhubFamily: Type.Optional(stringLiteralUnion(["code-plugin", "bundle-plugin"])),
   catalogId: Type.Optional(NonEmptyString),
   description: Type.Optional(Type.String()),
@@ -584,6 +591,7 @@ export const PluginsInspectResultSchema = closedObject({
   plugin: closedObject({
     id: NonEmptyString,
     name: NonEmptyString,
+    clawhubRelease: Type.Optional(InstalledClawHubReleaseSchema),
     version: Type.Optional(NonEmptyString),
     description: Type.Optional(Type.String()),
     origin: Type.Optional(NonEmptyString),

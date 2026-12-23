@@ -18,6 +18,16 @@ export type PluginMutationAction = "install" | "enable" | "disable" | "uninstall
 
 export type InspectedClawHubRelease = { owner: PluginCatalogItem; plugin: PluginCatalogItem };
 
+export function matchingClawHubRelease(
+  plugin: Pick<PluginCatalogItem, "version" | "clawhubRelease">,
+  packageName: string | undefined,
+) {
+  const release = plugin.clawhubRelease;
+  return release && release.packageName === packageName && release.version === plugin.version
+    ? release
+    : undefined;
+}
+
 export function installedClawHubFamily(
   owner: PluginCatalogItem,
   catalog?: PluginDiscoveryDetailResult | null,
@@ -36,7 +46,7 @@ export function canRecoverInstalledClawHubRelease(
   const { plugin, source } = inspection;
   return (
     owner.installed &&
-    owner.recommendedPrompts === undefined &&
+    owner.clawhubFamily !== "code-plugin" &&
     plugin.installed &&
     plugin.id === owner.id &&
     source?.kind === "clawhub" &&
@@ -53,7 +63,14 @@ export function inspectedClawHubRelease(
   inspection: PluginsInspectResult,
 ): InspectedClawHubRelease | undefined {
   const { plugin } = inspection;
-  if (!plugin.version || !canRecoverInstalledClawHubRelease(owner, inspection)) {
+  const release = matchingClawHubRelease(plugin, inspection.source?.packageName);
+  if (
+    !plugin.version ||
+    !canRecoverInstalledClawHubRelease(owner, inspection) ||
+    (!release &&
+      (plugin.version !== owner.version ||
+        matchingClawHubRelease(owner, inspection.source?.packageName)))
+  ) {
     return undefined;
   }
   return {
@@ -63,7 +80,11 @@ export function inspectedClawHubRelease(
       version: plugin.version,
       name: plugin.name,
       description: plugin.description ?? owner.description,
-      recommendedPrompts: inspection.overview?.recommendedPrompts,
+      clawhubRelease: release,
+      recommendedPrompts:
+        release?.recommendedPrompts ??
+        inspection.overview?.recommendedPrompts ??
+        owner.recommendedPrompts,
     },
   };
 }

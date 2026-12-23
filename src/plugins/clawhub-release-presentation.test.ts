@@ -250,3 +250,42 @@ it("follows version cursors past newer native releases and validates the histori
     read.mockRestore();
   }
 });
+
+it("ignores a later publication of identical bytes before accepting historical presentation", async () => {
+  const sha256hash = "a".repeat(64);
+  const lookup = {
+    baseUrl: registry,
+    packageName,
+    version: "1.2.3",
+    installedAt: "2026-01-02T00:00:00Z",
+    integrity: sha256hash,
+    pinned: false,
+  };
+  const read = vi.spyOn(client, "fetchClawHubJson").mockImplementation(async ({ search }) => {
+    const candidateVersion = search?.version ?? "2.0.0";
+    const createdAt = Date.parse(candidateVersion === "1.2.5" ? "2026-01-01" : "2026-01-03");
+    return {
+      package: pkg,
+      version: {
+        version: candidateVersion,
+        createdAt,
+        sha256hash,
+        pluginManifestSummary: {
+          presentation: { displayName: `Release ${candidateVersion}` },
+          recommendedPrompts: [`Only ${candidateVersion}`],
+        },
+      },
+      versions: { items: [{ version: "1.2.5", createdAt: Date.parse("2026-01-01") }] },
+    };
+  });
+  try {
+    expect(await recoverInstalledClawHubRelease(lookup)).toMatchObject({
+      version: "1.2.5",
+      displayName: "Release 1.2.5",
+      recommendedPrompts: ["Only 1.2.5"],
+    });
+    expect(await recoverInstalledClawHubRelease({ ...lookup, pinned: true })).toBeUndefined();
+  } finally {
+    read.mockRestore();
+  }
+});

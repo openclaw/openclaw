@@ -53,6 +53,20 @@ const detail = {
     recommendedPrompts: prompts,
   },
 };
+function releaseFact(
+  version: string,
+  recommendedPrompts: string[],
+  packageName = installed.clawhubPackage,
+) {
+  return { packageName, version, recommendedPrompts };
+}
+function cachedInstalled(recommendedPrompts: string[] = prompts) {
+  return {
+    ...installed,
+    recommendedPrompts,
+    clawhubRelease: releaseFact(installed.version, recommendedPrompts),
+  };
+}
 function publishedRelease(version: string, recommendedPrompts: string[] = prompts) {
   return {
     ...detail,
@@ -295,7 +309,7 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
           await gateway.setMethodResponse("plugins.catalog.get", exact);
           await gateway.setMethodResponse("plugins.inspect", {
             ...calendarInspection,
-            plugin,
+            plugin: { ...plugin, clawhubRelease: releaseFact(plugin.version, [prompts[1]]) },
             overview: { recommendedPrompts: [prompts[1]] },
           });
           await followExample(page, prompts[1]);
@@ -311,7 +325,7 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
     const page = await context.newPage();
     const gateway = await installMockGateway(page, {
       featureMethods: methods,
-      methodResponses: { ...responses(), "plugins.list": inventory([installed]) },
+      methodResponses: { ...responses(), "plugins.list": inventory([cachedInstalled()]) },
     });
     try {
       await page.goto(new URL(catalogPath, server.baseUrl).href);
@@ -340,7 +354,7 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       featureMethods: methods,
       methodResponses: {
         ...responses(),
-        "plugins.list": inventory([{ ...installed, recommendedPrompts: [prompts[1]] }]),
+        "plugins.list": inventory([cachedInstalled([prompts[1]])]),
         "plugins.catalog.get": {
           cases: [
             {
@@ -391,9 +405,9 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
     async (entry) => {
       const context = await newContext();
       const page = await context.newPage();
-      const child = { ...installed, recommendedPrompts: [prompts[1]] };
+      const child = cachedInstalled([prompts[1]]);
       const sibling = {
-        ...installed,
+        ...cachedInstalled([prompts[0]]),
         id: "calendar-reports",
         name: "Calendar Reports",
         recommendedPrompts: [prompts[0]],
@@ -484,7 +498,10 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
           "plugins.list": inventory([plugin]),
           "plugins.inspect": {
             ...calendarInspection,
-            plugin,
+            plugin: {
+              ...plugin,
+              ...(valid ? { clawhubRelease: releaseFact(plugin.version, [prompts[1]]) } : {}),
+            },
             overview: valid ? { recommendedPrompts: [prompts[1]] } : {},
           },
           "plugins.catalog.get": {
@@ -525,7 +542,7 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
         featureMethods: methods,
         methodResponses: {
           ...responses(),
-          "plugins.list": inventory([{ ...installed, recommendedPrompts: [prompts[0]] }]),
+          "plugins.list": inventory([cachedInstalled([prompts[0]])]),
           "plugins.catalog.get": publishedRelease(
             stale === "wrong release" ? "2.0.0" : installed.version,
           ),
@@ -548,6 +565,61 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
         expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
         await displayed.first().click();
         await expectUnsent(page, gateway);
+      } finally {
+        await context.close();
+      }
+    },
+  );
+  it.each(["archive mismatch", "no published prompts", "missing installed sibling"] as const)(
+    "keeps the same local and registry prompt available only in Settings: %s",
+    async (reason) => {
+      const context = await newContext();
+      const page = await context.newPage();
+      const owner = {
+        ...installed,
+        clawhubFamily: "bundle-plugin" as const,
+        recommendedPrompts: [prompts[1]],
+        ...(reason === "missing installed sibling"
+          ? { clawhubRelease: releaseFact(installed.version, [prompts[1]]) }
+          : {}),
+      };
+      const catalog = publishedRelease(owner.version, [prompts[1]]);
+      if (reason === "missing installed sibling") {
+        catalog.plugin.local.pluginId = "calendar-reports";
+      }
+      const release = { packageName: owner.clawhubPackage, version: owner.version };
+      const read = {
+        ...calendarInspection,
+        plugin: {
+          ...owner,
+          ...(reason === "no published prompts" ? { clawhubRelease: release } : {}),
+        },
+        source: {
+          kind: "clawhub",
+          packageName: owner.clawhubPackage,
+          integrity: "a".repeat(64),
+          integrityKind: "sha256",
+        },
+        overview: { recommendedPrompts: [prompts[1]] },
+      };
+      const gateway = await installMockGateway(page, {
+        featureMethods: methods,
+        methodResponses: {
+          ...responses(owner),
+          "plugins.list": inventory([owner]),
+          "plugins.inspect": read,
+          "plugins.catalog.get": catalog,
+        },
+      });
+      try {
+        await page.goto(new URL(tryPath(prompts[1]), server.baseUrl).href);
+        const displayed = recommendation(page).first();
+        await displayed.or(composer(page)).first().waitFor();
+        expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+        expect(await displayed.textContent()).toContain(prompts[1]);
+        await displayed.click();
+        await expectUnsent(page, gateway, prompts[1]);
       } finally {
         await context.close();
       }
@@ -578,7 +650,7 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
   it("shows the inspected legacy release prompt and opens its desktop link without sending", async () => {
     const context = await newContext();
     const page = await context.newPage();
-    const legacy = { ...installed, recommendedPrompts: undefined };
+    const legacy = { ...installed, recommendedPrompts: [prompts[0]] };
     const gateway = await installMockGateway(page, {
       featureMethods: methods,
       methodResponses: {
@@ -586,7 +658,7 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
         "plugins.list": inventory([legacy]),
         "plugins.inspect": {
           ...calendarInspection,
-          plugin: legacy,
+          plugin: { ...legacy, clawhubRelease: releaseFact(legacy.version, [prompts[1]]) },
           overview: { recommendedPrompts: [prompts[1]] },
         },
         "plugins.catalog.get": {
@@ -632,7 +704,12 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
         "plugins.list": inventory([legacy]),
         "plugins.inspect": {
           ...calendarInspection,
-          plugin: { ...legacy, version, description },
+          plugin: {
+            ...legacy,
+            version,
+            description,
+            clawhubRelease: releaseFact(version, [prompts[1]]),
+          },
           source: {
             ...calendarInspection.source,
             integrity: "a".repeat(64),
@@ -762,7 +839,12 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       const version = "1.2.5";
       const recovered = {
         ...local,
-        plugin: { ...plugin, version, description: "Verified installed release details" },
+        plugin: {
+          ...plugin,
+          version,
+          description: "Verified installed release details",
+          clawhubRelease: releaseFact(version, [prompts[1]], source.packageName),
+        },
         overview: { recommendedPrompts: [prompts[1]] },
       };
       const remote = publishedRelease(version, [prompts[1]]);
@@ -886,7 +968,7 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
     async (outcome) => {
       const context = await newContext();
       const page = await context.newPage();
-      const disabled = { ...installed, enabled: false, state: "disabled" as const };
+      const disabled = { ...cachedInstalled(), enabled: false, state: "disabled" as const };
       const enabling = outcome === "enable";
       const gateway = await installMockGateway(page, {
         featureMethods: methods,
@@ -1363,7 +1445,7 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
     const context = await newContext(mobileViewport);
     const page = await context.newPage();
     const wide = {
-      ...installed,
+      ...cachedInstalled(),
       name: "Calendar Plus for large teams and shared workspace schedules ".repeat(3),
     };
     const gateway = await installMockGateway(page, {

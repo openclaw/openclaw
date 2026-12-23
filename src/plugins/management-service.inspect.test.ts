@@ -254,7 +254,9 @@ describe("managed plugin inspection", () => {
         ...(version ? { version } : {}),
         clawhubFamily: "bundle-plugin",
       });
-      expect(list.plugins[0]?.recommendedPrompts).toBeUndefined();
+      expect(list.plugins[0]?.recommendedPrompts).toEqual(localPrompts);
+      expect(list.plugins[0]?.clawhubRelease).toBeUndefined();
+      expect(cold.plugin.clawhubRelease).toBeUndefined();
       expect(request.mock.calls.every(([params]) => !params.search?.version)).toBe(true);
       const prepare = () =>
         listManagedPlugins({
@@ -282,6 +284,13 @@ describe("managed plugin inspection", () => {
         description: "Verified release description",
       });
       expect(result.overview?.recommendedPrompts).toEqual(["Plan an itinerary."]);
+      const verified = {
+        packageName,
+        version: published,
+        recommendedPrompts: ["Plan an itinerary."],
+      };
+      expect(result.plugin.clawhubRelease).toEqual(verified);
+      expect(refreshed.plugins[0]?.clawhubRelease).toEqual(verified);
       expect(request).toHaveBeenLastCalledWith(
         expect.objectContaining({
           baseUrl,
@@ -303,10 +312,12 @@ describe("managed plugin inspection", () => {
       clearManagedPluginCatalogCache();
       await prepare();
       expect((await inspect()).overview?.recommendedPrompts).toEqual(localPrompts);
+      expect((await inspect()).plugin.clawhubRelease).toBeUndefined();
       request.mockResolvedValue(response("2.0.0"));
       clearManagedPluginCatalogCache();
       await prepare();
       expect((await inspect()).overview?.recommendedPrompts).toEqual(localPrompts);
+      expect((await inspect()).plugin.clawhubRelease).toBeUndefined();
       expect(await readPersistedInstalledPluginIndexInstallRecordsAsync({ stateDir })).toEqual(
         records,
       );
@@ -415,6 +426,7 @@ describe("managed plugin inspection", () => {
       version,
     });
     expect(inspection.overview?.recommendedPrompts).toEqual(["Local prompt"]);
+    expect(inspection.plugin.clawhubRelease).toEqual({ packageName: id, version });
   });
 
   it.each([true, false])(

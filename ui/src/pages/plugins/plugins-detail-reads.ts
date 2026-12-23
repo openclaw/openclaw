@@ -12,6 +12,7 @@ import {
   canRecoverInstalledClawHubRelease,
   installedClawHubFamily,
   inspectedClawHubRelease,
+  matchingClawHubRelease,
   type createPluginsPageState,
   type PluginsPageCatalogDetail,
   type PluginsPageDetail,
@@ -176,6 +177,8 @@ export function createPluginDetailReads(options: {
         return;
       }
       if (
+        !matchingClawHubRelease(plugin, inspected.source?.packageName) &&
+        !release?.plugin.clawhubRelease &&
         requestedVersion === plugin.version &&
         canRecoverInstalledClawHubRelease(plugin, inspected) &&
         installedClawHubFamily(plugin, catalogDetail, inspected) !== "code-plugin"

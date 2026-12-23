@@ -192,7 +192,10 @@ export async function recoverInstalledClawHubRelease(
       if (!requested) {
         addPage(response.versions);
       }
-      if (pkg.family !== "bundle-plugin") {
+      if (
+        pkg.family !== "bundle-plugin" ||
+        (typeof release.createdAt === "number" && release.createdAt > installedAt)
+      ) {
         continue;
       }
       if (typeof version === "string") {
