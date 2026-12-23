@@ -14,12 +14,12 @@ import { withProgress } from "../../cli/progress.js";
 import { callGateway } from "../../gateway/call.js";
 import { isGatewaySecretRefUnavailableError } from "../../gateway/credentials.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import type { OfficialExternalPluginRepairHint } from "../../plugins/official-external-plugin-repair-hints.js";
 import { defaultRuntime, type RuntimeEnv, writeRuntimeJson } from "../../runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { withLiveStateReads } from "../../state/artifact-preserving-state-reads.js";
 import { waitForGatewayDiagnostic } from "../gateway-diagnostic-readiness.js";
 import { parseChannelSelector } from "./channel-selector.js";
+import type { MissingPluginStatusLine } from "./status.runtime.js";
 
 export type ChannelsStatusOptions = {
   channel?: string;
@@ -62,7 +62,7 @@ export async function channelsStatusCommand(
       return;
     }
     let receivedStatus: Record<string, unknown> | undefined;
-    let missingHints: OfficialExternalPluginRepairHint[] = [];
+    let missingHints: MissingPluginStatusLine[] = [];
     const payload = await withProgress(
       {
         label: statusLabel,

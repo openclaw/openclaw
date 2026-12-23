@@ -34,6 +34,7 @@ import {
   listConfiguredAnnounceChannelIdsForConfig,
   listExplicitConfiguredChannelIdsForConfig,
 } from "../../plugins/channel-plugin-ids.js";
+import { normalizePluginsConfig } from "../../plugins/config-state.js";
 import { resolvePluginControlPlaneWorkspace } from "../../plugins/control-plane-workspace.js";
 import {
   type OfficialExternalPluginRepairHint,
@@ -84,8 +85,13 @@ function formatEventLoopBits(value: unknown): string | null {
     .join(" ");
 }
 
+export type MissingPluginStatusLine = Pick<
+  OfficialExternalPluginRepairHint,
+  "label" | "repairHint"
+>;
+
 function formatMissingOfficialExternalPluginLines(
-  missingHints: readonly OfficialExternalPluginRepairHint[],
+  missingHints: readonly MissingPluginStatusLine[],
 ): string[] {
   return [
     theme.warn("Missing official external plugins:"),
@@ -97,7 +103,7 @@ export async function resolveGatewayMissingOfficialExternalPluginRepairHints(
   payload: Record<string, unknown>,
   request: GatewayRequestFunction,
   signal: AbortSignal,
-): Promise<OfficialExternalPluginRepairHint[]> {
+): Promise<MissingPluginStatusLine[]> {
   const isLocal = await isImplicitLocalGatewayTarget({});
   signal.throwIfAborted();
   if (!isLocal) {
@@ -121,18 +127,32 @@ export async function resolveGatewayMissingOfficialExternalPluginRepairHints(
   if (!hints.length) {
     return [];
   }
-  const gatewayConfig = await request<{ path?: string }>("config.get", {}, { signal });
-  const gatewayPath = gatewayConfig?.path;
-  return typeof gatewayPath === "string" &&
-    path.isAbsolute(gatewayPath) &&
-    path.relative(snapshot.path, gatewayPath) === ""
-    ? hints
-    : [];
+  const gatewayConfig = await request<{
+    path?: string;
+    configRevisionHash?: string | null;
+    appliedConfigHash?: string | null;
+  }>("config.get", {}, { signal });
+  if (
+    typeof gatewayConfig?.path !== "string" ||
+    !path.isAbsolute(gatewayConfig.path) ||
+    path.relative(snapshot.path, gatewayConfig.path) !== "" ||
+    typeof gatewayConfig.configRevisionHash !== "string" ||
+    !gatewayConfig.configRevisionHash ||
+    gatewayConfig.configRevisionHash !== gatewayConfig.appliedConfigHash
+  ) {
+    return [];
+  }
+  const { deny } = normalizePluginsConfig(config.plugins);
+  return hints.map((hint) =>
+    deny.includes(hint.pluginId)
+      ? { label: hint.label, repairHint: "Configured, but blocked by plugins.deny." }
+      : hint,
+  );
 }
 
 export function formatGatewayChannelsStatusLines(
   payload: Record<string, unknown>,
-  missingHints: readonly OfficialExternalPluginRepairHint[] = [],
+  missingHints: readonly MissingPluginStatusLine[] = [],
 ): string[] {
   const lines: string[] = [];
   lines.push(theme.success("Gateway reachable."));
