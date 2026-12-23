@@ -33,6 +33,8 @@ export type PluginHookAgentContext = PluginHookContextWindow & {
   agentId?: string;
   sessionKey?: string;
   sessionId?: string;
+  /** Session-scoped cache epoch that changes when the system prompt can be rebuilt. */
+  promptCacheEpoch?: string;
   memoryAudience?: MemoryAudience;
   assertMemoryAudienceCurrent?: () => void;
   sandboxed?: boolean;

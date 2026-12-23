@@ -187,6 +187,9 @@ it("trims compressed history into a ready next-turn projection and clears accoun
     expect(entry?.inputTokens).toBeUndefined();
     expect(entry?.totalTokens).toBeUndefined();
     expect(entry?.cliSessionIds).toBeUndefined();
+    expect(entry?.compactionCount).toBe(1);
+    await expect(f.compact()).resolves.toEqual({ compacted: false, kept: 3 });
+    expect(f.read()?.compactionCount).toBe(1);
     const current = readSessionTranscriptWatermark(f.scope);
     expect(current.generation).not.toBe(prior.generation);
     expect(entry?.priorWorkspace?.through).toEqual({ generation: current.generation, maxSeq: 1 });

@@ -14,6 +14,7 @@ export type HookContext = {
   agentId?: string;
   sessionKey?: string;
   sessionId?: string;
+  promptCacheEpoch?: string;
   sandboxed?: boolean;
   memoryAudience?: SessionAuthority["audience"];
   assertMemoryAudienceCurrent?: () => void;
@@ -38,7 +39,10 @@ class IndexNotPinnedError extends Error {}
 const MAX_PINNED_INDEXES = 512;
 const pinnedIndexes = new Map<string, string>();
 
-function pinIndex(key: string, text: string): void {
+function pinIndex(key: string, text: string, refresh: boolean): void {
+  if (refresh) {
+    pinnedIndexes.delete(key);
+  }
   pinnedIndexes.set(key, text);
   if (pinnedIndexes.size > MAX_PINNED_INDEXES) {
     pinnedIndexes.delete(pinnedIndexes.keys().next().value!);
@@ -107,17 +111,21 @@ export async function readMemoryIndex(
     return "";
   }
   const { runtime, access, binding } = opened;
+  const epoch = ctx.sessionId && ctx.promptCacheEpoch;
   const key = JSON.stringify([
     ctx.agentId,
     ctx.sessionKey,
     ctx.sessionId ?? null,
     binding,
     runtime.vaultId,
-    asOf,
+    epoch || asOf,
   ]);
   const pinned = pinnedIndexes.get(key);
   if (pinned !== undefined) {
     access.assertCurrent();
+    if (epoch) {
+      pinIndex(key, pinned, true);
+    }
     return pinned;
   }
   if (ctx.hookInvocation?.cacheOnly) {
@@ -125,8 +133,9 @@ export async function readMemoryIndex(
   }
   const result = await stores.recallRead(runtime.vaultId, "memoryIndex", access, { asOf });
   access.assertCurrent();
-  pinIndex(key, result.text);
-  return result.text;
+  const text = epoch ? (pinnedIndexes.get(key) ?? result.text) : result.text;
+  pinIndex(key, text, Boolean(epoch));
+  return text;
 }
 
 export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores): void {
@@ -232,11 +241,10 @@ export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores):
     "before_prompt_build",
     async (event, ctx) => {
       try {
-        const text = await readMemoryIndex(
-          stores,
-          ctx,
-          memoryIndexCutoff(event.messages, Date.now()),
-        );
+        const now = Date.now();
+        const asOf =
+          ctx.sessionId && ctx.promptCacheEpoch ? now : memoryIndexCutoff(event.messages, now);
+        const text = await readMemoryIndex(stores, ctx, asOf);
         return text ? { appendSystemContext: text } : undefined;
       } catch (error) {
         if (ctx.hookInvocation?.cacheOnly && !(error instanceof IndexNotPinnedError)) {

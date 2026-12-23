@@ -21,3 +21,28 @@ it("gives CLI prompt-build hooks the device of a user turn only", async () => {
   await expect(build({ trigger: "user" })).resolves.toBe("device-1");
   await expect(build({ trigger: "cron" })).resolves.toBeUndefined();
 });
+
+it("sets an epoch only for Claude CLI with a session entry", async () => {
+  const entry = { sessionId: "session", updatedAt: 0, lifecycleRevision: "revision" };
+  const prepare = async (provider: string, sessionEntry?: RunCliAgentParams["sessionEntry"]) => {
+    using resources = new DisposableStack();
+    const { promptBuildHookContext } = await prepareCliTurnHookContext(
+      { provider, sessionId: "session", sessionEntry } as RunCliAgentParams,
+      {
+        agentId: "main",
+        workspaceDir: "/tmp/workspace",
+        modelId: "model",
+        contextTokenBudget: 1000,
+        skip: true,
+        resources,
+      },
+    );
+    return promptBuildHookContext.promptCacheEpoch;
+  };
+  await expect(prepare("claude-cli")).resolves.toBeUndefined();
+  await expect(prepare("codex-cli", entry)).resolves.toBeUndefined();
+  await expect(prepare("claude-cli", entry)).resolves.toBe("claude-cli:revision:0");
+  await expect(prepare("claude-cli", { ...entry, lifecycleRevision: "new" })).resolves.toBe(
+    "claude-cli:new:0",
+  );
+});

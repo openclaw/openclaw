@@ -8,6 +8,7 @@ import type { MemoryAudience } from "../../plugins/memory-provider-types.js";
 import type { ProjectMemoryBudget } from "../../plugins/project-memory-budget.js";
 import { resolveAdmittedRunActiveAssertion } from "../admitted-run-context.js";
 import { buildAgentHookMemoryAudienceFields } from "../harness/hook-context.js";
+import { isClaudeCliBackendId } from "./helpers.js";
 import { cliBackendLog } from "./log.js";
 import { resolveCliMcpMemoryAudience } from "./mcp-memory-audience.js";
 import { admitCliRunParams } from "./run-admission.js";
@@ -32,6 +33,7 @@ export async function prepareCliTurnHookContext(
   },
 ) {
   const turnAudience = await resolveCliTurnMemoryAudience(run, facts);
+  const { sessionEntry } = run;
   const { requesterDeviceId, execRequestOwners } = buildAgentHookContextIdentityFields(run);
   return {
     turnAudience,
@@ -46,6 +48,13 @@ export async function prepareCliTurnHookContext(
       contextTokenBudget: facts.contextTokenBudget,
       trigger: run.trigger,
       inputProvenance: run.inputProvenance,
+      ...(sessionEntry && isClaudeCliBackendId(run.provider)
+        ? {
+            promptCacheEpoch: `claude-cli:${sessionEntry.lifecycleRevision ?? ""}:${
+              sessionEntry.compactionCount ?? 0
+            }`,
+          }
+        : {}),
       ...buildAgentHookMemoryAudienceFields(turnAudience.memoryAudience, run.sessionKey),
       ...buildAgentHookContextChannelFields(run),
       ...(requesterDeviceId ? { requesterDeviceId } : {}),

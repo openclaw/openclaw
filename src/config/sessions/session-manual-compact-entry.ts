@@ -13,6 +13,7 @@ export function projectManuallyCompactedSessionEntry(
   delete next.totalTokensFresh;
   delete next.totalTokensVersion;
   clearAllCliSessions(next);
+  next.compactionCount = (previous.compactionCount ?? 0) + 1;
   next.updatedAt = nowMs ?? Date.now();
   return next;
 }
