@@ -5,11 +5,13 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as legacy from "../config/sessions/legacy-store-inspection.js";
 import { listDirectoryTreeStrictSync } from "../infra/directory-walk.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import * as sqliteSource from "../infra/sqlite-snapshot-source.js";
 import { mockLinuxMountInfo } from "../plugins/test-helpers/linux-mountinfo.js";
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
 } from "../state/openclaw-schema-versions.js";
+import { OPENCLAW_STATE_SCHEMA_SQL } from "../state/openclaw-state-schema.js";
 import { checkRelease } from "./check-release.js";
 
 let root: string;
@@ -81,13 +83,27 @@ it.each([
   },
 );
 
-it("stops a bulk chat import across agents before switching and admits the retry", async ({
+it("checks bulk imports across agents in place without a live owner and admits the retry", async ({
   onTestFinished,
 }) => {
+  const db = openNodeSqliteDatabase(path.join(root, "state", "openclaw.sqlite"));
+  db.exec(OPENCLAW_STATE_SCHEMA_SQL);
+  db.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION}`);
+  db.close();
+  const snapshot = vi.spyOn(sqliteSource, "prepareSqliteReadOnlyLocationSync");
+  const asyncSnapshot = vi.spyOn(sqliteSource, "prepareSqliteReadOnlyLocation");
+  onTestFinished(() => {
+    snapshot.mockRestore();
+    asyncSnapshot.mockRestore();
+  });
   const dirs = ["main", "second"].map((agent) => path.join(root, "agents", agent, "sessions"));
   for (const dir of dirs) {
     await fs.mkdir(dir, { recursive: true });
     await fs.writeFile(path.join(dir, "sessions.json"), "{}");
+    const agent = path.join(dir, "..", "agent");
+    await fs.mkdir(agent, { recursive: true });
+    using store = openNodeSqliteDatabase(path.join(agent, "openclaw-agent.sqlite"));
+    store.exec(`PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION}`);
   }
   const listing = vi
     .spyOn(legacy, "listLegacySessionTranscriptFiles")
@@ -100,6 +116,8 @@ it("stops a bulk chat import across agents before switching and admits the retry
     ok: false,
     reason: expect.stringContaining("doctor --session-sqlite import --session-sqlite-all-agents"),
   });
+  expect(snapshot).not.toHaveBeenCalled();
+  expect(asyncSnapshot).not.toHaveBeenCalled();
   expect(listDirectoryTreeStrictSync(root)).toEqual(before);
   listing.mockRestore();
   expect((await checkRelease()).ok).toBe(true);

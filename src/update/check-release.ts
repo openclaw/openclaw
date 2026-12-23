@@ -27,7 +27,10 @@ import { readPluginDoctorContracts } from "../plugins/doctor-contract-registry.j
 import { getPersistedInstalledPluginIndexCacheEntry } from "../plugins/installed-plugin-index-record-state.js";
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { buildPluginRegistrySnapshotReport } from "../plugins/status-snapshot.js";
-import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
+import {
+  withArtifactPreservingStateReads,
+  withLiveStateReads,
+} from "../state/artifact-preserving-state-reads.js";
 import { isUpgradeRestorePath, preflightStateUpgrade } from "../state/state-upgrade-databases.js";
 import { resolveRuntimeServiceBuildProvenance, VERSION } from "../version.js";
 import { restoreBundledFiles } from "./bundled-files.js";
@@ -130,7 +133,7 @@ export async function checkRelease(): Promise<CheckReleaseResult> {
     });
     if (
       bulkSessionSources(candidates) &&
-      (await withArtifactPreservingStateReads(async () => {
+      (await withLiveStateReads(async () => {
         const { needsOfflineSessionImport } =
           await import("../commands/doctor-session-sqlite-targets.js");
         return needsOfflineSessionImport(config, env);
