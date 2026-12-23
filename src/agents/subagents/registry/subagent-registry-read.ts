@@ -318,6 +318,44 @@ export function readLiveSessionSubagentYieldWait(
   return hasLiveRequesterChildWait(target, "batch") ? "children" : undefined;
 }
 
+export function hasPendingArchiveDelivery({
+  sessionKey,
+  agentId,
+  storePath,
+  entry,
+  goalTarget,
+}: SessionWaitTarget): boolean {
+  if (!entry) {
+    return false;
+  }
+  for (const run of getSubagentRunsForChildSession(sessionKey, agentId)) {
+    if (
+      matchesSubagentChildSessionIdentity(run, entry) &&
+      ((run.lateExecCompletion && !run.lateExecCompletion.settled) ||
+        (owesRequesterCompletion(run) &&
+          (run.delivery?.status === "pending" || run.delivery?.status === "in_progress")))
+    ) {
+      return true;
+    }
+  }
+  return getSubagentRunsForRequesterSession(sessionKey).some(
+    (run) =>
+      run.lateExecCompletion &&
+      !run.lateExecCompletion.settled &&
+      resolveRecordedRequester(run) === agentId &&
+      run.completionRequesterSessionId === entry.sessionId &&
+      (!run.completionRequesterLifecycleRevision ||
+        run.completionRequesterLifecycleRevision === entry.lifecycleRevision) &&
+      (!run.requesterStorePath ||
+        run.requesterStorePath === storePath ||
+        (goalTarget &&
+          sessionTargetOwnersMatch(goalTarget, {
+            ...goalTarget,
+            storeScope: run.requesterStorePath,
+          }))),
+  );
+}
+
 export function hasLiveRequesterChildWait(
   { sessionKey, agentId, storePath, entry, goalTarget }: SessionWaitTarget,
   mode: "batch" | { now: number },

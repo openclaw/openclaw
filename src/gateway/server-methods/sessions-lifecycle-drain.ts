@@ -16,7 +16,11 @@ import {
   type IdleArchiveGuard,
 } from "../../config/sessions/session-idle-archive.js";
 import { resolveRestartResumeScope } from "../../config/sessions/session-restart-resume-scope.js";
-import { visitArchiveDescendants } from "../../config/sessions/session-subagent-archive.js";
+import { preparePhysicalSessionStorePath } from "../../config/sessions/session-store-path.js";
+import {
+  type createArchiveDiscovery,
+  visitArchiveDescendants,
+} from "../../config/sessions/session-subagent-archive.js";
 import {
   captureSessionTarget,
   closeSessionControllerAdmission,
@@ -29,7 +33,9 @@ import {
 } from "../../sessions/session-controller.lifecycle.js";
 import { waitForReplyOperationOwnerSettlement } from "../../sessions/session-controller.settlement.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
+import { isIncognitoSessionKey } from "../../shared/incognito-session-key.js";
 import { settlesWithin } from "../../shared/settle-within.js";
+import { listAgentDatabaseAdmissionRefusals } from "../../state/agent-database-admission.js";
 import {
   findChatAbortDrainBlocker,
   waitForChatAbortControllerRemoval,
@@ -61,6 +67,7 @@ import type { ChatAbortSessionSnapshot } from "./chat-aborted-partial.js";
 import type { GatewayRequestContext } from "./types.js";
 
 type SessionLifecycleParams = {
+  discovery?: ReturnType<typeof createArchiveDiscovery>;
   action: "archive" | "delete";
   authorize?: () => void;
   beforeCancel?: () => void | Promise<void>;
@@ -186,10 +193,31 @@ export async function prepareIdleSessionArchive(
     targets: [{ sessionKey, sessionId, lifecycleRevision: entry?.lifecycleRevision }],
     restartScope: resolveRestartResumeScope(),
   };
-  const checks = [await prepareIdleCheck(params)];
+  const memory = entry?.incognito === true || isIncognitoSessionKey(sessionKey);
+  const assertComplete = () => {
+    if (!memory && listAgentDatabaseAdmissionRefusals().length) {
+      throw new SessionLifecycleDrainError(
+        errorShape(
+          ErrorCodes.UNAVAILABLE,
+          "Cannot verify idle helpers while a session store is unavailable. Retry after recovery.",
+          { retryable: true },
+        ),
+      );
+    }
+  };
+  assertComplete();
+  const physical = memory
+    ? params.storePath
+    : await preparePhysicalSessionStorePath(
+        { agentId, sessionKey, storePath: params.storePath },
+        cfg,
+      );
+  const checks = [await prepareIdleCheck(params, physical, memory)];
   await visitArchiveDescendants({
     cfg,
     root: { agentId, sessionKey },
+    discovery: params.discovery,
+    memoryStorePath: memory ? params.storePath : undefined,
     visit: async (store, children) => {
       params.authorize?.();
       if (
@@ -213,17 +241,27 @@ export async function prepareIdleSessionArchive(
           lifecycleRevision: child.lifecycleRevision,
         });
         checks.push(
-          await prepareIdleCheck({
-            ...params,
-            sessionKey: key,
-            sessionId: child.sessionId,
-            sessionKeys: [key],
-            lifecycleIdentities: [key, child.sessionId],
-            session: {
-              ok: true,
-              value: { cfg, entry: child, agentId, storePath: store.storePath, canonicalKey: key },
+          await prepareIdleCheck(
+            {
+              ...params,
+              sessionKey: key,
+              sessionId: child.sessionId,
+              sessionKeys: [key],
+              lifecycleIdentities: [key, child.sessionId],
+              session: {
+                ok: true,
+                value: {
+                  cfg,
+                  entry: child,
+                  agentId,
+                  storePath: store.storePath,
+                  canonicalKey: key,
+                },
+              },
             },
-          }),
+            physical,
+            memory,
+          ),
         );
       }
     },
@@ -232,25 +270,37 @@ export async function prepareIdleSessionArchive(
   params.onPrepared?.();
   return {
     idleArchive: guard,
-    hasAuthoritativeWork: () => checks.some((check) => check()),
+    hasAuthoritativeWork: () => {
+      assertComplete();
+      return checks.some((check) => check());
+    },
     handoffToMutation() {},
     release() {},
   };
 }
 
-async function prepareIdleCheck(params: SessionLifecycleParams) {
+async function prepareIdleCheck(params: SessionLifecycleParams, physical: string, memory: boolean) {
   const {
     buildSubagentSessionListReadIndex,
     hasLiveRequesterChildWait,
+    hasPendingArchiveDelivery,
     getSubagentChildControllerSessionKey,
   } = await import("../../agents/subagents/registry/subagent-registry-read.js");
   const { prepareSubagentSessionListReadCache } =
     await import("../../agents/subagents/registry/subagent-registry-state.js");
   const { context, sessionId, sessionKeys, agentId, storePath } = params;
-  const [{ placement }] = await Promise.all([
-    readLifecyclePlacement(params),
-    prepareSubagentSessionListReadCache(),
-  ]);
+  const placement = memory
+    ? undefined
+    : (
+        await Promise.all([readLifecyclePlacement(params), prepareSubagentSessionListReadCache()])
+      )[0].placement;
+  const goalTarget = captureSessionTarget({
+    agentId,
+    sessionKey: params.sessionKey,
+    storeScope: storePath,
+    incarnation: sessionId,
+    physicalPaths: (locator) => [locator === storePath ? physical : locator],
+  });
   params.authorize?.();
   const blocker = resolveWorkerPlacementArchiveRestoreError({
     context,
@@ -261,25 +311,29 @@ async function prepareIdleCheck(params: SessionLifecycleParams) {
     throw new SessionLifecycleDrainError(
       errorShape(
         ErrorCodes.UNAVAILABLE,
-        `${blocker} Use Stop cloud worker after work finishes, then retry archive.`,
+        placement?.state === "active"
+          ? `${blocker} Use Stop cloud worker after work finishes, then retry archive.`
+          : `${blocker} Wait for the cloud worker transition to finish before trying again.`,
         { retryable: false },
       ),
     );
   }
   const hasHelperWork = () => {
-    const index = buildSubagentSessionListReadIndex(Date.now(), sessionKeys, undefined, agentId);
+    const index = memory
+      ? undefined
+      : buildSubagentSessionListReadIndex(Date.now(), sessionKeys, undefined, agentId);
     return sessionKeys.some((key) => {
-      const own = index.latestRunsByChildSessionKey.get(key);
+      const own = index?.latestRunsByChildSessionKey.get(key);
+      const target = {
+        agentId,
+        storePath,
+        sessionKey: key,
+        goalTarget,
+        entry: params.session?.ok ? params.session.value.entry : undefined,
+      };
       return (
-        hasLiveRequesterChildWait(
-          {
-            agentId,
-            storePath,
-            sessionKey: key,
-            entry: params.session?.ok ? params.session.value.entry : undefined,
-          },
-          { now: Date.now() },
-        ) ||
+        hasPendingArchiveDelivery(target) ||
+        hasLiveRequesterChildWait(target, { now: Date.now() }) ||
         Boolean(
           getSubagentChildControllerSessionKey(key, {
             sessionId,
@@ -289,9 +343,9 @@ async function prepareIdleCheck(params: SessionLifecycleParams) {
           }),
         ) ||
         own?.pauseReason === "sessions_yield" ||
-        index.countActiveDescendantRuns(key) > 0 ||
+        (index?.countActiveDescendantRuns(key) ?? 0) > 0 ||
         index
-          .listDescendantRunsForRequester(key)
+          ?.listDescendantRunsForRequester(key)
           .some((run) => run.pauseReason === "sessions_yield")
       );
     });
