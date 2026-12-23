@@ -75,7 +75,10 @@ const account: ResolvedIrcAccount = {
 };
 
 describe("irc setup", () => {
-  afterEach(() => vi.clearAllMocks());
+  afterEach(() => {
+    vi.clearAllMocks();
+    vi.unstubAllEnvs();
+  });
 
   it("updates top-level dm policy and allowlist", () => {
     const cfg: CoreConfig = ircConfig({});
@@ -217,23 +220,54 @@ describe("irc setup", () => {
       expected: { enabled: true, host: "irc.example.org", nick: "openclaw" },
     },
     {
-      name: "resets only the port when TLS is turned on",
+      name: "clears the password when only the environment names the host",
+      saved: { host: undefined },
+      input: { host: "irc.example.com", nick: "openclaw" },
+      expected: { enabled: true, host: "irc.example.com", nick: "openclaw" },
+    },
+    {
+      name: "selects the TLS port when TLS is turned on",
       input: { host: "irc.example.com", nick: "openclaw", tls: true },
-      expected: { ...savedConnection, port: undefined, tls: true },
+      expected: { ...savedConnection, port: 6697, tls: true },
+    },
+    {
+      name: "selects the TLS port when no TLS setting is saved",
+      saved: { tls: undefined },
+      input: { host: "irc.example.com", nick: "openclaw", tls: true },
+      expected: { ...savedConnection, port: 6697, tls: true },
+    },
+    {
+      name: "keeps a custom port when TLS was already on",
+      saved: { port: 7000, tls: true },
+      input: { host: "irc.example.com", nick: "openclaw", tls: true },
+      expected: { ...savedConnection, port: 7000, tls: true },
+    },
+    {
+      name: "uses the given port when TLS is turned on",
+      input: { host: "irc.example.com", port: "7000", nick: "openclaw", tls: true },
+      expected: { ...savedConnection, port: 7000, tls: true },
     },
     {
       name: "clears saved settings for environment configuration",
       input: { useEnv: true },
       expected: { enabled: true },
     },
-  ])("$name when an account is added again", ({ input, expected }) => {
+  ])("$name when an account is added again", ({ saved, input, expected }) => {
+    vi.stubEnv("IRC_HOST", savedConnection.host);
     expect(
       ircSetupAdapter.applyAccountConfig({
-        cfg: ircConfig(savedConnection),
+        cfg: ircConfig({ ...savedConnection, ...saved }),
         accountId: "default",
         input,
       }),
     ).toEqual(ircConfig(expected));
+  });
+
+  it("gives a named account its own TLS port over an inherited plaintext port", () => {
+    const cfg = ircConfig({ ...savedConnection, accounts: { work: { nick: "work" } } });
+    const input = { host: savedConnection.host, nick: "work", tls: true };
+    const next: CoreConfig = ircSetupAdapter.applyAccountConfig({ cfg, accountId: "work", input });
+    expect(next.channels?.irc?.accounts?.work).toEqual({ enabled: true, port: 6697, ...input });
   });
 
   it("configures host and nick via setup prompts", async () => {
