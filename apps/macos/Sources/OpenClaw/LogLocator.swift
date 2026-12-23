@@ -18,7 +18,6 @@ enum LogLocator {
         (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
     }
 
-    /// Prefer the current state's structured logs; retain launchd and pre-migration logs as fallback.
     static func bestLogFile() -> URL? {
         let stateDir = OpenClawPaths.stateDirURL
         let directories = ProcessInfo.processInfo.environment["OPENCLAW_LOG_DIR"]?.isEmpty == false
@@ -47,13 +46,11 @@ enum LogLocator {
             }
     }
 
-    /// Path to use for launchd stdout/err.
     static var launchdLogPath: String {
         self.ensureLogDirExists()
         return self.logDir.appendingPathComponent("openclaw-stdout.log").path
     }
 
-    /// Path to use for the Gateway launchd job stdout/err.
     static var launchdGatewayLogPath: String {
         self.ensureLogDirExists()
         let suffix = AppProfile.current.name.map { "-\($0)" } ?? ""
