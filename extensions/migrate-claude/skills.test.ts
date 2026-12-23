@@ -119,3 +119,13 @@ it("keeps the released name of a command when importing again", async () => {
     ].toSorted(),
   );
 });
+
+it("keeps the non-English name of a command when the other command is gone", async () => {
+  const first = await planImport({ commands: ["翻译", "总结"] });
+  for (const item of first.items) {
+    expect((await applyGeneratedSkillItem(item, first.root)).status).toBe("migrated");
+  }
+  await fs.rm(path.join(first.root, "commands", "总结.md"));
+  const again = await planImport({ commands: [], root: first.root });
+  expect(again.plan).toEqual(["commands/翻译.md -> claude-command-翻译 conflict"]);
+});

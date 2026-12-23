@@ -42,8 +42,8 @@ function importMarker(sourceLabel: string): string {
   return `<!-- Imported from Claude: ${sourceLabel} -->`;
 }
 
-async function isImportedCommand(skill: PlannedSkill): Promise<boolean> {
-  const file = await readRegularFile({ filePath: path.join(skill.target, "SKILL.md") }).catch(
+async function isImportedCommand(skill: PlannedSkill, target: string): Promise<boolean> {
+  const file = await readRegularFile({ filePath: path.join(target, "SKILL.md") }).catch(
     () => undefined,
   );
   return file?.buffer.includes(importMarker(skill.sourceLabel)) ?? false;
@@ -137,13 +137,19 @@ export async function buildSkillItems(params: {
 
   const releasedCounts = countNames(planned);
   for (const skill of planned) {
+    if (!skill.unicodeName || skill.unicodeName === skill.name) {
+      continue;
+    }
+    if (await isImportedCommand(skill, skill.target)) {
+      continue;
+    }
+    const unicodeTarget = path.join(params.targets.workspaceDir, "skills", skill.unicodeName);
     if (
-      skill.unicodeName &&
-      (releasedCounts.get(skill.name) ?? 0) > 1 &&
-      !(await isImportedCommand(skill))
+      (releasedCounts.get(skill.name) ?? 0) > 1 ||
+      (await isImportedCommand(skill, unicodeTarget))
     ) {
       skill.name = skill.unicodeName;
-      skill.target = path.join(params.targets.workspaceDir, "skills", skill.name);
+      skill.target = unicodeTarget;
     }
   }
   const counts = countNames(planned);
