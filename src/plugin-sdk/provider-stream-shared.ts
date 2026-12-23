@@ -436,12 +436,17 @@ export function resolveOpenAICompatibleEffortTiers<
             : (extraParams?.chat_template_kwargs ?? extraParams?.chatTemplateKwargs),
         )
       : undefined;
+  // A custom proxy can supply its own switch without declaring a format.
+  // Preserve that field without inventing one for ordinary native requests.
+  const topLevelSwitch =
+    format === "qwen" || (!format && typeof body?.enable_thinking === "boolean");
   const reasoning =
-    format === "together" || format === "openrouter"
+    format === "together" || format === "openrouter" || !format
       ? asOptionalObjectRecord(body?.reasoning)
       : undefined;
-  const switchValue =
-    format === "qwen" ? body?.enable_thinking : (template?.enable_thinking ?? reasoning?.enabled);
+  const switchValue = topLevelSwitch
+    ? body?.enable_thinking
+    : (template?.enable_thinking ?? reasoning?.enabled);
   const configuredSwitch = typeof switchValue === "boolean" ? switchValue : undefined;
   const admitted = (value: unknown) =>
     typeof value === "string" && efforts?.includes(value) !== false ? value : undefined;
@@ -479,10 +484,15 @@ export function resolveOpenAICompatibleEffortTiers<
     configuredThinking: body?.thinking,
     configuredSwitch,
     declared: efforts !== undefined,
+    // A hook can select an account tier outside the model's native defaults.
+    // Only generated efforts are constrained to the native tier list.
+    acceptsEdit(value: unknown) {
+      return (efforts ?? allowed).some((tier) => tier === value);
+    },
     // Reapply the switch in the format the proxy reads. A template can accept
     // the configured or encoded effort even if no native tier is available.
     applySwitch(payload: Record<string, unknown>, enabled: boolean) {
-      if (format === "qwen") {
+      if (topLevelSwitch) {
         payload.enable_thinking = enabled;
         return;
       }
@@ -501,7 +511,8 @@ export function resolveOpenAICompatibleEffortTiers<
         payload.chat_template_kwargs = updated;
       } else if (
         format === "together" ||
-        (format === "openrouter" && (configuredSwitch !== undefined || efforts?.length === 0))
+        (format === "openrouter" && efforts?.length === 0) ||
+        (reasoning && configuredSwitch !== undefined)
       ) {
         const updated: Record<string, unknown> = { ...reasoning, enabled };
         if (!enabled || !admitted(updated.effort)) {

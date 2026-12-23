@@ -75,6 +75,7 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
       override,
       configuredThinking,
       configuredSwitch,
+      acceptsEdit,
       applySwitch,
     } = resolveOpenAICompatibleEffortTiers(
       model,
@@ -169,9 +170,7 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
         turnOff ||
         configuredSwitch !== undefined ||
         (reasoningEffort !== undefined &&
-          (!effort ||
-            (reasoning_effort !== undefined &&
-              !allowed.some((tier) => tier === reasoning_effort)))),
+          (reasoning_effort === undefined ? !effort : !acceptsEdit(reasoning_effort))),
     );
   };
 }

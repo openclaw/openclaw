@@ -316,6 +316,43 @@ describe("zai provider plugin", () => {
     expect(sent).not.toHaveProperty("reasoning_effort");
   });
 
+  it.each([false, true])(
+    "keeps an undeclared proxy's switch and admitted in-place edit (direct %s)",
+    async (direct) => {
+      const model = {
+        ...createGlm47Template(),
+        id: "glm-5.2",
+        compat: { supportedReasoningEfforts: ["low", "high"] },
+      };
+      const disabled = await createStreamCapture(
+        {
+          model,
+          thinkingLevel: "off",
+          extraParams: { extra_body: { enable_thinking: false } },
+        },
+        direct,
+      );
+      expect(
+        disabled(undefined, {
+          reasoning: "off",
+          onPayload: (payload) => {
+            Object.assign(payload as object, { enable_thinking: false });
+          },
+        }),
+      ).toHaveProperty("enable_thinking", false);
+      const capture = await createStreamCapture({ model, thinkingLevel: "high" }, direct);
+      for (const effort of ["low", "max"]) {
+        const sent = capture(undefined, {
+          reasoning: "high",
+          onPayload: (payload) => {
+            Object.assign(payload as object, { reasoning_effort: effort });
+          },
+        });
+        expect(sent.reasoning_effort).toBe(effort === "low" ? "low" : "high");
+      }
+    },
+  );
+
   it("keeps older GLM models' thinking binary", async () => {
     const provider = await registerSingleProviderPlugin(plugin);
     expect(

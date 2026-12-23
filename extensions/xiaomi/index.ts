@@ -139,6 +139,7 @@ function wrapMiMoStream({
       override,
       configuredThinking,
       configuredSwitch,
+      acceptsEdit,
       applySwitch,
     } = resolveOpenAICompatibleEffortTiers(
       model,
@@ -188,7 +189,7 @@ function wrapMiMoStream({
       ({ reasoning_effort }) =>
         !enabled ||
         configuredSwitch !== undefined ||
-        (reasoning_effort !== undefined && !accepts(reasoning_effort)),
+        (reasoning_effort !== undefined && !acceptsEdit(reasoning_effort)),
     );
   };
 }
