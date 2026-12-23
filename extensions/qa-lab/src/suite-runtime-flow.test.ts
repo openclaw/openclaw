@@ -309,7 +309,7 @@ describe("qa suite runtime flow", () => {
     expect(api.env).toBe(env);
     expect(api.scenario).toBe(scenario);
     expect(api.runScenario).toBeTypeOf("function");
-    const canonicalOpus = { provider: "anthropic", model: "claude-opus-5-5" };
+    const canonicalOpus = { provider: "anthropic", model: "claude-opus-5-6" };
     const { normalizeModelRef } = api;
     expect(normalizeModelRef("anthropic/opus")).toEqual(canonicalOpus);
     expect(normalizeModelRef("AnThRoPiC/OPUS")).toEqual(canonicalOpus);
