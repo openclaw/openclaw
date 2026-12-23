@@ -8,10 +8,8 @@ import {
 } from "../state/openclaw-state-db.js";
 import { createConfigIO } from "./io.factory.js";
 import { readConfigHealthStateFromStore } from "./io.health-state.js";
-import { writeConfigFile } from "./io.js";
 import { observeConfigSnapshotSync } from "./io.observe.js";
 import { normalizeConfigIoDeps } from "./io.read-helpers.js";
-import { withTempHomeConfig } from "./test-helpers.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
@@ -30,11 +28,11 @@ const large = {
 const largeRaw = `${JSON.stringify(large, null, 2)}\n`;
 const smallRaw = '{ "gateway": { "mode": "local" } }\n';
 
-function fixture(copies: { lastGood?: string; bak?: string }) {
+function fixture(copies: { active?: string; lastGood?: string; bak?: string }) {
   const home = tempDirs.make("openclaw-config-comparison-copy-");
   const configPath = path.join(home, ".openclaw", "openclaw.json");
   fs.mkdirSync(path.dirname(configPath), { recursive: true });
-  fs.writeFileSync(configPath, smallRaw);
+  fs.writeFileSync(configPath, copies.active ?? smallRaw);
   if (copies.lastGood !== undefined) {
     fs.writeFileSync(`${configPath}.last-good`, copies.lastGood);
   }
@@ -111,17 +109,46 @@ describe("config comparison copy without recorded history", () => {
     );
   });
 
-  it("treats a smaller file from an accepted write as good", async () => {
-    await withTempHomeConfig(large, async ({ configPath }) => {
-      fs.copyFileSync(configPath, `${configPath}.last-good`);
-      await writeConfigFile({ gateway: { mode: "local" } }, { allowConfigSizeDrop: true });
-      const io = createConfigIO({ configPath });
+  it.each([
+    ["only .last-good", { active: largeRaw, lastGood: largeRaw }],
+    ["only .bak", { active: largeRaw, bak: largeRaw }],
+  ])("accepts many small writes of its own with %s", async (_name, copies) => {
+    const { configPath, deps, io, anomalies } = fixture(copies);
+    const writer = createConfigIO({ ...deps, observe: false });
+    for (const count of [60, 45, 34, 26, 20, 15, 11, 8, 5, 2]) {
+      await writer.writeConfigFile({
+        gateway: { mode: "local", trustedProxies: large.gateway.trustedProxies.slice(0, count) },
+      });
+    }
+    const raw = fs.readFileSync(configPath, "utf8");
+    expect(raw.length).toBeLessThan(largeRaw.length / 2);
+    for (let start = 0; start < 2; start += 1) {
       const snapshot = await io.readConfigFileSnapshot();
       expect(await io.readConfigShrinkNotice(snapshot)).toBeNull();
       expect(await io.promoteConfigSnapshotToLastKnownGood(snapshot)).toBe(true);
-      expect(fs.readFileSync(`${configPath}.last-good`, "utf8")).toBe(
-        fs.readFileSync(configPath, "utf8"),
-      );
-    });
+    }
+    expect(anomalies()).toEqual([]);
+    expect(fs.readFileSync(`${configPath}.last-good`, "utf8")).toBe(raw);
+  });
+
+  it("keeps the notice when a small write follows a hand-shrunk file", async () => {
+    const { configPath, deps, io } = fixture({ lastGood: largeRaw });
+    const writer = createConfigIO({ ...deps, observe: false });
+    for (const port of [19001, 19002]) {
+      await writer.writeConfigFile({ gateway: { mode: "local", port } });
+      const snapshot = await io.readConfigFileSnapshot();
+      expect(await io.readConfigShrinkNotice(snapshot)).toContain(`${configPath}.last-good`);
+      await io.promoteConfigSnapshotToLastKnownGood(snapshot);
+      expect(fs.readFileSync(`${configPath}.last-good`, "utf8")).toBe(largeRaw);
+    }
+  });
+
+  it("records nothing for a refused write", async () => {
+    const { configPath, deps } = fixture({ active: largeRaw, lastGood: largeRaw });
+    const writer = createConfigIO({ ...deps, observe: false });
+    await expect(writer.writeConfigFile({ gateway: { mode: "local" } })).rejects.toThrow();
+    expect(fs.readFileSync(configPath, "utf8")).toBe(largeRaw);
+    expect(fs.readFileSync(`${configPath}.last-good`, "utf8")).toBe(largeRaw);
+    expect(readConfigHealthStateFromStore(deps).entries?.[configPath]).toBeUndefined();
   });
 });

@@ -218,10 +218,12 @@ export async function captureConfigHealthBaselineForWrite(
     const store = captureConfigHealthStateStore(deps, configPath);
     const snapshot = await store.read();
     const entry = readConfigHealthEntry(snapshot.state, configPath);
-    return entry.lastKnownGood
+    const previousLastKnownGood =
+      entry.lastKnownGood ?? (await readConfigComparisonCopy(deps, configPath)).fingerprint;
+    return previousLastKnownGood
       ? {
           configPath,
-          previousLastKnownGood: entry.lastKnownGood,
+          previousLastKnownGood,
           previousSuspiciousSignature: entry.lastObservedSuspiciousSignature ?? null,
         }
       : null;
