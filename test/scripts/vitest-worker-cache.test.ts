@@ -218,12 +218,15 @@ it("leaves incompatible preset generations available for their original borrower
       if (other === preset) {
         continue;
       }
-      expect(await f.restore(other)).toBeUndefined();
+      const borrower = await f.cache(other);
+      expect(await borrower.restore()).toBeUndefined();
+      expect(borrower.missReason, `${preset} -> ${other}`).toBe("environment-signature");
       f.expectAbsent("dist");
     }
 
-    const restored = await f.restore(preset === "full" ? undefined : preset);
-    expect(restored).toBeDefined();
+    const borrower = await f.cache(preset === "full" ? undefined : preset);
+    const restored = await borrower.restore();
+    expect(restored, `${preset} cache miss: ${borrower.missReason}`).toBeDefined();
     expect(f.observe()).toEqual({ value: "first", generation: pathToFileURL(f.directory).href });
   }
 });
