@@ -140,6 +140,7 @@ console.log("seeded");
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const liveChildren = new Set<ChildProcess>();
+const liveFixtures = new Set<string>();
 const skillMd = (name: string) =>
   `---\nname: ${name}\ndescription: proof skill ${name}\n---\nFollow the proof.\n`;
 
@@ -226,14 +227,15 @@ type Phase = {
   syncSamples: [string, string][];
   asyncSamples: [string, string][];
 };
-const p95 = (xs: number[]) =>
+const p95 = (xs: number[]): number =>
   xs.length
-    ? [...xs].sort((a, b) => a - b)[Math.min(xs.length - 1, Math.ceil(0.95 * xs.length) - 1)]
+    ? ([...xs].sort((a, b) => a - b)[Math.min(xs.length - 1, Math.ceil(0.95 * xs.length) - 1)] ?? 0)
     : 0;
 
 async function runOnce(rev: "base" | "head", port: number, workDir: string) {
   const repo = rev === "head" ? HEAD : BASE;
   const fx = makeFixture();
+  liveFixtures.add(fx.home);
   const loadBefore = os.loadavg();
   const env = {
     ...process.env,
@@ -269,8 +271,8 @@ async function runOnce(rev: "base" | "head", port: number, workDir: string) {
   liveChildren.add(host);
   host.once("exit", () => liveChildren.delete(host));
   let hostLog = "";
-  host.stdout.on("data", (d) => (hostLog += d));
-  host.stderr.on("data", (d) => (hostLog += d));
+  host.stdout?.on("data", (d) => (hostLog += d));
+  host.stderr?.on("data", (d) => (hostLog += d));
   const ipcWait = (type: string, timeoutMs = 420_000) =>
     new Promise<any>((resolve, reject) => {
       const to = setTimeout(
@@ -369,6 +371,8 @@ async function runOnce(rev: "base" | "head", port: number, workDir: string) {
       new Promise((r) => host.once("exit", r)),
       sleep(15_000).then(() => host.kill("SIGKILL")),
     ]);
+    fs.rmSync(fx.home, { recursive: true, force: true });
+    liveFixtures.delete(fx.home);
   }
   const redact = (s: string) => s.split(fx.home).join("$TMPHOME").split(repo).join("$REPO");
   for (const p of Object.values(phases)) {
@@ -396,7 +400,6 @@ async function runOnce(rev: "base" | "head", port: number, workDir: string) {
       names: startupRepeat,
     },
   };
-  fs.rmSync(fx.home, { recursive: true, force: true });
   return result;
 }
 
@@ -422,6 +425,9 @@ try {
 const revertOnSignal = () => {
   for (const child of liveChildren) {
     child.kill("SIGKILL");
+  }
+  for (const home of liveFixtures) {
+    fs.rmSync(home, { recursive: true, force: true });
   }
   revertHooks.forEach((revert) => revert());
   process.exit(130);
@@ -471,8 +477,8 @@ try {
     console.log(
       `${rev} run done in ${((Date.now() - t0) / 1000).toFixed(1)}s ` +
         `catalog=${r.catalog.startupRepeatCount} ` +
-        `coldSync=${r.phases["cold.chat.startup"].syncSkill} coldAsync=${r.phases["cold.chat.startup"].asyncSkill} ` +
-        `moveSync=${r.phases["move.chat.startup"].syncSkill} moveAsync=${r.phases["move.chat.startup"].asyncSkill} ` +
+        `coldSync=${r.phases["cold.chat.startup"]?.syncSkill} coldAsync=${r.phases["cold.chat.startup"]?.asyncSkill} ` +
+        `moveSync=${r.phases["move.chat.startup"]?.syncSkill} moveAsync=${r.phases["move.chat.startup"]?.asyncSkill} ` +
         `moveAttempts=${r.moveAttempts}`,
     );
   }
