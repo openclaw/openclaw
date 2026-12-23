@@ -39,9 +39,13 @@ describe("central candidate planner profile selection", () => {
         model: row,
         agentRuntime: "openclaw",
         preparedModelProfile: result.preparedModelProfile,
-        admittedLevel: result.thinkLevel,
       };
       expect(resolveAttemptThinkLevel(prepareThinkingAttemptFixture(input))).toBe("max");
+      expect(
+        resolveAttemptThinkLevel(
+          prepareThinkingAttemptFixture({ ...input, admittedLevel: result.thinkLevel }),
+        ),
+      ).toBe("max");
       expect(
         resolveAttemptThinkLevel(prepareThinkingAttemptFixture({ ...input, requested: "low" })),
       ).toBe("low");
