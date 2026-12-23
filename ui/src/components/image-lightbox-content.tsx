@@ -337,9 +337,6 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
     if (!host.isConnected || disposed || !crossfade.isCurrent(frame)) {
       return;
     }
-    if (changed && filePreview() && !host.matches(":focus-within")) {
-      initialFocus()?.focus({ preventScroll: true });
-    }
     if (changed && props.mediaKind !== "video") {
       crossfade.show(frame, slide(), motionQuery?.matches);
       animateSlide(0);
@@ -505,6 +502,14 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
       }
       gallery.connectPlayer(video());
       const item = gallery.peek().current;
+      if (
+        items?.filePreview &&
+        previous?.selected.current &&
+        previous.selected.current !== item &&
+        !host.querySelector(":focus")
+      ) {
+        initialFocus()?.focus({ preventScroll: true });
+      }
       const source = item?.connectVideo ? (video()?.getAttribute("src") ?? "") : (item?.src ?? src);
       if (selectionChanged || displayedSource !== source) {
         displayedSource = source;
