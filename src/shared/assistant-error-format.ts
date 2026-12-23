@@ -258,6 +258,12 @@ export function isGenericProviderInternalError(raw: string): boolean {
   );
 }
 
+// The transport appends timing after a complete body. Leave the original
+// diagnostic intact for retry scheduling and parse just the JSON here.
+function stripRetryTiming(candidate: string): string {
+  return candidate.replace(/; Retry-After: (?:\d+(?:\.\d+)?(?:e[+-]?\d+)?|Infinity) seconds$/i, "");
+}
+
 export function readPrimaryApiErrorCode(raw?: string): string | undefined {
   if (!raw) {
     return undefined;
@@ -266,11 +272,7 @@ export function readPrimaryApiErrorCode(raw?: string): string | undefined {
   if (response && response.code !== 400) {
     return undefined;
   }
-  const candidate = response?.rest ?? raw.trim();
-  const body = candidate.replace(
-    /; Retry-After: (?:\d+(?:\.\d+)?(?:e[+-]?\d+)?|Infinity) seconds$/i,
-    "",
-  );
+  const body = stripRetryTiming(response?.rest ?? raw.trim());
   if (!body.startsWith("{") || !body.endsWith("}")) {
     return undefined;
   }
@@ -289,7 +291,7 @@ export function parseApiErrorInfo(raw?: string) {
   }
 
   const httpPrefix = extractLeadingHttpStatus(trimmed);
-  const payload = parseApiErrorPayload(httpPrefix?.rest ?? trimmed);
+  const payload = parseApiErrorPayload(stripRetryTiming(httpPrefix?.rest ?? trimmed));
   return payload ? apiErrorInfo(payload, httpPrefix?.code) : null;
 }
 

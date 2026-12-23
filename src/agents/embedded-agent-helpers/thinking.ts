@@ -1,9 +1,14 @@
-import { resolveOpenAIThinkingApi } from "@openclaw/model-catalog-core/model-catalog-types";
+import { clampThinkingLevel } from "@openclaw/ai/internal/runtime";
+import {
+  ownsThinkingProfile,
+  resolveOpenAIThinkingApi,
+} from "@openclaw/model-catalog-core/model-catalog-types";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { resolveAgentReasoningOption } from "../../../packages/agent-core/src/reasoning.js";
 import { normalizeOpenAIReasoningEffort } from "../../../packages/ai/src/providers/openai-reasoning-effort.js";
 import { resolveOpenAIRequestReasoning } from "../../../packages/ai/src/providers/openai-request-reasoning.js";
 import { prepareOpenAICompletionsReasoning } from "../../../packages/ai/src/transports/openai-completions-params.js";
+import { toThinkingCatalogEntry } from "../../auto-reply/thinking.js";
 import {
   ALL_THINKING_LEVELS,
   THINKING_LEVEL_RANKS,
@@ -11,6 +16,7 @@ import {
   normalizeThinkLevel,
   type ThinkLevel,
 } from "../../auto-reply/thinking.shared.js";
+import type { Model } from "../../llm/types.js";
 import { parseApiErrorInfo } from "../../shared/assistant-error-format.js";
 import { mapThinkingLevel } from "../embedded-agent-runner/utils.js";
 import { isReasoningConstraintErrorMessage } from "../failover/context-overflow-tables.js";
@@ -20,7 +26,7 @@ export function pickFallbackThinkingLevel(params: {
   message?: string;
   responseApi?: string;
   thinkingExplicit?: boolean;
-  model?: Parameters<typeof resolveOpenAIRequestReasoning>[0];
+  model?: Model;
   attempted: Set<ThinkLevel>;
   retryOnLevel?: ThinkLevel;
   canRetry?: (level: ThinkLevel) => boolean;
@@ -62,13 +68,20 @@ export function pickFallbackThinkingLevel(params: {
   const completions = model && prepareOpenAICompletionsReasoning(model, params.thinkingExplicit);
   const switchOnly = completions?.switchOnly;
   const binary = switchOnly === "always";
+  // A catalog-owned menu can list levels outside the session's supported
+  // range. Plugins with their own menu still receive the original selection.
+  const sessionOwned = model && ownsThinkingProfile(toThinkingCatalogEntry(model).compat);
   const wireEffort = (level: ThinkLevel) => {
     if (!model || !isProviderThinkLevel(level)) {
       return level;
     }
     // Agent Core can replace off with an enabled option before the transport
     // applies the model's own mapping. Retry comparisons need both steps.
-    const option = resolveAgentReasoningOption(model, mapThinkingLevel(level));
+    const requested = mapThinkingLevel(level);
+    const option = resolveAgentReasoningOption(
+      model,
+      sessionOwned ? clampThinkingLevel(model, requested) : requested,
+    );
     const { effort, thinkingEnabled } = resolveOpenAIRequestReasoning(model, option);
     if (!thinkingEnabled) {
       // Omission, "off" and "none" are three different scalar requests.

@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { prepareThinkingPolicy } from "../../auto-reply/thinking.js";
+import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
 import { pickFallbackThinkingLevel } from "./thinking.js";
+
+const example = makeProviderModelFixture<"openai-completions">({
+  provider: "example",
+  api: "openai-completions",
+  id: "example",
+  baseUrl: "https://example.invalid/v1",
+  reasoning: true,
+});
 
 describe("pickFallbackThinkingLevel", () => {
   it.each([
@@ -8,7 +17,7 @@ describe("pickFallbackThinkingLevel", () => {
     ["glm-5.2", undefined],
     ["glm-5.3", undefined],
   ] as const)("uses the active %s offer for an on-only retry", (id, expected) => {
-    const model = { provider: "zai", api: "openai-completions", id, reasoning: true };
+    const model = { ...example, provider: "zai", id };
     const policy = prepareThinkingPolicy({
       provider: model.provider,
       model: id,
@@ -77,21 +86,26 @@ describe("pickFallbackThinkingLevel", () => {
     expect(pick("service_tier")).toBeUndefined();
   });
 
-  it("takes the rejected parameter and alternatives from the same proxy attempt", () => {
-    const rejection = (param: string, value: string) => ({
-      details: { error: { param, message: `Unsupported value. Supported values are: ${value}.` } },
-    });
-    const pick = (first: string, last: string) => {
-      const attempts = [rejection(first, "high"), rejection(last, "low")];
-      const error = { message: "All target providers failed.", attempts };
-      return pickFallbackThinkingLevel({
-        message: `400 ${JSON.stringify({ error })}`,
-        attempted: new Set(["high"]),
+  it.each(["", "; Retry-After: 7 seconds"])(
+    "takes both fields from the final proxy attempt with suffix %j",
+    (suffix) => {
+      const rejection = (param: string, value: string) => ({
+        details: {
+          error: { param, message: `Unsupported value. Supported values are: ${value}.` },
+        },
       });
-    };
-    expect(pick("reasoning_effort", "service_tier")).toBeUndefined();
-    expect(pick("service_tier", "reasoning_effort")).toBe("low");
-  });
+      const pick = (first: string, last: string) => {
+        const attempts = [rejection(first, "high"), rejection(last, "low")];
+        const error = { message: "All target providers failed.", attempts };
+        return pickFallbackThinkingLevel({
+          message: `400 ${JSON.stringify({ error })}${suffix}`,
+          attempted: new Set(["high"]),
+        });
+      };
+      expect(pick("reasoning_effort", "service_tier")).toBeUndefined();
+      expect(pick("service_tier", "reasoning_effort")).toBe("low");
+    },
+  );
 
   it.each([
     ["off", "high"],
@@ -103,10 +117,7 @@ describe("pickFallbackThinkingLevel", () => {
         pickFallbackThinkingLevel({
           message: `Unsupported reasoning_effort. Supported values are: ${value}.`,
           model: {
-            api: "openai-completions",
-            id: "example",
-            provider: "example",
-            reasoning: true,
+            ...example,
             thinkingLevelMap: { off: "low", low: "high" },
             compat: { supportedReasoningEfforts: ["low", "high"] },
           },
@@ -120,10 +131,8 @@ describe("pickFallbackThinkingLevel", () => {
 
   it("matches an ordinary alternative to its permitted provider alias only once", () => {
     const model = {
-      api: "openai-completions",
+      ...example,
       id: "test-model",
-      provider: "example",
-      reasoning: true,
       thinkingLevelMap: { minimal: "on", low: "on" },
     } as const;
     const pick = (attempted: Set<"low" | "high">) =>
@@ -137,16 +146,46 @@ describe("pickFallbackThinkingLevel", () => {
     expect(pick(new Set(["low"]))).toBeUndefined();
   });
 
+  it.each(["openai-responses", "openai-completions"])(
+    "compares a catalog effort after the %s session clamp",
+    (api) => {
+      const compat = {
+        thinkingLevels: ["low", "high", "xhigh", "max"],
+        supportedReasoningEfforts: ["low", "tier2"],
+        reasoningEffortMap: { high: "tier2" },
+      };
+      const model = { ...example, api, compat };
+      const policy = prepareThinkingPolicy({
+        provider: model.provider,
+        model: model.id,
+        catalog: [model],
+        agentRuntime: "openclaw",
+      });
+      for (const level of ["max", "xhigh", "high", "low"] as const) {
+        expect(policy.supports(level)).toBe(true);
+        const pick = (value: string) =>
+          pickFallbackThinkingLevel({
+            model,
+            message: `Unsupported reasoning_effort. Supported values are: ${value}.`,
+            attempted: new Set([level]),
+            canRetry: policy.canRetry,
+          });
+        expect(pick("low")).toBe(level === "low" ? undefined : "low");
+        expect(pick("tier2")).toBe(level === "low" ? "high" : undefined);
+      }
+    },
+  );
+
   it("compares native Chat Completions attempts after the final effort projection", () => {
     const pick = (baseUrl: string, api = "openai-completions") =>
       pickFallbackThinkingLevel({
         message: "Reasoning is mandatory for this endpoint. Supported values are: xhigh.",
         model: {
+          ...example,
           api,
           id: "gpt-6.2-astra",
           provider: "openai",
           baseUrl,
-          reasoning: true,
           compat: { supportedReasoningEfforts: ["xhigh", "max"] },
         },
         attempted: new Set(["max"]),
@@ -211,10 +250,8 @@ describe("pickFallbackThinkingLevel", () => {
         expect(
           pickFallbackThinkingLevel({
             model: {
-              api: "openai-completions",
-              provider: "example",
+              ...example,
               id: "mapped",
-              reasoning: true,
               thinkingLevelMap: { off },
             },
             message: "400 think value is not supported",
@@ -231,10 +268,8 @@ describe("pickFallbackThinkingLevel", () => {
       const pick = (attempted: "off" | "high", mandatory = false) =>
         pickFallbackThinkingLevel({
           model: {
-            api: "openai-completions",
-            provider: "example",
+            ...example,
             id: "binary",
-            reasoning: true,
             compat: { thinkingFormat: "qwen" },
           },
           message: `${mandatory ? "Reasoning is mandatory for this endpoint" : "Unsupported reasoning_effort"}. Supported values are: ${value}.`,
@@ -262,23 +297,25 @@ describe("pickFallbackThinkingLevel", () => {
         supportedReasoningEfforts: ["low"],
       },
     ],
-  ] as const)("retries a %s switch only once with %j", (provider, compat) => {
-    const pick = (level: "low" | "off") =>
-      pickFallbackThinkingLevel({
-        message: "Unsupported reasoning_effort. Supported values are: on.",
-        model: {
-          provider,
-          api: "openai-completions",
-          id: "binary",
-          reasoning: true,
-          compat,
-        },
-        attempted: new Set([level]),
-        canRetry: (candidate) => candidate === "low" || candidate === "off",
-      });
-    expect(pick("off")).toBe("low");
-    expect(pick("low")).toBeUndefined();
-  });
+  ] satisfies [string, NonNullable<typeof example.compat>][])(
+    "retries a %s switch only once with %j",
+    (provider, compat) => {
+      const pick = (level: "low" | "off") =>
+        pickFallbackThinkingLevel({
+          message: "Unsupported reasoning_effort. Supported values are: on.",
+          model: {
+            ...example,
+            provider,
+            id: "binary",
+            compat,
+          },
+          attempted: new Set([level]),
+          canRetry: (candidate) => candidate === "low" || candidate === "off",
+        });
+      expect(pick("off")).toBe("low");
+      expect(pick("low")).toBeUndefined();
+    },
+  );
 
   it.each([false, true])(
     "uses an eligible switch when low is absent (mandatory %s)",
@@ -289,10 +326,8 @@ describe("pickFallbackThinkingLevel", () => {
       expect(
         pickFallbackThinkingLevel({
           model: {
-            api: "openai-completions",
+            ...example,
             id: "binary",
-            provider: "example",
-            reasoning: true,
             compat: { thinkingFormat: "qwen" },
           },
           message: message + ". Supported values are: low.",
@@ -307,10 +342,9 @@ describe("pickFallbackThinkingLevel", () => {
     expect(
       pickFallbackThinkingLevel({
         model: {
+          ...example,
           api: "openai-responses",
           id: "custom",
-          provider: "example",
-          reasoning: true,
           thinkingLevelMap: { low: "none" },
         },
         message: "Unsupported reasoning_effort. Supported values are: none.",
@@ -324,10 +358,8 @@ describe("pickFallbackThinkingLevel", () => {
     expect(
       pickFallbackThinkingLevel({
         model: {
+          ...example,
           api: "openai-responses",
-          id: "example",
-          provider: "example",
-          reasoning: true,
           compat: { supportedReasoningEfforts: ["none", "high"] },
         },
         message: "Unsupported reasoning_effort. Supported values are: off.",
@@ -345,10 +377,8 @@ describe("pickFallbackThinkingLevel", () => {
     expect(
       pickFallbackThinkingLevel({
         model: {
-          api: "openai-completions",
-          provider: "example",
+          ...example,
           id: "scalar",
-          reasoning: true,
           thinkingLevelMap: { minimal },
           compat: { supportedReasoningEfforts: [minimal, "high", "xhigh"] },
         },
@@ -361,10 +391,9 @@ describe("pickFallbackThinkingLevel", () => {
 
   it("keeps together scalar effort names distinct from switch aliases", () => {
     const model = {
-      api: "openai-completions",
+      ...example,
       provider: "together",
       id: "scalar",
-      reasoning: true,
       compat: { thinkingFormat: "together", supportsReasoningEffort: true },
     } as const;
     const pick = (value: string) =>
@@ -388,10 +417,8 @@ describe("pickFallbackThinkingLevel", () => {
       expect(
         pickFallbackThinkingLevel({
           model: {
-            api: "openai-completions",
+            ...example,
             id: "custom",
-            provider: "example",
-            reasoning: true,
             thinkingLevelMap: { low, off: "none" },
             compat: {
               thinkingFormat,
@@ -414,10 +441,8 @@ describe("pickFallbackThinkingLevel", () => {
           const supportedReasoningEfforts = included ? [offered, "low"] : ["low"];
           const result = pickFallbackThinkingLevel({
             model: {
-              api: "openai-completions",
-              provider: "example",
+              ...example,
               id: "scalar",
-              reasoning: true,
               thinkingLevelMap: { low: first, off: offered },
               compat: { supportedReasoningEfforts },
             },
@@ -436,10 +461,8 @@ describe("pickFallbackThinkingLevel", () => {
     (thinkingExplicit) => {
       const result = pickFallbackThinkingLevel({
         model: {
-          api: "openai-completions",
-          provider: "example",
+          ...example,
           id: "template",
-          reasoning: true,
           thinkingLevelMap: { high: "tier2", low: "tier1" },
           compat: {
             thinkingFormat: "qwen-chat-template",
@@ -457,10 +480,8 @@ describe("pickFallbackThinkingLevel", () => {
 
   it("matches a mandatory effort against the endpoint's request mapping", () => {
     const model = {
-      api: "openai-completions",
+      ...example,
       id: "test-model",
-      provider: "example",
-      reasoning: true,
       thinkingLevelMap: { minimal: "ProviderLow" },
     } as const;
     const message =
@@ -488,10 +509,8 @@ describe("pickFallbackThinkingLevel", () => {
 
   it("ranks mandatory retries by wire effort and skips a previously sent alias", () => {
     const model = {
-      api: "openai-completions",
+      ...example,
       id: "test-model",
-      provider: "example",
-      reasoning: true,
       thinkingLevelMap: { minimal: "high", low: "low" },
     } as const;
     const message =
@@ -513,10 +532,8 @@ describe("pickFallbackThinkingLevel", () => {
     "matches the provider identifier %s without parsing it as a chat command",
     (minimal, values, expected) => {
       const model = {
-        api: "openai-completions",
+        ...example,
         id: "test-model",
-        provider: "example",
-        reasoning: true,
         thinkingLevelMap: { minimal },
       } as const;
       expect(
@@ -531,10 +548,8 @@ describe("pickFallbackThinkingLevel", () => {
 
   it("keeps punctuation within a quoted provider effort", () => {
     const model = {
-      api: "openai-completions",
+      ...example,
       id: "test-model",
-      provider: "example",
-      reasoning: true,
       thinkingLevelMap: { minimal: "provider.low" },
     } as const;
     expect(
