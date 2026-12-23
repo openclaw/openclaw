@@ -55,8 +55,12 @@ vi.mock("../channels/plugins/index.js", () => ({
   getLoadedChannelPlugin: getChannelPlugin,
 }));
 
-vi.mock("../acp/runtime/availability.js", () => ({ isAcpRuntimeSpawnAvailable: () => true }));
-vi.mock("../agents/subagents/spawn/acp-spawn.js", () => ({
+vi.mock("../acp/runtime/availability.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../acp/runtime/availability.js")>()),
+  isAcpRuntimeSpawnAvailable: () => true,
+}));
+vi.mock("../agents/subagents/spawn/acp-spawn.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/subagents/spawn/acp-spawn.js")>()),
   spawnAcpDirect: async () => ({ status: "accepted" }),
 }));
 
