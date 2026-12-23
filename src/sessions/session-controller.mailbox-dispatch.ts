@@ -115,7 +115,12 @@ function selectNextInTurnOrder(
     !(mailbox.owner.followupBarrier && resolveInputTurnKind(input) === "queued_followup") &&
     (input.ready ||
       input.task ||
-      (input.source && input.payload !== "unbound" && mailbox.dispatchEnabled && mailbox.dispatch));
+      // A pending restart holds queued inputs back, but not live ones.
+      (input.source &&
+        input.payload !== "unbound" &&
+        mailbox.dispatchEnabled &&
+        mailbox.dispatch &&
+        !isGatewayRestartDraining()));
   const head = eligible[0];
   let index = eligible.findIndex((input) => input.fromPerson);
   const person = eligible[index];
@@ -123,14 +128,7 @@ function selectNextInTurnOrder(
   const unknownBefore = eligible
     .slice(0, index)
     .some((input) => input.phase === "preparing" && input.fromPerson === undefined);
-  if (
-    head?.phase !== "waiting" ||
-    !person ||
-    !canStart(person) ||
-    unknownBefore ||
-    // A restart holds the head back; nobody passes it into a turn that would be stopped.
-    isGatewayRestartDraining()
-  ) {
+  if (head?.phase !== "waiting" || !person || !canStart(person) || unknownBefore) {
     return head;
   }
   if (mailbox.personStreak >= 5) {

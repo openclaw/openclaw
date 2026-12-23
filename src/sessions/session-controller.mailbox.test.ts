@@ -516,31 +516,46 @@ describe("controller mailbox scheduling", () => {
       expect(order).toEqual(["person 1", "person 2", "person 3", "person 4", "person 5", "result"]);
     });
 
-    it("leaves everything waiting while a restart begins and picks again if it is called off", async () => {
-      const active = activeOperation("running-turn");
-      const order: string[] = [];
-      const result = source("result");
-      const dispatch = async (run: typeof result) => {
-        order.push(run.prompt);
-      };
-      const settings = { mode: "followup" as const, debounceMs: 0 };
-      expect(enqueueFollowupRun(key, result, settings, "none", dispatch)).toBe(true);
-      ownedInputs.push(result.controllerInput!);
-      const person = queueTask(order, "person");
-      const restart = beginGatewayRestartSignalAdmission();
-      assert(restart);
-      try {
-        active.complete();
-        await new Promise((resolve) => {
-          setImmediate(resolve);
-        });
-        expect(order).toEqual([]);
-      } finally {
-        restart.rollback();
-      }
-      await vi.waitFor(() => expect(order).toEqual(["person", "result"]));
-      await person.done;
-    });
+    it.each(["result", "person"])(
+      "holds a queued %s but not a live turn while a restart is pending",
+      async (held) => {
+        const active = activeOperation("running-turn");
+        const order: string[] = [];
+        const queued = source(held);
+        const settings = { mode: "followup" as const, debounceMs: 0 };
+        const dispatch = async (run: typeof queued) => {
+          order.push(run.prompt);
+        };
+        const queueHeld = () => {
+          expect(enqueueFollowupRun(key, queued, settings, "none", dispatch)).toBe(true);
+          const input = queued.controllerInput!;
+          input.fromPerson = held === "person";
+          ownedInputs.push(input);
+        };
+        // The live turn is behind a queued result, or ahead of a queued message from a person.
+        if (held === "result") {
+          queueHeld();
+        }
+        const live = queueTask(order, held === "result" ? "person live" : "result live");
+        if (held === "person") {
+          queueHeld();
+        }
+        const restart = beginGatewayRestartSignalAdmission();
+        assert(restart);
+        try {
+          active.complete();
+          await live.done;
+          await new Promise((resolve) => {
+            setImmediate(resolve);
+          });
+          expect(order).toEqual([held === "result" ? "person live" : "result live"]);
+        } finally {
+          restart.rollback();
+        }
+        await vi.waitFor(() => expect(order.at(-1)).toBe(held));
+        expect(order).toHaveLength(2);
+      },
+    );
   });
 
   it("keeps participating inputs separate from owner collect batches and steering", async () => {
