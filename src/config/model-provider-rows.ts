@@ -36,7 +36,7 @@ export function recordDefaultedInput(row: Pick<ModelDefinitionConfig, "input">):
   }
 }
 
-export function copyDefaultedInput(source: object, target: object): void {
+function copyDefaultedInput(source: object, target: object): void {
   const defaulted = defaultedInputValues.get(source);
   if (defaulted) {
     defaultedInputValues.set(target, defaulted);
