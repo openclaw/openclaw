@@ -478,6 +478,29 @@ function loadBundleMcpConfig(params: {
     ) as BundleMcpRuntimeConfig;
   }
 
+  if (params.bundleFormat === "cursor") {
+    const rootMcpPath = path.resolve(params.rootDir, "mcp.json");
+    if (
+      pluginCacheExistsSync(rootMcpPath) &&
+      !filePaths.some((relativePath) => path.resolve(params.rootDir, relativePath) === rootMcpPath)
+    ) {
+      const fallback = loadBundleFileBackedMcpConfig({
+        pluginId: params.pluginId,
+        rootDir: params.rootDir,
+        relativePath: "mcp.json",
+        bundleFormat: params.bundleFormat,
+      });
+      diagnostics.push(...fallback.diagnostics);
+      for (const [serverName, server] of Object.entries(fallback.config.mcpServers)) {
+        if (!Object.hasOwn(merged.mcpServers, serverName)) {
+          merged.mcpServers[serverName] = server;
+          merged.prepareDataDirsByServer[serverName] =
+            fallback.config.prepareDataDirsByServer[serverName] ?? null;
+        }
+      }
+    }
+  }
+
   return { config: merged, diagnostics };
 }
 

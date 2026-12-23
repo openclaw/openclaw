@@ -357,6 +357,7 @@ it.each<[string, string, object, Record<string, object>]>([
   ["Claude manifest", ".claude-plugin/plugin.json", bundleMcpServers, {}],
   ["Codex .mcp.json", ".codex-plugin/plugin.json", {}, { ".mcp.json": bundleMcpServers }],
   ["Cursor .mcp.json", ".cursor-plugin/plugin.json", {}, { ".mcp.json": bundleMcpServers }],
+  ["Cursor mcp.json", ".cursor-plugin/plugin.json", {}, { "mcp.json": bundleMcpServers }],
 ])(
   "requires fresh review when a bundle update adds an MCP server in %s",
   async (_label, manifestPath, manifestFields, files) => {

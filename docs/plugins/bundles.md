@@ -347,9 +347,10 @@ OpenClaw registers bundle MCP tools with provider-safe names in the form
   <Accordion title="Cursor bundles">
     Markers: `.cursor-plugin/plugin.json`
 
-    Optional content: `skills/`, `commands/`, `.cursor/commands/`, `.cursor/agents/`, `.cursor/rules/`, `.cursor/hooks.json`, `.mcp.json`
+    Optional content: `skills/`, `commands/`, `.cursor/commands/`, `.cursor/agents/`, `.cursor/rules/`, `.cursor/hooks.json`, `mcp.json`, `.mcp.json`
 
     - Markdown files in `commands/` and `.cursor/commands/` appear as slash commands
+    - Root `mcp.json` is loaded alongside `.mcp.json`; `.mcp.json` and manifest `mcpServers` entries take precedence when both define the same server
     - `.cursor/rules/`, `.cursor/agents/`, and `.cursor/hooks.json` are detect-only
 
   </Accordion>

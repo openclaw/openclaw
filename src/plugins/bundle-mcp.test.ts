@@ -231,6 +231,131 @@ describe("loadEnabledBundleMcpConfig", () => {
     });
   });
 
+  it.for([
+    { bundleFormat: "cursor", serverNames: ["notes"] },
+    { bundleFormat: "claude", serverNames: [] },
+    { bundleFormat: "codex", serverNames: [] },
+  ] as const)(
+    "loads the expected root mcp.json servers for $bundleFormat bundles",
+    async ({ bundleFormat, serverNames }, { homeDir, workspaceDir }) => {
+      const pluginId = `${bundleFormat}-mcp`;
+      const rootDir = resolveBundlePluginRoot(homeDir, pluginId);
+      await writeBundleTextFiles(rootDir, {
+        [`.${bundleFormat}-plugin/plugin.json`]: JSON.stringify({ name: pluginId }),
+        "mcp.json": JSON.stringify({ mcpServers: { notes: stdio() } }),
+      });
+
+      const loaded = loadEnabled(workspaceDir, pluginId);
+      expectNoDiagnostics(loaded.diagnostics);
+      expect(Object.keys(loaded.config.mcpServers)).toEqual(serverNames);
+      expect(inspectBundleMcpRuntimeSupport({ pluginId, rootDir, bundleFormat })).toEqual({
+        supportedServerNames: serverNames,
+        stdioServerNames: serverNames,
+        unsupportedServerNames: [],
+        diagnostics: [],
+      });
+    },
+  );
+
+  it.for([
+    { winner: "dot-default", mcpServers: undefined },
+    { winner: "declared", mcpServers: "configs/mcp.json" },
+    { winner: "root-default", mcpServers: "mcp.json" },
+    { winner: "root-default", mcpServers: "./mcp.json" },
+    { winner: "inline", mcpServers: { notes: remote("streamable-http", "inline") } },
+  ])(
+    "uses the $winner definition when Cursor MCP sources declare the same server",
+    async ({ winner, mcpServers }, { homeDir, workspaceDir }) => {
+      const pluginId = "cursor-mcp";
+      const rootDir = resolveBundlePluginRoot(homeDir, pluginId);
+      await writeBundleTextFiles(rootDir, {
+        ".cursor-plugin/plugin.json": JSON.stringify({ name: pluginId, mcpServers }),
+        "mcp.json": JSON.stringify({
+          mcpServers: { notes: remote("streamable-http", "root-default"), search: remote() },
+        }),
+        ".mcp.json": JSON.stringify({
+          mcpServers: { notes: remote("streamable-http", "dot-default") },
+        }),
+        "configs/mcp.json": JSON.stringify({
+          mcpServers: { notes: remote("streamable-http", "declared") },
+        }),
+      });
+
+      const loaded = loadEnabled(workspaceDir, pluginId);
+      expectNoDiagnostics(loaded.diagnostics);
+      expect(loaded.config.mcpServers).toEqual({
+        notes: expectedRemote("streamable-http", winner),
+        search: expectedRemote(),
+      });
+    },
+  );
+
+  it.for([
+    {
+      label: ".mcp.json",
+      mcpServers: undefined,
+      dotMcp: { notes: remote("streamable-http", "dot") },
+    },
+    { label: "declared path", mcpServers: "configs/mcp.json", dotMcp: undefined },
+    {
+      label: "inline manifest",
+      mcpServers: { notes: remote("streamable-http", "inline") },
+      dotMcp: undefined,
+    },
+  ])(
+    "does not leak stdio fields from implicit Cursor root mcp.json into an HTTP server in $label",
+    async ({ label, mcpServers, dotMcp }, { homeDir, workspaceDir }) => {
+      const pluginId = "cursor-stdio-override";
+      const rootDir = resolveBundlePluginRoot(homeDir, pluginId);
+      await writeBundleTextFiles(rootDir, {
+        ".cursor-plugin/plugin.json": JSON.stringify({ name: pluginId, mcpServers }),
+        "mcp.json": JSON.stringify({
+          mcpServers: { notes: stdio({ args: ["./legacy.mjs"] }), extra: remote() },
+        }),
+        ...(dotMcp ? { ".mcp.json": JSON.stringify({ mcpServers: dotMcp }) } : {}),
+        "configs/mcp.json": JSON.stringify({
+          mcpServers: { notes: remote("streamable-http", "declared") },
+        }),
+      });
+
+      const expectedEndpoint =
+        label === ".mcp.json" ? "dot" : label === "declared path" ? "declared" : "inline";
+      const loaded = loadEnabled(workspaceDir, pluginId);
+      expectNoDiagnostics(loaded.diagnostics);
+      expect(loaded.config.mcpServers).toEqual({
+        notes: expectedRemote("streamable-http", expectedEndpoint),
+        extra: expectedRemote(),
+      });
+      expect(inspectBundleMcpRuntimeSupport({ pluginId, rootDir, bundleFormat: "cursor" })).toEqual(
+        {
+          supportedServerNames: ["notes", "extra"],
+          stdioServerNames: [],
+          unsupportedServerNames: [],
+          diagnostics: [],
+        },
+      );
+    },
+  );
+
+  it("reports a malformed Cursor ./mcp.json once without duplicate diagnostics", async ({
+    homeDir,
+    workspaceDir,
+  }) => {
+    const pluginId = "cursor-bad-mcp";
+    const rootDir = resolveBundlePluginRoot(homeDir, pluginId);
+    await writeBundleTextFiles(rootDir, {
+      ".cursor-plugin/plugin.json": JSON.stringify({ name: pluginId, mcpServers: "./mcp.json" }),
+      "mcp.json": "{not-json",
+    });
+
+    const loaded = loadEnabled(workspaceDir, pluginId);
+    expect(loaded.diagnostics).toHaveLength(1);
+    expect(loaded.diagnostics[0]).toMatchObject({
+      pluginId,
+      message: expect.stringContaining("./mcp.json"),
+    });
+  });
+
   it.for(["mcp", "lsp"] as const)(
     "reports malformed file-backed %s configs instead of silently dropping servers",
     async (kind, { homeDir, workspaceDir }) => {
