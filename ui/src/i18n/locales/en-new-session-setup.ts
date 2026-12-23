@@ -159,7 +159,6 @@ const enNewSessionSetup = {
     nativeHostsUnavailable:
       "No devices are listed for this CLI. Install it on the Gateway host or connect a device with CLI access, then reconnect to the Gateway.",
     nativeTerminalPrompt: "What should the CLI agent do first? (optional)",
-    terminalNodeFolder: "Existing absolute folder on this device",
     terminalAttachmentsUnsupported: "Remove any attached files to start in terminal.",
     createOutcomeUnknown:
       "The Gateway changed while this session was starting. Check recent sessions before starting this task again.",

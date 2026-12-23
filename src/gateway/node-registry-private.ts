@@ -92,6 +92,7 @@ export type NodeWorkerSupervisorTransport = {
     node: NodeWorkerSupervisorNodeProof,
     observation: NodeWorkerBundleStatusObservation | undefined,
   ): boolean;
+  bindEnvironmentOwnership?(isEnvironmentOwnedNode: (nodeId: string) => boolean): void;
   isCurrent(
     node: NodeWorkerSupervisorNodeProof,
     requireLaunchEligibility?: boolean,
@@ -131,6 +132,7 @@ type NodeRegistryPrivateState = {
   runnerInventoryByConn: Map<string, NodeRunnerInventoryRecord>;
   bundleStatusByConn: Map<string, NodeWorkerBundleStatusObservation>;
   updateStatusByNode: Map<string, NodeUpdateStatus>;
+  isEnvironmentOwnedNode?: (nodeId: string) => boolean;
   runnerState: NodeRunnerStatePublisher;
   generationBoundInvokes: WeakMap<
     PendingInvoke,
@@ -467,6 +469,9 @@ export function registerNodeRegistryPrivateRuntime(
         const node = context.getNode(nodeId);
         const observation = node ? state.bundleStatusByConn.get(node.connId) : undefined;
         return observation ? structuredClone(observation) : undefined;
+      },
+      bindEnvironmentOwnership: (isEnvironmentOwnedNode) => {
+        state.isEnvironmentOwnedNode = isEnvironmentOwnedNode;
       },
       acceptBundleStatus: (node, observation) => {
         if (
@@ -838,6 +843,7 @@ export function collectNodeCatalogRuntimeState(
       getNode: state.context.getNode,
       runnerInventoryByConn: state.runnerInventoryByConn,
       bundleStatusByConn: state.bundleStatusByConn,
+      isEnvironmentOwnedNode: state.isEnvironmentOwnedNode,
     },
   });
 }

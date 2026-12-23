@@ -286,6 +286,10 @@ export function isTelegramClientRejection(err: unknown): boolean {
   return hasTelegramErrorCode(err, (code) => code >= 400 && code < 500);
 }
 
+export function isTelegramFileRejection(err: unknown): boolean {
+  return isRecord(err) && (err.error_code === 400 || err.error_code === 413);
+}
+
 export function isTelegramBadRequestError(err: unknown): boolean {
   return hasTelegramErrorCode(err, (code) => code === 400);
 }

@@ -523,6 +523,28 @@ it("keeps duplicate-source selection, newest pending request and last-seen tie p
   });
 });
 
+it.each([
+  { machine: "paired device", environmentOwned: false, requesterProcessStop: true },
+  { machine: "cloud node", environmentOwned: true, requesterProcessStop: false },
+])(
+  "reports requester Stop without a build report as $requesterProcessStop for a $machine",
+  async ({ environmentOwned, requesterProcessStop }) => {
+    const fixture = createCatalogFixture({ nodeSurface: nodeSurface() }, [{}]);
+    getNodeWorkerSupervisorTransport(fixture.registry).bindEnvironmentOwnership?.(
+      () => environmentOwned,
+    );
+    await publishRunner(fixture, {
+      enabled: true,
+      capacity: { total: 1, available: 1 },
+      requesterProcessStop: 1,
+    });
+    expect((await fixture.read()).nodes[0]).toMatchObject({
+      sessionHost: true,
+      workerHost: { requesterProcessStop },
+    });
+  },
+);
+
 it("reports requester Stop only when supervisor and installed bundle agree", async () => {
   const fixture = createCatalogFixture({ nodeSurface: nodeSurface() }, [{}]);
   const host = {

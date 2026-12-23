@@ -88,13 +88,11 @@ export function createMatrixHandlerState(config: {
       return cachedStoreAllowFrom.value;
     }
     cachedStoreAllowFrom = null;
-    const value = await core.channel.pairing
-      .readAllowFromStore({
-        channel: "matrix",
-        env: process.env,
-        accountId,
-      })
-      .catch(() => []);
+    const value = await core.channel.pairing.readAllowFromStore({
+      channel: "matrix",
+      env: process.env,
+      accountId,
+    });
     cachedStoreAllowFrom = { value, expiresAtMs: now + ALLOW_FROM_STORE_CACHE_TTL_MS };
     return value;
   };
