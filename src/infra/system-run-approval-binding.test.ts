@@ -295,6 +295,9 @@ describe("mutable file operand binding", () => {
           "bash -c '/bin/cat task.sh | /bin/sh; RANDOM=2'",
           'x=local; /bin/sh "task.*"; /bin/sh task.*',
           "x=local; /bin/sh -- task.*",
+          String.raw`bash -c "x=local; sh \"-e\"  task.*"`,
+          "x=local; env /bin/l* -- *.txt",
+          "x=local; env sh task.* -- *.txt",
           "x=local; /bin/l* -- *.txt",
           "bash -c '/bin/sh task.*; RANDOM=2; true'",
           "bash -c 'OPTIND=item[0]; /bin/sh task.sh'",
@@ -409,6 +412,7 @@ describe("mutable file operand binding", () => {
     ["gawk", "-p -f ./rules.awk input.txt", "rules.awk"],
     ["gawk", "-pe -f ./rules.awk input.txt", "rules.awk"],
     ["gawk", "-f './[ab].awk' input.txt", "[ab].awk"],
+    ["sed", "-f ./rules.sed -- *.txt", "rules.sed", "x=local; /usr/bin/env "],
     ["sed", "-f ./rules.sed -- *.txt", "rules.sed", "x=local; "],
     ["python3", "-W ' ignore ' task.py", "task.py"],
   ])("revalidates the script after %s options", async (program, args, filename, prefix = "") => {
@@ -793,6 +797,7 @@ describe("mutable file operand binding", () => {
           await fsp.writeFile(file, "true\n", { mode: 0o755 });
         }
         for (const text of [
+          `x=local; ${bash} -c 'sh task.sh'`,
           "bash -c 'x=local; sh task.sh'",
           "x=local\nbash -c 'sh task.sh'",
           "bash -c 'sh task.sh'; x=local",
@@ -1054,6 +1059,12 @@ describe("mutable file operand binding", () => {
         fs.mkdirSync(path.join(cwd, "sub"));
         await expectRevalidation(parent, cwd);
         await expectRevalidation(direct, cwd);
+        const dispatched = await bind(
+          { kind: "shell", text: "/bin/bash -lc 'x=local; command sed -f ./report.sh input'" },
+          cwd,
+        );
+        expect(scriptPaths(dispatched)).toEqual([script]);
+        await expectRevalidation(dispatched, cwd);
         const assigned = await bind(
           { kind: "shell", text: "/bin/bash -lc 'x=local; sh report.sh'" },
           cwd,
@@ -1085,6 +1096,7 @@ describe("mutable file operand binding", () => {
         await expectRevalidation(parent, cwd, false);
         await expectRevalidation(binding, cwd, false);
 
+        await expectRevalidation(dispatched, cwd, false);
         await expectRevalidation(assigned, cwd, false);
         await expectRevalidation(local, cwd, false);
         for (const payload of [

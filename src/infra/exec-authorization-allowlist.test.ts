@@ -159,6 +159,34 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     expect((await evaluate("sed -f ./rules input", options)).allowlistSatisfied).toBe(false);
   });
 
+  it("matches and saves only fixed script names after a local assignment", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const env = makePathEnv(cwd);
+    makeExecutable(cwd, "bash");
+    makeExecutable(cwd, "sh");
+    const script = makeExecutable(cwd, "[ab].sh");
+    makeExecutable(cwd, "a.sh");
+    for (const [command, literal] of [
+      ["x=local; sh [ab].sh", false],
+      ['x=local; sh "[ab].sh" *.txt', true],
+      [String.raw`bash -c "x=local; sh \"-e\"  [ab].sh"`, false],
+      [String.raw`bash -c "x=local; sh \"-e\"  \"[ab].sh\""`, true],
+    ] as const) {
+      const { allowlistSatisfied, segments } = await evaluate(command, {
+        cwd,
+        env,
+        allowlist: [{ pattern: script }],
+        shellArgv: ["bash", "-c", command],
+      });
+      expect(allowlistSatisfied, command).toBe(literal);
+      const entries = await resolveAllowAlwaysPatternEntries({ segments, cwd, env });
+      expect(
+        entries.map((entry) => entry.pattern),
+        command,
+      ).toEqual(literal ? [script] : []);
+    }
+  });
+
   it("checks the owning shell before matching or saving an equals script", async () => {
     const cwd = makeExecApprovalsTempDir();
     const env = makePathEnv(cwd);

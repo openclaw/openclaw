@@ -38,6 +38,7 @@ export type CommandStep = {
   span: SourceSpan;
   executableSpan: SourceSpan;
   argvSpans?: SourceSpan[];
+  argvSource?: string[];
   assignment?: AssignmentKind;
   functionInvoked?: boolean;
   pipeInput?: boolean;

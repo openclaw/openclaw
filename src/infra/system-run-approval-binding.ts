@@ -302,6 +302,12 @@ type SystemRunMutableFileBindingResult =
 const SHELL_CWD_MUTATORS = new Set(["cd", "chdir", "popd", "pushd"]);
 const SHELL_BUILTIN_DISPATCHERS = new Set(["builtin", "command"]);
 
+function bindingCommand(segment: ExecCommandSegment): BindingCommand {
+  return segment.shellBinding === "program" && segment.resolution?.effectiveArgv
+    ? { argv: segment.resolution.effectiveArgv }
+    : segment;
+}
+
 async function resolveCompoundLoginPayload(
   command: string,
   shellArgv: string[],
@@ -319,8 +325,8 @@ async function resolveCompoundLoginPayload(
   }
   const candidates = plan.groups.flatMap((group) => group.candidates);
   for (const { sourceSegment, sourceStep } of candidates) {
-    const { raw, argv, shellBinding } = sourceSegment;
-    const expands = hasUnquotedShellExpansionSource(raw, zsh);
+    const { argv, firstExpansion, shellBinding } = bindingCommand(sourceSegment);
+    const expands = hasUnquotedShellExpansionSource(sourceSegment.raw, zsh);
     if (!expands && !sourceStep.assignmentContext) {
       continue;
     }
@@ -349,7 +355,7 @@ async function resolveCompoundLoginPayload(
       return null;
     }
     if (target.argvIndex !== null) {
-      if (expands && (sourceSegment.firstExpansion ?? 0) <= target.argvIndex) {
+      if (expands && (firstExpansion ?? 0) <= target.argvIndex) {
         return null;
       }
       return candidates.length === 1 && !shellBinding ? argv : null;
@@ -358,7 +364,7 @@ async function resolveCompoundLoginPayload(
   return [];
 }
 
-type BindingCommand = Pick<ExecCommandSegment, "argv" | "firstExpansion">;
+type BindingCommand = Pick<ExecCommandSegment, "argv" | "firstExpansion" | "shellBinding">;
 
 async function prepareMutableFileBindingsForArgv(params: {
   commands: readonly BindingCommand[];
@@ -538,11 +544,7 @@ async function prepareMutableFileBindingsForSegments(params: {
         return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
       }
     } else {
-      ordinaryCommands.push(
-        segment.shellBinding === "program" && segment.resolution?.effectiveArgv
-          ? { argv: segment.resolution.effectiveArgv }
-          : segment,
-      );
+      ordinaryCommands.push(bindingCommand(segment));
     }
   }
   const ordinary = await prepareMutableFileBindingsForArgv({

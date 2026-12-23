@@ -169,13 +169,7 @@ export async function commandSegmentFromStep(
   } = resolveExecWrapperTrustPlan(step.argv);
   const shell = normalizeExecutableToken(argv[0] ?? "");
   const zshEquals = Boolean(assignment && step.zshEquals);
-  const sourceAt = (index: number) => {
-    const span = step.argvSpans?.[index];
-    const start = span ? span.startIndex - step.span.startIndex : -1;
-    return span && start >= 0
-      ? step.text.slice(start, span.endIndex - step.span.startIndex)
-      : undefined;
-  };
+  const sourceAt = (index: number) => step.argvSource?.[index];
   const offset = step.argv.length - argv.length;
   const selection = resolveProgramFile(argv, shell, {
     changedAwkPath: step.changedAwkPath,
@@ -189,7 +183,7 @@ export async function commandSegmentFromStep(
   const programIndex = typeof selection === "string" ? selection : (selection?.index ?? null);
   const scriptIndex =
     programIndex ??
-    (POSIX_PARSEABLE_SHELL_WRAPPERS.has(shell) && (step.text.includes("~") || zshEquals)
+    (POSIX_PARSEABLE_SHELL_WRAPPERS.has(shell) && (assignment || step.text.includes("~"))
       ? resolvePosixShellScriptOperandIndex(argv, shell)
       : null);
   const index = typeof scriptIndex === "number" ? offset + scriptIndex : -1;
@@ -225,11 +219,22 @@ export async function commandSegmentFromStep(
     home &&
     path.isAbsolute(home) &&
     resolved === path.join(home, executable.slice(2));
+  const expansion = assignment
+    ? step.argv.findIndex((_, position) => {
+        const word = sourceAt(position);
+        if (!word) {
+          return hasUnquotedShellExpansionSource(step.text, zshEquals);
+        }
+        const resolvedHome =
+          (homeScript && position === index) || (homeExecutable && position === 0);
+        return hasUnquotedShellExpansionSource(resolvedHome ? word.slice(1) : word, zshEquals);
+      })
+    : -1;
   let blocked =
+    (expansion >= 0 && expansion <= Math.max(offset, index)) ||
     (programIndex !== null &&
       !homeScript &&
-      (!source || hasUnquotedShellExpansionSource(source, step.zshEquals))) ||
-    (zshEquals && script?.startsWith("=") && hasUnquotedShellExpansionSource(step.text, true));
+      (!source || hasUnquotedShellExpansionSource(source, step.zshEquals)));
   for (const [token] of chain ?? [step.argv, argv]) {
     if (
       !isExactShellPath(token) ||
@@ -267,14 +272,6 @@ export async function commandSegmentFromStep(
     segment.shellBinding = "program";
   }
   if (assignment) {
-    const expansion = step.argv.findIndex((_, position) => {
-      const word = sourceAt(position);
-      if (!word) {
-        return hasUnquotedShellExpansionSource(step.text, zshEquals);
-      }
-      const resolvedHome = (homeScript && position === index) || (homeExecutable && position === 0);
-      return hasUnquotedShellExpansionSource(resolvedHome ? word.slice(1) : word, zshEquals);
-    });
     if (assignment.path && !chain?.every(([program]) => program?.startsWith("/"))) {
       segment.shellBinding = "changed-path";
     } else if (
@@ -290,7 +287,7 @@ export async function commandSegmentFromStep(
           (segment.shellBinding === "program" || isLoginShell(step.argv))
         )) ||
       (step.pipeInput && shellWrapperExecutable) ||
-      (expansion !== -1 && (assignment.kind !== "inert" || chain?.length !== 1 || expansion === 0))
+      (expansion !== -1 && (assignment.kind !== "inert" || !chain))
     ) {
       segment.shellBinding = "unverified";
     } else if (expansion > 0) {
@@ -370,9 +367,16 @@ function isShellExecutable(argv: readonly string[]): boolean {
   return POSIX_PARSEABLE_SHELL_WRAPPERS.has(executable);
 }
 
-function canUseWrapperShellInvocation(segment: ExecCommandSegment): boolean {
+function canUseWrapperShellInvocation(
+  segment: ExecCommandSegment,
+  inspectAbsolute = false,
+): boolean {
   const argv = segment.argv;
-  if (segment.resolution?.policyBlocked || isPathScopedExecutableToken(argv[0]?.trim() ?? "")) {
+  const token = argv[0]?.trim() ?? "";
+  if (
+    segment.resolution?.policyBlocked ||
+    (isPathScopedExecutableToken(token) && !(inspectAbsolute && path.isAbsolute(token)))
+  ) {
     return false;
   }
   return (
@@ -593,7 +597,7 @@ async function wrapperPayloadPlan(params: {
   if (hasCommandPrelude(wrapper.step)) {
     return null;
   }
-  if (!canUseWrapperShellInvocation(wrapper.segment)) {
+  if (!canUseWrapperShellInvocation(wrapper.segment, true)) {
     return null;
   }
   if (!params.allowNestedPayload || wrapper.step.assignment === "opaque") {
@@ -605,7 +609,8 @@ async function wrapperPayloadPlan(params: {
     : params.nestedSteps;
   const reusable =
     carriedSteps !== null ||
-    (params.topLevelSteps.length === 1 &&
+    (!isPathScopedExecutableToken(wrapper.segment.argv[0] ?? "") &&
+      params.topLevelSteps.length === 1 &&
       canUseReusableWrapperPayloadCandidates(nestedStepsForWrapper.map((entry) => entry.segment)));
   const inspectAssignment =
     !carriedSteps &&
@@ -622,7 +627,7 @@ async function wrapperPayloadPlan(params: {
       ({ step, segment }) =>
         step.assignmentContext && !segment.shellBinding && !hasCommandPrelude(step),
     );
-  if (wrapper.step.assignment) {
+  if (wrapper.step.assignment || (verified && !reusable)) {
     if (!verified) {
       return null;
     }

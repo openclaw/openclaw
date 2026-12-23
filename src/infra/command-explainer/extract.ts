@@ -13,7 +13,7 @@ import {
   isHostExecutionEnvVarName,
   isNoPagerOverride,
 } from "../host-env-security.js";
-import { resolvePosixShellOptions } from "../shell-inline-command.js";
+import { advancePosixInlineOptionScan, resolvePosixShellOptions } from "../shell-inline-command.js";
 import {
   extractShellWrapperCommand,
   extractShellWrapperInlineCommand,
@@ -104,6 +104,7 @@ type FunctionAction =
       returns?: boolean;
       exits?: boolean;
       handler?: string;
+      trapBody?: FunctionAction[];
       traps?: string[];
     }
   | {
@@ -598,20 +599,24 @@ function shoptSetArguments(args: string[]) {
     );
 }
 
-function hasDynamicOption(parsed: CommandArgv, index: number) {
+function hasDynamicOption(parsed: CommandArgv, index: number, shell?: string) {
   const first = parsed.dynamicArguments[0];
   if (!first || first.node.type === "variable_assignment") {
     return false;
   }
-  for (const argument of parsed.arguments.slice(index)) {
-    if (argument === first) {
-      return true;
-    }
-    if (argument.value === "--" || !/^[+-]/u.test(argument.value)) {
-      break;
-    }
+  const dynamic = parsed.arguments.indexOf(first);
+  const builtin = parsed.argv[index];
+  if (builtin === "shopt") {
+    return dynamic >= index;
   }
-  return false;
+  for (let i = index; i < dynamic;) {
+    const option = parsed.arguments[i]?.value ?? "";
+    if (option === "--" || !/^[+-]/u.test(option)) {
+      return false;
+    }
+    i += shell !== undefined ? advancePosixInlineOptionScan(option, shell) : 1;
+  }
+  return dynamic >= index;
 }
 
 function declarationRisks(parsed: CommandArgv, index: number) {
@@ -673,7 +678,16 @@ function recordStandaloneAssignment(
   conditional: boolean,
 ): void {
   const parentType = node.parent?.type;
+  const wrapper = state.outerWrapper;
   if (parentType === "command" || parentType === "declaration_command") {
+    if (parentType === "command" && wrapper && state.assignmentContext) {
+      calls.push({
+        conditional,
+        update() {
+          wrapper.assignment = "opaque";
+        },
+      });
+    }
     return;
   }
   const loop = node.type === "for_statement";
@@ -725,7 +739,6 @@ function recordStandaloneAssignment(
   const prior = state.assignmentContext;
   const context: NonNullable<WalkState["assignmentContext"]> = { kind: "inert" };
   state.assignmentContext = context;
-  const wrapper = state.outerWrapper;
   const array = value?.type === "array";
   for (const input of loop ? node.childrenForFieldName("value") : [node]) {
     recordExpansionFailure(input, calls);
@@ -892,10 +905,11 @@ function payloadBaseFromArguments(
   return null;
 }
 
-type WrapperPayload = { command: string; shellArgv: string[]; spanBase: SpanBase };
+type WrapperPayload = { command: string; shellArgv: readonly string[]; spanBase: SpanBase };
 
 function recordCommandRisks(
   parsed: CommandArgv,
+  target: number,
   span: SourceSpan,
   output: MutableExplanation,
 ): WrapperPayload | null {
@@ -923,11 +937,12 @@ function recordCommandRisks(
     });
   }
 
-  const shellWrapper = extractShellWrapperCommand(argv);
-  const shellWrapperPayload = shellWrapper.command ?? extractShellWrapperInlineCommand(argv);
+  const shellArgv = target ? argv.slice(target) : argv;
+  const shellWrapper = extractShellWrapperCommand(shellArgv);
+  const shellWrapperPayload = shellWrapper.command ?? extractShellWrapperInlineCommand(shellArgv);
   let wrapperPayload: WrapperPayload | null = null;
   if (shellWrapper.isWrapper && shellWrapperPayload) {
-    const transportArgv = resolveShellWrapperTransportArgv(argv) ?? argv;
+    const transportArgv = resolveShellWrapperTransportArgv(shellArgv) ?? shellArgv;
     const shellExecutable = transportArgv[0] ?? executable;
     const commandFlag = shellCommandFlag(transportArgv, 1) ?? shellCommandFlag(argv, 1);
     if (
@@ -1094,6 +1109,7 @@ function visitNode(
         step.pipeInput = true;
       }
       if (nameNode) {
+        step.argvSource = [nameNode.text, ...parsed.arguments.map((argument) => argument.text)];
         step.argvSpans = [
           step.executableSpan,
           ...parsed.arguments.map((argument) => argument.span),
@@ -1136,7 +1152,11 @@ function visitNode(
             },
           });
         } else if (builtin === "set" || builtin === "shopt") {
-          const dynamicOption = hasDynamicOption(parsed, index);
+          const dynamicOption = hasDynamicOption(
+            parsed,
+            index,
+            normalizeExecutableToken(state.shellArgv[0] ?? ""),
+          );
           const args = step.argv.slice(index + 1);
           const options = [
             state.shellArgv[0] ?? "",
@@ -1156,13 +1176,31 @@ function visitNode(
         const returns =
           builtin === "return" ||
           (index > 0 && parsed.dynamicArguments.some((arg) => arg === parsed.arguments[index - 1]));
+        let wrapperPayload = recordCommandRisks(parsed, index, span, output);
+        let trapBody: FunctionAction[] | undefined;
         if (builtin === "trap" && step.argv.length > index + 2) {
           const first = index + (step.argv[index + 1] === "--" ? 2 : 1);
+          const argument = parsed.arguments[first - 1];
+          const handler = step.argv[first];
+          if (
+            argument &&
+            handler &&
+            handler !== "-" &&
+            !/^[a-zA-Z_][a-zA-Z_0-9]*$/u.test(handler) &&
+            !parsed.dynamicArguments.includes(argument)
+          ) {
+            const spanBase = payloadBaseFromArgument(argument, handler);
+            if (spanBase) {
+              wrapperPayload = { command: handler, shellArgv: state.shellArgv, spanBase };
+              trapBody = [];
+            }
+          }
           calls.push({
             step,
             conditional,
             returns,
-            handler: step.argv[first],
+            handler,
+            trapBody,
             traps: step.argv.slice(first + 1),
           });
         } else {
@@ -1172,7 +1210,6 @@ function visitNode(
           step.functionInvoked = false;
         }
         output.commands.push(step);
-        const wrapperPayload = recordCommandRisks(parsed, span, output);
         if (wrapperPayload && state.wrapperPayloadDepth >= MAX_WRAPPER_PAYLOAD_DEPTH) {
           throw new CommandExplanationWorkLimitError(
             "Shell wrapper nesting exceeds the command explanation work limit",
@@ -1194,18 +1231,21 @@ function visitNode(
                 span: spanFromNode(wrapperTree.rootNode, wrapperSpanBase),
               });
             }
-            const actions: FunctionAction[] = [];
-            const child = normalizeExecutableToken(wrapperPayload.shellArgv[0] ?? "");
-            calls.push({
-              body: actions,
-              options: {
-                ...resolvePosixShellOptions(wrapperPayload.shellArgv),
-                importsFunctions: child === "bash" || child === "sh",
-              },
-            });
+            const actions: FunctionAction[] = trapBody ?? [];
+            if (!trapBody) {
+              const child = normalizeExecutableToken(wrapperPayload.shellArgv[0] ?? "");
+              calls.push({
+                body: actions,
+                options: {
+                  ...resolvePosixShellOptions(wrapperPayload.shellArgv),
+                  importsFunctions: child === "bash" || child === "sh",
+                },
+              });
+            }
             walk(wrapperPayload.command, wrapperTree.rootNode, output, "wrapper-payload", {
               ...state,
               actions,
+              inFunction: Boolean(trapBody) || state.inFunction,
               wrapperPayloadDepth: state.wrapperPayloadDepth + 1,
               spanBase: wrapperSpanBase,
               parentCommandId: commandId,
@@ -1249,8 +1289,9 @@ function applyShellActions(
   output: MutableExplanation,
   initial: ShellOptions,
 ) {
+  type Handler = string | FunctionAction[] | undefined;
   type Scope = ShellAttributes & {
-    traps: Map<string, string | undefined>;
+    traps: Map<string, Handler>;
     inspected: Set<FunctionAction[]>;
   };
   type Loop = { scope: Scope; calls: Set<string | undefined>; outer?: Loop };
@@ -1281,12 +1322,13 @@ function applyShellActions(
   const pending: Frame[] = [
     { body: actions, index: 0, scope: newScope(), conditional: false, endScope: true },
   ];
-  const inspectTrap = (scope: Scope, handler: string | undefined, loop?: Loop) => {
-    output.remainingNodes--;
+  const inspectTrap = (scope: Scope, handler: Handler, loop?: Loop) => {
+    const body = Array.isArray(handler) ? handler : [{ step: null, handler, conditional: true }];
+    output.remainingNodes -= body.length;
     pending.push({
-      body: [{ step: null, handler, conditional: true }],
+      body,
       index: 0,
-      scope,
+      scope: Array.isArray(handler) ? { ...scope, traps: new Map() } : scope,
       loop,
       conditional: true,
     });
@@ -1321,14 +1363,10 @@ function applyShellActions(
           frame.scope.inspected.clear();
         }
       }
-      if (frame.endScope && frame.scope.traps.size) {
-        const body: FunctionAction[] = Array.from(frame.scope.traps.values(), (handler) => ({
-          step: null,
-          handler,
-          conditional: true,
-        }));
-        output.remainingNodes -= body.length;
-        pending.push({ body, index: 0, scope: frame.scope, conditional: true });
+      if (frame.endScope) {
+        for (const handler of frame.scope.traps.values()) {
+          inspectTrap(frame.scope, handler);
+        }
       }
       continue;
     }
@@ -1367,7 +1405,14 @@ function applyShellActions(
             }
           } else {
             const simple = /^[a-zA-Z_][a-zA-Z_0-9]*$/u.test(handler);
-            const target = simple && !uncertain ? handler : undefined;
+            const previous = scope.traps.get(signal);
+            if (
+              uncertain &&
+              (Array.isArray(previous) || (action.trapBody && scope.traps.has(signal)))
+            ) {
+              inspectTrap(scope, previous, loop);
+            }
+            const target = action.trapBody ?? (simple && !uncertain ? handler : undefined);
             scope.traps.set(signal, target);
             if (signal !== "EXIT") {
               inspectTrap(scope, target, loop);
