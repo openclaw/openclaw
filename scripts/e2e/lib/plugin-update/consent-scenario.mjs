@@ -218,7 +218,7 @@ export async function runConsentScenario(entry, coreTarball, options = {}) {
     assert.deepEqual(
       pluginStep.failureFacts?.map((fact) => fact.message),
       [
-        `${pluginId} wants new permissions: run \`openclaw plugins update ${pluginId}\` to review and approve.`,
+        `${pluginId} wants new permissions. Stop the Gateway, run \`openclaw plugins update ${pluginId}\` to review and approve, then start the Gateway again, even if the update fails.`,
       ],
       message,
     );
