@@ -44,19 +44,18 @@ export function broadcastToolResultToOwner(
 export function completeAfterToolResultSubmissions(
   session: RelaySession,
   submissions: Array<void | Promise<void>>,
-  onAccepted: () => void,
+  onAccepted: () => void | Promise<void>,
 ): void | Promise<void> {
   const pending = submissions.filter(
     (submission): submission is Promise<void> => submission !== undefined,
   );
-  const complete = () => {
+  const complete = (): void | Promise<void> => {
     if (relaySessions.get(session.id) === session) {
-      onAccepted();
+      return onAccepted();
     }
   };
   if (pending.length === 0) {
-    complete();
-    return;
+    return complete();
   }
   return Promise.all(pending).then(complete);
 }

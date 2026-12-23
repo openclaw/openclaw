@@ -1594,9 +1594,12 @@ describe("talk realtime gateway relay", () => {
     expect(sendUserMessage).not.toHaveBeenCalledWith(
       expect.stringContaining("Here is the checked answer."),
     );
-    expect(submitToolResult).toHaveBeenCalledTimes(1);
-    bridgeRequest?.onResponseDone?.({ status: "completed" });
     forcedAcceptance.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sendUserMessage).not.toHaveBeenCalledWith(
+      expect.stringContaining("Here is the checked answer."),
+    );
+    bridgeRequest?.onResponseDone?.({ status: "completed" });
     await forcedSubmission;
     expect(submitToolResult).toHaveBeenLastCalledWith("native-call", DELIVERED_RESULT, {
       suppressResponse: true,
@@ -1718,6 +1721,29 @@ describe("talk realtime gateway relay", () => {
       callId: fixture.callId,
       talkEvent: { type: "tool.result", payload: { result, forced: true }, final: true },
     });
+  });
+
+  it("uses native continuations for intermediate replies when the final uses native delivery", async () => {
+    const accepted = createDeferred();
+    const fixture = await createForcedConsultFixture(["native-call"], {
+      supportsToolResultContinuation: true,
+      firstSubmission: accepted.promise,
+    });
+    const middle = fixture.submit({ result: "forty-two" }, { willContinue: true });
+    expect(fixture.submitToolResult).toHaveBeenCalledExactlyOnceWith(
+      "native-call",
+      WORKING_RESULT,
+      { willContinue: true },
+    );
+    accepted.resolve();
+    await middle;
+    await fixture.submit({ result: "Original task complete" });
+    expect(fixture.submitToolResult.mock.calls).toEqual([
+      ["native-call", WORKING_RESULT, { willContinue: true }],
+      ["native-call", { result: "forty-two" }, { willContinue: true }],
+      ["native-call", { result: "Original task complete" }, undefined],
+    ]);
+    expect(fixture.sendUserMessage).not.toHaveBeenCalled();
   });
 
   it("classifies forced interim and terminal results only from willContinue", async () => {
@@ -2815,10 +2841,13 @@ describe("talk realtime gateway relay", () => {
       const cancellation = steerCancel(session);
       if (nativeRejects) {
         await expect(cancellation).rejects.toThrow("provider cancellation rejected");
-        await submitResult(session, callId, { result: "Here is the checked answer." });
+        const recovered = submitResult(session, callId, { result: "Here is the checked answer." });
         expect(bridge.submitToolResult).toHaveBeenLastCalledWith("native-call", DELIVERED_RESULT, {
           suppressResponse: true,
         });
+        expect(bridge.sendUserMessage).not.toHaveBeenCalled();
+        captured.request?.onResponseDone?.({ status: "completed" });
+        await recovered;
         expect(bridge.sendUserMessage).toHaveBeenLastCalledWith(
           expect.stringContaining("Here is the checked answer."),
         );
