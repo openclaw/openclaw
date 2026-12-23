@@ -114,6 +114,11 @@ test("rejects metadata misses before checking access once model fields cannot ma
   };
   expect(searchKeys(params)).toEqual([visible]);
   expect(disclosed).toEqual(["agent:main:first", visible, hidden]);
+
+  disclosed.length = 0;
+  const opts = { ...params.opts, ownerId: "unrelated" };
+  expect(searchKeys({ ...params, opts, pageOnly: true })).toEqual([]);
+  expect(disclosed).toEqual(["agent:main:first", visible, hidden]);
 });
 
 test("a tool page scans through one lookahead match and leaves full roster reads exhaustive", () => {
@@ -133,6 +138,101 @@ test("a tool page scans through one lookahead match and leaves full roster reads
   expect(checks).toBe(32);
   expect(roster.totalCount).toBe(16);
   expect(tool.entries).toEqual(roster.entries);
+});
+
+test("tool search skips runtime lookups for other owners without changing roster facets", () => {
+  const delegated = "agent:main:delegated";
+  const assigned = "agent:main:assigned";
+  const other = "agent:other:reassigned";
+  const hidden = "agent:main:hidden";
+  const runtime = "agent:custom-runtime";
+  const owner = { type: "agent", id: "main" } as const;
+  const entries: [string, SessionEntry][] = [
+    [
+      other,
+      {
+        sessionId: "a",
+        updatedAt: now,
+        createdActor: owner,
+        owner: { actor: { type: "agent", id: "other" } },
+      },
+    ],
+    [hidden, { sessionId: "b", updatedAt: now - 1, createdActor: owner }],
+    [
+      delegated,
+      {
+        sessionId: "c",
+        updatedAt: now - 2,
+        createdActor: { type: "agent", id: "other", delegatedBy: owner },
+      },
+    ],
+    [
+      assigned,
+      {
+        sessionId: "d",
+        updatedAt: now - 3,
+        owner: { actor: { type: "agent", id: " MAIN " } },
+      },
+    ],
+  ];
+  const { params } = searchFixture(
+    entries,
+    {
+      opts: { search: runtime, ownerId: "main" },
+      entryFilter: (key) => key !== hidden,
+    },
+    (key) => ({
+      preparedAcpMeta: {
+        backend: runtime,
+        agent: "main",
+        runtimeSessionName: key,
+        mode: "persistent",
+        state: "idle",
+        lastActivityAt: now,
+      },
+    }),
+  );
+  const facts = vi.fn(params.getModelFacts!);
+  params.getModelFacts = facts;
+  const window = { offset: 0, limit: 1, ownerLimit: 0 };
+  const page = filterSessionEntries({ ...params, pageOnly: true }, window);
+  expect(page.entries.map(([key]) => key)).toEqual([delegated]);
+  expect(page.totalCount).toBe(2);
+  expect(facts.mock.calls.map(([key]) => key)).toEqual([delegated, assigned]);
+  const roster = filterSessionEntries(params, window);
+  expect(page.entries).toEqual(roster.entries);
+  expect(roster.ownerFacet.map((actor) => actor.id)).toContain("other");
+});
+
+test("tool owner candidates still require profile provenance and preserve timed search expiry", () => {
+  const id = "profile-a";
+  const channel = "agent:main:channel";
+  const assigned = "agent:main:assigned";
+  const { params } = searchFixture(
+    [
+      [
+        channel,
+        { sessionId: "a", updatedAt: now, createdActor: { type: "human", source: "channel", id } },
+      ],
+      [assigned, { sessionId: "b", updatedAt: now - 1, owner: { actor: { type: "human", id } } }],
+      [
+        "agent:main:other",
+        {
+          sessionId: "c",
+          updatedAt: now - 2,
+          owner: { actor: { type: "human", id: "profile-b" } },
+        },
+      ],
+    ],
+    {
+      pageOnly: true,
+      opts: { search: "agent:main", ownerId: id },
+      userProfileIdentityById: new Map([[id, { kind: "resolved", profileId: id, avatarUrl: "" }]]),
+    },
+  );
+  expect(searchKeys(params)).toEqual([assigned]);
+  const timed = filterSessionEntries({ ...params, opts: { ...params.opts, activeMinutes: 1 } });
+  expect(timed.activityExpiresAt).toBe(now - 2 + 60_000);
 });
 
 test("unchanged goal searches normalize only the query and refresh with the entry revision", () => {

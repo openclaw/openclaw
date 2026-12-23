@@ -33,6 +33,7 @@ import { deriveSessionUnread } from "../shared/session-unread.js";
 import { readPreparedGatewayModelCatalogMetadata } from "./server-model-catalog-view.js";
 import {
   projectSessionOwner,
+  sessionOwnerCandidateId,
   addSessionOwnerFacetIdentity,
   sortSessionOwnerFacet,
   resolveSessionProfileId,
@@ -302,6 +303,9 @@ export function filterSessionEntries(
       : undefined;
   const creatorId = normalizeOptionalString(opts.creatorId);
   const ownerId = normalizeOptionalString(opts.ownerId);
+  // Full lists collect other owners for facets. Timed searches track when their rows expire.
+  const pageOwnerId =
+    params.pageOnly && search && activeMinutes === undefined ? ownerId : undefined;
   const ownerFirstActorId = normalizeOptionalString(params.ownerFirstActorId);
   const activeCutoff = activeMinutes === undefined ? undefined : now - activeMinutes * 60_000;
   let activityExpiresAt = Infinity;
@@ -736,6 +740,14 @@ export function filterSessionEntries(
       (params.personalPinRank
         ? params.personalPinRank(pair) > 0
         : selection.pinnedAt !== undefined) !== opts.pinned
+    ) {
+      continue;
+    }
+    // Let the first model miss enable the existing pre-disclosure checks for later rows.
+    if (
+      pageOwnerId &&
+      (!searchBeforeDisclosure || searchAgentKey || searchModels) &&
+      sessionOwnerCandidateId(entry) !== pageOwnerId
     ) {
       continue;
     }
