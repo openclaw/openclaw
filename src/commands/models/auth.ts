@@ -56,6 +56,7 @@ import {
 import { applyOnboardingUtilityModel, prepareAgentModelDefaults } from "../onboard-agent-target.js";
 import { repairModelSelectionRuntimePlugins } from "../runtime-plugin-install.js";
 import { offerSavedAuthProfileName } from "./auth-account-name.js";
+import { assertApiKeyPasteAllowed, needsApiKeyPastePreflight } from "./auth-api-key-input.js";
 import { saveModelProviderApiKey } from "./auth-api-key.js";
 import {
   listProvidersWithTokenMethods,
@@ -415,6 +416,17 @@ async function pasteManualAuthCredential(
     kind: "mutation",
   });
   const provider = normalizeManualAuthProvider(opts.provider ?? "");
+  const target = {
+    config,
+    provider,
+    agentId,
+    agentDir,
+    profileId: normalizeOptionalString(opts.profileId),
+  };
+  if (mode === "api_key" && needsApiKeyPastePreflight(target)) {
+    const store = await loadAuthProfileStoreWithoutExternalProfilesAsync(agentDir);
+    assertApiKeyPasteAllowed({ ...target, profileIds: Object.keys(store.profiles) });
+  }
   const tokenProfileId =
     mode === "token"
       ? normalizeOptionalString(opts.profileId) || resolveDefaultTokenProfileId(provider)
@@ -463,7 +475,6 @@ async function pasteManualAuthCredential(
     });
   } else {
     ({ profileId, warning, modelAccess } = await saveModelProviderApiKey({
-      config,
       provider,
       apiKey: input,
       agentId,

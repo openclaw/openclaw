@@ -129,8 +129,14 @@ export function runAuthModelCommand<T extends object>(
           ? "models.authStatus"
           : "models.auth",
       params: pasteApiKey
-        ? async (signal) => {
-            const { readGatewayApiKeyParams } = await import("../commands/models/auth-gateway.js");
+        ? async (signal, requestOwner) => {
+            const { preflightGatewayApiKeyPaste, readGatewayApiKeyParams } =
+              await import("../commands/models/auth-gateway.js");
+            await preflightGatewayApiKeyPaste(
+              { provider, agent, profileId: requestedProfileId },
+              signal,
+              requestOwner,
+            );
             return readGatewayApiKeyParams(
               { provider, agent, profileId: requestedProfileId },
               signal,

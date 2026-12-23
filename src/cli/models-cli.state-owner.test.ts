@@ -3,6 +3,7 @@ import { Command } from "commander";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { CallGatewayOptions } from "../gateway/call.js";
 import { defaultRuntime, ExitError } from "../runtime.js";
 import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
@@ -12,6 +13,10 @@ import { createCliTtyMock } from "./test-runtime-capture.js";
 const mocks = vi.hoisted(() => ({
   domain: vi.fn(async () => undefined),
   getRuntimeConfig: vi.fn(() => ({})),
+  readConfig: vi.fn(async (): Promise<{ valid: boolean; runtimeConfig: OpenClawConfig }> => ({
+    valid: true,
+    runtimeConfig: { agents: { entries: { main: {} } } },
+  })),
   gateway: vi.fn(async (_opts: CallGatewayOptions): Promise<unknown> => ({
     provider: "openai",
     profileId: "openai:manual",
@@ -33,11 +38,15 @@ const mocks = vi.hoisted(() => ({
 // mock-isolation: A delegated command must not initialize mutation-capable config.
 vi.mock("../config/config.js", () => ({
   getRuntimeConfig: mocks.getRuntimeConfig,
+  readConfigFileSnapshot: mocks.readConfig,
   loadConfig: mocks.getRuntimeConfig,
   captureRuntimeConfigAsyncReader: () => async () => mocks.getRuntimeConfig(),
 }));
 // mock-isolation: Supply inert key input without reading the test runner's terminal.
-vi.mock("../commands/models/auth-gateway.js", () => ({ readGatewayApiKeyParams: mocks.readKey }));
+vi.mock("../commands/models/auth-gateway.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../commands/models/auth-gateway.js")>()),
+  readGatewayApiKeyParams: mocks.readKey,
+}));
 // mock-isolation: Routing tests must not prompt for or execute provider authentication.
 vi.mock("../commands/models/auth-login-gateway.js", () => ({
   readGatewayLoginParams: mocks.readLogin,
@@ -307,6 +316,97 @@ it("delegates paste-api-key to the live owner without local credential admission
   });
   expectNoLocalAdmission();
 });
+
+it.each(["literal", "reference", "bound", "external", "unavailable"] as const)(
+  "preflights a private-agent %s key through the owner before input",
+  async (kind) => {
+    mocks.readConfig.mockResolvedValueOnce({
+      valid: true,
+      runtimeConfig: {
+        agents: { entries: { main: {}, work: { model: "openai/gpt-4o-mini" } } },
+        models: {
+          providers: {
+            openai: {
+              baseUrl: "http://127.0.0.1:9/v1",
+              models: [],
+              auth: "api-key",
+              apiKey:
+                kind === "reference"
+                  ? { source: "env", provider: "default", id: "SYNTHETIC_CONFIG_KEY" }
+                  : kind === "bound" || kind === "external"
+                    ? "openai:shared"
+                    : "synthetic-config-key",
+            },
+          },
+        },
+      },
+    });
+    mocks.gateway.mockResolvedValueOnce({
+      ts: 1,
+      providers: [
+        {
+          provider: "openai",
+          profiles: [
+            {
+              profileId: "openai:shared",
+              type: "api_key",
+              source: kind === "external" ? "external" : "saved",
+              ...(kind === "external" ? { externallyManaged: true } : { shared: true }),
+            },
+            { profileId: "openai:work-private", type: "api_key", source: "saved", shared: true },
+          ],
+          profileOrderLocked: "provider-config",
+        },
+      ],
+      ...(kind === "unavailable"
+        ? { unavailable: { message: "Authentication status unavailable" } }
+        : {}),
+    });
+    const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+    vi.spyOn(defaultRuntime, "exit").mockImplementation((code) => {
+      throw new ExitError(code);
+    });
+    const run = runAuth("auth paste-api-key --provider openai --agent work");
+    if (kind === "bound") {
+      await run;
+      expect(mocks.readKey).toHaveBeenCalledOnce();
+      expect(mocks.gateway.mock.calls[1]?.[0]).toMatchObject({
+        method: "models.authSetApiKey",
+        params: { agentId: "work", expectedOwnerId: "synthetic-gateway-owner" },
+      });
+    } else {
+      await expect(run).rejects.toMatchObject({ code: 1 });
+      expect(mocks.readKey).not.toHaveBeenCalled();
+      expect(mocks.gateway).toHaveBeenCalledTimes(1);
+      const output = error.mock.calls.flat().join("\n");
+      expect(output).toContain(
+        kind === "unavailable" ? "Authentication status unavailable" : 'Provider "openai"',
+      );
+      if (kind !== "unavailable") {
+        expect(output).toContain(
+          "--agent 'work' --provider 'openai' --profile-id 'openai:work-private-2'",
+        );
+        expect(output).toContain(
+          "'agents.entries.work.model.primary' 'openai/gpt-4o-mini@openai:work-private-2'",
+        );
+      }
+    }
+    expect(mocks.readConfig).toHaveBeenCalledWith({
+      observe: false,
+      isolateEnv: true,
+      skipPluginValidation: true,
+    });
+    expect(mocks.gateway.mock.calls[0]?.[0]).toMatchObject({
+      method: "models.authStatus",
+      params: { agentId: "work" },
+      localPortOverride: 18789,
+      ignoreEnvUrlOverride: true,
+      requireLocalBackendSharedAuth: true,
+      assertDispatchCurrent: expect.any(Function),
+    });
+    expectNoLocalAdmission();
+  },
+);
 
 it("prints the live owner's billing-route notices once beside its profile line", async () => {
   const notice =

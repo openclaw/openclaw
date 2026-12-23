@@ -23,7 +23,6 @@ import type { AuthProfileCredential } from "../../agents/auth-profiles/types.js"
 import {
   resolveProviderConfigSecretInput,
   resolveProviderEntryApiKeyProfileReference,
-  shouldPreferExplicitConfigApiKeyAuth,
 } from "../../agents/model-auth-provider-config.js";
 import { formatRecoveryCommand } from "../../cli/command-format.js";
 import {
@@ -42,6 +41,7 @@ import { captureGatewayRootWorkAdmissionContinuationScope } from "../../process/
 import { AuthProfileCredentialPublicationPendingError } from "../../state/user-model-account-authority.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { normalizeSecretInput } from "../../utils/normalize-secret-input.js";
+import { assertApiKeyPasteAllowed } from "./auth-api-key-input.js";
 import {
   normalizeManualAuthProvider,
   validateOpenAICodexApiKeyInput,
@@ -127,16 +127,12 @@ export async function saveModelProviderApiKey(params: {
     configuredReference?.kind === "profile" || configuredReference?.kind === "profile-incompatible"
       ? configuredReference.profileId
       : undefined;
-  if (
-    connectionId &&
-    !configuredProfileId &&
-    !sharedWrite &&
-    shouldPreferExplicitConfigApiKeyAuth(config, connectionId)
-  ) {
-    throw new Error(
-      "This provider is set to use a shared key from config. Select a saved account for this agent's model, then update it with --profile-id.",
-    );
-  }
+  assertApiKeyPasteAllowed({
+    ...params,
+    config,
+    provider,
+    profileIds: Object.keys(store.profiles),
+  });
   const profileId =
     params.profileId ??
     configuredProfileId ??

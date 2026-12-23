@@ -291,16 +291,28 @@ openclaw models auth order clear --provider <id>
 | `paste-token`          | Saves a token to `<provider>:manual` or `--profile-id`. `--expires-in <duration>` sets an expiry such as `365d` or `12h`.                            |
 | `order`                | Sets the profile priority for one agent and provider. It takes precedence over the `auth.order.<provider>` config key. `clear` removes the override. |
 
-Without `--profile-id`, pasting for an agent other than the shared credential
-owner (normally `main`) saves its own key instead of replacing the shared key.
-Pasting for the shared owner still changes the key used by agents without
-their own override. Use `--agent main --profile-id <id>` to rotate a specific
-shared profile.
+Without `--profile-id`, agents save private keys; the shared owner (normally
+`main`) updates the key inherited by agents without overrides. To rotate a named
+shared profile, use `--agent main --profile-id <id>`.
 
-If a provider explicitly uses its key from config, an agent-only paste stops
-without changing saved keys. Select a saved account for that agent's model
-(`provider/model@profileId`), then use `--profile-id` to update it. See
-[credential priority](/auth-credential-semantics#which-credential-a-request-uses).
+When a provider forces a config key (literal or SecretRef), agent-only paste
+without `--profile-id` refuses **before prompting or reading stdin**, offline or
+live. Its create-and-select commands work without accounts and keep the
+shared provider pin and main's key unchanged.
+
+For `work` using `openai/gpt-4o-mini`:
+
+```bash
+openclaw models auth list --agent work --json
+openclaw models auth paste-api-key --agent work --provider openai --profile-id openai:work-private
+openclaw config set agents.entries.work.model.primary 'openai/gpt-4o-mini@openai:work-private'
+```
+
+Use an unused ID, not a shared/inherited profile whose key `--profile-id` rotates.
+`model.primary` preserves scalar/object settings; when
+`work` inherits fallbacks, use the refusal's `--batch-json` command to preserve
+them. If a model choice is needed, copy a full key from the printed
+`models list` output. See [credential priority](/auth-credential-semantics#which-credential-a-request-uses).
 
 `login` options:
 
@@ -325,30 +337,29 @@ printf "%s\n" "$OPENAI_API_KEY" | openclaw models auth paste-api-key --provider 
 
 ### Running Gateway
 
-These commands work while the local Gateway runs, and take effect without a restart: `login`, `login-github-copilot`, `paste-api-key`, `list`, and `order get`. Stop the Gateway for the other `models auth` commands.
+`login`, `login-github-copilot`, `paste-api-key`, `list`, and `order get` work with the local Gateway running, without restarting. Other `models auth` commands require stopping it.
 
-With the Gateway running, `login` refuses `--profile-id`, `--force`, `--set-default`, and Copilot `--yes`. Some plugin sign-in methods also need the Gateway stopped. OAuth callbacks go to the Gateway host.
+Online `login` refuses `--profile-id`, `--force`, `--set-default`, and Copilot `--yes`. Some plugin methods also require stopping the Gateway. OAuth callbacks target its host.
 
-If Gateway authentication fails, set `OPENCLAW_GATEWAY_TOKEN` or `OPENCLAW_GATEWAY_PASSWORD` and retry. If the result of a write is unknown, check the **Models** page before you retry.
+For Gateway authentication failures, set `OPENCLAW_GATEWAY_TOKEN` or `OPENCLAW_GATEWAY_PASSWORD`. For uncertain writes, check **Models** before retrying.
 
 ### Replace an API key
 
-A saved profile wins over an environment variable for the same provider (see
-[which credential a request uses](/auth-credential-semantics#which-credential-a-request-uses)).
-To rotate a key, update the saved profile. The Gateway can keep running.
+Saved profiles outrank environment keys. Rotate the saved profile while the
+Gateway keeps running:
 
 ```bash
-# 1. Find the profile that holds the key.
+# Find the profile.
 openclaw models auth list --provider openrouter
 
-# 2. Replace that profile's key. The command prompts for the key.
+# Paste its replacement key.
 openclaw models auth paste-api-key --provider openrouter --profile-id openrouter:default
 
-# 3. Prove it with one real request through that provider.
+# Verify with a real request.
 openclaw agent --agent <agentId> --model openrouter/<model> -m "Reply with exactly: KEY-OK"
 ```
 
-To use an environment key instead, stop the Gateway and remove the saved profile with
+For environment auth, stop the Gateway, then run
 `openclaw models auth logout <profileId> --yes`.
 
 ## Related

@@ -81,7 +81,9 @@ export async function waitForLocalBackgroundWork(signal: AbortSignal | undefined
 
 export async function runWithLocalStateOwner<T>(params: {
   method: string;
-  params: Record<string, unknown> | ((signal: AbortSignal) => Promise<Record<string, unknown>>);
+  params:
+    | Record<string, unknown>
+    | ((signal: AbortSignal, requestOwner: OwnerRequest) => Promise<Record<string, unknown>>);
   target: string;
   recoveryCommand?: string;
   onlineAlternative?: string;
@@ -346,7 +348,12 @@ export async function runWithLocalStateOwner<T>(params: {
         return refuse(new Error("This operation requires exclusive offline state ownership"));
       }
       listenerPort();
-      const gatewayInput = typeof input === "function" ? await input(controller.signal) : input;
+      const gatewayInput =
+        typeof input === "function"
+          ? await input(controller.signal, (ownerMethod, ownerInput, options) =>
+              requestGateway(ownerMethod, ownerInput, false, options),
+            )
+          : input;
       return await requestGateway<T>(params.method, gatewayInput, true);
     };
     assertTargetCurrent();
