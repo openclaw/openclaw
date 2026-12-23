@@ -5143,12 +5143,14 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       await createSqliteTranscriptFixture("openclaw-chat-send-native-cancellation-");
       const runId = "pre-model-cancellation-" + native;
       const admissions: boolean[] = [];
+      const starts: unknown[] = [];
       const unsubscribe = onAgentRuntimeEvent((event) => {
         if (event.runId !== runId || event.stream !== "lifecycle" || event.data.phase !== "end") {
           return;
         }
         const admitted = event.admitLifecyclePublication?.() === true;
         admissions.push(admitted);
+        starts.push(event.data.executionStarted);
         if (admitted) {
           markChatAbortTerminalOutcome(rpcSourceTesting.get(runId));
         }
@@ -5236,6 +5238,7 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
           expect(admissions).toEqual([true]);
           expect(terminals).toEqual([]);
           if (native === "late") {
+            expect(starts).toEqual([false]);
             expectDefined(late, "retained terminal producer")();
             expect(admissions).toEqual([true, false]);
           }

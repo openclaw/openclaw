@@ -6,6 +6,7 @@ import {
 } from "../../packages/gateway-protocol/src/client-info.js";
 import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../packages/gateway-protocol/src/startup-unavailable.js";
 import { withinTest } from "../../test/helpers/promise.js";
+import { createAgentRunRestartAbortError } from "../agents/run-termination.js";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
@@ -52,6 +53,7 @@ import { continueSessionQueuedInputs } from "./queued-chat-inputs.js";
 import * as gatewayDispatch from "./server-in-process-dispatch.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
+import * as restartSelection from "./session-restart-resume-selection.js";
 import {
   persistRunningSessionsForRestart,
   prepareAgentRestartRecovery,
@@ -614,6 +616,170 @@ it.each([false, true])(
       }
     }),
 );
+
+it.each([
+  "before",
+  "during",
+  "independent",
+  "independent-during",
+  "new-arrival",
+  "retired",
+  "replaced",
+  "unrelated-nonwriter",
+] as const)("does not resume a reset backend while preserving other work (%s)", (timing) =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    const target = {
+      agentId: "main",
+      sessionKey: "agent:main:dashboard:reset-at-shutdown",
+      sessionId: "reset-at-shutdown",
+    };
+    const runId = "reset-backend";
+    const otherId = "independent-backend";
+    const independent = timing === "independent" || timing === "independent-during";
+    const late = timing === "new-arrival";
+    const retired = timing === "retired" || timing === "replaced";
+    const writer = independent || retired ? otherId : runId;
+    replaceSessionEntrySync(target, {
+      sessionId: target.sessionId,
+      updatedAt: 1,
+      lifecycleRunId: writer,
+      activeWriterRunId: writer,
+    });
+    const { operation, release } = await withSessionTurn(target, async (active) => {
+      assert(active);
+      active.attachBackend({ kind: "embedded", runId, cancel() {} });
+      return { operation: active, release: active.retainExecution() };
+    });
+    const claim = claimAgentRunContext(runId, target, { trackOwner: true, ownsContext: true });
+    let other =
+      independent || retired || timing === "unrelated-nonwriter"
+        ? claimAgentRunContext(otherId, target, { trackOwner: true, ownsContext: true })
+        : undefined;
+    let queued: Awaited<ReturnType<typeof stageSessionPendingInput>> | undefined;
+    try {
+      const reset = () => {
+        expect(
+          operation.abort(
+            Object.assign(createAgentRunRestartAbortError(), { abortCause: "reset" }),
+          ),
+        ).toBe(true);
+      };
+      const select = restartSelection.selectLiveRestartResumeSessions;
+      using selection = vi.spyOn(restartSelection, "selectLiveRestartResumeSessions");
+      if (timing === "during" || timing === "independent-during" || late || retired) {
+        selection.mockImplementationOnce(async (...args) => {
+          const selected = await select(...args);
+          expect([...selected.values()]).toContainEqual(
+            expect.objectContaining({
+              ...(!independent && !retired ? { sourceRunId: runId } : {}),
+              interruptedOperation: operation,
+              needsResume: true,
+            }),
+          );
+          reset();
+          if (late) {
+            other = claimAgentRunContext(otherId, target, { trackOwner: true, ownsContext: true });
+            replaceSessionEntrySync(target, {
+              ...loadExactSessionEntry(target)!.entry,
+              lifecycleRunId: otherId,
+              activeWriterRunId: otherId,
+            });
+          }
+          if (retired) {
+            releaseAgentRunContext(otherId, other);
+            other =
+              timing === "replaced"
+                ? claimAgentRunContext(otherId, target, { trackOwner: true, ownsContext: true })
+                : undefined;
+            if (timing === "replaced") {
+              expect(other).toBeDefined();
+            }
+          }
+          return selected;
+        });
+      } else {
+        reset();
+      }
+      queued = await stageSessionPendingInput(target, {
+        runId: "waiting-message",
+        message: {
+          role: "user",
+          content: "New request",
+          timestamp: 2,
+          idempotencyKey: "waiting-message:user",
+        },
+        assertCurrent() {},
+      });
+      assert(queued);
+      await persistRunningSessionsForRestart({ cfg: {} });
+      expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual(
+        independent ? { sourceRunId: otherId } : undefined,
+      );
+      queued.finish("interrupted", "failed");
+      await queued.settled?.();
+      expect(await readSessionPendingInput(target, queued.inputId)).toMatchObject({
+        state: "queued",
+      });
+    } finally {
+      queued?.finish("interrupted", "failed");
+      await queued?.settled?.();
+      if (other) {
+        releaseAgentRunContext(otherId, other);
+      }
+      releaseAgentRunContext(runId, claim);
+      release();
+      await operation.ownerSettlement;
+    }
+  }),
+);
+
+it("clears a staged turn's restart marker without replacing the previous result", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    const target = {
+      agentId: "main",
+      sessionKey: "agent:main:dashboard:staged-reset",
+      sessionId: "staged-reset",
+    };
+    const runId = "staged-turn";
+    const previous = { status: "done", lastRunId: "previous", endedAt: 100 } as const;
+    replaceSessionEntrySync(target, {
+      ...previous,
+      sessionId: target.sessionId,
+      updatedAt: 100,
+      activeWriterRunId: runId,
+    });
+    const { operation, release } = await withSessionTurn(target, async (active) => {
+      assert(active);
+      active.attachBackend({ kind: "embedded", runId, cancel() {} });
+      return { operation: active, release: active.retainExecution() };
+    });
+    const claim = claimAgentRunContext(runId, target, { trackOwner: true, ownsContext: true });
+    try {
+      await persistRunningSessionsForRestart({ cfg: {} });
+      expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart?.sourceRunId).toBe(runId);
+      expect(
+        operation.abort(Object.assign(createAgentRunRestartAbortError(), { abortCause: "reset" })),
+      ).toBe(true);
+      await persistGatewaySessionLifecycleEvent({
+        sessionKey: target.sessionKey,
+        event: {
+          runId,
+          sessionId: target.sessionId,
+          ts: 200,
+          data: { phase: "end", aborted: true, stopReason: "aborted", executionStarted: false },
+        },
+      });
+      const entry = loadExactSessionEntry(target)?.entry;
+      expect(entry).toMatchObject(previous);
+      expect(entry?.resumeAfterRestart).toBeUndefined();
+    } finally {
+      releaseAgentRunContext(runId, claim);
+      release();
+      await operation.ownerSettlement;
+    }
+  }));
 
 it.each(["restart", "user", "completed"] as const)(
   "selects retained %s work at the restart marker snapshot",

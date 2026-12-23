@@ -92,6 +92,7 @@ import {
 import { createRestartResumeSummary } from "./session-restart-resume-log.js";
 import { buildGatewayRestartResumeText } from "./session-restart-resume-prompt.js";
 import {
+  resolveRestartSelectionForWrite,
   selectLiveRestartResumeSessions,
   type SessionIdentity,
 } from "./session-restart-resume-selection.js";
@@ -193,10 +194,11 @@ async function persistRunningSessions(
           }
           for (const { sessionKey, entry } of entries) {
             assertCurrent();
-            const session = selected.get(sessionKey);
-            if (!session) {
+            const snapshot = selected.get(sessionKey);
+            if (!snapshot) {
               continue;
             }
+            const session = resolveRestartSelectionForWrite(snapshot, entry);
             const directChat =
               session.directChat === true && isVisibleSpawnedSession(sessionKey, { entry });
             const ownerSkip = restartResumeSkipReason(sessionKey, entry, directChat);
@@ -243,6 +245,16 @@ async function persistRunningSessions(
                 ? { kind: "unavailable", reason: "no-source" }
                 : session.operatorSource,
             });
+            if (
+              session.interruptedOperation &&
+              session.sourceRunId &&
+              entry.activeWriterRunId === session.sourceRunId &&
+              !entry.lifecycleRunId &&
+              !entry.resumeAfterRestart &&
+              !recoverRetainedRequester
+            ) {
+              marker.sourceRunId = session.sourceRunId;
+            }
             replacements.push({ sessionKey, entry: { ...entry, resumeAfterRestart: marker } });
             const notice =
               params.collectNotice &&

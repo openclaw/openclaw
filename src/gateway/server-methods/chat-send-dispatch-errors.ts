@@ -670,6 +670,10 @@ export function createChatSendDispatchErrorLifecycle(params: {
               ? { desktopErrorNotice: dispatchError.desktopNotice }
               : {}),
             ...dispatchError.terminationFields,
+            ...(dispatchError.allowUnstartedFailure &&
+            dispatchError.terminationFields.stopReason === "aborted"
+              ? { executionStarted: false }
+              : {}),
           },
         },
       });
