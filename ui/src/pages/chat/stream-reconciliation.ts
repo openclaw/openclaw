@@ -87,7 +87,6 @@ export function appendTerminalAssistantMessage(messages: unknown[], message: unk
     }
     retained.push(existing);
   }
-  // A lone current fallback can be replaced even if the final was rewritten.
   if (insertion === undefined && soleCurrent != null) {
     retained[soleCurrent] = message;
   } else {
@@ -180,8 +179,6 @@ function hasAssistantStreamPartReplacement(
   if (part.itemId) {
     return rows.some((message) => {
       const identity = readAssistantStreamSegmentIdentity(message);
-      // Native commentary can lack run metadata; the caller's causal interval
-      // still bounds that item, but known opposing runs must never replace it.
       return (
         identity !== undefined &&
         identity.itemId === part.itemId &&
@@ -272,7 +269,6 @@ export function terminalMessageReplacesVisibleStream(
     }
     const text = part.text.trim();
     const index = terminalText.indexOf(text, end);
-    // The first unkeyed part must open the terminal; every later part follows in order.
     if (index < 0 || (end === undefined && index !== 0)) {
       return false;
     }
@@ -339,7 +335,6 @@ export function materializeVisibleStreamState(
     if (opts.requirePersistedTool && toolIndex < 0) {
       continue;
     }
-    // The call is an upper bound; earlier commentary must stay before a steer.
     const insertIndex =
       part.source === "segment"
         ? streamCausalInsertIndex(
@@ -357,7 +352,6 @@ export function materializeVisibleStreamState(
     const streamMessage = {
       role: "assistant",
       content: [{ type: "text", text: part.text }],
-      // User intervals own placement; retiming the saved stream would reorder live tools.
       timestamp: part.timestamp,
       openclawStreamFallback: {
         replacementText: part.replacementText,

@@ -1,7 +1,9 @@
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import { resolveSharedMainAuthLoginTarget } from "../../agents/auth-profiles/shared-login-target.js";
 import { normalizeProviderId } from "../../agents/model-ref-shared.js";
+import { formatCliCommand } from "../../cli/command-format.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../../config/config.js";
+import { resolveProviderMatch } from "../../plugins/provider-auth-choice-helpers.js";
 import { resolvePluginProvidersCore } from "../../plugins/providers.runtime.js";
 import {
   resolvePluginSetupProviderCore,
@@ -11,18 +13,42 @@ import type { ProviderPlugin } from "../../plugins/types.js";
 import { normalizeManualAuthProvider } from "./auth-manual-input.js";
 import { loadValidConfigSnapshotOrThrow, resolveModelsTargetAgent } from "./shared.js";
 
+export function listProvidersWithTokenMethods(providers: ProviderPlugin[]): ProviderPlugin[] {
+  return providers.filter((provider) => provider.auth.some((method) => method.kind === "token"));
+}
+
+export function resolveRequestedLoginProviderOrThrow(
+  providers: ProviderPlugin[],
+  rawProvider?: string,
+): ProviderPlugin | null {
+  const requested = rawProvider?.trim();
+  if (!requested) {
+    return null;
+  }
+  const matched = resolveProviderMatch(providers, requested);
+  if (matched) {
+    return matched;
+  }
+  const available = providers
+    .map((provider) => provider.id)
+    .filter(Boolean)
+    .toSorted((a, b) => a.localeCompare(b));
+  const availableText = available.length > 0 ? available.join(", ") : "(none)";
+  throw new Error(
+    `Unknown provider "${requested}". Loaded providers: ${availableText}. Verify plugins via \`${formatCliCommand("openclaw plugins list --json")}\`.`,
+  );
+}
+
 export type ResolvedModelsAuthContext = {
   config: OpenClawConfig;
   configSnapshot: ConfigFileSnapshot;
   agentId: string;
-  /** `main` named the shared credential store outside the agent roster. */
   sharedCredentials: boolean;
   agentDir: string;
   workspaceDir: string;
   providers: ProviderPlugin[];
 };
 
-/** Resolves the credential target and the auth providers for a models auth command. */
 export async function resolveModelsAuthContext(params?: {
   requestedProvider?: string;
   rawAgentId?: string | null;
@@ -40,7 +66,6 @@ export async function resolveModelsAuthContext(params?: {
   const providerRef = requestedProvider
     ? normalizeManualAuthProvider(requestedProvider)
     : undefined;
-  // Auth setup also runs inside the Gateway; discovery must not replace its live registry.
   const providers = resolvePluginProvidersCore({
     config,
     workspaceDir,

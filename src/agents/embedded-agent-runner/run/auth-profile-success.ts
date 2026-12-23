@@ -69,8 +69,6 @@ export function markEmbeddedRunAuthProfileSuccess(input: {
           `error=${formatErrorMessage(error)}`,
       );
     });
-  // Capture the entire operation before it waits in the auth writer queue.
-  // Ordinary turns remain nonblocking; a repair owner must join it before Doctor.
   void getOpenClawDatabaseMaintenanceScope()?.track(bookkeeping);
 }
 
@@ -177,8 +175,6 @@ function resolveHarnessAuthMaterialization(
   credential: AuthProfileStore["profiles"][string] | undefined,
 ) {
   const preparedApiKeyProfileId = input.apiKeyInfo?.profileId;
-  // Prepared API-key routes are host-resolved before a harness turn. Only the
-  // exact SecretRef profile may turn that completed request into a catalog fact.
   const resolvedReferencedApiKey =
     credential?.type === "api_key" &&
     credential.keyRef !== undefined &&

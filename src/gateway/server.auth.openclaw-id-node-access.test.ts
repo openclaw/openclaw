@@ -1,4 +1,3 @@
-// Node transport admission must never become an operator or ambient HTTP credential.
 import { EventEmitter } from "node:events";
 import http, { type IncomingMessage } from "node:http";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";

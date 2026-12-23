@@ -216,12 +216,10 @@ export function defineQuestionFooterTests({
       await openDetailsPullRequests(page);
       await pullRequest.click({ trial: true });
       if (width > height) {
-        // A child tooltip consumes Escape; dismiss Details through its native owner.
         await composer.locator(".chat-send-btn--send").hover();
         await page.locator("openclaw-tooltip .tooltip-surface[popover]:popover-open").waitFor();
       }
       await closeChatDetails(page);
-      // Closing Details animates the footer back into place before it can be tapped.
       await waitForLayoutSettled(page, ".chat-question-panel__collapsed-button");
       await expand.tap();
       try {

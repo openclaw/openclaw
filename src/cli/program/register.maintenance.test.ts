@@ -1,10 +1,14 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as nodeSqlite from "../../../node-sqlite.mjs";
 import { runDoctorLintCli as runDoctorLintCliEntry } from "../../commands/doctor-lint.js";
+import { withTempHome } from "../../config/home-env.test-harness.js";
 import { parseReleasedDoctorLintReport } from "../../infra/test-fixtures/update-doctor-lint.v2026-9-5.js";
 import { ExitError } from "../../runtime.js";
 import { UpdateSchemaRefusalError } from "../../state/openclaw-update-schema-refusal.js";
+import { restoreMocksAndGlobals } from "../../test-utils/mock-cleanup.js";
 import { withCliTty } from "../run-main.bare-root.test-support.js";
 import { expectNoCalls } from "./program.test-helpers.js";
 import { registerMaintenanceCommands } from "./register.maintenance.js";
@@ -92,12 +96,25 @@ async function runCli(input: string) {
 }
 
 beforeEach(() => vi.resetAllMocks());
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+afterEach(restoreMocksAndGlobals);
 
 describe("registered maintenance commands", () => {
+  it("offers onboarding for a fresh install and recovery for a missing config", async () => {
+    await withTempHome("doctor-fresh-", async (home) => {
+      const state = path.join(home, ".openclaw");
+      for (const dir of ["bin", "logs", "tools"]) {
+        await mkdir(path.join(state, dir));
+      }
+      await runCli("doctor");
+      expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining("openclaw onboard"));
+      expectNoCalls(doctorCommand);
+
+      await writeFile(path.join(state, "openclaw.json.bak"), "{}");
+      await runCli("doctor");
+      expect(doctorCommand).toHaveBeenCalledOnce();
+    });
+  });
+
   it("bounds a leaked handle only for the executable's Doctor", async () => {
     const { withCliProcessScope } = await import("../runtime-cleanup-scope.js");
     await runCli("doctor --fix --non-interactive");
@@ -142,9 +159,9 @@ describe("registered maintenance commands", () => {
   });
 
   it.each([
-    ["--fix --force", true, undefined],
-    ["--fix --full-integrity-check", false, true],
-  ] as const)("dispatches Doctor mutation posture %s", async (args, force, fullIntegrityCheck) => {
+    ["--fix --force", true, "quick"],
+    ["--fix --full-integrity-check", false, "full"],
+  ] as const)("dispatches Doctor mutation posture %s", async (args, force, integrityCheck) => {
     await runCli(`doctor ${args}`);
     expectDoctorOptions({
       repair: true,
@@ -154,7 +171,14 @@ describe("registered maintenance commands", () => {
       allowExec: false,
       nonInteractive: false,
     });
-    expect(doctorCommand.mock.calls[0]?.[1].fullIntegrityCheck).toBe(fullIntegrityCheck);
+    // Explicit `openclaw doctor` scans live state: quick by default, full on request.
+    expect(doctorCommand.mock.calls[0]?.[1].integrityCheck).toBe(integrityCheck);
+  });
+
+  it("leaves an update's post-install Doctor child without a live integrity scope", async () => {
+    vi.stubEnv("OPENCLAW_UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH", "/tmp/result.json");
+    await runCli("doctor --fix --non-interactive --full-integrity-check");
+    expect(doctorCommand.mock.calls[0]?.[1].integrityCheck).toBeUndefined();
   });
 
   it.each([
@@ -357,7 +381,6 @@ describe("registered maintenance commands", () => {
     expectFailure(message, json);
   });
 
-  // Other commands keep the default disposition; Node already resets an inherited ignore.
   it.each([
     {
       case: "triage drains cleanup and exits 129",

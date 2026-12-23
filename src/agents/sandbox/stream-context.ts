@@ -14,7 +14,6 @@ type StreamSandboxContext = {
 
 const contexts = new WeakMap<SandboxContext, StreamSandboxContext>();
 
-/** Only the sandbox provisioning owner can supply persistent execution's logical target. */
 export function bindStreamSandboxContext(
   sandbox: SandboxContext,
   context: StreamSandboxContext,

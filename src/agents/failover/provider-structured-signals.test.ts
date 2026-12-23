@@ -30,6 +30,8 @@ describe("provider failover hook structured signals", () => {
     "Context overflow: prompt too large for the model. Try /reset (or /new) to start a fresh session, or use a larger-context model.";
   const privateDetail =
     "RAW_BODY_CANARY Authorization: Bearer secret-canary https://private.invalid/body";
+  const withDetail = (copy: string, detail: string) => `${copy}\n\nError details: ${detail}`;
+  const privateDetailCopy = "RAW_BODY_CANARY Authorization: Bearer *** [url]";
   function expectReason(reason: string, signal: Parameters<typeof classifyFailoverSignal>[0]) {
     expect(classifyFailoverSignal(signal)).toEqual({ kind: "reason", reason });
   }
@@ -39,7 +41,7 @@ describe("provider failover hook structured signals", () => {
     const message = makeMessage({ errorMessage: privateDetail, ...fields });
     const text = userCopy(message);
     expect(text).toBe(expected);
-    expect(text).not.toMatch(/RAW_BODY_CANARY|Authorization|secret-canary|private\.invalid/);
+    expect(text).not.toContain("secret-canary");
     expect(hook).not.toHaveBeenCalled();
     return message;
   }
@@ -122,7 +124,7 @@ describe("provider failover hook structured signals", () => {
         errorMessage: rejection("provider refusal"),
         errorCode: "RESOURCE_EXHAUSTED",
       },
-      rateLimitCopy,
+      withDetail(rateLimitCopy, "provider refusal"),
     ],
     [
       { errorMessage: undefined, errorType: "invalid_request_error" },
@@ -133,7 +135,10 @@ describe("provider failover hook structured signals", () => {
         errorMessage: rejection("max_tokens (100) exceeds maximum output tokens (50)"),
         errorBody: '{"error":{"message":"insufficient credits"}}',
       },
-      formatBillingErrorMessage(),
+      withDetail(
+        formatBillingErrorMessage(),
+        "max_tokens (100) exceeds maximum output tokens (50)",
+      ),
     ],
     [
       { errorBody: '{"error":{"message":"Request size exceeds model context window"}}' },
@@ -141,9 +146,15 @@ describe("provider failover hook structured signals", () => {
     ],
     [
       { errorCode: "DEACTIVATED_WORKSPACE" },
-      "⚠️ The AI service isn't accepting your login. Sign in again under Models in the OpenClaw app or run `openclaw configure`.",
+      withDetail(
+        "⚠️ The AI service isn't accepting your login. Sign in again under Models in the OpenClaw app or run `openclaw configure`.",
+        privateDetailCopy,
+      ),
     ],
-    [{ errorBody: '{"error":{"type":"upstream_error"}}' }, serverCopy],
+    [
+      { errorBody: '{"error":{"type":"upstream_error"}}' },
+      withDetail(serverCopy, privateDetailCopy),
+    ],
     [{ errorMessage: undefined, errorType: "upstream_error" }, serverCopy, true],
   ] satisfies [Fields, string, boolean?][])(
     "presents structured %j without discovery",

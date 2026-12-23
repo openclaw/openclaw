@@ -21,7 +21,6 @@ const SESSION_SORT_OPTIONS = [
   { value: "tokens", labelKey: "usage.metrics.tokens" },
 ] as const;
 
-/** Plain facts for a session row: where it ran, on what, and how much happened. */
 const buildSessionMeta = (
   session: UsageSessionEntry,
   providerDisplayLabel: (provider: string) => string,
@@ -54,7 +53,6 @@ export function SessionsCard(props: {
   onRowMounted?: (key: string, row: HTMLElement, button: HTMLElement) => void;
 }) {
   const isTokenMode = createMemo(() => props.usage.display.chartMode === "tokens");
-  // The page leads with the costliest sessions; the rest of the page stays one click away.
   const [showAll, setShowAll] = createSignal(false);
   const sortDirectionLabel = () =>
     t(

@@ -33,7 +33,7 @@ run_plugins_clawhub_scenario() {
       export OPENCLAW_CLAWHUB_URL="${OPENCLAW_CLAWHUB_URL:-${CLAWHUB_URL:-https://clawhub.ai}}"
       export NPM_CONFIG_REGISTRY="${OPENCLAW_PLUGINS_E2E_LIVE_NPM_REGISTRY:-https://registry.npmjs.org/}"
     else
-      # Keep the release-path smoke hermetic; live ClawHub can rate-limit CI.
+
       if [[ -n "${OPENCLAW_CLAWHUB_URL:-}" || -n "${CLAWHUB_URL:-}" ]]; then
         echo "Ignoring ambient ClawHub URL for fixture-mode plugin E2E."
       fi

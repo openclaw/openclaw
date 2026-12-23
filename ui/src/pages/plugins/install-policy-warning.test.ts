@@ -1,12 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { readPluginInstallPolicyWarning } from "./install-policy-warning.ts";
 
 describe("readPluginInstallPolicyWarning", () => {
   it("parses structured policy warnings", () => {
-    const error = new GatewayRequestError({
-      code: "INVALID_REQUEST",
-      message: "Install requires approval",
+    const error = gatewayRequestError("INVALID_REQUEST", "Install requires approval", {
       details: {
         installPolicyCode: "install_policy_warning_acknowledgement_required",
         targetName: " openclaw-kitchen-sink-fixture ",
@@ -45,9 +43,7 @@ describe("readPluginInstallPolicyWarning", () => {
   });
 
   it("rejects malformed policy warning details", () => {
-    const error = new GatewayRequestError({
-      code: "INVALID_REQUEST",
-      message: "Install requires approval",
+    const error = gatewayRequestError("INVALID_REQUEST", "Install requires approval", {
       details: {
         installPolicyCode: "install_policy_warning_acknowledgement_required",
         targetName: "fixture",

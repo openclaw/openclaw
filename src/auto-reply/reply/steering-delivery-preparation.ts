@@ -13,11 +13,28 @@ import {
   resolveSessionEntryCandidates,
 } from "../../config/sessions/store-entry.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
+import { readAutomationDisplayState } from "../../infra/agent-run-registry.automation.js";
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "../../state/openclaw-agent-db-resources.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
+import { isDeliverableMessageChannel } from "../../utils/message-channel-normalize.js";
 import {
   MessageInjectionPolicyMismatchError,
   MessageInjectionTargetUnavailableError,
 } from "./message-injection-authority.js";
+
+export function shouldWaitForAutomation(
+  runId: string | undefined,
+  channel: string | undefined,
+): boolean {
+  if (!runId || !channel) {
+    return false;
+  }
+  return channel === INTERNAL_MESSAGE_CHANNEL
+    ? readAutomationDisplayState(runId) !== "ordinary"
+    : getAgentRunContext(runId)?.sessionEventDelivery === false &&
+        isDeliverableMessageChannel(channel);
+}
 
 function prepareCurrentSteeringRead(assertCurrent: () => void) {
   return {
@@ -36,7 +53,6 @@ function prepareCurrentSteeringRead(assertCurrent: () => void) {
   };
 }
 
-/** Keep the target's execution settings current through steering admission. */
 export function prepareSteeringDelivery(params: {
   agentId: string;
   sessionKey?: string;

@@ -1,4 +1,3 @@
-/** Fast-path module mocks for doctor command tests that do not need full integrations. */
 import { vi } from "vitest";
 
 vi.mock("./doctor-completion.js", () => ({
@@ -101,9 +100,9 @@ vi.mock("./doctor-gateway-health.js", () => ({
     .mockResolvedValue({ checked: false, ready: false, skipped: false }),
 }));
 
-vi.mock("./doctor-memory-recall.js", () => ({
+vi.mock("./doctor-memory-recall.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./doctor-memory-recall.js")>()),
   maybeRepairMemoryRecallHealth: vi.fn().mockResolvedValue(undefined),
-  noteMemoryRecallHealth: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock("./doctor-memory-search.js", () => ({

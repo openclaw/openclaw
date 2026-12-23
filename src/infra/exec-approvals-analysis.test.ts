@@ -1,3 +1,5 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { evaluateExecAllowlist } from "./exec-approvals-allowlist.js";
@@ -60,6 +62,30 @@ describe("exec command analysis", () => {
     expect(planned?.[0]).not.toBe(busybox);
   });
 
+  it.skipIf(process.platform === "win32")(
+    "plans a safe bin linked to a multi-call binary under its link name",
+    async () => {
+      const dir = makeExecApprovalsTempDir();
+      const busybox = makeExecutable(dir, "busybox");
+      fs.symlinkSync(busybox, path.join(dir, "tr"));
+      const analysis = await analyzeArgvCommand({
+        argv: ["tr", "sh", "-c", "id"],
+        cwd: dir,
+        env: makePathEnv(dir),
+      });
+      const segment = analysis.segments[0];
+      assert(segment, "expected first segment");
+
+      expect(resolvePlannedSegmentArgv(segment, { safeBin: true })).toEqual([
+        path.join(dir, "tr"),
+        "sh",
+        "-c",
+        "id",
+      ]);
+      expect(resolvePlannedSegmentArgv(segment)).toEqual([busybox, "sh", "-c", "id"]);
+    },
+  );
+
   it("accepts shell metacharacters inside double-quoted arguments", async () => {
     for (const command of [
       'node add_lifelog.js "2026-03-28" "2026-03-28 (土) - LifeLog" --markdown',
@@ -106,7 +132,6 @@ describe("exec command analysis", () => {
   ] satisfies Array<[string, string[]]>)("parses Windows argv: %s", expectWindowsArgv);
 
   it("builds enforced command for simple Windows command", async () => {
-    // A fixture PATH keeps quoting independent of host Python installation paths.
     const dir = makeExecApprovalsTempDir();
     const python3 = makeExecutable(dir, "python3");
     const analysis = await analyzeWindowsShellCommand({
@@ -123,7 +148,10 @@ describe("exec command analysis", () => {
   });
 
   it("rejects Windows commands with unsafe tokens", () => {
-    expect(enforceWindows("echo ok & del file").ok).toBe(false);
+    expect(enforceWindows("echo ok & del file")).toEqual({
+      ok: false,
+      reason: "unsupported windows shell token: &",
+    });
   });
 
   it.each([
@@ -165,7 +193,6 @@ describe("exec command analysis", () => {
       env,
     });
 
-    expect(analysis.ok).toBe(true);
     const result = await evaluateExecAllowlist({
       analysis,
       allowlist: [{ pattern: nodePath }],

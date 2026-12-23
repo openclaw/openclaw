@@ -1,7 +1,8 @@
 import path from "node:path";
 import { root } from "../infra/fs-safe.js";
+import { withoutFileLogging } from "../logging/state.js";
 import { cloneEnvWithPlatformSemantics } from "./config-env-vars.js";
-import { createConfigIoContext } from "./io.context.js";
+import { createConfigIoContext, type ConfigIoContext } from "./io.context.js";
 import { captureConfigHealthStateStore } from "./io.health-state.js";
 import { loadConfigFromContext, loadConfigFromContextAsync } from "./io.load.js";
 import {
@@ -9,7 +10,11 @@ import {
   createConfigRecoverySourceGuard,
 } from "./io.observe-recovery-effects.js";
 import { recoverConfigFromLastKnownGoodCore } from "./io.observe-recovery.js";
-import { createConfigHealthFingerprint, readConfigHealthEntry } from "./io.observe-state.js";
+import {
+  createConfigHealthFingerprint,
+  readConfigFingerprintForPath,
+  readConfigHealthEntry,
+} from "./io.observe-state.js";
 import { resolveConfigObserveSuspiciousReasons } from "./io.observe-suspicious.js";
 import { recoverConfigFromJsonRootSuffixWithContext } from "./io.recovery.js";
 import {
@@ -33,6 +38,42 @@ import { collectPollutedSecretPlaceholders } from "./recovery-policy.js";
 import type { ConfigFileSnapshot } from "./types.js";
 import { withConfigWriteLock } from "./write-lock.js";
 
+async function inspectConfigHealth({ deps }: ConfigIoContext, snapshot: ConfigFileSnapshot) {
+  const { path: configPath, exists, valid, raw, parsed, resolved } = snapshot;
+  const health = captureConfigHealthStateStore(deps, configPath);
+  const healthSnapshot = await health.read();
+  const stat = await deps.fs.promises.stat(configPath).catch(() => null);
+  const observedAt = new Date().toISOString();
+  const current = createConfigHealthFingerprint({
+    raw: raw ?? "",
+    parsed,
+    resolved,
+    stat,
+    observedAt,
+  });
+  const lastGoodPath = `${configPath}.last-good`;
+  const lastGood = await readConfigFingerprintForPath(deps, lastGoodPath);
+  const copyPath = lastGood?.bytes ? lastGoodPath : `${configPath}.bak`;
+  const copy = lastGood?.bytes ? lastGood : await readConfigFingerprintForPath(deps, copyPath);
+  const entry = readConfigHealthEntry(healthSnapshot.state, configPath);
+  const lastKnownGood = { bytes: 0, gatewayMode: null, ...copy, ...entry.lastKnownGood };
+  const before = lastKnownGood.bytes;
+  const suspicious = resolveConfigObserveSuspiciousReasons({
+    ...entry,
+    ...current,
+    parsed,
+    lastKnownGood,
+  });
+  const notice =
+    !exists ||
+    !valid ||
+    !suspicious.length ||
+    (current.gatewayMode && lastGood?.hash === current.hash)
+      ? null
+      : `Your config ${current.bytes < before ? "shrank" : "changed"} from ${before} to ${current.bytes} bytes: ${configPath}.${copy ? ` Compare it with ${copyPath}.` : ""}`;
+  return { health, healthSnapshot, stat, current, lastGoodPath, suspicious, notice };
+}
+
 export function createConfigIO(options: ConfigIoFactoryOptions = {}) {
   const context = createConfigIoContext(options);
   const readInternal = (observe?: boolean) =>
@@ -50,7 +91,8 @@ export function createConfigIO(options: ConfigIoFactoryOptions = {}) {
     readBestEffortConfig: async () =>
       (await readBestEffortConfigSnapshotFromContext(context)).config,
     readBestEffortConfigSnapshot: () => readBestEffortConfigSnapshotFromContext(context),
-    readSourceConfigBestEffort: () => readSourceConfigBestEffortFromContext(context),
+    readSourceConfigBestEffort: () =>
+      withoutFileLogging(() => readSourceConfigBestEffortFromContext(context)),
     readConfigFileSnapshot: (readOptions: ConfigSnapshotReadOptions = {}) =>
       readConfigFileSnapshotFromContext(context, readOptions),
     readConfigFileSnapshotFromRaw: async (sourceRaw: string) =>
@@ -62,7 +104,8 @@ export function createConfigIO(options: ConfigIoFactoryOptions = {}) {
       readConfigFileSnapshotForWriteFromContext(context, readOptions),
     prepareConfigRecovery: (current: ConfigFileSnapshot) =>
       prepareConfigRecoveryFromContext(context, current),
-    /** True reports committed file work; health metadata remains best-effort. */
+    readConfigShrinkNotice: async (snapshot: ConfigFileSnapshot) =>
+      (await inspectConfigHealth(context, snapshot)).notice,
     promoteConfigSnapshotToLastKnownGood: async (
       snapshot: ConfigFileSnapshot,
     ): Promise<boolean> => {
@@ -80,31 +123,12 @@ export function createConfigIO(options: ConfigIoFactoryOptions = {}) {
         );
         return false;
       }
-      const health = captureConfigHealthStateStore(deps, snapshot.path);
-      const healthSnapshot = await health.read();
-      const stat = await deps.fs.promises.stat(snapshot.path).catch(() => null);
-      const now = new Date().toISOString();
-      const current = createConfigHealthFingerprint({
-        raw: snapshot.raw,
-        parsed: snapshot.parsed,
-        resolved: snapshot.resolved,
-        stat,
-        observedAt: now,
-      });
-      const lastGoodPath = `${snapshot.path}.last-good`;
+      const { health, healthSnapshot, stat, current, lastGoodPath, suspicious, notice } =
+        await inspectConfigHealth(context, snapshot);
       health.assertCurrent();
-      const entry = readConfigHealthEntry(healthSnapshot.state, snapshot.path);
-      const suspiciousReasons = resolveConfigObserveSuspiciousReasons({
-        hash: current.hash,
-        lastObservedSuspiciousSignature: entry.lastObservedSuspiciousSignature,
-        bytes: current.bytes,
-        gatewayMode: current.gatewayMode,
-        parsed: snapshot.parsed,
-        lastKnownGood: entry.lastKnownGood,
-      });
-      if (suspiciousReasons.length > 0) {
+      if (notice) {
         deps.logger.warn(
-          `Config last-known-good promotion skipped: ${snapshot.path} (${suspiciousReasons.join(", ")})`,
+          `Config last-known-good promotion skipped (${suspicious.join(", ")}): ${notice}`,
         );
         return false;
       }
@@ -171,7 +195,6 @@ export function createConfigIO(options: ConfigIoFactoryOptions = {}) {
   };
 }
 
-/** Resolve the final config target without observing or opening its storage. */
 export async function readConfigSnapshotBeforeEngineSelection(
   env: NodeJS.ProcessEnv = process.env,
   options: Pick<ConfigSnapshotReadOptions, "isolateEnv" | "onSourceEnvApplied"> = {},
@@ -184,7 +207,6 @@ export async function readConfigSnapshotBeforeEngineSelection(
       pluginValidation: "core-only",
     }).readConfigFileSnapshot({ onSourceEnvApplied: options.onSourceEnvApplied });
   let snapshot = await read();
-  // One-shot config env may select another target before storage becomes process-stable.
   while (snapshot.path !== resolveConfigPath(readEnv)) {
     snapshot = await read();
   }

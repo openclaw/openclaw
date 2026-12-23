@@ -3,12 +3,9 @@ import path from "node:path";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "./agent-command.test-mocks.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { prepareAgentCommandExecution } from "../agents/command/prepare.js";
+import { waitForGate } from "../agents/entered-gate.test-support.js";
 import { holdWorkspacePreparationSnapshot } from "../agents/workspace-preparation-queue.test-support.js";
 import { ensureAgentWorkspace } from "../agents/workspace.js";
 import { initializeGitFixture } from "../agents/worktrees/git-fixture.test-support.js";
@@ -95,7 +92,7 @@ describe("agent command worktree admission", () => {
     signal,
   }) => {
     const waitFor = (gate: PromiseLike<void>, operation: PromiseLike<unknown>, message: string) =>
-      withinTest(awaitGateBeforeSettlement(gate, operation, message), signal);
+      waitForGate(gate, operation, message, signal);
     await withTempHome(async (home) => {
       const { workspace: workspaceDir } = mockConfig(home);
       await fs.mkdir(workspaceDir);

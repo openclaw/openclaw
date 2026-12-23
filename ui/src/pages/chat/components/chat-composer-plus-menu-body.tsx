@@ -1,4 +1,4 @@
-import { createMemo, createSignal, lazy, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, lazy, mapArray, onSettled, Show } from "solid-js";
 import PluginArtwork from "../../../components/plugin-artwork.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import type { MenuEntry, MenuItem } from "../../../components/solid/menu.tsx";
@@ -84,7 +84,6 @@ function rootRenderInputs(menu: ChatComposerPlusMenuContentProps) {
     inputs.push(action.pluginId, action.pluginName);
   }
   inputs.push(
-    uploadsEnabled(menu.attachments.uploadConfig),
     menu.showCapabilities,
     Boolean(menu.capabilityMenu),
     Boolean(menu.resourceCatalog),
@@ -112,20 +111,12 @@ function rootRenderInputs(menu: ChatComposerPlusMenuContentProps) {
   return inputs;
 }
 
-function rootItems(menu: ChatComposerPlusMenuContentProps): MenuEntry[] {
+function rootItems(
+  menu: ChatComposerPlusMenuContentProps,
+  plugins: readonly MenuItem[],
+  attachments: MenuEntry[],
+): MenuEntry[] {
   const entries: MenuEntry[] = [];
-  const attachments = composerAttachmentMenuItems(menu);
-  const plugins = Array.from(
-    new Map(menu.pluginActions?.map((action) => [action.pluginId, action.pluginName])),
-    ([id, label]): MenuItem => ({
-      id: `plugin:${id}`,
-      label,
-      icon: <PluginArtwork pluginId={id} fallback={<Icon name="plug" />} />,
-      details: menuChevron(),
-      class: "agent-chat__capability-menu-item",
-      closeOnSelect: false,
-    }),
-  );
   const finish = (): MenuEntry[] => {
     if (plugins.length) {
       if (entries.length) {
@@ -159,8 +150,6 @@ function rootItems(menu: ChatComposerPlusMenuContentProps): MenuEntry[] {
     if (attachments.length) {
       entries.push(menuDivider("attachment-divider"));
     }
-    // Capabilities can arrive mid-click. Grow their scroll region above the
-    // attachment controls so those controls stay at the menu's anchored edge.
     return [
       { kind: "group", id: "root-list", class: "chat-plugin-menu-scroll", items: entries },
       ...attachments,
@@ -224,7 +213,6 @@ function rootItems(menu: ChatComposerPlusMenuContentProps): MenuEntry[] {
 }
 
 export function ChatComposerPlusMenuBody(props: ChatComposerPlusMenuResolvedProps) {
-  // These values outlive subview mounts, including the controlled reset on close.
   const [searching, setSearching] = createSignal(false);
   const [query, setQuery] = createSignal("");
   const [searchHeight, setSearchHeight] = createSignal<number>();
@@ -252,7 +240,6 @@ export function ChatComposerPlusMenuBody(props: ChatComposerPlusMenuResolvedProp
     props.menu.onViewChange(view);
     onSettled(() => {
       const active = surface.ownerDocument.activeElement;
-      // A controlled close can settle before Menu applies it; newer focus also wins.
       if (
         overlay.open &&
         props.open &&
@@ -341,16 +328,45 @@ export function ChatComposerPlusMenuBody(props: ChatComposerPlusMenuResolvedProp
         previous.values.every((value, index) => Object.is(value, next.values[index])),
     },
   );
+  const attachmentMode = createMemo(() => {
+    const { attachments } = props.menu;
+    return !uploadsEnabled(attachments.uploadConfig)
+      ? "off"
+      : attachments.imagesOnly
+        ? "images"
+        : "all";
+  });
+  const plugins = mapArray(
+    () =>
+      Array.from(
+        new Map(
+          rootInputs().menu.pluginActions?.map((action) => [action.pluginId, action.pluginName]),
+        ),
+      ),
+    (plugin): MenuItem => ({
+      id: `plugin:${plugin()[0]}`,
+      get label() {
+        return plugin()[1];
+      },
+      icon: <PluginArtwork pluginId={plugin()[0]} fallback={<Icon name="plug" />} />,
+      details: menuChevron(),
+      class: "agent-chat__capability-menu-item",
+      closeOnSelect: false,
+    }),
+    { keyed: ([id]) => id },
+  );
+  const root = () =>
+    rootItems(rootInputs().menu, plugins(), composerAttachmentMenuItems(attachmentMode()));
   const items = createMemo(
     (): MenuEntry[] => {
       if (!props.view.startsWith("plugin:")) {
-        return rootItems(rootInputs().menu);
+        return root();
       }
       const actions = props.menu.pluginActions?.filter(
         (entry) => entry.pluginId === props.view.slice("plugin:".length),
       );
       if (!actions?.length) {
-        return rootItems(rootInputs().menu);
+        return root();
       }
       return [
         renderBackRow(actions[0]!.pluginName),

@@ -17,6 +17,7 @@ import {
   selectPreferredLocalModelId,
   type ModelProviderConfig,
 } from "openclaw/plugin-sdk/provider-model-shared";
+import { applyProviderConnectionConfig } from "openclaw/plugin-sdk/provider-onboard";
 import {
   configureOpenAICompatibleSelfHostedProviderNonInteractive,
   discoverOpenAICompatibleLocalModels,
@@ -35,14 +36,15 @@ import {
 type Listing = Extract<Awaited<ReturnType<typeof listOmlxModels>>, { kind: "success" }>;
 
 function automaticModels(listing: Listing) {
-  return listing.chatModels.filter((model) =>
-    listing.rows.some(
-      (row) =>
-        row.model.id === model.id &&
-        typeof row.model.max_model_len === "number" &&
-        Number.isSafeInteger(row.model.max_model_len) &&
-        row.model.max_model_len >= 16_384,
+  const ids = new Set(
+    listing.catalogRows.flatMap(({ id, model, servingTokens }) =>
+      model.id === id && servingTokens !== undefined && servingTokens >= 16_384 ? [id] : [],
     ),
+  );
+  return listing.chatModels.filter(
+    (model) =>
+      ids.has(model.id) &&
+      Math.min(model.contextWindow ?? Infinity, model.contextTokens ?? Infinity) >= 16_384,
   );
 }
 
@@ -72,8 +74,7 @@ function setupResult(
         providers: {
           [OMLX_PROVIDER_ID]: {
             ...provider,
-            models: listing.setupModels,
-            // Auth patches deep-merge; explicit undefined removes prior endpoint credentials.
+            models: listing.setupModels(),
             auth: provider.auth,
             authHeader: provider.authHeader,
             headers: headerPatch(previous?.headers, provider.headers),
@@ -155,7 +156,6 @@ export async function configureOmlxInteractive(
 ): Promise<ProviderAuthResult> {
   const baseUrl = await ctx.prompter.text({
     message: "oMLX base URL",
-    // Prefill only a saved URL: a prefilled default makes typed input append to it.
     initialValue: ctx.config.models?.providers?.omlx?.baseUrl,
     placeholder: OMLX_DEFAULT_BASE_URL,
     validate: (value) => {
@@ -320,7 +320,7 @@ export async function configureOmlxNonInteractive(
   }
   config.models.providers.omlx = {
     ...listing.provider,
-    models: listing.setupModels,
+    models: listing.setupModels(),
     auth: credential?.keyRef ? "api-key" : listing.provider.auth,
     apiKey:
       credential?.keyRef ??
@@ -335,8 +335,7 @@ export async function configureOmlxNonInteractive(
   if (ctx.opts.customImageInput === undefined) {
     return config;
   }
-  // Persist the operator's capability choice, not the live catalog's token limits.
-  const selected = listing.setupModels.find((model) => model.id === modelId);
+  const selected = config.models.providers.omlx.models.find((model) => model.id === modelId);
   return applyProviderAuthConfigPatch(config, {
     models: {
       providers: {
@@ -369,7 +368,6 @@ async function listOmlxModels(params: {
   const baseUrl = (params.baseUrl ?? configured?.baseUrl ?? OMLX_DEFAULT_BASE_URL)
     .trim()
     .replace(/\/+$/, "");
-  // Saved endpoint credentials must never follow a URL entered during setup.
   let existing =
     (configured?.baseUrl ?? OMLX_DEFAULT_BASE_URL).trim().replace(/\/+$/, "") === baseUrl
       ? configured
@@ -398,7 +396,6 @@ async function listOmlxModels(params: {
               await import("openclaw/plugin-sdk/provider-auth-runtime")
             ).resolveApiKeyForProvider({
               provider: OMLX_PROVIDER_ID,
-              // Catalog probes must keep the configured key ahead of ambient credentials.
               cfg: {
                 ...params.config,
                 models: {
@@ -439,8 +436,6 @@ async function listOmlxModels(params: {
     if (result.kind !== "success") {
       return result;
     }
-    // The listing is from the completions adapter. Keep an authored model's effective
-    // route for comparison before replacing the provider-level API with that adapter.
     const inheritedApi = existing?.api;
     const models = existing?.models ?? [];
     const provider: ModelProviderConfig = {
@@ -454,10 +449,8 @@ async function listOmlxModels(params: {
           ? models.map((row) => (row.api ? row : { ...row, api: inheritedApi }))
           : models,
     };
-    // Current oMLX lists model_type (llm/vlm/embedding/audio); the shared owner
-    // retains non-chat rows for pinned sessions, while setup offers likely chat only.
     provider.models = buildOpenAICompatibleLiveModels(
-      result.rows.map(({ model }) => model),
+      result.catalogRows.map(({ model }) => model),
       provider,
       undefined,
       undefined,
@@ -466,20 +459,29 @@ async function listOmlxModels(params: {
     const chatModels = provider.models.filter(
       (model) => model.inference?.chat !== false && model.inference?.chatEvidence !== "unlikely",
     );
-    const authored = existing?.models ?? [];
     return {
       kind: "success" as const,
       provider,
-      rows: result.rows,
+      modelIds: result.modelIds,
+      catalogRows: result.catalogRows,
       chatModels,
-      // Replace mode opts out of discovery. Ordinary setup owns only the connection.
-      setupModels:
-        params.config.models?.mode === "replace"
-          ? [
-              ...authored,
-              ...chatModels.filter((model) => !authored.some(({ id }) => id === model.id)),
-            ]
-          : authored,
+      setupModels() {
+        const connection = applyProviderConnectionConfig(
+          {
+            models: {
+              mode: params.config.models?.mode,
+              providers: { [OMLX_PROVIDER_ID]: { baseUrl, models } },
+            },
+          },
+          {
+            providerId: OMLX_PROVIDER_ID,
+            api: "openai-completions",
+            baseUrl,
+            catalogModels: chatModels,
+          },
+        );
+        return connection.models?.providers?.omlx?.models ?? [];
+      },
     };
   } catch {
     params.signal?.throwIfAborted();
@@ -522,9 +524,7 @@ export async function discoverOmlxProvider(ctx: ProviderCatalogContext) {
             status: "ready" as const,
             modelIdCatalog: {
               baseUrl: listing.provider.baseUrl,
-              modelIds: listing.rows.flatMap(({ model }) =>
-                typeof model.id === "string" ? [model.id] : [],
-              ),
+              modelIds: listing.modelIds,
             },
           },
         ],

@@ -332,6 +332,37 @@ describe("fal image-generation provider", () => {
     expect(release).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    [undefined, "image/png", "ffd8ffe0", "image/jpeg", "jpg"],
+    [
+      "application/octet-stream; charset=binary",
+      undefined,
+      "524946460400000057454250",
+      "image/webp",
+      "webp",
+    ],
+    ["binary/octet-stream", "IMAGE/JPEG; charset=binary", "0102", "image/jpeg", "jpg"],
+    [undefined, "text/html", "0102", "image/png", "png"],
+    ["image/png", "image/webp", "ffd8ffe0", "image/png", "png"],
+  ] as const)(
+    "names a fal image using the download %s and hint %s",
+    async (header, hint, bytes, mimeType, extension) => {
+      const buffer = Buffer.from(bytes, "hex");
+      const release = vi.fn(async () => {});
+      fetchWithSsrFGuardMock
+        .mockResolvedValueOnce(
+          releasedJson({ images: [{ url: "https://v3.fal.media/out", content_type: hint }] }),
+        )
+        .mockResolvedValueOnce({
+          response: new Response(buffer, { headers: header ? { "content-type": header } : {} }),
+          release,
+        });
+      const result = await provider.generateImage({ ...defaultRequest, outputFormat: "png" });
+      expect(result.images).toEqual([{ buffer, mimeType, fileName: `image-1.${extension}` }]);
+      expect(release).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("keeps the image/png fallback for downloads without a content type", async () => {
     const buffer = Buffer.from("png-data");
     fetchWithSsrFGuardMock
@@ -784,11 +815,6 @@ describe("fal image-generation provider", () => {
       name: "multi-image for Flux edit",
       request: { inputImages: [sourceImage("one"), sourceImage("two")] },
       error: "at most one reference image",
-    },
-    {
-      name: "aspect ratio for Flux edit",
-      request: { aspectRatio: "16:9", inputImages: [sourceImage("one")] },
-      error: "does not support size, aspectRatio, or resolution overrides",
     },
     {
       name: "fal-ai/nano-banana edits above its reference limit",

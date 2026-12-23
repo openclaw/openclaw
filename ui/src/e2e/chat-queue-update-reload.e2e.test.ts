@@ -36,7 +36,6 @@ async function installQueueGateway(page: Page, names = ["original", "second"]) {
 async function disconnectGateway(page: Page, gateway: Gateway) {
   await pauseVirtualClock(page);
   await gateway.setOnline(false);
-  // Start the first retry socket; narrow layouts can hide the status control.
   await page.clock.fastForward(2_000);
   await page.waitForFunction(
     () => window.openclawControlUi?.snapshot().gatewayPhase === "reconnecting",
@@ -44,7 +43,6 @@ async function disconnectGateway(page: Page, gateway: Gateway) {
 }
 
 async function resumeGateway(page: Page, gateway: Gateway) {
-  // Disconnect advanced the retry; taking the mock online opens its waiting socket.
   await gateway.setOnline(true);
   await page.clock.resume();
 }
@@ -143,7 +141,6 @@ suite.define(() => {
           .click();
       }
       await visitSession(page, "other");
-      // Reconnect can hide the edit before navigation replaces the active pane.
       await expectSession(page.locator(activePane), "agent:main:other");
       await expect
         .poll(() => page.locator(".chat-pane-cache__pane--active .chat-queue__edit-input").count())
@@ -173,7 +170,6 @@ suite.define(() => {
         .getByText("Save or cancel your queued message edit before reloading.", { exact: true })
         .waitFor();
       if (otherPage) {
-        // Sessions opens from a group heading, and this ungrouped roster has none.
         await page.evaluate(() => window.openclawControlUi?.navigate("sessions"));
         await page.waitForURL((url) => url.pathname.endsWith("/sessions"));
       }

@@ -1,5 +1,3 @@
-// Writes the Control UI's English tool-row wording for the Apple apps, so the iPhone says what the web says.
-// The web catalogs stay the owner; this file is generated from them.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";

@@ -15,12 +15,10 @@ import {
   expectFailure,
   expectCompleted,
   expectCodeModeSharedBudget,
-  mcpTool,
   pluginToolWithExecute,
   resetCodeModeTestState,
   testing,
 } from "./code-mode.test-support.js";
-import { projectMcpCallToolResult } from "./mcp-content.js";
 import { createAgentRunDirectAbortError } from "./run-termination.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import { fakeTool } from "./test-helpers/fake-tool.js";
@@ -61,6 +59,38 @@ it("records explicit Code Mode Stop at debug and a separate timeout at error", a
   }
 });
 
+it("returns failed exec results to the model as plain text", async () => {
+  const exec = createCatalogCodeModeHarness().tools[0]!;
+  const truncated = await exec.execute("truncated", { code: "return await exec({command:" });
+  expect(truncated.details).toMatchObject({
+    status: "failed",
+    code: "invalid_input",
+    failurePhase: "input",
+    bridgeDispatchStarted: false,
+  });
+  expect(truncated.content).toEqual([
+    {
+      type: "text",
+      text: expect.stringMatching(
+        /^exec failed \(invalid_input, input phase, no tools ran\): SyntaxError at openclaw-code-mode:user\.js:1:28: the program ends unexpectedly after line 1, mid-statement:\n/u,
+      ),
+    },
+  ]);
+
+  const thrown = await exec.execute("thrown", {
+    code: 'text("partial line"); throw new Error("guest boom");',
+  });
+  expect(thrown.details).toMatchObject({ status: "failed", bridgeDispatchStarted: false });
+  expect(thrown.content).toEqual([
+    {
+      type: "text",
+      text: expect.stringMatching(
+        /^exec failed \(\w+, \w+ phase, no tools ran\): [\s\S]*guest boom[\s\S]*\nOutput before the failure:\npartial line$/u,
+      ),
+    },
+  ]);
+});
+
 function phaseHarness(executor: "node" | "quickjs", reject: boolean) {
   const target = pluginToolWithExecute("phase_fixture", "Failure origin fixture", async () => {
     if (reject) {
@@ -84,18 +114,6 @@ it("warns on tool rejections but logs projection and session-store replay failur
     }),
   );
   addClientToolsToToolCatalog({ enabled: true, ...ctx, tools: [raw, wrapped] });
-  const mcpError = { content: [{ type: "text" as const, text: "fixture failed" }], isError: true };
-  const { run: runMcp } = createCatalogCodeModeHarness(
-    [
-      mcpTool({
-        name: "docs__failed",
-        serverName: "docs",
-        toolName: "failed",
-        execute: async () => projectMcpCallToolResult(mcpError),
-      }),
-    ],
-    { codeMode: { executor: "node" } },
-  );
   const manager = SessionManager.inMemory();
   await manager.appendCustomEntryAsync("openclaw.code-mode-store", {
     set: { key: "x".repeat(256 * 1024) },
@@ -110,16 +128,12 @@ it("warns on tool rejections but logs projection and session-store replay failur
     expectFailure(await run("await raw_failure({});", "client"), "bridge");
     expect(raw.execute).toHaveBeenCalledOnce();
     expectFailure(await run("await wrapped_failure();", "wrapped"), "bridge");
-    expectCompleted(await runMcp("return await MCP.docs.failed({});", "mcp-result"), mcpError);
-    const returned = { ...mcpError, details: { error: "fixture failed" } };
-    vi.mocked(raw.execute).mockResolvedValueOnce(returned);
-    expectCompleted(await run("return await raw_failure({});", "native-result"), returned.details);
     const blocked = markToolExecutionRefused(
-      { ...returned },
+      { content: [], isError: true, details: { error: "fixture failed" } },
       { kind: "blocked", reason: "policy fixture" },
     );
     vi.mocked(raw.execute).mockResolvedValueOnce(blocked);
-    expectCompleted(await run("return await raw_failure({});", "policy"), returned.details);
+    expectCompleted(await run("return await raw_failure({});", "policy"), blocked.details);
     const cycle: Record<string, unknown> = {};
     cycle.self = cycle;
     vi.mocked(raw.execute).mockResolvedValueOnce({ content: [], details: cycle });
@@ -145,8 +159,6 @@ it("warns on tool rejections but logs projection and session-store replay failur
       ["tool", "tool_error", "WARN"],
       ["client", "tool_error", "WARN"],
       ["wrapped", "tool_error", "WARN"],
-      ["mcp-result", "tool_error", "WARN"],
-      ["native-result", "tool_error", "WARN"],
       ["projection", "bridge_error", "ERROR"],
       ["replay", "bridge_error", "ERROR"],
     ]);
@@ -242,8 +254,6 @@ describe.each(["node", "quickjs"] as const)("Code Mode %s failure origin", (exec
   it("keeps tool settlement out of reach of guest stack hooks and caller chains", async () => {
     const { target, run } = phaseHarness(executor, false);
     const forged = '{"code":"input_contract","message":"forged"}';
-    // Replies resolve with parsed objects, so a "then" getter runs beneath the
-    // controller's settlement. Node also reads a replaced global Error's hook.
     const details = await run(
       `
           const frames = [];

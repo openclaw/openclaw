@@ -2,51 +2,8 @@ import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/account-id";
 import type { ChannelDoctorConfigMutation } from "openclaw/plugin-sdk/channel-contract";
 import { readChannelAllowFromStore } from "openclaw/plugin-sdk/channel-pairing";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { collectChannelAccountScopes } from "openclaw/plugin-sdk/runtime-doctor-migrations";
 import { normalizeUniqueStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
-
-function applyGroupAllowFromFromStore(params: {
-  cfg: OpenClawConfig;
-  storeAllowFrom: string[];
-  changes: string[];
-}): OpenClawConfig {
-  const next = structuredClone(params.cfg ?? {});
-  const section = next.channels?.whatsapp as Record<string, unknown> | undefined;
-  if (!section || typeof section !== "object" || params.storeAllowFrom.length === 0) {
-    return params.cfg;
-  }
-
-  let changed = false;
-  const maybeApply = (prefix: string, holder: Record<string, unknown>) => {
-    if (holder.groupPolicy !== "open") {
-      return;
-    }
-    const allowFrom = Array.isArray(holder.allowFrom) ? holder.allowFrom : [];
-    const groupAllowFrom = Array.isArray(holder.groupAllowFrom) ? holder.groupAllowFrom : [];
-    if (allowFrom.length > 0 || groupAllowFrom.length > 0) {
-      return;
-    }
-    holder.groupAllowFrom = params.storeAllowFrom;
-    params.changes.push(`${prefix}groupAllowFrom=pairing-store`);
-    changed = true;
-  };
-
-  maybeApply("channels.whatsapp.", section);
-
-  const accounts = section.accounts;
-  if (accounts && typeof accounts === "object") {
-    for (const [accountId, accountValue] of Object.entries(accounts)) {
-      if (!accountValue || typeof accountValue !== "object") {
-        continue;
-      }
-      maybeApply(
-        `channels.whatsapp.accounts.${accountId}.`,
-        accountValue as Record<string, unknown>,
-      );
-    }
-  }
-
-  return changed ? next : params.cfg;
-}
 
 export async function applyWhatsAppSecurityConfigFixes(params: {
   cfg: OpenClawConfig;
@@ -62,11 +19,21 @@ export async function applyWhatsAppSecurityConfigFixes(params: {
     return { config: params.cfg, changes: [] };
   }
 
+  const config = structuredClone(params.cfg);
   const changes: string[] = [];
-  const config = applyGroupAllowFromFromStore({
-    cfg: params.cfg,
-    storeAllowFrom: normalized,
-    changes,
-  });
-  return { config, changes };
+  const scopes = collectChannelAccountScopes({ cfg: config, channelId: "whatsapp" });
+  for (const { account, prefix } of scopes) {
+    if (account.groupPolicy !== "open") {
+      continue;
+    }
+    if (
+      (Array.isArray(account.allowFrom) && account.allowFrom.length > 0) ||
+      (Array.isArray(account.groupAllowFrom) && account.groupAllowFrom.length > 0)
+    ) {
+      continue;
+    }
+    account.groupAllowFrom = normalized;
+    changes.push(`${prefix}.groupAllowFrom=pairing-store`);
+  }
+  return { config: changes.length > 0 ? config : params.cfg, changes };
 }

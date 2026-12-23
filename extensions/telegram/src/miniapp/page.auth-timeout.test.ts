@@ -8,11 +8,15 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-function preparePage(scriptNonce = "test-nonce") {
+function preparePage(scriptNonce = "test-nonce", portal = false) {
   const ready = vi.fn();
-  const location = { hash: "#launchTicket=ticket", replace: vi.fn() };
+  const location = {
+    origin: "https://gateway.example",
+    hash: "#launchTicket=ticket",
+    replace: vi.fn(),
+  };
   const rendered = new DOMParser().parseFromString(
-    renderTelegramMiniAppPage({ accountId: "ops", scriptNonce }),
+    renderTelegramMiniAppPage({ accountId: "ops", scriptNonce, portal }),
     "text/html",
   );
   const script = rendered.querySelector("script:not([src])");
@@ -93,4 +97,35 @@ it("redirects with the authenticated handoff", async () => {
       "https://a/ui#gatewayUrl=wss%3A%2F%2Fb&bootstrapToken=token",
     );
   });
+});
+
+it("embeds only the selected Portal without navigating the WebView", async () => {
+  const { location, run } = preparePage("nonce", true);
+  const portalUrl = "https://preview.example/app?openclaw_portal=fixture";
+  const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ portalUrl }) });
+  run(fetch);
+  await vi.waitFor(() => expect(document.querySelector("iframe")?.src).toBe(portalUrl));
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(document.getElementById("direct")?.hidden).toBe(false);
+  expect(document.querySelector("iframe")?.referrerPolicy).toBe("no-referrer");
+  expect(document.querySelector("iframe")?.getAttribute("sandbox")).toBe(
+    "allow-forms allow-same-origin allow-scripts",
+  );
+  expect(location.replace).not.toHaveBeenCalled();
+});
+
+it.each([
+  "not a URL",
+  "http://preview.example/app",
+  "https://gateway.example/app",
+  "https://user@preview.example/app",
+])("keeps both launch paths closed for an invalid Portal destination: %s", async (portalUrl) => {
+  const { location, run } = preparePage("nonce", true);
+  run(vi.fn().mockResolvedValue({ ok: true, json: async () => ({ portalUrl }) }));
+  await vi.waitFor(() =>
+    expect(document.getElementById("status")?.textContent).toContain("request a fresh link"),
+  );
+  expect(document.getElementById("direct")?.hidden).toBe(true);
+  expect(document.querySelector("iframe")).toBeNull();
+  expect(location.replace).not.toHaveBeenCalled();
 });

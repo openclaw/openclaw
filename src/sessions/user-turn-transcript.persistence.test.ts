@@ -245,7 +245,6 @@ describe("persistUserTurnTranscript", () => {
         mentions: [{ profileId: "bob", start: 0, end: 4 }],
         humanAddressed: true,
       },
-      // A rewrite drops the selections with the text, never the admitted dispatch decision.
       beforeMessageWrite: ({ message }) => ({
         ...message,
         content: "[redacted]",

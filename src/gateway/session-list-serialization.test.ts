@@ -123,7 +123,6 @@ it("packs equal fields by their recipient rows without changing the input or wir
   });
   expect(rows).toEqual(original);
   expect(expandSessionRowFacts(packed.sessions, packed.sharedFacts)).toEqual(original);
-  // A changed page must not reuse the previous page's recipient groups or fact indexes.
   const changed = { ...rows[1]!, pinned: true, label: "Changed" };
   for (const page of [
     [rows[0]!, changed, rows[2]!],
@@ -163,7 +162,6 @@ it("reuses packed row bytes across sibling changes without retaining another vie
   expect(JSON.stringify(first.sessions)).toBe(
     '[{"key":"a","kind":"direct","updatedAt":1,"rowMode":"sidebar","label":"A","sharedFacts":[0]},{"key":"b","kind":"direct","updatedAt":1,"rowMode":"sidebar","label":"B🦞","sharedFacts":[0]},{"key":"c","kind":"direct","updatedAt":1,"rowMode":"sidebar","label":"C","sharedFacts":[0]}]',
   );
-  // Aliased source rows must not repack an earlier response through their new shared layout.
   const previousBytes = first.sessions.map(serializeSessionRow);
   const duplicates = shareSidebarSessionRows([ownerRows[0]!, ownerRows[0]!]);
   expect(duplicates.sessions.map(serializeSessionRow)).toEqual(
@@ -173,7 +171,6 @@ it("reuses packed row bytes across sibling changes without retaining another vie
   expect(first.sharedFacts).toEqual([{ visibility: "shared", sharingRole: "owner" }]);
   expect(viewer.sharedFacts).toEqual([{ visibility: "shared", sharingRole: "viewer" }]);
   const changed = shareSidebarSessionRows([row("a", "Changed", "owner"), ...ownerRows.slice(1)]);
-  // A sibling joining a singleton fact changes the unchanged row's reference layout.
   const regrouped = shareSidebarSessionRows([row("a", "B🦞", "owner"), ...ownerRows.slice(1)]);
   expect(regrouped.sessions[1]).not.toBe(first.sessions[1]);
   expect(regrouped.sharedFacts).toEqual([
@@ -188,7 +185,6 @@ it("reuses packed row bytes across sibling changes without retaining another vie
   ]);
   expect(moved.sessions[2]?.sharedFacts).toEqual([1]);
   expect(wire(moved)).toBe(JSON.stringify({ type: "res", id: "list", ok: true, payload: moved }));
-  // Page churn must preserve each viewer's UTF-8 row values and wire layout.
   const pages = [
     [row("d", "D🦞", "owner"), row("e", "D🦞", "owner"), ...ownerRows],
     [
@@ -439,6 +435,60 @@ it("coalesces cold sidebar selection across row slices only for the same princip
     });
   }));
 
+it("excludes automation and subagent sessions before counting and paging Activity chats", () =>
+  withListReader("activity-origin", async ({ context, client }) => {
+    const id = client.authenticatedUserProfile!.profileId;
+    for (const [name, createdVia, updatedAt] of [
+      ["daily", "cron", 5],
+      ["cron:weekly", undefined, 4],
+      ["subagent:review", "spawn", 3],
+      ["discussion", "operator", 2],
+      ["dashboard:followup", "spawn", 1],
+    ] as const) {
+      writeListEntry(`agent:main:${name}`, {
+        sessionId: name,
+        updatedAt,
+        label: "Automation report",
+        createdActor: profileActor(id),
+        createdVia,
+        visibility: "shared",
+      });
+    }
+    using _ = retainList(context);
+    for (const involvingProfileId of [undefined, id]) {
+      const request = {
+        source: "activity",
+        sortBy: "activity",
+        involvingProfileId,
+        includePeople: true,
+        excludeSubagents: true,
+        excludeCron: true,
+        limit: 1,
+      } as const;
+      const first = await readList(context, client, request);
+      expect(first).toMatchObject({
+        totalCount: 2,
+        peopleSessionCount: 2,
+        people: [{ sessionCount: 2 }],
+        hasMore: true,
+        sessions: [{ sessionId: "discussion" }],
+      });
+      const next = await readList(context, client, { ...request, offset: 1, search: "report" });
+      expect(next.sessions.map((row) => row.sessionId)).toEqual(["dashboard:followup"]);
+    }
+    expect((await readList(context, client, { source: "sessions-page" })).totalCount).toBe(5);
+    const sidebar = await readList(context, client, {
+      source: "sidebar",
+      excludeSubagentKeys: true,
+      excludeCronKeys: true,
+    });
+    expect(sidebar.sessions.map((row) => row.sessionId)).toEqual([
+      "daily",
+      "discussion",
+      "dashboard:followup",
+    ]);
+  }));
+
 it("resolves archived-only profile references before filtering active sessions", () =>
   withListReader("archive-profile-reader", async ({ context, client }) => {
     const visible = ensureProfileForEmail("archive-profile-visible@example.test").id;
@@ -460,7 +510,6 @@ it("resolves archived-only profile references before filtering active sessions",
     expect((await readList(context, client, {})).sessions.map(({ key }) => key)).toEqual([
       "agent:main:active",
     ]);
-    // Omit includePeople: involvingProfileId alone must retain full-roster resolution.
     for (const archived of [false, true, "all"] as const) {
       for (const profileId of [visible, hidden]) {
         for (const involvingProfileId of [profileId, profileId.replaceAll("-", "").slice(0, 12)]) {
@@ -478,7 +527,6 @@ it("visits only the requested archive population and preserves viewer isolation 
   withListReader("archive-alice", async ({ context, client: alice }) => {
     const bob = roleClient("view", "archive-bob");
     prepareGatewayRecipientProfile(bob);
-    // These keys share a hash partition, so unrelated archive writes used to invalidate it.
     const keys = [0, 13, 35, 57].map((id) => `agent:main:archive-${id}`);
     const entries = keys.map((sessionId, index) => ({
       sessionId,
@@ -496,7 +544,7 @@ it("visits only the requested archive population and preserves viewer isolation 
     await projection.prepareSelection();
     const prepared = prepareSessionRowSelection(projection, {}, { ordered: true });
     let visited = 0;
-    for (const { entries: partitionEntries } of prepared.partitions!) {
+    for (const { entries: partitionEntries } of prepared.readPartitions!()!) {
       const each = partitionEntries.forEach.bind(partitionEntries);
       vi.spyOn(partitionEntries, "forEach").mockImplementation((callback, receiver) =>
         each((value, key, map) => {
@@ -574,7 +622,6 @@ it("shares encoded socket lists by identity and refreshes compact, published, an
         snapshotAt: start + elapsed,
       });
     };
-    // Admission work is not part of response encoding.
     await read(0, false);
     const stringify = vi.spyOn(JSON, "stringify");
     const first = await read(0, false);
@@ -586,7 +633,6 @@ it("shares encoded socket lists by identity and refreshes compact, published, an
       if (value && typeof value === "object" && "key" in value && value.key === scope.sessionKey) {
         return count + 1;
       }
-      // A generic response stringify traverses every row again at the socket boundary.
       if (value && typeof value === "object" && "payload" in value) {
         const payload = value.payload as { sessions?: unknown[] };
         return count + (payload.sessions?.length ?? 0);
@@ -698,7 +744,7 @@ it("shares encoded socket lists by identity and refreshes compact, published, an
         createdAt: start,
         updatedAt: start,
         tokenStart: 0,
-        tokensUsed: 0,
+        tokensUsed: 20,
         tokenBudget: 10,
         continuationTurns: 0,
       },
@@ -732,7 +778,6 @@ it("shares encoded socket lists by identity and refreshes compact, published, an
     );
     const releaseForeground = retainSessionListForegroundWork();
     try {
-      // Creation also dirties the parent; only the clock may change between measured reads.
       await projection.ensureMaterialized();
       const readChildren = () =>
         readList(context, clients[0]!, { rowMode: "compact", spawnedBy: scope.sessionKey });

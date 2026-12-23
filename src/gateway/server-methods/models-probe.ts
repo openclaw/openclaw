@@ -24,6 +24,7 @@ import {
   runAuthProbes,
 } from "../../commands/models/list.probe.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { broadcastChatMetadataChanged } from "../server-chat-metadata-lifecycle.js";
 import { formatForLog } from "../ws-log.js";
 import { resolveModelAuthAgentScope } from "./model-auth-agent-scope.js";
 import type { GatewayRequestHandlers } from "./types.js";
@@ -34,7 +35,7 @@ const MIN_TIMEOUT_MS = 5_000;
 const MAX_TIMEOUT_MS = 60_000;
 const PROBE_CONCURRENCY = 2;
 
-const FAILURE_PRIORITY: readonly AuthProbeStatus[] = [
+const STATUS_PRIORITY: readonly AuthProbeStatus[] = [
   "auth",
   "billing",
   "rate_limit",
@@ -42,9 +43,10 @@ const FAILURE_PRIORITY: readonly AuthProbeStatus[] = [
   "format",
   "no_model",
   "unknown",
+  "skipped",
 ];
 
-const PROBE_ERROR_MESSAGES: Record<Exclude<AuthProbeStatus, "ok">, string> = {
+const PROBE_ERROR_MESSAGES: Record<Exclude<AuthProbeStatus, "ok" | "skipped">, string> = {
   auth: "Authentication failed.",
   rate_limit: "The provider rate limit was reached.",
   billing: "The provider reported a billing problem.",
@@ -55,7 +57,7 @@ const PROBE_ERROR_MESSAGES: Record<Exclude<AuthProbeStatus, "ok">, string> = {
 };
 
 function safeProbeError(status: AuthProbeStatus): string | undefined {
-  return status === "ok" ? undefined : PROBE_ERROR_MESSAGES[status];
+  return status === "ok" || status === "skipped" ? undefined : PROBE_ERROR_MESSAGES[status];
 }
 
 const PROBE_REASON_MESSAGES: Partial<Record<AuthProbeReasonCode, string>> = {
@@ -123,7 +125,7 @@ function selectRollupStatus(results: AuthProbeResult[]): AuthProbeStatus {
     return "ok";
   }
   return (
-    FAILURE_PRIORITY.find((status) => results.some((result) => result.status === status)) ??
+    STATUS_PRIORITY.find((status) => results.some((result) => result.status === status)) ??
     "unknown"
   );
 }
@@ -181,10 +183,6 @@ export const modelsProbeHandlers: GatewayRequestHandlers = {
         return;
       }
       const workspaceDir = resolveAgentWorkspaceDir(cfg, scope.agentId);
-      // Probe under the requested provider so model selection, catalog rows, and
-      // a models.providers.<id> override resolve against the surface the client
-      // asked about. The probe planner resolves credentials separately through
-      // the provider's auth alias, matching normal agent runtime planning.
       const summary = await runAuthProbes({
         cfg,
         agentId: scope.agentId,
@@ -192,6 +190,13 @@ export const modelsProbeHandlers: GatewayRequestHandlers = {
         workspaceDir,
         providers: [provider],
         modelCandidates: modelCandidatesFromConfig(cfg, scope.agentId),
+        onSetupKeyRecovered: () =>
+          broadcastChatMetadataChanged(context, {
+            agentId: scope.agentId,
+            authChanged: true,
+            modelCatalogChanged: true,
+            commandsChanged: false,
+          }),
         options: {
           provider,
           ...(profileId ? { profileIds: [profileId] } : {}),

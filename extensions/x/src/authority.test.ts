@@ -72,7 +72,6 @@ async function administrator(test: ReturnType<typeof fixture>) {
       isWebchatConnect: () => false,
       params: { userId: "30", accountId },
       respond,
-      // This handler only consumes config; the other host services stay outside the fixture.
       context: {
         getRuntimeConfig: () => accountsConfig,
       } as Parameters<Handler>[0]["context"],
@@ -103,7 +102,6 @@ describe("X stored allowlist authority", () => {
       const mention = {
         ...post(target, "30"),
         conversation_id: scenario === "unrelated conversation" ? "600" : "500",
-        // Both accounts are recipients so the wrong-account case reaches the origin restriction.
         entities: {
           mentions: [
             { id: "100", username: "roboclawbot" },
@@ -234,7 +232,6 @@ describe("X stored allowlist authority", () => {
           await vi.advanceTimersByTimeAsync(1_000);
         }
         await completed.promise;
-        // Offer the same mention on another poll and let pending retries run.
         await vi.advanceTimersByTimeAsync(60_000);
         const allowed = phase === "unrelated account";
         expect(running.status()).toMatchObject({ droppedMentions: allowed ? 0 : 1 });

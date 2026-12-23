@@ -4,7 +4,9 @@ import { expect, it } from "vitest";
 import {
   defaultControlUiFeatureMethods,
   installMockGateway,
+  reconnectMockGateway,
 } from "../test-helpers/control-ui-e2e.ts";
+import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
 import {
   createControlUiE2eContextOptions,
   createControlUiE2eSuite,
@@ -50,6 +52,7 @@ async function openControlUi(page: Page) {
   await page.goto(new URL("new", suite.server.baseUrl).href);
   await page.waitForFunction(() => window.openclawControlUi?.snapshot().ready);
   await gateway.waitForRequest("openclawId.status");
+  return gateway;
 }
 
 async function capture(page: Page, name: string) {
@@ -61,6 +64,39 @@ async function capture(page: Page, name: string) {
 }
 
 suite.define(() => {
+  it("keeps owner notifications live when the banner fails and retries it on reconnect", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const banner = controlUiE2eBuiltModuleRequest(
+        "ui/src/components/openclaw-id/remote-setup-banner.tsx",
+      );
+      const approvals = controlUiE2eBuiltModuleRequest(
+        "ui/src/lib/openclaw-id/owner-approval-lifetime.ts",
+      );
+      await page.route(banner, (route) => route.fulfill({ status: 503 }));
+      const [failure, lifetime, gateway] = await Promise.all([
+        page.waitForResponse(banner),
+        page.waitForResponse(approvals),
+        openControlUi(page),
+      ]);
+      expect(failure.status()).toBe(503);
+      expect(lifetime.ok()).toBe(true);
+      await page.getByRole("button", { name: "Later", exact: true }).click({ timeout: 5000 });
+      await gateway.setMethodResponse("openclawId.status", {
+        status: { state: "on" },
+        channel: "local_operator",
+        owner: true,
+        link: { linked: false },
+        protocol: { active: null, offered: "v2" },
+        remoteAccessSetup: "local",
+      });
+      const documentStart = await page.evaluate(() => performance.timeOrigin);
+      await page.unroute(banner);
+      await reconnectMockGateway(page, gateway);
+      await page.getByTestId("remote-access-banner").waitFor({ timeout: 5000 });
+      expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStart);
+    });
+  }, 45000);
+
   it("prompts an owner about a join request and lists it in the Inbox", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       await openControlUi(page);
@@ -102,7 +138,6 @@ suite.define(() => {
       expect(page.url()).toBe(requestUrl);
       await page.locator("openclaw-sidebar-attention:visible .sidebar-issues-button").click();
       await expect.poll(() => row.count()).toBe(1);
-      // Later holds across reloads until another request arrives.
       expect(await prompt.count()).toBe(0);
     });
   });

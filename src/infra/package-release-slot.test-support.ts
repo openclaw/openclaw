@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 
-/** An owned npm prefix whose package path links to `releases/<id>`. */
 export function createPackageReleasePrefixFixture(dir: string) {
   fs.mkdirSync(path.join(dir, "prefix"), { recursive: true });
   const prefix = fs.realpathSync.native(path.join(dir, "prefix"));
@@ -51,7 +50,6 @@ export function createPackageReleasePrefixFixture(dir: string) {
     releaseRoot,
     addRelease,
     linkTo,
-    /** A plain package directory, as `install-cli.sh` and npm create it today. */
     writePlainPackage: (version: string, build = "build-plain") =>
       writePackage(slot, version, build),
   };

@@ -50,7 +50,6 @@ it("runs daily maintenance once per agent as a service job that a stop waits for
   agentEnd?.({}, { agentId: "main" });
   await vi.waitFor(() => expect(mocks.archive).toHaveBeenCalledTimes(1));
 
-  // Graceful restart: stopping the service waits for the running archive, then skips the diet.
   await service?.stop?.(ctx);
   let stopped = false;
   const stopping = scheduler.stop().then(() => {

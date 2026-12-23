@@ -1,5 +1,8 @@
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
-import type { CurrentInboundPromptContext } from "../agents/internal-runtime-context.js";
+import type {
+  CurrentInboundPromptContext,
+  SteeringInboundContext,
+} from "../agents/internal-runtime-context.js";
 import type { ReplyExpectation } from "../agents/reply-completion.types.js";
 import type { RequesterOrigin } from "../agents/requester-origin.js";
 import type { ScheduledToolPolicyContext } from "../agents/scheduled-tool-policy.js";
@@ -22,6 +25,7 @@ import type { ImageContent } from "../llm/types.js";
 import type { MediaFact } from "../media/media-facts.js";
 import type { PromptImageOrderEntry } from "../media/prompt-image-order.js";
 import type { RuntimePluginToolGrant } from "../plugins/runtime/tool-grant.js";
+import type { ToolGrant } from "../shared/tool-grant.js";
 import type { InputProvenance } from "./input-provenance.js";
 import type { ReplyBackendTurnStatus } from "./session-controller.turn-status.types.js";
 import type {
@@ -37,66 +41,52 @@ export type {
 } from "../auto-reply/reply/message-injection-authority.js";
 
 export type ReplyBackendQueueMessageOptions = {
-  /** Prepared context for this queue item, separate from its transcript and answer text. */
   currentInboundContext?: CurrentInboundPromptContext;
   steeringMode?: "all";
-  /** True when this queue item came from the channel's current user turn. */
+  steeringTiming?: "after-tool";
   isInboundUserMessage?: boolean;
-  /** Host-captured human reply identity, independent of pending-question eligibility. */
   isInboundUserReply?: boolean;
-  /** User-authorized controls retain sender authority but are not answers to pending questions. */
   allowPendingUserInputAnswer?: false;
   terminalReplyExpectation?: ReplyExpectation;
-  /** Exact tool authority resolved for an inbound user turn before steering. */
   toolAuthorityFingerprint?: string;
-  /** Internal proof that a mismatched route recomputes to the active run's full authority. */
   pendingInputAuthorityFingerprint?: string;
   debounceMs?: number;
-  /** Ordered current-turn images to inject with the steering text. */
   images?: ImageContent[];
   imageOrder?: PromptImageOrderEntry[];
-  /** Ordered facts represented by attachment text in this steering prompt. */
   media?: MediaFact[];
   deliveryTimeoutMs?: number;
   waitForTranscriptCommit?: boolean;
-  /** Stable source identity for exact queued-message commit/cancellation matching. */
   queueIdentity?: string;
   abortSignal?: AbortSignal;
-  /** Releases arrival ordering once the runtime has actually accepted this queue item. */
   onQueueAccepted?: (accepted: boolean) => void;
-  /** Releases per-input custody after commit, cancellation, or terminal rejection. */
   onQueueSettled?: () => void;
-  /** Native identity of this steered input, reported only after its transcript is committed. */
   onNativeInputCommitted?: (identity: NativeSteerInputIdentity) => void;
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
   taskSuggestionDeliveryMode?: TaskSuggestionDeliveryMode;
-  /** Prepared channel turn to merge only at transcript persistence. */
   userTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
 };
 
-export type ReplyMessageInjectionOptions = ReplyBackendQueueMessageOptions & {
-  /** Fresh requester authority checked by the host and never forwarded to the backend. */
+type GuardedQueueMessageOptions = ReplyBackendQueueMessageOptions & {
+  currentInboundContext?: SteeringInboundContext;
+};
+
+export type ReplyMessageInjectionOptions = GuardedQueueMessageOptions & {
   requesterToolAuthority?: ReplyToolAuthorityRequester;
-  /** Host admission after policy preparation; false leaves the input for follow-up. */
+  waitForAutomation?: boolean;
   canAdmit?: () => boolean;
   toolAuthorityPreparation?: ReplyToolAuthorityPreparation & {
-    /** Prepare source text under the selected backend's injection custody. */
     prepareMessage?: () => Promise<string>;
-    /** Host policy preparation alone does not add a caller-lifetime binding. */
     authorityKind?: "run" | "source-bound";
   };
-  /** Host-observed audio fact; an owner must preserve its dynamic tool context before accepting. */
+  orchestratorProfileId?: string;
   inboundAudio?: boolean;
-  /** Consumed by reply ownership and never forwarded to the active backend. */
   toolAuthorityOverlay?: ReplyToolAuthorityOverlay;
-  /** Normal human ingress may retain the incumbent's policy within the same conversation. */
   allowCollaborativeSteering?: boolean;
-  /** Accepted sender facts when the ingress owner already prepared route-specific authority. */
   personalToolParticipant?: ReplyTurnParticipantInput;
-  /** Verified paired device that wrote this human input; omitted for device-less sources. */
   inputRequesterDeviceId?: string;
-  /** Composed into V2's final admission assertion after asynchronous preparation. */
   assertCurrent?: () => void;
+  /** A supervised child's report to its completion owner joins the owner's turn even when narrowed. */
+  childReport?: true;
 };
 
 export type ReplyToolAuthorityRoute = Readonly<{
@@ -104,9 +94,7 @@ export type ReplyToolAuthorityRoute = Readonly<{
   model: string;
 }>;
 
-/** Per-message authority facts projected against an active run's frozen owner state. */
 export type ReplyToolAuthorityOverlay = Readonly<{
-  /** Internal admission decision; never used for explicit cross-session requests. */
   allowCollaborativeSteering?: true;
   sessionKey?: string;
   operatorAuthority?: AdmittedRunOperatorAuthority;
@@ -120,22 +108,23 @@ export type ReplyToolAuthorityOverlay = Readonly<{
   conversationId?: string;
   messageThreadId?: string | number;
   groupId?: string;
+  groupParentId?: string;
   groupChannel?: string;
   groupSpace?: string;
   memberRoleIds?: string[];
   spawnedBy?: string;
   senderId?: string;
+  senderAliases?: readonly string[];
   senderName?: string;
   senderUsername?: string;
   senderE164?: string;
   senderIsOwner: boolean;
-  /** Attribution carried by the originating request; grants no operator permission. */
   gitContributorProfileId?: string;
   inputProvenance?: InputProvenance;
   trustedInternalHandoff?: TrustedSubagentCompletionHandoff;
   scheduledToolPolicy?: ScheduledToolPolicyContext;
   runtimePluginToolGrant?: RuntimePluginToolGrant;
-  toolsAllow?: string[];
+  toolsAllow?: ToolGrant;
   disableTools: boolean;
   traceAuthorized: boolean;
   approvalReviewerDeviceId?: string;
@@ -144,7 +133,6 @@ export type ReplyToolAuthorityOverlay = Readonly<{
   toolBindings?: Readonly<Record<string, unknown>>;
 }>;
 
-/** Fresh delegation facts projected at its destination, separate from a source tool ceiling. */
 export type ReplyToolAuthorityRequester = Readonly<{
   requesterOrigin: RequesterOrigin;
   config: OpenClawConfig;
@@ -156,13 +144,10 @@ export type ReplyTurnParticipantInput = Pick<
 > & { requesterOrigin?: RequesterOrigin };
 
 export type ReplyToolAuthoritySnapshot = Readonly<{
-  /** Authenticated requester identity, independent of permissions and client reconnections. */
   requesterPrincipalKey?: string;
-  /** Strict channel answers require this requester; null means unidentified. */
   questionAnswerPrincipalKey?: string | null;
   close?(): void;
   personalToolOwner?: ReplyTurnParticipantInput;
-  /** Selection admitted before runtime fallback or hooks choose a concrete model. */
   requestedRoute?: ReplyToolAuthorityRoute;
   /** @deprecated Use fingerprintAsync for worker-backed preparation. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
   fingerprint(route?: ReplyToolAuthorityRoute): string;
@@ -184,7 +169,6 @@ export type ReplyTurnParticipant = Readonly<{
   profileId: string;
   senderId: string;
   name: string;
-  /** Host-issued source; independent children acquire their own custody before turn close. */
   operatorAuthority: AdmittedRunOperatorAuthority;
   requesterOrigin?: RequesterOrigin;
   gatewayUiCommandTarget?: GatewayUiCommandTarget;
@@ -202,13 +186,11 @@ export type ReplyTurnParticipants = {
 };
 
 export type ReplyBackendQueueMessageResult = {
-  /** Input is non-replayable, but its delivery or commitment could not be confirmed. */
   transcriptCommit: "unconfirmed";
   errorMessage: string;
 };
 
 export type ReplyBackendMessageInjection = {
-  /** Runtime-owned admission state; independent from token streaming. */
   isAvailable(): boolean;
   queueMessage(
     text: string,
@@ -216,18 +198,16 @@ export type ReplyBackendMessageInjection = {
   ): Promise<void | ReplyBackendQueueMessageResult>;
 };
 
-/** V2 sinks invoke the host-owned, per-injection assertion at their final effect. */
 export type ReplyToolAuthorityPreparation = {
   assertCurrent(this: void): void;
   prepareCurrent(this: void): Promise<void>;
-  /** Pending-question compatibility still checks mutable policy synchronously. */
   compatAssertCurrent(this: void): void;
 };
 
 export type ReplyBackendMessageInjectionV2 = {
   readonly version: 2;
+  readonly supportsDeferredContext?: true;
   isAvailable(): boolean;
-  /** Tool-only interruption for a captured input; the controller owns queued followup custody. */
   steerNow?: {
     read(queueIdentity: string, queuedFollowup?: boolean): ReplySteerNowState | undefined;
     send(queueIdentity: string): ReplySteerNowResult;
@@ -235,26 +215,26 @@ export type ReplyBackendMessageInjectionV2 = {
   /** @deprecated Use queueMessageAsync with fresh policy preparation. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
   queueMessage(
     text: string,
-    options: ReplyBackendQueueMessageOptions | undefined,
+    options: GuardedQueueMessageOptions | undefined,
     assertCurrent: () => void,
     authorityKind: "run" | "source-bound",
   ): Promise<void | ReplyBackendQueueMessageResult>;
   queueMessageAsync?(
     text: string,
-    options: ReplyBackendQueueMessageOptions | undefined,
+    options: GuardedQueueMessageOptions | undefined,
     preparation: ReplyToolAuthorityPreparation,
     authorityKind: "run" | "source-bound",
   ): Promise<void | ReplyBackendQueueMessageResult>;
   /** @deprecated Use claimPendingUserInputAnswerAsync with fresh policy preparation. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
   claimPendingUserInputAnswer?(
     text: string,
-    options: ReplyBackendQueueMessageOptions | undefined,
+    options: GuardedQueueMessageOptions | undefined,
     assertCurrent: () => void,
     authorityKind: "run" | "source-bound",
   ): Promise<boolean>;
   claimPendingUserInputAnswerAsync?(
     text: string,
-    options: ReplyBackendQueueMessageOptions | undefined,
+    options: GuardedQueueMessageOptions | undefined,
     preparation: ReplyToolAuthorityPreparation,
     authorityKind: "run" | "source-bound",
   ): Promise<boolean>;
@@ -284,18 +264,14 @@ export type ReplySteerNowResult = {
 export type ReplyBackendHandle = {
   readonly kind: "embedded" | "cli";
   readonly runId?: string;
-  /** Exact authority of this concrete backend attempt, after fallback selection. */
   readonly toolAuthorityFingerprint?: string;
   readonly sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
   readonly terminalReplyExpectation?: ReplyExpectation;
-  /** Accepted human steering promotes this turn to owe that person a reply. */
   readonly supportsUserReplyPromotion?: boolean;
   readonly taskSuggestionDeliveryMode?: TaskSuggestionDeliveryMode;
-  /** True only when queueMessage preserves images supplied in its options. */
   readonly supportsQueueMessageImages?: boolean;
-  /** True only when queueMessage can hold its receipt until the transcript commit. */
+  readonly supportsQueueMessageAudio?: boolean;
   readonly supportsTranscriptCommitWait?: boolean;
-  /** False keeps inbound steering with the turn owner's profile; omission permits other profiles. */
   readonly supportsCrossProfileSteering?: boolean;
   claimPendingUserInputAnswer?: (
     text: string,
@@ -304,24 +280,16 @@ export type ReplyBackendHandle = {
   cancelPendingUserInput?: (resolvedBy: string) => Promise<boolean>;
   cancel(reason?: ReplyBackendCancelReason): void;
   readonly messageInjection?: ReplyBackendMessageInjection;
-  /** V1 remains compatible with v2026.8.1; source-bound input requires V2. */
   readonly messageInjectionV2?: ReplyBackendMessageInjectionV2;
   /** @deprecated Compatibility for shipped embedded handles. Use messageInjection. */
   isStreaming?: () => boolean;
   isStopped?: () => boolean;
-  /** True after this backend accepted an abort, even while its cleanup is retained. */
   isAborted?: () => boolean;
   isAbortable?: () => boolean;
-  /** Recover a stalled model request while retaining this native turn for fallback. */
   recoverStalledModelCall?: () => boolean;
-  /** Stable within one registration; re-read identity because it can be replaced or cleared. */
   readonly turnStatus?: ReplyBackendTurnStatus;
   /** @deprecated Compatibility for shipped embedded handles. Use messageInjection. */
   queueMessage?: ReplyBackendMessageInjection["queueMessage"];
-  /**
-   * Compatibility-only hook so legacy "abort compacting runs" paths can still
-   * find embedded runs that are compacting during the main run phase.
-   */
   isCompacting?: () => boolean;
 };
 
@@ -336,6 +304,5 @@ export type ReplyMessageInjectionResolution =
   | {
       backend: ReplyBackendHandle;
       injection: ReplyBackendMessageInjection;
-      /** Internal FIFO preflight for a released synchronous sink. */
       prepareQueueMessage?: () => Promise<void>;
     };
