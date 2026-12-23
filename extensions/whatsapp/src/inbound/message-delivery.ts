@@ -280,7 +280,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     if (prepared === null) {
       return "completed";
     }
-    const inbound = prepared ?? (await normalizeInboundMessage(msg));
+    const inbound = prepared ?? (await normalizeInboundMessage(msg, "delivery"));
     if (!inbound) {
       return "completed";
     }

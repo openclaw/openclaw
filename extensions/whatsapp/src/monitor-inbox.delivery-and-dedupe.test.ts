@@ -19,7 +19,6 @@ import {
 import {
   buildNotifyMessageUpsert,
   DEFAULT_ACCOUNT_ID,
-  mockLoadConfig,
   resetWebInboundDedupeForTests,
   settleInboundWork,
   startInboxMonitor,
@@ -124,19 +123,34 @@ describe("web monitor inbox delivery and dedupe", () => {
   });
 
   it.each([
-    { domain: "lid", phone: "999" },
-    { domain: "hosted.lid", phone: "999" },
-    { domain: "lid", phone: "888" },
-    { domain: "hosted.lid", phone: "888" },
-  ])("retries unresolved @$domain DMs and authorizes mapped +$phone", ({ domain, phone }) =>
+    { domain: "lid", phone: "999", timeout: false },
+    { domain: "hosted.lid", phone: "999", timeout: true },
+    { domain: "lid", phone: "888", timeout: true },
+    { domain: "hosted.lid", phone: "888", timeout: false },
+  ])("retries unresolved @$domain DMs and checks +$phone", ({ domain, phone, timeout }) =>
     withRetryClock(async () => {
-      mockLoadConfig.mockReturnValue({
-        channels: { whatsapp: { dmPolicy: "allowlist", allowFrom: ["+999"] } },
+      let allowFrom = timeout ? ["+999"] : ["+777"];
+      const loadConfig = () => ({
+        channels: { whatsapp: { dmPolicy: "allowlist" as const, allowFrom } },
       });
       const onMessage = vi.fn();
       const queue = createWhatsAppDurableInboundQueue(DEFAULT_ACCOUNT_ID);
-      const { listener, sock } = await startInboxMonitor(onMessage, { durableInboundQueue: queue });
-      const mapping = sock.signalRepository.lidMapping.getPNForLID;
+      const { listener, sock } = await startInboxMonitor(onMessage, {
+        cfg: loadConfig(),
+        loadConfig,
+        durableInboundQueue: queue,
+      });
+      const { getPNForLID, getLIDsForPNs } = sock.signalRepository.lidMapping;
+      if (timeout) {
+        getLIDsForPNs.mockRejectedValueOnce(new Error("lookup timed out"));
+      }
+      getLIDsForPNs.mockImplementation(async (phones) => {
+        if (phones.includes("999@s.whatsapp.net")) {
+          getPNForLID.mockResolvedValue(`${phone}@s.whatsapp.net`);
+          return [{ lid: "12345@lid", pn: `${phone}@s.whatsapp.net` }];
+        }
+        return null;
+      });
       const upsert = buildNotifyMessageUpsert({
         id: nextMessageId("unresolved-lid"),
         remoteJid: `12345@${domain}`,
@@ -151,7 +165,7 @@ describe("web monitor inbox delivery and dedupe", () => {
         expect(sock.readMessages).not.toHaveBeenCalled();
         expect(upsertPairingRequestMock).not.toHaveBeenCalled();
 
-        mapping.mockResolvedValue(`${phone}@s.whatsapp.net`);
+        allowFrom = ["+999"];
         await vi.advanceTimersByTimeAsync(1_000);
         await waitForInboundWorkDrained();
         expect(await queue.listPending({ limit: "all" })).toEqual([]);
@@ -162,7 +176,7 @@ describe("web monitor inbox delivery and dedupe", () => {
           expect(inboundMessage(onMessage).admission?.conversation.id).toBe("+999");
         }
 
-        mapping.mockResolvedValue(null);
+        getPNForLID.mockResolvedValue(null);
         sock.ev.emit("messages.upsert", {
           type: "notify",
           messages: [
