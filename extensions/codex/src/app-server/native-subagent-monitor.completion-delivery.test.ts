@@ -322,6 +322,14 @@ describe("native follow-up receipt custody", () => {
     "mailbox",
     "delayed mailbox",
     "ordinary",
+    "normal before binding",
+    "normal with accepted id",
+    "resumed normal before binding",
+    "mail delayed across normal",
+    "interrupted before binding",
+    "failed before binding",
+    "receipt after normal",
+    "replacement after normal",
     "foreign",
     "cancelled",
   ] as const)("keeps the arrival position of an armed route receipt: %s", async (mode) => {
@@ -329,7 +337,23 @@ describe("native follow-up receipt custody", () => {
     const route = getCodexAppServerTurnRouter(client.client).reserveThread({
       threadId: turnScope.threadId,
     });
-    await using turn = createTerminalReleaseHarness({ unbound: true, yieldDetected: true });
+    const ends = [
+      "normal before binding",
+      "normal with accepted id",
+      "resumed normal before binding",
+      "mail delayed across normal",
+      "interrupted before binding",
+      "failed before binding",
+      "receipt after normal",
+      "replacement after normal",
+    ].includes(mode);
+    const delayed = mode === "delayed mailbox" || mode === "mail delayed across normal";
+    const resumed = mode === "resumed normal before binding";
+    await using turn = createTerminalReleaseHarness({
+      unbound: true,
+      yieldDetected: true,
+      resumed,
+    });
     const store = storeFixture();
     const writing = createDeferred<void>();
     const release = createDeferred<void>();
@@ -338,7 +362,7 @@ describe("native follow-up receipt custody", () => {
       await release.promise;
       return true;
     });
-    const { owner, runtime } = await monitorFixture(
+    const { owner, runtime, monitor } = await monitorFixture(
       undefined,
       {
         parentThreadId: turnScope.threadId,
@@ -361,30 +385,32 @@ describe("native follow-up receipt custody", () => {
       await client.startTurn(arrival.turnId, { threadId: arrival.threadId });
       const raw = (item: JsonObject) =>
         client.notify({ method: "rawResponseItem/completed", params: { ...arrival, item } });
-      await raw({
-        type: "function_call",
-        name: "wait_agent",
-        call_id: "w",
-        arguments: JSON.stringify({ targets: ["child-thread"] }),
-      });
-      if (mode !== "ordinary") {
+      if (!resumed) {
         await raw({
           type: "function_call",
-          name: "sessions_yield",
-          call_id: "call-yield",
-          arguments: "{}",
+          name: "wait_agent",
+          call_id: "w",
+          arguments: JSON.stringify({ targets: ["child-thread"] }),
+        });
+        if (mode !== "ordinary" && !ends) {
+          await raw({
+            type: "function_call",
+            name: "sessions_yield",
+            call_id: "call-yield",
+            arguments: "{}",
+          });
+        }
+        await client.notify({
+          method: "rawResponse/completed",
+          params: { ...arrival, responseId: "pair" },
         });
       }
-      await client.notify({
-        method: "rawResponse/completed",
-        params: { ...arrival, responseId: "pair" },
-      });
-      if (mode === "accepted id") {
+      if (mode === "accepted id" || mode === "normal with accepted id") {
         turn.turnIdRef.current = turnScope.turnId;
         owner.bindTurn(turnScope.turnId);
       }
       let write: Promise<unknown> | undefined;
-      if (mode === "delayed mailbox") {
+      if (delayed) {
         owner.bindTurn(arrival.turnId);
         await client.item(
           collabItem("sendInput", ["child-thread"], {
@@ -402,7 +428,40 @@ describe("native follow-up receipt custody", () => {
         });
         await writing.promise;
       }
-      const mail = mode === "mailbox" || mode === "delayed mailbox";
+      const mail = mode === "mailbox" || delayed;
+      const completeParent = async () => {
+        await client.notify({
+          method: "item/completed",
+          params: {
+            ...arrival,
+            item: {
+              type: "agentMessage",
+              id: "answer",
+              text: "The build passed.",
+              phase: "final_answer",
+            },
+          },
+        });
+        await client.notify({
+          method: "turn/completed",
+          params: {
+            threadId: arrival.threadId,
+            turn: {
+              id: arrival.turnId,
+              items: [],
+              status:
+                mode === "failed before binding"
+                  ? "failed"
+                  : mode === "interrupted before binding"
+                    ? "interrupted"
+                    : "completed",
+            },
+          },
+        });
+      };
+      if (mode === "receipt after normal") {
+        await completeParent();
+      }
       const receipt = mail
         ? client.notify(
             nativeCompletionNotification({
@@ -423,8 +482,20 @@ describe("native follow-up receipt custody", () => {
             arrival.turnId,
             arrival.threadId,
           );
-      if (mode !== "delayed mailbox") {
+      if (!delayed) {
         await receipt;
+      }
+      if (ends && mode !== "receipt after normal") {
+        await completeParent();
+      }
+      if (mode === "replacement after normal") {
+        await owner.unregister();
+        const replacement = await monitor.registerParent({
+          ...parentParams(),
+          parentThreadId: turnScope.threadId,
+        });
+        replacement.bindTurn("next-turn");
+        onTestFinished(() => replacement.unregister());
       }
       if (mode === "cancelled") {
         await route.cancelTurn();
@@ -435,14 +506,24 @@ describe("native follow-up receipt custody", () => {
       }
       release.resolve();
       await Promise.all([receipt, write]);
-      if (mode !== "ordinary" && mode !== "foreign" && mode !== "cancelled") {
+      if (!ends && mode !== "ordinary" && mode !== "foreign" && mode !== "cancelled") {
         turn.controller.recordDynamicToolResult(terminalYieldResult(true));
       }
       await owner.unregister();
       const answers = runtime.deliverAgentHarnessCompletion.mock.calls.filter(
         ([c]) => c.result === "The build passed.",
       );
-      expect(answers).toHaveLength(mode === "ordinary" ? 0 : 1);
+      expect(answers).toHaveLength(
+        [
+          "ordinary",
+          "normal before binding",
+          "normal with accepted id",
+          "mail delayed across normal",
+          "resumed normal before binding",
+        ].includes(mode)
+          ? 0
+          : 1,
+      );
     } finally {
       release.resolve();
       route.release();

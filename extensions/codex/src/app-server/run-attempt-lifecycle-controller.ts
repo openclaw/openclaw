@@ -16,6 +16,7 @@ import {
   type NativeWaitGroup,
 } from "./native-subagent-delivery-receipts.js";
 import { readCodexNativeSubagentNotification } from "./native-subagent-notification.js";
+import { openNativeWaitInputWindow } from "./native-wait-input.js";
 import {
   CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE,
   isJsonObject,
@@ -85,17 +86,26 @@ export function createCodexAttemptLifecycleController(
     { threadId?: string; turnId?: string; decision: NativeWaitDecision }
   >();
   let resumedWait:
-    | (ReceiptRefreshers & { decision: NativeWaitDecision; drained: boolean; answered?: boolean })
+    | (ReceiptRefreshers & {
+        waits: Map<string, NativeWaitDecision>;
+        drained: boolean;
+        answered?: boolean;
+      })
     | undefined;
   const resumed = resources.state.thread.lifecycle?.action === "resumed";
+  const liveInput = resumed
+    ? openNativeWaitInputWindow(resources).catch(() => undefined)
+    : undefined;
   let lastOutputTokens = 0;
   const settleResumedWait = (observed: boolean) => {
     if (!resumedWait) {
       return;
     }
-    const { decision, refreshers } = resumedWait;
+    const { waits, refreshers } = resumedWait;
     resumedWait = undefined;
-    decision.state = observed ? "observed" : "owed";
+    for (const wait of waits.values()) {
+      wait.state = observed ? "observed" : "owed";
+    }
     for (const refresh of refreshers?.values() ?? []) {
       refresh();
     }
@@ -123,12 +133,14 @@ export function createCodexAttemptLifecycleController(
     }
     if (!response && !lastClosedResponseId && waitCallId && resumed) {
       const pending = (resumedWait ??= {
-        decision: { state: "pending" },
+        waits: new Map<string, NativeWaitDecision>(),
         drained: false,
       });
       pending.drained = false;
       pending.answered = false;
-      return bindWaitGroup(pending, { open: false, waits: [pending.decision] });
+      const decision = pending.waits.get(waitCallId) ?? { state: "pending" };
+      pending.waits.set(waitCallId, decision);
+      return bindWaitGroup(pending, { open: false, waits: [decision] });
     }
     if (!response || response.threadId !== threadId || response.turnId !== turnId) {
       return undefined;
@@ -136,6 +148,39 @@ export function createCodexAttemptLifecycleController(
     const wait = waitCallId ? response.calls.get(waitCallId)?.wait : undefined;
     const group = waitCallId ? (wait ? { open: false, waits: [wait] } : undefined) : response.group;
     return group && bindWaitGroup(response, group);
+  };
+  const observeYieldInput = async (turnId: string, callId: string, signal: AbortSignal) => {
+    const pending = resumedWait;
+    if (!pending || !liveInput || signal.aborted) {
+      return;
+    }
+    const waits = new Set(pending.waits.keys());
+    const read = await liveInput;
+    const observed = await read?.(turnId, callId, waits).catch(() => []);
+    if (
+      !observed?.length ||
+      pending !== resumedWait ||
+      turnId !== turnRuntime.turnIdRef.current ||
+      state.completed ||
+      acceptedYield ||
+      runAbortController.signal.aborted ||
+      signal.aborted
+    ) {
+      return;
+    }
+    for (const id of observed) {
+      const wait = pending.waits.get(id);
+      if (wait) {
+        wait.state = "observed";
+        pending.waits.delete(id);
+      }
+    }
+    for (const refresh of pending.refreshers?.values() ?? []) {
+      refresh();
+    }
+    if (pending.waits.size === 0) {
+      resumedWait = undefined;
+    }
   };
   const finishWaits = (
     response: ModelResponse,
@@ -707,6 +752,7 @@ export function createCodexAttemptLifecycleController(
       pairedWaits.clear();
     },
     recordModelResponseNotification,
+    observeYieldInput,
     recordDynamicToolResult,
     scheduleTerminalDynamicToolReleaseCheck,
     emitLifecycleStart,

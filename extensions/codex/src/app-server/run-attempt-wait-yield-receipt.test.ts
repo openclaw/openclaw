@@ -5,6 +5,7 @@ import {
   readCodexNativeSubagentNotification,
   type CodexNativeSubagentNotification,
 } from "./native-subagent-notification.js";
+import { sampledNativeWaitCalls } from "./native-wait-input.js";
 import type { CodexServerNotification } from "./protocol.js";
 import {
   createTerminalReleaseHarness,
@@ -667,3 +668,37 @@ it.each([
     );
   },
 );
+
+it("matches live wait inputs by turn, call and sampled position, never by sibling text", () => {
+  const row = (type: string, id: string, sequence: number, sampled: number, turn = "t") => ({
+    type: "response_item",
+    payload: {
+      type,
+      name: type === "function_call" ? "sessions_yield" : undefined,
+      call_id: id,
+      internal_chat_message_metadata_passthrough: { turn_id: turn },
+    },
+    metadata: { history_sequence: sequence, sampled_through_sequence: sampled },
+  });
+  const a = row("function_call_output", "wait-a", 10, 7);
+  const b = row("function_call_output", "wait-b", 14, 11);
+  const answer = row("message", "text", 12, 11);
+  const later = row("function_call", "yield", 13, 11);
+  const read = (...rows: object[]) =>
+    sampledNativeWaitCalls(
+      rows.map((r) => JSON.stringify(r) + "\n").join(""),
+      "t",
+      "yield",
+      new Set(["wait-a", "wait-b"]),
+    );
+  expect(read(a, answer, later, b)).toEqual(["wait-a"]);
+  expect(read(a, b, answer, later)).toEqual(["wait-a"]);
+  expect(read(b, answer, later)).toEqual([]);
+  expect(read(a, a, later)).toEqual([]);
+  expect(read(a, { type: "compacted" }, later)).toEqual([]);
+  expect(read(a, { type: "event_msg", payload: { type: "thread_rolled_back" } }, later)).toEqual(
+    [],
+  );
+  expect(read(a, row("function_call", "yield", 13, 11, "other"))).toEqual([]);
+  expect(read(a, row("function_call", "different", 13, 11))).toEqual([]);
+});

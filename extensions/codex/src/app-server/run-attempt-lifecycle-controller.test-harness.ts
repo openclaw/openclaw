@@ -116,6 +116,7 @@ export function createTerminalReleaseHarness(options?: {
     },
     projectorRef: {
       current: options?.projector ?? {
+        settlement: {},
         handleNotification: vi.fn(async () => {}),
         recordMcpToolCallReceipt: vi.fn(),
       },

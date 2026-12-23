@@ -269,6 +269,9 @@ export function createCodexAttemptServerRequestController(
       try {
         const { execution } = openClawDynamicToolExecutions.claim(call, async () => {
           await projector?.transcriptCheckpoint.flush();
+          if (call.tool === "sessions_yield") {
+            await lifecycle.observeYieldInput(call.turnId, call.callId, signal);
+          }
           diagnostics.started();
           const response = await handleDynamicToolCallWithTimeout({
             call,

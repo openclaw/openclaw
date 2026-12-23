@@ -98,6 +98,26 @@ export function nativeParentCompletionOwner(
     : undefined;
 }
 
+// A normal terminal closes model admission immediately. It does not revoke receipt work
+// already admitted for this owner and turn but still behind the router or a submission write.
+const normalReceiptTerminals = new WeakMap<ParentOwner, string>();
+
+export function isCapturedNativeReceiptCurrent(
+  state: ParentState,
+  turnId: string,
+  owner: ParentOwner,
+): boolean {
+  return (
+    nativeParentCompletionOwner(state, turnId) === owner ||
+    (normalReceiptTerminals.get(owner) === turnId &&
+      owner.turnId === turnId &&
+      state.turnIds.has(turnId) &&
+      [...state.owners.values()].includes(owner) &&
+      !owner.modelExecutionCancelled &&
+      !owner.isTurnYielded?.())
+  );
+}
+
 export function observeNativeParentTurn(
   state: ParentState,
   notification: CodexServerNotification,
@@ -110,6 +130,15 @@ export function observeNativeParentTurn(
   if (notification.method === "turn/started") {
     state.turnIds.add(turnId);
   } else if (notification.method === "turn/completed") {
+    const receiptOwner = nativeParentCompletionOwner(state, turnId);
+    if (
+      receiptOwner &&
+      isJsonObject(params?.turn) &&
+      params.turn.status === "completed" &&
+      !params.turn.error
+    ) {
+      normalReceiptTerminals.set(receiptOwner, turnId);
+    }
     for (const owner of state.owners.values()) {
       if (owner.turnId === turnId) {
         owner.modelExecutionSettled = true;

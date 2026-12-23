@@ -105,6 +105,7 @@ import {
   listNativePendingChildren,
   listNativeRequesterParents,
   observeNativeParentTurn,
+  isCapturedNativeReceiptCurrent,
   registerNativeSubagentParent,
   type NativeParentRegistration,
 } from "./native-subagent-parent-owner.js";
@@ -1499,19 +1500,20 @@ class Monitor {
       return;
     }
     const childState = threadId && !pendingNativeTurn ? this.currentChild(threadId) : undefined;
-    const recipient = parent && nativeParentCompletionOwner(parent, receiptTurn);
+    const recipient = nativeNotification.receipts.length
+      ? arrivalOwner
+      : parent && nativeParentCompletionOwner(parent, receiptTurn);
     if (
       parent &&
       recipient &&
       receiptTurn &&
-      (!nativeNotification.receipts.length ||
-        (parent === receiptParent && recipient === arrivalOwner))
+      (!nativeNotification.receipts.length || parent === receiptParent)
     ) {
       const apply = (receiptGroup: ReturnType<typeof capture>) => {
         if (
           this.disposed ||
           !this.isCurrentParent(parent) ||
-          nativeParentCompletionOwner(parent, receiptTurn) !== recipient
+          !isCapturedNativeReceiptCurrent(parent, receiptTurn, recipient)
         ) {
           return;
         }
@@ -1525,11 +1527,7 @@ class Monitor {
               receiptGroup(tracker, () => {
                 if (
                   this.isCurrentParent(parent) &&
-                  parent.turnIds.has(receiptTurn) &&
-                  !recipient.modelExecutionCancelled &&
-                  !recipient.modelExecutionSettled &&
-                  [...parent.owners.values()].includes(recipient) &&
-                  (!recipient.turnId || recipient.turnId === receiptTurn)
+                  isCapturedNativeReceiptCurrent(parent, receiptTurn, recipient)
                 ) {
                   refresh();
                 }
