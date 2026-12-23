@@ -7,6 +7,7 @@ import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { disposeAllSessionMcpRuntimes } from "../../agents/agent-bundle-mcp-manager-api.js";
 import { prepareOperatorModelPolicy } from "../../agents/operator-model-policy.js";
+import { registerChatAbortController } from "../../gateway/chat-abort.js";
 import { diagnosticLogger } from "../../logging/diagnostic-runtime.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import {
@@ -137,6 +138,48 @@ it("preempts a running turn and cancels two queued follow-ups before /new resets
   } finally {
     clearSessionQueues([sessionKey, sessionId], "reset");
     await Promise.allSettled([initialization, activeRun]);
+  }
+});
+
+it("cancels an unconsumed chat input when /new interrupts preparation before parent Stop", async ({
+  signal,
+}) => {
+  const { storePath, sessionKey, sessionId, target } = await rolloverFixture("claimed");
+  const source = registerChatAbortController({
+    target,
+    sessionKey,
+    sessionId,
+    runId: "preparing-chat",
+    timeoutMs: 60_000,
+  });
+  if (!source.registered) {
+    throw new Error("Expected a new chat input");
+  }
+  const input = source.entry.input;
+  const effect = await beginSessionEffect({
+    target,
+    sourceInput: input,
+    onInterrupt: (reason) => source.controller.abort(reason),
+  });
+  const claimed = createDeferred();
+  const turn = withSessionTurn(
+    { sessionKey, sessionId, target, controllerInput: input },
+    async (_, turnSignal) => {
+      claimed.resolve();
+      await once(turnSignal, "abort", { signal });
+      return resolvePendingInputEndCause(turnSignal);
+    },
+  ).finally(() => effect.release());
+  try {
+    await withinTest(claimed.promise, signal);
+    const reset = resetSession(storePath, sessionKey, "user-claimed");
+    const [cause, result] = await withinTest(Promise.all([turn, reset]), signal);
+    expect(result.resetTriggered).toBe(true);
+    expect(cause).toBe("reset");
+    expect(resolvePendingInputEndCause(input.abortSignal)).toBe("reset");
+  } finally {
+    source.cleanup();
+    effect.release();
   }
 });
 

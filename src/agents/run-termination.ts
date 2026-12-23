@@ -75,6 +75,9 @@ export function createCausedAbortError(cause: ChatAbortDiagnosticReason): Caused
 }
 
 export function readAgentRunAbortCause(reason: unknown): ChatAbortDiagnosticReason {
+  if (isAgentRunResetAbortReason(reason)) {
+    return "reset";
+  }
   if (isAgentRunRestartAbortReason(reason) || isGatewayRestartDrainError(reason)) {
     return "restart";
   }
@@ -120,7 +123,10 @@ export function isAgentRunDirectAbortReason(value: unknown): boolean {
 }
 
 export function isAgentRunResetAbortReason(value: unknown): boolean {
-  return isAgentRunDirectAbortReason(value) && asOptionalRecord(value)?.abortCause === "reset";
+  return (
+    (isAgentRunDirectAbortReason(value) || isAgentRunRestartAbortReason(value)) &&
+    asOptionalRecord(value)?.abortCause === "reset"
+  );
 }
 
 export function isUserInitiatedAgentRunAbortReason(value: unknown): boolean {
@@ -211,6 +217,9 @@ export function resolveAgentRunAbortLifecycleFields(signal: AbortSignal | undefi
   if (!signal?.aborted) {
     return {};
   }
+  if (isAgentRunResetAbortReason(signal.reason)) {
+    return { aborted: true, stopReason: AGENT_RUN_ABORTED_STOP_REASON };
+  }
   const stopReason =
     isAgentRunRestartAbortReason(signal.reason) || isGatewayRestartDrainError(signal.reason)
       ? AGENT_RUN_RESTART_ABORT_STOP_REASON
@@ -265,7 +274,7 @@ export function resolveAgentRunErrorLifecycleFields(
   if (abortFields.aborted) {
     return abortFields;
   }
-  if (isAgentRunDirectAbortReason(error)) {
+  if (isAgentRunDirectAbortReason(error) || isAgentRunResetAbortReason(error)) {
     return { aborted: true, stopReason: directAbortStopReason(error) };
   }
   if (isAgentRunRestartAbortReason(error)) {
