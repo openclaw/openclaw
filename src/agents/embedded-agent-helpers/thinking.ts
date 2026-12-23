@@ -70,7 +70,8 @@ export function pickFallbackThinkingLevel(params: {
   const binary = switchOnly === "always";
   // A catalog-owned menu can list levels outside the session's supported
   // range. Plugins with their own menu still receive the original selection.
-  const sessionOwned = model && ownsThinkingProfile(toThinkingCatalogEntry(model).compat);
+  const compat = model && toThinkingCatalogEntry(model).compat;
+  const sessionOwned = ownsThinkingProfile(compat);
   const wireEffort = (level: ThinkLevel) => {
     if (!model || !isProviderThinkLevel(level)) {
       return level;
@@ -97,6 +98,7 @@ export function pickFallbackThinkingLevel(params: {
   const attempted = new Set(Array.from(params.attempted, wireEffort));
   if (!requiresReasoning && !supported.length) {
     return /not supported/i.test(raw) &&
+      !compat?.thinkingRequired &&
       !attempted.has(wireEffort("off")) &&
       params.canRetry?.("off") !== false
       ? "off"
@@ -104,7 +106,15 @@ export function pickFallbackThinkingLevel(params: {
   }
   const candidates = ALL_THINKING_LEVELS.filter(
     (level) => isProviderThinkLevel(level) && params.canRetry?.(level) !== false,
-  ).map((level) => ({ level, effort: wireEffort(level) }));
+  )
+    .map((level) => ({ level, effort: wireEffort(level) }))
+    // An admitted level can still encode a disabled effort. It cannot
+    // satisfy a required-thinking route, even if the error suggests it.
+    .filter(
+      ({ level, effort }) =>
+        !(requiresReasoning || compat?.thinkingRequired) ||
+        (level !== "off" && effort !== "off" && effort !== "none"),
+    );
   const advertised = new Set(
     supported.map((value) => {
       const level = normalizeThinkLevel(value);
@@ -169,10 +179,7 @@ export function pickFallbackThinkingLevel(params: {
   let minimum: { level: ThinkLevel; effort: string; rank: number } | undefined;
   for (const { level, effort } of candidates) {
     if (
-      level === "off" ||
       !effort ||
-      effort === "off" ||
-      effort === "none" ||
       (advertised.size && !advertised.has(effort) && !(binary && advertised.has(level)))
     ) {
       continue;

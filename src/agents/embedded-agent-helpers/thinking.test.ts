@@ -354,6 +354,34 @@ describe("pickFallbackThinkingLevel", () => {
     ).toBe("low");
   });
 
+  it.each(["none", "off"])("skips %s aliases when the model requires thinking", (disabled) => {
+    const model = {
+      ...example,
+      api: "openai-responses",
+      thinkingLevelMap: { low: disabled },
+      compat: {
+        supportsReasoningEffort: true,
+        thinkingLevels: ["low", "medium", "high"],
+        thinkingRequired: true,
+      },
+    };
+    const policy = prepareThinkingPolicy({
+      provider: model.provider,
+      model: model.id,
+      catalog: [model],
+      agentRuntime: "openclaw",
+    });
+    const pick = (values: string) =>
+      pickFallbackThinkingLevel({
+        model,
+        message: `Unsupported reasoning_effort. Supported values are: ${values}.`,
+        attempted: new Set(["high"]),
+        canRetry: policy.canRetry,
+      });
+    expect(pick(disabled)).toBeUndefined();
+    expect(pick(`${disabled}, medium`)).toBe("medium");
+  });
+
   it("retries logical off when Responses encodes it as none", () => {
     expect(
       pickFallbackThinkingLevel({
