@@ -2,6 +2,7 @@ import type { Context, Model } from "@openclaw/llm-core";
 import { expect, it, vi } from "vitest";
 import { providerToolResultObserver } from "../provider-options.js";
 import { captureAnthropicExchange } from "../provider-transport-parity.test-support.js";
+import { restorePausedSearchReplay } from "./anthropic-search-replay.js";
 import { createAnthropicMessagesTransportStreamFn } from "./anthropic-transport-stream.js";
 import {
   anthropicContentBlockDelta as delta,
@@ -210,6 +211,13 @@ it("continues a text-only pause only for admitted search on the same session", a
   };
   const { terminal } = await captureAnthropicExchange("provider", { ...input, onPayloadPatch });
   expect(terminal.endTurn).toBe(false);
+  expect(
+    restorePausedSearchReplay(
+      terminal,
+      { ...model, id: terminal.model, api: "openai-responses" },
+      { sessionId: "same" },
+    ),
+  ).toBeUndefined();
   for (const [tail, sessionId, continued] of [
     [[terminal], "same", true],
     [[terminal], "different", false],

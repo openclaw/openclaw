@@ -18,7 +18,8 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { clampThinkingLevel } from "../model-utils.js";
 import type { AnthropicEffort } from "../provider-options.js";
-import { isAnthropicSearchContinuation } from "../transports/anthropic-search-replay.js";
+import { resolveAnthropicWireApi } from "../transports/anthropic-messages-api.js";
+import { restorePausedSearchReplay } from "../transports/anthropic-search-replay.js";
 import type {
   Context,
   Model,
@@ -161,8 +162,7 @@ function normalizeModelId(modelId?: string): string {
 }
 
 function normalizeApi(api?: string): string {
-  const normalized = normalizeLowercaseStringOrEmpty(api);
-  return normalized === "openclaw-anthropic-messages-transport" ? "anthropic-messages" : normalized;
+  return resolveAnthropicWireApi(normalizeLowercaseStringOrEmpty(api));
 }
 
 function hasConcreteResponseModel(ref: ReplayModelRef): boolean {
@@ -273,7 +273,7 @@ export function prepareClaudeNoPrefillRequestContext(
 ): Context {
   if (
     !rejectsClaudeAssistantPrefill(model) ||
-    isAnthropicSearchContinuation(context.messages.at(-1), model, options)
+    restorePausedSearchReplay(context.messages.at(-1), model, options)
   ) {
     return context;
   }

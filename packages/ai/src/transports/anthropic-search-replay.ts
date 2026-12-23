@@ -18,6 +18,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { addWebCitationLink } from "../providers/web-citation-link.js";
 import { shortHash } from "../utils/hash.js";
 import { resolveAnthropicMessagesUrl } from "./anthropic-endpoint.js";
+import { ANTHROPIC_MESSAGES_API, resolveAnthropicWireApi } from "./anthropic-messages-api.js";
 import {
   buildProviderReplayContext,
   providerReplayContextMatches,
@@ -175,7 +176,11 @@ type ReplayOptions = { sessionId?: string; authProfileId?: string };
 function scope(model: Model, options?: ReplayOptions) {
   return {
     ...buildProviderReplayContext(
-      { ...model, api: "anthropic-messages", baseUrl: resolveAnthropicMessagesUrl(model.baseUrl) },
+      {
+        ...model,
+        api: resolveAnthropicWireApi(model.api),
+        baseUrl: resolveAnthropicMessagesUrl(model.baseUrl),
+      },
       options,
     ),
     ...(options?.authProfileId ? { authProfileHash: shortHash(options.authProfileId) } : {}),
@@ -203,7 +208,7 @@ export function sanitizeAnthropicSearchReplay(
   if (
     !(
       isRecord(value) &&
-      route?.api === "anthropic-messages" &&
+      route?.api === ANTHROPIC_MESSAGES_API &&
       value.v === 1 &&
       value.type === replayType &&
       typeof value.provider === "string" &&
@@ -228,7 +233,7 @@ export function sanitizeAnthropicSearchReplay(
     type: replayType,
     data: JSON.stringify(entries),
     provider: value.provider,
-    api: "anthropic-messages",
+    api: ANTHROPIC_MESSAGES_API,
     model: value.model,
     ...(typeof value.baseUrlHash === "string" ? { baseUrlHash: value.baseUrlHash } : {}),
     ...(typeof value.sessionHash === "string" ? { sessionHash: value.sessionHash } : {}),
@@ -246,6 +251,7 @@ export function restoreSearchReplay(
   if (
     state?.type !== replayType ||
     state.v !== 1 ||
+    state.api !== ANTHROPIC_MESSAGES_API ||
     state.model !== model.id ||
     state.provider !== message.provider ||
     state.api !== message.api ||
@@ -288,18 +294,15 @@ export function restoreSearchReplay(
   return { before, text };
 }
 
-export function isAnthropicSearchContinuation(
+export function restorePausedSearchReplay(
   message: Context["messages"][number] | undefined,
   model: Model,
   options?: ReplayOptions,
-): boolean {
-  return (
-    message?.role === "assistant" &&
-    message.stopReason === "stop" &&
-    message.endTurn === false &&
-    (model.api === "anthropic-messages" || model.api === "openclaw-anthropic-messages-transport") &&
-    restoreSearchReplay(message, model, options) !== undefined
-  );
+) {
+  if (message?.role === "assistant" && message.stopReason === "stop" && message.endTurn === false) {
+    return restoreSearchReplay(message, model, options);
+  }
+  return undefined;
 }
 
 export function createSearchCollector(onNetworkResult: (() => void) | undefined) {

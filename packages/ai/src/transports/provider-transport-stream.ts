@@ -1,5 +1,9 @@
 import type { Api, Model, SimpleStreamOptions, StreamFn } from "@openclaw/llm-core";
 import { getAiTransportHost } from "../host.js";
+import {
+  ANTHROPIC_MESSAGES_API,
+  MANAGED_ANTHROPIC_MESSAGES_API,
+} from "./anthropic-messages-api.js";
 import { resolveAnthropicTransportOptions } from "./anthropic-transport-options.js";
 import { createAnthropicMessagesTransportStreamFn } from "./anthropic-transport-stream.js";
 import { resolveOpenAICompletionsCompat } from "./openai-completions-compat.js";
@@ -19,7 +23,7 @@ import { resolveOpencodeSessionHeaders } from "./session-affinity.js";
 
 const SIMPLE_TRANSPORT_API_ALIAS: Record<string, Api> = {
   "openai-completions": "openclaw-openai-completions-transport",
-  "anthropic-messages": "openclaw-anthropic-messages-transport",
+  [ANTHROPIC_MESSAGES_API]: MANAGED_ANTHROPIC_MESSAGES_API,
   "google-generative-ai": "openclaw-google-generative-ai-transport",
 };
 

@@ -1,4 +1,4 @@
-import { isAnthropicSearchContinuation } from "@openclaw/ai/internal/anthropic";
+import { restorePausedSearchReplay } from "@openclaw/ai/internal/anthropic";
 import { isOpenAIResponsesApi } from "@openclaw/ai/transports";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { hasNonEmptyString } from "@openclaw/normalization-core/string-coerce";
@@ -269,7 +269,7 @@ function stripTrailingAssistantPrefillTurns(
   options: Parameters<StreamFn>[2],
 ): AgentMessage[] {
   const tail = messages.at(-1);
-  if (tail?.role === "assistant" && isAnthropicSearchContinuation(tail, model, options)) {
+  if (tail?.role === "assistant" && restorePausedSearchReplay(tail, model, options)) {
     return messages;
   }
   let end = messages.length;

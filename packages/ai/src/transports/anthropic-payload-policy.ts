@@ -35,6 +35,7 @@ import {
   isOfficialAnthropicMessagesEndpoint,
   resolveAnthropicBaseUrl,
 } from "./anthropic-endpoint.js";
+import { ANTHROPIC_MESSAGES_API, resolveAnthropicWireApi } from "./anthropic-messages-api.js";
 import { resolveProviderEndpoint, resolveProviderRequestCapabilities } from "./host-policy.js";
 import { parsePositiveInteger } from "./transport-utils.js";
 
@@ -154,10 +155,8 @@ function supportsProfileCacheRetention(
   profile: "provider" | "transport",
 ): boolean {
   const managed = profile === "transport";
-  if (
-    model.api !== "anthropic-messages" &&
-    !(managed && model.api === "openclaw-anthropic-messages-transport")
-  ) {
+  const api = managed ? resolveAnthropicWireApi(model.api) : model.api;
+  if (api !== ANTHROPIC_MESSAGES_API) {
     return false;
   }
   const { endpointClass } = resolveProviderEndpoint(model);
