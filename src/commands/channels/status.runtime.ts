@@ -24,6 +24,7 @@ import { formatUnknownChannelMessage } from "../../cli/error-format.js";
 import { throwExpectedCliError } from "../../cli/expected-cli-error.js";
 import { prepareCliGatewayStateAccess } from "../../cli/gateway-rpc.runtime.js";
 import { readConfigFileSnapshot } from "../../config/config.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { GatewayRequestFunction } from "../../gateway/call-options.js";
 import { isImplicitLocalGatewayTarget } from "../../gateway/call.js";
 import { collectChannelStatusIssues } from "../../infra/channels-status-issues.js";
@@ -36,6 +37,7 @@ import {
 } from "../../plugins/channel-plugin-ids.js";
 import { normalizePluginsConfig } from "../../plugins/config-state.js";
 import { resolvePluginControlPlaneWorkspace } from "../../plugins/control-plane-workspace.js";
+import { resolveManifestOwnerBasePolicyBlock } from "../../plugins/manifest-owner-policy.js";
 import { resolveMissingOfficialExternalChannelPluginRepairHints } from "../../plugins/official-external-plugin-repair-hints.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../../runtime.js";
 import { resolveTrustedChannelCatalogInput } from "../channel-setup/trusted-catalog.js";
@@ -123,6 +125,7 @@ export async function resolveGatewayMissingOfficialExternalPluginRepairHints(
     path?: string;
     configRevisionHash?: string | null;
     appliedConfigHash?: string | null;
+    runtimeConfig?: Pick<OpenClawConfig, "plugins">;
   }>("config.get", {}, { signal });
   if (
     typeof gatewayConfig?.path !== "string" ||
@@ -130,16 +133,31 @@ export async function resolveGatewayMissingOfficialExternalPluginRepairHints(
     path.relative(snapshot.path, gatewayConfig.path) !== "" ||
     typeof gatewayConfig.configRevisionHash !== "string" ||
     !gatewayConfig.configRevisionHash ||
-    gatewayConfig.configRevisionHash !== gatewayConfig.appliedConfigHash
+    gatewayConfig.configRevisionHash !== gatewayConfig.appliedConfigHash ||
+    !gatewayConfig.runtimeConfig
   ) {
     return [];
   }
-  const { deny } = normalizePluginsConfig(config.plugins);
-  return hints.map((hint) =>
-    deny.includes(hint.pluginId)
-      ? { label: hint.label, repairHint: "Configured, but blocked by plugins.deny." }
-      : hint,
-  );
+  // The Gateway may resolve ${VAR} entries differently from this shell, so use its plugin policy.
+  const normalizedConfig = normalizePluginsConfig(gatewayConfig.runtimeConfig.plugins);
+  return hints.map((hint) => {
+    // Installing a plugin also adds it to plugins.allow, so an allowlist does not block the advice.
+    const block = resolveManifestOwnerBasePolicyBlock({
+      plugin: { id: hint.pluginId },
+      normalizedConfig,
+      allowRestrictiveAllowlistBypass: true,
+    });
+    if (!block) {
+      return hint;
+    }
+    const setting =
+      block === "plugins-disabled"
+        ? "plugins.enabled=false"
+        : block === "plugin-disabled"
+          ? `plugins.entries.${hint.pluginId}.enabled=false`
+          : "plugins.deny";
+    return { label: hint.label, repairHint: `Configured, but blocked by ${setting}.` };
+  });
 }
 
 export function formatGatewayChannelsStatusLines(

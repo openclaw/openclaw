@@ -243,7 +243,11 @@ describe("channelsStatusCommand SecretRef fallback flow", () => {
     const config = { channels: { discord: { token: "test-token" } } } satisfies OpenClawConfig;
 
     const configPath = path.resolve("profile", "openclaw.json");
-    const applied = { configRevisionHash: "revision-a", appliedConfigHash: "revision-a" };
+    const applied = {
+      configRevisionHash: "revision-a",
+      appliedConfigHash: "revision-a",
+      runtimeConfig: {},
+    };
     const request = vi.fn<
       (
         method: string,
@@ -253,6 +257,7 @@ describe("channelsStatusCommand SecretRef fallback flow", () => {
         path?: string;
         configRevisionHash?: string | null;
         appliedConfigHash?: string | null;
+        runtimeConfig?: Pick<OpenClawConfig, "plugins">;
       }>
     >();
 
@@ -353,15 +358,20 @@ describe("channelsStatusCommand SecretRef fallback flow", () => {
       expect(next.errors).toEqual([]);
     });
 
-    it("keeps a denied channel visible and preserves other install advice", async () => {
+    it("uses the Gateway denylist and preserves other install advice", async () => {
       respondWith({ channelAccounts: {} });
       vi.mocked(configFile.readConfigFileSnapshot, { partial: true }).mockResolvedValueOnce({
         path: configPath,
         valid: true,
         config: {
           channels: { ...config.channels, feishu: { enabled: true } },
-          plugins: { deny: ["discord"] },
+          plugins: { deny: ["feishu"] },
         },
+      });
+      request.mockResolvedValueOnce({
+        path: configPath,
+        ...applied,
+        runtimeConfig: { plugins: { deny: ["discord"] } },
       });
       const feishuInstall = "openclaw plugins install npm:@openclaw/feishu";
       mocks.repairHints.mockReturnValueOnce([
@@ -380,6 +390,23 @@ describe("channelsStatusCommand SecretRef fallback flow", () => {
       expect(output).toContain("Discord: Configured, but blocked by plugins.deny.");
       expect(output).not.toContain(installCommand);
       expect(output).toContain(feishuInstall);
+    });
+
+    it.each([
+      { setting: "plugins.enabled=false", plugins: { enabled: false } },
+      {
+        setting: "plugins.entries.discord.enabled=false",
+        plugins: { entries: { discord: { enabled: false } } },
+      },
+    ])("explains $setting instead of suggesting an install", async ({ setting, plugins }) => {
+      respondWith({ channelAccounts: {} });
+      request.mockResolvedValueOnce({ path: configPath, ...applied, runtimeConfig: { plugins } });
+      mocks.repairHints.mockReturnValueOnce([discordRepairHint]);
+      const { runtime, logs } = createCapturingTestRuntime();
+      await channelsStatusCommand({}, runtime);
+      const output = logs.join("\n");
+      expect(output).toContain(`Discord: Configured, but blocked by ${setting}.`);
+      expect(output).not.toContain(installCommand);
     });
 
     it("preserves the status reply if the connection closes during config verification", async () => {
@@ -413,6 +440,10 @@ describe("channelsStatusCommand SecretRef fallback flow", () => {
         reply: { path: configPath, ...applied, configRevisionHash: "revision-b" },
       },
       { name: "unknown revisions", reply: { path: configPath } },
+      {
+        name: "no runtime config",
+        reply: { path: configPath, ...applied, runtimeConfig: undefined },
+      },
       { name: "an unavailable path", reply: applied },
       { name: "a failed config read", reply: undefined },
     ])("keeps reachable status without local advice for $name", async ({ reply }) => {
