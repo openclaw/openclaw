@@ -283,7 +283,9 @@ export async function assertSignInRemains(
   if (
     (!removedFromProxy &&
       (!accounts?.length || profile.emails.length > 0 || profile.hasOtherIdentity)) ||
-    (await listCanonicalUserChannelIdentities(profile.profileId)).length > 0
+    (await listCanonicalUserChannelIdentities(profile.profileId)).some(
+      ({ identity: link }) => config.channels?.[link.channelId]?.enabled !== false,
+    )
   ) {
     return;
   }
