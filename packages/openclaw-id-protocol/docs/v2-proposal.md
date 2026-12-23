@@ -978,9 +978,9 @@ when issuing the challenge and again before committing enrollment.
 
 A member's request for owner approval (`askOwner: true`) lasts 30 minutes. Approval from
 the account's own device and kit recovery last five minutes. Discovery, the Gateway and
-the client each apply this limit, and the earliest deadline wins. A fresh `POST` from the
-same account replaces its own waiting approval request, so the earlier code can no longer
-be approved. A kit request, or an approval the Gateway has claimed, returns `409` until it
+the client each apply this limit, and the earliest deadline wins. An accepted create
+request from the same account replaces its own waiting approval request, so the earlier
+code can no longer be approved. A kit request, or an approval the Gateway has claimed, returns `409` until it
 settles or expires.
 
 1. Client: `POST /v2/claws/:clawId/enroll-requests` (fresh) `{keys, peerKey, method, askOwner?}`
