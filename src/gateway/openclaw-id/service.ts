@@ -1314,6 +1314,9 @@ export function createOpenClawIdService(params: {
                 runtimeModule.tunnelTransportProblem(),
               );
               const problem = await transportProblem;
+              if (problem) {
+                transportProblem = undefined;
+              }
               const url = config?.discoveryUrl;
               return (
                 problem ??
@@ -1344,6 +1347,9 @@ export function createOpenClawIdService(params: {
       }
       await selectProtocol();
       if (v2 === "production") {
+        if (unconfiguredProductionStatus(params.getConfig())) {
+          return null;
+        }
         await getAuthority();
         return !lifetime.aborted && enabled() ? production?.setup : null;
       }
@@ -1427,6 +1433,10 @@ export function createOpenClawIdService(params: {
     onPeopleChanged: (listener: () => void) => registerListener(peopleListeners, listener),
     ...connectionAccess,
     async recordVerifiedAccount(account: OpenClawIdAccount): Promise<void> {
+      await selectProtocol();
+      if (v2 === "production" && unconfiguredProductionStatus(params.getConfig())) {
+        return;
+      }
       await (await getAuthority()).recordVerifiedAccount(account);
     },
     bindEffects(load: () => Promise<OpenClawIdEffects>): void {

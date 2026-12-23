@@ -171,6 +171,26 @@ it("sets up a new claw on v2 when no protocol is configured", async ({ state }) 
   }
 });
 
+it("keeps local account sign-in when remote access services are missing", async ({ state }) => {
+  const settings = { enabled: true, issuerUrl: config.issuerUrl, clientId: config.clientId };
+  const owner = service(state.stateDir, settings);
+  try {
+    expect(await requestStatus(owner, settings)).toMatchObject({
+      status: { state: "unconfigured", missing: ["discoveryUrl", "loaderDomain", "relayUrl"] },
+      accountSignIn: "popup",
+    });
+    expect(await owner.localSetup()).toBeNull();
+    await owner.recordVerifiedAccount({
+      sub: "owner",
+      exp: Date.now() / 1000 + 600,
+      name: null,
+      email: null,
+    });
+  } finally {
+    await owner.stop();
+  }
+});
+
 it("reports a missing native transport before setup", async ({ state }) => {
   vi.mocked(tunnelTransportProblem).mockResolvedValueOnce("Transport missing");
   const network = vi.spyOn(globalThis, "fetch");

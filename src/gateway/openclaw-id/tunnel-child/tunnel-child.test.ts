@@ -414,6 +414,12 @@ it("checks whether the transport loads without starting a tunnel", async () => {
   } else {
     expect(problem).toContain("pnpm build:iroh");
   }
+  vi.stubEnv("NODE_OPTIONS", "--require=/missing-openclaw-id-preload.cjs");
+  try {
+    expect(await tunnelTransportProblem()).toContain("didn't start");
+  } finally {
+    vi.unstubAllEnvs();
+  }
 }, 30_000);
 
 describe.skipIf(binding)("tunnel child without the iroh binding", () => {

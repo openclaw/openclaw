@@ -116,6 +116,9 @@ export async function discardStagedEndpointKey(stateDir: string, keep: string): 
   await askStageChild({ type: "discard", keyPath: stagedKeyPath(tunnelKeyPath(stateDir)), keep });
 }
 
+const TRANSPORT_CHECK_FAILED =
+  "The OpenClaw ID transport didn't start on this computer. Try again, or restart the Gateway if it keeps failing.";
+
 /** Why the native transport can't load here, if it can't. Loads it in a child, never in the Gateway. */
 export async function tunnelTransportProblem(): Promise<string | undefined> {
   const entry = resolveRuntimeProcessEntrypointUrl("openclawIdTunnel");
@@ -130,10 +133,16 @@ export async function tunnelTransportProblem(): Promise<string | undefined> {
       child.stdout ? text(child.stdout) : "",
       once(child, "exit"),
     ]);
-    return code === TUNNEL_EXIT_UNAVAILABLE ? output.trim() : undefined;
+    if (code === 0) {
+      return undefined;
+    }
+    if (code === TUNNEL_EXIT_UNAVAILABLE) {
+      return output.trim();
+    }
   } catch {
-    return undefined;
+    return TRANSPORT_CHECK_FAILED;
   }
+  return TRANSPORT_CHECK_FAILED;
 }
 
 export async function startTunnelRuntime(params: {
