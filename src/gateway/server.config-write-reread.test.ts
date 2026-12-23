@@ -19,7 +19,7 @@ describe("gateway config canonical rereads", () => {
   installSharedConfigWriteGatewayHooks({
     watchConfigFiles: false,
     fixturePaths: ["logging.json"],
-    restoreApplyTimeoutMs: CONFIG_WRITE_TIMEOUT_MS,
+    restoreTimeoutMs: CONFIG_WRITE_TIMEOUT_MS,
   });
 
   it.for(["config.set", "config.patch"] as const)(

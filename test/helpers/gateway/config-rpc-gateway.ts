@@ -245,8 +245,8 @@ export async function writeJsonFile(filePath: string, value: unknown) {
   await fs.writeFile(filePath, `${JSON.stringify(value, null, 2)}\n`, "utf-8");
 }
 
-export async function getConfigHash() {
-  const current = await rpcReq(requireClient(), "config.get", {});
+export async function getConfigHash(limit?: { signal: AbortSignal }) {
+  const current = await rpcReq(requireClient(), "config.get", {}, limit);
   expect(current.ok).toBe(true);
   expect(typeof current.payload?.hash).toBe("string");
   return String(current.payload?.hash);
@@ -254,9 +254,9 @@ export async function getConfigHash() {
 
 export async function sendConfigApply(
   params: { raw: unknown; baseHash?: string },
-  timeoutMs?: number,
+  limit?: number | { signal: AbortSignal },
 ) {
-  return await rpcReq(requireClient(), "config.apply", params, timeoutMs);
+  return await rpcReq(requireClient(), "config.apply", params, limit);
 }
 
 export async function sendConfigSet(
@@ -359,11 +359,11 @@ export function installConfigWriteGatewayHooks(options: ConfigRpcGatewayOptions 
 
 export function installSharedConfigWriteGatewayHooks({
   fixturePaths = [],
-  restoreApplyTimeoutMs,
+  restoreTimeoutMs,
   ...options
 }: ConfigRpcGatewayOptions & {
   fixturePaths?: string[];
-  restoreApplyTimeoutMs?: number;
+  restoreTimeoutMs?: number;
 } = {}) {
   let original: Awaited<ReturnType<typeof getCurrentConfigObject>>;
   beforeAll(async () => {
@@ -383,9 +383,15 @@ export function installSharedConfigWriteGatewayHooks({
         // config.set only acknowledges persistence; config.apply also joins application.
         await restoreConfigFileForTest(original);
         invalidateConfigGetResponseCache();
+        // The fresh hash and config.apply are one restore operation. Neither RPC
+        // should race a separate client deadline or outlive the restore budget.
+        const limit =
+          restoreTimeoutMs === undefined
+            ? undefined
+            : { signal: AbortSignal.timeout(restoreTimeoutMs) };
         const restored = await sendConfigApply(
-          configRawPayload(original.config, await getConfigHash()),
-          restoreApplyTimeoutMs,
+          configRawPayload(original.config, await getConfigHash(limit)),
+          limit,
         );
         expect(restored.ok, restored.error?.message).toBe(true);
       },
