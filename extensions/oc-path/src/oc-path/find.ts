@@ -80,7 +80,7 @@ export function findOcPaths(ast: OcAst, pattern: OcPath): readonly OcPathMatch[]
       seen.add(key);
       return;
     }
-    const address = ast.kind === "md" && block ? reusableMdPath(ast, block, path, index) : path;
+    const address = ast.kind === "md" ? reusableMdPath(ast, block, path, index) : path;
     if (address) {
       seen.add(key);
       out.push({ path: address, match });
@@ -616,12 +616,15 @@ function shorterMdSegment<T extends AstBlock | AstItem>(
 
 function reusableMdPath(
   ast: MdAst,
-  block: AstBlock,
+  block: AstBlock | undefined,
   path: OcPath,
   index: number | undefined,
 ): OcPath | undefined {
   if (fitsPath(path)) {
     return path;
+  }
+  if (!block) {
+    return undefined;
   }
   const shorter = shorterMdSegment(ast.blocks, block, path.section ?? "");
   const compact = shorter === undefined ? path : { ...path, section: shorter };

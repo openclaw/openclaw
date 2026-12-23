@@ -503,6 +503,14 @@ describe("findOcPaths — Markdown", () => {
     expect(setOcPath(ast, parseOcPath(address), "Carl").raw).toBe(raw.replace("Ben", "Carl"));
   });
 
+  it("skips oversized frontmatter addresses without losing usable keys", () => {
+    const raw = "---\n" + "a".repeat(4096) + ": Keep\nname: Ben\n---\n";
+    const ast = parseMd(raw);
+    const address = "oc://notes.md/[frontmatter]/name";
+    expect(formattedPaths(find(ast, "oc://notes.md/[frontmatter]/*"))).toEqual([address]);
+    expect(setOcPath(ast, parseOcPath(address), "Carl").raw).toBe(raw.replace("Ben", "Carl"));
+  });
+
   it("uses the exact duplicate slug only for its own item when the ordinal is too long", () => {
     const section = "a".repeat(4074);
     const key = "e\u0301";
