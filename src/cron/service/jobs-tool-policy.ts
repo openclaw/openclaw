@@ -366,11 +366,13 @@ export function reconcileCronOperatorSource(params: {
       throw new TypeError("The automation's authenticated source belongs to another agent.");
     }
     const directGatewayCapture =
-      acceptedCapture && params.directGatewayCapture !== undefined
-        ? params.directGatewayCapture
-        : previous && (retainsPreviousSource || isDeepStrictEqual(source, previous.source))
-          ? previous.directGatewayCapture
-          : undefined;
+      previous && retainsPreviousSource
+        ? previous.directGatewayCapture
+        : acceptedCapture && params.directGatewayCapture !== undefined
+          ? params.directGatewayCapture
+          : previous && isDeepStrictEqual(source, previous.source)
+            ? previous.directGatewayCapture
+            : undefined;
     job.operatorSource = {
       source,
       executionRevision,

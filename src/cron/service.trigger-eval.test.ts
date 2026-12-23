@@ -834,9 +834,13 @@ describe("cron trigger evaluation", () => {
     snapshot: operatorRecoverySnapshotFixture("owner", "device", { scopes: ["operator.write"] }),
   } as const;
 
-  it.each([false, true])(
-    "keeps an active once watcher disarmed after redeclaration (timing edit=%s)",
-    async (timingEdit) => {
+  it.each([
+    { timingEdit: false, directGatewayCapture: true },
+    { timingEdit: true, directGatewayCapture: undefined },
+    { timingEdit: true, directGatewayCapture: false },
+  ])(
+    "keeps an active once watcher disarmed after redeclaration (timing edit=$timingEdit, direct capture=$directGatewayCapture)",
+    async ({ timingEdit, directGatewayCapture }) => {
       const input = watcher({
         declarationKey: "once-watcher",
         trigger: { script: "fire", once: true },
@@ -853,7 +857,7 @@ describe("cron trigger evaluation", () => {
         },
         {
           operatorSource: { ...writeSource, sourceRunId: "redeclaration" },
-          ...(timingEdit ? {} : { directGatewayCapture: true }),
+          ...(directGatewayCapture !== undefined ? { directGatewayCapture } : {}),
         },
       );
       expect(repeated).toMatchObject({ id: pending.jobId, created: false, updated: timingEdit });
