@@ -95,6 +95,7 @@ export type CommandOptions = CommandInputOptions & {
   maxPreservedOutputLines?: number;
   preserveOutputLine?: PreserveOutputLine;
   killProcessTree?: boolean;
+  killAttachedProcessTree?: boolean;
   requireProcessTreeExtinction?: boolean;
   killSignal?: NodeJS.Signals | number;
   killGraceMs?: number;
@@ -163,6 +164,7 @@ async function runCommandWithOutputEncoding(
     env,
     noOutputTimeoutMs,
     killProcessTree,
+    killAttachedProcessTree,
     killSignal,
     killGraceMs,
   } = options;
@@ -247,6 +249,7 @@ async function runCommandWithOutputEncoding(
     executionScopeKey: options.executionScopeKey,
     buffer: false,
     cancelSignal: cancelController.signal,
+    ...(killAttachedProcessTree ? { cleanup: false } : {}),
     inheritScopeCancellation: false,
     cwd,
     detached: ownsExitedProcessTree,
@@ -319,7 +322,11 @@ async function runCommandWithOutputEncoding(
       cancelController,
       baseEnv,
       env,
-      processTree: killProcessTree ? { mode: "graceful" } : undefined,
+      processTree: killProcessTree
+        ? { mode: "graceful" }
+        : killAttachedProcessTree
+          ? { mode: "attached" }
+          : undefined,
       isChildExited: () => childExitState !== undefined,
       isCommandSettled: () => commandSettled,
       killGraceMs: resolvedKillGraceMs,
@@ -650,7 +657,9 @@ async function runCommandWithOutputEncoding(
       return recordCommandProcessCleanup(
         { ...stopped, ...finalizeOutput(stopped.cleanup) },
         supervised ||
-          (killProcessTree && nodeChild?.pid !== undefined && readsProcessStartTimeAsync)
+          ((killProcessTree || killAttachedProcessTree) &&
+            nodeChild?.pid !== undefined &&
+            readsProcessStartTimeAsync)
           ? processCleanup
           : undefined,
       );
