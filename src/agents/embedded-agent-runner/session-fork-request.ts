@@ -335,6 +335,16 @@ export function applySessionForkRequest(
 ): void {
   const { api, allowedTools } = run;
   const prepared = fork.preparedRequest;
+  const changedMessagesTarget =
+    api === "anthropic-messages" && prepared !== undefined && prepared.model !== payload.model;
+  if (changedMessagesTarget && fork.cachePrewarm) {
+    throw promptCachePrewarmRefusal("a changed model route");
+  }
+  if (changedMessagesTarget && fork.cachedReply) {
+    throw new Error(
+      "Session model changed. Start a regular turn before reusing this session's cached prompt.",
+    );
+  }
   const toolFree = allowedTools.length === 0;
   const listed = prepared && !toolFree ? requestToolNames(prepared) : undefined;
   const optional = new Set(fork.optionalTools);
@@ -356,6 +366,7 @@ export function applySessionForkRequest(
   }
   if (
     prepared &&
+    !changedMessagesTarget &&
     sameToolParameters(requestTools(prepared).filter(isMessagesWebSearchTool), admittedSearch) &&
     (toolFree || required.every((name) => listed?.has(name)))
   ) {

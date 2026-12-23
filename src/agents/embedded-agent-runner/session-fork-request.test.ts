@@ -218,6 +218,21 @@ it("keeps the fork's own search limits instead of a differently configured prefi
   expect(payload).toEqual({ system: "Current", messages, tools: [note, search] });
 });
 
+it("does not reuse a Messages request after an opaque alias changes upstream", () => {
+  const messages = [{ role: "user", content: "Question" }];
+  const preparedRequest = { model: "target-a", system: "Saved", messages };
+  const payload = { model: "target-b", system: "Fresh", messages };
+  const run = { api: "anthropic-messages" as const, allowedTools: ["note"] };
+  const fork = { preparedRequest, ownOutputLimit: false };
+  applySessionForkRequest(payload, fork, { ...run, allowedTools: [] });
+  expect(payload).toEqual({ model: "target-b", system: "Fresh", messages });
+  for (const mode of ["cachePrewarm", "cachedReply"] as const) {
+    expect(() => applySessionForkRequest(payload, { ...fork, [mode]: true }, run)).toThrow(
+      /model/i,
+    );
+  }
+});
+
 it("keeps the session's tool choice in a cache prewarm", () => {
   const request = () => ({
     model: "m",

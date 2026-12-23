@@ -95,11 +95,24 @@ type SentAnthropicRequest = {
 };
 
 function canOmitRejectedSearch(body: MessageCreateParams): boolean {
-  if (
-    body.messages.at(-1)?.role !== "user" ||
-    (body.tool_choice && body.tool_choice.type !== "auto")
-  ) {
+  if (body.messages.at(-1)?.role !== "user") {
     return false;
+  }
+  const choice = body.tool_choice;
+  if (choice && choice.type !== "auto" && choice.type !== "none") {
+    if (
+      !body.tools?.some(
+        (tool) =>
+          !isMessagesWebSearchTool(tool) &&
+          (choice.type === "any" ||
+            (choice.type === "tool" &&
+              choice.name !== "web_search" &&
+              "name" in tool &&
+              tool.name === choice.name)),
+      )
+    ) {
+      return false;
+    }
   }
   const pending = new Set<string>();
   for (const message of body.messages) {

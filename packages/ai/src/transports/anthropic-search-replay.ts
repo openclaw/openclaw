@@ -183,6 +183,10 @@ function scope(model: Model, options?: ReplayOptions) {
       },
       options,
     ),
+    ...(typeof model.params?.canonicalModelId === "string" &&
+    model.params.canonicalModelId !== model.id
+      ? { resolvedModel: model.params.canonicalModelId }
+      : {}),
     ...(options?.authProfileId ? { authProfileHash: shortHash(options.authProfileId) } : {}),
   };
 }
@@ -215,6 +219,7 @@ export function sanitizeAnthropicSearchReplay(
       value.provider === route.provider &&
       typeof value.model === "string" &&
       value.model === route.model &&
+      (value.resolvedModel === undefined || typeof value.resolvedModel === "string") &&
       value.api === route.api &&
       [value.baseUrlHash, value.sessionHash, value.authProfileHash].every(
         (v) => v === undefined || (typeof v === "string" && /^[a-z0-9]{2,16}$/.test(v)),
@@ -235,6 +240,7 @@ export function sanitizeAnthropicSearchReplay(
     provider: value.provider,
     api: ANTHROPIC_MESSAGES_API,
     model: value.model,
+    ...(typeof value.resolvedModel === "string" ? { resolvedModel: value.resolvedModel } : {}),
     ...(typeof value.baseUrlHash === "string" ? { baseUrlHash: value.baseUrlHash } : {}),
     ...(typeof value.sessionHash === "string" ? { sessionHash: value.sessionHash } : {}),
     ...(typeof value.authProfileHash === "string"
@@ -263,6 +269,7 @@ export function restoreSearchReplay(
   const current = scope(model, options);
   if (
     !providerReplayContextMatches(state, current) ||
+    state.resolvedModel !== current.resolvedModel ||
     state.authProfileHash !== current.authProfileHash
   ) {
     return undefined;

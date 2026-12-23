@@ -289,6 +289,29 @@ it.each(["provider", "transport"] as const)(
     expect(ok.requests).toHaveLength(2);
     expect(ok.requests[0]?.payload.tools).toEqual(expect.arrayContaining([tool]));
     expect(ok.requests[1]?.payload.tools).toEqual([expect.objectContaining({ name: "lookup" })]);
+    for (const choice of [{ type: "none" }, { type: "any" }, { type: "tool", name: "lookup" }]) {
+      const keptChoice = await captureAnthropicExchange(profile, {
+        leadingResponses: [disabled],
+        onPayloadPatch: (payload) => {
+          onPayloadPatch(payload);
+          payload.tool_choice = choice;
+        },
+      });
+      expect(keptChoice.terminal.stopReason).toBe("stop");
+      expect(keptChoice.requests[1]?.payload).toMatchObject({
+        tools: [expect.objectContaining({ name: "lookup" })],
+        tool_choice: choice,
+      });
+    }
+    const onlySearch = await captureAnthropicExchange(profile, {
+      leadingResponses: [disabled],
+      onPayloadPatch: (payload) => {
+        payload.tools = [tool];
+        payload.tool_choice = { type: "any" };
+      },
+    });
+    expect(onlySearch.terminal.stopReason).toBe("error");
+    expect(onlySearch.requests).toHaveLength(1);
     for (const pendingSearch of [false, true]) {
       const requestTool = {
         type: "tool_use",

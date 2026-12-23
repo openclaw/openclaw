@@ -218,7 +218,12 @@ export function wrapClawRouterStream(
     ) {
       return streamWithPayloadPatch(
         stream,
-        { ...preparedModel, id: model.id, headers },
+        {
+          ...preparedModel,
+          id: model.id,
+          params: { ...preparedModel.params, canonicalModelId: preparedModel.id },
+          headers,
+        },
         context,
         requestOptions,
         (payload) => {

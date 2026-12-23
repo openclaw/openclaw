@@ -664,9 +664,12 @@ it("preserves genuinely absent legacy offer metadata", async () => {
   );
 });
 
-it("replays hosted Messages blocks with the routed transcript identity and the upstream wire ID", async () => {
-  const body = searchCatalog(["web_search"], "admitted");
-  const modelId = body.providers[0].models[0].id;
+it("binds hosted Messages policy and replay to the resolved target of an opaque alias", async () => {
+  const upstreamId = "claude-sonnet-5-5";
+  const body = searchCatalog(["web_search"], "admitted", "anthropic", upstreamId);
+  const row = body.providers[0];
+  const modelId = "anthropic/team-sonnet";
+  row.models[0].id = row.offers[0].modelId = modelId;
   const use = {
     type: "server_tool_use",
     id: "srvtoolu_1",
@@ -700,9 +703,19 @@ it("replays hosted Messages blocks with the routed transcript identity and the u
       if (!wrapped) {
         throw new Error("missing registered stream hook");
       }
-      const options = { apiKey: "synthetic-router-key", maxTokens: 64 };
+      const options = {
+        apiKey: "synthetic-router-key",
+        maxTokens: 64,
+        reasoning: "off" as const,
+        temperature: 0.5,
+      };
       const question = { role: "user" as const, content: "Search for docs", timestamp: 0 };
       const first = await (await wrapped(model, { messages: [question] }, options)).result();
+      expect(seen.at(-1)?.body).toMatchObject({
+        model: upstreamId,
+        thinking: { type: "between_tools" },
+      });
+      expect(seen.at(-1)?.body).not.toHaveProperty("temperature");
       expect(first).toMatchObject({ model: modelId, providerReplay: { model: modelId } });
       await (
         await wrapped(
@@ -712,10 +725,27 @@ it("replays hosted Messages blocks with the routed transcript identity and the u
         )
       ).result();
       expect(seen.at(-1)?.body).toMatchObject({
-        model: upstream,
+        model: upstreamId,
         messages: [
           { role: "user" },
           { role: "assistant", content: [use, result, { type: "text", text: "Hello" }] },
+          { role: "user" },
+        ],
+      });
+      row.models[0].upstream = "claude-haiku-5-5";
+      clearLiveCatalogCacheForTests();
+      await (
+        await wrapped(
+          await prepare(),
+          { messages: [question, first, { ...question, content: "Continue" }] },
+          options,
+        )
+      ).result();
+      expect(seen.at(-1)?.body).toMatchObject({
+        model: row.models[0].upstream,
+        messages: [
+          { role: "user" },
+          { role: "assistant", content: [{ type: "text", text: "Hello" }] },
           { role: "user" },
         ],
       });

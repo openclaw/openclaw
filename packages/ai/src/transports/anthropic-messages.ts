@@ -550,6 +550,7 @@ export async function buildAnthropicRequest(
         ? JSON.stringify([
             baseKey,
             resolveAnthropicMessagesUrl(model.baseUrl),
+            model.params?.canonicalModelId,
             options?.sessionId,
             options?.authProfileId,
           ])

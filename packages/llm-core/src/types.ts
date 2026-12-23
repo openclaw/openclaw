@@ -164,6 +164,7 @@ export interface ProviderReplayState {
   baseUrlHash?: string;
   sessionHash?: string;
   authProfileHash?: string;
+  resolvedModel?: string;
 }
 
 export interface ImageContent {
