@@ -1,3 +1,4 @@
+import { escapeChatMarkdownText } from "@openclaw/normalization-core/markdown-escape";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 
 export type ResponsesMessageText = {
@@ -41,18 +42,16 @@ export function renderResponsesMessageText(content: readonly unknown[]): Respons
         if ((url.protocol !== "https:" && url.protocol !== "http:") || citations.has(url.href)) {
           continue;
         }
-        const title = (
+        const title =
           typeof annotation.title === "string" && annotation.title.trim()
             ? annotation.title
-            : url.hostname
-        )
-          .replace(/\s+/gu, " ")
-          .replace(/[!-/:-@[-`{-~]/g, "\\$&");
+            : url.hostname;
+        const label = escapeChatMarkdownText(title.replace(/\s+/gu, " "));
         const href = url.href.replace(
           /[()<>\\\s]/gu,
           (character) => "%" + character.charCodeAt(0).toString(16).toUpperCase(),
         );
-        citations.set(url.href, "[" + title + "](" + href + ")");
+        citations.set(url.href, "[" + label + "](" + href + ")");
       }
       return typeof part.text === "string" ? part.text : "";
     })
