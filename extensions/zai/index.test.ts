@@ -272,6 +272,70 @@ describe("zai provider plugin", () => {
     },
   );
 
+  it.each(["glm-5.3", "glm-5.3-flash", "glm-5.2"])(
+    "enforces the selected %s effort restrictions after payload edits",
+    async (id) => {
+      const base = { ...createGlm47Template(), id };
+      const raise: NonNullable<Parameters<StreamFn>[2]>["onPayload"] = (body) => {
+        Object.assign(body as object, { reasoning_effort: "max" });
+      };
+      for (const direct of [false, true]) {
+        const limited = await createStreamCapture(
+          {
+            model: { ...base, thinkingLevelMap: { max: null } },
+            thinkingLevel: "max",
+          },
+          direct,
+        );
+        expect(limited(undefined, { onPayload: raise })).toMatchObject({
+          reasoning_effort: "high",
+          tool_stream: true,
+        });
+        const mapped = await createStreamCapture(
+          {
+            model: { ...base, compat: { reasoningEffortMap: { max: "high" } } },
+            thinkingLevel: "max",
+          },
+          direct,
+        );
+        expect(mapped().reasoning_effort).toBe("high");
+        const stock = await createStreamCapture({ model: base, thinkingLevel: "max" }, direct);
+        expect(
+          stock(undefined, {
+            onPayload: (body) => {
+              Object.assign(body as object, { reasoning_effort: "high" });
+            },
+          }),
+        ).toHaveProperty("reasoning_effort", "high");
+        if (id === "glm-5.2") {
+          const off = await createStreamCapture({ model: base, thinkingLevel: "off" }, direct);
+          expect(off(undefined, { onPayload: raise })).not.toHaveProperty("reasoning_effort");
+        }
+        const low = await createStreamCapture(
+          {
+            model: { ...base, compat: { supportedReasoningEfforts: ["low"] } },
+            thinkingLevel: "max",
+          },
+          direct,
+        );
+        const payload = low(undefined, { onPayload: raise });
+        if (id === "glm-5.2") {
+          expect(payload).not.toHaveProperty("reasoning_effort");
+        } else {
+          expect(payload).toHaveProperty("reasoning_effort", "low");
+        }
+        const binary = await createStreamCapture(
+          {
+            model: { ...base, compat: { supportsReasoningEffort: false } },
+            thinkingLevel: "max",
+          },
+          direct,
+        );
+        expect(binary(undefined, { onPayload: raise })).not.toHaveProperty("reasoning_effort");
+      }
+    },
+  );
+
   it("keeps GLM-5.4 simple and managed requests aligned at the selected level", async () => {
     const provider = await registerSingleProviderPlugin(plugin);
     const catalog = await provider.staticCatalog?.run({

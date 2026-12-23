@@ -26,6 +26,7 @@ export function streamWithPayloadPatch(
   context: Parameters<StreamFn>[1],
   options: Parameters<StreamFn>[2],
   patchPayload: (payload: Record<string, unknown>) => void,
+  shouldRepatch?: (payload: Record<string, unknown>) => boolean,
 ): ReturnType<StreamFn> {
   const originalOnPayload = options?.onPayload;
   return underlying(model, context, {
@@ -37,6 +38,11 @@ export function streamWithPayloadPatch(
           if (result && typeof result === "object" && result !== payload) {
             // SAFETY: the replacement is an object; patches access named request fields.
             patchPayload(result as Record<string, unknown>);
+          } else if (originalOnPayload && shouldRepatch && payload && typeof payload === "object") {
+            const edited = payload as Record<string, unknown>;
+            if (shouldRepatch(edited)) {
+              patchPayload(edited);
+            }
           }
           return result;
         },

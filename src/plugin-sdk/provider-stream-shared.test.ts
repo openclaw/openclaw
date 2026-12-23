@@ -14,12 +14,44 @@ import {
   isOpenAICompatibleThinkingEnabled as thinkingEnabled,
   normalizeOpenAICompatibleReasoningPayload as normalizeReasoning,
   normalizeOpenAICompatibleReasoningReplay as normalizeReplay,
+  resolveOpenAICompatibleEffortTiers,
   setQwenChatTemplateThinking as setQwenThinking,
   stripTrailingAnthropicAssistantPrefillWhenThinking as stripPrefill,
   transformProviderStreamMessages as transformMessages,
 } from "./provider-stream-shared.js";
 
 type StreamEvent = { type: string } & Record<string, unknown>;
+
+it("intersects declared aliases with every subset of account efforts", () => {
+  const tiers = ["low", "high", "xhigh"] as const;
+  for (let mask = 0; mask < 1 << tiers.length; mask++) {
+    const supportedReasoningEfforts = tiers.filter((_, i) => mask & (1 << i));
+    const row = {
+      thinkingLevelMap: { max: "high", xhigh: null },
+      compat: { reasoningEffortMap: { MAX: " xhigh " }, supportedReasoningEfforts },
+    };
+    expect(resolveOpenAICompatibleEffortTiers(row, "max", tiers)).toEqual({
+      mapped: "xhigh",
+      allowed: supportedReasoningEfforts,
+    });
+    const excluded = { ...row, thinkingLevelMap: { max: null, xhigh: null } };
+    expect(resolveOpenAICompatibleEffortTiers(excluded, "max", tiers)).toEqual({
+      mapped: undefined,
+      allowed: supportedReasoningEfforts.filter((tier) => tier !== "xhigh"),
+    });
+    expect(
+      resolveOpenAICompatibleEffortTiers(
+        { ...row, compat: { ...row.compat, supportsReasoningEffort: false } },
+        "max",
+        tiers,
+      ).allowed,
+    ).toEqual([]);
+  }
+  expect(
+    resolveOpenAICompatibleEffortTiers({ thinkingLevelMap: { high: "none" } }, "high", tiers)
+      .allowed,
+  ).toEqual([]);
+});
 
 type AssistantContent = string | Array<Record<string, unknown>>;
 

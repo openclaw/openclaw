@@ -1,5 +1,7 @@
 import {
+  resolveOpenAIModelReasoningEfforts,
   resolveOpenAIReasoningEffortForModel,
+  resolveOpenAIReasoningEffortMapping,
   type OpenAIResponsesOptions,
 } from "@openclaw/ai/internal/openai";
 import {
@@ -404,6 +406,32 @@ export function createAnthropicThinkingPrefillPayloadWrapper(
     },
     wrapperOptions,
   );
+}
+
+export function resolveOpenAICompatibleEffortTiers<
+  T extends keyof NonNullable<Model["thinkingLevelMap"]>,
+>(
+  model: Pick<Model, "compat" | "thinkingLevelMap">,
+  level: ProviderWrapStreamFnContext["thinkingLevel"],
+  tiers: readonly T[],
+) {
+  const map = model.thinkingLevelMap;
+  const efforts = resolveOpenAIModelReasoningEfforts({ compat: model.compat });
+  const alias =
+    level && level !== "adaptive" && map?.[level] !== null
+      ? (
+          resolveOpenAIReasoningEffortMapping(level, resolveOpenAIReasoningEffortMap(model)) ??
+          map?.[level]
+        )?.trim()
+      : undefined;
+  const mapped = tiers.find((tier) => tier === alias);
+  const allowed =
+    alias === "none" || alias === "off"
+      ? []
+      : tiers.filter(
+          (tier) => efforts?.includes(tier) !== false && (map?.[tier] !== null || mapped === tier),
+        );
+  return { allowed, mapped };
 }
 
 /** @deprecated OpenAI-compatible provider stream helper; do not use from third-party plugins. */

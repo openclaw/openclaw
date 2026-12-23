@@ -19,6 +19,44 @@ function invokePatch(underlying: StreamFn, options: Parameters<StreamFn>[2] = {}
 }
 
 describe("streamWithPayloadPatch", () => {
+  it.each(["undefined", "null", "same"] as const)(
+    "reapplies only opted-in constraints after an in-place hook returns %s",
+    async (kind) => {
+      for (const asynchronous of [false, true]) {
+        for (const edit of ["valid", "invalid", "unrestricted"]) {
+          const body = { field: "raw", extra: false };
+          let result: unknown;
+          streamWithPayloadPatch(
+            (wireModel, _context, options) => {
+              result = options?.onPayload?.(body, wireModel);
+              return createAssistantMessageEventStream();
+            },
+            model,
+            { messages: [] },
+            {
+              onPayload: () => {
+                expect(body.field).toBe("default");
+                body.field = edit;
+                body.extra = true;
+                const value = { undefined, null: null, same: body }[kind];
+                return asynchronous ? Promise.resolve(value) : value;
+              },
+            },
+            (payload) => {
+              payload.field = "default";
+            },
+            edit === "unrestricted" ? undefined : (payload) => payload.field !== "valid",
+          );
+          expect(result instanceof Promise).toBe(asynchronous);
+          expect((await result) ?? body).toEqual({
+            field: edit === "invalid" ? "default" : edit,
+            extra: true,
+          });
+        }
+      }
+    },
+  );
+
   it.each(["in-place", "replacement", "async replacement"])("patches %s payloads", async (kind) => {
     const payload = { ...SENSITIVE_PAYLOAD, extra: false };
     let result: unknown;

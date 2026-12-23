@@ -174,6 +174,39 @@ it("marks resolved MiMo models for empty array items omission", async () => {
   ).toMatchObject({ compat: { omitEmptyArrayItems: true } });
 });
 
+it("only supplies missing upper aliases on eligible MiMo chat models", async () => {
+  const plugin = await getXiaomiProvider();
+  const base = mimoReasoningModel("mimo-v2.5");
+  const normalize = (model: Model) =>
+    plugin.normalizeResolvedModel?.({
+      model,
+      provider: model.provider,
+      modelId: model.id,
+    })?.thinkingLevelMap;
+  expect(normalize(base)).toEqual({ max: "max", xhigh: "max" });
+  expect(base.thinkingLevelMap).toBeUndefined();
+  expect(normalize({ ...base, thinkingLevelMap: { max: null } })).toEqual({
+    max: null,
+    xhigh: "high",
+  });
+  expect(normalize({ ...base, thinkingLevelMap: { xhigh: null } })).toEqual({
+    xhigh: null,
+    max: "max",
+  });
+  for (const row of [
+    { ...base, api: "openai-responses" },
+    { ...base, reasoning: false },
+    { ...base, id: "mimo-v2.6-pro-ultraspeed", provider: "xiaomi-token-plan" },
+    { ...base, compat: { supportedReasoningEfforts: ["low"] } },
+    { ...base, compat: { supportsReasoningEffort: false } },
+    { ...base, compat: { reasoningEffortMap: { max: "high" } } },
+    { ...base, thinkingLevelMap: { high: null, max: null } },
+    { ...base, thinkingLevelMap: { xhigh: "high", max: "high" } },
+  ] satisfies Model[]) {
+    expect(normalize(row)).toEqual(row.thinkingLevelMap);
+  }
+});
+
 it("advertises thinking profiles for MiMo reasoning models only", async () => {
   const provider = await getXiaomiProvider();
   const resolveProfile = (modelId: string) =>
@@ -224,6 +257,110 @@ it.each([
     { thinkingLevelMap: { max: null } },
   ]) {
     expect(resolve({ ...request, ...change })).toStrictEqual(fallback);
+  }
+});
+
+it("keeps explicit model and account restrictions when translating MiMo aliases", async () => {
+  const plugin = await getXiaomiProvider();
+  const model = mimoReasoningModel("mimo-v2.5");
+  const route = { provider: model.provider, modelId: model.id };
+  const levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+  for (const compat of [
+    {},
+    { supportsReasoningEffort: false },
+    { supportedReasoningEfforts: ["low"] },
+    { supportedReasoningEfforts: ["high"] },
+    { supportedReasoningEfforts: ["max"] },
+  ]) {
+    for (const thinkingLevelMap of [{}, { high: null }, { max: null }, { high: null, max: null }]) {
+      const selected = { ...model, compat, thinkingLevelMap };
+      const payload: Record<string, unknown> = {};
+      const stream = expectDefined(
+        plugin.wrapStreamFn?.({
+          ...route,
+          model: selected,
+          thinkingLevel: "max",
+          streamFn: (current, _context, options) => {
+            options?.onPayload?.(payload, current);
+            const response = createAssistantMessageEventStream();
+            response.end();
+            return response;
+          },
+        }),
+        "MiMo stream",
+      );
+      for (const reasoning of levels) {
+        payload.reasoning_effort = "stale";
+        await stream(
+          selected,
+          { messages: [] },
+          {
+            reasoning,
+            onPayload: () => {
+              payload.reasoning_effort = "stale";
+            },
+          },
+        );
+        expect(payload.thinking).toEqual({ type: reasoning === "off" ? "disabled" : "enabled" });
+        const sent = payload.reasoning_effort;
+        if (
+          compat.supportsReasoningEffort !== false &&
+          !compat.supportedReasoningEfforts &&
+          Object.keys(thinkingLevelMap).length === 0
+        ) {
+          expect(sent).toBe(
+            reasoning === "off"
+              ? undefined
+              : reasoning === "xhigh" || reasoning === "max"
+                ? "max"
+                : "high",
+          );
+        }
+        if (sent !== undefined) {
+          expect(reasoning).not.toBe("off");
+          expect(compat.supportsReasoningEffort).not.toBe(false);
+          expect(Object.keys(thinkingLevelMap)).not.toContain(sent);
+          expect(compat.supportedReasoningEfforts ?? ["high", "max"]).toContain(sent);
+          if (sent === "max") {
+            expect(["max", "xhigh"]).toContain(reasoning);
+          }
+        }
+      }
+    }
+  }
+});
+
+it("uses a configured MiMo upper alias without overriding an account exclusion", async () => {
+  const plugin = await getXiaomiProvider();
+  const base = mimoReasoningModel("mimo-v2.5");
+  const payload: Record<string, unknown> = {};
+  const wrap = expectDefined(plugin.wrapStreamFn, "MiMo wrapper");
+  const stream = expectDefined(
+    wrap({
+      provider: base.provider,
+      modelId: base.id,
+      thinkingLevel: "max",
+      streamFn: (model, _context, options) => {
+        options?.onPayload?.(payload, model);
+        const response = createAssistantMessageEventStream();
+        response.end();
+        return response;
+      },
+    }),
+    "MiMo stream",
+  );
+  for (const patch of [
+    { thinkingLevelMap: { max: "high" } },
+    { compat: { reasoningEffortMap: { max: "high" } } },
+  ]) {
+    const model = { ...base, ...patch };
+    await stream(model, { messages: [] });
+    expect(payload.reasoning_effort).toBe("high");
+    await stream(
+      { ...model, compat: { ...model.compat, supportedReasoningEfforts: ["max"] } },
+      { messages: [] },
+    );
+    expect(payload).not.toHaveProperty("reasoning_effort");
   }
 });
 

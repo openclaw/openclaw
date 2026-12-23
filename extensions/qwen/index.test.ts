@@ -25,7 +25,11 @@ import {
   QWEN_TOKEN_PLAN_PROVIDER_ID as TOKEN_PLAN,
 } from "./api.js";
 import qwenPlugin from "./index.js";
+import { QWEN_38_FLASH_DEFAULT_THINKING_LEVELS } from "./model-profiles/qwen-3-8-flash.generated.js";
+import { QWEN_38_MAX_DEFAULT_THINKING_LEVELS } from "./model-profiles/qwen-3-8-max.generated.js";
 import { QWEN_4_MAX_DEFAULT_THINKING_LEVELS } from "./model-profiles/qwen-4-max.generated.js";
+import { QWEN_TOKEN_PLAN_QWEN_38_FLASH_DEFAULT_THINKING_LEVELS } from "./model-profiles/token-plan-qwen-3-8-flash.generated.js";
+import { QWEN_TOKEN_PLAN_QWEN_38_MAX_DEFAULT_THINKING_LEVELS } from "./model-profiles/token-plan-qwen-3-8-max.generated.js";
 import { QWEN_TOKEN_PLAN_QWEN_4_MAX_DEFAULT_THINKING_LEVELS } from "./model-profiles/token-plan-qwen-4-max.generated.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { wrapQwenProviderStream } from "./stream.js";
@@ -281,6 +285,36 @@ describe("qwen provider plugin", () => {
       resolve({ provider: "qwen", modelId, modelProfileDefaultThinkingLevel: "high" }),
     ).toBeUndefined();
   });
+
+  it.each([
+    ["qwen", TOKEN_PLAN, "qwen3.8-max", QWEN_38_MAX_DEFAULT_THINKING_LEVELS],
+    ["qwen", TOKEN_PLAN, "qwen3.8-flash", QWEN_38_FLASH_DEFAULT_THINKING_LEVELS],
+    [TOKEN_PLAN, "qwen", "qwen3.8-max", QWEN_TOKEN_PLAN_QWEN_38_MAX_DEFAULT_THINKING_LEVELS],
+    [TOKEN_PLAN, "qwen", "qwen3.8-flash", QWEN_TOKEN_PLAN_QWEN_38_FLASH_DEFAULT_THINKING_LEVELS],
+  ] as const)(
+    "keeps the generated %s/%s fallback separate from the requested profile",
+    (provider, other, modelId, defaults) => {
+      const ctx = { provider, modelId, agentRuntime: "openclaw", api: "openai-completions" };
+      const resolve = getProvider(provider).resolveThinkingProfile;
+      assert(resolve);
+      using lookup = vi
+        .spyOn(defaults, "get")
+        .mockImplementation((id) => (defaults.has(id) ? "low" : undefined));
+      expect(resolve(ctx)?.defaultLevel).toBe("low");
+      expect(resolve({ ...ctx, api: undefined })?.defaultLevel).toBe("low");
+      expect(resolve({ ...ctx, modelProfileDefaultThinkingLevel: "high" })).toMatchObject({
+        defaultLevel: "low",
+        requestedDefaultLevel: "high",
+      });
+      expect(resolve({ ...ctx, provider: other })?.defaultLevel).toBe("xhigh");
+      expect(resolve({ ...ctx, agentRuntime: "claude-cli" })?.defaultLevel).toBe("xhigh");
+      expect(resolve({ ...ctx, api: "anthropic-messages" })?.defaultLevel).toBe("xhigh");
+      expect(resolve({ ...ctx, modelId: modelId.toUpperCase() })?.defaultLevel).toBe("xhigh");
+      expect(resolve({ ...ctx, modelId: modelId + "-preview" })).toBeUndefined();
+      lookup.mockReturnValue("high");
+      expect(resolve(ctx)?.defaultLevel).toBe("xhigh");
+    },
+  );
 
   it.each([
     ["qwen", TOKEN_PLAN, QWEN_4_MAX_DEFAULT_THINKING_LEVELS],

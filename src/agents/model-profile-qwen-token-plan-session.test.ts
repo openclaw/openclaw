@@ -3,18 +3,17 @@ import { streamSimpleOpenAICompletions } from "@openclaw/ai/internal/openai";
 import { assert, beforeAll, expect, it } from "vitest";
 import { expectedProfileThinking } from "../../test/helpers/expected-thinking-selection.js";
 import { loadBundledProviderPlugin } from "../../test/helpers/media-generation/bundled-provider-builders.js";
-import {
-  resolveProviderThinkingLevel,
-  resolveThinkingSelectionForModel,
-} from "../auto-reply/thinking.js";
+import { resolveThinkingSelectionForModel } from "../auto-reply/thinking.js";
 import type { ProviderThinkingRegistry } from "../plugins/provider-thinking.types.js";
 import type { ProviderPlugin } from "../plugins/types.js";
 import {
-  registerProviderPlugin,
+  registerProviderPlugins,
   requireRegisteredProvider,
 } from "../test-utils/plugin-registration.js";
+import { prepareEmbeddedThinking } from "./embedded-agent-runner/utils.js";
 import { prepareCandidateModelProfile } from "./model-profile-selection.js";
 import { prepareThinkingProfileFixture } from "./model-profile-thinking.test-support.js";
+import { resolveThinkingSelection } from "./model-thinking-default.js";
 import {
   createTestSession,
   registerAgentSessionLoopTestLifecycle,
@@ -26,17 +25,112 @@ import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.
 const provider = "qwen-token-plan";
 const modelId = "deepseek-v4-pro";
 const wireModelId = "proxy/selected-deepseek";
+let providers: ProviderPlugin[];
 let tokenPlan: ProviderPlugin;
+let zai: ProviderPlugin;
 let providerPolicySource: ProviderThinkingRegistry;
 
 registerAgentSessionLoopTestLifecycle();
 
 beforeAll(async () => {
-  const plugin = await loadBundledProviderPlugin("qwen");
-  const { providers } = await registerProviderPlugin({ plugin, id: "qwen", name: "Qwen" });
+  providers = await registerProviderPlugins(
+    await loadBundledProviderPlugin("qwen"),
+    await loadBundledProviderPlugin("xiaomi"),
+    await loadBundledProviderPlugin("zai"),
+  );
+  zai = requireRegisteredProvider(providers, "zai");
   tokenPlan = requireRegisteredProvider(providers, provider);
   providerPolicySource = { providers: providers.map((entry) => ({ provider: entry })) };
 });
+
+function captureRequests() {
+  const requests: Request[] = [];
+  streamMocks.streamSimple.mockImplementation((wireModel, context, options) => {
+    assert(wireModel.api === "openai-completions");
+    const host = createAiTransportHost({
+      ...getAiTransportHost(),
+      buildModelFetch: () => async (input, init) => {
+        requests.push(new Request(input, init));
+        return new Response(completionChunk("ok", wireModel.id), {
+          headers: { "content-type": "text/event-stream" },
+        });
+      },
+    });
+    return runWithAiTransportHost(host, () =>
+      streamSimpleOpenAICompletions({ ...wireModel, api: "openai-completions" }, context, options),
+    );
+  });
+  return requests;
+}
+
+it.each([
+  ["xiaomi", "mimo-v2.6-pro", "max", {}, "max", "max", "max"],
+  ["xiaomi-token-plan", "mimo-v2.5", "xhigh", {}, "xhigh", "xhigh", "max"],
+  ["xiaomi", "mimo-v2.6-pro-ultraspeed", "low", {}, "low", "low", "high"],
+  ["xiaomi", "mimo-v2.6-pro", undefined, { high: null }, "medium", "medium", undefined],
+  ["xiaomi-token-plan", "mimo-v2.6-flash", "low", { high: null }, "low", "low", undefined],
+  ["xiaomi", "mimo-v2.6-pro", "max", { max: null }, "xhigh", "xhigh", "high"],
+  ["xiaomi", "mimo-v2.6-pro", "max", { max: null, high: null }, "xhigh", "medium", undefined],
+  ["xiaomi-token-plan", "mimo-v2.5-pro", "off", {}, "off", "off", undefined],
+] as const)(
+  "selects %s/%s preference %s with map %j as %s, projects %s and sends %s",
+  async (providerId, id, level, thinkingLevelMap, effective, sessionLevel, effort) => {
+    const plugin = requireRegisteredProvider(providers, providerId);
+    const route = { provider: providerId, modelId: id };
+    const row = makeProviderModelFixture<"openai-completions">({
+      id,
+      provider: providerId,
+      api: "openai-completions",
+      baseUrl: "https://example.test/v1",
+      reasoning: true,
+      thinkingLevelMap,
+    });
+    const model = plugin.normalizeResolvedModel?.({ ...route, model: row }) ?? row;
+    const selection = resolveThinkingSelectionForModel({
+      provider: providerId,
+      model: id,
+      level,
+      agentRuntime: "openclaw",
+      providerPolicySource,
+      catalog: [model],
+      preparedModelProfile: prepareCandidateModelProfile({
+        ...route,
+        runtime: "openclaw",
+        wireModelId: id,
+      }),
+    });
+    expect(selection.level).toBe(effective);
+    const thinking = prepareEmbeddedThinking(selection.level, model);
+    const requests = captureRequests();
+    const { session } = await createTestSession({
+      model,
+      thinkingLevel: thinking.agentCoreThinkingLevel,
+    });
+    const wrapped = plugin.wrapStreamFn?.({
+      ...route,
+      model,
+      thinkingLevel: thinking.providerThinkingLevel,
+      streamFn: session.agent.streamFn,
+    });
+    assert(wrapped);
+    session.agent.streamFn = wrapped;
+    await session.prompt("hello");
+    expect(session.thinkingLevel).toBe(sessionLevel);
+    expect(requests).toHaveLength(1);
+    const [request] = requests;
+    assert(request);
+    const body: unknown = await request.json();
+    expect(body).toMatchObject({
+      model: id,
+      thinking: { type: effective === "off" ? "disabled" : "enabled" },
+    });
+    if (effort === undefined) {
+      expect(body).not.toHaveProperty("reasoning_effort");
+    } else {
+      expect(body).toHaveProperty("reasoning_effort", effort);
+    }
+  },
+);
 
 it.each([
   { requested: "high", mapped: false, effective: "high" },
@@ -74,35 +168,19 @@ it.each([
       catalogResolver: () => row,
     });
     expect(selection).toStrictEqual(expectedProfileThinking(requested, requested, true));
-    const thinkingLevel = resolveProviderThinkingLevel({
-      provider,
-      model: modelId,
-      level: selection.level,
-    });
-    assert(thinkingLevel === requested);
+    const thinking = prepareEmbeddedThinking(selection.level, model);
+    expect(thinking.providerThinkingLevel).toBe(requested);
 
-    const requests: Request[] = [];
-    streamMocks.streamSimple.mockImplementation((wireModel, context, options) => {
-      assert(wireModel.api === row.api);
-      const host = createAiTransportHost({
-        ...getAiTransportHost(),
-        buildModelFetch: () => async (input, init) => {
-          requests.push(new Request(input, init));
-          return new Response(completionChunk("ok", wireModel.id), {
-            headers: { "content-type": "text/event-stream" },
-          });
-        },
-      });
-      return runWithAiTransportHost(host, () =>
-        streamSimpleOpenAICompletions({ ...wireModel, api: row.api }, context, options),
-      );
+    const requests = captureRequests();
+    const { session, sessionManager } = await createTestSession({
+      model,
+      thinkingLevel: thinking.agentCoreThinkingLevel,
     });
-    const { session, sessionManager } = await createTestSession({ model, thinkingLevel });
     const wrapped = tokenPlan.wrapStreamFn?.({
       provider,
       modelId,
       model,
-      thinkingLevel,
+      thinkingLevel: thinking.providerThinkingLevel,
       streamFn: session.agent.streamFn,
     });
     assert(wrapped);
@@ -135,5 +213,106 @@ it.each([
       reasoning_effort: effective,
     });
     expect(body).not.toHaveProperty("thinking");
+  },
+);
+
+it.each([
+  { source: "automatic", cfg: {}, pin: undefined, expected: ["xhigh", "max", "xhigh"] },
+  { source: "explicit equal default", cfg: {}, pin: "xhigh", expected: ["xhigh", "high", "xhigh"] },
+  { source: "explicit off", cfg: {}, pin: "off", expected: ["off", "low", "off"] },
+  {
+    source: "global high",
+    cfg: { agents: { defaults: { thinkingDefault: "high" } } },
+    pin: undefined,
+    expected: ["medium", "high", "medium"],
+  },
+  {
+    source: "per-model low",
+    cfg: { agents: { defaults: { models: { "zai/glm-5.3": { params: { thinking: "low" } } } } } },
+    pin: undefined,
+    expected: ["xhigh", "low", "xhigh"],
+  },
+] as const)(
+  "serializes the same intent for Qwen, GLM and Qwen again ($source)",
+  async ({ source, cfg, pin, expected }) => {
+    const requests = captureRequests();
+    const qwen = { plugin: tokenPlan, id: "qwen3.8-max" };
+    const routes = [qwen, { plugin: zai, id: "glm-5.3" }, qwen];
+    const observed: string[] = [];
+    for (const { plugin, id } of routes) {
+      const model = makeProviderModelFixture<"openai-completions">({
+        id,
+        provider: plugin.id,
+        api: "openai-completions",
+        baseUrl: "https://example.test/v1",
+        reasoning: true,
+      });
+      const preparedModelProfile = prepareCandidateModelProfile({
+        provider: plugin.id,
+        modelId: id,
+        wireModelId: id,
+        runtime: "openclaw",
+      });
+      const selection = resolveThinkingSelection({
+        cfg,
+        provider: plugin.id,
+        model: id,
+        agentRuntime: "openclaw",
+        catalog: [model],
+        providerPolicySource,
+        preparedModelProfile,
+        level: pin,
+      });
+      const automatic =
+        source === "automatic" || (source === "per-model low" && plugin === tokenPlan);
+      expect(selection.requestedProfileDefault).toBe(automatic ? true : undefined);
+      const thinking = prepareEmbeddedThinking(selection.level, model);
+      const { session } = await createTestSession({
+        model,
+        thinkingLevel: thinking.agentCoreThinkingLevel,
+      });
+      const wrapped = plugin.wrapStreamFn?.({
+        provider: plugin.id,
+        modelId: id,
+        model,
+        thinkingLevel: thinking.providerThinkingLevel,
+        streamFn: session.agent.streamFn,
+      });
+      assert(wrapped);
+      session.agent.streamFn = wrapped;
+      await session.prompt("hello");
+      expect(session.agent.state.messages.at(-1)).toMatchObject({
+        role: "assistant",
+        stopReason: "stop",
+      });
+      expect(requests).toHaveLength(1);
+      const request = requests.pop();
+      assert(request);
+      const body: unknown = await request.json();
+      expect(body).toMatchObject({ model: id });
+      if (plugin === zai && source === "automatic") {
+        expect(selection.requestedLevel).toBe("max");
+        expect(selection.level).toBe("max");
+        expect(thinking.providerThinkingLevel).toBe("max");
+        expect(session.thinkingLevel).toBe("high");
+        expect(streamMocks.streamSimple.mock.calls.at(-1)?.[2]?.reasoning).toBe("high");
+        expect(body).toHaveProperty("reasoning_effort", "max");
+      }
+      expect(body).not.toHaveProperty("thinking");
+      if (plugin === tokenPlan) {
+        expect(body).toHaveProperty("enable_thinking", thinking.providerThinkingLevel !== "off");
+      } else {
+        expect(body).not.toHaveProperty("enable_thinking");
+      }
+      assert(body && typeof body === "object");
+      if ("enable_thinking" in body && body.enable_thinking === false) {
+        expect(body).not.toHaveProperty("reasoning_effort");
+        observed.push("off");
+      } else {
+        assert("reasoning_effort" in body && typeof body.reasoning_effort === "string");
+        observed.push(body.reasoning_effort);
+      }
+    }
+    expect(observed).toEqual(expected);
   },
 );

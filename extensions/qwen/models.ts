@@ -3,7 +3,11 @@ import {
   supportsNativeStreamingUsageCompat,
 } from "openclaw/plugin-sdk/provider-catalog-shared";
 import type { ModelDefinitionConfig } from "openclaw/plugin-sdk/provider-model-shared";
+import { QWEN_38_FLASH_DEFAULT_THINKING_LEVELS } from "./model-profiles/qwen-3-8-flash.generated.js";
+import { QWEN_38_MAX_DEFAULT_THINKING_LEVELS } from "./model-profiles/qwen-3-8-max.generated.js";
 import { QWEN_4_MAX_DEFAULT_THINKING_LEVELS } from "./model-profiles/qwen-4-max.generated.js";
+import { QWEN_TOKEN_PLAN_QWEN_38_FLASH_DEFAULT_THINKING_LEVELS } from "./model-profiles/token-plan-qwen-3-8-flash.generated.js";
+import { QWEN_TOKEN_PLAN_QWEN_38_MAX_DEFAULT_THINKING_LEVELS } from "./model-profiles/token-plan-qwen-3-8-max.generated.js";
 import { QWEN_TOKEN_PLAN_QWEN_4_MAX_DEFAULT_THINKING_LEVELS } from "./model-profiles/token-plan-qwen-4-max.generated.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 
@@ -29,6 +33,19 @@ const QWEN_38_MODEL_IDS = new Set(["qwen3.8-max", "qwen3.8-flash"]);
 
 export function isQwen38ModelId(modelId: string): boolean {
   return QWEN_38_MODEL_IDS.has(modelId.trim().toLowerCase());
+}
+
+export function resolveQwen38Default(provider: string, modelId: string) {
+  if (provider === QWEN_TOKEN_PLAN_PROVIDER_ID) {
+    return (
+      QWEN_TOKEN_PLAN_QWEN_38_MAX_DEFAULT_THINKING_LEVELS.get(modelId) ??
+      QWEN_TOKEN_PLAN_QWEN_38_FLASH_DEFAULT_THINKING_LEVELS.get(modelId)
+    );
+  }
+  return provider === "qwen"
+    ? (QWEN_38_MAX_DEFAULT_THINKING_LEVELS.get(modelId) ??
+        QWEN_38_FLASH_DEFAULT_THINKING_LEVELS.get(modelId))
+    : undefined;
 }
 
 export function resolveQwen4MaxDefault(provider: string, modelId: string) {

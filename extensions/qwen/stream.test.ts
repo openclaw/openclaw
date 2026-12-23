@@ -280,6 +280,26 @@ describe("Qwen streams", () => {
     });
   });
 
+  it("applies the standalone model's account constraints before and after a payload hook", () => {
+    const model = createModel("qwen3.8-max", { compat: { supportedReasoningEfforts: ["low"] } });
+    const body = {};
+    const stream: StreamFn = (wire, _context, options) => {
+      options?.onPayload?.(body, wire);
+      return {} as ReturnType<StreamFn>;
+    };
+    void createQwenThinkingWrapper(stream, "max")(
+      model,
+      { messages: [] },
+      {
+        onPayload: (payload) => {
+          expect(payload).toEqual({ enable_thinking: true, reasoning_effort: "low" });
+          Object.assign(body, { reasoning_effort: "xhigh" });
+        },
+      },
+    );
+    expect(body).toEqual({ enable_thinking: true, reasoning_effort: "low" });
+  });
+
   it("does not apply Qwen payload policy to an unrelated custom endpoint", () => {
     expect(wrap(createModel("qwen3.8-flash", { provider: "custom-provider" }))).toBeUndefined();
   });
@@ -324,6 +344,55 @@ describe("Qwen streams", () => {
       });
     },
   );
+
+  it.each([
+    ["qwen", "qwen3.8-max", "medium"],
+    ["qwen", "qwen3.8-flash", "medium"],
+    ["qwen-token-plan", "qwen3.8-max", "medium"],
+    ["qwen-token-plan", "qwen3.8-flash", "medium"],
+    ["qwen", "qwen4-max", "high"],
+  ] as const)("limits both payload passes for %s/%s", async (provider, id, next) => {
+    const model = createModel("proxy/selected", { provider, thinkingLevelMap: { xhigh: null } });
+    const capture = createAsyncPayloadCapture(model, "max", () => ({}), id);
+    const expected = { enable_thinking: true, reasoning_effort: next };
+    expect(
+      await capture((body) => {
+        expect(body).toEqual(expected);
+        Object.assign(body as object, { reasoning_effort: "xhigh" });
+      }),
+    ).toEqual(expected);
+    expect(await capture(async () => ({ reasoning_effort: "xhigh" }))).toEqual(expected);
+    expect(await capture(async () => ({ thinking_budget: 512 }))).toEqual({
+      enable_thinking: true,
+      thinking_budget: 512,
+    });
+    const remapped = { ...model, compat: { reasoningEffortMap: { max: "low" } } };
+    expect(captureProviderPayload(remapped, "max", {}, {}, id)).toEqual({
+      enable_thinking: true,
+      reasoning_effort: "low",
+    });
+    const alias = { ...model, thinkingLevelMap: { max: "xhigh", xhigh: null } };
+    expect(captureProviderPayload(alias, "max", {}, {}, id)).toEqual({
+      enable_thinking: true,
+      reasoning_effort: "xhigh",
+    });
+    for (const compat of [
+      { supportsReasoningEffort: false },
+      { supportedReasoningEfforts: [] },
+      { supportedReasoningEfforts: ["low"] },
+    ]) {
+      const limited = { ...alias, compat };
+      const send = createAsyncPayloadCapture(limited, "max", () => ({}), id);
+      const allowed = compat.supportedReasoningEfforts?.length
+        ? { enable_thinking: true, reasoning_effort: "low" }
+        : { enable_thinking: true };
+      expect(await send(overridePayload({ reasoning_effort: "xhigh" }).onPayload)).toEqual(allowed);
+      expect(await send(async () => ({ reasoning_effort: "max" }))).toEqual(allowed);
+      expect(captureProviderPayload(limited, "off", {}, {}, id)).toEqual({
+        enable_thinking: false,
+      });
+    }
+  });
 
   it("maps qwen-token-plan/qwen3.8-flash medium without changing reasoning replay", () => {
     const messages = [

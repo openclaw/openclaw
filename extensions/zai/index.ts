@@ -19,7 +19,8 @@ import {
   resolveFamilyForwardCompatModel,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import {
-  createPayloadPatchStreamWrapper,
+  streamWithPayloadPatch,
+  resolveOpenAICompatibleEffortTiers,
   createToolStreamWrapper,
   defaultToolStreamExtraParams,
 } from "openclaw/plugin-sdk/provider-stream-shared";
@@ -33,7 +34,11 @@ import {
   resolveZaiModelId,
 } from "./onboard.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
-import { resolveThinkingProfile, resolveZaiReasoningEffort } from "./provider-policy-api.js";
+import {
+  zaiReasoningEffortTiers,
+  resolveThinkingProfile,
+  resolveZaiReasoningEffort,
+} from "./provider-policy-api.js";
 import { buildZaiVideoGenerationProvider } from "./video-generation-provider.js";
 
 const PROVIDER_ID = "zai";
@@ -43,7 +48,7 @@ const PROVIDER_ALIASES = Object.entries(manifest.modelCatalog.aliases)
 const GLM5_TEMPLATE_MODEL_ID = "glm-4.7";
 const PROFILE_ID = "zai:default";
 
-function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext) {
+function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
   const streamFn = createToolStreamWrapper(ctx.streamFn, ctx.extraParams?.tool_stream !== false);
   const preserveThinking =
     ctx.extraParams?.preserveThinking === true || ctx.extraParams?.preserve_thinking === true;
@@ -54,26 +59,48 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext) {
     return streamFn;
   }
 
-  return createPayloadPatchStreamWrapper(streamFn, ({ payload, model }) => {
+  return (model, context, options) => {
     if ((ctx.sourceApi ?? model.api) !== "openai-completions" || model.provider !== PROVIDER_ID) {
-      return;
+      return streamFn(model, context, options);
     }
-
-    if (disableThinking) {
-      payload.thinking = { type: "disabled" };
-      return;
-    }
-
-    if (reasoningEffort) {
-      payload.reasoning_effort = reasoningEffort;
-      delete payload.thinking;
-      delete payload.enable_thinking;
-    }
-
-    if (preserveThinking) {
-      payload.thinking = { type: "enabled", clear_thinking: false };
-    }
-  });
+    const tiers = zaiReasoningEffortTiers(ctx.modelId);
+    const { allowed, mapped } = resolveOpenAICompatibleEffortTiers(model, ctx.thinkingLevel, tiers);
+    const effort =
+      reasoningEffort &&
+      (allowed.findLast(
+        (tier) => tiers.indexOf(tier) <= tiers.indexOf(mapped ?? reasoningEffort),
+      ) ??
+        allowed[0]);
+    return streamWithPayloadPatch(
+      streamFn,
+      model,
+      context,
+      options,
+      (payload) => {
+        if (disableThinking) {
+          payload.thinking = { type: "disabled" };
+          delete payload.reasoning_effort;
+          return;
+        }
+        if (reasoningEffort) {
+          if (effort) {
+            payload.reasoning_effort = effort;
+          } else {
+            delete payload.reasoning_effort;
+          }
+          delete payload.thinking;
+          delete payload.enable_thinking;
+        }
+        if (preserveThinking) {
+          payload.thinking = { type: "enabled", clear_thinking: false };
+        }
+      },
+      ({ reasoning_effort }) =>
+        reasoning_effort !== undefined &&
+        (disableThinking ||
+          (reasoningEffort !== undefined && !allowed.some((tier) => tier === reasoning_effort))),
+    );
+  };
 }
 
 type SimpleReasoningLevel = NonNullable<NonNullable<Parameters<StreamFn>[2]>["reasoning"]>;
