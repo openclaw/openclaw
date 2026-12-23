@@ -269,7 +269,11 @@ describe("memory index", () => {
   });
 
   it("keeps the native keyword contribution in hybrid search", async () => {
-    await writeMemory("answer.md", "Support ticket number. alpha " + "other ".repeat(80));
+    await writeMemory(
+      "answer.md",
+      "Support ticket number. alpha " +
+        "The team checks daily work and writes a clear summary before lunch. ".repeat(6),
+    );
     await writeMemory("printer.md", "port number beta " + "other ".repeat(160));
     for (let index = 0; index < 199; index++) {
       await writeMemory(`draft-${index}.md`, "Support ticket number beta");
