@@ -5,22 +5,35 @@ import type {
   TelegramGroupMembershipAudit,
 } from "./audit.types.js";
 
+type MentionPolicy = Pick<
+  TelegramGroupConfig,
+  "enabled" | "requireMention" | "requireMentionInBotThreads"
+>;
+
+function allowsUnmentioned(entry: MentionPolicy | undefined): boolean {
+  return (
+    entry?.enabled !== false &&
+    (entry?.requireMention === false || entry?.requireMentionInBotThreads === false)
+  );
+}
+
+// A mention-only group still needs ordinary messages when one of its topics accepts them.
+function groupAllowsUnmentioned(group: TelegramGroupConfig | undefined): boolean {
+  return (
+    group?.enabled !== false &&
+    (allowsUnmentioned(group) || Object.values(group?.topics ?? {}).some(allowsUnmentioned))
+  );
+}
+
 export function collectTelegramUnmentionedGroupIds(
   groups: Record<string, TelegramGroupConfig> | undefined,
 ) {
   const configuredGroups = groups && typeof groups === "object" ? groups : undefined;
-  const hasWildcardUnmentionedGroups =
-    configuredGroups?.["*"]?.requireMention === false && configuredGroups?.["*"]?.enabled !== false;
+  const hasWildcardUnmentionedGroups = groupAllowsUnmentioned(configuredGroups?.["*"]);
   const groupIds: string[] = [];
   let unresolvedGroups = 0;
   for (const [key, value] of Object.entries(configuredGroups ?? {})) {
-    if (
-      key === "*" ||
-      !value ||
-      typeof value !== "object" ||
-      value.enabled === false ||
-      value.requireMention !== false
-    ) {
+    if (key === "*" || !groupAllowsUnmentioned(value)) {
       continue;
     }
     const id = normalizeOptionalString(key) ?? "";

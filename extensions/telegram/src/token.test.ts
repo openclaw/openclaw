@@ -135,6 +135,10 @@ const scopedAccounts = telegramConfig({
   accounts: {
     ops: { botToken: "123:ops" },
     Work: { botToken: "123:work", groups: { "-100123": { requireMention: false } } },
+    topics: {
+      botToken: "123:topics",
+      groups: { "-100123": { requireMention: true, topics: { "99": { requireMention: false } } } },
+    },
   },
 });
 it.each([
@@ -144,6 +148,7 @@ it.each([
     { accountId: "ops", tokenSource: "config", token: "123:ops" },
   ],
   ["mixed-case group policy", "work", { allowUnmentionedGroups: true }],
+  ["topic mention policy", "topics", { allowUnmentionedGroups: true }],
   [
     "unknown account fallback denial",
     "unknown",
