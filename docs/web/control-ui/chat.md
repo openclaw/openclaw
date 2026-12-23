@@ -157,11 +157,16 @@ into the main chat or New session. The badge describes the model, not the curren
 Remote workspaces, sessions that run the model on a worker, and setups that require a cloud
 worker profile cannot send the recording directly to the model.
 
-Files that exceed the normal attachment limits are rejected. Within those limits, messages
-with uploaded audio but no microphone clip use
-[ordinary file handling](/nodes/audio) if the session cannot send audio to the model or the recordings
-total more than 16 MiB. If the message includes a microphone clip, Chat rejects the entire
-message when the combined audio exceeds 16 MiB.
+When you start a session in an existing device folder, remove all attachments first.
+Once the chat is open, it accepts only images, and only if the model can read them.
+For a recording, refer to the path of a file already in the device folder instead.
+
+Where uploads are allowed, the normal attachment limits still apply. Only recordings
+recognized as WAV or MP3 count toward the 16 MiB audio limit per message. Other audio
+formats use [ordinary file handling](/nodes/audio). If the WAV and MP3 recordings together
+exceed 16 MiB, Chat rejects the entire message when it includes a microphone clip.
+Without a microphone clip, Chat uses ordinary file handling instead, as it does when the
+session cannot send audio directly to the model.
 
 To record with the microphone, turn on **Settings → Labs → Audio recordings** (off by
 default):
