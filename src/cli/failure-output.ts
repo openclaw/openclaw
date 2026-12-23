@@ -18,6 +18,7 @@ import {
   type UpdateSchemaRefusalDatabase,
 } from "../state/openclaw-update-schema-refusal.js";
 import { formatCliCommand } from "./command-format.js";
+import { CommandSecretResolutionError } from "./command-secret-resolution-error.js";
 import type { CronCliJobMatch } from "./cron-cli/cron-cli-error.js";
 import { ExpectedCliError } from "./expected-cli-error.js";
 import { getCliFailureContext, installProcessFailureListener } from "./failure-context.js";
@@ -331,6 +332,7 @@ export function formatCliFailureLines(options: FormatCliFailureOptions): string[
     if (extractErrorCode(options.error) === "CONFIG_READ_FAILED") {
       return [`[openclaw] ${options.title}`, reason(options.error)];
     }
+    const secretFailure = errors.find((error) => error instanceof CommandSecretResolutionError);
     const showReason = isInvalidConfigError(options.error)
       ? !options.error.diagnosticEmitted
       : isUpdateCommand ||
@@ -350,7 +352,11 @@ export function formatCliFailureLines(options: FormatCliFailureOptions): string[
     }
     return [
       `[openclaw] ${options.title}`,
-      ...(showReason ? [reason(options.error)] : []),
+      ...(secretFailure
+        ? [reason(secretFailure.operatorReason)]
+        : showReason
+          ? [reason(options.error)]
+          : []),
       nextStep,
     ];
   }
