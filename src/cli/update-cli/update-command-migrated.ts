@@ -357,9 +357,10 @@ export async function continueMigratedUpdateInFreshProcess(
     } catch (cause) {
       throw new Error(`${unconfirmed}: the worker exited without a readable result.`, { cause });
     }
+    const terminalRunConfirmed = response.terminalRunId === run.runId;
     if (
       (executorFence && response.executorDelegation !== "pid-start-v1") ||
-      (response.terminalRunId !== run.runId &&
+      (!terminalRunConfirmed &&
         !(
           run.completionOwner === "gateway-restart" &&
           run.gatewayRestartRequired === true &&
@@ -417,7 +418,7 @@ export async function continueMigratedUpdateInFreshProcess(
     if (
       response.exitCode === 0 &&
       response.result.status === "ok" &&
-      response.terminalRunId === run.runId &&
+      terminalRunConfirmed &&
       !isUpdateGatewayReadinessPending(response.result)
     ) {
       assertCurrent();

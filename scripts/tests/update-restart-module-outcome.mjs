@@ -271,6 +271,7 @@ async function fixture({
   const realNames = [
     "update-command-service",
     "update-command-post-update",
+    "../../update/node-runtime-selection",
     "update-command-mutable-signals",
     "update-command-execution-guards",
     "update-command-result",
