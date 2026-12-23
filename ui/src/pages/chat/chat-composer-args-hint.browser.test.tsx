@@ -1,10 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { buildFallbackSlashCommands, replaceSlashCommands } from "../../lib/chat/commands.ts";
 import { focusComposerInput } from "../../lib/composer-input.ts";
-import baseStyles from "../../styles/base.css?inline";
-import surfaceStyles from "../../styles/chat/composer-surface.css?inline";
-import composerStyles from "../../styles/chat/composer.css?inline";
-import skillReferenceStyles from "../../styles/chat/composer-skill-reference.css?inline";
 import {
   createComposerContainer,
   createComposerProps,
@@ -12,6 +8,10 @@ import {
   renderComposerInto,
 } from "./chat-composer.test-support.ts";
 import { resetChatComposerState } from "./components/chat-composer.tsx";
+import baseStyles from "../../styles/base.css?inline";
+import skillReferenceStyles from "../../styles/chat/composer-skill-reference.css?inline";
+import surfaceStyles from "../../styles/chat/composer-surface.css?inline";
+import composerStyles from "../../styles/chat/composer.css?inline";
 
 const settled = () =>
   new Promise<void>((resolve) => {
@@ -87,20 +87,30 @@ describe("composer slash args hint", () => {
     textarea().dispatchEvent(
       new InputEvent("input", { bubbles: true, inputType: "insertText", data: " " }),
     );
-    await expect
-      .poll(() => container.querySelector(".chat-composer-skill"))
-      .not.toBeNull();
+    // The rich editor renders its pill lazily; wait for it. The overlay's
+    // hidden spacer mirrors the pill with the same classes, so select only a
+    // visible element — the editor's pill — for the geometry comparison.
+    const visiblePill = (): HTMLElement | null => {
+      for (const node of container.querySelectorAll<HTMLElement>(".chat-composer-skill")) {
+        if (getComputedStyle(node).visibility !== "hidden" && node.getClientRects().length > 0) {
+          return node;
+        }
+      }
+      return null;
+    };
+    await expect.poll(() => Boolean(visiblePill())).toBe(true);
     await settled();
 
-    const pill = () => container.querySelector(".chat-composer-skill")!.getBoundingClientRect();
     const hint = () => hintRect();
     await expect.poll(() => Boolean(hint())).toBe(true);
     const hintBox = hint()!;
-    const pillBox = pill();
+    const pillBox = visiblePill()!.getBoundingClientRect();
     expect(
       hintBox.left,
       "the hint must start at or after the pill's right edge",
     ).toBeGreaterThanOrEqual(pillBox.right - 1);
-    expect(Math.abs(hintBox.top - pillBox.top), "the hint stays on the pill's line").toBeLessThan(4);
+    expect(Math.abs(hintBox.top - pillBox.top), "the hint stays on the pill's line").toBeLessThan(
+      4,
+    );
   });
 });

@@ -70,37 +70,70 @@ function replaceLeadingSkillCommand(
   description: string,
 ) {
   const [open, inline] = state.tokens;
-  const first = inline?.children?.[0];
-  if (
-    open?.type !== "paragraph_open" ||
-    inline?.type !== "inline" ||
-    first?.type !== "text" ||
-    !first.content.startsWith(literal)
-  ) {
+  const children = inline?.children;
+  if (open?.type !== "paragraph_open" || inline?.type !== "inline" || !children?.length) {
     return;
   }
-  const rest = first.content.slice(literal.length);
+  // The invocation can only open a leading run of plain text and softbreak
+  // tokens; escapes, links, code, headings, quotes and lists never begin with
+  // that text. The gateway-accepted separator after `/skill` may be a line
+  // break, which markdown-it emits as its own softbreak token.
+  let joined = "";
+  let count = 0;
+  for (const token of children) {
+    if (token.type !== "text" && token.type !== "softbreak") {
+      break;
+    }
+    joined += token.type === "softbreak" ? "\n" : token.content;
+    count++;
+  }
+  if (!joined.startsWith(literal)) {
+    return;
+  }
+  const rest = joined.slice(literal.length);
   if (rest && !/^\s/u.test(rest)) {
     return;
   }
   const replacement: Token[] = [];
+  // Keep the transcript's separators outside the pill: the `/skill ` prefix as
+  // text, a `/skill` line break as text plus softbreak, or nothing for
+  // registered commands whose whole token becomes the pill.
   const prefix = /^\/skill[ \t]+/iu.exec(literal)?.[0];
   if (prefix) {
     const command = new state.Token("text", "", 0);
     command.content = prefix;
     replacement.push(command);
+  } else if (/^\/skill\n/iu.test(literal)) {
+    const command = new state.Token("text", "", 0);
+    command.content = "/skill";
+    replacement.push(command);
+    replacement.push(new state.Token("softbreak", "", 0));
   }
   const chip = new state.Token("skill_reference", "", 0);
   chip.content = label;
   chip.markup = literal;
   chip.attrSet("data-tooltip", description);
   replacement.push(chip);
-  if (rest) {
-    const suffix = new state.Token("text", "", 0);
-    suffix.content = rest;
-    replacement.push(suffix);
+  // Re-emit whatever the matched span left behind token by token, so a line
+  // break after the invocation stays a softbreak instead of a raw newline.
+  let offset = literal.length;
+  for (let i = 0; i < count; i++) {
+    const token = children[i]!;
+    const size = token.type === "softbreak" ? 1 : token.content.length;
+    if (offset >= size) {
+      offset -= size;
+      continue;
+    }
+    if (token.type === "softbreak") {
+      replacement.push(new state.Token("softbreak", "", 0));
+    } else {
+      const suffix = new state.Token("text", "", 0);
+      suffix.content = token.content.slice(offset);
+      replacement.push(suffix);
+    }
+    offset = 0;
   }
-  inline.children!.splice(0, 1, ...replacement);
+  children.splice(0, count, ...replacement);
 }
 
 function renderRawMarkdownHtml(
