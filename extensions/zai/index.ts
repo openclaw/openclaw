@@ -22,6 +22,8 @@ import {
   createPayloadPatchStreamWrapper,
   createToolStreamWrapper,
   defaultToolStreamExtraParams,
+  mapAssistantMessageStream,
+  transformProviderStreamMessages,
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import { fetchZaiUsage } from "openclaw/plugin-sdk/provider-usage";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -40,6 +42,40 @@ const PROVIDER_ID = "zai";
 const PROVIDER_ALIASES = Object.entries(manifest.modelCatalog.aliases)
   .filter(([, target]) => target.provider === PROVIDER_ID)
   .map(([alias]) => alias);
+const PLAN_WINDOW_CODES = new Set([
+  "1113",
+  "1308",
+  "1309",
+  "1310",
+  "1314",
+  "1316",
+  "1317",
+  "1318",
+  "1319",
+  "1320",
+  "1321",
+]);
+
+function withPlanWindowErrors(streamFn: StreamFn): StreamFn {
+  return (model, context, options) =>
+    mapAssistantMessageStream(streamFn(model, context, options), (stream) =>
+      transformProviderStreamMessages(
+        stream,
+        (message) => {
+          if (
+            message.stopReason === "error" &&
+            message.errorCode &&
+            PLAN_WINDOW_CODES.has(message.errorCode.trim()) &&
+            /^429\b/.test(message.errorMessage ?? "")
+          ) {
+            message.errorType = "usage_limit_reached";
+          }
+        },
+        { includeError: true },
+      ),
+    );
+}
+
 const GLM5_TEMPLATE_MODEL_ID = "glm-4.7";
 const PROFILE_ID = "zai:default";
 
@@ -308,8 +344,9 @@ export default defineSingleProviderPluginEntry({
     }),
     prepareExtraParams: (ctx) => defaultToolStreamExtraParams(ctx.extraParams),
     resolveRequestOutputTokens: (_model, _options, transportLimit) => transportLimit,
-    wrapStreamFn: wrapZaiStreamFn,
-    wrapSimpleCompletionStreamFn: wrapZaiSimpleCompletionStreamFn,
+    wrapStreamFn: (ctx) => withPlanWindowErrors(wrapZaiStreamFn(ctx)),
+    wrapSimpleCompletionStreamFn: (ctx) =>
+      withPlanWindowErrors(wrapZaiSimpleCompletionStreamFn(ctx)),
     resolveThinkingProfile,
     isModernModelRef: ({ modelId }) => {
       const lower = normalizeLowercaseStringOrEmpty(modelId);

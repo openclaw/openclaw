@@ -43,19 +43,6 @@ const SHORT_RATE_LIMIT_UNIT_RE =
   /\b(?:requests per minute|tokens per minute|per-minute|rpm|tpm)\b/i;
 const SHORT_WINDOW_RATE_LIMIT_RE =
   /\b(?:requests per minute|tokens per minute|per-minute|rpm|tpm|model_cooldown)\b|请求过于频繁|调用频率|频率限制/i;
-const ZAI_PLAN_WINDOW_CODES = new Set([
-  "1113",
-  "1308",
-  "1309",
-  "1310",
-  "1314",
-  "1316",
-  "1317",
-  "1318",
-  "1319",
-  "1320",
-  "1321",
-]);
 const RETRY_AFTER_VALUE_RE = RETRY_AFTER_TEXT_RE;
 const MAX_SHORT_WINDOW_RETRY_AFTER_SECONDS = 60;
 
@@ -212,13 +199,7 @@ export function readErrorRetrySignal(message: string, error: unknown, rawMessage
   return { message: rawMessage, retryAfterMs: resolveRetryAfterMs(message, Date.now(), error) };
 }
 
-export function hasLongWindowRateLimitEvidence(
-  message: string | undefined,
-  source?: { provider: string; code?: string },
-): boolean {
-  if (source?.provider === "zai" && source.code && ZAI_PLAN_WINDOW_CODES.has(source.code.trim())) {
-    return true;
-  }
+export function hasLongWindowRateLimitEvidence(message: string | undefined): boolean {
   return Boolean(
     message &&
     (LONG_WINDOW_RATE_LIMIT_RE.test(message) || isPeriodicUsageLimitErrorMessage(message)) &&

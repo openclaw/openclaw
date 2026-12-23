@@ -7,6 +7,7 @@ import {
   respondJson,
 } from "../../../../test/helpers/gateway-integration-fixtures.js";
 import { sleepWithAbort } from "../../../infra/backoff.js";
+import { createAssistantMessageEventStream } from "../../../llm/utils/event-stream.js";
 import { loadBundledPluginFacade } from "../../../test-utils/bundled-plugin-public-surface.js";
 import { registerSingleProviderPlugin } from "../../../test-utils/plugin-registration.js";
 import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
@@ -127,23 +128,44 @@ it.each<[string, "proceed" | "retry", number]>([
 });
 
 it.each([
-  ["zai", "1308", "proceed", 0],
-  ["zai", "1113", "proceed", 0],
-  ["zai", "1314", "proceed", 0],
-  ["zai", "1316", "proceed", 0],
-  ["zai", "1302", "retry", 1],
-  ["zai", "1313", "retry", 1],
-  ["openai", "1308", "retry", 1],
-] as const)("routes a code-only 429 from %s (%s)", async (provider, errorCode, action, retries) => {
-  const fixture = await recoverRateLimit({
-    assistant: buildEmbeddedRunnerAssistant({
-      provider,
-      stopReason: "error",
-      errorMessage: "429 status code (no body)",
-      errorCode,
-    }),
+  ["1308", "proceed", 0],
+  ["1113", "proceed", 0],
+  ["1314", "proceed", 0],
+  ["1316", "proceed", 0],
+  ["1302", "retry", 1],
+  ["1313", "retry", 1],
+] as const)("routes a code-only Z.AI 429 (%s)", async (errorCode, action, retries) => {
+  const { default: plugin } = await loadBundledPluginFacade<{
+    default: Parameters<typeof registerSingleProviderPlugin>[0];
+  }>({ pluginId: "zai", artifactBasename: "index.js" });
+  const provider = await registerSingleProviderPlugin(plugin);
+  const model = makeProviderModelFixture<"openai-completions">({
+    id: "glm-4.7",
+    api: "openai-completions",
+    provider: provider.id,
+    baseUrl: "https://example.test/v1",
   });
-
+  const stream = createAssistantMessageEventStream();
+  const error = buildEmbeddedRunnerAssistant({
+    provider: model.provider,
+    model: model.id,
+    stopReason: "error",
+    errorMessage: "429 status code (no body)",
+    errorCode,
+  });
+  stream.push({ type: "error", reason: "error", error });
+  const wrapped = provider.wrapStreamFn?.({
+    provider: model.provider,
+    modelId: model.id,
+    streamFn: () => stream,
+  });
+  if (!wrapped) {
+    throw new Error("Expected Z.AI stream wrapper");
+  }
+  const response = await wrapped(model, { messages: [] });
+  const assistant = await response.result();
+  expect(assistant.errorType).toBe(retries ? undefined : "usage_limit_reached");
+  const fixture = await recoverRateLimit({ assistant, providerOwner: provider });
   expect(fixture.recovery.action).toBe(action);
   expect(sleepWithAbort).toHaveBeenCalledTimes(retries);
   expect(fixture.failoverRetryController.transientRetryCount).toBe(retries);
