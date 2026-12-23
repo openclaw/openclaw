@@ -177,6 +177,7 @@ export async function createCronToolsAllowPreflightDiagnostics(params: {
   provider: string;
   model: string;
   modelApi?: string;
+  modelSupportsTools?: boolean;
   modelBaseUrl?: string;
   modelParams?: Record<string, unknown>;
   agentId?: string;
@@ -193,20 +194,20 @@ export async function createCronToolsAllowPreflightDiagnostics(params: {
   }
   try {
     const { resolveNativeWebSearchRoute } = await nativeWebSearchLoader.load();
-    if (
-      resolveNativeWebSearchRoute({
-        config: params.cfg,
-        modelProvider: params.provider,
-        modelApi: params.modelApi,
-        modelBaseUrl: params.modelBaseUrl,
-        modelParams: params.modelParams,
-        modelId: params.model,
-        agentId: params.agentId,
-        sessionKey: params.sessionKey,
-        agentDir: params.agentDir,
-        runtimeToolAllowlist: toolGrantNames(toolsAllow),
-      }).kind === "native"
-    ) {
+    const route = resolveNativeWebSearchRoute({
+      config: params.cfg,
+      modelProvider: params.provider,
+      modelApi: params.modelApi,
+      modelSupportsTools: params.modelSupportsTools,
+      modelBaseUrl: params.modelBaseUrl,
+      modelParams: params.modelParams,
+      modelId: params.model,
+      agentId: params.agentId,
+      sessionKey: params.sessionKey,
+      agentDir: params.agentDir,
+      runtimeToolAllowlist: toolGrantNames(toolsAllow),
+    });
+    if (route.kind === "native" || route.kind === "unavailable") {
       return undefined;
     }
     const { resolveWebToolRuntimeContext } = await webToolRuntimeContextLoader.load();

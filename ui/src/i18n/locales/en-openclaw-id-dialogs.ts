@@ -118,6 +118,8 @@ const enOpenClawIdDialogs = {
     enrollmentDeny: "Deny device",
     enrollmentWaitingForDevice:
       "Approved here. Waiting for the new device to confirm the same code…",
+    enrollmentApproveAgain:
+      "Your approval expired, but this request is still open. Compare the codes and approve it again.",
     enrollmentDenied: "Device request denied.",
     enrollmentApproved: "Device approved. Continue on the new device.",
     enrollmentReadError: "Couldn’t check for a device. Refresh to try again.",
