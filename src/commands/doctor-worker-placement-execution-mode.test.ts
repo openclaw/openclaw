@@ -200,6 +200,9 @@ async function runDoctorStep() {
   return result.entries[0]!.result;
 }
 
+const heldWarning = (...sessionIds: string[]) =>
+  `Left chat(s) ${sessionIds.map((id) => `agent:main:${id}`).join(", ")} unchanged: a reply or machine setup from before the update is not finished. Connect the chat's machine while the Gateway runs, then restart the Gateway.`;
+
 describe("Doctor worker placement execution mode migration", () => {
   it("runs only from Doctor, never from Gateway startup", () => {
     expect(preludeSteps("doctor").map((step) => step.id)).toContain(STEP_ID);
@@ -284,7 +287,7 @@ describe("Doctor worker placement execution mode migration", () => {
     const allocatingBefore = row("allocating");
     expect(await hasWorkerPlacementExecutionModeWork(state.env)).toBe(true);
 
-    await runDoctorStep();
+    expect((await runDoctorStep()).warnings).toEqual([heldWarning("allocating")]);
     expect(row("allocating")).toEqual(allocatingBefore);
     expect(environmentModes()).toEqual({ "env-1": "worker-turn", "env-only": "remote-exec" });
     expect(await hasWorkerPlacementExecutionModeWork(state.env)).toBe(false);
@@ -301,6 +304,16 @@ describe("Doctor worker placement execution mode migration", () => {
   it("reports an unreadable snapshot even when nothing else can migrate", async () => {
     seedEnvironment("env-malformed", "worker-turn", "{not json");
     expect(await hasWorkerPlacementExecutionModeWork(state.env)).toBe(false);
+    const atStart = () =>
+      migrateWorkerPlacementExecutionMode(state.env, { config: {}, refusedOnly: true });
+    expect(await atStart()).toEqual({ changes: [], warnings: [] });
+    seed("old", "reclaimed", "worker-turn");
+    expect(await atStart()).toEqual({
+      changes: [
+        "Moved 1 unclaimed worker session placement(s) from execution_mode worker-turn to remote-exec.",
+      ],
+      warnings: [],
+    });
     expect(await runDoctorStep()).toEqual({
       changes: [],
       warnings: [
@@ -329,7 +342,8 @@ describe("Doctor worker placement execution mode migration", () => {
       changes: [
         "Moved 1 unclaimed worker session placement(s) from execution_mode worker-turn to remote-exec.",
       ],
-      warnings: [],
+      warnings: [heldWarning("worker-claim", "worker-claim-unset", "failed-local-claim")],
+      warningDisposition: "recoverable",
     });
     for (const { sessionId, entry } of claimedBefore) {
       expect(row(sessionId)).toEqual(entry);
@@ -381,7 +395,8 @@ describe("Doctor worker placement execution mode migration", () => {
         "Moved 1 unclaimed worker session placement(s) from execution_mode worker-turn to remote-exec.",
         "Moved 1 worker environment profile snapshot(s) to execution mode remote-exec.",
       ],
-      warnings: [],
+      warnings: [heldWarning("pinned", "pinned-peer")],
+      warningDisposition: "recoverable",
     });
     expect(modes()).toEqual({
       free: "remote-exec",
@@ -444,7 +459,7 @@ describe("Doctor worker placement execution mode migration", () => {
         },
       });
     const warning =
-      "Left worker placements on provider(s) legacy at execution_mode worker-turn: the provider is not installed or does not support remote-exec, which OpenClaw sessions now require. Update or enable the provider plugin and run openclaw doctor --fix again, or move those sessions to the Gateway or another device.";
+      "Left worker placements on provider(s) legacy at execution_mode worker-turn: the provider is not installed or does not support remote-exec, which OpenClaw sessions now require. Update or enable the provider plugin and run openclaw doctor --fix again, or move those sessions to the Gateway or another device. Affected chat(s): agent:main:legacy.";
 
     expect(await migrate()).toEqual({
       changes: [
@@ -575,9 +590,49 @@ describe("Doctor worker placement execution mode migration", () => {
     }
     seed("claimed", "active", "worker-turn", "worker");
     await runDoctorStep();
+    const sharingClaimedMachine = STATES.flatMap((placementState) =>
+      placementState === "local" || placementState === "requested"
+        ? []
+        : [`${placementState}-worker-turn`, `${placementState}-unset`],
+    );
     const after = rows();
 
-    expect(await runDoctorStep()).toEqual({ changes: [], warnings: [] });
+    expect(await runDoctorStep()).toEqual({
+      changes: [],
+      warnings: [heldWarning(...sharingClaimedMachine, "claimed")],
+      warningDisposition: "recoverable",
+    });
     expect(rows()).toEqual(after);
+  });
+
+  it("loads a provider at Gateway start only for refused chats and names them when it fails", async () => {
+    const cloud = JSON.stringify({
+      provider: "cloudbox",
+      settings: {},
+      executionMode: "worker-turn",
+    });
+    seedEnvironment("env-cloud", "worker-turn", cloud, "destroyed", "cloudbox");
+    seed("local", "local", null);
+    let loads = 0;
+    const start = () =>
+      migrateWorkerPlacementExecutionMode(state.env, {
+        config: {},
+        refusedOnly: true,
+        resolveRemoteExecProviders: async () => {
+          loads += 1;
+          throw new Error("plugin failed to load");
+        },
+      });
+    expect(await start()).toEqual({ changes: [], warnings: [] });
+    expect(loads).toBe(0);
+
+    seed("cloud", "reclaimed", "worker-turn", undefined, "env-cloud");
+    seed("device", "reclaimed", "worker-turn");
+    const result = await start();
+    expect(loads).toBe(1);
+    expect(result.warnings).toEqual([
+      expect.stringContaining("Affected chat(s): agent:main:cloud."),
+    ]);
+    expect(modes()).toEqual({ local: null, cloud: "worker-turn", device: "remote-exec" });
   });
 });

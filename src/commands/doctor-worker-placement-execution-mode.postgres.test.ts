@@ -134,6 +134,7 @@ describe.skipIf(!mixedAgentConnection)(
       const first = await migrateWorkerPlacementExecutionMode(process.env, { config: {} });
       expect(first.changes).toHaveLength(3);
       expect(first.warnings).toEqual([
+        "Left chat(s) agent:main:claimed unchanged: a reply or machine setup from before the update is not finished. Connect the chat's machine while the Gateway runs, then restart the Gateway.",
         "Left 1 worker environment(s) with an unreadable profile snapshot unchanged; reclaim or destroy them from the session placement.",
       ]);
       expect(snapshot()).toEqual({

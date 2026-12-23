@@ -262,6 +262,7 @@ export function createPlacementTransitionOps(runtime: PlacementStoreRuntime) {
                 ? {}
                 : {
                     state: "failed" as const,
+                    ...(current.state === "local" ? { execution_mode: "remote-exec" } : {}),
                     transition_generation: nextGeneration(current.generation),
                     terminal_reason: recoveryError,
                     terminal_at_ms: updatedAtMs,

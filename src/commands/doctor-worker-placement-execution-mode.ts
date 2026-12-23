@@ -108,11 +108,16 @@ function environmentHeld(
   ]);
 }
 
+const legacyPlacement = (eb: PlacementBuilder) =>
+  eb.or([eb("execution_mode", "=", LEGACY_EXECUTION_MODE), eb("execution_mode", "is", null)]);
+
 const migratablePlacement =
-  (hasEnvironments: boolean, providers?: readonly string[]) => (eb: PlacementBuilder) =>
+  (hasEnvironments: boolean, refusedOnly: boolean, providers?: readonly string[]) =>
+  (eb: PlacementBuilder) =>
     eb.and([
+      ...(refusedOnly ? [eb("state", "<>", "local")] : []),
       eb("turn_claim_owner", "is", null),
-      eb.or([eb("execution_mode", "=", LEGACY_EXECUTION_MODE), eb("execution_mode", "is", null)]),
+      legacyPlacement(eb),
       eb.or([
         eb("environment_id", "is", null),
         eb.and([
@@ -153,58 +158,67 @@ function readableSnapshot(db: MigrationConnection, value: Expression<string>): R
 // A snapshot without executionMode reads as worker-turn, so it moves with the
 // legacy placement this run migrates; other snapshots need the explicit mode.
 const migratableEnvironment =
-  (db: MigrationConnection, providers?: readonly string[]): EnvironmentPredicate =>
-  (eb) =>
-    eb.and([
+  (db: MigrationConnection, refusedOnly: boolean, providers?: readonly string[]) =>
+  (eb: EnvironmentBuilder) => {
+    const mode = jsonFirstStringValue(db, eb.ref("profile_snapshot_json"), ["executionMode"]);
+    const attached = eb(
+      "environment_id",
+      "in",
+      eb
+        .selectFrom("worker_session_placements")
+        .select("worker_session_placements.environment_id")
+        .where(migratablePlacement(true, refusedOnly, providers)),
+    );
+    return eb.and([
       ...(providers ? [eb("provider_id", "in", providers)] : []),
+      ...(refusedOnly ? [attached] : []),
       eb.or([
-        eb(
-          jsonFirstStringValue(db, eb.ref("profile_snapshot_json"), ["executionMode"]),
-          "=",
-          LEGACY_EXECUTION_MODE,
-        ),
+        eb(mode, "=", LEGACY_EXECUTION_MODE),
         eb.and([
           readableSnapshot(db, eb.ref("profile_snapshot_json")),
-          eb(
-            jsonFirstStringValue(db, eb.ref("profile_snapshot_json"), ["executionMode"]),
-            "is",
-            null,
-          ),
-          eb(
-            "environment_id",
-            "in",
-            eb
-              .selectFrom("worker_session_placements")
-              .select("worker_session_placements.environment_id")
-              .where(migratablePlacement(true, providers)),
-          ),
+          eb(mode, "is", null),
+          attached,
         ]),
       ]),
       eb("state", "not in", UNSETTLED_ENVIRONMENT_STATES),
       eb.not(environmentPinnedByClaim(eb.ref("worker_environments.environment_id"))),
     ]);
+  };
 
 const malformedEnvironment =
   (db: MigrationConnection): EnvironmentPredicate =>
   (eb) =>
     eb.not(readableSnapshot(db, eb.ref("profile_snapshot_json")));
 
-type InspectedRows = { work: number; malformed: number; providers: string[] };
+type InspectedRows = { work: number; malformed: number; providers: string[]; held: string[] };
+const NO_ROWS: InspectedRows = { work: 0, malformed: 0, providers: [], held: [] };
 
-async function inspectRows(env: NodeJS.ProcessEnv): Promise<InspectedRows> {
+async function inspectRows(env: NodeJS.ProcessEnv, refusedOnly = false): Promise<InspectedRows> {
   const counts = await withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync(
     ({ db }): InspectedRows => {
       if (!tableExists(db, "worker_session_placements")) {
-        return { work: 0, malformed: 0, providers: [] };
+        return NO_ROWS;
       }
       const hasEnvironments = tableExists(db, "worker_environments");
       const kysely = getNodeSqliteKysely<MigrationDatabase>(db);
+      const refused = executeSqliteQuerySync(
+        db,
+        kysely
+          .selectFrom("worker_session_placements")
+          .select("session_key")
+          .select((eb) => eb.not(migratablePlacement(hasEnvironments, true)(eb)).as("held"))
+          .where("state", "<>", "local")
+          .where(legacyPlacement),
+      ).rows;
+      if (refusedOnly && refused.length === 0) {
+        return NO_ROWS;
+      }
       const placements = executeSqliteQuerySync(
         db,
         kysely
           .selectFrom("worker_session_placements")
           .select((eb) => eb.fn.countAll<number | bigint>().as("count"))
-          .where(migratablePlacement(hasEnvironments)),
+          .where(migratablePlacement(hasEnvironments, refusedOnly)),
       ).rows[0]!.count;
       const environmentCount = (predicate: EnvironmentPredicate) =>
         hasEnvironments
@@ -233,31 +247,39 @@ async function inspectRows(env: NodeJS.ProcessEnv): Promise<InspectedRows> {
                     eb
                       .selectFrom("worker_session_placements")
                       .select("worker_session_placements.environment_id")
-                      .where(migratablePlacement(hasEnvironments)),
+                      .where(migratablePlacement(hasEnvironments, refusedOnly)),
                   ),
-                  migratableEnvironment(db)(eb),
+                  migratableEnvironment(db, refusedOnly)(eb),
                 ]),
               ),
           ).rows.map((entry) => entry.provider_id)
         : [];
       return {
+        held: refused.filter((entry) => entry.held).map((entry) => entry.session_key),
         work:
-          (normalizeSqliteNumber(placements) ?? 0) + environmentCount(migratableEnvironment(db)),
-        malformed: environmentCount(malformedEnvironment(db)),
+          (normalizeSqliteNumber(placements) ?? 0) +
+          environmentCount(migratableEnvironment(db, refusedOnly)),
+        malformed: refusedOnly ? 0 : environmentCount(malformedEnvironment(db)),
         providers,
       };
     },
     { env },
   );
-  return counts ?? { work: 0, malformed: 0, providers: [] };
+  return counts ?? NO_ROWS;
 }
 
 function withWarnings(
   changes: string[],
-  malformed: number,
+  { malformed, held }: InspectedRows,
   unsupported: readonly string[] = [],
+  blocked: readonly string[] = [],
 ): MigrationMessages {
   const warnings = [
+    ...(held.length > 0
+      ? [
+          `Left chat(s) ${held.join(", ")} unchanged: a reply or machine setup from before the update is not finished. Connect the chat's machine while the Gateway runs, then restart the Gateway.`,
+        ]
+      : []),
     ...(malformed > 0
       ? [
           `Left ${malformed} worker environment(s) with an unreadable profile snapshot unchanged; reclaim or destroy them from the session placement.`,
@@ -265,7 +287,7 @@ function withWarnings(
       : []),
     ...(unsupported.length > 0
       ? [
-          `Left worker placements on provider(s) ${unsupported.join(", ")} at execution_mode worker-turn: the provider is not installed or does not support remote-exec, which OpenClaw sessions now require. Update or enable the provider plugin and run openclaw doctor --fix again, or move those sessions to the Gateway or another device.`,
+          `Left worker placements on provider(s) ${unsupported.join(", ")} at execution_mode worker-turn: the provider is not installed or does not support remote-exec, which OpenClaw sessions now require. Update or enable the provider plugin and run openclaw doctor --fix again, or move those sessions to the Gateway or another device.${blocked.length > 0 ? ` Affected chat(s): ${blocked.join(", ")}.` : ""}`,
         ]
       : []),
   ];
@@ -282,11 +304,16 @@ export async function hasWorkerPlacementExecutionModeWork(
 
 export async function migrateWorkerPlacementExecutionMode(
   env: NodeJS.ProcessEnv,
-  options: { config: OpenClawConfig; resolveRemoteExecProviders?: RemoteExecProviderResolver },
+  options: {
+    config: OpenClawConfig;
+    refusedOnly?: boolean;
+    resolveRemoteExecProviders?: RemoteExecProviderResolver;
+  },
 ): Promise<MigrationMessages> {
-  const inspected = await inspectRows(env);
+  const { refusedOnly = false } = options;
+  const inspected = await inspectRows(env, refusedOnly);
   if (inspected.work === 0) {
-    return withWarnings([], inspected.malformed);
+    return withWarnings([], inspected);
   }
   const pluginProviders = inspected.providers.filter((id) => id !== DEVICE_WORKER_PROVIDER_ID);
   let confirmed: ReadonlySet<string> = new Set();
@@ -322,14 +349,14 @@ export async function migrateWorkerPlacementExecutionMode(
                   eb.val("remote-exec"),
                 ),
               }))
-              .where(migratableEnvironment(db, providers)),
+              .where(migratableEnvironment(db, refusedOnly, providers)),
           ).numAffectedRows
         : 0;
       const update = () =>
         kysely
           .updateTable("worker_session_placements")
           .set({ execution_mode: "remote-exec" })
-          .where(migratablePlacement(hasEnvironments, providers));
+          .where(migratablePlacement(hasEnvironments, refusedOnly, providers));
       const workerTurn = executeSqliteQuerySync(
         db,
         update().where("execution_mode", "=", "worker-turn"),
@@ -342,6 +369,13 @@ export async function migrateWorkerPlacementExecutionMode(
         workerTurn: Number(workerTurn),
         unset: Number(unset),
         environments: Number(environments),
+        blocked: executeSqliteQuerySync(
+          db,
+          kysely
+            .selectFrom("worker_session_placements")
+            .select("session_key")
+            .where(migratablePlacement(hasEnvironments, refusedOnly)),
+        ).rows.map((entry) => entry.session_key),
       };
     },
     { env },
@@ -365,7 +399,8 @@ export async function migrateWorkerPlacementExecutionMode(
           ]
         : []),
     ],
-    inspected.malformed,
+    inspected,
     unsupported,
+    rewritten.blocked,
   );
 }
