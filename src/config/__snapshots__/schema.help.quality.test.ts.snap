@@ -584,6 +584,7 @@ exports[`config tier coverage > keeps the curated common leaf set reviewable 1`]
   "tools.web.fetch.useTrustedEnvProxy",
   "tools.web.fetch.userAgent",
   "tools.web.search.*",
+  "tools.web.search.azureWebIQ.enabled",
   "tools.web.search.enabled",
   "tools.web.search.openaiCodex.allowedDomains.*",
   "tools.web.search.openaiCodex.contextSize",

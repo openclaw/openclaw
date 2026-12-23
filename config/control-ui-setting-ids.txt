@@ -245,6 +245,7 @@ tools.exec.node
 tools.media.audio.preferredModel
 tools.profile
 tools.toolSearch.enabled
+tools.web.search.azureWebIQ.enabled
 tools.web.search.enabled
 tools.web.search.provider
 transcripts.enabled

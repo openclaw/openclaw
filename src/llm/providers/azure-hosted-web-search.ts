@@ -47,13 +47,19 @@ export function isAzureResponsesTransport(provider?: string, api?: string): bool
 }
 
 export function supportsAzureHostedWebSearch(ctx: ProviderNativeWebSearchPolicyContext): boolean {
+  const search = ctx.config?.tools?.web?.search;
+  return (
+    search?.azureWebIQ?.enabled === true &&
+    search.enabled !== false &&
+    (!search.provider || search.provider === "auto") &&
+    isAzureWebIQDeployment(ctx)
+  );
+}
+
+export function isAzureWebIQDeployment(ctx: ProviderNativeWebSearchPolicyContext): boolean {
   const foundry = ctx.provider === "microsoft-foundry" && ctx.api === "openai-responses";
   const azure = isAzureResponsesTransport(ctx.provider, ctx.api);
   if (!foundry && !azure) {
-    return false;
-  }
-  const selected = ctx.config?.tools?.web?.search;
-  if (selected?.enabled === false || (selected?.provider && selected.provider !== "auto")) {
     return false;
   }
   const url = URL.parse(ctx.baseUrl ?? "");

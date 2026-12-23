@@ -239,17 +239,17 @@ input tokens to each request, so deny it on agents that don't need it.
 
 ## Azure OpenAI and Microsoft Foundry
 
-On a supported GPT deployment at an Azure resource's `/openai/v1` Responses endpoint,
-OpenClaw offers **Microsoft Web IQ** by default, not OpenAI's search. Foundry deployments
-need an identifiable backing GPT model. Chat Completions, non-GPT deployments and custom
-OpenAI-compatible endpoints do not qualify. The same managed-provider, disable and tool-policy
-controls above apply; `web_fetch` is unchanged.
+**Microsoft Web IQ for Azure GPT is off by default.** Turn it on in **Settings → Search →
+Microsoft Web IQ for Azure GPT**, or set `tools.web.search.azureWebIQ.enabled: true`.
+Web IQ searches Microsoft's index, not the live internet. Queries may leave the Azure compliance
+boundary, Microsoft [bills per search request](https://learn.microsoft.com/en-us/web-iq/resources/pricing),
+and a subscription administrator can [block the tool](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/web-search#manage-web-search-tool).
 
-Web IQ searches Microsoft's index, not the live internet. Searches can incur
-[separate per-request charges](https://learn.microsoft.com/en-us/web-iq/resources/pricing),
-and data may leave the Azure compliance boundary. Check your deployment's region and
-subscription policy before use. A subscription administrator can
-[block or allow the tool](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/web-search#manage-web-search-tool).
+Without this choice, including after an upgrade, Azure uses a managed provider or no search.
+With it enabled, only an eligible GPT deployment on an Azure resource's `/openai/v1` Responses endpoint
+gets Web IQ. Foundry needs an identifiable backing model. Chat Completions, non-GPT deployments
+and custom endpoints do not qualify. An explicitly selected managed provider still wins. Disabling
+search or denying `web_search` removes hosted search too. `web_fetch` is unchanged.
 
 ## Native Codex web search
 

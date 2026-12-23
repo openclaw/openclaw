@@ -264,6 +264,7 @@ export async function prepareWebSearchStatus(
     status.testProvider = { id: selected.id, label: selected.label };
   }
   const catalog = await readPreparedCatalog(context, scope.agentId);
+  let availableButOff: string | undefined;
   let selectedAuthIssue: string | undefined;
   if (selected?.credentialSource === "auth-profile") {
     const selectedProvider = entries.get(selected.id);
@@ -377,6 +378,9 @@ export async function prepareWebSearchStatus(
         };
         return { status, config, agentDir: scope.agentDir };
       }
+      if (native.kind === "managed") {
+        availableButOff = native.availableButOff;
+      }
     }
   }
   if (status.model.runtime === "unknown") {
@@ -410,12 +414,25 @@ export async function prepareWebSearchStatus(
       }
     : {
         kind: "unavailable",
-        label: "No search provider available",
+        label:
+          availableButOff && !provider
+            ? availableButOff + " is off"
+            : "No search provider available",
         testable: false,
         reason: provider
           ? "The selected search provider is unavailable. Enable or install its plugin and configure its credentials."
-          : "Choose a search provider, or select a model with native search.",
+          : availableButOff
+            ? undefined
+            : "Choose a search provider, or select a model with native search.",
       };
+  if (availableButOff) {
+    status.route.reason = [
+      availableButOff + " is available for this model but is turned off.",
+      status.route.reason,
+    ]
+      .filter(Boolean)
+      .join(" ");
+  }
   return { status, config, agentDir: scope.agentDir };
 }
 

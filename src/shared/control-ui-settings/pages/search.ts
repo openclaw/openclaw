@@ -6,6 +6,7 @@ export const SEARCH_SETTINGS = defineSettingsPage({
   settings: {
     "tools.web.search.enabled": { label: "Web search" },
     "tools.web.search.provider": { label: "Search provider" },
+    "tools.web.search.azureWebIQ.enabled": { label: "Microsoft Web IQ for Azure GPT" },
     "search.agent": { label: "Agent" },
     "search.model": { label: "Model" },
     "search.testQuery": { label: "Search query" },

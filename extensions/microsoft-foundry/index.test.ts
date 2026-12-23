@@ -837,6 +837,7 @@ describe("microsoft-foundry plugin", () => {
   });
 
   it.each([
+    { name: "upgraded install with no Web IQ choice", untouched: true },
     { name: "mapped GPT deployment", hosted: true },
     { name: "non-GPT backing model", backing: "DeepSeek-V4", id: "gpt-5.5" },
     { name: "unidentified deployment", backing: "prod-primary" },
@@ -854,7 +855,7 @@ describe("microsoft-foundry plugin", () => {
     { name: "tool-policy denial", denied: true },
   ])(
     "selects the search tool for $name",
-    async ({ id, backing, api, url, hosted, managed, denied, config }) => {
+    async ({ id, backing, api, url, hosted, managed, denied, config, untouched }) => {
       const model = {
         ...makeModel({
           id: id ?? "prod-primary",
@@ -870,7 +871,16 @@ describe("microsoft-foundry plugin", () => {
         options?.onPayload?.(payload, target);
         return {} as ReturnType<StreamFn>;
       };
-      await wrapStream(stream, model, config, !denied)?.(model, { messages: [] }, {});
+      const runConfig = untouched
+        ? {}
+        : {
+            ...config,
+            tools: {
+              ...config?.tools,
+              web: { search: { azureWebIQ: { enabled: true }, ...config?.tools.web.search } },
+            },
+          };
+      await wrapStream(stream, model, runConfig, !denied)?.(model, { messages: [] }, {});
       expect(payload.tools).toEqual(
         hosted ? [lookup, { type: "web_search" }] : managed ? [lookup, search] : [lookup],
       );

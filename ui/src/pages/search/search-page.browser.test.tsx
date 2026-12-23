@@ -438,6 +438,41 @@ describe("Search settings", () => {
     expect(page.calls("models.list")).toHaveLength(1);
   });
 
+  it("discloses the cost and data boundary before saving Web IQ consent", async () => {
+    const page = await mount({
+      config: {},
+      result: {
+        ...ready,
+        route: {
+          kind: "unavailable",
+          label: "Microsoft Web IQ is off",
+          reason: "Microsoft Web IQ is available for this model but is turned off.",
+          testable: false,
+        },
+      },
+    });
+    const toggle = page.element.querySelector<HTMLInputElement>(
+      'input[aria-labelledby="tools.web.search.azureWebIQ.enabled-title"]',
+    )!;
+    expect(toggle.checked).toBe(false);
+    const row = toggle.closest(".settings-row");
+    for (const warning of [
+      "Microsoft Web IQ",
+      "leave the Azure compliance boundary",
+      "Microsoft bills per search request",
+      "subscription administrator can block it",
+    ]) {
+      expect(row?.textContent).toContain(warning);
+    }
+    page.expectNoText(i18n.t("searchPage.testInChat"));
+    toggle.click();
+    await page.settle();
+    expect(page.runtime.patchForm).toHaveBeenCalledWith(
+      [...searchPath, "azureWebIQ", "enabled"],
+      true,
+    );
+  });
+
   it("offers no test when the route has nothing to test", async () => {
     const page = await mount({
       result: {
