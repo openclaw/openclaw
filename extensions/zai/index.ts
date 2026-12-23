@@ -180,33 +180,35 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
       (payload, restore) => {
         const scalar = payload.reasoning_effort;
         const admitted = acceptsEdit(scalar);
+        const cleared = clearsEffort(scalar);
         // A hook can disable the generated switch directly or through a
         // scalar. Only optional routes can honor that edit.
-        if (
+        const switchOff =
           reasoningEffort &&
           !turnOff &&
           !effort &&
           configuredSwitch === undefined &&
           configuredThinking === undefined &&
-          (scalar === undefined
+          (scalar === undefined || cleared
             ? switchDisabled(payload)
-            : admitted && (scalar === "off" || scalar === "none"))
-        ) {
-          if (offTarget) {
-            restore();
-          } else {
-            applySwitch(payload, false);
-            payload.thinking = { type: "disabled" };
-          }
+            : admitted && (scalar === "off" || scalar === "none"));
+        if (switchOff && !offTarget) {
+          applySwitch(payload, false);
+          payload.thinking = { type: "disabled" };
           return;
         }
         if (
+          switchOff ||
           disabled ||
           turnOff ||
           configuredSwitch === false ||
           (reasoningEffort !== undefined && (scalar === undefined ? !effort : !admitted))
         ) {
           restore();
+          // Enforcing the switch must not undo an independent body clear.
+          if (cleared) {
+            payload.reasoning_effort = null;
+          }
         } else if (configuredSwitch) {
           applySwitch(payload, true);
         }

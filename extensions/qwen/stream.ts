@@ -85,6 +85,7 @@ function resolveQwenThinking(
       allowed,
       mapped,
       disabled: inferredOff,
+      clearsEffort,
       configuredSwitch,
       override,
       declared,
@@ -94,7 +95,7 @@ function resolveQwenThinking(
     // an explicit switch when a proxy omits the disabled scalar.
     const disabled = inferredOff && configuredSwitch !== true;
     return format
-      ? { level, enabled: enabled && !disabled, format, disabled }
+      ? { level, enabled: enabled && !disabled, format, disabled, clearsEffort }
       : {
           level: mapped ?? level,
           enabled: enabled && !disabled,
@@ -388,7 +389,7 @@ function patchQwenThinkingPayload(
     patchTokenPlanEffortPayload(payloadObj, tokenPlanContract, level, enabled, selection);
   } else if (tokenPlanContract?.family === "kimi") {
     patchTokenPlanKimiPayload(payloadObj, false);
-  } else {
+  } else if (!selection.clearsEffort?.(payloadObj.reasoning_effort)) {
     delete payloadObj.reasoning_effort;
   }
   delete payloadObj.reasoningEffort;

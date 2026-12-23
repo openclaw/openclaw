@@ -239,6 +239,9 @@ const scalarOff = { reasoning_effort: "none" };
 const clearEffort = { reasoning_effort: null };
 const offAsLow = { ...lowAndHigh, reasoningEffortMap: { off: "low" } };
 const clearedOff = { ...disabledSwitch, ...clearEffort };
+const switchWithClear = { enable_thinking: false, ...clearEffort };
+const highAsOff = { reasoningEffortMap: { high: "none" } };
+const clearTemplateEffort = { ...binaryTemplate, ...highAsOff };
 
 it.each([
   [
@@ -258,6 +261,9 @@ it.each([
   ["zai", "glm-5.2", "high", offOrLow, scalarOff, disabledSwitch, "none"],
   ["zai", "glm-5.2", "high", highOnly, clearEffort, clearEffort, null],
   ["zai", "glm-5.2", "off", offAsLow, clearEffort, clearedOff, null],
+  ["zai", "glm-5.2", "high", {}, switchWithClear, clearedOff, null],
+  ["zai", "glm-5.3", "high", highAsOff, clearEffort, clearEffort, null],
+  ["qwen", "qwen3.8-flash", "high", clearTemplateEffort, clearEffort, templateOff, null],
   ["zai", "glm-5.3", "high", {}, clearEffort, clearEffort, null],
   ["xiaomi", "mimo-v2.5", "high", highOnly, clearEffort, clearEffort, null],
   ["zai", "glm-5.3", "off", binaryTemplate, clearTemplate, clearTemplate, undefined],
@@ -441,6 +447,18 @@ it.each([
   ["zai", "glm-5.2", "high", "extraBody", offOrLow, scalarOff, undefined, explicitOff],
   ["zai", "glm-5.2", "high", "extraBody", highOnly, clearEffort],
   ["zai", "glm-5.2", "off", "extraBody", offAsLow, clearEffort, undefined, clearedOff],
+  ["zai", "glm-5.2", "high", "extra_body", {}, switchWithClear],
+  ["zai", "glm-5.3", "high", "extraBody", highAsOff, clearEffort],
+  [
+    "qwen-token-plan",
+    "qwen3.8-max",
+    "high",
+    "extra_body",
+    clearTemplateEffort,
+    clearEffort,
+    undefined,
+    { ...templateOff, ...clearEffort },
+  ],
   ["xiaomi", "mimo-v2.5", "off", "extra_body", highOnly, clearEffort, undefined, clearedOff],
   ["zai", "glm-5.3", "high", "extra_body", {}, clearEffort],
   ["xiaomi", "mimo-v2.5", "high", "extra_body", highOnly, clearEffort],

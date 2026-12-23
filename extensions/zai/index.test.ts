@@ -371,6 +371,40 @@ describe("zai provider plugin", () => {
     }
   });
 
+  it.each(["glm-5.2", "glm-5.3"])(
+    "honors the %s switch policy with a cleared effort",
+    async (id) => {
+      const clear = { reasoning_effort: null };
+      for (const direct of [false, true]) {
+        const send = await createStreamCapture(
+          {
+            model: {
+              ...createGlm47Template(),
+              id,
+              compat: { thinkingFormat: "qwen", supportsReasoningEffort: false },
+            },
+            thinkingLevel: "high",
+            extraParams: { extra_body: clear },
+          },
+          direct,
+        );
+        const result = send(undefined, {
+          reasoning: "high",
+          onPayload: (payload) => {
+            assert(payload && typeof payload === "object");
+            Object.assign(payload, clear, { enable_thinking: false });
+          },
+        });
+        const mandatory = id === "glm-5.3";
+        expect(result).toMatchObject({
+          ...clear,
+          enable_thinking: mandatory,
+          thinking: { type: mandatory ? "enabled" : "disabled" },
+        });
+      }
+    },
+  );
+
   it("restores a configured disabled GLM switch after an in-place edit to an admitted turn", async () => {
     const capture = await createStreamCapture({
       model: {
