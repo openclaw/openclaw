@@ -29,7 +29,7 @@ export type DoctorMigrationBackup = (
 export type DoctorMigrationFullBackup = { path: string; generation?: string };
 export type DoctorPostgresRetention = {
   limits: Readonly<{ maxEntries?: number; maxAgeDays?: number }>;
-  originals: Map<string, { directory: string; schema: string }>;
+  protectedCopies: Map<string, { directory: string; schema: string; latestSchema: string }>;
 };
 export const updateDoctorMigrationContext = new AsyncLocalStorage<{
   capture?: UpdateDoctorMigrationCapture;
@@ -44,7 +44,10 @@ export const updateDoctorMigrationContext = new AsyncLocalStorage<{
 export function setDoctorPostgresRetention(limits: DoctorPostgresRetention["limits"]) {
   const context = updateDoctorMigrationContext.getStore();
   if (context?.backup) {
-    context.postgresRetention ??= { limits: Object.freeze({ ...limits }), originals: new Map() };
+    context.postgresRetention ??= {
+      limits: Object.freeze({ ...limits }),
+      protectedCopies: new Map(),
+    };
   }
 }
 

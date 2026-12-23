@@ -799,20 +799,76 @@ it
   }),
 );
 
-it.skipIf(!connection)("preserves the fallback when the protected original's rows changed", () =>
+it.skipIf(!connection).each(["rows", "export version", "fragments"])(
+  "preserves the fallback when the protected original's %s changed",
+  (damage) =>
+    withSeededWorkboard(async (seeded) => {
+      await withDoctorRetention({ maxEntries: 2 }, async () => {
+        const first = await captureDoctorServer(seeded);
+        const fallback = await captureDoctorServer(seeded);
+        if (damage === "rows") {
+          await seeded.client.query(
+            `UPDATE "${first.schema}".workboard_cards SET title = 'Changed'`,
+          );
+        } else {
+          const file = path.join(first.directory, "manifest.json");
+          const manifest = JSON.parse(await fs.readFile(file, "utf8"));
+          if (damage === "export version") {
+            manifest.exportSchemaVersion++;
+          } else {
+            manifest.activeFragments.push("missing_fragment");
+          }
+          await fs.writeFile(file, JSON.stringify(manifest));
+        }
+        const latest = await captureDoctorServer(seeded);
+        expect(latest.cleanupWarnings).toEqual([
+          expect.stringContaining(
+            damage === "rows"
+              ? "differs from its manifest"
+              : damage === "export version"
+                ? "matching family schema version"
+                : "fragments differ",
+          ),
+        ]);
+        for (const copy of [first, fallback, latest]) {
+          expect(await present(copy.directory)).toBe(true);
+          expect(await schemaExists(seeded.client, copy.schema)).toBe(true);
+        }
+      });
+    }),
+);
+
+it.skipIf(!connection)("reports changed rows even when no copy is due for retirement", () =>
+  withSeededWorkboard(async (seeded) => {
+    const prior = await captureDoctorServer(seeded);
+    await seeded.client.query(`UPDATE "${prior.schema}".workboard_cards SET title = 'Changed'`);
+    const latest = await withDoctorRetention({ maxAgeDays: 30 }, () => captureDoctorServer(seeded));
+    expect(latest.cleanupWarnings).toEqual([expect.stringContaining(prior.directory)]);
+    expect(await present(prior.directory)).toBe(true);
+    expect(await schemaExists(seeded.client, prior.schema)).toBe(true);
+  }),
+);
+
+it.skipIf(!connection)("keeps the latest schema until a replacement succeeds", () =>
   withSeededWorkboard(async (seeded) => {
     await withDoctorRetention({ maxEntries: 2 }, async () => {
-      const first = await captureDoctorServer(seeded);
-      const fallback = await captureDoctorServer(seeded);
-      await seeded.client.query(`UPDATE "${first.schema}".workboard_cards SET title = 'Changed'`);
+      const original = await captureDoctorServer(seeded);
       const latest = await captureDoctorServer(seeded);
-      expect(latest.cleanupWarnings).toEqual([
-        expect.stringContaining("differs from its manifest"),
-      ]);
-      for (const copy of [first, fallback, latest]) {
-        expect(await present(copy.directory)).toBe(true);
-        expect(await schemaExists(seeded.client, copy.schema)).toBe(true);
+      const moved = seeded.state.path("moved-latest");
+      await fs.rename(latest.directory, moved);
+      const failure = vi
+        .spyOn(databaseBackup, "capturePostgresBackup")
+        .mockRejectedValueOnce(new Error("replacement failed"));
+      try {
+        await expect(captureDoctorServer(seeded)).rejects.toThrow("replacement failed");
+      } finally {
+        failure.mockRestore();
+        await fs.rename(moved, latest.directory);
       }
+      expect(await schemaExists(seeded.client, original.schema)).toBe(true);
+      expect(await schemaExists(seeded.client, latest.schema)).toBe(true);
+      expect((await captureDoctorServer(seeded)).cleanupWarnings).toEqual([]);
+      expect(await schemaExists(seeded.client, latest.schema)).toBe(false);
     });
   }),
 );

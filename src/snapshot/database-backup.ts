@@ -26,6 +26,7 @@ import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { withSessionColdBackupCustody } from "../infra/session-cold-backup-custody.js";
 import type { SqliteSnapshotValidator } from "../infra/sqlite-snapshot.types.js";
 import { resolveDefaultSecretProviderAlias } from "../secrets/ref-contract.js";
+import { assertPostgresRestoreVersion } from "./database-backup-core.worker.js";
 import type { BackupTask, Capture, Restore } from "./database-backup.operations.js";
 import type { PostgresExportEnvelope } from "./export-envelope.js";
 import type { GitBackupIdentity, GitBackupManifest } from "./git-backup-codec.js";
@@ -307,14 +308,22 @@ export async function verifyPostgresCaptureRows(
   const { withDatabasePortConnection } = await import("../infra/database-engine/port-provider.js");
   const { loadDatabasePortDescriptor } =
     await import("../infra/database-engine/port-provider-descriptor.js");
-  const { inspectDatabasePort } = await import("../infra/database-engine/port.worker.js");
+  const { admitDatabasePortDescriptor, inspectDatabasePort } =
+    await import("../infra/database-engine/port.worker.js");
   const descriptor = await loadDatabasePortDescriptor(source.owner, config, {
     version: source.schemaVersion,
   });
+  assertPostgresRestoreVersion(descriptor, manifest);
   await withDatabasePortConnection(config, async (db) => {
-    const { catalog: _catalog, ...actual } = await inspectDatabasePort(
-      { engine: "postgres", db, namespace: schema },
+    const endpoint = { engine: "postgres" as const, db, namespace: schema };
+    const admitted = await admitDatabasePortDescriptor(
+      endpoint,
       descriptor,
+      manifest.activeFragments,
+    );
+    const { catalog: _catalog, ...actual } = await inspectDatabasePort(
+      endpoint,
+      admitted,
       source.storeId,
       false,
       !verification.digest,

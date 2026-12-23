@@ -221,6 +221,18 @@ export async function capturePostgresSchema(params: {
   }
 }
 
+export function assertPostgresRestoreVersion(
+  descriptor: PortDescriptor,
+  manifest: PostgresExportEnvelope,
+) {
+  if (
+    descriptor.version !== manifest.exportSchemaVersion ||
+    descriptor.version !== manifest.source.schemaVersion
+  ) {
+    throw new Error("PostgreSQL backup requires its matching family schema version.");
+  }
+}
+
 export async function restorePostgresBackup(params: {
   client: Client;
   descriptor: PortDescriptor;
@@ -231,12 +243,7 @@ export async function restorePostgresBackup(params: {
   assertCurrent: () => void;
 }) {
   const { client, descriptor, manifest } = params;
-  if (
-    descriptor.version !== manifest.exportSchemaVersion ||
-    descriptor.version !== manifest.source.schemaVersion
-  ) {
-    throw new Error("PostgreSQL backup requires its matching family schema version.");
-  }
+  assertPostgresRestoreVersion(descriptor, manifest);
   const namespace = `restore_${randomUUID().replaceAll("-", "")}`;
   try {
     using image = manifest.schema
@@ -303,7 +310,7 @@ export async function pruneOrphanedPostgresCaptures(
     assertCurrent: () => void | Promise<void>;
     dropped?: string[];
     retained?: Map<string, string>;
-    protectedSchema?: string;
+    protectedSchemas?: readonly string[];
     warn?: (directory: string, error: unknown) => void;
   },
 ) {
@@ -334,7 +341,10 @@ export async function pruneOrphanedPostgresCaptures(
     const directory = `${params.directoryPrefix}${capture.captureId}.postgres.bak`;
     try {
       const existing = await fs.lstat(directory).catch(ignoreMissingPath);
-      if ((existing && !params.retained) || (!existing && schema === params.protectedSchema)) {
+      if (
+        (existing && !params.retained) ||
+        (!existing && params.protectedSchemas?.includes(schema))
+      ) {
         continue;
       }
       const meta = await client
