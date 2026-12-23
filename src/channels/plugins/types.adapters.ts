@@ -461,8 +461,8 @@ export type ChannelBotSettingChange = {
 export type ChannelBotSettingsAdapter = {
   describe: (
     params: ChannelBotSettingChange,
-  ) => Promise<{ accountId: string; description: string }>;
-  apply: (params: ChannelBotSettingChange) => Promise<{ summary: string }>;
+  ) => Promise<{ accountId: string; botId: string; description: string }>;
+  apply: (params: ChannelBotSettingChange & { botId: string }) => Promise<{ summary: string }>;
 };
 
 export type ChannelLifecycleAdapter = {

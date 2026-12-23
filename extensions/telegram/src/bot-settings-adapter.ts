@@ -23,29 +23,36 @@ async function resolveChange({ cfg, accountId, setting }: ChannelBotSettingChang
   };
   const { probeTelegram } = await import("./probe.js");
   const probe = await probeTelegram(account.token, 10_000, connection);
-  if (!probe.ok || !probe.bot?.username) {
+  if (!probe.ok || !probe.bot?.id || !probe.bot.username) {
     throw new Error(`Could not check the Telegram bot: ${probe.error ?? "no bot details"}.`);
   }
   return {
     accountId: account.accountId,
     token: account.token,
     connection,
+    botId: String(probe.bot.id),
     botName: `@${probe.bot.username}`,
   };
 }
 
 export const telegramBotSettings: ChannelBotSettingsAdapter = {
   describe: async (change) => {
-    const { accountId, botName } = await resolveChange(change);
+    const { accountId, botId, botName } = await resolveChange(change);
     return {
       accountId,
+      botId,
       description: change.enabled
         ? `Let ${botName} (Telegram account ${accountId}) read every message in all its groups, by turning Telegram privacy mode off.`
         : `Stop ${botName} (Telegram account ${accountId}) reading every message in its groups, by turning Telegram privacy mode on. Groups where it is an admin still send it every message.`,
     };
   },
   apply: async (change) => {
-    const { token, connection, botName } = await resolveChange(change);
+    const { accountId, token, connection, botId, botName } = await resolveChange(change);
+    if (botId !== change.botId) {
+      throw new Error(
+        `Telegram account "${accountId}" now uses ${botName}, not the bot that was approved. Request the change again.`,
+      );
+    }
     const { setTelegramReadsAllGroupMessages } = await import("./bot-settings.js");
     await setTelegramReadsAllGroupMessages({ token, readAll: change.enabled, connection });
     return {

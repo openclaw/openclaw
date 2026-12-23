@@ -435,7 +435,10 @@ export function describeSystemAgentPersistentOperation(operation: SystemAgentOpe
         ? `set agent ${operation.agentId}'s model to ${operation.model}`
         : `set agents.defaults.model.primary to ${operation.model}`;
     case "channel-bot-setting":
-      return `turn ${operation.enabled ? "on" : "off"} ${operation.setting} for the ${operation.channel} bot${operation.accountId ? ` on account ${operation.accountId}` : ""}`;
+      return (
+        operation.reviewed?.description ??
+        `turn ${operation.enabled ? "on" : "off"} ${operation.setting} for the ${operation.channel} bot`
+      );
     case "config-unset":
       return `remove config ${formatSystemAgentConfigReviewPath(redactSystemAgentConfigPath(operation.path))}`;
     case "config-set": {

@@ -283,7 +283,11 @@ describe("Full Access delegated chat", () => {
         if (outcome === "unavailable") {
           throw new Error("Could not check the bot.");
         }
-        return { accountId: "default", description: "Let @fixture_bot read every message." };
+        return {
+          accountId: "alerts",
+          botId: "42",
+          description: "Let @fixture_bot read every message.",
+        };
       });
       const previousRegistry = getActivePluginRegistry();
       setActivePluginRegistry(
@@ -336,6 +340,11 @@ describe("Full Access delegated chat", () => {
           outcome === "approved" ? "Privacy mode is now off" : "Denied",
         );
         expect(apply).toHaveBeenCalledTimes(outcome === "approved" ? 1 : 0);
+        if (outcome === "approved") {
+          expect(apply).toHaveBeenCalledWith(
+            expect.objectContaining({ accountId: "alerts", botId: "42", enabled: true }),
+          );
+        }
       } finally {
         for (const record of await fixture.manager.listPendingRecords()) {
           await fixture.manager.resolve(record.id, "deny", "cleanup");

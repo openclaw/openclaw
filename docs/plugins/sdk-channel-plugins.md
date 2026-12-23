@@ -452,15 +452,6 @@ From `openclaw/plugin-sdk/channel-config-helpers`:
 
 The scoped, top-level, and hybrid config adapter builders read allowlists and default targets from `resolveAccount`. Provide `resolveAccessorAccount` to use a lighter account shape; `resolveAllowFrom` and `resolveDefaultTo` then receive it.
 
-### Bot settings
-
-If your platform lets a bot change its own settings, add `botSettings` so that the agent can propose a change through the `openclaw` tool. It has two functions, and both receive the config, an optional account, the setting name and whether to turn it on:
-
-- `describe` returns the account and the text a person sees before approving. Name the bot and say what will change for people. It must not change anything.
-- `apply` makes the change after approval, confirms it with the platform and returns a summary.
-
-Throw an error with the next step if the setting is unknown or the bot cannot be checked; OpenClaw then makes no change. A person approves every change, even with Full access. The types are `ChannelBotSettingsAdapter` and `ChannelBotSettingChange` from `openclaw/plugin-sdk/channel-contract`.
-
 ### Channel secrets
 
 External channel plugins must publish a secret-contract file: `secret-contract-api` (preferred) or `contract-api`, with a `.js`, `.mjs`, `.cjs`, `.ts`, `.mts`, or `.cts` extension, in the plugin root or `dist/`. Built OpenClaw prefers `dist/`; source runs prefer the root. Include the file in the package and declare the channel in the manifest's `channels` or `channelConfigs`.

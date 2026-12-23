@@ -83,10 +83,11 @@ it("describes the bot without changing it, then applies only the approved settin
   };
   await expect(telegramBotSettings.describe(change)).resolves.toMatchObject({
     accountId: "default",
+    botId: "1",
     description: expect.stringContaining("Let @fixture_bot"),
   });
   expect(changes).toEqual([]);
-  await expect(telegramBotSettings.apply(change)).resolves.toMatchObject({
+  await expect(telegramBotSettings.apply({ ...change, botId: "1" })).resolves.toMatchObject({
     summary: expect.stringContaining("privacy mode is now off for @fixture_bot"),
   });
   expect(changes).toEqual([{ can_read_all_group_messages: true }]);
@@ -104,7 +105,21 @@ it.each([
       },
       setting,
       enabled: true,
+      botId: "1",
     }),
   ).rejects.toThrow(message);
+  expect(changes).toEqual([]);
+});
+
+it("refuses to change a different bot from the one that was approved", async () => {
+  const { connection, changes } = await startBotApi("applies");
+  await expect(
+    telegramBotSettings.apply({
+      cfg: { channels: { telegram: { botToken: "123:test", apiRoot: connection.apiRoot } } },
+      setting: "read_all_group_messages",
+      enabled: true,
+      botId: "2",
+    }),
+  ).rejects.toThrow(/not the bot that was approved/);
   expect(changes).toEqual([]);
 });

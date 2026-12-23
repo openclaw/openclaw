@@ -53,6 +53,7 @@ export type SystemAgentOperation =
       accountId?: string;
       setting: string;
       enabled: boolean;
+      reviewed?: { botId: string; description: string };
     }
   | { kind: "gateway-status" }
   | { kind: "gateway-start" }
