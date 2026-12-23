@@ -40,7 +40,7 @@ function checkpointParts(data: Parameters<typeof exactLookup>[0], withdrawn: Set
     parts.set(1, root);
   }
   for (const note of eligible(data, withdrawn, false)) {
-    if (!note.title.startsWith(partPrefix)) {
+    if (note.kind !== "page" || !note.title.startsWith(partPrefix)) {
       continue;
     }
     const n = Number(note.title.slice(partPrefix.length));
@@ -297,7 +297,7 @@ export class StorageConversations extends StorageIngestion {
     access: VaultAccess,
     listedAt?: number,
     recoverOnly = false,
-  ): Promise<Receipt & { alreadyPublished?: true }> {
+  ): Promise<Receipt & { alreadyPublished?: true; checkpointReceipt?: Receipt }> {
     if (
       !Check(FinishConversationInput, input) ||
       access.scope.visibility !== "private" ||
@@ -462,7 +462,9 @@ export class StorageConversations extends StorageIngestion {
         access,
         "agent",
       );
-      return refreshed.state === "published" ? published : refreshed;
+      return refreshed.state === "published"
+        ? { ...published, checkpointReceipt: refreshed }
+        : refreshed;
     }
     const uploads = await this.attachMany(
       excerpts.map(({ lesson, id }) => ({

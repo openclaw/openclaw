@@ -386,10 +386,16 @@ export class ConversationScribeWork {
 
   checkReply(finalText: string) {
     const { text } = prepareAgentRunTerminalReply({ rawText: finalText });
-    const state = parseScribeStatus(text)?.state;
-    return state === "failed"
-      ? undefined
-      : this.check(state === "needs-attention", this.trackingBatch && !state);
+    const report = parseScribeStatus(text);
+    if (report?.state === "failed") {
+      return undefined;
+    }
+    const remaining = report?.summary.match(/(?:^|[\s:])(\d+) remaining\b/i)?.[1];
+    const badCount = this.remaining !== undefined && remaining !== String(this.remaining);
+    return this.check(
+      report?.state === "needs-attention",
+      this.trackingBatch && (!report || badCount),
+    );
   }
 
   check(allowIncomplete = false, missingReport = false): string | undefined {
@@ -450,7 +456,7 @@ export class ConversationScribeWork {
         "Some planned histories are incomplete. Retry each affected offset once with conversationOnly: true, limit: 1, maxChars: 64000 if not already tried. Keep unresolved checkpoints unchanged and end with Scribe status: needs attention and counts of learned, skipped and incomplete conversations. Do not report incomplete sources as learned.";
     }
     if (!hint && missingReport) {
-      hint = `Report this completed batch with Scribe status: on and counts of conversations learned, skipped, incomplete and remaining (${this.remaining ?? 0}). Do not repeat writes.`;
+      hint = `Report this completed batch with Scribe status: ${allowIncomplete ? "needs attention" : "on"} and counts of conversations learned, skipped, incomplete and ${this.remaining ?? 0} remaining. Do not repeat writes.`;
     }
     if (!hint) {
       return undefined;

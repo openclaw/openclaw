@@ -197,7 +197,9 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
   f.owner.tool.toolBindings = { knowledge_finish_conversation: () => updatedAt + 1 };
   const reopened = createKnowledgeService(f.api);
   const again = await reopened.finish_conversation({ ...input, lessons: [] }, f.owner);
-  expect(again).toEqual({ ...result, alreadyPublished: true });
+  const { checkpointReceipt, ...replay } = again;
+  expect(replay).toEqual({ ...result, alreadyPublished: true });
+  expect(checkpointReceipt?.items?.map((item) => item.key)).toEqual(["checkpoint"]);
   await expect(
     f.remember([{ kind: "fact", text: "A different claim." }], { requestId: result.requestId }),
   ).rejects.toThrow("different payload");
@@ -206,7 +208,7 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
     covered: [{ ...coveredWindow, updatedAt: updatedAt + 1 }],
   });
   f.owner.tool.toolBindings = { knowledge_finish_conversation: () => "covered" };
-  expect(await reopened.finish_conversation(input, f.owner)).toEqual(again);
+  expect(await reopened.finish_conversation(input, f.owner)).toEqual(replay);
   await expect(
     reopened.finish_conversation({ ...input, through: input.through + 1 }, f.owner),
   ).rejects.toThrow("No published receipt");

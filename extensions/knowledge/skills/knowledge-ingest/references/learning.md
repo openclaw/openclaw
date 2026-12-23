@@ -65,7 +65,8 @@ owner's time zone).
    is positive, plan again with `sources: []` to fill those slots until the
    target is reached or no candidates remain. Retry clipped pages as below
    before refilling. Count `unavailable` rows as incomplete; they lack valid
-   listing metadata. Use the last `remaining` and `unavailable` counts.
+   listing metadata. Use the last `remaining` and `unavailable` counts. Include `N remaining`
+   in the final status line, using the exact decimal count without separators.
    Report `Scribe status: on` with learned and remaining counts when the batch
    succeeds. Never checkpoint deferred rows.
    When the list returns session rows instead, send every page’s eligible keys
@@ -121,7 +122,8 @@ owner's time zone).
    receipt before moving on.
 5. A published receipt has a `checkpoint` item and one `lesson…` item per new
    claim. An `alreadyPublished` result returns the original receipt for the
-   window. Its items count as zero new writes in this run. Continue with the next window or the
+   window. Count none of its original items again. A separate `checkpointReceipt`
+   records one new checkpoint write, not new lessons. Continue with the next window or the
    next listed source. Only report success after every pending key has either
    a published checkpoint covering the messages read, a genuine missing
    history response, or a complete empty history counted as skipped. If

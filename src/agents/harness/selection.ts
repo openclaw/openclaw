@@ -47,6 +47,7 @@ import type {
 } from "../embedded-agent-runner/run/types.js";
 import { resolveAgentHarnessOperatorPolicyError } from "../operator-access-program.js";
 import { assertParticipationRuntime } from "../participation-ceiling.js";
+import { captureAgentPluginRuntimeRefresh } from "../plugin-runtime-refresh.js";
 import {
   unwrapModelHeaderSentinelsForProviderEgress,
   unwrapSecretSentinelsForProviderEgress,
@@ -462,12 +463,21 @@ export async function runAgentHarnessAttempt(
         !selection.builtIn &&
         batch?.trackingBatch &&
         result.terminal.kind === "ok" &&
+        !result.yieldDetected &&
+        !captureAgentPluginRuntimeRefresh().continuesAfterAttempt() &&
         !resolveProviderRefusal(result.currentAttemptAssistant ?? result.lastAssistant) &&
         batch.checkReply(result.assistantTexts.at(-1) ?? "")
       ) {
-        throw new Error(
-          "Scribe status: failed — the harness ended before completing the conversation batch.",
-        );
+        return {
+          ...result,
+          terminal: {
+            kind: "failed",
+            source: "prompt",
+            error: new Error(
+              "Scribe status: failed — the harness ended before completing the conversation batch.",
+            ),
+          },
+        } satisfies EmbeddedRunAttemptResult;
       }
       return result;
     } finally {

@@ -203,12 +203,13 @@ export const conversationTools = {
   },
   finish_conversation: {
     kind: "action",
-    description: `Publish a fully read window's new excerpt-backed lessons and checkpoint together. Use an empty array if there are no new lessons. ${refreshInstruction} Never call for empty, missing, incomplete or failed history. A recovered receipt (alreadyPublished) adds zero claims or pages.`,
+    description: `Publish a fully read window's new excerpt-backed lessons and checkpoint together. Use an empty array if there are no new lessons. ${refreshInstruction} Never call for empty, missing, incomplete or failed history. A recovered receipt (alreadyPublished) adds no lessons. Count a new checkpoint write only when checkpointReceipt is present.`,
     input: FinishConversationInput,
     output: Type.Object(
       {
         ...Receipt.properties,
         alreadyPublished: Type.Optional(Type.Literal(true)),
+        checkpointReceipt: Type.Optional(Receipt),
         sessionKey: FinishConversationInput.properties.sessionKey,
         through: FinishConversationInput.properties.through,
       },
