@@ -134,13 +134,15 @@ sidebarTitle: "Setup"
         export OLLAMA_API_KEY="ollama-local"
         ```
 
+        Or in config, for a server on this machine that needs no key: `openclaw config set models.providers.ollama.apiKey "ollama-local"`.
+
         For `https://ollama.com`, use the real key instead:
 
         ```bash
         export OLLAMA_API_KEY="your-real-key"
         ```
 
-        Or in config: `openclaw config set models.providers.ollama.apiKey "OLLAMA_API_KEY"`.
+        In config, the `apiKey` value `OLLAMA_API_KEY` means "read this environment variable", so the variable must be set.
       </Step>
       <Step title="Select the model">
         ```bash
