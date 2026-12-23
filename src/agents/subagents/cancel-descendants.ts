@@ -20,6 +20,7 @@ export async function abortControlledSubagents(params: {
   sessionKey: string;
   agentId?: string;
   requesterTurnRunId?: string;
+  preserveRequesterTurn?: (runId: string) => boolean;
   yieldedRequesterRunId?: string;
   sessionId?: string;
   lifecycleRevision?: string;

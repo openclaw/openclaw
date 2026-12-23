@@ -480,6 +480,7 @@ export function prepareChatSessionAbort(
   return {
     canCascade: canRunLifecycleCleanup && !hasUnauthorizedLifecycleOwner,
     hasOtherWork,
+    backgroundIds,
     acceptsRequest,
     commands,
     sessionOrigin,

@@ -168,25 +168,33 @@ it("keeps Stop on the foreground turn until the moved turn is explicitly targete
       expect(next.input.abortSignal.aborted).toBe(true);
       expect((await stop())[1]).toMatchObject({ status: "no-active-run" });
       expect(first.input.abortSignal.aborted).toBe(false);
-      const child = await seedHistorySession("subagent:remaining", {
-        spawnedBy: scope.sessionKey,
-        parentSessionKey: scope.sessionKey,
-      });
-      await registerSubagentRun({
-        runId: "remaining",
-        childSessionKey: child.sessionKey,
-        childAgentId: child.agentId,
-        sessionEntry: loadSessionEntry(child),
-        requesterSessionKey: scope.sessionKey,
-        requesterDisplayKey: scope.sessionKey,
-        requesterAgentId: scope.agentId,
-        requesterTurnRunId: "next",
-        task: "Check the count",
-        cleanup: "keep",
-      });
+      const startChild = async (id: string, requesterTurnRunId: string) => {
+        const child = await seedHistorySession(`subagent:${id}`, {
+          spawnedBy: scope.sessionKey,
+          parentSessionKey: scope.sessionKey,
+        });
+        await registerSubagentRun({
+          runId: id,
+          childSessionKey: child.sessionKey,
+          childAgentId: child.agentId,
+          sessionEntry: loadSessionEntry(child),
+          requesterSessionKey: scope.sessionKey,
+          requesterDisplayKey: scope.sessionKey,
+          requesterAgentId: scope.agentId,
+          requesterTurnRunId,
+          task: "Check the count",
+          cleanup: "keep",
+        });
+        return () => getSubagentRunByChildSessionKey(child.sessionKey);
+      };
+      const movedChild = await startChild("moved", runId);
+      const remaining = await startChild("remaining", "next");
       owner.connect.scopes = ["operator.admin"];
       await stop();
-      expect(await getSubagentRunByChildSessionKey(child.sessionKey)).toMatchObject({
+      const survivor = await movedChild();
+      expect(survivor?.runId).toBe("moved");
+      expect(survivor?.endedReason).toBeUndefined();
+      expect(await remaining()).toMatchObject({
         endedReason: "subagent-killed",
       });
       expect(first.input.abortSignal.aborted).toBe(false);
@@ -196,6 +204,7 @@ it("keeps Stop on the foreground turn until the moved turn is explicitly targete
       ]);
       expect(first.input.abortSignal.aborted).toBe(true);
       expect(abort).toHaveBeenCalledOnce();
+      expect(await movedChild()).toMatchObject({ endedReason: "subagent-killed" });
     } finally {
       await resetSubagentRegistryForTests({ persist: false });
       await events.dispose();
