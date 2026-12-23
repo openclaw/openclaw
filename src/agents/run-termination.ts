@@ -75,6 +75,9 @@ export function createCausedAbortError(cause: ChatAbortDiagnosticReason): Caused
 }
 
 export function readAgentRunAbortCause(reason: unknown): ChatAbortDiagnosticReason {
+  if (isAgentRunRestartAbortReason(reason) && asOptionalRecord(reason)?.abortCause === "reset") {
+    return "reset";
+  }
   if (isAgentRunRestartAbortReason(reason) || isGatewayRestartDrainError(reason)) {
     return "restart";
   }

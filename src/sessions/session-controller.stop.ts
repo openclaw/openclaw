@@ -25,6 +25,7 @@ import {
 } from "./session-controller.mailbox-source.js";
 import {
   getAttachedBackend,
+  hasReplyOperationExecutionStarted,
   isReplyOperationAbortable,
   isCurrentSessionControllerOperation,
 } from "./session-controller.state.js";
@@ -309,7 +310,10 @@ function applySessionControllerStop(
     const wasRetiring = input.retirementRequested;
     const wasAborted = input.abortSignal.aborted;
     const inputReason =
-      queued && sourceCause === "reset" && isAgentRunRestartAbortReason(reason)
+      sourceCause === "reset" &&
+      isAgentRunRestartAbortReason(reason) &&
+      (!operation ||
+        (!hasReplyOperationExecutionStarted(operation) && !getAttachedBackend(operation)))
         ? createAgentRunDirectAbortError("reset")
         : reason;
     const cancel = once(
