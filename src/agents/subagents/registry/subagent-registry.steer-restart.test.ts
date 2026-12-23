@@ -604,6 +604,23 @@ describe("subagent registry steer restarts", () => {
     expect(run.completion?.fallbackCapturedAt).toBe(1234);
   });
 
+  it("carries a held reply when a restart replaces the running continuation", async () => {
+    await registerRun({
+      runId: "run-held-old",
+      childSessionKey: "agent:main:subagent:held",
+      task: "held reply",
+    });
+    await updateRun("run-held-old", (draft) => {
+      draft.completion = { required: true, resultText: "early answer", capturedAt: 1234 };
+    });
+
+    const run = await replaceRunAfterSteer({
+      previousRunId: "run-held-old",
+      nextRunId: "run-held-new",
+    });
+    expect(run.completion).toMatchObject({ resultText: "early answer", capturedAt: 1234 });
+  });
+
   it("retries deferred parent cleanup after a descendant announces", async () => {
     let parentAttempts = 0;
     announceSpy.mockImplementation(async (params: unknown) => {

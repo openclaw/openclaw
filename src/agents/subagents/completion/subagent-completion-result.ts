@@ -1,6 +1,16 @@
 import { HEARTBEAT_TOKEN, isSilentReplyText } from "../../../auto-reply/tokens.js";
 import type { AgentRunTerminalReplySnapshot } from "../../agent-run-terminal-reply.types.js";
 
+export function readJoinedSubagentReplyText(completion?: {
+  resultText?: string | null;
+  terminalReply?: AgentRunTerminalReplySnapshot;
+}): string | undefined {
+  const reply = completion?.terminalReply;
+  const latest = reply?.disposition === "visible" ? reply.text.replace(/…$/u, "").trim() : "";
+  const text = completion?.resultText?.trim();
+  return latest && text?.includes(`\n\n${latest}`) ? text : undefined;
+}
+
 export function resolveSubagentCompletionResultText(entry: {
   completion?: {
     resultText?: string | null;
@@ -13,7 +23,9 @@ export function resolveSubagentCompletionResultText(entry: {
 }): string | undefined {
   const terminalReply = entry.completion?.terminalReply;
   if (terminalReply) {
-    return terminalReply.disposition === "visible" ? terminalReply.text : undefined;
+    return terminalReply.disposition === "visible"
+      ? (readJoinedSubagentReplyText(entry.completion) ?? terminalReply.text)
+      : undefined;
   }
   const primary = entry.completion?.resultText?.trim();
   const fallback = entry.completion?.fallbackResultText?.trim();

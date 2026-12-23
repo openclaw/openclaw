@@ -2390,7 +2390,7 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       });
     const sourceReply = createMainSourceReply({
       idempotencyKey: mirrorKey,
-      text: "Artifacts ready\n⚠️ report.7z: Delivery failed. Try sending this file again.",
+      text: "Artifacts ready\n⚠️ report.7z: Delivery failed. Try again.",
       mediaUrls: [mediaUrl],
     });
     setReplyPayloadMetadata(sourceReply.payload, {
