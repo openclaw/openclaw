@@ -680,6 +680,17 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
       const firstGateway = await startGateway();
       try {
         await firstGateway.startupSettled;
+        // Startup cleanup removes placements whose session does not exist.
+        for (const sessionId of ["active", "reclaimed", "failed", "local"]) {
+          await replaceSessionEntry(
+            {
+              agentId: "main",
+              sessionKey: `agent:main:${sessionId}`,
+              storePath: resolveOpenClawAgentSqlitePath({ agentId: "main", env: current.env }),
+            },
+            { sessionId, updatedAt: Date.now() },
+          );
+        }
       } finally {
         await firstGateway.close({ reason: "PostgreSQL schema created" });
       }
