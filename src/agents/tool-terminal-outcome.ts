@@ -33,6 +33,10 @@ function isToolDiscovery(toolName: string): boolean {
   return name === TOOL_SEARCH_RAW_TOOL_NAME || name === TOOL_DESCRIBE_RAW_TOOL_NAME;
 }
 
+function normalizeDispatchedToolName(toolName: string): string {
+  return unwrapToolCallForDisplay({ name: "dispatch_action", args: { id: toolName } }).name;
+}
+
 function readTimeoutDiagnostic(result: unknown): ToolErrorSummary["terminalDiagnostic"] {
   const details = readToolResultDetails(result);
   const timeoutMs = details?.timeoutMs;
@@ -97,20 +101,31 @@ export function createToolTerminalObserver(
       !mutation.mutatingAction;
     const replaySafe = readCompleted || (observation.replaySafe ?? mutation.replaySafe);
     const details = readToolResultDetails(observation.result);
-    const preservesFailure =
-      (!executionStarted && details?.status === "skipped" && details.deniedReason === "steering") ||
-      (observation.outcome !== "failure" &&
-        observation.toolName === "message" &&
-        projectPluginMessageDeliveryFact(observation.result)?.status === "suppressed");
     const isDispatch = isToolCallDispatcherName(observation.toolName);
     const dispatchedTool = isDispatch ? asRecord(details?.tool) : undefined;
     const dispatchedToolId = dispatchedTool?.id;
+    const unwrappedDispatch = isDispatch
+      ? unwrapToolCallForDisplay({ name: observation.toolName, args: executedArguments })
+      : undefined;
+    const settledToolName = isDispatch
+      ? normalizeDispatchedToolName(
+          typeof dispatchedTool?.name === "string"
+            ? dispatchedTool.name
+            : (unwrappedDispatch?.name ?? observation.toolName),
+        )
+      : observation.toolName;
+    const settledArguments = isDispatch ? asRecord(unwrappedDispatch?.args) : executedArguments;
+    const targetResult = isDispatch ? asRecord(details?.result) : observation.result;
+    const preservesFailure =
+      (!executionStarted && details?.status === "skipped" && details.deniedReason === "steering") ||
+      (observation.outcome !== "failure" &&
+        normalizeLowercaseStringOrEmpty(settledToolName) === "message" &&
+        projectPluginMessageDeliveryFact(targetResult)?.status === "suppressed");
     const isKnowledgeRemember = isDispatch
       ? details?.sideEffectPluginId === "knowledge" &&
         typeof dispatchedTool?.name === "string" &&
         normalizeToolPolicyName(dispatchedTool.name) === "knowledge_remember"
       : observation.ownerMutation?.ownerKey === knowledgeRememberOwner;
-    const targetResult = isDispatch ? asRecord(details?.result) : observation.result;
     const receipt = isKnowledgeRemember
       ? asRecord(readToolResultDetails(targetResult)?.receipt)
       : undefined;
@@ -160,10 +175,10 @@ export function createToolTerminalObserver(
       } else if (isDispatch && isMissingCatalogTarget(observation.result)) {
         pendingCatalogMiss = failure;
       } else {
-        const isMessageTool = normalizeLowercaseStringOrEmpty(observation.toolName) === "message";
-        const messageFileOutput = isMessageTool && executedArguments?.output === "file";
+        const isMessageTool = normalizeLowercaseStringOrEmpty(settledToolName) === "message";
+        const messageFileOutput = isMessageTool && settledArguments?.output === "file";
         const nextReplaySafe = isMessageTool
-          ? !messageFileOutput && isReplaySafeToolCall(observation.toolName, executedArguments)
+          ? !messageFileOutput && isReplaySafeToolCall(settledToolName, settledArguments)
           : isReplaySafeToolCall(observation.toolName, {});
         const keepsEarlierFailure =
           isMessageTool &&
@@ -186,8 +201,12 @@ export function createToolTerminalObserver(
       (lastToolError.unknownTool
         ? executionStarted
         : isToolCallDispatcherName(lastToolError.toolName)
-          ? isDispatch &&
-            (failedDispatchTarget === undefined || dispatchedToolId === failedDispatchTarget)
+          ? (lastToolError.executionStarted &&
+              !lastToolError.mutatingAction &&
+              lastToolErrorReplaySafe &&
+              executionStarted) ||
+            (isDispatch &&
+              (failedDispatchTarget === undefined || dispatchedToolId === failedDispatchTarget))
           : lastToolError.executionStarted &&
               !lastToolError.mutatingAction &&
               lastToolErrorReplaySafe

@@ -860,6 +860,73 @@ describe("tool terminal outcome observer", () => {
     expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(true);
   });
 
+  it("keeps a failed message read when a dispatched message send is suppressed", () => {
+    const observe = createToolTerminalObserver("run-dispatch-suppressed-send");
+    observe(
+      failed("message", "Message action read not supported for channel whatsapp.", {
+        arguments: { action: "read", channel: "whatsapp", target: "+15555550123" },
+        executionStarted: true,
+      }),
+    );
+    const { lastToolError } = observe({
+      toolName: "dispatch_action",
+      arguments: {
+        id: "message",
+        args: { action: "send", channel: "whatsapp", target: "+15555550123" },
+      },
+      executionStarted: true,
+      outcome: "success",
+      result: {
+        details: {
+          tool: { name: "message" },
+          result: {
+            details: { status: "suppressed", reason: "cancelled_by_message_sending_hook" },
+          },
+        },
+      },
+    });
+    expect(lastToolError).toMatchObject({
+      error: "Message action read not supported for channel whatsapp.",
+    });
+  });
+
+  it("recovers a failed message read invoked through dispatch_action after later work succeeds", () => {
+    const observe = createToolTerminalObserver("run-dispatch-message-read-recovery");
+    const failedDispatch = observe({
+      toolName: "dispatch_action",
+      arguments: {
+        id: "message",
+        args: { action: "read", channel: "whatsapp", target: "+15555550123" },
+      },
+      executionStarted: true,
+      outcome: "failure",
+      failure: { error: "Message action read not supported for channel whatsapp." },
+      result: {
+        details: {
+          tool: { id: "message", name: "message" },
+          result: { content: [], details: { status: "error" } },
+        },
+      },
+    });
+    expect(failedDispatch.lastToolError).toMatchObject({
+      dispatchedToolName: "message",
+      error: "Message action read not supported for channel whatsapp.",
+    });
+    const { lastToolError } = observe({
+      toolName: "read",
+      arguments: { path: "notes.md" },
+      executionStarted: true,
+      outcome: "success",
+    });
+    const payloads = buildPayloads({
+      isCronTrigger: true,
+      assistantTexts: ["NO_REPLY"],
+      lastToolError,
+    });
+    expect(payloads).toEqual([]);
+    expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(false);
+  });
+
   it("classifies a tracked message read from its adjusted arguments", () => {
     const runId = "run-recovered-message-read-tracked";
     const toolCallId = "call-message-read-tracked";
