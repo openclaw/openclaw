@@ -2919,14 +2919,16 @@ describe("Codex app-server thread lifecycle bindings", () => {
       sessionKey: "agent:main:main",
       runId: "catalog-upgrade",
       config: { agents: { entries: { main: {} } } },
-    }).filter((tool) => tool.name === "sessions_search");
+    }).filter((tool) => tool.name === "sessions_search" || tool.name === "sessions_history");
     const current = createCodexDynamicToolBridge({
       tools,
       signal: new AbortController().signal,
       loading,
     }).specs;
     const prior = structuredClone(current);
-    const [search] = flattenCodexDynamicToolFunctions(prior);
+    const search = flattenCodexDynamicToolFunctions(prior).find(
+      (spec) => spec.name === "sessions_search",
+    );
     if (
       !search ||
       !isJsonObject(search.inputSchema) ||
@@ -2958,10 +2960,14 @@ describe("Codex app-server thread lifecycle bindings", () => {
         codexDynamicToolsFingerprint(prior),
       );
       const execute = vi.fn(async () => ({ content: [], details: {} }));
-      const { name, label, description, parameters } = tools[0]!;
+      const originalSearch = tools.find((entry) => entry.name === "sessions_search");
+      if (!originalSearch || !tools.some((entry) => entry.name === "sessions_history")) {
+        throw new Error("Missing search or history tool");
+      }
+      const { name, label, description, parameters } = originalSearch;
       const tool = { name, label, description, parameters, execute };
       const options = {
-        tools: [tool],
+        tools: tools.map((entry) => (entry.name === "sessions_search" ? tool : entry)),
         ...(mode === "restarted"
           ? {
               registeredTools: tools,
@@ -3006,10 +3012,44 @@ describe("Codex app-server thread lifecycle bindings", () => {
         expect(driftDenied.success).toBe(false);
         expect(JSON.stringify(driftDenied.contentItems)).toContain("recoverCurrent is unavailable");
         expect(execute).toHaveBeenCalledTimes(2);
+        const policyBridge = createCodexDynamicToolBridge({
+          ...options,
+          hookContext: {
+            config: {
+              tools: { gatewayPolicy: { allow: ["sessions_search", "sessions_history"] } },
+            },
+          },
+        });
+        const policySearch = flattenCodexDynamicToolFunctions(policyBridge.availableSpecs).find(
+          (spec) => spec.name === "sessions_search",
+        );
+        expect(policySearch?.inputSchema).not.toHaveProperty("properties.recoverCurrent");
+        await expect(
+          policyBridge.handleToolCall({ ...call, callId: "policy-ordinary" }),
+        ).resolves.toMatchObject({ success: true });
+        const policyDenied = await policyBridge.handleToolCall({
+          ...call,
+          callId: "policy-recovery",
+          arguments: { ...call.arguments, recoverCurrent: true },
+        });
+        expect(policyDenied.success).toBe(false);
+        expect(JSON.stringify(policyDenied.contentItems)).toContain(
+          "recoverCurrent is unavailable",
+        );
         const currentCatalog = createCodexDynamicToolBridge({
           ...options,
           registeredSpecs: current,
+          hookContext: {
+            config: {
+              tools: { gatewayPolicy: { allow: ["sessions_search", "sessions_history"] } },
+            },
+          },
         });
+        expect(
+          flattenCodexDynamicToolFunctions(currentCatalog.availableSpecs).find(
+            (spec) => spec.name === "sessions_search",
+          )?.inputSchema,
+        ).toHaveProperty("properties.recoverCurrent");
         await expect(
           currentCatalog.handleToolCall({
             ...call,
@@ -3041,9 +3081,10 @@ describe("Codex app-server thread lifecycle bindings", () => {
         executionStarted: false,
       });
       expect(execute).toHaveBeenCalledTimes(1);
-      expect(flattenCodexDynamicToolFunctions(current)[0]?.inputSchema).toHaveProperty(
-        "properties.recoverCurrent",
-      );
+      expect(
+        flattenCodexDynamicToolFunctions(current).find((spec) => spec.name === "sessions_search")
+          ?.inputSchema,
+      ).toHaveProperty("properties.recoverCurrent");
     },
   );
 
@@ -3054,7 +3095,9 @@ describe("Codex app-server thread lifecycle bindings", () => {
     const changed = [...current, createNamedDynamicTool("message")];
     expect(resolveReviewedSearchCatalog(changed, legacy)).toBe(changed);
     const altered = structuredClone(current);
-    const [search] = flattenCodexDynamicToolFunctions(altered);
+    const search = flattenCodexDynamicToolFunctions(altered).find(
+      (spec) => spec.name === "sessions_search",
+    );
     if (
       !search ||
       !isJsonObject(search.inputSchema) ||

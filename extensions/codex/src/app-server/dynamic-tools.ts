@@ -91,7 +91,7 @@ import type {
   CodexDynamicToolFunctionSpec,
   CodexDynamicToolSpec,
 } from "./protocol.js";
-import { flattenCodexDynamicToolFunctions } from "./protocol.js";
+import { flattenCodexDynamicToolFunctions, isJsonObject } from "./protocol.js";
 import {
   prepareCodexRemoteWorkspaceMessageMedia,
   resolveCodexMediaSourceUrls,
@@ -303,7 +303,25 @@ export function createCodexDynamicToolBridge(params: {
   );
   const availableInheritedFunction = (spec: CodexDynamicToolFunctionSpec) => {
     const entry = toolMap.get(spec.name);
-    return entry ? [hasGatewayToolPolicy ? { ...spec, inputSchema: entry.inputSchema } : spec] : [];
+    if (!entry) {
+      return [];
+    }
+    if (!hasGatewayToolPolicy) {
+      return [spec];
+    }
+    let inputSchema: CodexDynamicToolFunctionSpec["inputSchema"] = entry.inputSchema;
+    if (
+      spec.name === "sessions_search" &&
+      !asOptionalRecord(asOptionalRecord(spec.inputSchema)?.properties)?.recoverCurrent &&
+      isJsonObject(inputSchema) &&
+      isJsonObject(inputSchema.properties) &&
+      inputSchema.properties.recoverCurrent
+    ) {
+      const retainedProperties = { ...inputSchema.properties };
+      delete retainedProperties.recoverCurrent;
+      inputSchema = { ...inputSchema, properties: retainedProperties };
+    }
+    return [{ ...spec, inputSchema }];
   };
   const resolveAutomationsToolsAllow = createCodexAutomationsToolsAllowResolver(specs);
   let readRemoteWorkspaceFile: RemoteWorkspaceFileReader | undefined;
