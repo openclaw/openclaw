@@ -239,7 +239,7 @@ export async function selectLiveRestartResumeSessions(
       }
     }
     const restartAborted = isAgentRunRestartAbortReason(operation.abortSignal.reason);
-    if (operation.abortSignal.aborted && !restartAborted) {
+    if (operation.abortSignal.aborted && !restartAborted && !reset) {
       summary.record(
         operation.agentId ??
           parseAgentSessionKey(operation.key)?.agentId ??

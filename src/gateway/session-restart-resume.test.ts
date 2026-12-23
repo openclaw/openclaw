@@ -6,7 +6,10 @@ import {
 } from "../../packages/gateway-protocol/src/client-info.js";
 import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../packages/gateway-protocol/src/startup-unavailable.js";
 import { withinTest } from "../../test/helpers/promise.js";
-import { createAgentRunRestartAbortError } from "../agents/run-termination.js";
+import {
+  createAgentRunDirectAbortError,
+  createAgentRunRestartAbortError,
+} from "../agents/run-termination.js";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
@@ -627,6 +630,7 @@ it.each([
   "finished-child",
   "staged-nonchild",
   "retired-child",
+  "reset-child",
   "new-arrival",
   "retired",
   "replaced",
@@ -636,13 +640,15 @@ it.each([
     setRuntimeConfigSnapshot({});
     const staged = timing === "staged-child" || timing === "staged-nonchild";
     const finished = timing === "finished-child";
+    const resetChild = timing === "reset-child";
     const child =
       timing === "child" || timing === "retired-child" || timing === "staged-child" || finished;
     const target = {
       agentId: "main",
-      sessionKey: child
-        ? "agent:main:subagent:reset-at-shutdown"
-        : "agent:main:dashboard:reset-at-shutdown",
+      sessionKey:
+        child || resetChild
+          ? "agent:main:subagent:reset-at-shutdown"
+          : "agent:main:dashboard:reset-at-shutdown",
       sessionId: "reset-at-shutdown",
     };
     const runId = "reset-backend";
@@ -676,11 +682,11 @@ it.each([
         : undefined;
     let queued: Awaited<ReturnType<typeof stageSessionPendingInput>> | undefined;
     try {
-      if (child) {
+      if (child || resetChild) {
         subagentRuns.set(
-          otherId,
+          writer,
           createSubagentRunRecord({
-            runId: otherId,
+            runId: writer,
             childSessionKey: target.sessionKey,
             childAgentId: target.agentId,
             childSessionIdentity: { sessionId: target.sessionId, lifecycleRevision: "current" },
@@ -691,7 +697,9 @@ it.each([
       const reset = () => {
         expect(
           operation.abort(
-            Object.assign(createAgentRunRestartAbortError(), { abortCause: "reset" }),
+            resetChild
+              ? createAgentRunDirectAbortError("reset")
+              : Object.assign(createAgentRunRestartAbortError(), { abortCause: "reset" }),
           ),
         ).toBe(true);
       };
@@ -768,8 +776,8 @@ it.each([
     } finally {
       queued?.finish("interrupted", "failed");
       await queued?.settled?.();
-      if (child) {
-        subagentRuns.delete(otherId);
+      if (child || resetChild) {
+        subagentRuns.delete(writer);
       }
       if (other) {
         releaseAgentRunContext(otherId, other);
