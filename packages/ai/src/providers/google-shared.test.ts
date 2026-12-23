@@ -1039,4 +1039,21 @@ it("fits Google SDK encoded audio history below 20 MB and refuses oversized curr
     );
     expect(generateContentStream).not.toHaveBeenCalled();
   }
+  const copiedResult = await stream(
+    vertexModel,
+    { messages: [{ role: "user", content: "fallback", timestamp: 0 }] },
+    {
+      onPayload: (payload) => structuredClone(payload),
+      [PROVIDER_MODEL_INPUT]: ["text", "audio"],
+      [PROVIDER_CONTEXT_HANDOFF]: async () => ({
+        messages: [
+          { role: "user" as const, content: [oldest], timestamp: 1 },
+          { role: "user" as const, content: [recent], timestamp: 2 },
+          { role: "user" as const, content: [current], timestamp: 3 },
+        ],
+      }),
+    },
+  ).result();
+  expect(copiedResult.stopReason).toBe("stop");
+  expect(generateContentStream.mock.calls.at(-1)?.[0]).toMatchObject({ contents: sent.contents });
 });

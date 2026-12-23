@@ -346,6 +346,21 @@ it.each([true, false])(
         unavailable,
       )?.includes("audio") ?? false,
     ).toBe(false);
+    const { createAccountCatalogOutcomes } =
+      await import("../../agents/model-catalog-account-outcomes.js");
+    const single = createAccountCatalogOutcomes(
+      snapshot.providerOutcomes.filter((row) => row.profileId === "openai:b"),
+    );
+    single.replace("openai", "openai:b", unavailable);
+    expect(
+      resolveAttemptProviderInput(
+        model,
+        cfg,
+        { ...snapshot, providerOutcomes: single.outcomes },
+        undefined,
+        "openai:b",
+      )?.includes("audio") ?? false,
+    ).toBe(false);
   },
 );
 

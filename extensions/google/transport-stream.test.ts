@@ -939,10 +939,11 @@ describe("google transport stream", () => {
     },
   );
 
-  it.each(["history", "consecutive", "batch", "tool continuation"] as const)(
+  it.each(["history", "copied history", "consecutive", "batch", "tool continuation"] as const)(
     "budgets encoded audio without splitting the current Google turn (%s)",
     async (scenario) => {
-      const history = scenario === "history" || scenario === "consecutive";
+      const history =
+        scenario === "history" || scenario === "copied history" || scenario === "consecutive";
       mockGoogleTextResponse();
       const clip = (byte: number, mib: number) => ({
         type: "audio" as const,
@@ -1008,7 +1009,13 @@ describe("google transport stream", () => {
           baseUrl: "https://fixture.invalid/v1/native/google-gemini/v1beta",
         }),
         options: withProviderContextHandoff(
-          { apiKey: "fixture", [PROVIDER_MODEL_INPUT]: ["text", "audio"] },
+          {
+            apiKey: "fixture",
+            [PROVIDER_MODEL_INPUT]: ["text", "audio"],
+            ...(scenario === "copied history"
+              ? { onPayload: (payload: unknown) => structuredClone(payload) }
+              : {}),
+          },
           async () => ({ messages }),
         ),
       });

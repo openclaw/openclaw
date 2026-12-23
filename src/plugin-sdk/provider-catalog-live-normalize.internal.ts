@@ -460,11 +460,49 @@ export type EligibleLiveModelCapabilities = {
   audioDecision: boolean | undefined;
 };
 
+type LiveModelSelection<T> = EligibleLiveModelCapabilities & { representative: T };
+
+function selectLiveModelCandidate<T>(
+  byId: Map<string, LiveModelSelection<T>>,
+  id: string,
+  row: unknown,
+  representative: T,
+  tie: "first" | "last",
+) {
+  const rowChat = readLiveModelChatCapability(row);
+  const rowAudio = rowChat === false ? undefined : readLiveModelAudioInputDecision(row);
+  const existing = byId.get(id);
+  if (!existing) {
+    byId.set(id, { chat: rowChat, audioDecision: rowAudio, representative });
+    return;
+  }
+  const chat =
+    existing.chat === true || rowChat === true
+      ? true
+      : existing.chat === false || rowChat === false
+        ? false
+        : undefined;
+  const audioDecision =
+    existing.audioDecision === false || rowAudio === false
+      ? false
+      : existing.audioDecision === true || rowAudio === true
+        ? true
+        : undefined;
+  byId.set(id, {
+    chat,
+    audioDecision,
+    representative:
+      existing.chat === chat && (rowChat !== chat || tie === "first")
+        ? existing.representative
+        : representative,
+  });
+}
+
 export function collectEligibleLiveModelCapabilities<T>(
   rows: readonly T[],
   readId: (row: unknown) => string | undefined,
 ) {
-  const byId = new Map<string, EligibleLiveModelCapabilities & { representative: T }>();
+  const byId = new Map<string, LiveModelSelection<T>>();
   for (const row of rows) {
     const record = asOptionalRecord(row);
     if (!record || readEligibleOpenAICompatibleLiveModelId(record) === undefined) {
@@ -474,30 +512,7 @@ export function collectEligibleLiveModelCapabilities<T>(
     if (!id) {
       continue;
     }
-    const rowChat = readLiveModelChatCapability(record);
-    const rowAudio = rowChat === false ? undefined : readLiveModelAudioInputDecision(record);
-    const existing = byId.get(id);
-    if (!existing) {
-      byId.set(id, { chat: rowChat, audioDecision: rowAudio, representative: row });
-      continue;
-    }
-    const chat =
-      existing.chat === true || rowChat === true
-        ? true
-        : existing.chat === false || rowChat === false
-          ? false
-          : undefined;
-    const audioDecision =
-      existing.audioDecision === false || rowAudio === false
-        ? false
-        : existing.audioDecision === true || rowAudio === true
-          ? true
-          : undefined;
-    byId.set(id, {
-      chat,
-      audioDecision,
-      representative: existing.chat === chat ? existing.representative : row,
-    });
+    selectLiveModelCandidate(byId, id, row, row, "first");
   }
   return byId;
 }
@@ -848,47 +863,23 @@ export function buildOpenAICompatibleLiveModels(
   const chatKindFields = new Set(
     listing.flatMap(({ kinds }) => kinds.filter((kind) => kind.chat).map((kind) => kind.field)),
   );
-  const projected = listing
-    .map(({ row, kinds }) => {
-      const model = buildOpenAICompatibleLiveModel(
-        row,
-        fallback,
-        acceptUnknownModel,
-        kinds.some((kind) => !kind.chat && chatKindFields.has(kind.field)),
-        unknownModelChatEvidence,
-        metadataPolicy,
-      );
-      return model ? { row, model, chat: readLiveModelChatCapability(row) } : undefined;
-    })
-    .filter(
-      (entry): entry is { row: unknown; model: ModelDefinitionConfig; chat: boolean | undefined } =>
-        Boolean(entry),
+  const byId = new Map<string, LiveModelSelection<ModelDefinitionConfig>>();
+  for (const { row, kinds } of listing) {
+    const model = buildOpenAICompatibleLiveModel(
+      row,
+      fallback,
+      acceptUnknownModel,
+      kinds.some((kind) => !kind.chat && chatKindFields.has(kind.field)),
+      unknownModelChatEvidence,
+      metadataPolicy,
     );
-  const eligibleCapabilities =
-    metadataPolicy === "account"
-      ? undefined
-      : collectEligibleLiveModelCapabilities(
-          projected.map(({ row }) => row),
-          (row) => {
-            const record = asOptionalRecord(row);
-            return record ? readEligibleOpenAICompatibleLiveModelId(record) : undefined;
-          },
-        );
-  const byId = new Map<string, { model: ModelDefinitionConfig; chat: boolean | undefined }>();
-  for (const entry of projected) {
-    const previous = byId.get(entry.model.id);
-    if (
-      !previous ||
-      previous.chat === entry.chat ||
-      entry.chat === true ||
-      previous.chat === undefined
-    ) {
-      byId.set(entry.model.id, entry);
+    if (model) {
+      selectLiveModelCandidate(byId, model.id, row, model, "last");
     }
   }
   const reconciled = new Map<string, ModelDefinitionConfig>();
-  for (const [id, { model }] of byId) {
-    const decision = eligibleCapabilities?.get(id)?.audioDecision;
+  for (const [id, { representative: model, audioDecision }] of byId) {
+    const decision = metadataPolicy === "account" ? undefined : audioDecision;
     if (
       model.inference?.chat === false ||
       decision === undefined ||

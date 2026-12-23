@@ -13,6 +13,7 @@ export function serializeGoogleRequest(
   request: GoogleGenerateContentRequest,
   videoSlots: Record<string, unknown>[],
   historicalAudio?: WeakSet<object>,
+  originalContents?: GoogleGenerateContentRequest["contents"],
 ): string {
   let body = JSON.stringify(request);
   for (const slot of videoSlots.toReversed()) {
@@ -26,5 +27,5 @@ export function serializeGoogleRequest(
   if (bytes < GOOGLE_REQUEST_BYTES_EXCLUSIVE) {
     return body;
   }
-  return fitGoogleAudioHistory(request, bytes, historicalAudio);
+  return fitGoogleAudioHistory(request, bytes, historicalAudio, originalContents);
 }

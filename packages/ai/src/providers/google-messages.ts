@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { Part } from "@google/genai";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isImageWithMediaPayload } from "../media-payload.js";
@@ -304,16 +305,26 @@ export function fitGoogleAudioHistory(
   request: { contents?: unknown },
   initialBytes: number,
   historicalAudio?: WeakSet<object>,
+  originalContents?: unknown,
 ): string {
   let bytes = initialBytes;
   const turns = Array.isArray(request.contents) ? request.contents : [];
+  const originalTurns =
+    originalContents !== turns &&
+    Array.isArray(originalContents) &&
+    isDeepStrictEqual(originalContents, turns)
+      ? originalContents
+      : turns;
   const omission = "(audio omitted: recording history limit reached)";
   const replacementBytes = Buffer.byteLength(JSON.stringify({ text: omission }));
-  for (const turn of turns) {
+  for (const [turnIndex, turn] of turns.entries()) {
     if (!isRecord(turn) || turn.role !== "user" || !Array.isArray(turn.parts)) {
       continue;
     }
-    for (const part of turn.parts) {
+    const originalTurn = originalTurns[turnIndex];
+    const originalParts =
+      isRecord(originalTurn) && Array.isArray(originalTurn.parts) ? originalTurn.parts : [];
+    for (const [partIndex, part] of turn.parts.entries()) {
       if (
         !isRecord(part) ||
         !isRecord(part.inlineData) ||
@@ -322,7 +333,7 @@ export function fitGoogleAudioHistory(
       ) {
         continue;
       }
-      if (!historicalAudio?.has(part)) {
+      if (!historicalAudio?.has(originalParts[partIndex])) {
         throw new Error(
           "Google's request size limit includes encoded audio and chat history. Send fewer or shorter recordings, or start a new chat.",
         );

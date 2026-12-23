@@ -139,11 +139,12 @@ function toGoogleSdkWireEnvelope(requestParams: GenerateContentParameters): {
 function enforceGoogleSdkAudioBudget(
   requestParams: GenerateContentParameters,
   historicalAudio?: WeakSet<object>,
+  originalContents?: GenerateContentParameters["contents"],
 ): void {
   const wireRequest = toGoogleSdkWireEnvelope(requestParams);
   const encodedBytes = Buffer.byteLength(JSON.stringify(wireRequest));
   if (encodedBytes >= GOOGLE_REQUEST_BYTES_EXCLUSIVE) {
-    fitGoogleAudioHistory(wireRequest, encodedBytes, historicalAudio);
+    fitGoogleAudioHistory(wireRequest, encodedBytes, historicalAudio, originalContents);
   }
 }
 
@@ -163,6 +164,7 @@ export async function runGoogleGenerateContentLifecycle<T extends GoogleApiType>
   try {
     const client = params.createClient();
     let requestParams = await params.buildParams();
+    const originalContents = requestParams.contents;
     const nextParams = await awaitProviderLifecycleCallback(
       options?.onPayload ? () => options.onPayload?.(requestParams, model) : undefined,
       options?.signal,
@@ -171,7 +173,7 @@ export async function runGoogleGenerateContentLifecycle<T extends GoogleApiType>
       requestParams = nextParams as GenerateContentParameters;
     }
     if (params.historicalAudio) {
-      enforceGoogleSdkAudioBudget(requestParams, params.historicalAudio);
+      enforceGoogleSdkAudioBudget(requestParams, params.historicalAudio, originalContents);
     }
     const googleStream = await client.models.generateContentStream(requestParams);
     const googleIterator = googleStream[Symbol.asyncIterator]();

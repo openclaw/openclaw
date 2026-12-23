@@ -461,6 +461,7 @@ async function openGoogleSseAttempt(params: GoogleSseAttemptParams): Promise<Goo
       params.request,
       params.videoSlots,
       params.historicalAudio,
+      params.originalContents,
     );
     const body = params.finalJson ? await params.finalJson(wireJson) : wireJson;
     if (typeof body !== "string") {
@@ -582,6 +583,7 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
               }
             : undefined,
         );
+        const originalContents = params.contents;
         const nextParams = await applyProviderPayloadHook(options, params, canonicalModel);
         params = nextParams as GoogleGenerateContentRequest;
         const trustedVideoSlots: Record<string, unknown>[] = [];
@@ -684,6 +686,7 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
             request,
             videoSlots: trustedVideoSlots,
             historicalAudio,
+            originalContents,
             finalJson,
             requireEof: routedContinuation,
           };

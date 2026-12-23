@@ -249,7 +249,7 @@ describe("configured catalog authority", () => {
       expect(budget([discovered], fallback, config)).toBe(64_000);
     }
   });
-  it("retains only same-account inventory after failure", async () => {
+  it.each(["a", undefined])("retains same-account inventory only (%s)", async (profileId) => {
     const { accountAudioInput } = await import("./model-input.js");
     const route = { api: discovered.api, baseUrl: discovered.baseUrl };
     const audio = (outcomes: ModelCatalogSnapshot["providerOutcomes"]) =>
@@ -279,7 +279,7 @@ describe("configured catalog authority", () => {
         {
           entries: [],
           routeVariants: [],
-          providerOutcomes: [{ provider: "fixture", status: "unavailable", profileId: "a" }],
+          providerOutcomes: [{ provider: "fixture", status: "unavailable", profileId }],
         },
         new Map(),
         { ...accepted, providers: new Map() },
