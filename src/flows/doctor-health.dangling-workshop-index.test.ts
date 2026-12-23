@@ -182,13 +182,10 @@ it("never creates a historical .upgrade-* work tree during gateway-start, doctor
     }
     await closeOpenClawStateDatabaseAsync();
 
-    // 1. Gateway startup upgrade path on the 3-agent fleet root.
     await upgradeStateOnGatewayStart(state.env, () => true);
 
-    // 2. Doctor --fix --non-interactive across all 3 registered agents (main, ops, research).
     await doctorCommand(createDoctorRuntime(), repairOptions);
 
-    // 3. Doctor --post-upgrade (minimal fixture has no full plugin index, so exit 0 or 1 is valid; never HOLD).
     const postUpgradeRuntime = createDoctorRuntime();
     await expect(
       doctorCommand(postUpgradeRuntime, { postUpgrade: true, json: true }),

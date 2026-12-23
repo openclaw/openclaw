@@ -112,25 +112,21 @@ it("refuses with HOLD before orphan repair across every public Doctor entry poin
       expect(fs.readFileSync(planPath)).toEqual(planBefore);
     };
 
-    // 1. Public `openclaw doctor --fix --non-interactive`
     await expect(
       doctorCommand(createDoctorRuntime(), { repair: true, nonInteractive: true }),
     ).rejects.toThrow(/HOLD:.*2026\.11\.10/u);
     assertUntouched();
 
-    // 2. Public diagnostic (non-fix) `openclaw doctor --non-interactive`
     await expect(doctorCommand(createDoctorRuntime(), { nonInteractive: true })).rejects.toThrow(
       /HOLD:.*2026\.11\.10/u,
     );
     assertUntouched();
 
-    // 3. Direct `runDoctorHealthFlow` repair caller
     await expect(
       runDoctorHealthFlow(createDoctorRuntime(), { repair: true, nonInteractive: true }),
     ).rejects.toThrow(/HOLD:.*2026\.11\.10/u);
     assertUntouched();
 
-    // 4. Public `openclaw doctor --state-sqlite compact` and direct `runDoctorStateSqliteCompact`
     await expect(doctorCommand(createDoctorRuntime(), { stateSqlite: "compact" })).rejects.toThrow(
       /HOLD:.*2026\.11\.10/u,
     );
@@ -139,7 +135,6 @@ it("refuses with HOLD before orphan repair across every public Doctor entry poin
     );
     assertUntouched();
 
-    // 5. Public `openclaw doctor --session-sqlite inspect` and direct `runDoctorSessionSqlite`
     await expect(
       doctorCommand(createDoctorRuntime(), { sessionSqlite: "inspect" }),
     ).rejects.toThrow(/HOLD:.*2026\.11\.10/u);
@@ -148,13 +143,11 @@ it("refuses with HOLD before orphan repair across every public Doctor entry poin
     );
     assertUntouched();
 
-    // 6. Public `openclaw doctor --post-upgrade`
     await expect(doctorCommand(createDoctorRuntime(), { postUpgrade: true })).rejects.toThrow(
       /HOLD:.*2026\.11\.10/u,
     );
     assertUntouched();
 
-    // 7. Public `openclaw doctor --lint`
     await expect(
       runDoctorLintCli(createDoctorRuntime(), {
         json: true,
@@ -167,7 +160,6 @@ it("refuses with HOLD before orphan repair across every public Doctor entry poin
     ).rejects.toThrow(/HOLD:.*2026\.11\.10/u);
     assertUntouched();
 
-    // 8. Public `openclaw doctor --client-credentials`
     await expect(
       prepareStartupClientCredentials({
         env: state.env,
@@ -177,7 +169,6 @@ it("refuses with HOLD before orphan repair across every public Doctor entry poin
     ).rejects.toThrow(/HOLD:.*2026\.11\.10/u);
     assertUntouched();
 
-    // Verify orphan delivery row is still intact after all 8 refused Doctor entry points.
     expect(countOrphanDeliveries(stateDbPath)).toBe(1);
   });
 });
@@ -224,8 +215,6 @@ it("refuses CLI doctor --fix and diagnostic doctor with HOLD before pre-dispatch
     const stateDbPath = database.path;
     await closeOpenClawStateDatabaseAsync();
 
-    // Seed a malformed-but-recoverable openclaw.json (non-JSON prefix before valid JSON)
-    // included in the staged historical replacement plan.
     const rawConfig = `openclaw setup notice\n${JSON.stringify({ ...createDoctorConfig(state), plugins: { enabled: false } }, null, 2)}\n`;
     fs.writeFileSync(state.configPath, rawConfig, "utf8");
 
@@ -247,7 +236,6 @@ it("refuses CLI doctor --fix and diagnostic doctor with HOLD before pre-dispatch
     const stateFamilyBefore = snapshotFamily(stateDbPath);
     const planBefore = fs.readFileSync(planPath);
 
-    // Public CLI `openclaw doctor --fix --non-interactive` pre-dispatch engine selection MUST refuse with HOLD before config recovery.
     await expect(
       prepareCliDatabaseEngine(["node", "openclaw", "doctor", "--fix", "--non-interactive"]),
     ).rejects.toThrow(/HOLD:.*2026\.11\.10/u);
@@ -255,7 +243,6 @@ it("refuses CLI doctor --fix and diagnostic doctor with HOLD before pre-dispatch
     expect(snapshotFamily(stateDbPath)).toEqual(stateFamilyBefore);
     expect(fs.readFileSync(planPath)).toEqual(planBefore);
 
-    // Diagnostic CLI `openclaw doctor --non-interactive` MUST also surface HOLD (not unresolved-config advice).
     await expect(
       prepareCliDatabaseEngine(["node", "openclaw", "doctor", "--non-interactive"]),
     ).rejects.toThrow(/HOLD:.*2026\.11\.10/u);

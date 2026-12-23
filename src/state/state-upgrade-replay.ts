@@ -1,5 +1,3 @@
-// Fenced refusal for historical copy-and-swap plans written by shipped releases.
-// New upgrades never create a work tree or a plan.
 import fs from "node:fs";
 import path from "node:path";
 import { resolveStateDir } from "../config/paths.js";
@@ -144,7 +142,6 @@ export function inspectPendingHistoricalUpgradePlanHold(stateDir: string): strin
   return `HOLD: Historical interrupted copy-and-swap state upgrade plan(s) found (${described}). In-product live database replacement is disabled for this pilot; activation stays stopped with all cached handles untouched and all plan/recovery files preserved. Stop and inhibit relaunch of ALL state-directory users and follow ${MANUAL_OFFLINE_RECOVERY_DOC}.`;
 }
 
-/** Shared admission choke point: refuse if the selected state root holds a historical upgrade plan or cannot be inspected. */
 export function assertNoPendingHistoricalUpgradePlanHold(
   env: NodeJS.ProcessEnv = process.env,
 ): void {
@@ -156,7 +153,6 @@ export function assertNoPendingHistoricalUpgradePlanHold(
   }
 }
 
-/** Refuse prior historical copy-and-swap plans before config guards or SQL-based owner inspection. */
 export async function replayInterruptedStateUpgrade(
   _env: NodeJS.ProcessEnv,
   stateDir: string,

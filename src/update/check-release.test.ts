@@ -276,7 +276,6 @@ it("refuses prepareUpdate, inspectUpdateAdmission, and updateMigrateCommand with
   const stateBefore = await fs.readFile(stateDb);
   const planBefore = await fs.readFile(planPath);
 
-  // 1. prepareUpdate refuses before acquiring lock, staging, ledger writes, or current() plugin dispatch.
   await expect(
     prepareUpdate({
       runId: "c3-hold-run",
@@ -287,7 +286,6 @@ it("refuses prepareUpdate, inspectUpdateAdmission, and updateMigrateCommand with
     }),
   ).rejects.toThrow(/HOLD:.*2026\.11\.10/u);
 
-  // 2. openclaw update admit --context (updateAdmitCommand) refuses with named HOLD instead of verdict "admit".
   const prevStateDir = process.env.OPENCLAW_STATE_DIR;
   const prevConfigPath = process.env.OPENCLAW_CONFIG_PATH;
   const prevExitCode = process.exitCode;
@@ -345,7 +343,6 @@ it("refuses prepareUpdate, inspectUpdateAdmission, and updateMigrateCommand with
       ]),
     });
 
-    // 3. openclaw update migrate --backup-root refuses before creating any backup or receipt.
     const backupRoot = path.join(root, "migrate-backup");
     await expect(updateMigrateCommand(backupRoot)).rejects.toThrow(/HOLD:.*2026\.11\.10/u);
     await expect(fs.stat(backupRoot)).rejects.toMatchObject({ code: "ENOENT" });
@@ -398,7 +395,6 @@ it("refuses runReleaseUpdateCli before saveChannel and runCampaignUpdate before 
   process.env.OPENCLAW_STATE_DIR = root;
   process.env.OPENCLAW_CONFIG_PATH = configPath;
   try {
-    // 1. runReleaseUpdateCli must refuse with HOLD BEFORE saveChannel writes update.channel to openclaw.json.
     await expect(
       runReleaseUpdateCli({
         runningRoot: root,
@@ -411,7 +407,6 @@ it("refuses runReleaseUpdateCli before saveChannel and runCampaignUpdate before 
     ).rejects.toThrow(/HOLD:.*2026\.11\.10/u);
     expect(await fs.readFile(configPath)).toEqual(configBefore);
 
-    // 2. runCampaignUpdate must refuse with HOLD BEFORE creating any update_runs row or invoking runAuto.
     const campaign = new UpdateCampaignController({
       now: () => Date.now(),
       schedule: () => ({ cancel: () => {} }),
@@ -509,7 +504,6 @@ it("refuses native update.run RPC with HOLD before readInstallStatus creates or 
     }
   }
 
-  // Must remain strictly read-only: no shared DB, WAL, or SHM created.
   await expect(fs.stat(stateDb)).rejects.toMatchObject({ code: "ENOENT" });
   await expect(fs.stat(`${stateDb}-wal`)).rejects.toMatchObject({ code: "ENOENT" });
   await expect(fs.stat(`${stateDb}-shm`)).rejects.toMatchObject({ code: "ENOENT" });
