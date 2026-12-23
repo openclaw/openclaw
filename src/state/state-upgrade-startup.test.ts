@@ -70,39 +70,49 @@ const startupPrimaryConfig: OpenClawConfig = {
   },
 };
 
-it("warns about ambiguous fetch providers using the prior shared-state version without rewriting an unstamped config", async () => {
-  await withOpenClawTestState({ label: "boot-ambiguous-fetch" }, async (state) => {
-    await state.writeConfig({ gateway: { mode: "local" } });
-    const database = openOpenClawStateDatabase({ env: state.env });
-    database.db
-      .prepare("UPDATE schema_meta SET app_version = ? WHERE meta_key = 'primary'")
-      .run("2026.12.1");
-    await closeOpenClawStateDatabaseAsync();
-    const input = JSON.stringify({ gateway: { mode: "local" } }, null, 2);
-    fs.writeFileSync(state.configPath, input);
-    vi.spyOn(webFetchProviders, "resolvePluginWebFetchProvidersAsync").mockResolvedValue(
-      ["first", "second"].map((id) =>
-        createWebFetchTestProvider({
-          id,
-          pluginId: id,
-          credentialPath: `plugins.entries.${id}.config.webFetch.apiKey`,
-          getConfiguredCredentialValue: () => "credential-fixture",
-        }),
-      ),
-    );
-    const warn = vi.fn();
-    await withUpgradeLock(state.env, async (lock) => {
-      const result = await lock.run(() =>
-        upgradeStateDirectory({ env: state.env, log: { info() {}, warn } }),
+it.each([{ providers: ["first"] }, { providers: ["first", "second"] }])(
+  "preserves or reports unstamped latest-stable fetch choices: $providers",
+  async ({ providers }) => {
+    await withOpenClawTestState({ label: "boot-ambiguous-fetch" }, async (state) => {
+      await state.writeConfig({ gateway: { mode: "local" } });
+      const database = openOpenClawStateDatabase({ env: state.env });
+      database.db
+        .prepare("UPDATE schema_meta SET app_version = ? WHERE meta_key = 'primary'")
+        .run("2026.12.18");
+      await closeOpenClawStateDatabaseAsync();
+      const input = JSON.stringify({ gateway: { mode: "local" } }, null, 2);
+      fs.writeFileSync(state.configPath, input);
+      vi.spyOn(webFetchProviders, "resolvePluginWebFetchProvidersAsync").mockResolvedValue(
+        providers.map((id) =>
+          createWebFetchTestProvider({
+            id,
+            pluginId: id,
+            credentialPath: `plugins.entries.${id}.config.webFetch.apiKey`,
+            getConfiguredCredentialValue: () => "credential-fixture",
+          }),
+        ),
       );
-      expect(result.status).not.toBe("refused");
+      const warn = vi.fn();
+      await withUpgradeLock(state.env, async (lock) => {
+        const result = await lock.run(() =>
+          upgradeStateDirectory({ env: state.env, log: { info() {}, warn } }),
+        );
+        expect(result.status).not.toBe("refused");
+      });
+      if (providers.length === 1) {
+        expect(JSON.parse(fs.readFileSync(state.configPath, "utf8"))).toMatchObject({
+          tools: { web: { fetch: { provider: "first" } } },
+          meta: { migrations: { webFetchProvider: true } },
+        });
+        return;
+      }
+      expect(warn).toHaveBeenCalledWith(
+        "config migration: Several fetch providers have credentials (first, second); the previous fallback was not saved. No provider was selected. To choose one, run one of: openclaw config set tools.web.fetch.provider first or openclaw config set tools.web.fetch.provider second.",
+      );
+      expect(fs.readFileSync(state.configPath, "utf8")).toBe(input);
     });
-    expect(warn).toHaveBeenCalledWith(
-      "config migration: Several fetch providers have credentials (first, second); the previous fallback was not saved. No provider was selected. To choose one, run one of: openclaw config set tools.web.fetch.provider first or openclaw config set tools.web.fetch.provider second.",
-    );
-    expect(fs.readFileSync(state.configPath, "utf8")).toBe(input);
-  });
-});
+  },
+);
 
 it("keeps unrelated legacy repair admissible without implicit-era evidence", async () => {
   await withOpenClawTestState({ label: "boot-primary-independent-repair" }, async (state) => {

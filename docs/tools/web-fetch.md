@@ -74,7 +74,7 @@ If you install the plugin from the CLI or add credentials in Settings, choose th
 - **Settings:** Open **Agents → Agent defaults → Tools → Web tools → Fetch** and enter the provider ID in **Web fetch provider**. The [search provider setting](/tools/web#search-settings) is separate.
 - **CLI:** Run `openclaw infer web providers` to list IDs, then `openclaw config set tools.web.fetch.provider <id>`. To use only the built-in fetcher, run `openclaw config unset tools.web.fetch.provider`.
 
-On upgrade, if an older installation relied on credentials to choose a fallback, a single eligible provider can be identified from its credential. The notice names it, and `openclaw doctor --fix` saves it once. Older releases did not persist a winner when several providers were ready; Doctor lists those choices without guessing. Doctor does not replace an explicit choice or restore a selection you later remove.
+On upgrade, Doctor recognizes an older installation from its config or, for an unstamped config, its existing shared-state writer version. If that installation relied on credentials to choose a fallback, a single eligible provider can be identified from its credential. The notice names it, and `openclaw doctor --fix` saves it once. Older releases did not persist a winner when several providers were ready; Doctor lists those choices without guessing. Doctor does not replace an explicit choice or restore a selection you later remove.
 
 ## Config
 

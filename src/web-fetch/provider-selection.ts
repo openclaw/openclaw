@@ -47,21 +47,27 @@ export function isWebFetchProviderConfigured(params: {
 
 const LAST_CREDENTIAL_ORDERED_FETCH_RELEASE = "2026.12.21-beta.1";
 
-export function shouldCheckLegacyWebFetchProvider(
-  config: OpenClawConfig | undefined,
-  stateAppVersion?: string,
-): boolean {
+export function isLegacyWebFetchRepairCandidate(config: OpenClawConfig | undefined): boolean {
   const fetch = config?.tools?.web?.fetch;
-  const version = config?.meta?.lastTouchedVersion ?? config?.wizard?.lastRunVersion;
   return Boolean(
     config &&
     !config.meta?.migrations?.webFetchProvider &&
     config.plugins?.enabled !== false &&
     fetch?.enabled !== false &&
-    fetch?.provider === undefined &&
-    (compareOpenClawVersions(version ?? stateAppVersion, LAST_CREDENTIAL_ORDERED_FETCH_RELEASE) ??
-      1) <= 0 &&
-    (version !== undefined || (compareOpenClawVersions(stateAppVersion, VERSION) ?? 0) < 0),
+    fetch?.provider === undefined,
+  );
+}
+
+export function shouldCheckLegacyWebFetchProvider(
+  config: OpenClawConfig | undefined,
+  stateAppVersion?: string | null,
+): boolean {
+  const configVersion = config?.meta?.lastTouchedVersion ?? config?.wizard?.lastRunVersion;
+  const writer = configVersion ?? stateAppVersion;
+  return (
+    isLegacyWebFetchRepairCandidate(config) &&
+    (compareOpenClawVersions(writer, LAST_CREDENTIAL_ORDERED_FETCH_RELEASE) ?? 1) <= 0 &&
+    (configVersion !== undefined || compareOpenClawVersions(writer, VERSION) !== 0)
   );
 }
 

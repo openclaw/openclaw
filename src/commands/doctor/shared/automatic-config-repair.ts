@@ -105,7 +105,7 @@ async function planConfigRepair(
     reportValidationFailure?: true;
     env?: NodeJS.ProcessEnv;
     preserveImplicitPrimary?: boolean;
-    stateAppVersion?: string;
+    stateAppVersion?: string | null;
   },
   additionalMigration?: { config: OpenClawConfig; changes: string[]; pendingStateMigration?: true },
 ): Promise<AutomaticConfigRepairPlan | null> {
@@ -263,7 +263,7 @@ export async function planAutomaticConfigRepair(
           pluginContracts: true,
           env,
           preserveImplicitPrimary,
-          stateAppVersion: startupStateAppVersion,
+          stateAppVersion: startupState ? (startupStateAppVersion ?? null) : undefined,
         },
         additionalMigration,
       ),

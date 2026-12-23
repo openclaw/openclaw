@@ -1,6 +1,7 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   describeAmbiguousLegacyFetchProviders,
+  isLegacyWebFetchRepairCandidate,
   listLegacyWebFetchProviderIds,
   shouldCheckLegacyWebFetchProvider,
 } from "../web-fetch/provider-selection.js";
@@ -8,12 +9,33 @@ import {
 export async function preserveLegacyWebFetchProvider(
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv,
-  stateAppVersion?: string,
+  stateAppVersion?: string | null,
 ): Promise<{ config: OpenClawConfig; changes: string[]; warnings?: string[] }> {
   const unchanged = { config, changes: [] };
   const web = config.tools?.web;
   const fetch = web?.fetch;
-  if (!shouldCheckLegacyWebFetchProvider(config, stateAppVersion)) {
+  if (!isLegacyWebFetchRepairCandidate(config)) {
+    return unchanged;
+  }
+  let priorWriter = stateAppVersion;
+  if (
+    priorWriter === undefined &&
+    config.meta?.lastTouchedVersion === undefined &&
+    config.wizard?.lastRunVersion === undefined
+  ) {
+    const [
+      { withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync },
+      { readStateSchemaVersionMetadata },
+    ] = await Promise.all([
+      import("../state/openclaw-state-db-readonly.js"),
+      import("../state/openclaw-state-db-schema-version.js"),
+    ]);
+    priorWriter = await withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync(
+      ({ db }) => readStateSchemaVersionMetadata(db)?.app_version,
+      { env },
+    );
+  }
+  if (!shouldCheckLegacyWebFetchProvider(config, priorWriter)) {
     return unchanged;
   }
   const { resolvePluginWebFetchProvidersAsync } =

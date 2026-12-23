@@ -9,7 +9,10 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { readPersistedInstalledPluginIndexInstallRecordsAsync } from "../plugins/installed-plugin-index-records.js";
 import { seedInstalledPluginIndex } from "../plugins/test-helpers/installed-plugin-index.js";
 import { stageBundledPluginSourceRoot } from "../plugins/test-helpers/vitest-plugin-host-graph.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import {
+  closeOpenClawStateDatabaseForTest,
+  openOpenClawStateDatabase,
+} from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { getFreePort } from "../test-utils/ports.js";
 import {
@@ -164,35 +167,45 @@ function voiceCallMigrationEnv() {
   };
 }
 
-it("preserves an environment-only legacy web fetch provider once across Doctor repairs", () =>
-  withMigrationHome(
-    async (home) => {
-      const { configPath } = await writeFixture(home, {
-        meta: { lastTouchedVersion: "2026.12.16" },
-        gateway: { mode: "local" },
-        tools: { web: { fetch: { maxChars: 4321 } } },
-      });
-      await withDoctorConfigMaintenance(() => runDoctor(configPath, true));
-      const repaired = await readConfigFileSnapshot();
-      expect(repaired.parsed).toMatchObject({
-        tools: { web: { fetch: { provider: "firecrawl", maxChars: 4321 } } },
-      });
-      expect(repaired.raw).not.toContain("fixture-fetch-key");
-      const optedOut = structuredClone(repaired.sourceConfig);
-      delete optedOut.tools?.web?.fetch?.provider;
-      await fs.writeFile(configPath, JSON.stringify(optedOut));
-      await withDoctorConfigMaintenance(() => runDoctor(configPath, true));
-      expect(
-        (await readConfigFileSnapshot()).sourceConfig.tools?.web?.fetch?.provider,
-      ).toBeUndefined();
-    },
-    {
-      OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
-      OPENCLAW_BUNDLED_PLUGINS_DIR: stageBundledPluginSourceRoot("firecrawl"),
-      OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1",
-      FIRECRAWL_API_KEY: "fixture-fetch-key",
-    },
-  ));
+it.each(["config", "shared state"])(
+  "preserves an environment-only legacy fetch provider across Doctor repairs (evidence: %s)",
+  (evidence) =>
+    withMigrationHome(
+      async (home) => {
+        const { configPath } = await writeFixture(home, {
+          ...(evidence === "config" ? { meta: { lastTouchedVersion: "2026.12.16" } } : {}),
+          gateway: { mode: "local" },
+          tools: { web: { fetch: { maxChars: 4321 } } },
+        });
+        await withDoctorConfigMaintenance(async () => {
+          if (evidence === "shared state") {
+            openOpenClawStateDatabase()
+              .db.prepare("UPDATE schema_meta SET app_version = ? WHERE meta_key = 'primary'")
+              .run("2026.12.18");
+          }
+          await runDoctor(configPath, true);
+        });
+        const repaired = await readConfigFileSnapshot();
+        expect(repaired.parsed).toMatchObject({
+          tools: { web: { fetch: { provider: "firecrawl", maxChars: 4321 } } },
+        });
+        expect(repaired.raw).not.toContain("fixture-fetch-key");
+        const optedOut = structuredClone(repaired.sourceConfig);
+        delete optedOut.tools?.web?.fetch?.provider;
+        await fs.writeFile(configPath, JSON.stringify(optedOut));
+        await withDoctorConfigMaintenance(() => runDoctor(configPath, true));
+        expect(
+          (await readConfigFileSnapshot()).sourceConfig.tools?.web?.fetch?.provider,
+        ).toBeUndefined();
+      },
+      {
+        OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
+        OPENCLAW_BUNDLED_PLUGINS_DIR: stageBundledPluginSourceRoot("firecrawl"),
+        OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1",
+        FIRECRAWL_API_KEY: "fixture-fetch-key",
+      },
+    ),
+);
 
 it.each([true, undefined])(
   "preserves Voice Call speakers with a blank destination template (repair=%s)",

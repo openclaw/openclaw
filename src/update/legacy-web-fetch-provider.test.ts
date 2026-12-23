@@ -104,7 +104,7 @@ describe("legacy credential-ordered fetch provider migration", () => {
   ] satisfies OpenClawConfig[])(
     "does not discover or select a provider for an ineligible config",
     async (config) => {
-      expect((await preserveLegacyWebFetchProvider(config, env)).config).toBe(config);
+      expect((await preserveLegacyWebFetchProvider(config, env, null)).config).toBe(config);
       expect(resolveProviders).not.toHaveBeenCalled();
     },
   );
@@ -113,7 +113,7 @@ describe("legacy credential-ordered fetch provider migration", () => {
     expect((await preserveLegacyWebFetchProvider({}, env, VERSION)).changes).toEqual([]);
     expect(resolveProviders).not.toHaveBeenCalled();
     expect(
-      (await preserveLegacyWebFetchProvider({}, env, "2026.12.1")).config.tools?.web?.fetch
+      (await preserveLegacyWebFetchProvider({}, env, "2026.12.18")).config.tools?.web?.fetch
         ?.provider,
     ).toBe("early");
   });
