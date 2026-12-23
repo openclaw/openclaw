@@ -43,7 +43,6 @@ export async function readUpdateConfigSnapshot(path: string): Promise<UpdateConf
   return { path, raw, hash: hashConfigRaw(raw) };
 }
 
-/** Keep the authored include graph with the root's existing rollback snapshot. */
 export async function captureUpdateConfigSnapshot(
   configPath: string,
   env: NodeJS.ProcessEnv,
@@ -58,10 +57,8 @@ export async function captureUpdateConfigSnapshot(
       configPath,
       env,
       observe: false,
-      // Capture authored files only; candidate Doctor owns state verification.
       pluginValidation: "core-only",
     }).readConfigFileSnapshotForWrite();
-    // Doctor can repair an unresolved include; incomplete preimages cannot authorize rollback.
     if (selected.snapshot.includeProvenance === undefined) {
       return { ...root, doctorOwned: false };
     }
@@ -123,7 +120,6 @@ export async function createUpdateConfigSnapshot(
   });
 }
 
-/** Read the activation-owned files under their captured path proofs before rollback. */
 export async function isUpdateConfigRollbackUnchanged(params: {
   files: readonly UpdateConfigFileSnapshot[];
   expectedHashes: ReadonlyMap<string, string>;
@@ -147,7 +143,6 @@ export async function isUpdateConfigRollbackUnchanged(params: {
       if (file.pathSnapshot) {
         assertConfigFileWritePathSnapshot(file.pathSnapshot, fsNode);
       }
-      // The cohort journal checks its authored leaves; whole-file hashes cover other files.
       if (params.cohortSettled || !params.cohortPaths.has(file.path)) {
         unchanged =
           (await readUpdateConfigSnapshot(file.path)).hash === params.expectedHashes.get(file.path);
@@ -165,7 +160,6 @@ export async function isUpdateConfigRollbackUnchanged(params: {
   }
   const legacy = params.legacySnapshot;
   if (unchanged && legacy?.includedPaths?.length) {
-    // Older handoffs carry only the root snapshot; keep their include refusal.
     const deps = normalizeConfigIoDeps({ env: { ...params.env } });
     const included = resolveConfigIncludesForRead(legacy.parsed, legacy.path, deps);
     unchanged = isDeepStrictEqual(

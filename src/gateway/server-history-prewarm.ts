@@ -17,7 +17,6 @@ export async function prewarmGatewaySessionHistory(
     isCancelled?: () => boolean;
   } = {},
 ): Promise<void> {
-  // Operator attach can also request this warmup independently of the startup scheduler.
   const shouldStop = () => options.isCancelled?.() || isMemoryPressureHigh();
   try {
     for (const agentId of listConfiguredSessionStoreAgentIds(config)) {

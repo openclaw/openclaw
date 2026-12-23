@@ -10,11 +10,6 @@ function sanitizeMarkdownDisplayText(text: string): string {
   return sanitizeTerminalControlsAndBinary(text) || "(no output)";
 }
 
-/**
- * Wrapper around pi-tui's Markdown component that adds OSC 8 terminal
- * hyperlinks to rendered output, making URLs clickable even when broken
- * across multiple lines by word wrapping.
- */
 export class HyperlinkMarkdown extends Markdown {
   private urls: ReadonlySet<string>;
   private cachedRender?: { width: number; lines: string[] };

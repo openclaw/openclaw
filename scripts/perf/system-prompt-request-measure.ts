@@ -1,21 +1,3 @@
-/**
- * Run on each revision, counterbalancing order, in separate processes:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/system-prompt-request-measure.ts
- *   --mode timing --sessions 65 --iterations 3000
- * Repeat with --mode allocation. Use --sessions 1 as the no-eviction control.
- * Add --boundary to include the provider plugin's cache-boundary transform.
- * Add --fresh for a new Agent per operation in concurrent batches of --sessions.
- * Add --requests 10 for a ten-request attempt with cache and relocation markers.
- * Add --chat to exercise Chat Completions relocation instead of Responses.
- * Fresh mode prebuilds prompt strings and checks exact instructions each request.
- * Each operation uses a real Agent, a 64-KiB marked prompt and 40 tools, building
- * Responses requests with a mock tool call between them. History resets between
- * operations; by default the Agent survives across Agent.prompt calls.
- * Fresh mode keeps only prompt strings and tool definitions between operations.
- * Setup/warmup are excluded. Allocation includes collected objects; CPU and GC
- * decisions use the untraced timing pass. This measures the owner path, not a
- * Gateway or network latency. No credentials or model requests are used.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -158,7 +140,6 @@ const expectedInstructions = values.fresh
   : [];
 function createAgent(index: number) {
   const streamFn = streamForPrompt(expectedInstructions[index % sessions]);
-  // Older revisions expose only the string operation used by the original plugin wrapper.
   const stripBoundary = values.boundary
     ? (promptBoundary.createSystemPromptCacheBoundaryStripper?.() ??
       ((context: Parameters<StreamFn>[1]) => ({

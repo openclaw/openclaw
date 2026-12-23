@@ -76,7 +76,6 @@ it("consumes human steering once after the same logical owner recovers its detac
     const oldBackend = getSessionControllerEntryForOperation(operation).attachment?.backend?.handle;
     expect(oldBackend).toBeDefined();
     operation.detachBackend(oldBackend!);
-    // Observe the real readiness call without replacing its result or authority.
     const readiness = vi.spyOn(controllerState, "waitForReplyOperationBackend");
     const followup = vi.fn(async () => {});
     const resultState: ReplyOperationRunState = {};
@@ -111,6 +110,7 @@ it("consumes human steering once after the same logical owner recovers its detac
       expect(recoveredQueue).toHaveBeenCalledOnce();
       expect(resultState.admission).toEqual({ status: "accepted", mode: "steer" });
       expect(run.controllerInput?.phase).toBe("consumed");
+      expect(run.controllerInput?.consumingTurnSettlement).toBe(operation.ownerSettlement);
       expect(followup).not.toHaveBeenCalled();
     } finally {
       readiness.mockRestore();
@@ -442,7 +442,6 @@ it.for([
             },
           }),
         );
-        // Explicit cross-requester steering retains its existing authorization checks.
         expect(injected).toEqual(sender === "alice" ? [run.prompt] : []);
         operation.complete();
         if (sender !== "alice") {

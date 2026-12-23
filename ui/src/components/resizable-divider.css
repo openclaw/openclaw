@@ -18,9 +18,6 @@ resizable-divider::before {
   right: -4px;
   bottom: 0;
 }
-/* The visible divider is a centered hairline, not the whole gutter:
-   filling the host paints a fat bar that stacks with neighboring pane
-   borders into a multi-line smear while dragging. */
 resizable-divider::after {
   --resize-handle-line-scale: 1;
   content: "";

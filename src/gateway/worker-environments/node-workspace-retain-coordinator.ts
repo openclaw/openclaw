@@ -4,7 +4,6 @@ import type { WorkerAdmissionHandshake } from "../../../packages/gateway-protoco
 import { NODE_WORKER_WORKSPACE_RETAIN_COMMAND } from "../../infra/node-commands.js";
 import {
   NODE_WORKER_BUNDLE_RETENTION_VERSION,
-  NODE_WORKER_BUNDLE_PREFETCH_VERSION,
   NODE_WORKER_BUNDLE_STATUS_VERSION,
 } from "../../infra/node-runner-inventory.js";
 import { runOutsideAsyncWorkScope } from "../../shared/async-work-scope.js";
@@ -34,16 +33,10 @@ const RETAIN_COMMAND_TIMEOUT_MS = 10 * 60_000;
 
 export type NodeWorkerBundleRetention = {
   currentBuild: () => Promise<
-    Readonly<Pick<WorkerAdmissionHandshake, "bundleHash" | "openclawVersion">> & {
-      readonly protocolFeatures?: readonly string[];
-    }
+    Readonly<Pick<WorkerAdmissionHandshake, "bundleHash" | "openclawVersion">>
   >;
+  /** Cloud nodes the Gateway installs its bundle on; a paired device runs its own install. */
   isEnvironmentOwnedNode: (nodeId: string) => boolean;
-  prefetch?: (
-    node: NodeWorkerSupervisorNodeProof,
-    signal: AbortSignal,
-    assertCurrent: () => void,
-  ) => Promise<void>;
 };
 
 type NodeWorkspaceRetainCoordinatorOptions = {
@@ -99,8 +92,6 @@ function snapshotEntriesForNode(
       facts?.assertCurrent();
       const placement = facts?.placement;
       const pending = facts?.pendingResult;
-      // The base is not a complete reachability set until reconciliation settles. Pending
-      // results preserve this protection across restarts, when node-local transfer pins are lost.
       const unsettled =
         !facts ||
         placement?.turnClaim ||
@@ -157,16 +148,6 @@ export function createNodeWorkspaceRetainCoordinator(
   let transport: NodeWorkerSupervisorTransport | undefined;
   let sequence = 0;
   const operations = new Map<string | undefined, Promise<void>>();
-  const prefetches = new Map<
-    string,
-    {
-      connId: string;
-      bundleHash: string;
-      controller: AbortController;
-      isCurrent: () => boolean;
-      pending?: Promise<void>;
-    }
-  >();
   let started = false;
   let stopped = false;
 
@@ -176,28 +157,23 @@ export function createNodeWorkspaceRetainCoordinator(
     preparedPlacements: Map<string, PreparedPlacement>,
     dispatch: { started: boolean },
   ): Promise<void> => {
-    // Environment-owned cloud nodes prepare under their enrollment/mode owner.
-    // Persistent hosts pin the current build before best-effort archive staging.
     const bundleRetention = options.bundleRetention;
     const bundleRetentionSupported =
       node.workerHost.bundleRetention === NODE_WORKER_BUNDLE_RETENTION_VERSION;
+    const environmentOwned = bundleRetention?.isEnvironmentOwnedNode(node.nodeId) === true;
     let bundlePreparationError: string | undefined;
     const currentBuild =
-      bundleRetentionSupported && bundleRetention
+      bundleRetentionSupported && bundleRetention && environmentOwned
         ? await bundleRetention.currentBuild().catch((error: unknown) => {
             bundlePreparationError = error instanceof Error ? error.message : String(error);
             return undefined;
           })
         : undefined;
-    const hostBuild =
-      bundleRetention && !bundleRetention.isEnvironmentOwnedNode(node.nodeId)
-        ? currentBuild
-        : undefined;
     const isCurrent = () =>
       !stopped &&
       transport === currentTransport &&
       currentTransport.isCurrent(node) &&
-      (!hostBuild || !bundleRetention?.isEnvironmentOwnedNode(node.nodeId));
+      (environmentOwned || !bundleRetention?.isEnvironmentOwnedNode(node.nodeId));
     const preparedManifestRefs = new Map<string, (() => readonly string[] | null) & Disposable>();
     try {
       if (stopped) {
@@ -232,16 +208,13 @@ export function createNodeWorkspaceRetainCoordinator(
         }
       })();
       const environments = options.environments.listForNode(node.nodeId);
-      // Provisioning and refresh install before recording receipts. Keep the current build until
-      // every live environment records it, so an acknowledged generation cannot prune it.
       const retainCurrentBuild =
         currentBuild &&
-        (hostBuild ||
-          environments.some(
-            (environment) =>
-              !isTerminalWorkerEnvironmentState(environment.state) &&
-              environment.bootstrapReceipt?.bundleHash !== currentBuild.bundleHash,
-          ));
+        environments.some(
+          (environment) =>
+            !isTerminalWorkerEnvironmentState(environment.state) &&
+            environment.bootstrapReceipt?.bundleHash !== currentBuild.bundleHash,
+        );
       const environmentIds = new Set(environments.map((environment) => environment.environmentId));
       const retainedBundleHashes = [
         ...new Set([
@@ -280,12 +253,10 @@ export function createNodeWorkspaceRetainCoordinator(
         Buffer.byteLength(JSON.stringify(retentionInput), "utf8") <=
           NODE_WORKER_RETAIN_REQUEST_MAX_BYTES;
       const bundleStatusTarget =
-        node.workerHost.bundleStatus === NODE_WORKER_BUNDLE_STATUS_VERSION
-          ? (hostBuild ?? bundleStatusTargetForNode(options, node.nodeId))
+        environmentOwned && node.workerHost.bundleStatus === NODE_WORKER_BUNDLE_STATUS_VERSION
+          ? bundleStatusTargetForNode(options, node.nodeId)
           : undefined;
       const previousBundleStatus = currentTransport.getBundleStatus?.(node.nodeId);
-      // Bundles are content-addressed. Tampering while the node runs is detected by
-      // the next node launch/install or explicit inspection, not every retention pass.
       const statusInput =
         bundleStatusTarget &&
         retainedBundleHashes.includes(bundleStatusTarget.bundleHash) &&
@@ -345,7 +316,6 @@ export function createNodeWorkspaceRetainCoordinator(
           timeoutMs: RETAIN_COMMAND_TIMEOUT_MS,
           signal: abortController.signal,
           isDispatchAuthorized,
-          // Placement changes cannot undo pruning already dispatched to this node.
           isCompletionAuthorized: isCurrent,
         });
         if (!isCurrent()) {
@@ -390,44 +360,6 @@ export function createNodeWorkspaceRetainCoordinator(
           } else if (input.bundleStatusHash) {
             currentTransport.acceptBundleStatus?.(node, undefined);
           }
-          const previous = prefetches.get(node.nodeId);
-          if (
-            retained.applied &&
-            hostBuild &&
-            input.bundleHashes?.includes(hostBuild.bundleHash) &&
-            node.workerHost.bundlePrefetch === NODE_WORKER_BUNDLE_PREFETCH_VERSION &&
-            bundleRetention?.prefetch &&
-            !previous?.pending &&
-            (previous?.connId !== node.connId || previous.bundleHash !== hostBuild.bundleHash)
-          ) {
-            const controller = new AbortController();
-            const entry: NonNullable<ReturnType<typeof prefetches.get>> = {
-              connId: node.connId,
-              bundleHash: hostBuild.bundleHash,
-              controller,
-              isCurrent,
-            };
-            prefetches.set(node.nodeId, entry);
-            const assertCurrent = () => {
-              controller.signal.throwIfAborted();
-              if (!isCurrent()) {
-                throw new Error("Node bundle prefetch owner is no longer current");
-              }
-            };
-            entry.pending = bundleRetention
-              .prefetch(node, controller.signal, assertCurrent)
-              .catch((error: unknown) => {
-                options.warn(
-                  `Node bundle prefetch failed (${node.nodeId}): ${error instanceof Error ? error.message : String(error)}`,
-                );
-              })
-              .finally(() => {
-                entry.pending = undefined;
-                if (controller.signal.aborted && !stopped) {
-                  void schedule(node.nodeId);
-                }
-              });
-          }
           return;
         }
       }
@@ -465,7 +397,6 @@ export function createNodeWorkspaceRetainCoordinator(
         await publishPreparedSnapshot(currentTransport, node, prepared, dispatch);
         return;
       } catch (error) {
-        // Retry one stale preparation, never an invoked or partially applied pruning pass.
         if (
           attempt > 0 ||
           dispatch.started ||
@@ -482,14 +413,6 @@ export function createNodeWorkspaceRetainCoordinator(
   };
 
   const schedule = (nodeId?: string): Promise<void> => {
-    for (const [id, entry] of prefetches) {
-      if (!entry.isCurrent()) {
-        entry.controller.abort();
-        if (!entry.pending) {
-          prefetches.delete(id);
-        }
-      }
-    }
     if (stopped) {
       return Promise.resolve();
     }
@@ -520,8 +443,6 @@ export function createNodeWorkspaceRetainCoordinator(
               await publishSnapshot(currentTransport, node);
             }
           } else {
-            // The all-node join reports completion; each reconnect has its own
-            // coalesced operation and never queues behind another node's maintenance.
             await Promise.all(nodes.map((node) => schedule(node.nodeId)));
           }
         } catch (error) {
@@ -561,14 +482,8 @@ export function createNodeWorkspaceRetainCoordinator(
       stopped = true;
       started = false;
       abortController.abort(new Error("node workspace retention stopped"));
-      for (const entry of prefetches.values()) {
-        entry.controller.abort();
-      }
       pendingNodes.clear();
       await Promise.all(operations.values());
-      await Promise.all(
-        [...prefetches.values()].flatMap((entry) => (entry.pending ? [entry.pending] : [])),
-      );
     },
   };
 }

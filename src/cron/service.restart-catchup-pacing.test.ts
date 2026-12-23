@@ -1,10 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
+import {
+  cronTestDeps,
+  cronTestInput,
+  cronTestJob,
+} from "./service.fixture-builders.test-support.js";
 import { CronService } from "./service.js";
 import { setupCronServiceSuite, writeCronStoreSnapshot } from "./service.test-harness.js";
 import type { CronServiceDeps } from "./service/state.js";
 import { loadCronStore } from "./store.js";
-import type { CronJob } from "./types.js";
+import type { CronJob, CronJobCreate } from "./types.js";
 
 const FIRST_RUN_AT = Date.parse("2026-09-06T12:00:00.000Z");
 const MINUTE = 60_000;
@@ -21,7 +25,70 @@ type RestartCase = {
   expectedNextAfterMs: number;
 };
 
+function restartService(storePath: string, overrides: Partial<CronServiceDeps>) {
+  return new CronService(
+    cronTestDeps({
+      storePath,
+      log: logger,
+      enqueueSessionEvent: undefined,
+      runSessionEvent: undefined,
+      ...overrides,
+    }),
+  );
+}
+
+function pacedReminder(name: string, expr: string, paced = true): CronJobCreate {
+  return cronTestInput({
+    name,
+    schedule: { kind: "cron", expr, tz: "UTC", staggerMs: 0 },
+    ...(paced ? { pacing: { min: "15m", max: "4h" } } : {}),
+    payload: { kind: "agentTurn", message: "Check the reminder" },
+    delivery: { mode: "none" },
+  });
+}
+
+function pacedServices(
+  storePath: string,
+  runIsolatedAgentJob: CronServiceDeps["runIsolatedAgentJob"],
+) {
+  const create = () => restartService(storePath, { runIsolatedAgentJob });
+  return { original: create(), restarted: create() };
+}
+
 describe("CronService restart catch-up with dynamic cadence", () => {
+  it("does not reuse a consumed paced deadline after reported writes", async () => {
+    const { storePath } = await makeStorePath();
+    const run = vi
+      .fn<CronServiceDeps["runIsolatedAgentJob"]>()
+      .mockResolvedValueOnce({ status: "ok", nextCheck: { delayMs: PACED_DELAY } })
+      .mockResolvedValue({
+        status: "error",
+        error: "provider overloaded",
+        hadPotentialSideEffects: true,
+      });
+    const { original, restarted } = pacedServices(storePath, run);
+    try {
+      await original.start();
+      const job = await original.add(pacedReminder("paced write", "0 12 * * *"));
+      vi.setSystemTime(FIRST_RUN_AT);
+      await original.run(job.id, "due");
+      expect((await original.readJob(job.id))?.state.pacedNextRunAtMs).toBe(
+        FIRST_RUN_AT + PACED_DELAY,
+      );
+      vi.setSystemTime(FIRST_RUN_AT + PACED_DELAY);
+      await original.run(job.id, "due");
+      expect((await original.readJob(job.id))?.state.nextRunAtMs).toBe(
+        FIRST_RUN_AT + 24 * 60 * MINUTE,
+      );
+      vi.setSystemTime(FIRST_RUN_AT + PACED_DELAY + MINUTE);
+      expect(await original.run(job.id, "due")).toMatchObject({ ok: true, ran: false });
+      expect(run).toHaveBeenCalledTimes(2);
+    } finally {
+      original.stop();
+      restarted.stop();
+    }
+  });
+
   it.each([
     "Session target preparation outlived its attempt: This agent run is no longer active. Start a new turn to retry.",
     "temporary timeout",
@@ -33,30 +100,10 @@ describe("CronService restart catch-up with dynamic cadence", () => {
       .mockResolvedValueOnce({ status: "error", error })
       .mockResolvedValueOnce({ status: "error", error })
       .mockResolvedValue({ status: "ok" });
-    const createService = () =>
-      new CronService({
-        scheduler: createTestGatewayScheduler(),
-        nowMs: () => Date.now(),
-        storePath,
-        cronEnabled: true,
-        log: logger,
-        enqueueSystemEvent: vi.fn(),
-        runIsolatedAgentJob,
-      });
-    const original = createService();
-    const restarted = createService();
+    const { original, restarted } = pacedServices(storePath, runIsolatedAgentJob);
     try {
       await original.start();
-      const job = await original.add({
-        name: "paced daily check",
-        enabled: true,
-        schedule: { kind: "cron", expr: "0 12 * * *", tz: "UTC", staggerMs: 0 },
-        pacing: { min: "15m", max: "4h" },
-        sessionTarget: "isolated",
-        wakeMode: "next-heartbeat",
-        payload: { kind: "agentTurn", message: "Check the reminder" },
-        delivery: { mode: "none" },
-      });
+      const job = await original.add(pacedReminder("paced daily check", "0 12 * * *"));
       vi.setSystemTime(FIRST_RUN_AT);
       await original.run(job.id, "due");
       vi.setSystemTime(FIRST_RUN_AT + PACED_DELAY);
@@ -112,31 +159,11 @@ describe("CronService restart catch-up with dynamic cadence", () => {
         ? { status: "ok", nextCheck: { delayMs: PACED_DELAY } }
         : { status: "error", error: "temporary timeout" },
     );
-    const createService = () =>
-      new CronService({
-        scheduler: createTestGatewayScheduler(),
-        nowMs: () => Date.now(),
-        storePath: store.storePath,
-        cronEnabled: true,
-        log: logger,
-        enqueueSystemEvent: vi.fn(),
-        runIsolatedAgentJob,
-      });
-    const original = createService();
-    const restarted = createService();
+    const { original, restarted } = pacedServices(store.storePath, runIsolatedAgentJob);
 
     try {
       await original.start();
-      const job = await original.add({
-        enabled: true,
-        name: "paced reminder",
-        schedule: { kind: "cron", expr: "* * * * *", tz: "UTC", staggerMs: 0 },
-        ...(scenario.paced ? { pacing: { min: "15m", max: "4h" } } : {}),
-        sessionTarget: "isolated",
-        wakeMode: "next-heartbeat",
-        payload: { kind: "agentTurn", message: "Check the reminder" },
-        delivery: { mode: "none" },
-      });
+      const job = await original.add(pacedReminder("paced reminder", "* * * * *", scenario.paced));
       expect(job.state.nextRunAtMs).toBe(FIRST_RUN_AT);
       vi.setSystemTime(FIRST_RUN_AT);
       await expect(original.run(job.id, "due")).resolves.toMatchObject({ ok: true, ran: true });
@@ -188,49 +215,25 @@ function dailyJob(
   state: CronJob["state"],
   schedule: CronJob["schedule"] = { kind: "cron", expr: "0 12 * * *", tz: "UTC" },
 ): CronJob {
-  return {
+  return cronTestJob({
     id,
-    name: id,
-    enabled: true,
     createdAtMs: Date.parse("2026-07-01T12:00:00.000Z"),
     updatedAtMs: Date.parse("2026-07-29T08:00:00.000Z"),
     schedule,
-    sessionTarget: "isolated",
-    wakeMode: "next-heartbeat",
     payload: { kind: "command", argv: ["echo", "FIRED"] },
     state,
-  };
-}
-function commandService(
-  storePath: string,
-  runCommandJob: CronServiceDeps["runCommandJob"],
-  nowMs = Date.now,
-) {
-  return new CronService({
-    scheduler: createTestGatewayScheduler(),
-    nowMs,
-    storePath,
-    cronEnabled: true,
-    log: logger,
-    enqueueSystemEvent: vi.fn(),
-    runIsolatedAgentJob: vi.fn(async () => ({ status: "ok" as const })),
-    runCommandJob,
   });
 }
-
 describe("CronService restart catch-up after a schedule change", () => {
   beforeEach(() => vi.setSystemTime(new Date("2026-07-28T07:18:00.000Z")));
   it("does not replay a cron slot that predates the new schedule", async () => {
-    // Real report: a daily 19:00 job edited to 21:00 at 10:18 fired
-    // immediately when the gateway restarted at 13:18. Yesterday's 21:00 slot
-    // never existed under the old schedule, so it is not a missed run.
     const store = await makeStorePath();
     const runCommandJob = vi.fn(async () => ({ status: "ok" as const, summary: "done" }));
     const jobId = "restart-pre-activation-slot";
-    const lastRunUnderOldSchedule = Date.parse("2026-07-27T16:00:00.000Z"); // 27 Jul 19:00 +03
-    const createService = () => commandService(store.storePath, runCommandJob);
+    const lastRunUnderOldSchedule = Date.parse("2026-07-27T16:00:00.000Z");
+    const createService = () => restartService(store.storePath, { runCommandJob, nowMs: Date.now });
 
-    vi.setSystemTime(new Date("2026-07-28T07:18:00.000Z")); // 10:18 Europe/Istanbul
+    vi.setSystemTime(new Date("2026-07-28T07:18:00.000Z"));
     await writeCronStoreSnapshot({
       storePath: store.storePath,
       jobs: [
@@ -238,7 +241,7 @@ describe("CronService restart catch-up after a schedule change", () => {
           ...dailyJob(
             jobId,
             {
-              nextRunAtMs: Date.parse("2026-07-28T16:00:00.000Z"), // 28 Jul 19:00 +03
+              nextRunAtMs: Date.parse("2026-07-28T16:00:00.000Z"),
               lastRunAtMs: lastRunUnderOldSchedule,
               lastStatus: "ok",
             },
@@ -269,10 +272,9 @@ describe("CronService restart catch-up after a schedule change", () => {
     } finally {
       editor.stop();
     }
-    // The edit itself is not a run; catch-up must stay quiet before the restart.
     expect(runCommandJob).not.toHaveBeenCalled();
 
-    vi.setSystemTime(new Date("2026-07-28T10:18:00.000Z")); // 13:18 Europe/Istanbul
+    vi.setSystemTime(new Date("2026-07-28T10:18:00.000Z"));
     const restarted = createService();
     try {
       await restarted.start();
@@ -305,11 +307,11 @@ describe("CronService restart catch-up after a schedule change", () => {
         }),
       ],
     });
-    const service = commandService(store.storePath, runCommandJob, () => now);
+    const service = restartService(store.storePath, { runCommandJob, nowMs: () => now });
     try {
       await service.start();
       expect(runCommandJob).toHaveBeenCalledTimes(1);
-      expect(service.getJob(id)?.state.lastRunAtMs).toBe(now);
+      await vi.waitFor(() => expect(service.getJob(id)?.state.lastRunAtMs).toBe(now));
     } finally {
       service.stop();
       await store.cleanup();

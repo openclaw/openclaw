@@ -11,17 +11,14 @@ import type { AgentModelEntryConfig } from "../../config/types.agent-defaults.js
 import { toErrorObject } from "../../infra/errors.js";
 import { readTranscriptMessages } from "../../sessions/user-turn-transcript.test-support.js";
 import { readModelFallbackNotice } from "../../shared/model-fallback-notice.js";
+import { restoreTimersAndMocks } from "../../test-utils/mock-cleanup.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../scheduled-occurrence.test-support.js";
-// Keep lazy runner imports outside the turn's timeout budget.
 import "./run-executor.runtime.js";
 import "./run-embedded.runtime.js";
 import { runCronIsolatedAgentTurn } from "./run.js";
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+afterEach(restoreTimersAndMocks);
 
 it("continues one cron user turn when the primary times out after provider dispatch", () =>
   withOpenClawTestState({ label: "cron-fallback-transcript" }, async (state) => {

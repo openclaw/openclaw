@@ -42,17 +42,20 @@ export async function walkMemoryWikiDirectory(
   return entries;
 }
 
+export async function listMemoryWikiPageFiles(rootDir: string, relativeDir: string) {
+  const entries = await walkMemoryWikiDirectory(rootDir, relativeDir);
+  return entries.filter(
+    (entry) =>
+      entry.kind === "file" &&
+      entry.relativePath.endsWith(".md") &&
+      path.basename(entry.relativePath) !== "index.md",
+  );
+}
+
 export async function listMemoryWikiPagePaths(
   rootDir: string,
   relativeDir: string,
 ): Promise<string[]> {
-  const entries = await walkMemoryWikiDirectory(rootDir, relativeDir);
-  return entries
-    .filter(
-      (entry) =>
-        entry.kind === "file" &&
-        entry.relativePath.endsWith(".md") &&
-        path.basename(entry.relativePath) !== "index.md",
-    )
-    .map((entry) => entry.relativePath.split(path.sep).join("/"));
+  const files = await listMemoryWikiPageFiles(rootDir, relativeDir);
+  return files.map((entry) => entry.relativePath.split(path.sep).join("/"));
 }

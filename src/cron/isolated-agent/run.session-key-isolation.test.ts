@@ -154,9 +154,6 @@ describe("runCronIsolatedAgentTurn isolated session identity", () => {
     "runs CLI cron with isolated identity (external hook=%s)",
     async (external) => {
       h.isCliProviderMock.mockReturnValue(true);
-      if (!external) {
-        h.getCliSessionBindingMock.mockReturnValue({ sessionId: "previous-cli-session" });
-      }
       const cronSession = makeSession(external ? {} : { sessionId: "isolated-cli-run-1" });
       if (!external) {
         h.resolveCronSessionMock.mockReturnValue(cronSession);

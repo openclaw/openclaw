@@ -1,8 +1,9 @@
 /* @vitest-environment jsdom */
 
 import { IDBDatabase, IDBFactory } from "fake-indexeddb";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { requestResult, transactionComplete } from "../../lib/chat/control-ui-database.runtime.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import {
   CHAT_SNAPSHOT_STORE_NAME,
   openSessionSnapshotDatabase,
@@ -16,10 +17,7 @@ beforeEach(() => {
   vi.stubGlobal("indexedDB", new IDBFactory());
 });
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ unstubGlobals: true });
 
 it.each(["scope", "session"] as const)(
   "reports an aborted %s clear while keeping single-session eviction best effort",

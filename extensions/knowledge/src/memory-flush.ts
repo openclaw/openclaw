@@ -23,7 +23,6 @@ const KNOWLEDGE_FLUSH_SYSTEM_PROMPT = [
   `Return ${SILENT_REPLY_TOKEN} when nothing new is worth saving.`,
 ].join(" ");
 
-/** Build the selected Knowledge provider's tool-based pre-compaction flush plan. */
 export function buildKnowledgeMemoryFlushPlan(): MemoryFlushPlan {
   return {
     prompt: KNOWLEDGE_FLUSH_PROMPT,

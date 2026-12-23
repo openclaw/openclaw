@@ -31,6 +31,7 @@ import {
   markReplyPayloadForSourceSuppressionDelivery,
   readAskUserQuestionId,
 } from "../reply-payload.js";
+import { buildTerminalAgentRunFailureReplyPayload } from "./agent-runner-failure-reply.js";
 import { takeCommandSessionMetadataChanges } from "./command-session-metadata.js";
 import { runWithDispatchAbortSignal } from "./dispatch-from-config.abort.js";
 import { createDispatchBlockReplyHandler } from "./dispatch-from-config.block-reply.js";
@@ -85,13 +86,11 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
     waitForPendingDirectBlockReplyDelivery,
     wrapProgressCallback,
   } = state;
-  // Bind at invocation so every public resolver consumes the request generation without widening its Plugin SDK contract.
   const preparedReplyResolver = bindPreparedReplyDispatchRuntime(
     params.configOverride ? undefined : state.preparedReplyDispatchRuntime,
     state.replyResolver,
   );
   const runPreparation = readReplySourcePreparationRetry(readReplySourceInput(params.replyOptions));
-  // Retry before raw resolver work settles so this same turn and FIFO source retain custody.
   const replyResolver: typeof preparedReplyResolver = runPreparation
     ? (...args) => runPreparation(() => preparedReplyResolver(...args))
     : preparedReplyResolver;
@@ -133,7 +132,6 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
         didDeliverVisiblePartialReply = true;
       }
     } catch (error) {
-      // Recovery must not replace the original resolver or cancellation outcome.
       logVerbose(
         `dispatch-from-config: deferred final text fallback failed: ${formatErrorMessage(error)}`,
       );
@@ -186,8 +184,6 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
                   isExplicitFollowupCommandTurn(ctx) &&
                   state.replyOperationRunState.admission?.status !== "accepted"
                 ) {
-                  // The synchronous start callback retains completion ownership; delivery
-                  // joins the existing progress lifecycle without waiting for the answer.
                   explicitFollowupStartNotice = Promise.resolve(
                     onBlockReply(
                       markReplyPayloadForSourceSuppressionDelivery({
@@ -207,6 +203,7 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
               sessionPromptSourceReplyDeliveryMode: state.sessionStableSourceReplyDeliveryMode,
               ...state.sourceReplyDeliveryRuntimeOptions,
               mediaNormalizationOwner: state.isInternalWebchatTurn ? "gateway" : undefined,
+              providerNoticeDeliveryChannel: state.deliveryChannel,
               onPendingContinuation: (settlement) => {
                 pendingContinuation = true;
                 pendingContinuationSettlement ??= settlement;
@@ -226,6 +223,7 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
                 params.replyOptions?.onRunVerbosityResolved?.(settings);
               },
               onObservedReplyDelivery: state.markObservedReplyDelivery,
+              onExecRequestOwnersCaptured: state.noteExecRequestOwners,
               typingPolicy: typing.typingPolicy,
               suppressTyping: typing.suppressTyping,
               onPartialReply: deferFinalTtsText
@@ -239,7 +237,6 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
                       ) {
                         return;
                       }
-                      // Previews bypass the dispatcher queue; settle earlier progress first.
                       await Promise.allSettled(pendingToolProgress);
                       if (state.deliverStandaloneCommentaryProgress) {
                         await flushPendingCommentaryProgress();
@@ -271,9 +268,7 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
               onAssistantMessageStart: wrapProgressCallback(
                 params.replyOptions?.onAssistantMessageStart,
               ),
-              onQueuedFollowupSettled: async (outcome) => {
-                // Retained block callbacks only enqueue; cleanup must join their
-                // delivery even when this dispatch has already returned.
+              onQueuedFollowupSettled: async (outcome, delivered) => {
                 try {
                   await flushBlockTtsText();
                   await waitForPendingDirectBlockReplyDelivery();
@@ -293,13 +288,12 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
                   }
                   throw error;
                 }
-                await params.replyOptions?.onQueuedFollowupSettled?.(outcome);
+                await params.replyOptions?.onQueuedFollowupSettled?.(outcome, delivered);
               },
               onBlockReplyQueued: wrapProgressCallback(params.replyOptions?.onBlockReplyQueued),
               onToolStart: wrapProgressCallback(params.replyOptions?.onToolStart, {
                 ...toolLifecycleOptions,
                 onForward: async () => {
-                  // Commentary precedes the tool that follows it.
                   await flushPendingCommentaryProgress();
                 },
               }),
@@ -336,7 +330,6 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
                     return;
                   }
                   markInboundDedupeReplayUnsafe();
-                  // Buffered commentary preceded this tool; land it before the summary.
                   await flushPendingCommentaryProgress();
                   const isFastModeAutoProgress = isFastModeAutoProgressPayload(payload);
                   const isForcedToolProgress =
@@ -483,6 +476,7 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
                 );
                 return pending;
               },
+              progressCardVisibleInChat: state.progressCardVisibleInChat,
               onPlanUpdate: async (payload) => {
                 if (isDispatchOperationAborted()) {
                   return;
@@ -526,13 +520,10 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
             },
             state.preparedReplyDispatchRuntime && !params.configOverride ? undefined : replyConfig,
           );
-          // Register before finalization can fail. Queue admission is not
-          // delivery: adapters may adopt until the dispatcher drains.
           for (const reply of Array.isArray(result) ? result : result ? [result] : []) {
             const continuation = getReplyPayloadMetadata(reply)?.progressContinuation;
             if (continuation) {
               if (isDispatchOperationAborted()) {
-                // The resolver may finish after its caller's abort race settled.
                 continuation.close();
               } else {
                 registerReplyDispatcherSettledTask(dispatcher, continuation.close);
@@ -554,32 +545,45 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
     await flushDeferredFinalText();
     const ownsFailure =
       getAgentRunTerminalOutcome() === "failed" || state.turnAdoptionState?.adopted === true;
-    const visibleReplyDelivered =
-      didDeliverVisiblePartialReply ||
-      state.getObservedReplyDelivery() ||
-      state.getDispatchReplyOperation()?.sourceReplyDelivered === true;
-    if ((!ownsFailure && !visibleReplyDelivered) || isDispatchOperationAborted()) {
+    const sourceReplyDelivered = state.getDispatchReplyOperation()?.sourceReplyDelivered === true;
+    const visibleReplyDelivered = state.getObservedReplyDelivery() || sourceReplyDelivered;
+    if (
+      (!ownsFailure && !didDeliverVisiblePartialReply && !visibleReplyDelivered) ||
+      isDispatchOperationAborted()
+    ) {
       throw error;
     }
-    // Gate collection, not just printing: diagnostic subscribers can export this cause.
+    const cause = truncateUtf16Safe(
+      formatErrorWithRedactor(error, { redact: redactToolPayloadText }),
+      2_048,
+    );
     if (isFileLogLevelEnabled("debug")) {
-      replyResolverError = truncateUtf16Safe(
-        formatErrorWithRedactor(error, { redact: redactToolPayloadText }),
-        2_048,
-      );
+      replyResolverError = cause;
     }
-    const runId = params.replyOptions?.runId;
     log.warn("reply resolver failed", {
-      ...(runId ? { runId: truncateUtf16Safe(redactToolPayloadText(runId), 128) } : {}),
+      runId: params.replyOptions?.runId,
+      error: { message: cause },
       visibleReplyDelivered,
       errorCategory: diagnosticErrorCategory(error),
       failureKind: diagnosticErrorFailureKind(error),
       httpStatus: diagnosticHttpStatusCode(error),
     });
-    failDispatchReplyOperation(error, { visibleReplyDelivered });
-    // A progress ACK is not an answer. Keep the normal delivery policy for unanswered turns.
-    return !visibleReplyDelivered &&
-      isRequiredReplyExpectation(state.replyOperationRunState.replyCompletion?.expectation) &&
+    if (sourceReplyDelivered) {
+      await state.markObservedReplyDelivery().catch((err: unknown) => {
+        logVerbose(`observed reply delivery callback failed: ${formatErrorMessage(err)}`);
+      });
+    }
+    failDispatchReplyOperation(error, "failed");
+    if (visibleReplyDelivered) {
+      return undefined;
+    }
+    if (didDeliverVisiblePartialReply) {
+      return buildTerminalAgentRunFailureReplyPayload({
+        replyExpectation: state.replyOperationRunState.replyCompletion?.expectation ?? "required",
+        visibleReplyDelivered: true,
+      });
+    }
+    return isRequiredReplyExpectation(state.replyOperationRunState.replyCompletion?.expectation) &&
       state.replyOperationRunState.replyCompletion?.outcome !== "blocked" &&
       !state.suppressDelivery
       ? { text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT, isError: true }
@@ -595,24 +599,23 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
     const finalDispatchAcquisition = resolvedCommandReply
       ? ({ status: "ready" } as const)
       : await state.ensureDispatchReplyOperation("dispatch");
-    if (finalDispatchAcquisition.status === "aborted") {
-      return { status: "complete" as const, result: state.finishReplyOperationAbortedDispatch() };
-    }
-    if (finalDispatchAcquisition.status === "busy") {
-      return {
-        status: "complete" as const,
-        result: state.finishReplyOperationBusyDispatch({
-          recordAgentDispatchCompleted: true,
-          ...(state.routeState.sessionMetadataChangesForResult
-            ? { sessionMetadataChanges: state.routeState.sessionMetadataChangesForResult }
-            : {}),
-        }),
-      };
+    if (finalDispatchAcquisition.status !== "ready") {
+      const result =
+        finalDispatchAcquisition.status === "aborted"
+          ? state.finishReplyOperationAbortedDispatch()
+          : state.finishReplyOperationBusyDispatch({
+              recordAgentDispatchCompleted: true,
+              ...(state.routeState.sessionMetadataChangesForResult
+                ? { sessionMetadataChanges: state.routeState.sessionMetadataChangesForResult }
+                : {}),
+            });
+      if (params.replyOptions?.internalEventExecution) {
+        result.sessionEventFinalDispatchRefusal = finalDispatchAcquisition.status;
+      }
+      return { status: "complete" as const, result };
     }
 
     if (state.ctx.AcpDispatchTailAfterReset === true) {
-      // Command handling prepared a trailing prompt after ACP in-place reset.
-      // Route that tail through ACP now (same turn) instead of embedded dispatch.
       state.ctx.AcpDispatchTailAfterReset = false;
       const tailDispatchResult = await runReplyDispatchHook(state, {
         shouldSendToolSummaries: state.shouldSendToolSummaries,
@@ -643,7 +646,6 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
       replyResolverError,
       rawLlmResponse,
     });
-    // Finalization now owns the exact settlement; earlier returns and throws release it here.
     pendingContinuationSettlement = undefined;
     return { status: "ready" as const, state: nextState };
   } finally {

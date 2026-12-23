@@ -49,7 +49,6 @@ def selected_run(products):
         document = read_plist(path)
         version = document.get("__xctestrun_metadata__", {}).get("FormatVersion", 1)
         require(version in (1, 2), "Unsupported generated test run format")
-        # Schemes without a test plan still generate v1's top-level target dictionaries.
         if version == 1:
             if isinstance(document.get("OpenClawTests"), dict):
                 candidates.append({
@@ -120,7 +119,6 @@ def verify_result(result, simulator):
                 "Restart repetitions used an unexpected configuration")
 
     def repetition_ids(repetitions):
-        # xcresult reports case counts separately; the selected case owns two direct execution records.
         require(len(repetitions) == 2 and all(node.get("nodeType") == "Repetition"
                 and node.get("result") == "Passed" and not node.get("children")
                 and isinstance(node.get("nodeIdentifier"), str) and node["nodeIdentifier"]
@@ -168,7 +166,6 @@ def main(simulator):
     destination = f"platform=iOS Simulator,id={simulator}"
     build = ["xcodebuild", "-project", "apps/ios/OpenClaw.xcodeproj", "-scheme", "OpenClaw",
              "-configuration", "Debug", "-destination", destination]
-    # CI carries this fact only after its build-for-testing succeeds. Standalone proof still builds.
     if os.environ.get("IOS_TEST_BUILD_PREPARED") != "true":
         run(build + ["-parallel-testing-enabled", "NO", "build-for-testing"])
     settings = json.loads(run(build + ["-showBuildSettings", "-json"], capture=True))
@@ -182,8 +179,6 @@ def main(simulator):
     results = Path("apps/ios/build/LifecycleTestResults")
     results.mkdir(parents=True, exist_ok=True)
 
-    # Keep __TESTROOT__ and the generated host/bundle paths unchanged. Simulator repetition
-    # relaunches the test process; the nonce receipt independently proves artifact and state continuity.
     run_file = products / "OpenClawAccessRestart.xctestrun"
     with run_file.open("wb") as handle:
         plistlib.dump(document, handle)
@@ -196,7 +191,6 @@ def main(simulator):
          "-only-testing:OpenClawTests/GatewayAccessRestartTests/testAcknowledgedSignOutSurvivesProcessRestart", "-resultBundlePath", str(result),
          "test-without-building"], env=environment)
     verify_result(result, simulator)
-    # Xcode may shut down this destination after testing; container inspection needs it booted.
     run(["xcrun", "simctl", "bootstatus", simulator, "-b"], timeout=120)
 
     def container(kind):

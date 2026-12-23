@@ -16,7 +16,6 @@ function setTheme(theme: string) {
   Object.assign(document.documentElement.dataset, { theme, themeMode: theme });
 }
 
-// Zero-sized inline boxes expose the line's baseline without relying on font metrics.
 function baselineMarker(): HTMLSpanElement {
   const marker = document.createElement("span");
   marker.style.cssText =

@@ -14,7 +14,11 @@ import {
   readAgentRunTerminalOutcome,
 } from "../../channels/turn/agent-run-terminal-outcome.js";
 import { setVerbose } from "../../global-state.js";
-import { onDiagnosticEvent, type DiagnosticEventPayload } from "../../infra/diagnostic-events.js";
+import {
+  onInternalDiagnosticEvent,
+  waitForDiagnosticEventsDrained,
+  type DiagnosticEventPayload,
+} from "../../infra/diagnostic-events.js";
 import { applyLoggingConfig, flushLogger, resetLogger } from "../../logging/logger.js";
 import {
   createReplyOperation,
@@ -22,9 +26,11 @@ import {
 } from "../../sessions/session-controller.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import { testing as controllerTesting } from "../../sessions/session-controller.test-support.js";
+import { exactToolGrant, projectToolGrant } from "../../shared/tool-grant.js";
 import { withReplyDispatcher } from "../dispatch-dispatcher.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
+import { handleReplyAgentRunError } from "./agent-runner-core.js";
 import { buildKnownAgentRunFailureReplyPayload } from "./agent-runner-failure-reply.js";
 import {
   createDispatcher,
@@ -116,6 +122,7 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     DiagnosticEventPayload,
     { type: "message.processed" | "message.dispatch.completed" }
   >[];
+  let warningEvents: DiagnosticEventPayload[];
   let unsubscribe: () => void;
   let file: string;
   async function resolverWarnings() {
@@ -136,7 +143,11 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
       consoleLevel: "silent",
     });
     failureEvents = [];
-    unsubscribe = onDiagnosticEvent((event) => {
+    warningEvents = [];
+    unsubscribe = onInternalDiagnosticEvent((event) => {
+      if (event.type === "log.record" && event.message === "reply resolver failed") {
+        warningEvents.push(event);
+      }
       if (event.type === "message.processed" || event.type === "message.dispatch.completed") {
         failureEvents.push(event);
       }
@@ -209,6 +220,7 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
       ...logging,
       redactPatterns: ["private-start-.*?-private-end"],
     });
+    const runId = `trace/${"z".repeat(150)}`;
     const secret = "sk-ant-abcdefghijklmnopqrstuvwxyz";
     const customSecret = `private-start-${"x".repeat(2_500)}-private-end`;
     const resolverError = new Error(
@@ -234,7 +246,7 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     const dispatchParams = createVisibleDispatchParams(replyResolver, {
       cfg: { diagnostics: { enabled: true } },
       replyOptions: {
-        runId: `trace/${secret}/${customSecret}/safe/${"z".repeat(150)}`,
+        runId,
         onPartialReply: vi.fn(async () => (detail ? true : undefined)),
       },
     });
@@ -242,7 +254,7 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     const result = await dispatchReplyFromConfig(dispatchParams);
     expect(textReads).toEqual(["", "partial telegram reply"]);
     expectFailure(replyOperation, resolverError);
-    expect(result.queuedFinal).toBe(false);
+    expect(result.queuedFinal).toBe(true);
     expect(readAgentRunTerminalOutcome(result)).toBe("failed");
     expect(failureEvents.map((event) => event.type).toSorted()).toEqual([
       "message.dispatch.completed",
@@ -261,13 +273,21 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
         expect(event.error?.isWellFormed()).toBe(true);
       }
     }
-    expect(dispatchParams.dispatcher.sendFinalReply).not.toHaveBeenCalled();
+    expect(dispatchParams.dispatcher.sendFinalReply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: "OpenClaw couldn’t finish this reply.",
+      }),
+    );
     const warnings = await resolverWarnings();
     expect(warnings).toHaveLength(1);
     const warning = expectDefined(warnings[0], "reply resolver warning");
-    const { runId } = JSON.parse(warning)["1"] as { runId: string };
-    expect(runId).toHaveLength(128);
-    expect(runId).toContain("/safe/");
+    await waitForDiagnosticEventsDrained();
+    expect(warningEvents).toHaveLength(1);
+    expect(JSON.stringify(warningEvents)).not.toContain("preserved-after-redaction");
+    expect(JSON.parse(warning)["1"]).toMatchObject({
+      runId,
+      error: { message: expect.stringContaining("preserved-after-redaction") },
+    });
     expect(warning).not.toContain(secret);
     expect(warning).not.toContain("x".repeat(64));
   });
@@ -281,6 +301,7 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
   ] as const)(
     "settles $delivery delivery in $mode (resolver failure=$fails)",
     async ({ delivery, mode, fails }) => {
+      const onObservedReplyDelivery = vi.fn();
       const params = createVisibleDispatchParams(
         async (_ctx, options) => {
           await options?.turnAdoptionLifecycle?.onAdopted();
@@ -290,7 +311,7 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
           }
           options?.onAgentRunTerminalOutcome?.("completed");
           if (fails) {
-            throw Object.assign(new Error("settlement timed out: private diagnostic fixture"), {
+            throw Object.assign(new Error("settlement timed out"), {
               code: "ETIMEDOUT",
             });
           }
@@ -299,6 +320,7 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
         {
           replyOptions: {
             ...adoptedOptions(),
+            onObservedReplyDelivery,
             sourceReplyDeliveryMode: mode,
           },
         },
@@ -309,13 +331,14 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
         expect(params.dispatcher.sendFinalReply).not.toHaveBeenCalled();
         if (fails) {
           expect(result.observedReplyDelivery).toBe(true);
+          expect(onObservedReplyDelivery).toHaveBeenCalledOnce();
         }
       } else {
         expect(params.dispatcher.sendFinalReply).toHaveBeenCalledExactlyOnceWith(
           fails
             ? expect.objectContaining({
                 isError: true,
-                text: expect.stringContaining("couldn't finish"),
+                text: "OpenClaw couldn’t finish this reply.",
               })
             : { text: "direct answer" },
         );
@@ -325,9 +348,42 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
       if (fails) {
         const warning = expectDefined(warnings[0], "reply resolver warning");
         expect(warning).toContain('"failureKind":"timeout"');
-        expect(warning).not.toContain("private diagnostic fixture");
+        expect(warning).toContain("settlement timed out");
         expect(JSON.parse(warning)["1"]).not.toHaveProperty("runId");
       }
+    },
+  );
+
+  it.each(["automatic", "message_tool_only"] as const)(
+    "logs a post-run failure without a second notice after a source reply (%s)",
+    async (mode) => {
+      const secret = "sk-ant-abcdefghijklmnopqrstuvwxyz";
+      const params = createVisibleDispatchParams(
+        async (sessionCtx, options) => {
+          const replyOperation = expectDefined(options?.replyOperation, "reply operation");
+          replyOperation.markSourceReplyDelivered();
+          if (mode === "message_tool_only") {
+            await options?.onObservedReplyDelivery?.();
+          }
+          return handleReplyAgentRunError(new Error(`post-run failure: ${secret}`), {
+            replyOperation,
+            sessionCtx,
+            userTurnAccepted: true,
+            resolveVisibleReplyDelivery: async () => false,
+            replyExpectation: "required",
+            resolvedVerboseLevel: "off",
+            returnWithQueuedFollowupDrain: (value) => value,
+          });
+        },
+        { replyOptions: { sourceReplyDeliveryMode: mode } },
+      );
+      const result = await dispatchReplyFromConfig(params);
+      expect.soft(params.dispatcher.sendFinalReply).not.toHaveBeenCalled();
+      expect.soft(readAgentRunTerminalOutcome(result)).toBe("failed");
+      const warnings = await resolverWarnings();
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain("post-run failure:");
+      expect(warnings[0]).not.toContain(secret);
     },
   );
 
@@ -342,6 +398,34 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
       resolverError,
     );
   });
+
+  it.each([
+    { allow: ["tts"], mode: "automatic", delivered: true },
+    { allow: ["message"], mode: "message_tool_only", delivered: false },
+  ] as const)(
+    "uses $mode for a device notification with an exact grant",
+    async ({ allow, mode, delivered }) => {
+      const replyResolver = vi.fn<ReplyResolver>(async () => ({ text: "Download complete" }));
+      const params = createVisibleDispatchParams(replyResolver, {
+        cfg: { messages: { visibleReplies: "message_tool" } },
+        replyOptions: projectToolGrant(exactToolGrant([...allow])),
+      });
+      params.ctx.InputProvenance = { kind: "internal_system", sourceTool: "device" };
+
+      await dispatchReplyFromConfig(params);
+
+      expect(params.dispatcher.sendFinalReply).toHaveBeenCalledTimes(delivered ? 1 : 0);
+      if (delivered) {
+        expect(params.dispatcher.sendFinalReply).toHaveBeenCalledWith(
+          expect.objectContaining({ text: "Download complete" }),
+        );
+      }
+      expect(replyResolver.mock.calls[0]?.[1]).toMatchObject({
+        sourceReplyDeliveryMode: mode,
+        sessionPromptSourceReplyDeliveryMode: "message_tool_only",
+      });
+    },
+  );
 
   it.each(["automatic", "message_tool_only"] as const)(
     "settles an unadopted terminal failure before the first visible reply (%s)",
@@ -598,19 +682,18 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     [undefined, true],
     [false, true],
     [true, false],
-    // A final message-tool answer reached the source before the watchdog fired.
     [true, false, true],
-    // A newer input steered in after that answer still needs one.
     [true, false, true, true],
   ] as const)(
     "sends the watchdog stall notice only as a last resort (continued=%s, notice=%s)",
     async (continued, notice, answered = false, steered = false) => {
       const resolverStarted = createDeferred();
       const continueStalledTurn = vi.fn(() => continued === true);
+      let replyRunState: ReturnType<typeof resolveReplyOperationRunState>;
       const dispatchParams = createVisibleDispatchParams(async (_ctx, options) => {
-        const runState = resolveReplyOperationRunState(options);
-        if (runState && continued !== undefined) {
-          runState.continueStalledTurn = continueStalledTurn;
+        replyRunState = resolveReplyOperationRunState(options);
+        if (replyRunState && continued !== undefined) {
+          replyRunState.continueStalledTurn = continueStalledTurn;
         }
         const operation = getSessionControllerOperation(sessionKey);
         if (!operation) {
@@ -641,6 +724,7 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
       expect(continueStalledTurn).toHaveBeenCalledTimes(
         continued !== undefined && (!answered || steered) ? 1 : 0,
       );
+      expect(replyRunState?.continueStalledTurn).toBeUndefined();
       if (notice) {
         expect(dispatchParams.dispatcher.sendFinalReply).toHaveBeenCalledWith({
           text: "⚠️ This turn was interrupted because it stopped making progress. Please try again.",
@@ -657,8 +741,6 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     sessionStoreMocks.currentEntry = { sessionId: "active-session", updatedAt: Date.now() };
     const runState: ReplyOperationRunState = {};
     const dispatchParams = createVisibleDispatchParams(async () => {
-      // The turn queues behind pending follow-up work; the owner settles before
-      // dispatch reacquires the now-idle session for final delivery.
       runState.admission = { status: "accepted", mode: "followup" };
       activeOperation.complete();
       return undefined;

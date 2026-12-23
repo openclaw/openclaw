@@ -40,7 +40,6 @@ export type ContextReportProps = {
 };
 type ContextReportSnapshot = ReturnType<ReturnType<typeof sessionContextReportsForGateway>["get"]>;
 
-/** Both presentations consume the same read owner; the callback retains its DOM across updates. */
 export function ChatContextReport(
   props: ContextReportProps & {
     children: (read: () => ContextReportSnapshot, refresh: () => Promise<void>) => Element;
@@ -78,16 +77,10 @@ export function ChatContextReport(
           retained = false;
           reports.unwatch(owner);
         });
-        const demand = createMemo(() => (props.presented !== false ? target() : undefined), {
-          equals: (previous, next) => previous?.used === next?.used,
-        });
+        const presented = () => props.presented !== false;
         const refresh = async () => {
           const outcome = await reports.refresh(target());
-          if (
-            retained &&
-            props.presented !== false &&
-            (outcome === "failed" || outcome === "offline")
-          ) {
+          if (retained && presented() && (outcome === "failed" || outcome === "offline")) {
             showToast({
               message: t(
                 outcome === "offline"
@@ -100,16 +93,10 @@ export function ChatContextReport(
         };
         return (
           <>
-            <Show when={demand()} keyed>
-              {(current) => {
-                onSettled(() => {
-                  reports.watch(owner, current);
-                  return () => {
-                    if (retained) {
-                      reports.watch(owner, current, false);
-                    }
-                  };
-                });
+            {}
+            <Show when={`${props.used} ${presented()}`} keyed>
+              {(_key) => {
+                onSettled(() => reports.watch(owner, target(), presented()));
                 return null;
               }}
             </Show>

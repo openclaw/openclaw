@@ -1,3 +1,4 @@
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { createMemo, For, Show } from "solid-js";
 import { analyzeConfigSchema } from "../../components/config-form.analyze.ts";
 import { ConfigNode } from "../../components/config-form.node.tsx";
@@ -39,10 +40,9 @@ function isSavingChannelConfig(channelId: string, props: ChannelsProps) {
   );
 }
 
-/** A changed field by the name its form row shows. */
 function channelConfigFieldLabel(props: ChannelsProps, path: Array<string | number>) {
   const keys = path.filter((segment): segment is string => typeof segment === "string");
-  const schema = props.config.configSchema as JsonSchema | null;
+  const schema = asNullableRecord(props.config.configSchema);
   return (
     localizedHintForPath(path, props.config.configUiHints)?.label ??
     resolveSchemaNode(schema, keys)?.title ??
@@ -50,12 +50,10 @@ function channelConfigFieldLabel(props: ChannelsProps, path: Array<string | numb
   );
 }
 
-/** Outside the form's scroll, so what happened to a save never depends on scrolling to it. */
 export function ChannelConfigFeedback(params: { channelId: string; props: ChannelsProps }) {
   const blockedSetup = () =>
     params.props.wizardHost.blockedByDirtyConfig() &&
     (params.props.config.configFormDirty || Object.keys(params.props.configEdits).length > 0);
-  // Only this channel's Save reports here; the shared config error can belong to another page.
   const feedback = () =>
     params.props.saveFeedback?.channelId === params.channelId ? params.props.saveFeedback : null;
   const conflict = () => {
@@ -73,7 +71,6 @@ export function ChannelConfigFeedback(params: { channelId: string; props: Channe
           : null;
   };
   const busy = () => isSavingChannelConfig(params.channelId, params.props);
-  // The settings save indicator's own "changed elsewhere" look: text and actions, no tinted box.
   return (
     <Show when={feedback() || blockedSetup()}>
       <div class="channels-detail__feedback" role="alert">
@@ -128,7 +125,6 @@ export function ChannelConfigFeedback(params: { channelId: string; props: Channe
   );
 }
 
-/** Leads the dialog's footer: a long form can't hide that an edit is waiting on Save. */
 export function ChannelConfigStatus(params: { channelId: string; props: ChannelsProps }) {
   const edits = () => params.props.configEdits[params.channelId];
   const saved = () => params.props.savedChannel === params.channelId;
@@ -141,13 +137,11 @@ export function ChannelConfigStatus(params: { channelId: string; props: Channels
   );
 }
 
-/** Discard and Save close the footer, only while there is something to decide. The form owns
-    Save through `form`: wrapping the dialog would make plugin views' own buttons submit it. */
 export function ChannelConfigActions(params: { channelId: string; props: ChannelsProps }) {
   const saving = () => isSavingChannelConfig(params.channelId, params.props);
   return (
     <Show when={params.props.configEdits[params.channelId]}>
-      {/* One unit, so a narrow footer wraps the decision together instead of splitting it. */}
+      {}
       <div class="channels-detail__decide">
         <button
           class="btn btn--sm"
@@ -183,7 +177,6 @@ export function ChannelConfig(params: { channelId: string; props: ChannelsProps 
       edits() ?? [],
     ),
   );
-  // A field the form already edits isn't worth repeating as text below it.
   const extraFields = () =>
     EXTRA_CHANNEL_FIELDS.filter((field) => field in value() && !node()?.properties?.[field]);
   const unsupported = createMemo(() => new Set(analysis().unsupportedPaths));
@@ -192,7 +185,6 @@ export function ChannelConfig(params: { channelId: string; props: ChannelsProps 
     params.props.mutationBusy?.config ||
     params.props.config.configSaving;
   const disabled = createMemo(() => saving() || params.props.config.configSchemaLoading);
-  // config.get sends channel config only to operator.admin; a form here would show defaults.
   return (
     <Show
       when={params.props.canAdmin}

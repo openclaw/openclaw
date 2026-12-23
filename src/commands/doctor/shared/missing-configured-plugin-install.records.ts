@@ -91,9 +91,7 @@ export function resolveSafeBrokenOfficialInstallRemovalPath(params: {
     if (installPathsEqual(resolvedInstallPath, expectedExtensionPath)) {
       return resolvedInstallPath;
     }
-  } catch {
-    // Ignore malformed plugin ids here; the installer will surface the real failure.
-  }
+  } catch {}
   const parsedNpmSpec = params.candidate.npmSpec
     ? parseRegistryNpmSpec(params.candidate.npmSpec)
     : null;
@@ -126,11 +124,10 @@ function recordMatchesBundledPackage(
   return Boolean(packageName && collectInstalledRecordPackageNames(record).has(packageName));
 }
 
-/** Share record-removal planning between read-only no-op admission and leased repair. */
 export function planBundledInstallRecordRepair(
   context: Pick<
     Awaited<ReturnType<typeof resolveConfiguredPluginInstallContext>>,
-    "records" | "bundledPluginsById" | "operatorManagedPluginIds"
+    "records" | "bundledPluginsById" | "operatorManagedPluginIds" | "deferInstallRepair"
   >,
 ) {
   const { records, bundledPluginsById, operatorManagedPluginIds } = context;
@@ -156,6 +153,9 @@ export function planBundledInstallRecordRepair(
         code: "source-bundled-plugin",
         message,
       });
+      continue;
+    }
+    if (context.deferInstallRepair) {
       continue;
     }
     if (nextRecords === records) {

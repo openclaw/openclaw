@@ -4,7 +4,6 @@ type LiteralTuple<Values extends readonly string[]> = {
   -readonly [Index in keyof Values]: TLiteral<Values[Index]>;
 };
 
-/** Preserve the protocol's ordered anyOf shape and TypeBox's tuple-based inference. */
 export function stringLiteralUnion<const Values extends readonly string[]>(
   values: Values,
 ): TUnion<LiteralTuple<Values>> {

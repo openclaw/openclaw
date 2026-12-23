@@ -48,7 +48,10 @@ const activeLabel = (panel: Locator) =>
   );
 type GatewayWindow = Window & { openclawControlUiE2eGateway?: ControlUiMockGateway };
 type Gateway = Awaited<ReturnType<typeof installMockGateway>>;
-type DesktopHost = HTMLElement & { desktopClientFactory: () => Pick<DesktopClient, "connect"> };
+type DesktopHost = HTMLElement & {
+  desktopClientFactory: () => Pick<DesktopClient, "connect">;
+  desktopClipboardChanged?: () => void;
+};
 const makeEnvironment = (id: string) => ({
   id,
   type: id === "gateway" ? "local" : id.startsWith("node:") ? "node" : "worker",
@@ -93,8 +96,12 @@ async function installDesktopClientFake(panel: Locator) {
         remote.style.cssText =
           "display:grid;place-items:center;width:100%;height:100%;color:#e8edf5;background:linear-gradient(145deg,#26364d,#111823);font:600 18px system-ui";
         options.target.replaceChildren(remote);
+        (element as DesktopHost).desktopClipboardChanged = options.onClipboardChange;
         options.onConnect?.();
         return {
+          get clipboardText() {
+            return options.viewOnly ? undefined : element.dataset.clipboardText;
+          },
           setPresented: () => true,
           disableInput() {
             element.dataset.viewOnly = "true";
@@ -257,7 +264,6 @@ suite.define(() => {
     async (initialState) => {
       await suite.withPage(desktopContextOptions, async ({ context, page }) => {
         const sessionKey = "agent:main:cloud-desktop";
-        // This test exercises an explicit manual open, not automatic discovery.
         await page.addInitScript(
           ({ key, sessionKey: scopedSessionKey }) => {
             localStorage.setItem(
@@ -342,7 +348,6 @@ suite.define(() => {
 
         const target = await gateway.waitForRequest("environments.status");
         expect(target.params).toEqual({ environmentId: sessionEnvironment.id });
-        // Paired-device headers resolve their display name once; Desktop still targets status directly.
         expect(await gateway.getRequests("environments.list")).toHaveLength(
           initialState === "offline" ? 1 : 0,
         );
@@ -376,7 +381,6 @@ suite.define(() => {
         await expect.poll(() => popout.getAttribute("href")).toBe(focusPath);
 
         const selectedDesktop = await remoteView(panel).elementHandle();
-        // Placement changes must not even briefly rewrite an explicit pop-out link.
         const hrefChanges = await popout.evaluateHandle((link) => {
           const previousHrefs: Array<string | null> = [];
           const observer = new MutationObserver((changes) => {
@@ -699,6 +703,11 @@ suite.define(() => {
         await sizing.waitFor();
         await page.setViewportSize({ width: 820, height: 1180 });
         await page.evaluate(() => document.fonts.ready);
+        await expect
+          .poll(() =>
+            panel.locator(".desktop-document").evaluate((document) => document.clientHeight),
+          )
+          .toBe(1180);
         const fit = await sizing.boundingBox();
         await sizing.selectOption("actual");
         const remaining = await sizing.evaluate((el: HTMLSelectElement) => {
@@ -909,95 +918,299 @@ suite.define(() => {
     });
   });
 
-  it("keeps all six touch controls reachable at 320px, phone, and desktop widths", async () => {
-    await suite.withPage(desktopContextOptions, async ({ page }) => {
-      const { gateway, panel } = await openDesktopDocument(page, "focus/desktop/source/gateway", {
-        desktopObserve: { sequence: [observe("view", false), observe("control", true)] },
-      });
-
-      await expectObserve(gateway, "gateway");
-      await expect.poll(() => panel.getAttribute("data-view-only")).toBe("true");
-      const touchActions = panel.locator(".desktop-touch-action, .desktop-sizing");
-      await expect.poll(() => touchActions.count()).toBe(6);
-      await expect.poll(() => button(panel, "Audio unavailable").isDisabled()).toBe(true);
-      await button(panel, "Open desktop in Picture-in-Picture").waitFor();
-      await button(panel, "Back").waitFor();
-
-      for (const width of [320, 390, 1280]) {
-        await page.setViewportSize({ width, height: 844 });
-        const actions = await touchActions.evaluateAll(
-          (elements, viewportWidth) =>
-            elements.map((element) => {
-              const rect = element.getBoundingClientRect();
-              const root = element.getRootNode() as ShadowRoot;
-              const icon = element.querySelector("svg")?.getBoundingClientRect();
-              const reachable = [
-                [rect.left + 2, rect.top + rect.height / 2],
-                [rect.right - 2, rect.top + rect.height / 2],
-                [rect.left + rect.width / 2, rect.top + 2],
-                [rect.left + rect.width / 2, rect.bottom - 2],
-                [rect.left + rect.width / 2, rect.top + rect.height / 2],
-              ].every(([x, y]) => element.contains(root.elementFromPoint(x!, y!)));
-              return {
-                label: element.getAttribute("aria-label"),
-                size: rect.width >= 44 && rect.height >= 44,
-                inset: rect.left >= 12 && rect.right <= viewportWidth - 12,
-                reachable,
-                iconContained:
-                  !icon ||
-                  (icon.left >= rect.left &&
-                    icon.right <= rect.right &&
-                    icon.top >= rect.top &&
-                    icon.bottom <= rect.bottom),
+  it.each([
+    { audio: false, locale: "en" },
+    { audio: true, locale: "en" },
+    { audio: true, locale: "de" },
+  ] as const)(
+    "keeps touch controls reachable outside the desktop in narrow and short viewports (audio=$audio, locale=$locale)",
+    async ({ audio, locale }) => {
+      await suite.withPage({ serviceWorkers: "block", hasTouch: true }, async ({ page }) => {
+        await page.addInitScript(
+          (selectedLocale) => localStorage.setItem("openclaw.i18n.locale", selectedLocale),
+          locale,
+        );
+        const labels =
+          locale === "de"
+            ? {
+                control: "Steuerung übernehmen",
+                keyboard: "Tastatur",
+                back: "Zurück",
+                audio: "Desktop-Audio einschalten",
+                audioUnavailable: "Audio nicht verfügbar",
+                pip: "Desktop im Bild-in-Bild-Modus öffnen",
+                copy: "Auf meinen Computer kopieren",
+                sizing: "Desktopgröße",
+              }
+            : {
+                control: "Take control",
+                keyboard: "Keyboard",
+                back: "Back",
+                audio: "Unmute desktop audio",
+                audioUnavailable: "Audio unavailable",
+                pip: "Open desktop in Picture-in-Picture",
+                copy: "Copy to my computer",
+                sizing: "Desktop size",
               };
-            }),
-          width,
-        );
-        for (const action of actions) {
-          expect(action, action.label ?? "touch control").toMatchObject({
-            size: true,
-            inset: true,
-            reachable: true,
-            iconContained: true,
-          });
+        if (audio) {
+          await page.routeWebSocket("**/desktop/audio?token=layout", () => {});
         }
-      }
-      await page.setViewportSize({ width: 320, height: 844 });
-      await panel.getByRole("combobox", { name: "Desktop size", exact: true }).focus();
-      await page.keyboard.press("Tab");
-      expect(await activeLabel(panel)).toBe("Back");
-      await page.keyboard.press("Shift+Tab");
-      await page.keyboard.press("Shift+Tab");
-      expect(await activeLabel(panel)).toBe("Take control");
-      await page.keyboard.press("Enter");
-      await expect.poll(async () => (await gateway.getRequests("desktop.observe")).length).toBe(2);
-      await expectObserve(gateway, "gateway", true, 1);
-      await expect.poll(() => panel.getAttribute("data-view-only")).toBe("false");
+        const observation = (token: string, control = false) => ({
+          ...observe(token, control),
+          ...(audio
+            ? {
+                audio: {
+                  wsPath: "/desktop/audio?token=layout",
+                  encoding: "pcm-s16le",
+                  sampleRate: 48000,
+                  channels: 2,
+                },
+              }
+            : {}),
+        });
+        const { gateway, panel } = await openDesktopDocument(page, "focus/desktop/source/gateway", {
+          desktopObserve: { sequence: [observation("view", false), observation("control", true)] },
+        });
 
-      const sizing = panel.getByRole("combobox", { name: "Desktop size", exact: true });
-      await sizing.selectOption("actual");
-      await expect.poll(() => panel.getAttribute("data-scale-viewport")).toBe("false");
+        await expectObserve(gateway, "gateway");
+        await expect.poll(() => panel.getAttribute("data-view-only")).toBe("true");
+        const touchActions = panel.locator(".desktop-touch-action, .desktop-sizing");
+        await expect.poll(() => touchActions.count()).toBe(6);
+        await expect
+          .poll(() =>
+            panel
+              .getByRole("button", {
+                name: audio ? labels.audio : labels.audioUnavailable,
+                exact: true,
+                includeHidden: true,
+              })
+              .isDisabled(),
+          )
+          .toBe(!audio);
+        if (audio) {
+          await expect.poll(() => button(panel, labels.pip).isEnabled()).toBe(true);
+        }
+        await button(panel, labels.back).waitFor();
 
-      await button(panel, "Keyboard").click();
-      expect(
-        await panel.evaluate((element) =>
-          (element.getRootNode() as Document | ShadowRoot).activeElement?.classList.contains(
-            "desktop-keyboard-input",
+        for (const [width, height] of [
+          [320, 844],
+          [390, 844],
+          [390, 300],
+          [320, 160],
+          [844, 200],
+          [1280, 844],
+        ] as const) {
+          await page.setViewportSize({ width, height });
+          const surface = await panel.locator(".desktop-surface").boundingBox();
+          const toolbar = await panel.locator(".desktop-touch-toolbar").boundingBox();
+          expect(surface, "desktop has layout space").not.toBeNull();
+          expect(toolbar, "touch controls have layout space").not.toBeNull();
+          expect(surface!.height).toBeGreaterThan(0);
+          expect(toolbar!.height, "touch controls reserve only one row").toBeLessThanOrEqual(55);
+          const controlLabel = panel.locator(
+            ".desktop-touch-action--control .desktop-touch-action__label",
+          );
+          expect(await controlLabel.isVisible(), "taking control has a visible label").toBe(true);
+          expect(await controlLabel.textContent()).toBe(labels.control);
+          const labelWidth = await controlLabel.evaluate((label) => ({
+            visible: label.clientWidth,
+            text: label.scrollWidth,
+          }));
+          if (locale === "en") {
+            expect(
+              labelWidth.text,
+              "the full Take control label stays readable",
+            ).toBeLessThanOrEqual(labelWidth.visible + 1);
+          }
+          if (locale === "de" && width === 320 && process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+            const stage = process.env.OPENCLAW_DESKTOP_PROOF_STAGE ?? "after";
+            const frame = await takeControlUiScreenshotFrame(
+              page,
+              panel.locator(".desktop-document"),
+              [remoteView(panel)],
+              {
+                animations: "disabled",
+              },
+            );
+            await writeFile(
+              path.join(suite.artifactDir, `${stage}-german-compact-${width}x${height}.png`),
+              frame.png,
+            );
+          }
+          for (const label of [
+            labels.control,
+            labels.keyboard,
+            labels.back,
+            ...(audio ? [labels.audio, labels.pip] : []),
+          ]) {
+            expect(await button(panel, label).isVisible(), `${label} remains available`).toBe(true);
+          }
+          expect(
+            surface!.y + surface!.height,
+            "controls must not obscure remote pixels",
+          ).toBeLessThanOrEqual(toolbar!.y);
+          const actions = await panel
+            .locator(".desktop-touch-action:visible, .desktop-sizing:visible")
+            .evaluateAll(
+              (elements, viewportWidth) =>
+                elements.map((element) => {
+                  const rect = element.getBoundingClientRect();
+                  const root = element.getRootNode() as ShadowRoot;
+                  const icon = element.querySelector("svg")?.getBoundingClientRect();
+                  const reachable = [
+                    [rect.left + 2, rect.top + rect.height / 2],
+                    [rect.right - 2, rect.top + rect.height / 2],
+                    [rect.left + rect.width / 2, rect.top + 2],
+                    [rect.left + rect.width / 2, rect.bottom - 2],
+                    [rect.left + rect.width / 2, rect.top + rect.height / 2],
+                  ].every(([x, y]) => element.contains(root.elementFromPoint(x!, y!)));
+                  return {
+                    label: element.getAttribute("aria-label"),
+                    bounds: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+                    size: rect.width >= 44 && rect.height >= 44,
+                    inset: rect.left >= 12 && rect.right <= viewportWidth - 12,
+                    reachable,
+                    iconContained:
+                      !icon ||
+                      (icon.width === 0 && icon.height === 0) ||
+                      (icon.left >= rect.left &&
+                        icon.right <= rect.right &&
+                        icon.top >= rect.top &&
+                        icon.bottom <= rect.bottom),
+                  };
+                }),
+              width,
+            );
+          if (locale === "de" && width === 320 && process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+            const stage = process.env.OPENCLAW_DESKTOP_PROOF_STAGE ?? "after";
+            await writeFile(
+              path.join(suite.artifactDir, `${stage}-german-compact-${width}x${height}.json`),
+              JSON.stringify({ width, height, actions, labelWidth }, null, 2),
+            );
+          }
+          for (const action of actions) {
+            expect(action, action.label ?? "touch control").toMatchObject({
+              size: true,
+              inset: true,
+              reachable: true,
+              iconContained: true,
+            });
+          }
+        }
+        await page.setViewportSize({ width: 320, height: 844 });
+        await panel.getByRole("combobox", { name: labels.sizing, exact: true }).focus();
+        await page.keyboard.press("Tab");
+        expect(await activeLabel(panel)).toBe(labels.back);
+        await page.keyboard.press("Shift+Tab");
+        await page.keyboard.press("Shift+Tab");
+        expect(await activeLabel(panel)).toBe(labels.control);
+        await page.keyboard.press("Enter");
+        await expect
+          .poll(async () => (await gateway.getRequests("desktop.observe")).length)
+          .toBe(2);
+        await expectObserve(gateway, "gateway", true, 1);
+        await expect.poll(() => panel.getAttribute("data-view-only")).toBe("false");
+        await panel.evaluate((element) => {
+          element.dataset.clipboardText = "Synthetic copied text";
+          (element as DesktopHost).desktopClipboardChanged?.();
+        });
+        const copy = button(panel, labels.copy);
+        await copy.waitFor();
+        for (const [width, height] of [
+          [320, 160],
+          [844, 200],
+        ] as const) {
+          await page.setViewportSize({ width, height });
+          const surface = await panel.locator(".desktop-surface").boundingBox();
+          const toolbar = await panel.locator(".desktop-touch-toolbar").boundingBox();
+          const copied = await copy.boundingBox();
+          expect(surface!.height).toBeGreaterThan(0);
+          expect(surface!.y + surface!.height).toBeLessThanOrEqual(toolbar!.y);
+          expect(copied!.height).toBeGreaterThanOrEqual(44);
+          expect(copied!.x).toBeGreaterThanOrEqual(12);
+          expect(copied!.x + copied!.width).toBeLessThanOrEqual(width - 12);
+          expect(copied!.y + copied!.height).toBeLessThanOrEqual(height);
+          expect(await button(panel, labels.back).isVisible()).toBe(true);
+        }
+        await page.setViewportSize({ width: 320, height: 844 });
+
+        const sizing = panel.getByRole("combobox", { name: labels.sizing, exact: true });
+        await sizing.selectOption("actual");
+        await expect.poll(() => panel.getAttribute("data-scale-viewport")).toBe("false");
+
+        await button(panel, labels.keyboard).click();
+        expect(
+          await panel.evaluate((element) =>
+            (element.getRootNode() as Document | ShadowRoot).activeElement?.classList.contains(
+              "desktop-keyboard-input",
+            ),
           ),
-        ),
-      ).toBe(true);
-      await page.keyboard.type("k");
-      await expect.poll(() => panel.getAttribute("data-last-keyboard-event")).toBe("keyup:k");
-      await panel.locator(".desktop-keyboard-input").evaluate((element) => {
-        const input = element as HTMLTextAreaElement;
-        input.value += "m";
-        input.dispatchEvent(
-          new InputEvent("input", { data: "m", inputType: "insertText", bubbles: true }),
-        );
+        ).toBe(true);
+        await page.keyboard.type("k");
+        await expect.poll(() => panel.getAttribute("data-last-keyboard-event")).toBe("keyup:k");
+        await panel.locator(".desktop-keyboard-input").evaluate((element) => {
+          const input = element as HTMLTextAreaElement;
+          input.value += "m";
+          input.dispatchEvent(
+            new InputEvent("input", { data: "m", inputType: "insertText", bubbles: true }),
+          );
+        });
+        await expect.poll(() => panel.getAttribute("data-last-keyboard-text")).toBe("m");
       });
-      await expect.poll(() => panel.getAttribute("data-last-keyboard-text")).toBe("m");
-    });
-  });
+    },
+  );
+
+  it.each([{ hasTouch: false }, { hasTouch: true }])(
+    "keeps desktop controls above a visual keyboard without resizing the layout viewport (touch=$hasTouch)",
+    async ({ hasTouch }) => {
+      await suite.withPage({ serviceWorkers: "block", hasTouch }, async ({ page }) => {
+        const { gateway, panel } = await openDesktopDocument(
+          page,
+          "focus/desktop/control/source/gateway",
+          {
+            desktopObserve: observe("control", true),
+          },
+        );
+        await expectObserve(gateway, "gateway", true);
+        await expect.poll(() => panel.getAttribute("data-view-only")).toBe("false");
+        expect(
+          await panel
+            .locator(".desktop-keyboard-input")
+            .evaluate((input) => Number.parseFloat(getComputedStyle(input).fontSize)),
+        ).toBeGreaterThanOrEqual(16);
+        await button(panel, "Keyboard").click();
+        // iOS keeps the landscape layout viewport behind its software keyboard.
+        // Resizing the browser alone does not exercise that visual viewport boundary.
+        await page.setViewportSize({ width: 844, height: 390 });
+        for (const offsetTop of [0, 24]) {
+          await page.evaluate((offset) => {
+            const viewport = window.visualViewport!;
+            for (const [key, value] of Object.entries({ height: 160, offsetTop: offset })) {
+              Object.defineProperty(viewport, key, { configurable: true, value });
+            }
+            viewport.dispatchEvent(new Event("resize"));
+            viewport.dispatchEvent(new Event("scroll"));
+          }, offsetTop);
+          await expect
+            .poll(async () => {
+              const toolbar = await panel.locator(".desktop-touch-toolbar").boundingBox();
+              const stage = await panel.locator(".desktop-stage").boundingBox();
+              return Boolean(
+                toolbar &&
+                stage &&
+                toolbar.y >= offsetTop &&
+                toolbar.y + toolbar.height <= offsetTop + 160 &&
+                stage.height > 0 &&
+                stage.y + stage.height <= toolbar.y,
+              );
+            })
+            .toBe(true);
+          expect(await activeLabel(panel)).toBe("Remote desktop keyboard input");
+        }
+        await expectRequests(gateway, { "desktop.observe": 1 });
+      });
+    },
+  );
 
   it("applies the optional control segment as the initial control request", async () => {
     for (const [route, expected] of [

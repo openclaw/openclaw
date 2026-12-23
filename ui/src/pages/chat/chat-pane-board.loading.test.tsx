@@ -67,7 +67,6 @@ function createGatewayBoardPane(sessionKey: string) {
       snapshot: { client, phase: "connected", hello: { features: { methods: ["board.get"] } } },
     },
   } as unknown as ApplicationContext;
-  // The board custom element must be connected before its loading state commits.
   const container = document.body.appendChild(document.createElement("div"));
   const mounted = mountBoardPanel(pane, openSlot({ columns: [] }, "dashboard"), container);
   const cleanup: Cleanup = {};

@@ -1,4 +1,3 @@
-// Exercise consent through the installed CLI, including its post-core child process.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -14,7 +13,6 @@ import { packFutureUpdateFixture } from "../update-first-hop-package-fixtures.mj
 import { settlePluginUpdate } from "./activation.mjs";
 import { observePostCoreCommand } from "./process-observer.mjs";
 
-// Without a core tarball, run only the plugin reinstall boundary against the supplied CLI.
 export async function runConsentScenario(entry, coreTarball, options = {}) {
   assert(entry, "expected CLI entry");
   const packageRoot = path.dirname(entry);
@@ -63,8 +61,6 @@ export async function runConsentScenario(entry, coreTarball, options = {}) {
   }
 
   async function cli(label, args, { allowFailure = false } = {}) {
-    // Full package replacement shares the 900s budget of the corrupt-plugin and
-    // channel-switch update lanes, rather than the ordinary 300s CLI budget.
     const tagIndex = args[0] === "update" ? args.indexOf("--tag") : -1;
     const updateTarball = tagIndex === -1 ? undefined : args[tagIndex + 1];
     const timeout = process.env.OPENCLAW_E2E_COMMAND_TIMEOUT || (updateTarball ? "900s" : "300s");
@@ -210,8 +206,6 @@ export async function runConsentScenario(entry, coreTarball, options = {}) {
     return { record, bytes };
   }
 
-  // Shipped extended-stable updaters refuse explicit --tag targets on their
-  // inferred channel, so a tag update first selects stable as an operator would.
   function tagUpdateChannelArgs() {
     const { version } = JSON.parse(fs.readFileSync(path.join(packageRoot, "package.json"), "utf8"));
     const parsed = parseReleaseVersion(version);
@@ -220,12 +214,11 @@ export async function runConsentScenario(entry, coreTarball, options = {}) {
       : [];
   }
 
-  // A consent-only plugin step carries one approval line and no repeated failure text.
   function assertConsentAdvice(pluginStep, message) {
     assert.deepEqual(
       pluginStep.failureFacts?.map((fact) => fact.message),
       [
-        `${pluginId} wants new permissions: run \`openclaw plugins update ${pluginId}\` to review and approve.`,
+        `${pluginId} wants new permissions. Stop the Gateway, run \`openclaw plugins update ${pluginId}\` to review and approve, then start the Gateway again, even if the update fails.`,
       ],
       message,
     );
@@ -233,7 +226,6 @@ export async function runConsentScenario(entry, coreTarball, options = {}) {
   }
 
   function assertConsentBlocked(command, result, expectedStatus) {
-    // A blocked plugin is an explicit warning, not a failed core update or repair.
     assert.equal(command.code, 0, `${command.output}\n${command.diagnostic}`);
     assert.equal(result.status, expectedStatus);
     assert.equal(result.reason, undefined);
@@ -444,7 +436,6 @@ export async function runConsentScenario(entry, coreTarball, options = {}) {
         assert.equal(pluginStep.status, "failed", pluginStep.detail);
         assertConsentAdvice(pluginStep, "boot maintenance must decline inherited consent");
         assert.deepEqual(await snapshot("boot-denied-preserved", 2), repaired);
-        // Boot maintenance is unattended; consent belongs to the explicit plugin command.
         await cli("plugins-update-accepted", [
           "plugins",
           "update",

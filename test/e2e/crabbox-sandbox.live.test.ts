@@ -1,8 +1,3 @@
-// Opt in with OPENCLAW_E2E_CRABBOX=1 and an authenticated fixed-ID provider.
-// OPENCLAW_E2E_CRABBOX_{PROVIDER,CLASS,BINARY} select the Crabbox installation.
-// OPENCLAW_E2E_CRABBOX_ARTIFACT_DIR must be outside runner-owned temporary storage.
-// Set OPENCLAW_E2E_CRABBOX_TOKEN_WAIT_MS above the provider's SSH token lifetime
-// to prove a retained handle refreshes access without reseeding remote edits.
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -145,12 +140,10 @@ describe.skipIf(!LIVE)("Crabbox registered sandbox backend (live)", () => {
           });
           return result.stdout;
         } catch {
-          // Provider diagnostics can contain credentials; retain only the action.
           throw new Error(`Live Crabbox ${args[0]} failed`);
         }
       }
       try {
-        // An inherited exact type overrides --class, so reject it before either warmup path.
         assertLiveCrabboxClassSizing(
           await crabbox(
             [
@@ -176,7 +169,6 @@ describe.skipIf(!LIVE)("Crabbox registered sandbox backend (live)", () => {
         expect((await readRegistry()).entries).toEqual([]);
         console.log(`Crabbox live: recovered pre-submission reservation ${pending.containerName}`);
 
-        // Settle both creators before cleanup even if one provisioning attempt fails.
         const creations = await Promise.allSettled([resolve("first"), resolve("second")]);
         const contexts = creations.map((creation) => {
           if (creation.status === "rejected") {
@@ -230,7 +222,6 @@ describe.skipIf(!LIVE)("Crabbox registered sandbox backend (live)", () => {
           );
         }
 
-        // Reopen the real database and plugin registration, not a simulated process restart.
         await stopGeneration();
         closeOpenClawStateDatabase();
         stopGeneration = registerGeneration();

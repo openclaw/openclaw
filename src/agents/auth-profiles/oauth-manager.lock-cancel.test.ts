@@ -3,13 +3,13 @@ import { withTestTimeout } from "../../../test/helpers/promise.js";
 import { drainFileLockStateForTest } from "../../infra/file-lock.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { createOAuthManager } from "./oauth-manager.js";
 import { mockOAuthProviderOperations } from "./oauth-native-provider.test-support.js";
 import * as profileLocks from "./oauth-profile-lock.js";
 import { ensureAuthProfileStoreWithoutExternalProfiles } from "./store-runtime.js";
 import type { OAuthCredential } from "./types.js";
 
-// Unlike the queue fixture, this test keeps the real file-lock owner.
 afterEach(() => vi.restoreAllMocks());
 
 it("cancels credential observation while the profile lock remains held", async () => {
@@ -37,19 +37,15 @@ it("cancels credential observation while the profile lock remains held", async (
         refreshCredential,
       });
       const manager = createOAuthManager();
-      const held = createDeferredCore();
-      const release = createDeferredCore();
+      const heldGate = createEnteredGate();
       const entering = createDeferredCore();
       const withLock = profileLocks.withOAuthProfileLock;
-      const holder = withLock({ provider: credential.provider, profileId }, async () => {
-        held.resolve();
-        await release.promise;
-      });
+      const holder = withLock({ provider: credential.provider, profileId }, heldGate.wait);
       const work: Promise<unknown>[] = [holder];
       const controller = new AbortController();
       const reason = new Error("credential caller cancelled before claim");
       try {
-        await Promise.race([held.promise, holder]);
+        await Promise.race([heldGate.entered, holder]);
         vi.spyOn(profileLocks, "withOAuthProfileLock").mockImplementation(
           async (key, operation, options) => {
             entering.resolve();
@@ -70,7 +66,7 @@ it("cancels credential observation while the profile lock remains held", async (
         await withTestTimeout(cancelled, 1_000, "caller remained blocked on the held OAuth lock");
         expect(refreshCredential).not.toHaveBeenCalled();
 
-        release.resolve();
+        heldGate.release();
         await holder;
         await drainFileLockStateForTest();
         expect(refreshCredential).not.toHaveBeenCalled();
@@ -83,7 +79,7 @@ it("cancels credential observation while the profile lock remains held", async (
         expect(refreshCredential).toHaveBeenCalledOnce();
       } finally {
         controller.abort(reason);
-        release.resolve();
+        heldGate.release();
         await Promise.allSettled(work);
         await drainFileLockStateForTest();
       }

@@ -26,7 +26,7 @@ it("rehashes an original edited in place with restored mtime after initial verif
   const original = moves.find((move) => move.kind === "transcript")!;
   const before = fs.statSync(original.archivePath, { bigint: true });
   const bytes = fs.readFileSync(original.archivePath);
-  bytes[0] = 0x78;
+  bytes[bytes.indexOf("original content")] = 0x78;
   await expect(
     retireSessionSqliteRecovery({
       env: store.env,

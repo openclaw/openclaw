@@ -100,7 +100,12 @@ export function registerGatewayStartupAdmissionTests(params: {
       maxPendingBytes: 8,
     });
     const originalPool = sessionStoreLane.pool;
-    sessionStoreLane.pool = { ...pool, canCloseNativeResources: () => false };
+    sessionStoreLane.pool = {
+      ...pool,
+      runDatabaseRead: (prepare, options) => pool.run(prepare, options),
+      hasActiveDatabaseReads: () => false,
+      canCloseNativeResources: () => false,
+    };
     const tracked: Promise<unknown>[] = [];
     const lifetime = new AbortController();
     const owner = await import("./session-restart-resume.js");
@@ -141,8 +146,21 @@ export function registerGatewayStartupAdmissionTests(params: {
     });
     const unlockStartupMethods = vi.fn();
     const onChannelsStarted = vi.fn();
+    const failedSpans: string[] = [];
     const startup = params.createParams({
       sidecarStartup: "defer",
+      startupTrace: {
+        mark: vi.fn(),
+        detail: vi.fn(),
+        measure: async (name, run) => {
+          try {
+            return await run();
+          } catch (error) {
+            failedSpans.push(name);
+            throw error;
+          }
+        },
+      },
       trackStartupWork: (run) => {
         const work = run(lifetime.signal);
         tracked.push(work);
@@ -158,6 +176,7 @@ export function registerGatewayStartupAdmissionTests(params: {
       await Promise.allSettled(tracked);
       expect(unlockStartupMethods).toHaveBeenCalledOnce();
       expect(onChannelsStarted).toHaveBeenCalledOnce();
+      expect(failedSpans).toEqual(["post-attach.restart-discovery"]);
       expect(startup.log.warn).toHaveBeenCalledWith(
         expect.stringMatching(
           new RegExp(
@@ -249,7 +268,6 @@ export function registerGatewayStartupAdmissionTests(params: {
         return null;
       });
       const sidecarsReady = vi.fn();
-      // Session resumption and the hook retain their own startup admission.
       if (stage === "session-resume") {
         pluginRegistry.typedHooks.length = 0;
         hookLoad.release();
@@ -298,10 +316,8 @@ export function registerGatewayStartupAdmissionTests(params: {
           expect(suspension?.commit()).toBe(true);
         }
         hookLoad.release();
-        // Dynamic imports can outlive a turn; close only after the real admission waiter parks.
         await admissionParked.promise;
         connectionWork.beginClose();
-        // Close retains admitted imports, but must retire parked admission without reopening it.
         await connectionWork.drain();
         expect(sidecarsReady).toHaveBeenCalledOnce();
         expect(gatewayStart).not.toHaveBeenCalled();

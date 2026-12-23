@@ -26,8 +26,11 @@ import {
   extractToolResultMediaArtifact,
   filterToolResultMediaUrls,
 } from "../embedded-agent-tool-media.js";
+import { isCronAddAction } from "../harness/tool-result-facts.js";
 import type { McpConnectAction } from "../mcp-connect-action.js";
+import { isOptionalTopLevelSettleWake } from "../reply-completion.js";
 import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
+import { isAutomationsToolName } from "../tools/automations-tool-name.js";
 import { closeCliLiveSession } from "./cli-live-session-registry.js";
 import { captureCliMcpStartup } from "./completion-mcp-startup.js";
 import {
@@ -59,13 +62,19 @@ type ActiveCliTool = Deadline.ActiveCliTool;
 type CliLoopbackCall = Deadline.CliLoopbackCall;
 
 export function createCliToolTracking(context: PreparedCliRunContext) {
-  // A retired attempt's callbacks never acquire the replacement process's capture.
   const { mcpClientGrantCapture } = context.preparedBackend;
+  const turnInputs = [
+    context.params.promptOrigin === "host" || context.params.trigger === "memory"
+      ? undefined
+      : context.params.userTurnTranscriptRecorder,
+  ];
   let gatewayCaptureKey: string | undefined;
   let bindStartup: ReturnType<typeof captureCliMcpStartup>;
   let yieldAcknowledgment: string | undefined;
   const turnInterrupt = createCliTurnInterruptRequest();
-  const yieldTurnEnd = createCliYieldTurnEnd(turnInterrupt);
+  const yieldTurnEnd = createCliYieldTurnEnd(turnInterrupt, {
+    isOptionalSettleWake: () => isOptionalTopLevelSettleWake(context.params),
+  });
   const shouldSuppressAssistantOutput = yieldTurnEnd.suppressesAssistantOutput;
   let didSendViaMessagingTool = false;
   let didDeliverSourceReplyViaMessageTool = false;
@@ -80,7 +89,6 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     const isLatest =
       (call !== undefined && latestStartedTool === call) ||
       (cliToolCallId !== undefined && latestStartedTool === cliToolCallId);
-    // A delayed CLI mirror of an observed loopback result is not new work.
     if (!isLatest && !alreadyObserved) {
       terminalSourceReply = undefined;
       latestStartedTool = undefined;
@@ -110,6 +118,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
   let toolTrustedLocalMedia = false;
   const acceptedSessionSpawns: AcceptedSessionSpawn[] = [];
   let latestMcpConnectAction: McpConnectAction | undefined;
+  let successfulCronAdds = 0;
   const markCliLoopbackCallsAmbiguous = (
     calls: CliLoopbackCall[],
     activeEntries = Array.from(activeCliTools.entries()).filter(
@@ -219,8 +228,6 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         return;
       }
     }
-    // An ambiguous group owns unbound captures too. Retire the whole group
-    // once its parsed tools finish so stale calls cannot poison later tools.
     for (const call of group) {
       removeCliLoopbackCall(call);
     }
@@ -247,7 +254,6 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
       progress,
     } = classified;
     didSendViaMessagingTool = true;
-    // Implicit source replies can settle without an argument-derived target.
     if (classified.sourceReplyDelivered) {
       sourceReplyDelivered = true;
     }
@@ -279,8 +285,6 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         if (messagingToolSourceReplyPayloads.length >= CLI_MESSAGING_EVIDENCE_MAX_CALLS) {
           messagingToolSourceReplyPayloads.shift();
         }
-        // Each internal source-reply send is a distinct delivery, even when
-        // two intentional sends have identical text or media.
         messagingToolSourceReplyPayloads.push({
           ...payload,
           ...(sourceReplyFinal !== undefined ? { sourceReplyFinal } : {}),
@@ -302,7 +306,9 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     if (gatewayCaptureKey) {
       throw new Error("CLI MCP capture key changed during an active attempt");
     }
-    mcpClientGrantCapture?.activate(captureKey, assertCurrent);
+    mcpClientGrantCapture?.activate(captureKey, assertCurrent, () =>
+      turnInputs.flatMap((recorder) => recorder?.getPersistedMessage?.() ?? []),
+    );
     gatewayCaptureKey = captureKey;
     const isPotentialDelivery = (toolName: string) =>
       isMessagingTool(stripOpenClawMcpToolPrefix(toolName));
@@ -326,8 +332,6 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         const retained = retainCliLoopbackCall(call);
         latestStartedTool = retained;
         const candidates = matchingActiveCliTools(call);
-        // Parallel same-name calls can reach the loopback out of stream order.
-        // Bind only a unique name+arguments match; ambiguity is safer than a wrong outcome.
         let matched =
           retained &&
           candidates.length === 1 &&
@@ -410,7 +414,10 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         } else if (candidates.length > 1) {
           markCliLoopbackCallsAmbiguous(candidates);
         }
-        if (call.toolName === "read" && call.outcome === "completed") {
+        if (
+          call.outcome === "completed" &&
+          (call.toolName === "read" || call.toolName === "skills_read")
+        ) {
           recordCliMcpSkillRead(context, call);
         }
         const acceptedSessionSpawn =
@@ -423,6 +430,13 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         ) {
           acceptedSessionSpawns.push(acceptedSessionSpawn);
           bindStartup?.(acceptedSessionSpawn);
+        }
+        if (
+          call.outcome === "completed" &&
+          isAutomationsToolName(toolName) &&
+          isCronAddAction(call.args)
+        ) {
+          successfulCronAdds += 1;
         }
         const candidate = candidates.length === 1 ? candidates[0] : undefined;
         const isLatestToolResult = observeToolResult(candidate, candidate?.boundToolCallId);
@@ -496,8 +510,6 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
       const oldestToolCallId = pendingMessagingCalls.keys().next().value;
       if (oldestToolCallId !== undefined) {
         pendingMessagingCalls.delete(oldestToolCallId);
-        // Once an unresolved send is evicted, its later result cannot be correlated.
-        // Fail closed so a failed turn cannot duplicate it.
         didSendViaMessagingTool = true;
       }
     }
@@ -530,7 +542,6 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         isLatestToolResult,
       });
     }
-    // A final current-source reply ends the turn, as on the embedded runner; running siblings do not.
     if (terminalSourceReply && isLatestToolResult) {
       if (!activeTool?.loopbackAmbiguous && !event.isError) {
         terminalSourceReply.nativeCheckpoint = event.nativeCheckpoint;
@@ -582,8 +593,6 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         return;
       }
       if (params.useManagedClaudeLiveSession) {
-        // The child still holds the process-env capture key. If drain cannot
-        // prove idle, kill it so a stale key cannot admit later sends.
         await closeCliLiveSession(context, "mcp-capture-rotation");
       }
       const internalStates = await Promise.all(
@@ -612,14 +621,10 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
   };
 
   const finalizeCapture = (finalizeParsedTools: () => void) => {
-    // Captured MCP calls may settle after the attempt returns. Drain first so
-    // finalization can use their trusted terminal outcomes.
     try {
       finalizeParsedTools();
     } finally {
       if (gatewayCaptureKey) {
-        // Fence this exact grant generation before clearing observers; otherwise
-        // a late request escapes accounting.
         try {
           mcpClientGrantCapture?.deactivate(gatewayCaptureKey);
         } finally {
@@ -656,21 +661,23 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     async waitForTurnInterrupt(this: void) {
       await turnInterrupt.wait();
     },
-    // The requested interrupt retains its own receipt. An uninterrupted backend
-    // may advance to a new assistant record even if that record has no UUID.
     onAssistantRecord() {
       if (terminalSourceReply?.nativeCheckpoint) {
         terminalSourceReply = { mirrorKey: terminalSourceReply.mirrorKey };
       }
     },
-    onInputSubmitted: () => yieldTurnEnd.beginInput(),
+    onInputSubmitted: (
+      recorder?: PreparedCliRunContext["params"]["userTurnTranscriptRecorder"],
+    ) => {
+      turnInputs.push(recorder);
+      yieldTurnEnd.beginInput();
+    },
     shouldSuppressAssistantOutput,
     getActiveLoopbackAskUserDeadline: askUserDeadlines.get,
     setOnActiveLoopbackAskUserDeadlineChange: askUserDeadlines.setOnChange,
     handleCliToolUseStart,
     handleCliToolResult,
     resolveCliLoopbackTerminalOutcome,
-    /** The loopback call behind a CLI tool result, when correlation is unambiguous. */
     resolveCliLoopbackCall(toolCallId: string): Deadline.CliLoopbackCall | undefined {
       const activeTool = activeCliTools.get(toolCallId);
       const call = activeTool?.loopbackCall;
@@ -684,7 +691,13 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
       return {
         ...output,
         ...(shouldSuppressAssistantOutput()
-          ? { text: "", rawText: "", rawFinalText: "", textParts: undefined }
+          ? {
+              text: "",
+              rawText: "",
+              rawFinalText: "",
+              textParts: undefined,
+              streamedTextParts: undefined,
+            }
           : {}),
         ...(yieldTurnEnd.yielded() ? { yielded: true as const } : {}),
         ...(yieldAcknowledgment ? { yieldAcknowledgment } : {}),
@@ -697,6 +710,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
           ? { acceptedSessionSpawns: current.acceptedSessionSpawns.slice() }
           : {}),
         ...(latestMcpConnectAction ? { latestMcpConnectAction } : {}),
+        ...(successfulCronAdds > 0 ? { successfulCronAdds } : {}),
       };
     },
     attachDeliveryEvidence(error: unknown) {

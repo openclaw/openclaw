@@ -108,7 +108,6 @@ export function syntheticImmutableGatewayObservation(
   return observation;
 }
 
-/** Physical pointer and SQLite fixture; only privileged ownership is projected. */
 export function createImmutableActivationLayout(parent: string) {
   const descriptor: ImmutableInstallDescriptor = {
     ...immutableLayout(parent, {

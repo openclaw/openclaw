@@ -63,7 +63,7 @@ it("retains the timeout streak through a cooldown probe until reset", () => {
   recordCircuitBreakerTimeout("probe");
   expect(isCircuitBreakerOpen("probe", 2, cooldownMs)).toBe(true);
 
-  vi.setSystemTime(0); // A wall-clock step back must not extend the elapsed cooldown.
+  vi.setSystemTime(0);
   vi.advanceTimersByTime(cooldownMs);
   expect(isCircuitBreakerOpen("probe", 2, cooldownMs)).toBe(false);
   recordCircuitBreakerTimeout("probe");

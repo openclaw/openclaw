@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi, type MockInstance } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import "../lib/toast-host.tsx";
 import { toSanitizedMarkdownHtml } from "./markdown.ts";
 import { installTitleTooltips } from "./tooltip-title.ts";
+import { tooltipSurface } from "./tooltip.test-support.ts";
 import "../styles/base.css";
 import "../styles/chat/text.css";
 
@@ -15,7 +16,6 @@ beforeEach(async () => {
     { fileLinks: true },
   )}</main><button id="outside">Outside</button></openclaw-tooltip-provider><openclaw-toast-host></openclaw-toast-host>`;
   dispose = installTitleTooltips(document);
-  // The browser retains pointer coordinates when each case replaces the file links.
   await page.getByRole("button", { name: "Outside", exact: true }).hover();
 });
 afterEach(() => {
@@ -33,9 +33,13 @@ async function focusFile() {
   await expect.element(copyButton()).toBeVisible();
 }
 const tooltipOwner = () => copyButton().element().closest("openclaw-tooltip")!;
+async function clickCopyPath(write: MockInstance<Clipboard["writeText"]>) {
+  await expect.poll(() => tooltipSurface(tooltipOwner())?.dataset.phase).toBe("open");
+  await copyButton().click();
+  expect(write).toHaveBeenCalledExactlyOnceWith(filePath);
+}
 const waitForReopen = (tooltip: HTMLElementTagNameMap["openclaw-tooltip"]) =>
   new Promise<void>((resolve) => {
-    // Closing content can still be visible; completion belongs to this owner.
     tooltip.addEventListener("overlay-after-show", () => resolve(), { once: true });
   });
 async function reopen(tooltip: HTMLElementTagNameMap["openclaw-tooltip"]) {
@@ -59,8 +63,7 @@ it("keeps the popup reachable and copies the exact path without opening the file
   await expect.element(copyButton()).toBeVisible();
   expect(card()?.textContent?.trim()).toBe(filePath);
   await copyButton().hover();
-  await copyButton().click();
-  expect(write).toHaveBeenCalledWith(filePath);
+  await clickCopyPath(write);
   copied.resolve();
   await expect.poll(() => card()?.querySelector('[role="status"]')?.textContent).toBe("Copied");
   expect(open).not.toHaveBeenCalled();
@@ -129,10 +132,10 @@ it.each(["Escape", "outside", "reopen"])(
   "cancels delayed clipboard fallback after %s dismissal",
   async (dismissal) => {
     const copied = Promise.withResolvers<void>();
-    vi.spyOn(navigator.clipboard, "writeText").mockReturnValue(copied.promise);
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockReturnValue(copied.promise);
     const fallback = vi.spyOn(document, "execCommand").mockReturnValue(true);
-    anchor().focus();
-    await copyButton().click();
+    await focusFile();
+    await clickCopyPath(write);
     const tooltip = tooltipOwner();
     await (dismissal === "outside" ? outsideButton().click() : userEvent.keyboard("{Escape}"));
     await expect.poll(card).toBeNull();
@@ -152,10 +155,10 @@ it.each(["path changes", "link is removed", "file switches"])(
   "retires copy controls and pending feedback when the %s",
   async (change) => {
     const copied = Promise.withResolvers<void>();
-    vi.spyOn(navigator.clipboard, "writeText").mockReturnValue(copied.promise);
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockReturnValue(copied.promise);
     const source = anchor();
     await focusFile();
-    await copyButton().click();
+    await clickCopyPath(write);
     if (change === "path changes") {
       source.dataset.filePath = "/workspace/replacement.ts";
     } else if (change === "link is removed") {

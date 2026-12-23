@@ -16,6 +16,7 @@ import {
   formatGatewayClientRequestErrorJson,
   formatGatewayTransportErrorJson,
   isGatewayCredentialsRequiredError,
+  isGatewayExplicitAuthRequiredError,
 } from "../gateway/call.js";
 import { isGatewaySecretRefUnavailableError } from "../gateway/credentials.js";
 import { resolveHealthAccountContext } from "../gateway/health/account-context.js";
@@ -59,6 +60,7 @@ export async function emitReachableGatewayAuthDiagnostic(params: {
   config: OpenClawConfig;
   runtime: RuntimeEnv;
   timeoutMs?: number;
+  url?: string;
   token?: string;
   password?: string;
   ignoreEnvUrlOverride?: boolean;
@@ -67,15 +69,18 @@ export async function emitReachableGatewayAuthDiagnostic(params: {
   signal?: AbortSignal;
 }): Promise<boolean> {
   const directRateLimit = gatewayConnectErrorWasRateLimited(params.error);
-  if (!directRateLimit && !isGatewayHealthAuthUnavailableError(params.error)) {
+  const url = params.url?.trim() || undefined;
+  const explicitAuth = Boolean(url && isGatewayExplicitAuthRequiredError(params.error));
+  if (!directRateLimit && !explicitAuth && !isGatewayHealthAuthUnavailableError(params.error)) {
     return false;
   }
   let rateLimited = directRateLimit;
   if (!directRateLimit) {
     try {
-      const details = await buildGatewayProbeConnectionDetails(params);
+      const details = await buildGatewayProbeConnectionDetails({ ...params, url });
       const probe = await probeGatewayStatus({
         url: details.url,
+        ...(url ? { urlOverride: url } : {}),
         token: params.token,
         password: params.password,
         tlsFingerprint: details.tlsFingerprint,
@@ -90,7 +95,6 @@ export async function emitReachableGatewayAuthDiagnostic(params: {
       }
       rateLimited = gatewayProbeResultWasRateLimited(probe);
     } catch (error) {
-      // Interrupted: the caller has nothing left to report.
       if (params.signal?.aborted) {
         return true;
       }
@@ -100,6 +104,10 @@ export async function emitReachableGatewayAuthDiagnostic(params: {
   const diagnostic = rateLimited
     ? buildRateLimitedHealthDiagnostic(directRateLimit ? params.error : undefined)
     : buildCredentialsRequiredHealthDiagnostic();
+  if (!rateLimited && explicitAuth) {
+    diagnostic.error.message +=
+      "\nFix: pass --token or --password, or remove --url to use the configured target.";
+  }
   if (params.json) {
     writeRuntimeJson(params.runtime, diagnostic);
   } else {
@@ -156,7 +164,6 @@ export async function healthCommand(
   runtime: RuntimeEnv,
 ) {
   const cfg = opts.config ?? (await readNonObservingHealthConfig());
-  // Always query the running gateway; do not open a direct Baileys socket here.
   let summary: HealthSummary;
   try {
     const remainingMs = await waitForGatewayDiagnostic({ ...opts, config: cfg }, runtime);
@@ -172,7 +179,10 @@ export async function healthCommand(
       async () =>
         await callGateway<HealthSummary>({
           method: "health",
-          params: opts.verbose ? { probe: true } : undefined,
+          params: {
+            includeSessionMaintenanceWarnings: true,
+            ...(opts.verbose ? { probe: true } : {}),
+          },
           timeoutMs: remainingMs,
           config: cfg,
           token: opts.token,
@@ -207,7 +217,12 @@ export async function healthCommand(
   }
   if (opts.json) {
     writeRuntimeJson(runtime, summary);
-  } else if (summary.ts === 0) {
+    return;
+  }
+  for (const warning of summary.sessionMaintenanceWarnings ?? []) {
+    runtime.log(`Session maintenance: ${warning}`);
+  }
+  if (summary.ts === 0) {
     runtime.log(info("Gateway health diagnostics are still pending."));
   } else {
     const debugEnabled = isDiagnosticFlagEnabled("health", cfg);
@@ -319,7 +334,6 @@ export async function healthCommand(
         logSelfId: plugin.status.logSelfId.bind(plugin.status),
       });
     }
-    // Local session publication follows every asynchronous account inspection.
     const resolvedAgents = collectLocalAgents
       ? await buildHealthAgentSummaries(cfg, localAgents)
       : agents;
@@ -413,7 +427,6 @@ export async function healthCommand(
       const label = agentId ? `Session store (${agentId})` : "Session store";
       runtime.log(info(`${label}: ${sessions.path} (${sessions.count} entries)`));
       for (const { key, age } of sessions.recent) {
-        // A remote Gateway owns these ages; the CLI clock may differ.
         runtime.log(
           `- ${key} (${age === null ? "no activity" : `${Math.round(age / 60000)}m ago`})`,
         );
@@ -422,11 +435,6 @@ export async function healthCommand(
   }
 }
 
-/**
- * Runs `healthCommand` inside a host flow (wizard/onboard/doctor). The command's
- * CLI-style `runtime.exit(1)` diagnostic paths surface as a thrown `ExitError`,
- * so the host reports the failure and keeps running instead of dying mid-flow.
- */
 export async function healthCommandNonExiting(
   opts: Parameters<typeof healthCommand>[0],
   runtime: RuntimeEnv,

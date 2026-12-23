@@ -133,8 +133,6 @@ const refreshChanges = { ...allChanges, poll: false };
 type GatewayRequests = Awaited<ReturnType<MockGatewayControls["getRequests"]>>;
 function reviewPatches(requests: GatewayRequests, ...sessionKeys: string[]) {
   const params = requests.map((request) => request.params);
-  // On desktop the visible session can discover its Environment once per checkout or run.
-  // Preserve duplicate summaries along with full patches and any unexpected requests.
   for (const sessionKey of sessionKeys.length ? sessionKeys : [allChanges.sessionKey]) {
     const summary = {
       agentId: "main",
@@ -309,23 +307,22 @@ suite.define(() => {
   });
 
   it("requests the default session diff once across subsequent pane renders", async () => {
-    const { page, gateway } = await openDiff(
-      {
-        "sessions.files.list": emptyWorkspace(),
-        "sessions.diff": SESSION_DIFF_RESPONSE,
-      },
-      { extraMethods: ["sessions.companion.state"] },
-    );
+    const { page, gateway } = await openDiff({
+      "sessions.files.list": emptyWorkspace(),
+      "sessions.diff": SESSION_DIFF_RESPONSE,
+    });
 
     await openChatSidePanelType(page, "Files");
     await openChatSidePanelType(page, "Review");
     await waitForSessionDiff(page);
     await expect.poll(() => reviewReads(gateway)).toEqual([allChanges]);
 
-    await openChatSidePanelType(page, "Side chat");
+    await openChatSidePanelType(page, "Files");
     await expect
-      .poll(() => page.locator(".tabstrip-tab__label").allTextContents())
-      .toContain("Side chat");
+      .poll(() =>
+        page.locator('.tabstrip-tab[aria-selected="true"] .tabstrip-tab__label').allTextContents(),
+      )
+      .toContain("Files");
     await nextPaint(page);
 
     expect(await reviewReads(gateway)).toEqual([allChanges]);
@@ -575,11 +572,9 @@ suite.define(() => {
     await text(modified, ".session-diff__filename").toBe("app.ts");
     await text(modified, ".session-diff__directory").toBe("src/");
     await modified.locator(".session-diff__file-toggle").click();
-    // Hunk starting at old line 30 renders a leading expandable gap marker.
     await firstRowText(".chat-diff__row--skip").toContain("29 unmodified lines");
     await firstRowText(".chat-diff__row--add").toContain("replacement line");
     await text(modified, ".chat-diff__row--add .tok-keyword").toBe("const");
-    // Highlighting can replace spans between Playwright's lookup and evaluation.
     await expect
       .poll(() =>
         modified.locator(".chat-diff__row--add .tok-keyword").evaluateAll(([token]) => {
@@ -644,19 +639,16 @@ suite.define(() => {
     await panel.getByRole("button", { name: "Change view options" }).click();
     await page.getByRole("menuitemradio", { name: "Unified", exact: true }).click();
     await expect.poll(() => modified.locator(".chat-diff").count()).toBe(1);
-    // View-only toggles reuse parsed patches after the expansion revalidations.
     expect(await reviewReads(gateway)).toEqual(expansions);
 
     await modified.locator(".session-diff__file-toggle").click();
     await expect.poll(() => modified.locator(".chat-diff").count()).toBe(0);
     await panel.getByRole("button", { name: "Refresh changes" }).click();
     await expect.poll(() => reviewReads(gateway)).toEqual([...expansions, refreshChanges]);
-    // Refresh keeps the current collapse state instead of expanding every file.
     await expect.poll(() => modified.locator(".chat-diff").count()).toBe(0);
     await modified.locator(".session-diff__file-toggle").click();
     await expect.poll(() => modified.locator(".chat-diff").count()).toBe(1);
 
-    // The native scope control owns both uncommitted and individual-commit navigation.
     const uncommitted = { ...allChanges, scope: "uncommitted" };
     await gateway.deferNext("sessions.diff", uncommitted, { exactParams: true });
     await scopeControl.click();
