@@ -1,8 +1,10 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   hasSessionProjectionAcceptedFinal,
   reduceSessionProjectionRunEvent,
 } from "../../packages/gateway-client/src/session-projection.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
+import { projectAssistantDisplayContent } from "../shared/assistant-display-content.js";
 import type { ChatLogOperations } from "./components/chat-log.js";
 import {
   extractTextFromMessage,
@@ -171,9 +173,14 @@ export function createEventHandlers(context: EventHandlerContext) {
       runCoordinator.deferHistoryRunEvent(evt);
       return;
     }
+    // The final repeats the whole run; its display content leaves out replies already saved.
+    const finalMessage = evt.state === "final" ? asOptionalRecord(evt.message) : undefined;
+    const projectedEvt = finalMessage
+      ? { ...evt, message: projectAssistantDisplayContent(finalMessage) }
+      : evt;
     const reducedRun = reduceSessionProjectionRunEvent(
       getTuiSessionProjection(state),
-      evt,
+      projectedEvt,
       readTuiSessionProjectionScope(state),
     );
     if (!reducedRun) {
@@ -210,9 +217,12 @@ export function createEventHandlers(context: EventHandlerContext) {
       }
       if (evt.state === "final") {
         const hasLateDisplayableFinal =
-          hasDisplayableTuiSessionFinal(evt, state.showThinking) &&
+          hasDisplayableTuiSessionFinal(
+            finalizedRunsWithDisplay.has(evt.runId) ? projectedEvt : evt,
+            state.showThinking,
+          ) &&
           (!finalizedRunsWithDisplay.has(evt.runId) ||
-            !hasSessionProjectionAcceptedFinal(previousProjectedRun, evt.message));
+            !hasSessionProjectionAcceptedFinal(previousProjectedRun, projectedEvt.message));
         if (!hasLateDisplayableFinal) {
           clearStaleStreamingIfNoTrackedRunRemains();
           return;
@@ -287,7 +297,14 @@ export function createEventHandlers(context: EventHandlerContext) {
           );
           displayedFinal = finalText !== "(no output)" || Boolean(isLocalRunId?.(evt.runId));
           if (displayedFinal) {
-            projectTuiSessionFinal(state, evt, finalText, hasStreamedText);
+            if (projectedEvt.message === evt.message) {
+              projectTuiSessionFinal(state, evt, finalText, hasStreamedText);
+            } else {
+              const unsavedText = extractTextFromMessage(projectedEvt.message, {
+                includeThinking: state.showThinking,
+              });
+              projectTuiSessionFinal(state, projectedEvt, unsavedText, false);
+            }
           }
           maybeRefreshHistoryForRun(evt.runId, {
             hasDisplayableFinal: displayedFinal,

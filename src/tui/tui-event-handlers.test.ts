@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, nextEventLoopTurn } from "../../test/helpers/promise.js";
 import * as failoverClassifier from "../agents/failover/classify-core.js";
+import { ChatLog } from "./components/chat-log.js";
 import { createTuiCommandHandlersHarness } from "./tui-command-handlers-test-support.js";
 import {
   createTuiEventHandlersHarness as createHarness,
@@ -8,6 +9,7 @@ import {
   type ChatEventOverrides,
 } from "./tui-event-handlers-test-support.js";
 import { expectUnused, expectCall, textMessage, clearMocks } from "./tui-handler-test-support.js";
+import { createTestSessionActions, makeTuiBackend } from "./tui-session-actions-test-support.js";
 import {
   readTuiSessionProjectionScope,
   reduceTuiSessionProjection,
@@ -1441,4 +1443,62 @@ describe("tui-event-handlers: streaming watchdog", () => {
     }
     expect(h.log.dismissPendingSystem).toHaveBeenCalledWith("run-old");
   });
+});
+
+const joinedReply = "First answer\n\nSecond answer";
+it.each([
+  { name: "only the first reply is saved", saved: 1, unsaved: "Second answer" },
+  { name: "both replies are saved", saved: 2, unsaved: "" },
+  { name: "no reply is saved yet", saved: 0, unsaved: undefined },
+])("shows each reply of a joined final once after a reload when $name", async (testCase) => {
+  const rows = ["First answer", "Second answer"].map((text, index) => ({
+    role: "assistant",
+    content: [{ type: "text", text }],
+    stopReason: "stop",
+    __openclaw: { id: `reply-${index}`, seq: index + 1, runId: "run-1" },
+  }));
+  let messages = rows.slice(0, testCase.saved);
+  const h = createHarness();
+  const chatLog = new ChatLog(40);
+  const { loadHistory } = createTestSessionActions({
+    state: h.state,
+    chatLog,
+    client: makeTuiBackend({
+      loadHistory: vi.fn(async () => ({
+        sessionId: "session-1",
+        sessionInfo: { key: "agent:main:main", sessionId: "session-1" },
+        messages,
+      })),
+    }),
+  });
+  const replies = () =>
+    chatLog
+      .render(120)
+      .join("\n")
+      .match(/(First|Second) answer/g);
+
+  h.text("run-1", joinedReply);
+  const final = {
+    state: "final" as const,
+    message: {
+      role: "assistant",
+      content: [{ type: "text", text: joinedReply }],
+      ...(testCase.unsaved === undefined
+        ? {}
+        : {
+            openclawDisplayContent: testCase.unsaved
+              ? [{ type: "text", text: testCase.unsaved }]
+              : [],
+          }),
+    },
+  };
+  h.chat("run-1", final);
+  h.chat("run-1", final);
+  // The live view still holds the whole stream, so it needs the whole final.
+  expect(h.log.finalizeAssistant).toHaveBeenCalledExactlyOnceWith(joinedReply, "run-1", []);
+  for (const reloadMessages of [messages, messages, rows]) {
+    messages = reloadMessages;
+    await loadHistory();
+    expect(replies()).toEqual(["First answer", "Second answer"]);
+  }
 });
