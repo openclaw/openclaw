@@ -14,6 +14,9 @@ who contributed, with links to the source changes.
 ### December 2026
 
 <CardGroup cols={2}>
+  <Card title="v2026.12.21" href="/releases/2026.12.21">
+    Ask about a recording, sign in on your agent’s browser tab, or check another computer without installing OpenClaw on it.
+  </Card>
   <Card title="v2026.12.17" href="/releases/2026.12.17">
     Patch fixes for interrupted chats, message delivery, updates and model settings.
   </Card>

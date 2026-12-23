@@ -138,8 +138,10 @@ The agent can show a sign-in card in chat for a tab in a Chromium browser on the
 host. Chrome MCP tabs do not support sign-in requests.
 
 1. Check the domain on the card.
-2. If the card has a form, enter your details and choose **Sign in**. They go directly to
-   the browser, not into chat, logs, or model context.
+2. If the card has a form, enter your details and choose **Sign in**. The Gateway processes
+   your details and sends them to the browser, not to the chat or model. Use a secure
+   connection to a Gateway you trust. If no extra step is needed, your agent can continue
+   in the same tab.
 3. If the site needs another step, choose **Open in browser** or **Sign in on the page
    instead**. Finish on the page, then choose **I'm done**. If you took control, choose
    **Release control** first.
