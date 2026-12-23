@@ -65,7 +65,7 @@ export function createMessageImagePresentation(props: MessageImageProps) {
   const display = useContext(ChatRowDisplayContext);
   let active = true;
   let loadedBlob: Blob | undefined;
-  let inbound: { source: string; controller: AbortController; url?: string } | undefined;
+  let inbound: { source: string; controller?: AbortController; url?: string } | undefined;
   let thumbnail: { blob: Blob; url: string; scope: string } | undefined;
   const displayKey = (image: ImageBlock) => chatImageDisplayKey(image, previewWidth);
   let currentImage: ImageBlock | undefined;
@@ -251,7 +251,15 @@ export function createMessageImagePresentation(props: MessageImageProps) {
           ),
         );
       } else if (image.url && !loadedElement) {
-        loadedElement = takeRetainedAssistantImage(image.url, options);
+        const retained = takeRetainedAssistantImage(image.url, options);
+        loadedElement = retained?.element;
+        if (retained?.thumbnail) {
+          loadedBlob = retained.thumbnail.blob;
+          inbound = {
+            source: retained.thumbnail.source,
+            url: URL.createObjectURL(loadedBlob),
+          };
+        }
         previewElement = loadedElement;
         admitted = Boolean(loadedElement);
       }
@@ -353,7 +361,7 @@ export function createMessageImagePresentation(props: MessageImageProps) {
   }
 
   function releaseInbound() {
-    inbound?.controller.abort();
+    inbound?.controller?.abort();
     if (inbound?.url) {
       URL.revokeObjectURL(inbound.url);
     }
@@ -545,7 +553,6 @@ export function createMessageImagePresentation(props: MessageImageProps) {
   onCleanup(() => {
     disconnect?.delete(retireHandoff);
     active = false;
-    releaseInbound();
     if (thumbnail) {
       URL.revokeObjectURL(thumbnail.url);
       thumbnail = undefined;
@@ -560,8 +567,12 @@ export function createMessageImagePresentation(props: MessageImageProps) {
         currentOptions,
         currentImage.fileName,
         previewWidth,
+        inbound?.url && loadedBlob && loadedElement.getAttribute("src") === inbound.url
+          ? { source: inbound.source, blob: loadedBlob }
+          : undefined,
       );
     }
+    releaseInbound();
     previewElement = undefined;
     stopObserving?.();
     stopObserving = undefined;

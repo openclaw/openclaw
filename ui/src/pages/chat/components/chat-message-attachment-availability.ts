@@ -406,6 +406,7 @@ export function retainAssistantImage(
   options: ImageRenderOptions = {},
   filename?: string,
   previewWidth: 480 | 960 | 1920 = 960,
+  thumbnail?: { source: string; blob: Blob },
 ) {
   const resource = readRetainedAssistantAttachment(source, options);
   const availability = resource?.value;
@@ -414,7 +415,7 @@ export function retainAssistantImage(
     availability?.status === "available" &&
     image.complete &&
     image.naturalWidth > 0 &&
-    image.getAttribute("src") ===
+    (thumbnail?.source ?? image.getAttribute("src")) ===
       buildAssistantAttachmentUrl(
         source,
         options.resourceBasePath,
@@ -425,7 +426,7 @@ export function retainAssistantImage(
         previewWidth,
       )
   ) {
-    resource.retainedImage = image;
+    resource.retainedImage = { element: image, thumbnail };
   }
 }
 
