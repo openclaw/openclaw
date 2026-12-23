@@ -95,6 +95,20 @@ describe("toSanitizedMarkdownHtml links", () => {
         "openclaw/openclaw</a>了解更多.",
       ],
       [
+        "**https://example.test/path重新解读**",
+        '<strong><a href="https://example.test/path" class="markdown-bare-url"',
+        "https://example.test/path</a>重新解读</strong>",
+      ],
+      [
+        "*" + repoUrl + "詳細はこちら*",
+        '<em><a href="' +
+          repoUrl +
+          '" class="markdown-bare-url markdown-github-link" title="' +
+          repoUrl +
+          '"',
+        "openclaw/openclaw</a>詳細はこちら</em>",
+      ],
+      [
         "//github.com/openclaw/openclaw了解更多",
         '<a href="//github.com/openclaw/openclaw"',
         "//github.com/openclaw/openclaw</a>了解更多",
@@ -200,17 +214,28 @@ describe("toSanitizedMarkdownHtml links", () => {
           "README.md",
         ],
         [repoUrl + "?q=第1章", repoUrl + "?q=%E7%AC%AC1%E7%AB%A0", "openclaw/openclaw"],
+        [
+          "https://example.test/path?q=/你好",
+          "https://example.test/path?q=/%E4%BD%A0%E5%A5%BD",
+          "https://example.test/path?q=/你好",
+        ],
         ["https://例子.测试", "https://xn--fsqu00a.xn--0zwm56d", "https://例子.测试"],
       ] as const;
       for (const renderer of [render, renderStreaming]) {
         for (const linkFavicons of [false, true]) {
-          const fragment = renderer(cases.map(([input]) => input).join(" "), { linkFavicons });
-          const links = Array.from(fragment.querySelectorAll("a"));
-          expect(links.map((link) => link.getAttribute("href"))).toEqual(
-            cases.map(([, href]) => href),
-          );
-          expect(links.map((link) => link.textContent)).toEqual(cases.map((entry) => entry[2]));
-          expect(fragment.textContent?.trim()).toBe(cases.map((entry) => entry[2]).join(" "));
+          for (const emphasis of ["", "**"]) {
+            const fragment = renderer(
+              cases.map(([input]) => emphasis + input + emphasis).join(" "),
+              { linkFavicons },
+            );
+            const links = Array.from(fragment.querySelectorAll("a"));
+            expect(links.map((link) => link.getAttribute("href"))).toEqual(
+              cases.map(([, href]) => href),
+            );
+            expect(links.map((link) => link.textContent)).toEqual(cases.map((entry) => entry[2]));
+            expect(fragment.textContent?.trim()).toBe(cases.map((entry) => entry[2]).join(" "));
+            expect(fragment.querySelectorAll("strong")).toHaveLength(emphasis ? cases.length : 0);
+          }
         }
       }
     });

@@ -239,11 +239,17 @@ export function createMarkdownParser(
   const normalizeLink = markdownParser.linkify.normalize.bind(markdownParser.linkify);
   markdownParser.linkify.normalize = (match) => {
     const raw = match.raw;
-    let end = raw.length;
+    let urlEnd = raw.length;
+    if (raw.startsWith("//", match.schema.length)) {
+      while (urlEnd > 0 && raw[urlEnd - 1] === "*") {
+        urlEnd--;
+      }
+    }
+    let end = urlEnd;
     while (end > 0 && CJK_CHARACTER_RE.test(raw[end - 1]!)) {
       end--;
     }
-    if (end > 0 && end < raw.length) {
+    if (end > 0 && end < urlEnd) {
       const fragment = raw.indexOf("#");
       const query = raw.indexOf("?");
       let start = raw.lastIndexOf("/") + 1;
@@ -260,7 +266,11 @@ export function createMarkdownParser(
       } else if (start === raw.indexOf("//") + 2) {
         start = Math.max(start, raw.lastIndexOf(".") + 1);
       }
-      if (end > start && raw[end - 1] !== "." && !CJK_CHARACTER_RE.test(raw.slice(start, end))) {
+      if (
+        end > start &&
+        !/[/.?#=&]/.test(raw[end - 1]!) &&
+        !CJK_CHARACTER_RE.test(raw.slice(start, end))
+      ) {
         match.lastIndex -= raw.length - end;
         match.raw = raw.slice(0, end);
         match.text = match.raw;
