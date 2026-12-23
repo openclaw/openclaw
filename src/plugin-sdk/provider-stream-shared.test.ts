@@ -125,15 +125,21 @@ it.each(["openrouter", "together"] as const)(
         "high",
         ["high"],
         "high",
-        { extra_body: { reasoning: { enabled } } },
+        { extra_body: { reasoning: { enabled, exclude: false } } },
       );
       for (const effort of ["low", "max"]) {
-        const original = Object.freeze({ exclude: true, enabled: !enabled, effort });
+        const original = Object.freeze({
+          exclude: true,
+          enabled: !enabled,
+          effort,
+          max_tokens: 1024,
+        });
         const payload = { reasoning: original };
         plan.applySwitch(payload, enabled);
         expect(payload.reasoning).toEqual({
           enabled,
           exclude: true,
+          ...(enabled ? { max_tokens: 1024 } : {}),
           ...(enabled && effort === "low" ? { effort } : {}),
         });
       }

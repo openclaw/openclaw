@@ -459,7 +459,7 @@ it.each(["edit", "replace"])(
   async (mode) => {
     const plugin = await getXiaomiProvider();
     const model = mimoReasoningModel("mimo-v2.5");
-    const reasoning = Object.freeze({ exclude: true, effort: "high" });
+    const reasoning = Object.freeze({ exclude: true, effort: "high", max_tokens: 1024 });
     const stream = expectDefined(
       plugin.wrapStreamFn?.({
         provider: model.provider,

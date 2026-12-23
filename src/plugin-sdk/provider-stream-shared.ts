@@ -514,13 +514,21 @@ export function resolveOpenAICompatibleEffortTiers<
         (format === "openrouter" && efforts?.length === 0) ||
         (reasoning && configuredSwitch !== undefined)
       ) {
+        // The switch and configured effort belong to this policy. The hook
+        // owns edits to response options such as exclude.
         const updated: Record<string, unknown> = {
-          ...asOptionalObjectRecord(payload.reasoning),
           ...reasoning,
+          ...asOptionalObjectRecord(payload.reasoning),
           enabled,
         };
-        if (!enabled || !admitted(updated.effort)) {
+        const effort = admitted(reasoning?.effort) ?? admitted(updated.effort);
+        if (enabled && effort) {
+          updated.effort = effort;
+        } else {
           delete updated.effort;
+        }
+        if (!enabled) {
+          delete updated.max_tokens;
         }
         payload.reasoning = updated;
       }

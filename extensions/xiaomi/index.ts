@@ -185,6 +185,7 @@ function wrapMiMoStream({
           const metadata = isRecord(payload.reasoning) ? { ...payload.reasoning } : {};
           delete metadata.enabled;
           delete metadata.effort;
+          delete metadata.max_tokens;
           if (Object.keys(metadata).length) {
             payload.reasoning = metadata;
           } else {
