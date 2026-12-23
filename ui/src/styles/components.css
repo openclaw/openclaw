@@ -834,6 +834,10 @@ openclaw-toast-host[data-toast-placement="shell"] .app-toast-lane--top-center {
 
 openclaw-toast-host .app-toast:has(> .app-toast__dismiss) {
   padding-right: var(--settings-touch-control-height, 22px);
+
+  .shell--embed-settings & {
+    padding-right: var(--settings-control-height);
+  }
 }
 
 .app-toast__dismiss::after {
