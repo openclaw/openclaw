@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
-import { setImmediate as yieldToEventLoop } from "node:timers/promises";
+import { appendFileSync, existsSync, renameSync } from "node:fs";
+import path from "node:path";
+import { setImmediate as yieldToEventLoop, setTimeout as sleep } from "node:timers/promises";
+import { threadId, workerData } from "node:worker_threads";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readClaudeReplyContent } from "../agents/cli-output-claude-content.js";
@@ -10,6 +13,7 @@ import type {
 } from "../config/sessions/session-history-types.js";
 import { SessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-error.js";
 import { registerNodeSqliteDisposeCallback } from "../infra/kysely-sync-cache-state.js";
+import { currentHostedWorkerEndpoint } from "../infra/shared-worker-host-endpoint.js";
 import { sqlPublicationAnchor, type EngineConnection } from "../infra/sql-connection.js";
 import {
   resolveHistoryAnchorPageRange,
@@ -70,8 +74,90 @@ type CachedIndex = {
 const indexes = new Map<string, CachedIndex>();
 const MAX_INDEXES = 8;
 
+function cliHistoryTraceDir(): string | undefined {
+  const endpointDir = asOptionalRecord(currentHostedWorkerEndpoint()?.workerData)?.[
+    "cliHistoryTraceDir"
+  ];
+  if (typeof endpointDir === "string" && endpointDir) {
+    return endpointDir;
+  }
+  const workerDir = asOptionalRecord(workerData)?.["cliHistoryTraceDir"];
+  if (typeof workerDir === "string" && workerDir) {
+    return workerDir;
+  }
+  return process.env.OPENCLAW_TEST_CLI_HISTORY_TRACE_DIR;
+}
+
+const cliHistoryTraceIds = new WeakMap<CachedIndex, number>();
+let cliHistoryTraceSeq = 0;
+let cliHistoryAcquireSeq = 0;
+
+function traceCliHistory(
+  event: string,
+  cached?: CachedIndex,
+  fields: Record<string, unknown> = {},
+): void {
+  const traceDir = cliHistoryTraceDir();
+  if (!traceDir) {
+    return;
+  }
+  let index: number | undefined;
+  if (cached) {
+    index = cliHistoryTraceIds.get(cached);
+    if (index === undefined) {
+      index = ++cliHistoryTraceSeq;
+      cliHistoryTraceIds.set(cached, index);
+    }
+  }
+  try {
+    appendFileSync(
+      path.join(traceDir, "trace.jsonl"),
+      `${JSON.stringify({ event, thread: threadId, index, readers: cached?.readers, ...fields })}\n`,
+    );
+  } catch {}
+}
+
+async function gateCliHistoryRead(
+  cached: CachedIndex,
+  params: ChatHistoryPageParams,
+  readers: Readers,
+  scope: Parameters<Readers["readRecentSessionMessagesWithStatsAsync"]>[0],
+): Promise<void> {
+  const traceDir = cliHistoryTraceDir();
+  if (!traceDir) {
+    return;
+  }
+  try {
+    renameSync(path.join(traceDir, "arm"), path.join(traceDir, "arm.consumed"));
+  } catch {
+    return;
+  }
+  traceCliHistory("gated", cached, { max: params.max });
+  const deadline = Date.now() + 30_000;
+  while (!existsSync(path.join(traceDir, "retire")) && Date.now() < deadline) {
+    await sleep(5);
+  }
+  try {
+    const fresh = await prepareCliSessionHistoryReader(params, readers);
+    if (fresh) {
+      try {
+        const page = await fresh.readers.readRecentSessionMessagesWithStatsAsync(scope, {
+          maxMessages: 10,
+        });
+        traceCliHistory("fresh-page", undefined, { totalMessages: page.totalMessages });
+      } finally {
+        fresh.dispose();
+      }
+    }
+  } catch (error) {
+    traceCliHistory("fresh-error", cached, { error: String(error) });
+  }
+  traceCliHistory("gate-released", cached);
+}
+
 function closeRetiredIndex(cached: CachedIndex): void {
   if (cached.retired && cached.readers === 0) {
+    traceCliHistory("close", cached);
     cached.index.close();
   }
 }
@@ -81,6 +167,7 @@ function retireIndex(identity: string, cached: CachedIndex): void {
     return;
   }
   cached.retired = true;
+  traceCliHistory("retire", cached);
   if (indexes.get(identity) === cached) {
     indexes.delete(identity);
   }
@@ -383,6 +470,11 @@ export async function prepareCliSessionHistoryReader(
     indexes.set(identity, cached);
   }
   cached.readers += 1;
+  traceCliHistory("acquire", cached, {
+    acquireSeq: ++cliHistoryAcquireSeq,
+    max: params.max,
+    offset: params.offset,
+  });
   heldIndex = cached;
   const index = cached.index;
   const indexCursorSource = createTranscriptDisplaySource([key]);
@@ -447,6 +539,7 @@ export async function prepareCliSessionHistoryReader(
         }
       }
     }
+    await gateCliHistoryRead(cached, params, readers, scope);
     const messages: unknown[] = [];
     for (const row of window) {
       const message =
@@ -514,6 +607,7 @@ export async function prepareCliSessionHistoryReader(
       }
       disposed = true;
       cached.readers -= 1;
+      traceCliHistory("dispose", cached);
       closeRetiredIndex(cached);
     },
     sequence,
