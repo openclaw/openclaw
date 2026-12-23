@@ -370,8 +370,11 @@ export class WorkerTaskPoolCore<Input, Output> {
     this.memory.sync(this.slots.size, this.closedError !== undefined);
     while (!this.closedError && this.retirement.dispatchAllowed && this.queue.length) {
       const nextTask = this.queue[0]!;
-      const workerLimit =
-        this.memory.workerLimit(nextTask, this.activeTasks) + this.stall.extraWorkers();
+      const workerLimit = this.memory.workerLimit(
+        nextTask,
+        this.activeTasks,
+        this.stall.extraWorkers(),
+      );
       let slot = this.activeTasks < workerLimit ? this.retirement.preferredIdle : undefined;
       slot ??= [...this.slots].find(
         (entry) =>

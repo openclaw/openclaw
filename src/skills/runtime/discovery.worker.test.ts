@@ -59,6 +59,7 @@ async function scan(requests: ScanRequest[]) {
     kind: "scan",
     nativeMode: "auto",
     path: process.env.PATH,
+    released: new Int32Array(new SharedArrayBuffer(requests.length * Int32Array.BYTES_PER_ELEMENT)),
     requests,
   });
   if (result.kind !== "scan") {

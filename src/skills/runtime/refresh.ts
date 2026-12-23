@@ -231,6 +231,9 @@ function startScan(): Scan {
   let stallTimer: ReturnType<typeof setTimeout> | undefined;
   let scanningWorkspace: string | undefined;
   const scan: Scan = { progress: progress.promise };
+  const releasedRequests = new Int32Array(
+    new SharedArrayBuffer(selected.length * Int32Array.BYTES_PER_ELEMENT),
+  );
   const work = runInDiscoveryContext(async () => {
     const resourceVersions = new Map(
       selected.map(([, source]) => [
@@ -253,6 +256,7 @@ function startScan(): Scan {
             environment: source.environment,
             selection: source.selection,
           })),
+          released: releasedRequests,
           path: process.env.PATH,
         },
         {
@@ -393,8 +397,9 @@ function startScan(): Scan {
     }
   }
   function releaseStalledScan() {
-    for (const [, source] of selected) {
+    for (const [index, [, source]] of selected.entries()) {
       if (source.scan === scan && source.workspaceDir !== scanningWorkspace) {
+        Atomics.store(releasedRequests, index, 1);
         source.scan = undefined;
         source.dirty = true;
       }

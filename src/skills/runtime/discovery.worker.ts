@@ -286,7 +286,10 @@ const runTask: WorkerTaskHandler<SkillsDiscoveryOutput, SkillsDiscoveryInput> = 
       reportedAt = performance.now();
       channel?.notify(key);
     };
-    for (const { key, environment, selection } of request.requests) {
+    for (const [index, { key, environment, selection }] of request.requests.entries()) {
+      if (Atomics.load(request.released, index)) {
+        continue;
+      }
       report(key);
       applyEnvironment(environment);
       const { plan: resolvedPlan, agentSkillContainers } =

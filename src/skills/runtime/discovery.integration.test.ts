@@ -22,6 +22,7 @@ import { resolveSkillDiscoveryLimits } from "../loading/skill-root-discovery.js"
 import type { WorkspaceSkillSourceRequest } from "../loading/workspace-skill-sources.types.js";
 import { syncWorkspaceSkills } from "../loading/workspace-skill-sync.runtime.js";
 import { writeSkill } from "../test-support/e2e-test-helpers.js";
+import type { SkillEntry } from "../types.js";
 import { completePassiveScan } from "./discovery.test-support.js";
 import * as remoteRefresh from "./refresh-remote.js";
 import { getSkillsResourceVersion, getSkillsSnapshotVersion } from "./refresh-state.js";
@@ -279,6 +280,43 @@ it("keeps a stalled workspace out of the next batch and rescans it once it settl
   }
   expect(await slow).toEqual(["After refresh"]);
   expect(scannedWorkspaces().slice(3)).toEqual([[workspace]]);
+});
+
+it("skips released workspaces when a stalled batch resumes", async () => {
+  await write("Slow instructions");
+  const other = temporary.make("skills-resumed-batch-");
+  await write("Other instructions", other);
+  const blocked = pauseAfter(() => Promise.resolve());
+  const resumed = vi.fn();
+  // oxlint-disable-next-line typescript/unbound-method
+  const run = WorkerTaskPoolCore.prototype.run;
+  vi.spyOn(WorkerTaskPoolCore.prototype, "run").mockImplementationOnce(async function (
+    this: WorkerTaskPoolCore<unknown, unknown>,
+    input,
+    options,
+  ) {
+    const { requests } = input as { requests: Array<{ key: string }> };
+    options.onNotification?.(requests[0]?.key);
+    await blocked.run();
+    const response = await run.call(this, input, options);
+    const { results } = response as { results: Array<{ sources: { entries: SkillEntry[] } }> };
+    resumed(
+      results.flatMap(({ sources }) => sources.entries.map(({ skill }) => skill.description)),
+    );
+    return response;
+  });
+  const slow = descriptions(request(), false);
+  const released = descriptions(request(other), false);
+  try {
+    await blocked.entered;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await released).toEqual(["Other instructions"]);
+  } finally {
+    blocked.release();
+    await Promise.allSettled([slow, released]);
+  }
+  expect(await slow).toEqual(["Slow instructions"]);
+  expect(resumed.mock.calls).toEqual([[["Slow instructions"]]]);
 });
 
 it("holds new requests for a stalled workspace without spending a spare worker on them", async () => {
