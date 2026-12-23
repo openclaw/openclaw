@@ -35,6 +35,7 @@ import {
   requireNonEmptyString,
 } from "./server.sessions.create.test-support.js";
 import { gatewayConnect } from "./server/client-fixtures.test-support.js";
+import { gatewayConnect } from "./server/client-fixtures.test-support.js";
 import type { GatewaySessionCommitResult } from "./session-create-service.types.js";
 import { agentDiscoveryMock, testState, writeSessionStore } from "./test-helpers.js";
 import { createClaudeCliRegistrationFixture } from "./test-helpers.plugin-registry.js";
@@ -835,11 +836,15 @@ test("sessions.create keeps explicit fork settings and validates the inherited m
     contextTokens: 200_000,
     contextTokensSource: "runtime",
   });
-  const reused = await directSessionReq<CreatedSession>("sessions.create", {
-    key: existingTargetKey,
-    parentSessionKey: wideParentKey,
-    contextWindow: "1m",
-  });
+  const reused = await directSessionReq<CreatedSession>(
+    "sessions.create",
+    { key: existingTargetKey, parentSessionKey: wideParentKey, contextWindow: "1m" },
+    {
+      client: {
+        connect: gatewayConnect(["operator.admin"], { id: "openclaw-cli", mode: "cli" }),
+      },
+    },
+  );
   expect(reused.ok, JSON.stringify(reused.error)).toBe(true);
   expect(reused.payload?.entry.contextWindow).toBe("1m");
   const updated = loadSessionEntry({ sessionKey: existingTargetKey, storePath });
