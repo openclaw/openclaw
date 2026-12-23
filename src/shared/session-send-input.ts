@@ -1,11 +1,22 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 
 const USER_TURN_KEY_SUFFIX = ":user";
 
-/**
- * Returns the run that answers a message another session sent with `sessions_send`: the active run
- * the message joined, or the run it started.
- */
+/** Returns the run that answers a prompt: the active run it joined, or the run it started. */
+export function resolveAnsweringRunId(
+  metadata: Record<string, unknown> | undefined,
+  key: unknown = metadata?.idempotencyKey,
+): string | undefined {
+  return (
+    normalizeOptionalString(metadata?.steerTargetRunId) ??
+    (typeof key === "string" && key.endsWith(USER_TURN_KEY_SUFFIX)
+      ? normalizeOptionalString(key.slice(0, -USER_TURN_KEY_SUFFIX.length))
+      : undefined)
+  );
+}
+
+/** Returns the run that answers a message another session sent with `sessions_send`. */
 export function readSessionSendInputRunId(value: unknown): string | undefined {
   const message = asOptionalRecord(value);
   const provenance = asOptionalRecord(message?.provenance);
@@ -14,11 +25,5 @@ export function readSessionSendInputRunId(value: unknown): string | undefined {
     return undefined;
   }
   const metadata = asOptionalRecord(message?.["__openclaw"]);
-  if (typeof metadata?.steerTargetRunId === "string" && metadata.steerTargetRunId) {
-    return metadata.steerTargetRunId;
-  }
-  const key = message?.idempotencyKey ?? metadata?.idempotencyKey;
-  return typeof key === "string" && key.endsWith(USER_TURN_KEY_SUFFIX)
-    ? key.slice(0, -USER_TURN_KEY_SUFFIX.length) || undefined
-    : undefined;
+  return resolveAnsweringRunId(metadata, message?.idempotencyKey ?? metadata?.idempotencyKey);
 }

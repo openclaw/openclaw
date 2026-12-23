@@ -666,6 +666,38 @@ describe("historical page recovery context", () => {
     },
   );
 
+  it("does not mark a joined session message whose run delivered a reply on an older page", async () => {
+    const run = { __openclaw: { runId: "busy-run" } };
+    await withTranscript(
+      [
+        ["user", user],
+        ["reply", { ...answer, ...run, provider: "openclaw", model: "delivery-mirror" }],
+        [
+          "sent",
+          {
+            role: "user",
+            content: "Which job is stuck?",
+            idempotencyKey: "sent-run:user",
+            provenance: { kind: "inter_session", sourceTool: "sessions_send" },
+            __openclaw: { steerTargetRunId: "busy-run" },
+          },
+        ],
+        ["call", { ...answer, ...run, stopReason: "toolUse", content: "Checking the jobs." }],
+        ["end", { ...answer, ...run, content: "NO_REPLY" }],
+      ],
+      async ({ read }) => {
+        const inputOf = (page: Awaited<ReturnType<typeof read>>) =>
+          page.messages.find((message) => readChatHistoryMessageId(message) === "sent");
+        const alone = await read({ offset: 2 });
+        expect(alone.messages.map(readChatHistoryMessageId)).toEqual(["sent"]);
+        for (const page of [alone, await read({ max: 5 })]) {
+          expect(inputOf(page)).toBeDefined();
+          expect(inputOf(page)).not.toHaveProperty("__openclaw.silentTurnInput");
+        }
+      },
+    );
+  });
+
   it("recovers a failed page across a hidden runtime continuation without rewriting history", async () => {
     await withTranscript(
       [

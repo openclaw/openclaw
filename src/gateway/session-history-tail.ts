@@ -304,9 +304,12 @@ export async function readChatHistoryRecoveryContext(params: {
       firstTurn = false;
       lastRuns.clear();
     }
-    // The end of the run that answers this input may be on a newer page.
+    // The run that answers this input may end on a newer page or, if joined, start on an older one.
     const sentRunId = readSessionSendInputRunId(message);
     if (sentRunId) {
+      if (firstTurn) {
+        firstRuns.add(sentRunId);
+      }
       lastRuns.add(sentRunId);
     }
     if (newTurn) {
