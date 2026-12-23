@@ -219,16 +219,25 @@ export async function resolveCommandResolutionFromArgv(
     platform !== "win32" &&
     !plan.policyBlocked &&
     plan.wrapperInvocations.length &&
+    !(posixShell && plan.dispatchChain) &&
     (options?.retained || plan.shellWrapperExecutable)
   ) {
     const shellCommand = !options?.literalArgv;
-    const { launchers, blocksScript } = await resolveExternalLaunchers({ argv, cwd, env, shellCommand });
+    const { launchers, blocksScript } = await resolveExternalLaunchers({
+      argv,
+      cwd,
+      env,
+      shellCommand,
+    });
     if (
       blocksScript ||
       launchers.some(
         (receiver) =>
           options?.retained === "remote" ||
-          !isInstalledCommand(normalizeExecutableToken(receiver.rawExecutable), receiver.resolvedRealPath),
+          !isInstalledCommand(
+            normalizeExecutableToken(receiver.rawExecutable),
+            receiver.resolvedRealPath,
+          ),
       )
     ) {
       unverifiedWrapper =
@@ -306,7 +315,7 @@ export async function resolveExternalLaunchers(params: {
         shellPosition = wrapper !== "exec";
         continue;
       }
-      blocksScript ||= shellPosition && wrapper === "builtin";
+      blocksScript ||= wrapper === "builtin" || wrapper === "command" || wrapper === "exec";
       shellPosition = false;
       launchers.push(await resolveExternalLauncher(sourceArgv, lookup));
     }

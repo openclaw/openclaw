@@ -74,10 +74,16 @@ it("preserves script grants for physical installed Git for Windows shells", asyn
       });
       expect(result.allowlistSatisfied, shell).toBe(allowed);
       if (allowed) {
-        for (const changed of [[shell, script, "report"], [...argv, ""]]) {
+        for (const changed of [
+          [shell, script, "report"],
+          [...argv, ""],
+        ]) {
           const replay = await evaluateExecAllowlist({
             ...context,
-            analysis: { ok: true, segments: [{ ...segments[0]!, argv: changed, raw: changed.join(" ") }] },
+            analysis: {
+              ok: true,
+              segments: [{ ...segments[0]!, argv: changed, raw: changed.join(" ") }],
+            },
             allowlist: [rule],
           });
           expect(replay.allowlistSatisfied, shell).toBe(false);
@@ -386,14 +392,18 @@ it.skipIf(process.platform === "win32")(
 );
 
 it.skipIf(process.platform === "win32")(
-  "withholds generated wildcards while preserving manual patterns",
+  "keeps generated executable names literal while preserving manual patterns",
   async () => {
     const f = fixture();
-    for (const name of ["job?", "job*"]) {
-      f.exe(name);
-      expect((await f.persist('./"' + name + '"')).entries).toEqual([]);
-    }
     const tool = f.exe("job1");
+    for (const name of ["job?", "job*"]) {
+      const pattern = f.exe(name);
+      const { entries } = await f.persist('./"' + name + '"');
+      expect(entries).toEqual([{ pattern, argPattern: f.hash([pattern]) }]);
+      const literal = { ...entries[0]!, source: "allow-always" as const };
+      await f.expectAllowed('./"' + name + '"', [literal], true);
+      await f.reject("./job1", [literal]);
+    }
     expect((await f.persist('./"job1"')).persisted).toEqual([tool]);
     await f.expectAllowed("./job1", [{ pattern: path.join(f.dir, "job?") }], true);
   },
@@ -1398,7 +1408,12 @@ it.each(["zsh -oxtrace true", "zsh +oxtrace true", "mksh +oxtrace true", "ksh -o
 
 it("does not save a script through an interactive zsh option", async () => {
   const f = scriptFixture();
-  for (const flags of [["-oInteractive"], ["-o", "inter_active"], ["-xo", "interactive"]]) {
+  for (const flags of [
+    ["-oInteractive"],
+    ["-o", "inter_active"],
+    ["-xo", "interactive"],
+    ["+o", "NO_INTERACTIVE"],
+  ]) {
     const analysis = mockSystemShell(["zsh", ...flags, f.script]);
     expect(await f.patterns(analysis)).toEqual([]);
     expect(await f.allowed(analysis, [{ pattern: f.script }])).toBe(false);
@@ -1423,7 +1438,7 @@ it.skipIf(process.platform === "win32")(
   async () => {
     const f = scriptFixture();
     const script = f.write("-c");
-    const tail = ["printf ok", ""];
+    const tail = ["printf ok", "report"];
     const grant = [{ pattern: script, argPattern: f.hash([script, ...tail]) }];
     for (const flags of [
       ["-o", "SH_OPTION_LETTERS", "-b"],
@@ -1445,8 +1460,16 @@ it.skipIf(process.platform === "win32")(
       ["--sh-option-letters", "--"],
     ]) {
       const analysis = mockSystemShell(["zsh", ...flags, "-c", ...tail]);
-      expect(await f.patterns(analysis)).toEqual(grant);
+      expect(await f.patterns(analysis)).toEqual(flags[0] === "-boSH_OPTION_LETTERS" ? [] : grant);
       expect(await f.allowed(analysis, grant)).toBe(true);
+      const blank = mockSystemShell(["zsh", ...flags, "-c", "printf ok", ""]);
+      expect(await f.allowed(blank, grant)).toBe(false);
+      expect(
+        await f.allowed(blank, [
+          { pattern: script, argPattern: f.hash([script, "printf ok", ""]) },
+        ]),
+      ).toBe(true);
+      expect(await f.patterns(blank)).toEqual([]);
     }
   },
 );

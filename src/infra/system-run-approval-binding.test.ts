@@ -1668,6 +1668,7 @@ describe("mutable file operand binding", () => {
           "bash -o 'pipefail' - -x report",
           "bash -o 'pipefail' -c 'sh - -x report'",
           "sh - -x pipefail*",
+          "sh - -x --filter='*'",
         ]) {
           expect(scriptPaths(await bind({ kind: "shell", text }, cwd))).toEqual([
             path.join(cwd, "-x"),

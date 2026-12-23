@@ -1,6 +1,10 @@
 import { runtimeOptionKind } from "../daemon/runtime-binary.js";
 import { parseInlineOptionToken } from "./inline-option-token.js";
 
+export function isNodeInterpreter(executable: string): boolean {
+  return /^node(?:js|\d+(?:\.\d+)?)?$/u.test(executable);
+}
+
 export const BUN_SUBCOMMANDS = new Set([
   "add",
   "audit",

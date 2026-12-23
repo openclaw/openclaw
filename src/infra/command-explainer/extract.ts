@@ -263,7 +263,13 @@ const COMMAND_ARGUMENT_NODE_TYPES = new Set([
 
 function appendCommandArgument(node: TreeSitterNode, parsed: CommandArgv, state: WalkState): void {
   const value = shellWordValue(node, state.shell);
-  parsed.uncertain ||= value.uncertain === true;
+  const previous = parsed.argv.at(-1);
+  parsed.uncertain ||=
+    value.uncertain === true ||
+    ((previous === "-" || previous === "--") &&
+      node.type === "concatenation" &&
+      value.value.startsWith("-") &&
+      /[*?[]/u.test(value.value));
   const argument: CommandArgument = {
     text: node.text,
     value: value.value,
@@ -1233,7 +1239,11 @@ function visitNode(
   if (isCommandLikeNode(node)) {
     const nameNode = node.type === "command" ? node.childForFieldName("name") : null;
     const parsed = argvFromCommand(node, nameNode, state);
-    if (node.type === "command" && nameNode && (!parsed || parsed.firstExpansion === 0)) {
+    if (
+      node.type === "command" &&
+      nameNode &&
+      (!parsed || (parsed.firstExpansion === 0 && !nameNode.text.startsWith("~/")))
+    ) {
       const handler = state.handlerOwner;
       const outer = state.outerWrapper;
       if (handler || outer) {

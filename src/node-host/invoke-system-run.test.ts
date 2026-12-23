@@ -1254,6 +1254,32 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   );
 
   it.skipIf(process.platform === "win32")(
+    "checks the retained receiver and the shell's actual quoting mode before dispatch",
+    async () => {
+      const cwd = fixtureDir("receiver-");
+      const printf = "/usr/bin/printf";
+      const allowlist = [{ pattern: fs.realpathSync(printf), argPattern: "^ab$" }];
+      approvalsStore.saveExecApprovals(allowlistPolicy({ agents: { main: { allowlist } } }));
+      const run = (command: string[]) =>
+        runLocal({ security: "allowlist", ask: "on-miss", cwd, command });
+      for (const [text, calls] of [
+        [printf + " ab", 1],
+        ["command " + printf + " ab", 1],
+        ["/usr/bin/env command " + printf + " ab", 0],
+      ] as const) {
+        const result = await run(["/bin/sh", "-c", text]);
+        expect(result.runCommand, text).toHaveBeenCalledTimes(calls);
+      }
+      if (fs.existsSync("/bin/zsh")) {
+        for (const flags of [[], ["-o", "RC_QUOTES"], ["+o", "no_rc_quotes"], ["--rc-quotes"]]) {
+          const result = await run(["/bin/zsh", "-f", ...flags, "-c", printf + " 'a''b'"]);
+          expect(result.runCommand, flags.join(" ")).toHaveBeenCalledTimes(flags.length ? 0 : 1);
+        }
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "checks retained launchers and shell expansion before using a script rule",
     async () => {
       const cwd = fixtureDir("script-launch-");
@@ -1265,9 +1291,19 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       approvalsStore.saveExecApprovals(allowlistPolicy({ agents: { main: { allowlist } } }));
       const invoke = (command: string[]) =>
         runLocal({ security: "allowlist", ask: "on-miss", cwd, command });
+      const changedCwd = await invoke([
+        "/usr/bin/env",
+        "-C",
+        "sub",
+        "/bin/sh",
+        "-c",
+        "/bin/bash - -x report",
+      ]);
+      expect(changedCwd.runCommand).not.toHaveBeenCalled();
+      expectExecDeniedEvent(changedCwd.sendNodeEvent);
+      expectError(changedCwd.sendInvokeResult, "cannot safely bind dispatch cwd options");
       for (const command of [
         ["./env", "/bin/sh", "-c", "sh - -x report"],
-        ["/usr/bin/env", "-C", "sub", "/bin/sh", "-c", "/bin/bash - -x report"],
         ["/bin/bash", "-c", "exec -l /bin/sh - -x report"],
         ["/bin/bash", "-c", "exec -a -sh /bin/sh - -x report"],
         ["/bin/sh", "-c", "sh - -x[1] report"],
@@ -2699,7 +2735,8 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       const prefix = ["/usr/bin/nice", "-n", "0"];
       const empty = await runLocal({ cwd, command: [...prefix, "", pattern] });
       expect(empty.runCommand).not.toHaveBeenCalled();
-      expectError(empty.sendInvokeResult, "approval required");
+      expectExecDeniedEvent(empty.sendNodeEvent);
+      expectError(empty.sendInvokeResult, "cannot verify the shell launcher or its environment");
       const allowed = await runLocal({ cwd, command: [...prefix, pattern] });
       expectOk(allowed.sendInvokeResult);
     },

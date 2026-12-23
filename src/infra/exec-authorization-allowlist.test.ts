@@ -15,7 +15,6 @@ import {
   requiresExecApproval,
   resolveAllowAlwaysPersistenceDecision,
 } from "./exec-approvals.js";
-import { buildCwdBoundHashedArgPattern } from "./exec-command-resolution.js";
 import { resolveExecSafeBinRuntimePolicy } from "./exec-safe-bin-runtime-policy.js";
 
 function shellEnv(cwd?: string) {
@@ -117,13 +116,14 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
   });
 
   it.each(["RANDOM=2", "x=ok"])(
-    "keeps benign builtins eligible after %s without delegating script access",
+    "refuses standalone %s before both builtins and scripts",
     async (assignment) => {
       const cwd = makeExecApprovalsTempDir();
       const options = { cwd, allowlist: [{ pattern: makeExecutable(cwd, "job") }] };
+      expect((await evaluate("bash -c 'true; true'", options)).allowlistSatisfied).toBe(true);
       expect(
         (await evaluate(`bash -c '${assignment}; true; true'`, options)).allowlistSatisfied,
-      ).toBe(true);
+      ).toBe(false);
       expect((await evaluate(`bash -c '${assignment}; sh job'`, options)).allowlistSatisfied).toBe(
         false,
       );
@@ -484,6 +484,9 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
 
   it("keeps a quoted home prefix relative to the working directory", async () => {
     const cwd = makeExecApprovalsTempDir();
+    const literal = path.join(cwd, "~");
+    fs.mkdirSync(literal);
+    makeExecutable(literal, "job");
     const result = await evaluate("sh '~/job' $", {
       cwd,
       env: shellEnv(cwd),
@@ -1040,6 +1043,15 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     const cwd = makeExecApprovalsTempDir();
     const env = makePathEnv(cwd);
     const sed = makeExecutable(cwd, "sed");
+    const quoted = "sed -f '=rules' input";
+    const unresolved = await evaluate(quoted, {
+      cwd,
+      env,
+      allowlist: [{ pattern: sed }],
+      shellArgv: ["zsh", "-c", quoted],
+    });
+    expect(unresolved.allowlistSatisfied).toBe(false);
+    simulateInstalledShell(makeExecutable(cwd, "zsh"), makeExecutable(cwd, "bash"));
     for (const [owner, operand, allowed] of [
       ["zsh", "=rules", false],
       ["zsh", "'=rules'", true],

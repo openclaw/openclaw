@@ -3,13 +3,14 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { splitShellArgs } from "../utils/shell-argv.js";
 import { isEnvAssignmentToken } from "./command-carriers.js";
 import { extractEnvAssignmentKeysFromDispatchWrappers } from "./dispatch-wrapper-resolution.js";
-import { resolveExecutablePathAsync, resolveExecFilePath } from "./executable-path.js";
 import type { ExecCommandSegment } from "./exec-command-analysis-types.js";
 import { resolveExecutableRealPath } from "./exec-command-resolution.js";
+import { resolveExecutablePathAsync, resolveExecFilePath } from "./executable-path.js";
 import { parseInlineOptionToken } from "./inline-option-token.js";
 import {
   advancePosixInlineOptionScan,
   createShellOptionScanner,
+  shortOptionFlags,
   hasPosixLoginStartupBeforeInlineCommand,
   POSIX_INLINE_COMMAND_FLAGS,
   resolveInlineCommandMatch,
@@ -36,13 +37,15 @@ function isPosixShellOptionToken(token: string, supportsPlusOptions: boolean): b
   return token.startsWith("-") || (supportsPlusOptions && token.startsWith("+"));
 }
 
-function isPosixShellStdinOption(token: string, enabledOption?: string): boolean {
+function isPosixShellStdinOption(
+  token: string,
+  executable: string,
+  enabledOption?: string,
+): boolean {
   if (token === "--stdin" || enabledOption === "stdin" || enabledOption === "shinstdin") {
     return true;
   }
-  return (
-    token.startsWith("-") && !token.startsWith("--") && !token.includes("=") && token.includes("s")
-  );
+  return token.startsWith("-") && shortOptionFlags(token, executable).includes("s");
 }
 
 export type ShellFileOperand = { argvIndex: number; filePath?: string } | "unstable" | null;
@@ -68,6 +71,7 @@ export function hasLiteralShellWords(
   const words = splitShellArgs(segment.raw, {
     rejectShellSyntax: true,
     allowLiteralTilde: true,
+    allowLiteralDollar: true,
     onUnquotedTilde: (index) => {
       unverifiedHome ||= index !== homeIndex;
     },
@@ -90,6 +94,15 @@ export function hasLiteralShellWords(
     }
   }
   const operand = shell && resolvePosixShellOperand(shell.argv, shell.executable);
+  if (
+    shell &&
+    operand &&
+    !operand.inline &&
+    !shell.argv[operand.index]?.includes("/") &&
+    shell.argv[operand.index] !== shell.argv[operand.index]?.trim()
+  ) {
+    return false;
+  }
   const count =
     shell && operand
       ? segment.argv.length - shell.argv.length + operand.index + 1
@@ -131,7 +144,10 @@ export async function resolvePosixShellFileBinding(
     return null;
   }
   if (!operand.inline) {
-    return { argvIndex: operand.index };
+    const file = argv[operand.index] ?? "";
+    return !path.basename(file).startsWith("-")
+      ? { argvIndex: operand.index, filePath: resolveExecFilePath(file, cwd) }
+      : { argvIndex: operand.index };
   }
   const selection = resolveShellPositionalTarget(argv, resolvePosixInlineCommand(argv));
   if (!selection || selection === "unstable") {
@@ -173,7 +189,7 @@ export function resolvePosixShellOperand(
     if (!isPosixShellOptionToken(token, supportsPlusOptions)) {
       return { index: i };
     }
-    if (isPosixShellStdinOption(token, enabledOption) || rejectOption?.(token)) {
+    if (isPosixShellStdinOption(token, executable, enabledOption) || rejectOption?.(token)) {
       return null;
     }
     const next = i + advancePosixInlineOptionScan(token, executable);
@@ -202,14 +218,14 @@ export function hasPosixShellCodeLoadingOption(argv: string[], executable: strin
     if (POSIX_SHELL_CODE_LOADING_OPTIONS.has(normalizeOptionFlag(token))) {
       return true;
     }
-    if (isPosixShellStdinOption(token, enabledOption)) {
+    if (isPosixShellStdinOption(token, executable, enabledOption)) {
       return true;
     }
     if (
       enabledOption === "interactive" ||
       token === "--interactive" ||
       token === "-i" ||
-      (/^-[^-]*i/u.test(token) && !token.includes("="))
+      (token.startsWith("-") && shortOptionFlags(token, executable).includes("i"))
     ) {
       return true;
     }

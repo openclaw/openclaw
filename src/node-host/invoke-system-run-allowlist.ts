@@ -59,7 +59,6 @@ export async function evaluateSystemRunAllowlist(params: {
     evaluation = await evaluateShellAllowlistWithAuthorization({
       ...context,
       command: params.shellCommand,
-      shellArgv: resolveShellWrapperTransportArgv(params.argv) ?? params.argv,
       transportArgv: params.argv,
       shellArgv: params.argv,
       env: params.env,

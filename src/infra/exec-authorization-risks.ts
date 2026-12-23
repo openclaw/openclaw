@@ -31,7 +31,6 @@ const UNANALYZABLE_RISKS = new Set<CommandRisk["kind"]>([
 
 const UNSUPPORTED_DIRECT_SHELL_TOPOLOGY_SHAPES = new Set<CommandExplanation["shapes"][number]>([
   "background",
-  "standalone-assignment",
   "if",
   "for",
   "while",
@@ -173,9 +172,8 @@ export function hasBlockingRisk(
   if (risk) {
     return risk.kind;
   }
-  const unsupportedShape = explanation.shapes.find(
-    (shape) =>
-      UNSUPPORTED_DIRECT_SHELL_TOPOLOGY_SHAPES.has(shape) && shape !== "standalone-assignment",
+  const unsupportedShape = explanation.shapes.find((shape) =>
+    UNSUPPORTED_DIRECT_SHELL_TOPOLOGY_SHAPES.has(shape),
   );
   if (unsupportedShape) {
     return unsupportedShape;
@@ -184,13 +182,7 @@ export function hasBlockingRisk(
     (entry) =>
       isShellExpansionDynamicArgument(entry) && !riskInsidePromptOnlyStep(entry, explanation),
   );
-  if (dynamicArgument) {
-    return dynamicArgument.kind;
-  }
-  return explanation.shapes.includes("standalone-assignment") &&
-    explanation.risks.some((entry) => entry.kind === "shell-wrapper")
-    ? "standalone-assignment"
-    : null;
+  return dynamicArgument?.kind ?? null;
 }
 
 export function shellWrapperPreludeReasons(params: {

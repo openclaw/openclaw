@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { onAgentEvent } from "../infra/agent-events.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
+import { buildCwdBoundHashedArgPattern } from "../infra/exec-command-resolution.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
 import { pathLooksMutableForShellPayload } from "../infra/system-run-mutable-file-policy.js";
 import type { ProcessSupervisor } from "../process/supervisor/types.js";
@@ -158,8 +159,66 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     expect(spawn).toHaveBeenCalledOnce();
   });
 
-  function allowNodeChain() {
-    const node = path.join(binDir, "node");
+  it("keeps a custom shell invocation intact through a one-time decision", async () => {
+    const shell = path.join(fs.realpathSync(root), "bin", "bash");
+    fs.writeFileSync(shell, "", { mode: 0o755 });
+    vi.stubEnv("SHELL", shell);
+    const tool = makeTool("ask");
+    const command = "/usr/bin/printf blue";
+    vi.mocked(callGatewayTool).mockResolvedValue({ decision: "deny" });
+    expect((await tool.execute("deny", { command })).details.status).toBe("failed");
+    expect(vi.mocked(callGatewayTool).mock.calls.map(([method]) => method)).toContain(
+      "exec.approval.request",
+    );
+    expect(spawn).not.toHaveBeenCalled();
+    vi.mocked(callGatewayTool).mockResolvedValue({ decision: "allow-once" });
+    expect((await tool.execute("allow", { command })).details.status).toBe("completed");
+    expect(spawn).toHaveBeenCalledOnce();
+    expect(spawn.mock.calls[0]?.[0]).toMatchObject({
+      argv: [shell, "--noprofile", "--norc", "-c", command],
+    });
+  });
+
+  it("launches exactly the custom shell invocation authorized for this directory", async () => {
+    const cwd = fs.realpathSync(root);
+    const shell = path.join(cwd, "bin", "bash");
+    fs.writeFileSync(shell, "", { mode: 0o755 });
+    vi.stubEnv("SHELL", shell);
+    const command = "/usr/bin/printf blue";
+    const argv = [shell, "--noprofile", "--norc", "-c", command];
+    const tool = createExecTool({
+      agentId: "main",
+      host: "gateway",
+      mode: "allowlist",
+      cwd,
+      safeBins: [],
+    });
+    const authorize = (invocation: string[]) => {
+      const rule = {
+        pattern: invocation[0]!,
+        source: "allow-always" as const,
+        argPattern: buildCwdBoundHashedArgPattern(invocation, cwd),
+      };
+      saveExecApprovals({
+        version: 1,
+        defaults: { security: "allowlist", ask: "off", askFallback: "deny" },
+        agents: { main: { allowlist: [rule] } },
+      });
+    };
+    authorize(["/usr/bin/printf", "blue"]);
+    await expect(tool.execute("inner", { command })).rejects.toThrow("allowlist miss");
+    authorize(argv);
+    await expect(tool.execute("changed", { command: "/usr/bin/printf grey" })).rejects.toThrow(
+      "allowlist miss",
+    );
+    expect(spawn).not.toHaveBeenCalled();
+    expect((await tool.execute("outer", { command })).details.status).toBe("completed");
+    expect(spawn).toHaveBeenCalledOnce();
+    expect(spawn.mock.calls[0]?.[0]).toMatchObject({ argv, cwd });
+  });
+
+  function allowNodeChain(name = "node") {
+    const node = path.join(binDir, name);
     fs.writeFileSync(node, "", { mode: 0o755 });
     saveExecApprovals({
       version: 1,
@@ -173,6 +232,19 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
   }
 
   it.each([
+    "bash -c 'RANDOM=2; sh main.mjs'",
+    "bash -c 'x=ok; sh main.mjs'",
+    "bash -c 'PATH=bin; sh main.mjs'",
+  ])("rejects the unbound lookup before approval for %s", async (command) => {
+    fs.writeFileSync(path.join(root, "main.mjs"), "");
+    vi.mocked(callGatewayTool).mockResolvedValue({ decision: "allow-once" });
+    const result = await makeTool("ask").execute("assignment", { command });
+    expect(result.details.status).toBe("failed");
+    expect(callGatewayTool).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it.each([
     "zsh -b ./main.mjs",
     "/bin/bash -lc 'node --trace-warnings ./main.mjs -r'",
     "echo start && node --trace-uncaught ./main.mjs",
@@ -182,8 +254,6 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     "zsh -oxtrace ./main.mjs",
     "echo start && node --cpu-prof --cpu-prof-dir=. ./main.mjs",
     "echo start && node --cpu-prof --cpu-prof-dir decoy ./main.mjs -r --version",
-    "bash -c 'RANDOM=2; sh main.mjs'",
-    "bash -c 'x=ok; sh main.mjs'",
     "echo start && node --max-old-space-size=4096 ./main.mjs -r",
     "echo start && node --conditions dev ./main.mjs --version",
   ])("rechecks the script after approval for %s", async (command) => {
@@ -214,6 +284,18 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     expect(restored.details.status).toBe("completed");
     expect(spawn).toHaveBeenCalledOnce();
   });
+
+  it.each(["node", "nodejs", "node24"])(
+    "withholds a chained %s startup file from automatic execution",
+    async (name) => {
+      allowNodeChain(name);
+      fs.writeFileSync(path.join(root, "setup.env"), "");
+      fs.writeFileSync(path.join(root, "main.mjs"), "");
+      const command = "echo start && " + name + " --env-file=setup.env main.mjs";
+      expect((await makeTool("ask").execute("startup", { command })).details.status).toBe("failed");
+      expect(spawn).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     "--trace-gc-nvp missing.mjs",

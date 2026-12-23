@@ -26,7 +26,7 @@ import {
   POSIX_PARSEABLE_SHELL_WRAPPERS,
   unwrapShellCarrierForInspection,
 } from "../shell-wrapper-resolution.js";
-import { resolveNodeEntry } from "../system-run-mutable-file-options.js";
+import { isNodeInterpreter, resolveNodeEntry } from "../system-run-mutable-file-options.js";
 import { detectInterpreterInlineEvalArgv, type InterpreterInlineEvalHit } from "./inline-eval.js";
 
 type CommandCarrierHit = {
@@ -251,7 +251,7 @@ function runsProgramOutsideArgv(argv: string[]): boolean {
     if (args.some((arg) => PYTHON_NON_PROGRAM_FLAGS.has(arg) || arg.startsWith("-m"))) {
       return false;
     }
-  } else if (executable === "node") {
+  } else if (isNodeInterpreter(executable)) {
     const entry = resolveNodeEntry(argv);
     return typeof entry === "string" ? entry !== "command-text" : !entry?.check;
   } else {

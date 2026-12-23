@@ -224,6 +224,12 @@ export async function processGatewayAllowlist(
     allowlist: approvals.allowlist,
     commandText: allowlistEval.uncertainCwd ? undefined : params.command,
   });
+  const enforcedShellArgv =
+    shouldPrepareAllowlistExecution &&
+    allowlistEval.authorizationPlan?.ok &&
+    allowlistEval.authorizationPlan.dialect === "argv"
+      ? shellArgv
+      : undefined;
   const gatewayEnforcedCommand =
     shouldPrepareAllowlistExecution && analysisOk
       ? process.platform === "win32"
@@ -232,15 +238,21 @@ export async function processGatewayAllowlist(
             segments: allowlistEval.segments,
             platform: process.platform,
           })
-        : allowlistEval.authorizationPlan
-          ? buildAuthorizedShellCommandFromPlan({
-              plan: allowlistEval.authorizationPlan,
-              mode: "enforced",
-              segmentSatisfiedBy: allowlistEval.segmentSatisfiedBy,
-            })
-          : null
+        : enforcedShellArgv
+          ? { ok: true, command: params.command }
+          : allowlistEval.authorizationPlan
+            ? buildAuthorizedShellCommandFromPlan({
+                plan: allowlistEval.authorizationPlan,
+                mode: "enforced",
+                segmentSatisfiedBy: allowlistEval.segmentSatisfiedBy,
+              })
+            : null
       : null;
   const plannedCommand = gatewayEnforcedCommand?.ok ? gatewayEnforcedCommand.command : undefined;
+  const enforcement = (execCommandOverride: string | undefined) => ({
+    execCommandOverride,
+    enforcedShellArgv: execCommandOverride === plannedCommand ? enforcedShellArgv : undefined,
+  });
   const enforcedCommand = allowlistSatisfied ? plannedCommand : undefined;
   const allowlistPlanUnavailable = allowlistSatisfied && !enforcedCommand;
   const fallbackEnforcedCommand =
@@ -451,7 +463,7 @@ export async function processGatewayAllowlist(
           decision: "standing-grant",
         });
       return {
-        execCommandOverride: enforcedCommand,
+        ...enforcement(enforcedCommand),
         assertCurrent: consumeGrant.assertCurrent,
         initiateSpawn: consumeGrant.initiateSpawn,
         releaseSpawn: consumeGrant.releaseSpawn,
@@ -661,7 +673,7 @@ export async function processGatewayAllowlist(
             resolvedPath: autoReviewResolvedPath,
           });
           return {
-            execCommandOverride: approvedEnforcedCommand,
+            ...enforcement(approvedEnforcedCommand),
             assertCurrent,
             ...(revalidateBeforeExecution ? { revalidateBeforeExecution } : {}),
           };
@@ -801,7 +813,7 @@ export async function processGatewayAllowlist(
       const execCommandOverride =
         fallbackSecurity === "allowlist" ? fallbackEnforcedCommand : enforcedCommand;
       return {
-        execCommandOverride,
+        ...enforcement(execCommandOverride),
         allowWithoutEnforcedCommand: execCommandOverride === undefined,
         assertCurrent,
         ...(revalidateBeforeExecution ? { revalidateBeforeExecution } : {}),
@@ -884,10 +896,11 @@ export async function processGatewayAllowlist(
           decision === "allow-always" && !cronExecutionSource
             ? approvalAllowAlwaysPersistence
             : undefined,
-        execCommandOverride:
+        execution: enforcement(
           decision === null && fallbackSecurity === "allowlist"
             ? fallbackEnforcedCommand
             : (boundApprovedCommand ?? enforcedCommand),
+        ),
       };
     };
 
@@ -944,8 +957,8 @@ export async function processGatewayAllowlist(
       await commitApprovalDecision(approvalDecision);
       params.signal?.throwIfAborted();
       return {
-        execCommandOverride: approvalDecision.execCommandOverride,
-        allowWithoutEnforcedCommand: approvalDecision.execCommandOverride === undefined,
+        ...approvalDecision.execution,
+        allowWithoutEnforcedCommand: approvalDecision.execution?.execCommandOverride === undefined,
         assertCurrent,
         ...(revalidateBeforeExecution ? { revalidateBeforeExecution } : {}),
       };
@@ -1027,7 +1040,8 @@ export async function processGatewayAllowlist(
               spillOwner: params.spillOwner,
               command: params.command,
               title: params.title,
-              execCommand: approvalDecision.execCommandOverride,
+              execCommand: approvalDecision.execution?.execCommandOverride,
+              enforcedShellArgv: approvalDecision.execution?.enforcedShellArgv,
               workdir: params.workdir,
               env: params.env,
               shellPathBaseline: params.shellPathBaseline,
@@ -1163,7 +1177,7 @@ export async function processGatewayAllowlist(
   });
 
   return {
-    execCommandOverride: enforcedCommand,
+    ...enforcement(enforcedCommand),
     assertCurrent,
     ...(approvedCwdSnapshot
       ? {

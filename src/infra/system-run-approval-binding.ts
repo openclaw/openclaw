@@ -1,3 +1,4 @@
+import path from "node:path";
 import { isNodeRuntime } from "../daemon/runtime-binary.js";
 import { splitShellArgs } from "../utils/shell-argv.js";
 import { segmentsForInspection } from "./command-analysis/risks.js";
@@ -28,6 +29,7 @@ import {
 import { extractShellCommandFromArgv } from "./system-run-command.js";
 import { snapshotFileOperandAtPath } from "./system-run-file-snapshot.js";
 import {
+  APPROVAL_DISPATCH_CWD_MESSAGE,
   APPROVAL_UNBOUND_LAUNCHER_MESSAGE,
   PROGRAM_SEARCH_DENIED,
   UNBOUND_INTERPRETER,
@@ -275,10 +277,11 @@ export async function resolveMutableFileOperandSnapshot(params: {
   const filePath =
     (params.expansions?.values().next().value ?? Infinity) <= target.argvIndex
       ? undefined
-      : await resolveShellScriptPath(
-          target.filePath ?? target.programFile ?? params.argv[target.argvIndex],
+      : (target.filePath ??
+        (await resolveShellScriptPath(
+          target.programFile ?? params.argv[target.argvIndex],
           params.cwd,
-        );
+        )));
   if (!filePath) {
     return {
       ok: false,
@@ -566,7 +569,13 @@ async function prepareMutableFileBindingsForSegments(params: {
       };
     }
     if (shell && !hasLiteralShellWords(segment, shell)) {
-      return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
+      const message =
+        segment.firstExpansion === undefined
+          ? APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE
+          : extractShellWrapperInlineCommand(shell.argv) !== null
+            ? UNSTABLE_SHELL_TARGET
+            : "SYSTEM_RUN_DENIED: approval requires a stable script operand";
+      return { ok: false, message };
     }
     const executableIndex = SHELL_BUILTIN_DISPATCHERS.has(effectiveArgv[0]?.trim() ?? "") ? 1 : 0;
     const executable = effectiveArgv[executableIndex]?.trim() ?? "";
@@ -621,6 +630,7 @@ async function prepareMutableFileBindingsForSegments(params: {
         cwd: params.cwd,
         shellCommand: null,
         parsedPayload: true,
+        env: params.env,
       });
       if (!payload.ok) {
         return payload;
@@ -629,7 +639,11 @@ async function prepareMutableFileBindingsForSegments(params: {
         return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
       }
     } else {
-      ordinaryCommands.push(shell ? { argv: shell.policyArgv } : bindingCommand(segment));
+      ordinaryCommands.push(
+        shell
+          ? { argv: shell.policyArgv, firstExpansion: segment.firstExpansion }
+          : bindingCommand(segment),
+      );
     }
   }
   const ordinary = await prepareMutableFileBindingsForArgv({
@@ -679,7 +693,7 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
     const effective = segment.resolution?.blockedWrapper && segment.resolution.effectiveArgv;
     const invocation = effective ? unwrapArgvForMutableOperand(effective) : undefined;
     if (invocation?.uncertainCwd) {
-      return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
+      return { ok: false, message: APPROVAL_DISPATCH_CWD_MESSAGE };
     }
     if (invocation?.unboundLauncher) {
       return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };

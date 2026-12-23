@@ -52,6 +52,7 @@ export function hasTopLevelShellControlOperator(raw: string): boolean {
 type ShellSyntaxOptions = {
   rejectShellSyntax?: boolean;
   allowLiteralTilde?: boolean;
+  allowLiteralDollar?: boolean;
   onUnquotedGlob?: (argvIndex: number) => void;
   onUnquotedTilde?: (argvIndex: number) => void;
   onUnquotedZshExpansion?: (argvIndex: number) => void;
@@ -170,7 +171,16 @@ function splitQuotedArgs(
         return null;
       }
       options.onUnquotedTilde(tokens.length);
-    } else if (rejectShellSyntax && /[;&|<>$`\r\n(){}]/u.test(ch)) {
+    } else if (
+      rejectShellSyntax &&
+      (/[;&|<>`\r\n(){}]/u.test(ch) ||
+        (ch === "$" &&
+          !(
+            options?.allowLiteralDollar &&
+            !wordStarted &&
+            (!raw[i + 1] || /[ \t]/u.test(raw[i + 1]!))
+          )))
+    ) {
       return null;
     }
     if (/\s/.test(ch)) {

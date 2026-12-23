@@ -10,8 +10,6 @@ export type ExecCommandSegment = {
   nestedInlineEval?: InterpreterInlineEvalHit;
   shellBinding?: "parsed" | "changed-path" | "unverified" | "program-search" | "dispatch";
   shellWrapper?: Pick<ExecCommandSegment, "raw" | "argv">;
-  firstExpansion?: number;
-  nestedInlineEval?: InterpreterInlineEvalHit;
   resolution: CommandResolution | null;
 };
 

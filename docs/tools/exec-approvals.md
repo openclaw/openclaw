@@ -308,23 +308,19 @@ Exclude the executable. Anchor matches with `^` and `$`.
 }
 ```
 
-Replace broader `python3` entries so only `python3 safe.py` matches.
+Remove broader `python3` rules to restrict access to `safe.py`.
 
-**Always allow here** saves exact arguments and the working directory.
-OpenClaw verifies the interpreter for these script-only rules.
+**Always allow here** binds arguments and working directory. Script rules require a verified interpreter.
 
-- Git for Windows `bash.exe` or `sh.exe` must resolve inside `Git/bin` or `Git/usr/bin` under Program Files.
-- On POSIX, PowerShell requires `-NoProfile` without startup or directory switches.
+- Windows Bash or sh must be a physical Git for Windows installation in Program Files (`Git/bin` or `Git/usr/bin`).
+- POSIX PowerShell needs `-NoProfile` without startup or directory switches.
 
-Unverified interpreters (including PortableGit and portable PowerShell) and rules missing arguments require fresh approval.
-Unattended jobs can stop. Approve once if safe or authorize the exact executable, working directory, script and all arguments.
-On verified installations, save a complete script rule.
+Upgrades retain rules. Unattended jobs can stop for unverified shells (private Bash, PortableGit, portable PowerShell)
+or omitted arguments, including empty, whitespace-only and trailing arguments. Approve once if safe, authorize
+the exact executable, directory, script and arguments, or save a complete rule on a verified installation.
+Shorter commands can still match old Windows rules. Remove unwanted entries under the host and agent in Control UI and save.
 
-Stored rules remain. Windows Bash rules missing empty or whitespace-only arguments (including trailing `""`)
-can still allow shorter commands. To revoke one, select the host and agent in the Control UI, remove it and save.
-
-Approve filenames containing `*` or `?` once. Generated absolute POSIX paths match them literally.
-Manual globs still work.
+Generated absolute POSIX paths match `*` and `?` literally. Manual globs still work.
 
 `openclaw update` and `openclaw doctor --fix` remove inactive pre-2026.8.1 generated entries lacking directory
 scope. Reapprove affected commands.
@@ -342,24 +338,17 @@ scope. Reapprove affected commands.
 
 ### Shell chaining, wrappers, and multiplexers
 
-In allowlist mode:
+In allowlist mode, every part of a chain must be allowed.
 
-- Chains (`&&`, `||`, `;`) are allowed when every part is allowed.
-- Redirections and command substitution (`$()` and backticks) are not supported. For literal text, use single quotes.
-- `NAME=value cmd` never passes on the allowlist alone. Standalone assignments such as `NAME=value; cmd` also fail allowlist analysis, even when the value is literal or single-quoted.
-- Arithmetic loops (`for ((…))`) also fail allowlist analysis. If OpenClaw cannot bind an approval to the command, it denies the request before prompting.
-- The macOS app treats any command with shell syntax as not allowed, unless the shell itself is allowlisted.
-- Shell wrappers such as `bash -c` keep only these environment overrides: `TERM`, `LANG`, `LC_*`, `COLORTERM`,
-  `NO_COLOR`, and `FORCE_COLOR`.
+- Redirections and command substitution fail analysis. Single-quote literal text.
+- Neither `NAME=value cmd` nor `NAME=value; cmd` passes automatically, even with literal values.
+  Arithmetic loops also fail analysis. Unbindable commands fail before prompting.
+- The macOS app requires an allowlisted shell for shell syntax.
+- Wrappers like `bash -c` keep only `TERM`, `LANG`, `LC_*`, `COLORTERM`, `NO_COLOR` and `FORCE_COLOR` overrides.
 
-`allow-always` can unwrap `env`, `flock`, `nice`, `nohup`, `stdbuf`, `timeout` and
-BusyBox/Toybox shell applets. Approve non-system wrappers by exact path.
-After `-` or `--`, only the selected script counts. Commands like `sh - -x report`
-or those with blank arguments may offer only **Allow once** or **Deny**.
-
-Upgrades can stop unattended jobs without deleting rules. For an unverified
-interpreter such as a private Bash installation, separately approve the exact
-executable, arguments and working directory.
+OpenClaw recognizes `env`, `flock`, `nice`, `nohup`, `stdbuf`, `timeout` and BusyBox/Toybox shell applets.
+Approve non-system launchers separately by exact path. After `-` or `--`, only the selected script counts.
+Blank arguments or `sh - -x report` may permit only **Allow once** or **Deny**.
 
 Linux node login startup can change directories, affecting relative launchers,
 `PATH` lookups, scripts after `-` or `--` and `./-x`. Even absolute paths can fail

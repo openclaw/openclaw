@@ -208,6 +208,7 @@ export async function runExecProcess({
   durable?: DurableExecOptions;
   sessionId?: string;
   execCommand?: string;
+  enforcedShellArgv?: readonly string[];
   approvalTransport?: ExecApprovalTransport;
   workdir: string;
   env: Record<string, string>;
@@ -689,6 +690,16 @@ export async function runExecProcess({
       );
     }
     const spawnSpec = await prepareSpawnSpec();
+    const expected = opts.enforcedShellArgv;
+    if (
+      expected &&
+      (spawnSpec.mode === "adapter" ||
+        spawnSpec.cwd !== opts.workdir ||
+        spawnSpec.argv.length !== expected.length ||
+        spawnSpec.argv.some((arg, index) => arg !== expected[index]))
+    ) {
+      throw new Error("exec denied: approved shell invocation changed before execution");
+    }
     usingPty = spawnSpec.mode === "pty";
     const spawnBase = {
       executionIntent: "agent-tool" as const,

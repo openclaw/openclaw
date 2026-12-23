@@ -284,6 +284,17 @@ describe("sandbox exec preparation failures", () => {
     expect(settledIdentity).toHaveBeenCalledExactlyOnceWith(undefined);
   });
 
+  it("rejects a changed shell invocation before dispatch", async () => {
+    await expect(
+      runTestExecProcess({
+        command: "printf blue",
+        execCommand: "printf blue",
+        enforcedShellArgv: ["/different/bash", "-c", "printf blue"],
+      }),
+    ).rejects.toThrow("approved shell invocation changed before execution");
+    expect(supervisorMock.spawn).not.toHaveBeenCalled();
+  });
+
   it("rejects a sandbox without a backend-owned exec specification", async () => {
     await expect(runTestExecProcess({ sandbox: sandboxDirectories })).rejects.toThrow(
       "sandbox backend does not provide buildExecSpec",

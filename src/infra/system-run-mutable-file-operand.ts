@@ -4,14 +4,17 @@ import {
   normalizeNullableString,
 } from "@openclaw/normalization-core/string-coerce";
 import { hasTopLevelShellControlOperator, splitShellArgs } from "../utils/shell-argv.js";
-import { detectInterpreterInlineEvalArgv, resolveProgramFile } from "./command-analysis/inline-eval.js";
+import {
+  detectInterpreterInlineEvalArgv,
+  resolveProgramFile,
+} from "./command-analysis/inline-eval.js";
 import { detectInlineEvalArgv } from "./command-analysis/risks.js";
 import { inspectEnvInvocation, isEnvAssignmentToken } from "./command-carriers.js";
 import { explainShellCommand } from "./command-explainer/extract.js";
 import { MAX_DISPATCH_WRAPPER_DEPTH } from "./dispatch-wrapper-resolution.js";
 import { hasBlockingRisk } from "./exec-authorization-risks.js";
 import { isPosixScriptShell, resolveCommandResolutionFromArgv } from "./exec-command-resolution.js";
-import { isInterpreterLikeSafeBin, isNodeInterpreter } from "./exec-safe-bin-runtime-policy.js";
+import { isInterpreterLikeSafeBin } from "./exec-safe-bin-runtime-policy.js";
 import {
   POSIX_PARSEABLE_SHELL_WRAPPERS,
   POSIX_SHELL_WRAPPERS,
@@ -32,8 +35,12 @@ import {
   resolveKnownPackageManagerExecInvocation,
   unwrapKnownPackageManagerExecInvocation,
 } from "./package-manager-exec-wrapper.js";
-import { resolvePowerShellFileInvocation } from "./shell-inline-command.js";
 import {
+  parseShellPositionalCarrier,
+  resolvePowerShellFileInvocation,
+} from "./shell-inline-command.js";
+import {
+  extractBindableShellWrapperInlineCommand,
   extractShellWrapperInlineCommand,
   hasPosixShellStartupBeforeInlineCommand,
   isLiteralShellWrapperExecutable,
@@ -43,6 +50,7 @@ import {
   BUN_OPTIONS_WITH_VALUE,
   BUN_SUBCOMMANDS,
   DENO_RUN_OPTIONS_WITH_VALUE,
+  isNodeInterpreter,
   resolveNodeEntry,
 } from "./system-run-mutable-file-options.js";
 import {
@@ -57,6 +65,7 @@ import {
   hasUnbindableRuntimeApprovalOption,
 } from "./system-run-runtime-file-options.js";
 import {
+  hasLiteralShellWords,
   hasPosixShellCodeLoadingOption,
   hasPosixShellStartupEnvironment,
   isAmbiguousShellScriptPath,
@@ -88,6 +97,8 @@ const GENERIC_MUTABLE_SCRIPT_RUNNERS = new Set([
 ]);
 
 const OPAQUE_MUTABLE_SCRIPT_RUNNERS = new Set(["busybox", "toybox"]);
+export const APPROVAL_DISPATCH_CWD_MESSAGE =
+  "SYSTEM_RUN_DENIED: approval cannot safely bind dispatch cwd options. Retry the executable directly by absolute path with an explicit working directory.";
 export const APPROVAL_UNBOUND_LAUNCHER_MESSAGE =
   "SYSTEM_RUN_DENIED: approval cannot verify the shell launcher or its environment. Retry the executable directly by absolute path with an explicit working directory. No approval request was created.";
 
@@ -241,15 +252,15 @@ async function resolveGenericInterpreterScriptOperand(params: {
   let script: { argvIndex: number; filePath: string } | null = null;
   for (let i = 1; i < params.argv.length; i += 1) {
     const token = params.argv[i] ?? "";
-    if (!script && (!token || token !== token.trim())) {
-      if (
-        !afterDoubleDash &&
-        detectInlineEvalArgv(params.argv.slice(0, i)) &&
-        !(await resolvesToExistingFile(token, params.cwd))
-      ) {
+    if (
+      !script &&
+      (!token || token !== token.trim()) &&
+      !(await resolvesToExistingFile(token, params.cwd))
+    ) {
+      if (!afterDoubleDash && detectInlineEvalArgv(params.argv.slice(0, i))) {
         continue;
       }
-      return { argvIndex: i, filePath: resolveExecFilePath(token, params.cwd) };
+      return null;
     }
     if (!afterDoubleDash && token === "--") {
       afterDoubleDash = true;
@@ -425,7 +436,14 @@ async function resolveMutableFileOperand(
   cwd: string | undefined,
   env?: NodeJS.ProcessEnv,
   unwrapped = unwrapArgvForMutableOperand(argv),
-): Promise<ShellFileOperand | "unsupported-forwarding" | "command-text" | "startup" | "unknown-option" | "additional-load"> {
+): Promise<
+  | ShellFileOperand
+  | "unsupported-forwarding"
+  | "command-text"
+  | "startup"
+  | "unknown-option"
+  | "additional-load"
+> {
   const executable = normalizeExecutableToken(unwrapped.argv[0] ?? "");
   if (!executable) {
     return null;
@@ -443,7 +461,7 @@ async function resolveMutableFileOperand(
     }
     const argvIndex = unwrapped.baseIndex + operand.argvIndex;
     if (!("exactTail" in operand)) {
-      return { argvIndex };
+      return { argvIndex, filePath: operand.filePath };
     }
     const mutable = await pathLooksMutableForShellPayload(operand.filePath);
     const executableOperand = mutable ? { argvIndex, filePath: operand.filePath } : null;
@@ -555,7 +573,20 @@ async function resolveMutableFileOperand(
 
 async function hasUnboundShellScript(command: string, cwd: string | undefined): Promise<boolean> {
   const parsed = await explainShellCommand(command).catch(() => null);
-  if (!parsed?.ok || parsed.risks.some((risk) => risk.kind === "dynamic-executable")) {
+  if (!parsed?.ok) {
+    return true;
+  }
+  const [wrapper] = parsed.topLevelCommands;
+  if (
+    wrapper &&
+    parsed.topLevelCommands.length === 1 &&
+    isPosixScriptShell(wrapper.argv[0] ?? "") &&
+    parseShellPositionalCarrier(extractBindableShellWrapperInlineCommand(wrapper.argv) ?? "") &&
+    hasLiteralShellWords({ raw: command, argv: wrapper.argv })
+  ) {
+    return false;
+  }
+  if (parsed.risks.some((risk) => risk.kind === "dynamic-executable")) {
     return true;
   }
   const parsedWrappers = new Set(
@@ -566,7 +597,11 @@ async function hasUnboundShellScript(command: string, cwd: string | undefined): 
   const blocked = hasBlockingRisk(parsed);
   for (const step of [...parsed.topLevelCommands, ...parsed.nestedCommands]) {
     const target = resolveMutableShellStep(step.argv);
-    if (hasUnstableShellTarget(step.argv, step.firstExpansion) || target.blockedCommand === "unbound" || target.unboundLauncher) {
+    if (
+      hasUnstableShellTarget(step.argv, step.firstExpansion) ||
+      target.blockedCommand === "unbound" ||
+      target.unboundLauncher
+    ) {
       return true;
     }
     if (!isPosixScriptShell(target.executable)) {
@@ -797,15 +832,12 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
   parsedPayload?: boolean;
   expansions?: ReadonlySet<number>;
 }): Promise<
-  { ok: true; argvIndex: number | null; programFile?: string; filePath?: string } | SystemRunBindingFailure
+  | { ok: true; argvIndex: number | null; programFile?: string; filePath?: string }
+  | SystemRunBindingFailure
 > {
   const unwrapped = unwrapArgvForMutableOperand(params.argv);
   if (unwrapped.uncertainCwd) {
-    return {
-      ok: false,
-      message:
-        "SYSTEM_RUN_DENIED: approval cannot safely bind dispatch cwd options. Retry the executable directly by absolute path with an explicit working directory.",
-    };
+    return { ok: false, message: APPROVAL_DISPATCH_CWD_MESSAGE };
   }
   const executable = normalizeExecutableToken(unwrapped.argv[0] ?? "");
   if (hasPosixShellCodeLoadingOption(unwrapped.argv, executable)) {
@@ -915,7 +947,14 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
     return { ok: false, message: UNSTABLE_SHELL_TARGET };
   }
   if (operand === null || operand === "command-text") {
-    const shellCommand = params.shellCommand ?? (!isLiteralShellWrapperExecutable(unwrapped.argv[0] ?? "") || (POSIX_PARSEABLE_SHELL_WRAPPERS.has(executable) && !hasPosixShellStartupBeforeInlineCommand(unwrapped.argv)) ? extractShellWrapperInlineCommand(unwrapped.argv) : null);
+    const shellCommand =
+      params.shellCommand ??
+      (!params.parsedPayload &&
+      (!isLiteralShellWrapperExecutable(unwrapped.argv[0] ?? "") ||
+        (POSIX_PARSEABLE_SHELL_WRAPPERS.has(executable) &&
+          !hasPosixShellStartupBeforeInlineCommand(unwrapped.argv)))
+        ? extractShellWrapperInlineCommand(unwrapped.argv)
+        : null);
     const unbound =
       shellCommand === null
         ? await requiresStableInterpreterBinding(params.argv, params.cwd, unwrapped)
@@ -943,8 +982,9 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
   if (
     !rawOperand?.trim() ||
     (params.firstExpansion !== undefined && params.firstExpansion <= argvIndex) ||
-    (POSIX_SHELL_WRAPPERS.has(executable) &&
-      (await isAmbiguousShellScriptPath(params.argv[argvIndex] ?? "", params.cwd)))
+    (!operand.filePath &&
+      POSIX_SHELL_WRAPPERS.has(executable) &&
+      (await isAmbiguousShellScriptPath(rawOperand, params.cwd)))
   ) {
     return {
       ok: false,

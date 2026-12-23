@@ -12,6 +12,7 @@ import { getShellConfig } from "./shell-utils.js";
 export async function prepareHostExecSpawn(params: {
   command: string;
   execCommand?: string;
+  enforcedShellArgv?: readonly string[];
   workdir: string;
   env: Record<string, string>;
   shellPathBaseline?: string;
@@ -28,7 +29,12 @@ export async function prepareHostExecSpawn(params: {
     const pathPrepend = githubBinDir
       ? [githubBinDir, ...(params.pathPrepend ?? [])]
       : params.pathPrepend;
-    if (process.platform !== "win32" && pathPrepend && pathPrepend.length > 0) {
+    if (
+      !params.enforcedShellArgv &&
+      process.platform !== "win32" &&
+      pathPrepend &&
+      pathPrepend.length > 0
+    ) {
       shellPathBaseline = removePathPrepend(shellPathBaseline, pathPrepend);
       const pathKey = findPathKey(env);
       const currentPath = env[pathKey];
@@ -53,7 +59,13 @@ export async function prepareHostExecSpawn(params: {
       env,
       shellPathBaseline,
     });
-    const shellArgv = [shell, ...shellArgs, carryShellScript(shell, commandWithShellSnapshot, env)];
+    const shellArgv = [
+      shell,
+      ...shellArgs,
+      params.enforcedShellArgv
+        ? commandWithShellSnapshot
+        : carryShellScript(shell, commandWithShellSnapshot, env),
+    ];
     return {
       mode: params.usePty ? ("pty" as const) : ("child" as const),
       argv: params.githubProfileDir
