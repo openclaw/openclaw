@@ -166,7 +166,7 @@ describe("installSkillFromSource", () => {
           "symlink before ..",
           "insteadOf",
           "repository suffix",
-          ...(process.platform === "linux" ? ["non-UTF-8 alias"] : []),
+          ...(process.platform === "linux" ? ["non-UTF-8 alias", "non-UTF-8 suffix"] : []),
         ]),
   ])("preserves a %s Git checkout that a forced install would replace", async (kind) => {
     const nested = kind === "nested" || kind === "colon";
@@ -188,6 +188,12 @@ describe("installSkillFromSource", () => {
       await fs.mkdir(child);
       await fs.symlink(child, sourceDir);
       input = `${pathToFileURL(sourceDir).href}%2F..%2Fdemo`;
+    } else if (kind === "non-UTF-8 suffix") {
+      const base = Buffer.concat([Buffer.from(sourceDir), Buffer.from([0xff])]);
+      await fs.mkdir(base);
+      await fs.writeFile(Buffer.concat([base, Buffer.from("/HEAD")]), "ordinary text");
+      await fs.symlink(repo, Buffer.concat([base, Buffer.from(".git")]));
+      input = `${pathToFileURL(sourceDir).href}%FF`;
     } else if (kind === "non-UTF-8 alias") {
       const alias = Buffer.concat([Buffer.from(sourceDir), Buffer.from([0xff])]);
       await fs.symlink(repo, alias);
@@ -218,15 +224,30 @@ describe("installSkillFromSource", () => {
     expect(await fs.readFile(path.join(repo, "notes.txt"), "utf8")).toBe("untracked");
   });
 
-  it.each(process.platform === "linux" ? ["external", "non-UTF-8"] : ["external"])(
+  it.each(
+    process.platform === "linux"
+      ? ["external", "non-UTF-8", "pointer file", "byte metadata"]
+      : ["external"],
+  )(
     "keeps the Git metadata of a separate %s worktree inside the skill being replaced",
     async (kind) => {
       const target = path.join(workspaceDir, "skills", "demo");
       await writeSkill(target, { name: "existing" });
       await initGitSkillRepo(sourceDir, "demo");
-      await runGitOk(sourceDir, ["init", "--separate-git-dir", path.join(target, "git-data")]);
+      const gitDir = path.join(target, "git-data");
+      await runGitOk(sourceDir, ["init", "--separate-git-dir", gitDir]);
       const head = await runGitOk(sourceDir, ["rev-parse", "HEAD"]);
       let spec = `git:${pathToFileURL(sourceDir).href}`;
+      if (kind === "pointer file") {
+        spec += "/.git";
+      } else if (kind === "byte metadata") {
+        const storage = Buffer.concat([Buffer.from(gitDir), Buffer.from([0xff])]);
+        await fs.rename(gitDir, storage);
+        await fs.writeFile(
+          path.join(sourceDir, ".git"),
+          Buffer.concat([Buffer.from("gitdir: "), storage, Buffer.from("\n")]),
+        );
+      }
       const native = Buffer.concat([Buffer.from(sourceDir), Buffer.from([0xff])]);
       if (kind === "non-UTF-8") {
         await fs.rename(sourceDir, native);
@@ -271,14 +292,24 @@ describe("installSkillFromSource", () => {
     await expect(fs.stat(path.join(targetDir, ".git"))).rejects.toHaveProperty("code", "ENOENT");
   });
 
-  it.skipIf(process.platform === "win32")(
-    "prefers an exact Git checkout over a sibling with a .git suffix",
-    async () => {
+  it
+    .skipIf(process.platform === "win32")
+    .each(process.platform === "linux" ? ["plain", "non-UTF-8"] : ["plain"])(
+    "prefers an exact %s Git checkout over a sibling with a .git suffix",
+    async (kind) => {
       await initGitSkillRepo(sourceDir, "demo");
       const targetDir = path.join(workspaceDir, "skills", "demo");
       await initGitSkillRepo(targetDir, "old");
-      await fs.symlink(targetDir, `${sourceDir}.git`);
-      const result = await install({ spec: `git:${pathToFileURL(sourceDir).href}`, force: true });
+      let spec = `git:${pathToFileURL(sourceDir).href}`;
+      if (kind === "non-UTF-8") {
+        const base = Buffer.concat([Buffer.from(sourceDir), Buffer.from([0xff])]);
+        await fs.rename(sourceDir, base);
+        await fs.symlink(targetDir, Buffer.concat([base, Buffer.from(".git")]));
+        spec += "%FF";
+      } else {
+        await fs.symlink(targetDir, `${sourceDir}.git`);
+      }
+      const result = await install({ spec, force: true });
       expect(result.targetDir).toBe(targetDir);
       expect(await fs.readFile(path.join(targetDir, "SKILL.md"), "utf8")).toContain("name: demo");
     },

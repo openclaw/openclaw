@@ -134,6 +134,26 @@ describe("git install target ownership", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "updates a local checkout with an embedded newline",
+    async () => {
+      const original = sourceDir;
+      sourceDir += "\nbreak.git";
+      await fs.rename(original, sourceDir);
+      const url = pathToFileURL(sourceDir).href.replace("%0A", "\n");
+      spec = `git:${url}`;
+      const installed = await install();
+      const commit = await commitPlugin("demo", "2.0.0");
+      const updated = await install({ mode: "update", expectedPluginId: "demo" });
+      expect(updated).toMatchObject({
+        targetDir: installed.targetDir,
+        version: "2.0.0",
+        git: { url, commit },
+      });
+      expect(await head(updated.targetDir)).toBe(commit);
+    },
+  );
+
   it("preserves a local Git source reached through an alias of the managed checkout", async () => {
     const gitDir = state.path("git");
     const target = resolvePluginGitRepoDir(gitDir, spec);

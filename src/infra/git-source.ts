@@ -1,9 +1,46 @@
+import fs from "node:fs";
+import path from "node:path";
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import { runCommandWithTimeout } from "../process/exec.js";
-import { pathExists } from "./fs-safe.js";
 import { resolveInstallWorkTimeoutMs } from "./install-mode-options.js";
+import { withInstallWorkspace } from "./install-source-utils.js";
+
+// Git's local transport tries <path>/.git and <path> before <path>.git.
+// Ask Git to validate the exact repository only when both names exist.
+async function selectLocalGitCheckout(
+  origin: string | Buffer,
+  isGitDir: (candidate: string) => Promise<boolean>,
+): Promise<string | Buffer> {
+  const base =
+    typeof origin === "string"
+      ? origin.replace(process.platform === "win32" ? /[\\/]+$/ : /\/+$/, "")
+      : Buffer.from(origin.toString("latin1").replace(/\/+$/, ""), "latin1");
+  const sibling =
+    typeof base === "string" ? `${base}.git` : Buffer.concat([base, Buffer.from(".git")]);
+  if (!base.length || !fs.existsSync(sibling)) {
+    return origin;
+  }
+  const stat = fs.statSync(base, { throwIfNoEntry: false });
+  if (!stat) {
+    return sibling;
+  }
+  if (stat.isFile()) {
+    return origin; // Git accepted a gitfile directly.
+  }
+  const exact = async (name: string) => (await isGitDir(`${name}/.git`)) || (await isGitDir(name));
+  if (typeof base === "string") {
+    return (await exact(base)) ? origin : sibling;
+  }
+  // Node argv cannot carry arbitrary POSIX bytes. A temporary directory
+  // alias lets Git inspect the real repository without recoding its name.
+  return await withInstallWorkspace("openclaw-git-probe-", async (dir) => {
+    const alias = path.join(dir, "checkout");
+    await fs.promises.symlink(base, alias);
+    return (await exact(alias)) ? origin : sibling;
+  });
+}
 
 type GitSourceFailure = {
   action: "clone" | "checkout" | "resolve ref" | "resolve commit for" | "resolve source for";
@@ -82,10 +119,11 @@ export async function acquireGitSource(params: {
     if (origin.code !== 0) {
       return await failure({ action: "resolve source for", ...origin });
     }
-    const url = origin.stdout.replace(/\r?\n$/, "");
-    const valid = url.length > 0 && !/[\r\n]/.test(url);
-    originPath = valid ? params.resolveOriginPath(url) : undefined;
-    if (!valid || (!originPath && /^file:\/\//i.test(url))) {
+    // --get-url prints one value and a line terminator. Embedded newlines
+    // (and a final CR on POSIX) are legal filename bytes.
+    const url = origin.stdout.replace(process.platform === "win32" ? /\r?\n$/ : /\n$/, "");
+    originPath = url ? params.resolveOriginPath(url) : undefined;
+    if (!url || (!originPath && /^file:\/\//i.test(url))) {
       await params.cleanupOnFailure?.();
       return {
         ok: false,
@@ -93,17 +131,12 @@ export async function acquireGitSource(params: {
           "Cannot resolve the Git source. Check the checkout path and Git URL rewrites, then retry.",
       };
     }
-    if (typeof originPath === "string") {
-      // Git tries the exact worktree or bare repo before falling back to <path>.git.
-      // Keep symlink/.. components intact until the filesystem resolves them.
-      const base = originPath.replace(process.platform === "win32" ? /[\\/]+$/ : /\/+$/, "");
-      if (base && (await pathExists(`${base}.git`))) {
-        const isGitDir = async (candidate: string) =>
-          (await run(["git", "rev-parse", "--resolve-git-dir", candidate])).code === 0;
-        if (!(await isGitDir(`${base}/.git`)) && !(await isGitDir(base))) {
-          originPath = `${base}.git`;
-        }
-      }
+    if (originPath) {
+      originPath = await selectLocalGitCheckout(
+        originPath,
+        async (candidate) =>
+          (await run(["git", "rev-parse", "--resolve-git-dir", candidate])).code === 0,
+      );
     }
   }
 
