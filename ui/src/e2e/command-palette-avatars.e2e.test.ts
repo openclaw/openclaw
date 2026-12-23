@@ -84,7 +84,7 @@ suite.define(() => {
         [
           message,
           { modifiers: ["ControlOrMeta"] },
-          "/chat/main/worker?message=message-0&transcript=fixture-0",
+          "/chat/main/worker?message=message-0&transcript=fixture-0#hit=entry",
         ],
       ] satisfies [typeof session, Parameters<typeof session.click>[0], string][]) {
         expect(await result.getAttribute("href")).toBe(destination);
@@ -196,13 +196,10 @@ suite.define(() => {
           await filters.getByRole("button", { name }).click();
           await expect.poll(() => results.getByRole("option").count()).toBe(count);
         }
-        expect(await page.getByText("Search notices", { exact: false }).count()).toBe(0);
         expect(
-          await page
-            .getByRole("status")
-            .filter({ hasText: "Results may be incomplete" })
-            .isVisible(),
-        ).toBe(true);
+          await page.locator(".cmd-palette__search").getByRole("status").allTextContents(),
+        ).toEqual([]);
+        expect(await page.getByText(/Search notices|may be incomplete/).count()).toBe(0);
         expect(await input.isVisible()).toBe(true);
         if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
           await page.locator(".cmd-palette").screenshot({
@@ -222,7 +219,7 @@ suite.define(() => {
         await expect.poll(() => results.getByRole("option").count()).toBe(3);
         expect(
           await page.locator(".cmd-palette__search").getByRole("status").allTextContents(),
-        ).toEqual([]);
+        ).toEqual(["More matches may exist. Refine your search."]);
         expect(await page.getByText(/Search notices|may be incomplete/).count()).toBe(0);
         await input.focus();
         await input.press("ArrowDown");

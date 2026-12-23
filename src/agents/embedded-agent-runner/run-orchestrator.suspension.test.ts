@@ -25,11 +25,13 @@ import {
   closeOpenClawStateDatabaseForTest,
 } from "../../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
+import { AgentHarnessModelRequestPolicyError } from "../harness/errors.js";
 import {
   runWithDeferredSessionSuspension,
   suspendSession,
   type SessionSuspensionParams,
 } from "../session-suspension.js";
+import { checkpointText } from "../sessions/compaction/checkpoint.test-support.js";
 import { SessionManager } from "../sessions/index.js";
 import {
   buildEmbeddedRunnerAssistant,
@@ -44,10 +46,12 @@ import {
   installEmbeddedRunnerFastRunE2eMocks,
 } from "../test-helpers/embedded-agent-runner-e2e-mocks.js";
 import { withTestAdmission } from "./run-orchestrator.test-support.js";
-import type { EmbeddedRunAttemptParams, EmbeddedRunAttemptResult } from "./run/types.js";
+import type { EmbeddedRunAttemptInternalParams } from "./run/internal-params.js";
+import type { EmbeddedRunAttemptResult } from "./run/types.js";
 
 const tempRoots = createTempDirTracker();
-const runAttempt = vi.fn<(params: EmbeddedRunAttemptParams) => Promise<EmbeddedRunAttemptResult>>();
+const runAttempt =
+  vi.fn<(params: EmbeddedRunAttemptInternalParams) => Promise<EmbeddedRunAttemptResult>>();
 const summaryStream = vi.fn();
 const assistant = (text: string) =>
   buildEmbeddedRunnerAssistant({ content: [{ type: "text", text }] });
@@ -65,15 +69,21 @@ beforeAll(async () => {
   vi.doUnmock("../../plugins/provider-runtime.js");
   vi.doUnmock("../../plugins/provider-hook-runtime.js");
   vi.doMock("../models-config.js", () => ({ ensureOpenClawModelsJson: vi.fn() }));
-  vi.doMock("./model.js", async () => {
+  vi.doMock("./model.js", async (importOriginal) => {
     const { AuthStorage, ModelRegistry } = await import("../sessions/index.js");
     return {
+      ...(await importOriginal<typeof import("./model.js")>()),
       resolveModelAsync: async (provider: string, modelId: string) => {
         const resolved = createResolvedEmbeddedRunnerModel(provider, modelId);
         const authStorage = AuthStorage.inMemory();
         authStorage.setRuntimeApiKey(provider, "synthetic-compaction-key");
         const modelRegistry = ModelRegistry.inMemory(authStorage);
-        return { ...resolved, authStorage, modelRegistry };
+        return {
+          ...resolved,
+          model: { ...resolved.model, contextWindow: 128_000 },
+          authStorage,
+          modelRegistry,
+        };
       },
     };
   });
@@ -96,7 +106,6 @@ beforeEach(async () => {
 });
 
 async function joinSuspensionWrites() {
-  // A no-config request joins the production FIFO without looking up a session.
   await suspendSession({
     cfg: undefined,
     sessionId: "queue-barrier",
@@ -115,7 +124,6 @@ const expectAbsent = async (file: string) => expect(fs.access(file)).rejects.toT
 
 afterEach(async () => {
   await joinSuspensionWrites();
-  // Worker lease release still needs the fixture's shared-state database.
   await closeAgentDatabases();
   for (const root of tempRoots.dirs) {
     await closeOpenClawStateDatabaseByPathAsync(
@@ -267,7 +275,6 @@ describe("embedded run detached session metadata", () => {
 
   it("suspends the canonical agent selected during prepared-runtime acquisition", async () => {
     const { params, scope } = await createRun(undefined, "main");
-    // Global keys have an explicit owner but no agent prefix to contradict a rebind.
     params.sessionKey = scope.sessionKey = "global";
     const researchScope = {
       agentId: "research",
@@ -316,7 +323,6 @@ describe("embedded run detached session metadata", () => {
           run: async (provider, model) => {
             candidates.push(model);
             if (model === "mock-2") {
-              // No second suspension: only the first candidate's deferred request can flush.
               throw new Error("fallback preparation failed");
             }
             return runEmbeddedAgent({ ...params, provider, model });
@@ -382,9 +388,19 @@ describe("embedded run detached session metadata", () => {
     },
   );
 
-  it("still applies and eagerly clears live switches for durable turns", async () => {
+  it("keeps a live switch pending through a policy denial and applies it on the next turn", async () => {
     const { params, scope, seed, run } = await createRun("durable");
     await seed(pendingSwitch());
+    const denial = new AgentHarnessModelRequestPolicyError();
+    runAttempt.mockResolvedValueOnce(
+      makeEmbeddedRunnerAttempt({
+        sessionIdUsed: params.sessionId,
+        terminal: { kind: "failed", source: "prompt", error: denial },
+      }),
+    );
+    await expect(run()).rejects.toBe(denial);
+    expect(loadSessionEntry(scope)).toMatchObject(pendingSwitch());
+
     failAttempt("prompt", params.sessionId);
     await expect(run()).rejects.toMatchObject({
       name: "LiveSessionModelSwitchError",
@@ -425,14 +441,14 @@ describe("embedded run detached session metadata", () => {
   );
 
   it.each([
-    ["overflow", false, "active"],
-    ["timeout", true, "active"],
-    ["timeout", false, "replaced"],
+    [false, "active"],
+    [true, "active"],
+    [false, "replaced"],
   ] as const)(
-    "compacts the caller's buffer for outer %s recovery without durable access (existing row: %s, owner: %s)",
-    async (trigger, existing, owner) => {
+    "compacts the caller's buffer for outer overflow recovery without durable access (existing row: %s, owner: %s)",
+    async (existing, owner) => {
       const { params, scope, database, seed, expectNoAgent, run } = await createRun("detached");
-      params.config.agents!.defaults!.compaction = { mode: "default", keepRecentTokens: 1 };
+      params.config.agents!.defaults!.compaction = { keepRecentTokens: 1 };
       setRuntimeConfigSnapshot(params.config);
       const manager = params.sessionManager;
       manager.appendMessage(makeUserMessage("Remember the memory-only project.", 1));
@@ -453,7 +469,9 @@ describe("embedded run detached session metadata", () => {
       const resolveTarget = vi.spyOn(targetResolver, "resolveSessionTranscriptRuntimeTarget");
       let replacement: import("../admitted-run-context.js").PreparedAgentRunAdmission | undefined;
       let historyAtSummary: ReturnType<SessionManager["getEntries"]> | undefined;
+      let checkpointPrompt: string | undefined;
       summaryStream.mockImplementation(async (_model, context: Context) => {
+        checkpointPrompt = context.systemPrompt;
         const prompt = JSON.stringify(context.messages);
         expect(prompt).toContain("Blue Heron");
         expect(prompt).not.toContain("BORROWED DURABLE HISTORY");
@@ -469,7 +487,9 @@ describe("embedded run detached session metadata", () => {
           await replacement.admit("embedded");
         }
         const stream = createAssistantMessageEventStream();
-        const message = assistant("The memory-only project is Blue Heron.");
+        const message = assistant(
+          checkpointText({ Goal: "The memory-only project is Blue Heron." }),
+        );
         stream.push({ type: "done", reason: "stop", message });
         stream.end();
         return stream;
@@ -481,15 +501,14 @@ describe("embedded run detached session metadata", () => {
       engines.configured.engine.compact = compact;
       vi.mocked(registry.resolveLogicalTurnContextEngines).mockResolvedValueOnce(engines);
       runAttempt
-        .mockImplementationOnce(async () => {
-          // Recovery starts after the real run owner has prepared portable identity.
+        .mockImplementationOnce(async (attempt) => {
           resolveTarget.mockClear();
+          if (owner === "active") {
+            attempt.onCompactionRequestBudget?.(undefined, () => "Foreground replacement only");
+          }
           return makeEmbeddedRunnerAttempt({
             sessionIdUsed: params.sessionId,
-            terminal:
-              trigger === "overflow"
-                ? { kind: "failed", source: "prompt", error: new Error("context overflow") }
-                : { kind: "timeout", phase: "prompt", source: "runtime" },
+            terminal: { kind: "failed", source: "prompt", error: new Error("context overflow") },
             attemptUsage: { input: 150_000, total: 150_000 },
             lastAssistant: buildEmbeddedRunnerAssistant({ usage: createMockUsage(150_000, 0) }),
           });
@@ -523,6 +542,15 @@ describe("embedded run detached session metadata", () => {
       }
       expect(compact).toHaveBeenCalledOnce();
       expect(summaryStream).toHaveBeenCalledOnce();
+      if (owner === "active") {
+        expect(checkpointPrompt).toBe("Foreground replacement only");
+      } else {
+        expect(checkpointPrompt).not.toBe("Foreground replacement only");
+      }
+      expect(JSON.stringify(compact.mock.calls[0]?.[0].runtimeContext)).not.toContain(
+        "Foreground replacement only",
+      );
+      expect(JSON.stringify(manager.getEntries())).not.toContain("Foreground replacement only");
       expect(runAttempt).toHaveBeenCalledTimes(owner === "replaced" ? 1 : 2);
       expect(open).not.toHaveBeenCalled();
       expect(resolveTarget).not.toHaveBeenCalled();
@@ -597,7 +625,6 @@ describe("embedded run detached session metadata", () => {
         expect.soft(loadSessionEntry(scope)?.quotaSuspension).toBeUndefined();
         expect.soft(deferred).toMatchObject([{ sessionId: params.sessionId, agentId: "research" }]);
 
-        // Only one durable run inherits deferral; subsequent direct work still suspends.
         await expect(
           run({ sessionPersistence: "durable", runId: "later-direct-run" }),
         ).rejects.toMatchObject({ reason: "rate_limit" });

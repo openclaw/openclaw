@@ -35,18 +35,17 @@ export function ModelAccounts(props: ModelAccountsProps) {
     }),
   );
   const readInventory = () => {
-    // Retain inventory rows without holding connection controls or sign-in drafts.
     inventoryRead();
     return null;
   };
-  // Snapshot identity/profile at request admission; target changes retire account reads and auth polls.
   onSettled(() => {
     const target = props.target;
     const sync = () => {
-      state.applySnapshot(target.read());
+      const snapshot = target.read();
+      state.applySnapshot(snapshot);
+      state.syncReconnect(snapshot.reconnect);
       state.publish();
     };
-    // The profile owner admits both connection authority and its canonical profile.
     const stopTarget = target.subscribe(sync);
     const stopRefresh = target.subscribeRefresh?.(() => void state.loadAccounts());
     const stopEvents = context.gateway.subscribeEvents((event) => {
@@ -63,7 +62,10 @@ export function ModelAccounts(props: ModelAccountsProps) {
     };
   });
   return (
-    <openclaw-model-accounts aria-busy={actions.saving() ? "true" : "false"}>
+    <openclaw-model-accounts
+      id="settings-profile-model-accounts"
+      aria-busy={actions.saving() ? "true" : "false"}
+    >
       <Show when={readState().target || readState().context.gateway.snapshot.phase === "connected"}>
         <ModelAccountsSection
           readState={readState}

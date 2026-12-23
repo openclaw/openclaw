@@ -299,7 +299,6 @@ it("upgrades deferred channel links without granting legacy recovery custody", a
     },
   });
   const owners = [identity.senderId];
-  // Config activation publishes once; the update watcher can publish v19 later without a reload.
   runOpenClawStateWriteTransaction(({ db: writer }) => {
     publishUserChannelPolicyInDatabase(
       writer,

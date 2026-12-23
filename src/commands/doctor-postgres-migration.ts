@@ -8,7 +8,6 @@ import {
 } from "../snapshot/database-backup.js";
 import { doctorMigrationBackupPath } from "./doctor-migration-backup-names.js";
 
-/** Retain the exact predecessor under the same custody as the version runner. */
 export async function backupDoctorPostgresMigration(
   sourcePath: string,
   input: NonNullable<DatabaseEngineInput>,
@@ -20,7 +19,6 @@ export async function backupDoctorPostgresMigration(
   const directory = doctorMigrationBackupPath(sourcePath, captureId, "postgres");
   const config = { database: { engine: "postgres" as const, postgres: input } };
   maintenance.assertAdmission();
-  // Server captures outlive the setting; drop the ones whose backup was removed.
   const pruned = await prunePostgresSchemaCaptures(sourcePath, config, prefix);
   maintenance.assertAdmission();
   const before = hasUpdateDoctorMigrationCapture()

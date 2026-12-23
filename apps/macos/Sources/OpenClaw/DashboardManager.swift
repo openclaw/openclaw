@@ -25,6 +25,10 @@ final class DashboardManager {
     @ObservationIgnored private var openForCommandTask: Task<Void, Never>?
     @ObservationIgnored private var navigationIntents: [DashboardGatewayTarget: NavigationIntent] = [:]
     @ObservationIgnored private var updater: UpdaterProviding?
+    @ObservationIgnored var primaryClawIssue: @MainActor () -> MacOpenClawIDConnectionIssue? = {
+        MacOpenClawIDConnectionIssue.ofPrimary()
+    }
+
     @ObservationIgnored private var displayedPrimaryRoutes:
         [ObjectIdentifier: (revision: UInt64?, authority: UInt64?)] = [:]
     @ObservationIgnored private(set) var endpointGeneration: UInt64 = 0
@@ -201,6 +205,8 @@ final class DashboardManager {
         }
         // Window focus is local UI state, independent of automatic profile and Keychain access.
         if observeGatewayChanges {
+            // The shared stores this reads may still be initializing.
+            Task { @MainActor [weak self] in self?.observeClawIssue() }
             self.gatewayRefreshObservers += [
                 NSWindow.didBecomeKeyNotification,
                 NSWindow.willCloseNotification,
@@ -274,7 +280,7 @@ final class DashboardManager {
 
     /// The remote SSH tunnel can be recreated on a new ephemeral local port while
     /// the dashboard stays open; without following endpoint changes the WebView
-    /// keeps reconnecting to the dead old port forever (#100476).
+    /// keeps reconnecting to the dead old port forever.
     private func observeEndpointChanges() {
         guard self.observesGatewayChanges, self.endpointTask == nil else { return }
         self.endpointTask = Task { [weak self] in
@@ -334,12 +340,22 @@ final class DashboardManager {
                 endpoint: endpoint, mode: mode, target: .primary, token: authToken).configuration
         } catch {
             guard self.endpointGeneration == generation else { return }
+            let issue = MacOpenClawIDConnectionIssue.current(error)
             for controller in currentControllers() {
-                controller.showFailure(
-                    title: "OpenClaw unavailable",
-                    message: error.localizedDescription,
-                    detail: "Reconnect to the Gateway to verify its sign-in address.",
-                    present: false)
+                if let issue {
+                    controller.showFailure(
+                        title: issue.title,
+                        message: issue.message,
+                        detail: issue.details.joined(separator: " ").nonEmpty,
+                        present: false,
+                        issue: issue)
+                } else {
+                    controller.showFailure(
+                        title: "OpenClaw unavailable",
+                        message: error.localizedDescription,
+                        detail: "Reconnect to the Gateway to verify its sign-in address.",
+                        present: false)
+                }
             }
             return
         }
@@ -381,9 +397,30 @@ final class DashboardManager {
         }
     }
 
+    /// Keeps a page that explains the claw's state current. A pending request or saved keys change
+    /// that state without any endpoint change.
+    func observeClawIssue() {
+        let issue = withObservationTracking {
+            self.primaryClawIssue()
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in self?.observeClawIssue() }
+        }
+        guard let issue else { return }
+        for instance in self.dashboardControllers() where instance.target == .primary {
+            guard let shown = instance.controller.failureIssue, shown != issue else { continue }
+            instance.controller.showIssue(issue)
+        }
+    }
+
     private func replaceWithRouteFailure(_ current: DashboardWindowController) {
         if self.showRemovalIfNeeded(in: current, present: false) { return }
-        guard current.currentURL != Self.failureURL || current.auth.hasCredential else { return }
+        let issue = self.primaryClawIssue()
+        guard current.currentURL != Self.failureURL || current.auth.hasCredential else {
+            // The page is already up: change it only when what it should say changed.
+            guard current.failureIssue != issue else { return }
+            if let issue { current.showIssue(issue) } else { self.showReconnecting(in: current) }
+            return
+        }
         let replacement = self.replaceWindowController(
             current,
             configuration: WindowConfiguration(
@@ -394,7 +431,12 @@ final class DashboardManager {
                 displayName: "OpenClaw"),
             target: .primary,
             present: false)
-        replacement?.showFailure(
+        guard let replacement else { return }
+        if let issue { replacement.showIssue(issue) } else { self.showReconnecting(in: replacement) }
+    }
+
+    private func showReconnecting(in controller: DashboardWindowController) {
+        controller.showFailure(
             title: "Reconnecting",
             message: "The selected Gateway changed.",
             detail: "Waiting for a fresh authenticated connection.",
@@ -657,7 +699,8 @@ final class DashboardManager {
         // swaps the window back to the live dashboard.
         self.observeEndpointChanges()
         if self.showRemovalIfNeeded(in: controller, present: true) { return }
-        controller.showFailure(title: copy.title, message: copy.message, detail: copy.detail)
+        controller.showFailure(
+            title: copy.title, message: copy.message, detail: copy.detail, issue: copy.issue)
     }
 
     private func retireWindowPresentation() {
@@ -891,6 +934,9 @@ extension DashboardManager {
         }
         let retiringNavigationIntent = self.navigationIntents[target]?.id
         return Task { @MainActor in
+            if target == .primary, forceReload, source.isShowingFailurePage {
+                await GatewayEndpointStore.shared.retryRemoteSignIn()
+            }
             guard self.controller(in: window, for: currentTarget)?.pendingGatewaySwitch === intent else { return }
             do {
                 let (configuration, endpoint) = try await self.windowConfiguration(
@@ -917,7 +963,15 @@ extension DashboardManager {
                 current.pendingGatewaySwitch = nil
                 _ = current.takePendingNativeActions()
                 guard !(error is CancellationError) else { return }
-                self.presentGatewayError(error, title: String(localized: "Could Not Switch Gateway"), over: window)
+                self.presentGatewayError(
+                    error,
+                    title: String(localized: "Could Not Switch Gateway"),
+                    over: window,
+                    retry: { [weak self, weak window] in
+                        guard let self, let window, let source = self.controller(in: window, for: currentTarget)
+                        else { return }
+                        self.switchTarget(target, in: source, forceReload: forceReload, present: present)
+                    })
             }
         }
     }
@@ -987,7 +1041,10 @@ extension DashboardManager {
                     } catch {
                         guard !Task.isCancelled, !(error is CancellationError), self.windowLifetime == lifetime,
                               intent.currentController(for: target, in: self) != nil else { return }
-                        self.presentGatewayError(error, title: "Could Not Open Gateway Window")
+                        self.presentGatewayError(
+                            error,
+                            title: "Could Not Open Gateway Window",
+                            retry: { [weak self] in self?.openWindow(for: target, reuseExisting: reuseExisting) })
                         return
                     }
                 } else if target == .primary || target == .local ||
@@ -1027,7 +1084,10 @@ extension DashboardManager {
                 if opensMain {
                     self.showFailure(error)
                 } else {
-                    self.presentGatewayError(error, title: String(localized: "Could Not Open Gateway Window"))
+                    self.presentGatewayError(
+                        error,
+                        title: String(localized: "Could Not Open Gateway Window"),
+                        retry: { [weak self] in self?.openWindow(for: target, reuseExisting: reuseExisting) })
                 }
             }
         }
@@ -1213,6 +1273,8 @@ extension DashboardManager {
             websiteDataStore: configuration.operatorDataStore ?? browserStore?.dataStore ?? self.websiteDataStore,
             isolatesReadingTabs: configuration.operatorDataStore != nil,
             cookieRule: configuration.operatorCookieRule,
+            membershipSigner: configuration.operatorCookieRule == nil ? nil :
+                MacOpenClawIDOperatorRoute.shared.membershipSigner(for: configuration.url),
             updater: self.updater,
             updateBridgeEnabled: primaryLocal && Self.updateBridgeEnabled(mode: configuration.mode),
             tlsParams: configuration.tlsParams,
@@ -1585,6 +1647,13 @@ extension DashboardManager {
         let frontmost = self.frontmostDashboard()
         self.frontmostDashboardTarget = frontmost?.target
         if let window = frontmost?.controller.window { self.lastFrontmostWindow = window }
+    }
+
+    /// False when this build has no updater.
+    func checkForUpdates() -> Bool {
+        guard let updater = self.updater, updater.isAvailable else { return false }
+        updater.checkForUpdates(nil)
+        return true
     }
 
     func configure(updater: UpdaterProviding) {

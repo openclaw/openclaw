@@ -1,158 +1,135 @@
 ---
-summary: "Retry policy for outbound provider calls"
+summary: "How OpenClaw retries model requests, channel sends, and Git network operations"
 read_when:
-  - Updating provider retry behavior or defaults
-  - Debugging provider send errors or rate limits
+  - Debugging provider errors, rate limits, or failed sends
+  - Changing model retry limits
 title: "Retry policy"
 ---
 
-## Goals
+OpenClaw retries temporary failures on its own. It avoids retries that could send a
+message twice or repeat a completed action. This page covers what is retried, for
+how long, and what you can change.
 
-- Retry per HTTP request, not per multi-step flow.
-- Preserve ordering by retrying only the current step.
-- Avoid repeating operations that could create duplicate effects.
+<a id="defaults" />
 
-## Defaults
+## Channel sends
 
-These defaults apply to channel sends. Model requests use the recovery policy below.
+| Setting       | Default   | Applies to                                     |
+| ------------- | --------- | ---------------------------------------------- |
+| Attempts      | 3         | All channel sends below                        |
+| Jitter        | 0.1 (10%) | All channel sends below                        |
+| Min delay     | 400 ms    | Telegram and any channel without its own value |
+| Min delay     | 500 ms    | Discord sends and Discord REST calls           |
+| Max delay cap | 30000 ms  | Shared channel sends and Discord sends         |
+| Max delay cap | 300000 ms | Discord REST calls                             |
 
-| Setting       | Default   | Applies to                                                             |
-| ------------- | --------- | ---------------------------------------------------------------------- |
-| Attempts      | 3         | Every envelope below                                                   |
-| Jitter        | 0.1 (10%) | Every envelope below                                                   |
-| Min delay     | 400 ms    | The shared channel envelope: Telegram and any channel with no override |
-| Min delay     | 500 ms    | Discord sends and Discord REST calls                                   |
-| Max delay cap | 30000 ms  | The shared channel envelope and Discord sends                          |
-| Max delay cap | 300000 ms | Discord REST API calls                                                 |
+These values are built in and cannot be changed in `openclaw.json`. When a server
+states a minimum wait, OpenClaw honors it. If that wait is longer than the cap,
+OpenClaw stops retrying and reports the failure.
 
-These are per-request envelopes. The Discord Gateway WebSocket reconnect loop is
-separate and does not use them: it allows up to 50 reconnect attempts and backs
-off exponentially from 2000 ms to a 30000 ms cap, with no jitter.
+Each request (send, upload, reaction, poll, or sticker) is retried on its own.
+Completed steps of a longer flow are not repeated.
 
-## Behavior
-
-### Model providers
-
-With a replay-safe model fallback available, default embedded provider retries stop admitting retries once half the bounded run timeout is spent, including the initial request. Existing consecutive-outage retry windows still apply. This leaves an opportunity for fallback before a cron or run deadline. An in-flight request keeps its own timeout, so the remaining fallback time is not guaranteed. Explicit `retry.provider.maxRetries`, provider or session request timeouts, native harnesses, final fallback candidates, and runs without a fallback retain their existing policy; output-limit continuations are unchanged.
-
-Agent runs automatically recover from temporary rate limits, overloads, and provider failures before showing a terminal error. Each consecutive outage normally allows up to 16 total attempts (15 retries) for rate limits. Shared organization TPM exhaustion with an eligible replay-safe model fallback allows at most two same-model retries within a 15-second recovery window, then advances to fallback. Without a fallback, the longer budget remains available. Other transient failures allow eight retries within a 90-second retry window. A completed successful model response resets the retry count, backoff, and outage window, so useful model work between failures does not exhaust recovery for a later outage. Partial streams, failed responses, and tool activity alone do not reset these budgets. The outer recovery-loop guard also resets only after a completed successful model response; the existing per-attempt timeout and any independent outer deadline are unchanged. A progressing turn can exceed one attempt budget in aggregate. Backoff starts around one second, grows exponentially with jitter, and caps at 60 seconds for rate limits and 30 seconds for other transient failures. Provider timing sets the minimum wait; a longer provider floor is still honored, subject to `retry.provider.maxRetryDelayMs`. Provider timing includes `retry-after`, `retry-after-ms`, “Please try again in …” and “retry in …” hints, and Google `RetryInfo.retryDelay`. User cancellation and independently imposed whole-run deadlines still stop recovery.
-
-On HTTP 429 responses without an explicit retry time, an exhausted bucket's reset time applies. This covers OpenAI token, project-token, and request buckets (`x-ratelimit-reset-*`) and Anthropic request and token buckets (`anthropic-ratelimit-*-reset`). An explicit `Retry-After` or `retry-after-ms` header, a retry hint in the error text, or Google `RetryInfo` outranks those full-refill times. Cloud workers preserve this timing separately from shortened error text; available quota and non-429 responses do not introduce a quota-reset wait. This does not change native harness transport or add shared quota admission.
-
-The same provider timing is the only source of cross-turn auth-profile rate-limit cooldowns. Separately, the shared TPM admission gate remembers saturation per endpoint, account, and model until one minute after its latest retry floor. New fallback chains route around saturated models when another eligible candidate is available; when all are saturated, the candidate with the earliest retry time waits in its shared gate. See [Model failover](/concepts/model-failover).
-
-Recovery continues the existing transcript with an instruction to preserve completed work and the original request's constraints. Recorded tool results determine what completed; only actions with unknown outcomes need inspection before retrying. If the recorded results satisfy the remaining request, the agent reports them without more tool calls. Recovery does not override an instruction to stop or not retry. It can recover a throttle after tool activity or partial output without resubmitting the original user request. The run shows one transient retry indicator while waiting and remains cancellable. Recovered attempts do not leave persisted assistant errors; only terminal failure retains one error. Billing failures, authentication errors, and provider refusals do not use this transient retry budget.
-
-An empty error body does not make a permanent HTTP client error retryable. Bodyless `400` and `422` responses surface without silent-error resubmission; client errors with recognized transient retry evidence still follow the existing recovery policy. Empty successful responses retain their separate response-repair retries.
-
-In the embedded runtime, a model idle timeout after tool activity also uses this recovery when every tool in the latest batch has a recorded result and all tool execution has settled. The next attempt keeps tools available to finish the task, including handling a recorded tool failure. Pending approval, asynchronous tool activity, intentional tool termination, cancellation, and the run deadline still prevent this continuation. Completed actions are not resubmitted.
-
-An OpenAI SDK stream that fails with malformed server-sent event JSON also qualifies for bounded transient recovery; arbitrary JSON parsing and request-schema failures do not. Recovery continues from recorded tool results rather than rerunning completed actions.
-
-A Responses stream that ends before its terminal event also qualifies for transient recovery, including when a tool call is still unfinished. Partial tool arguments are never executed. A completed response with inconsistent tool-call identities does not qualify as a disconnected stream. A Gemini or Vertex AI stream that ends inside an event frame qualifies the same way; a whole frame of malformed JSON does not.
-
-A streamed tool call whose arguments accumulate 1,024 consecutive trailing whitespace characters is stopped early, with every provider. This limit applies to the whitespace run, not the total argument size; newlines and tabs inside argument strings are escaped and do not count. The stop is labeled `degenerate_output`, and it is not retried: the turn ends at once with "The model returned only blank output in a tool call…" and a hint that earlier actions may have completed, and no fallback model is tried. A subagent or task that ends this way reports a failure to its parent. Session watchdog recovery is labeled `session_watchdog`.
-
-Completed Responses replies are delivered immediately, even if the provider has not closed the HTTP response yet. OpenClaw discards up to 64 KiB of trailing bytes for at most 250 ms in the background so a finished connection can be reused. Trailing events never add output or tool calls. Cancellation and Gateway shutdown stop the drain.
-
-If a Responses request reaches its output-token limit while generating a tool call, the embedded runner also continues automatically from recorded results after admitted tools settle. It keeps the same model and account, preserves completed actions, and never executes partial arguments. This continuation shares the retry-count budget and existing timeout controls, but not the 90-second outage window: generating a full response can take longer than that. Its separate one-continuation limit applies to the whole run and is not reset by successful model responses. Cancellation, pending approval, active asynchronous work, and intentional tool termination still stop continuation. Provider refusals and unknown incomplete-response reasons do not qualify.
-
-Exhausted subscription, daily, weekly, or monthly usage windows go directly to eligible auth-profile or model fallback. A `Retry-After` value alone does not establish usage-window exhaustion: temporary throttles still honor the provider's minimum wait up to the saved `retry.provider.maxRetryDelayMs` (default 60 seconds). For replay-safe attempts, a rate-limit floor longer than that cap stops same-profile retries and follows the existing auth-profile rotation and model-fallback policy, even when no model fallback is configured. If no eligible profile or model remains, OpenClaw surfaces the rate-limit error instead of waiting out the floor. Profile pins still restrict credential selection. Replay-unsafe attempts also stop waiting when the floor exceeds the cap. They keep recorded tool effects and skip same-model profile rotation. When every tool in the attempt has settled and a model fallback with a later candidate is configured, the next model continues the same turn from the recorded tool results instead of resending the request; CLI and native-harness candidates that cannot continue a transcript stop the fallback chain. Otherwise the existing rate-limit error is surfaced. `maxRetryDelayMs: 0` disables the cap.
-
-The [model failover controller](/concepts/model-failover#model-fallback) owns this recovery budget. Once it is exhausted, OpenClaw follows eligible auth-profile or model fallback paths, or surfaces the final failure. Terminal rate-limit errors explain how many automatic retries were exhausted without a completed model response rather than showing only the provider's last retry-delay hint. Native harnesses may retry individual requests internally before returning a terminal failure to OpenClaw; those internal retries are separate from OpenClaw's continuation budget.
-
-ChatGPT SSE errors preserve HTTP status and `Retry-After` together, so a transient HTTP response remains retryable even when its message or provider code is unfamiliar. The ChatGPT transport separately reconnects once for `websocket_connection_limit_reached` before streaming; this is not an SSE HTTP-response retry.
-
-For SDK calls that retain internal retries, Stainless-based SDKs such as Anthropic and OpenAI can receive `retry-after-ms` or `retry-after` on retryable responses (`408`, `409`, `429`, and `5xx`). When that wait is longer than 60 seconds, OpenClaw injects `x-should-retry: false` so the SDK returns control promptly. Override this SDK-only cap with `OPENCLAW_SDK_RETRY_MAX_WAIT_SECONDS=<seconds>`. Set it to `0`, `false`, `off`, `none`, or `disabled` to let those SDK calls honor long `Retry-After` sleeps internally.
-
-When a fallback chain fails, bounded provider reset guidance is extracted from the error message without displaying the surrounding response metadata.
-
-Chinese exhausted-quota messages follow the same policy, including MiniMax Token Plan's `已达到 Token Plan 用量上限`, z.ai's `已达到每周/每月使用上限`, and `额度已用尽` / `配额已用尽`. Temporary `请求过于频繁` throttles keep the same-model retry budget.
-
-### Managed Git operations
-
-The shared Git runner retries transient `fetch` and `ls-remote` failures once,
-after a one-second delay within the command's original timeout. This includes
-incomplete object transfers, connection resets, temporary DNS failures, and
-transient HTTP errors. Managed project clones use the same policy and remove
-their failed partial checkout before retrying. Cancellation stops the retry,
-and workspace or publication authority is checked again before another attempt.
-Each scheduled retry writes a `git/network` warning with the operation, attempt
-count, delay, and exit code. It omits command arguments, repository URLs, and raw
-Git output.
-
-Authentication failures, missing repositories or refs, local storage failures,
-process termination, and exhausted command timeouts are not retried. `push` and
-`pull` are not replayed by this runner: a failed connection can follow an accepted
-write, so publication keeps its existing remote-outcome reconciliation. This
-policy does not wrap arbitrary Git commands run by agents or setup scripts.
+The Discord Gateway WebSocket reconnects separately: up to 50 attempts, from 2000 ms
+up to 30000 ms between them.
 
 ### Discord
 
-- Retries on rate-limit errors (HTTP 429), request timeouts, HTTP 5xx responses, and transient transport failures such as DNS lookup failures, connection resets, socket closes, and fetch failures.
-- Uses Discord `retry_after` when available, otherwise exponential backoff.
-- If an error response body cannot be read, the received HTTP status and rate-limit headers still govern retries. Permanent `401`, `403`, and `404` refusals are not retried.
-- Message edit, delete, pin, and unpin retry the same way. A delete that finds the message already gone counts as done only after an earlier attempt failed with a lost response.
+- Retries HTTP 429, timeouts, HTTP 5xx, and temporary network failures.
+- Uses Discord's `retry_after` when present, otherwise exponential backoff.
+- Does not retry `401`, `403`, or `404`.
+- Edit, delete, pin, and unpin retry the same way.
 
 ### Telegram
 
-- With the built-in transport, new text messages and rich-text messages use fresh HTTP connections, avoiding stale keep-alive sockets for initial previews, replies, and terminal errors. Polling, edits, and control requests retain connection pooling. This adds a connection handshake to each new text message.
-- These text sends could create duplicates, so they retry only when Telegram rejects the request with flood control (429) or the transport proves the request did not start. A reset, timeout, or lost response after sending remains ambiguous and is not replayed.
-- Operations safe to repeat, including preview edits, can retry transient network failures and HTTP 5xx responses without replacing the existing message.
-- Uses `retry_after` when available, otherwise exponential backoff.
-- A reply, delete, or reaction held by flood control has a five-minute retry budget, counted from its first attempt and including time spent queued or waiting on Telegram's response. Once another flood wait would pass that budget, it stops waiting; an attempt already in flight can still finish after the five minutes. A final reply that Telegram refused this way is not dropped: it stays in the delivery queue and is sent again later, up to the queue's retry limit, and no "please ask again" notice is sent for it. A reply split into several messages stops at the refused part.
-- HTML/Markdown parse errors are not retried; they fall back to plain text on the first attempt.
-- When durable final-reply recovery stops after an unconfirmed resend or exhausted retries, the Gateway hands the existing uncertainty notice to lifecycle delivery without waiting for another incoming message. Notice delivery uses the same bounded durable queue and can itself fail if the channel remains unavailable.
-
-## Configuration
-
-Discord and Telegram channel retry timings are built in and are not configurable in `openclaw.json`.
-
-The existing session setting `retry.provider.maxRetries` overrides OpenClaw's continuation retry count for the embedded runtime and participating local native harnesses: Codex, Copilot, and Muse. `0` disables these retries; rate limits remain capped at 16 total attempts (15 retries) per consecutive outage. Without an explicit setting, the harness's existing retry count or OpenClaw's default applies.
-
-This is a `settings.json` setting, not an `openclaw.json` key. OpenClaw merges agent-global settings, enabled bundle settings, and project settings from the effective workspace, subject to the existing project-settings trust policy. Prepared sessions retain that snapshot until a new session or explicit invalidation.
-
-Native harnesses prepare this count from their admitted Gateway-local execution directory before tools or inference. Remote/container execution, ACP, Agents API, and external harnesses that do not report a local settings scope retain their existing retry count/default; OpenClaw does not read remote paths as local settings directories.
-
-Only the retry count is shared. `retry.provider.maxRetryDelayMs` and `timeoutMs` retain their embedded-runtime scope; native harness request retries, delays, and timeouts remain native-owned. Disabling continuation retries does not disable the separate tool-free finalizer for completed work. Automatic recovery requires no new configuration.
-
-## Notes
-
-- Retries apply per request (message send, media upload, reaction, poll, sticker).
-- Composite flows do not retry completed steps.
+- New messages retry only on flood control (429), or when the request provably never started. After a reset, timeout, or lost response, OpenClaw does not resend, because that could post a duplicate.
+- Edits and other repeatable operations also retry network failures and HTTP 5xx.
+- Flood waits have a five-minute budget per reply, delete, or reaction. A final reply that is still blocked stays in the delivery queue and is sent later. A reply split into several messages stops at the blocked part.
+- HTML or Markdown parse errors are not retried; the message is sent as plain text.
+- After a restart, an unconfirmed final reply can be resent once (see [Durable outbound delivery](#durable-outbound-delivery)). If that is also unconfirmed, or retries run out, the Gateway stops without a warning. Your next message starts a normal turn.
 
 ### Durable outbound delivery
 
-The Gateway checks for unfinished outbound deliveries once at startup. New
-durable enqueues wake recovery after their database transaction commits. Recovery
-keeps retrying while unfinished deliveries remain and stops waking when the queue
-is empty; an idle Gateway does not poll an empty outbound queue.
+Unfinished replies are saved and retried after a Gateway restart. Each channel
+account recovers separately, so a slow account does not block the others.
 
-Background recovery runs up to four independent channel/account groups at once,
-so a slow account does not block every healthy account. Attempts within each
-group remain sequential, including startup and reconnect recovery. Recovery
-shares the existing replay pacing and leaves normal foreground sends independent.
+If a send was interrupted and the channel can tell OpenClaw whether it arrived,
+OpenClaw resends only what did not arrive. Otherwise it resends only plain final
+text, and only once.
 
-The durable outbound queue has a separate delivery-attempt budget. When a
-delivery uses a producer claim, reservation checks the exact owner and its lease
-before charging an attempt. An expired or replaced claim does not spend the
-remaining budget; recovery can acquire a fresh claim before retrying.
+<Warning>
+That single resend can post a duplicate message. OpenClaw accepts that risk rather
+than lose the reply. Media, buttons, and messages sent by tools are not resent when
+their delivery is unknown.
+</Warning>
 
-Producer leases last 60 seconds and renew every 20 seconds while the owner is
-active. This tolerates brief Gateway stalls; recovery of a vanished producer
-waits until its last lease expires.
+<a id="model-providers" />
 
-Lease expiry does not erase evidence that a send already started. When the
-channel can reconcile such an entry, its answer decides: an already-sent message
-is settled and a proven unsent one is replayed. Without that proof, only an
-ordinary agent final text (no media, interactive controls, or tool-initiated
-action) is resent, once per entry, accepting a rare duplicate over a lost reply.
-If that resend is also interrupted, recovery stops and the uncertainty notice is
-sent. An unreplaced owner can record a late result without authorizing another
-send.
-The same rule applies when heartbeat renewal fails: new sends stop, but a concrete
-receipt from an already-started send can settle its unchanged claim. A replacement
-claim still rejects the old producer, and a partial batch remains with recovery.
+## Model requests
+
+OpenClaw waits and retries temporary failures, then moves to another auth profile or
+fallback model. See [Model failover](/concepts/model-failover).
+
+| Failure                                                  | With a usable fallback model                              | Without one                                  |
+| -------------------------------------------------------- | --------------------------------------------------------- | -------------------------------------------- |
+| Temporary rate limit                                     | Up to 15 retries                                          | Up to 15 retries                             |
+| Shared organization tokens-per-minute limit              | Two retries within 15 seconds, then fallback              | Up to 15 retries                             |
+| Other temporary failures                                 | Up to 8 retries within 90 seconds, including request time | Up to 8 retries within 90 seconds of waiting |
+| Connection refused, host missing, or network unreachable | Up to 2 retries, then fallback                            | Same as other temporary failures             |
+| Model stops responding                                   | Up to 1 retry, then fallback                              | Up to 2 retries                              |
+| Subscription, daily, weekly, or monthly quota exhausted  | Next auth profile or model at once                        | Next auth profile, or the error              |
+| Billing, authentication, or refusal                      | No retry on the same account and model                    | No retry on the same account and model       |
+| HTTP `400` or `422` with an empty body                   | Not retried                                               | Not retried                                  |
+
+- The limits apply to one outage. A completed model response resets them.
+- Waits start around one second and grow, up to 60 seconds for rate limits and 30 seconds for other failures.
+- OpenClaw honors a wait stated by the provider, up to `retry.provider.maxRetryDelayMs`. A longer rate-limit wait moves to another profile or model. If none is left, you see the rate-limit error.
+- With a fallback available, retries stop once half of the run timeout is used, so the fallback has time to run.
+- The run shows one retry indicator while it waits. You can cancel it.
+
+### What happens to finished work
+
+A retry continues from the saved transcript. Completed tool calls are not run again,
+and an unfinished tool call never runs. The agent is told to check any action whose
+outcome is unknown before it repeats it.
+
+This also covers a model that goes silent after tool activity, a dropped stream, and
+an output limit reached during a tool call. If every model stays silent, the chat asks
+you to check any completed work before you continue.
+
+If a model repeats whitespace endlessly inside a tool call, OpenClaw stops it and may
+retry once. If that fails, the turn ends with `degenerate_output`. Earlier actions in
+that turn may have completed, so check before you repeat the request.
+
+## Managed Git operations
+
+OpenClaw retries a failed Git `fetch`, `ls-remote`, or project clone once, after one
+second, when the cause is a temporary network error. Each retry logs a `git/network`
+warning.
+
+Authentication failures, missing repositories or refs, local storage failures, and
+timeouts are not retried. `push` and `pull` are never retried, because the remote
+may have accepted the first attempt. Git commands that agents or setup scripts run
+themselves are not covered.
+
+## Configuration
+
+These keys go in `settings.json`, not `openclaw.json`. Agent-wide settings, enabled
+bundles, and trusted project settings are merged. A running session keeps the values
+it started with.
+
+| Key                              | Default              | Meaning                                                                                                                                  |
+| -------------------------------- | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `retry.provider.maxRetries`      | See the limits above | Retries for temporary model failures. `0` turns them off. Rate limits stay capped at 15. Also applies to local Codex, Copilot, and Muse. |
+| `retry.provider.maxRetryDelayMs` | `60000`              | Longest provider-stated wait to honor. `0` removes the cap. Built-in runtime only.                                                       |
+| `retry.provider.timeoutMs`       | -                    | Model request timeout. Built-in runtime only.                                                                                            |
+
+`OPENCLAW_SDK_RETRY_MAX_WAIT_SECONDS=<seconds>` caps how long the Anthropic and
+OpenAI SDKs wait internally on `Retry-After` (default `60`). Set it to `0`, `false`,
+`off`, `none`, or `disabled` to remove the cap.
+
+Remote and container runs, ACP, Agents API, and external harnesses use their own
+retry settings.
 
 ## Related
 

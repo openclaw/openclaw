@@ -23,7 +23,6 @@ const { startClickClackGatewayAccount } = await import("./gateway.js");
 
 afterEach(() => vi.useRealTimers());
 
-// A server ping/pong round trip fences real I/O after each injected clock tick.
 async function roundTrip(socket: WebSocket) {
   const pong = once(socket, "pong");
   socket.ping();
@@ -101,7 +100,6 @@ it.each([true, false])(
     });
     const run = startClickClackGatewayAccount(ctx);
     try {
-      // One keepalive interval passes while the first handshake is still pending.
       await vi.waitFor(() => expect(handshakes).toBe(1));
       await vi.advanceTimersByTimeAsync(25_000);
       releaseHandshake();
@@ -123,7 +121,6 @@ it.each([true, false])(
           expect.objectContaining({ lifecycle: "recovering" }),
         );
       } else {
-        // The server records this event, but a dead path never delivers it live.
         events.push({
           id: "evt-1",
           cursor: "1",

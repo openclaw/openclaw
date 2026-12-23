@@ -4,33 +4,53 @@ import type {
   ProviderModelRouteResolution,
   ProviderResolveModelRoutesContext,
 } from "openclaw/plugin-sdk/provider-model-types";
-import { GOOGLE_PLAN_MODEL_IDS, GOOGLE_PLAN_ONLY_MODEL_IDS } from "./plan-models.js";
+import { GOOGLE_PLAN_MODEL_IDS } from "./plan-models.js";
+import { isGoogleGeminiTextModelId } from "./provider-models.js";
 import { normalizeGoogleProviderConfig } from "./provider-policy.js";
-import { isOfficialGoogleAiStudioBaseUrl } from "./src/google-api-base-url.js";
+import {
+  DEFAULT_GOOGLE_API_BASE_URL,
+  isGoogleVertexBaseUrl,
+  isOfficialGoogleAiStudioBaseUrl,
+} from "./src/google-api-base-url.js";
 
 export { resolveGoogleThinkingProfile as resolveThinkingProfile } from "./provider-policy.js";
 export { resolveGoogleFastModeSupport as resolveFastModeSupport } from "./provider-policy.js";
+export { resolveModelAuthPolicy } from "./model-auth-policy.js";
 
 export function normalizeConfig(params: { provider: string; providerConfig: ModelProviderConfig }) {
   return normalizeGoogleProviderConfig(params.provider, params.providerConfig);
 }
 
-const AI_STUDIO_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
+export function supportsNativeAudioInput(ctx: {
+  provider: string;
+  modelId: string;
+  api: string;
+  baseUrl?: string;
+}): boolean {
+  if (!isGoogleGeminiTextModelId(ctx.modelId)) {
+    return false;
+  }
+  if (ctx.provider === "google") {
+    return (
+      isOfficialGoogleAiStudioBaseUrl(ctx.baseUrl) &&
+      (ctx.api === "google-interactions" ||
+        ctx.api === "google-generative-ai" ||
+        ctx.api === "openclaw-google-generative-ai-transport")
+    );
+  }
+  if (ctx.provider === "google-vertex") {
+    return ctx.api === "google-vertex" && (!ctx.baseUrl || isGoogleVertexBaseUrl(ctx.baseUrl));
+  }
+  return false;
+}
 
-/**
- * One `google` model ref, two billing routes: the Google AI Ultra plan (OAuth) and a Gemini API
- * key. A plan turn never moves to the paid key, or back, unless the user ordered both
- * (Google: on a daily limit, never silently switch providers).
- */
 export function resolveModelRoutes(
   context: ProviderResolveModelRoutesContext,
 ): ProviderModelRouteResolution | null {
   const modelId = context.modelId?.replace(/^google\//, "");
-  // Authored endpoints (proxies, Vertex) and non-chat operations keep today's single route.
   if (
     context.provider !== "google" ||
     !modelId ||
-    !GOOGLE_PLAN_MODEL_IDS.has(modelId) ||
     context.capability ||
     [context.configuredModel?.baseUrl, context.configuredProvider?.baseUrl].some(
       (baseUrl) => typeof baseUrl === "string" && !isOfficialGoogleAiStudioBaseUrl(baseUrl),
@@ -44,19 +64,19 @@ export function resolveModelRoutes(
   ) =>
     ({
       api,
-      baseUrl: AI_STUDIO_BASE_URL,
+      baseUrl: DEFAULT_GOOGLE_API_BASE_URL,
       authRequirement,
       requestTransportOverrides: context.requestTransportOverrides ?? "none",
     }) satisfies ProviderModelRouteCandidate;
-  // The plan is served only by Interactions; an API key keeps an authored API (for example
-  // GenerateContent for cachedContent, #189395).
   const plan = route("subscription");
   const apiKey = route(
     "api-key",
-    context.configuredModel?.api ?? context.configuredProvider?.api ?? "google-interactions",
+    context.configuredModel?.api ??
+      context.configuredProvider?.api ??
+      (isGoogleGeminiTextModelId(modelId) ? "google-interactions" : "google-generative-ai"),
   );
-  if (GOOGLE_PLAN_ONLY_MODEL_IDS.has(modelId)) {
-    return { kind: "routes", routes: [plan] };
+  if (!GOOGLE_PLAN_MODEL_IDS.has(modelId)) {
+    return { kind: "routes", routes: [apiKey] };
   }
   const requirement = context.routeIntent?.authRequirement;
   if (requirement && context.routeIntent?.source === "explicit") {

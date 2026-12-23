@@ -59,10 +59,6 @@ export function SensitiveToggleButton(props: {
   );
 }
 
-/**
- * Every word of a setting's help stays one click away. The popover mounts on first use so
- * long generated forms do not pay for an overlay per row.
- */
 export function ConfigFieldHelp(props: {
   path: Array<string | number>;
   label: string;
@@ -76,7 +72,6 @@ export function ConfigFieldHelp(props: {
   return (
     <span
       class="config-field-help"
-      // A help button lives in toggle rows and disclosure summaries, which act on any click.
       onClick={(event) => {
         event.stopPropagation();
         if (!(event.target instanceof Node && button.contains(event.target))) {
@@ -118,7 +113,9 @@ export function ConfigFieldHelp(props: {
             </Show>
             <For each={props.context ?? []}>{(text) => <p>{text}</p>}</For>
             <Show when={props.defaultValue !== undefined}>
-              <p>{t("configForm.defaultValue", { value: props.defaultValue! })}</p>
+              <p class="settings-section__help-default">
+                {t("configForm.defaultValue", { value: props.defaultValue! })}
+              </p>
             </Show>
           </div>
         </Popover>
@@ -127,7 +124,6 @@ export function ConfigFieldHelp(props: {
   );
 }
 
-/** One sentence in the row; the rest, and the default, on demand. */
 export function configRowCopy(row: {
   label?: string;
   help?: string;
@@ -142,7 +138,6 @@ export function configRowCopy(row: {
   };
 }
 
-/** Says a setting is edited elsewhere. Nothing is wrong with it, so it is not an error. */
 function ConfigUnsupportedNote(props: { message: string; onOpenRaw?: () => void }): JSX.Element {
   const parts = () => props.message.split(t("configView.raw"));
   return (
@@ -165,7 +160,6 @@ export function FieldRow(props: {
   label: string;
   path?: Array<string | number>;
   help?: string;
-  /** What the row shows when its heading already names part of the label. */
   title?: JSX.Element;
   helpId?: string;
   helpContext?: readonly string[];
@@ -175,7 +169,6 @@ export function FieldRow(props: {
   control: JSX.Element;
   stacked?: boolean;
   usingDefault?: boolean;
-  /** Field controls share the form's control column; a stepper hugs the edge like a toggle. */
   placement?: "column";
   error?: JSX.Element;
   unsupported?: string;
@@ -183,8 +176,6 @@ export function FieldRow(props: {
   errorId?: string;
   errorRef?: (element: HTMLSpanElement) => void;
 }): JSX.Element {
-  // Collection item metadata belongs to the parent row, so unlabeled item rows
-  // do not repeat its help or effective default.
   const copy = createMemo(() =>
     props.showLabel
       ? configRowCopy({
@@ -199,14 +190,12 @@ export function FieldRow(props: {
   const hasText = createMemo(
     () => props.showLabel || Boolean(props.error) || Boolean(props.unsupported),
   );
-  // Only a labeled row is a setting a link can name.
   const targetId = createMemo(() =>
     props.showLabel && props.path ? configSettingId(props.path) : undefined,
   );
   return (
     <div
       id={targetId()}
-      // Unlabeled rows are list items and parts of a setting named above them.
       data-settings-info={targetId() ? undefined : ""}
       class={[
         "settings-row",
@@ -332,7 +321,6 @@ export function CollectionRemoveButton(props: {
   );
 }
 
-/** Keep keyboard focus in the collection when its focused Remove button retires. */
 function removeCollectionRow(
   event: Event,
   remove: () => boolean,
@@ -405,6 +393,7 @@ export function JsonTextareaControl(props: {
   schema: JsonSchema;
   path: Array<string | number>;
   ariaLabel: string;
+  ariaLabelledBy?: string;
   descriptionId?: string;
   sourceValue: unknown;
   fallback: string;
@@ -438,7 +427,6 @@ export function JsonTextareaControl(props: {
   const envVar = () => stored().envVar;
   const replaceable = () => stored().replaceable;
   const lockedRedacted = () => props.sensitiveState.isRedacted && !replaceable();
-  // Secrets stay out of autofill, saved form state, spellcheck services and password managers.
   const secretProps = secretInputProps(
     () =>
       hold.active() || props.sensitiveState.isSensitiveField || props.sensitiveState.isSensitive,
@@ -453,7 +441,6 @@ export function JsonTextareaControl(props: {
       pathKey: JSON.stringify(props.path.filter((segment) => typeof segment === "string")),
       presentationIdentity: "json",
     }),
-    // Equal autosave acknowledgments must not erase invalid JSON still being edited.
     { sourceEquals: configValuesEqual },
   );
   const updateValidity = (target: HTMLTextAreaElement) => {
@@ -463,7 +450,6 @@ export function JsonTextareaControl(props: {
     if (!raw && props.isRequired) {
       message = t("configForm.invalidJson");
     } else if (hold.active() && raw.includes(REDACTED_SENTINEL)) {
-      // The sentinel only stands in for a stored secret; it is never a value to save.
       message = t("configForm.invalidJson");
     } else if (raw) {
       try {
@@ -503,7 +489,8 @@ export function JsonTextareaControl(props: {
         draft.ref(element);
       }}
       class={["settings-input", { "cfg-redacted": lockedRedacted() }]}
-      aria-label={props.ariaLabel}
+      aria-label={props.ariaLabelledBy ? undefined : props.ariaLabel}
+      aria-labelledby={props.ariaLabelledBy}
       aria-required={configFieldRequiresInput(props) ? "true" : undefined}
       aria-describedby={[props.descriptionId, errorId()].filter(Boolean).join(" ") || undefined}
       aria-invalid="false"

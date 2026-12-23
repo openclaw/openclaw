@@ -50,7 +50,6 @@ export function buildColdStartAgentLocalStatuses(cfg: OpenClawConfig) {
   };
 }
 
-/** Builds an empty summary for cold-start status paths that skip network and session work. */
 export function buildColdStartStatusSummary() {
   return {
     runtimeVersion: null,
@@ -90,7 +89,6 @@ export async function createStatusScanCoreBootstrap<TAgentStatus>(
   params: StatusScanCoreBootstrapParams<TAgentStatus>,
 ) {
   const tailscaleMode = params.cfg.gateway?.tailscale?.mode ?? "off";
-  // First-run users without channels should get instant status instead of waiting on network probes.
   const skipColdStartNetworkChecks =
     params.coldStart && !params.hasConfiguredChannels && params.opts.all !== true;
   const statusTimeoutMs = params.opts.timeoutMs ?? 10_000;
@@ -108,7 +106,6 @@ export async function createStatusScanCoreBootstrap<TAgentStatus>(
             ),
           )
           .catch(() => null);
-  // Update checks can hit git/registry, so cold-start status uses a synthetic unknown result.
   const updatePromise = skipColdStartNetworkChecks
     ? Promise.resolve(buildColdStartUpdateResult())
     : import("./status.update.js").then(({ getUpdateCheckResult }) =>

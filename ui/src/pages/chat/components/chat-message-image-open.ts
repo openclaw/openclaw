@@ -99,7 +99,6 @@ export async function readImageOriginalBlob(
   return await response.blob();
 }
 
-/** Surfaces without a projected transcript thread navigate the rendered message's images. */
 export function withMessageImageGallery(
   options: ImageRenderOptions | undefined,
   images: readonly ImageBlock[],
@@ -119,6 +118,8 @@ export function openMessageImage(
   img: ImageBlock,
   previewUrl: string,
   opts: ImageRenderOptions | undefined,
+  requestVersion = opts?.onRequestOpenImage?.(),
+  previewWidth = chatImageRenditionWidth("inline"),
 ) {
   if (opts?.mediaReadAllowed === false) {
     return;
@@ -130,7 +131,6 @@ export function openMessageImage(
     return;
   }
   const title = imageTitle(img);
-  const requestVersion = opts?.onRequestOpenImage?.();
   const gallery = opts?.galleryImages?.(img);
   const onOpenImage = opts?.onOpenImage;
   const open = (item: ImageLightboxItem) => {
@@ -139,7 +139,6 @@ export function openMessageImage(
       nextItem.gallery = {
         index: gallery.index,
         items: gallery.items.map(({ image, messageId }) => {
-          // Unidentified siblings (a live stream) must not borrow the opener's media scope.
           const options = messageId === opts?.messageId ? opts : { ...opts, messageId };
           return (retryFailed = false) => loadGalleryImage(image, options, retryFailed);
         }),
@@ -160,7 +159,7 @@ export function openMessageImage(
           img.artifactId,
           managedImageInlineVariant(img),
           false,
-          chatImageRenditionWidth("inline"),
+          previewWidth,
         )
       : undefined;
     const bounded = managed

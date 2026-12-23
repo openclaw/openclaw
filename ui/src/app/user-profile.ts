@@ -37,7 +37,6 @@ export function resolveSelfPresenceUser(
   return entry?.user?.id ? entry.user : null;
 }
 
-/** Gateway identity, including explicit null, takes precedence over possibly stale presence. */
 export function resolveCurrentSelfUser({
   snapshotUser,
   presenceEntries,

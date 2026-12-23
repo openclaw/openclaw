@@ -4,10 +4,12 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createSelectedAuthProfileUnavailableError } from "../../agents/auth-profiles/selection-error.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { renderFailoverCodeUserCopy } from "../../agents/failover/user-copy.js";
 import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { DispatchSessionRefreshRequiredError } from "../../auto-reply/reply/dispatch-session-refresh-error.js";
+import { MessageInjectionAuthorityError } from "../../auto-reply/reply/message-injection-authority.js";
 import { retainLegacyDefaultAgentId } from "../../config/legacy.default-agent-owner.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
@@ -26,6 +28,7 @@ import {
 } from "../../process/gateway-work-admission.js";
 import {
   beginSessionEffect,
+  SessionMutationPreemptTimeoutError,
   getTerminalSessionWorkAdmissionRelease,
 } from "../../sessions/session-controller.lifecycle.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
@@ -183,21 +186,28 @@ describe("createChatSendDispatchErrorLifecycle", () => {
   it.each([
     { missingProfile: false, policyFailure: false, sessionChanged: false },
     { unstarted: true },
+    { unstarted: true, rolloverTimeout: true },
+    { unstarted: true, providerTimeout: true },
+    { unstarted: true, rolloverTimeout: true, flattenedStartup: true },
     { unstarted: true, stateContention: true, flattenedStartup: true },
     { stateContention: true },
     { restartFailure: true },
     { missingProfile: true, policyFailure: false, sessionChanged: false },
     { missingProfile: false, policyFailure: true, sessionChanged: false },
     { missingProfile: false, policyFailure: false, sessionChanged: true },
+    { injectionAuthorityFailure: true },
   ])(
-    "records the rejected input and bounded error (missing profile: $missingProfile, policy refusal: $policyFailure, session changed: $sessionChanged, unstarted: $unstarted)",
+    "records the rejected input and bounded error in case %#",
     async ({
+      injectionAuthorityFailure,
       missingProfile,
       policyFailure,
       sessionChanged,
       stateContention,
       restartFailure,
       unstarted,
+      rolloverTimeout,
+      providerTimeout,
       flattenedStartup,
     }) => {
       await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -238,6 +248,7 @@ describe("createChatSendDispatchErrorLifecycle", () => {
           isCurrent: () => true,
         });
         const previewGroup = chatRunState.runs.get(runId)?.liveTextGroup;
+        const dedupe = new Map();
         const lifecycle = createChatSendDispatchErrorLifecycle({
           admission: {
             activeRunAbort: registerRpcSourceForTest({
@@ -253,7 +264,7 @@ describe("createChatSendDispatchErrorLifecycle", () => {
             broadcast,
             broadcastToConnIds: vi.fn(),
             chatRunState,
-            dedupe: new Map(),
+            dedupe,
             getRuntimeConfig: () => ({}),
             getSessionEventSubscriberConnIds: () => new Set<string>(),
             logGateway: { warn },
@@ -296,7 +307,35 @@ describe("createChatSendDispatchErrorLifecycle", () => {
                   ? new AgentHarnessPreflightError("private-policy-diagnostic", {
                       userMessage: policyMessage,
                     })
-                  : new Error("Cloud worker unavailable");
+                  : rolloverTimeout
+                    ? new Error(
+                        `timed out draining work before reply session rollover: ${target.sessionKey}`,
+                        {
+                          cause: new SessionMutationPreemptTimeoutError(target.sessionKey, "reset"),
+                        },
+                      )
+                    : new Error(
+                        providerTimeout ? "provider request timed out" : "Cloud worker unavailable",
+                      );
+        const resetSummary =
+          "This conversation couldn't reset because earlier work didn't finish in time. Check for completed work before trying again.";
+        if (rolloverTimeout && flattenedStartup) {
+          expect(() => lifecycle.captureUnstartedFailure(failure)).toThrow(failure);
+          const diagnostic = "Wrapped startup failure";
+          await lifecycle.recordUnstartedFailure({ error: diagnostic, notice: diagnostic });
+          await lifecycle.finalize();
+          const notices = (await loadTranscriptEvents(target)).filter(
+            (entry) => isRecord(entry) && entry.type === "custom_message",
+          );
+          expect(notices).toMatchObject([
+            {
+              content: resetSummary,
+              details: { error: diagnostic, summaryAsTitle: true },
+            },
+          ]);
+          expect(loadSessionEntry(target)?.lastRunError).toBe(resetSummary);
+          return;
+        }
         if (restartFailure) {
           markGatewayRestartDraining();
         }
@@ -322,7 +361,9 @@ describe("createChatSendDispatchErrorLifecycle", () => {
             await lifecycle.finalize();
             return;
           }
-          await lifecycle.handleError(failure);
+          await lifecycle.handleError(
+            injectionAuthorityFailure ? new MessageInjectionAuthorityError() : failure,
+          );
           expect(previewGroup?.signal.aborted).toBe(false);
           await lifecycle.finalize();
         } finally {
@@ -371,6 +412,36 @@ describe("createChatSendDispatchErrorLifecycle", () => {
             details: { runId },
           },
         ]);
+        if (rolloverTimeout) {
+          expect(loadSessionEntry(target)?.lastRunError).toBe(resetSummary);
+          expect(broadcast.mock.calls.at(-1)?.[1]).toMatchObject({ errorMessage: resetSummary });
+          expect(dedupe.get(`chat:${runId}`)).toMatchObject({
+            ok: false,
+            payload: { summary: resetSummary },
+            error: { message: resetSummary },
+          });
+          const notice = messages[1];
+          expect(notice).toMatchObject({
+            content: resetSummary,
+            details: {
+              error: String(failure),
+              desktopNotice:
+                "This conversation couldn't reset because earlier work didn't finish in time.",
+              summaryAsTitle: true,
+            },
+          });
+          if (!isRecord(notice)) {
+            throw new Error("Missing reset failure notice");
+          }
+          const [restored] = projectChatDisplayMessages([{ role: "custom", ...notice }]);
+          expect(restored).toMatchObject({
+            content: resetSummary,
+            openclawRunError: { summary: resetSummary, presentation: { title: resetSummary } },
+          });
+        }
+        if (providerTimeout) {
+          expect(loadSessionEntry(target)?.lastRunError).toBe("LLM request timed out.");
+        }
         if (stateContention) {
           const summary =
             "Your request was interrupted while the server was busy. Check its status before trying again.";
@@ -389,6 +460,15 @@ describe("createChatSendDispatchErrorLifecycle", () => {
           const restored = projectChatDisplayMessages([{ role: "custom", ...notice }]);
           expect(restored[0]).toMatchObject({
             content: summary,
+            openclawRunError: {
+              summary,
+              presentation: {
+                title: "Your request was interrupted while the server was busy.",
+                description: "Check its status before trying again.",
+                recoveries: ["refresh"],
+                details: terminal.errorMessage.split("\n\n")[1],
+              },
+            },
             details: {
               errorKind: "state_contention",
               diagnostic: terminal.errorMessage.split("\n\n")[1],
@@ -429,6 +509,15 @@ describe("createChatSendDispatchErrorLifecycle", () => {
           expect(broadcast).toHaveBeenLastCalledWith(
             "chat",
             expect.objectContaining({ errorMessage: policyMessage }),
+            expect.anything(),
+          );
+        }
+        if (injectionAuthorityFailure) {
+          const message = "The message input is no longer available. Start a new turn to retry.";
+          expect(loadSessionEntry(target)?.lastRunError).toBe(message);
+          expect(broadcast).toHaveBeenLastCalledWith(
+            "chat",
+            expect.objectContaining({ errorMessage: message }),
             expect.anything(),
           );
         }
@@ -539,7 +628,7 @@ describe("createChatSendDispatchErrorLifecycle", () => {
               broadcast,
               nodeSendToSession: vi.fn(),
             },
-            { runId, sessionKey },
+            { diagnosticReason: "rpc", runId },
           ),
         ).toEqual({ aborted: true });
 
@@ -766,14 +855,10 @@ describe("createChatSendDispatchErrorLifecycle", () => {
       },
       "main",
     );
-    const persistenceEntered = createDeferred();
-    const releasePersistence = createDeferred();
+    const persistenceEnteredGate = createEnteredGate();
     const persistLifecycleEvent = vi
       .spyOn(sessionLifecycleState, "persistGatewaySessionLifecycleEvent")
-      .mockImplementation(async () => {
-        persistenceEntered.resolve();
-        await releasePersistence.promise;
-      });
+      .mockImplementation(persistenceEnteredGate.wait);
     const clientRunId = "failed-ops-global-send";
     const target = {
       scope: "/isolated/dispatch-terminal",
@@ -847,7 +932,7 @@ describe("createChatSendDispatchErrorLifecycle", () => {
       expect(getTerminalSessionWorkAdmissionRelease(target)).toBe(false);
       await lifecycle.handleError(new Error("dispatch rejected"));
       const finalization = lifecycle.finalize();
-      await persistenceEntered.promise;
+      await persistenceEnteredGate.entered;
       expect(dedupe.get(`chat:${clientRunId}`)).toBeUndefined();
       expect(broadcast).not.toHaveBeenCalled();
       expect(persistLifecycleEvent).toHaveBeenCalledWith({
@@ -869,7 +954,7 @@ describe("createChatSendDispatchErrorLifecycle", () => {
       });
       expect(cleanupAdmittedRun).not.toHaveBeenCalled();
       expect(recordFailureNotice).not.toHaveBeenCalled();
-      releasePersistence.resolve();
+      persistenceEnteredGate.release();
       await finalization;
       expect(recordFailureNotice).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ runId: clientRunId, error: "Error: dispatch rejected" }),
@@ -887,7 +972,7 @@ describe("createChatSendDispatchErrorLifecycle", () => {
       expect(activeRunCleanup).toHaveBeenCalledExactlyOnceWith();
       expect(cleanupAdmittedRun).toHaveBeenCalledOnce();
     } finally {
-      releasePersistence.resolve();
+      persistenceEnteredGate.release();
       work.release();
       registration.cleanup();
       persistLifecycleEvent.mockRestore();

@@ -1,4 +1,3 @@
-// Vitest embedded agent overflow config isolates the expensive harness warmup.
 import { agentVitestProjectOwners } from "./vitest.agents-paths.mjs";
 import { createScopedVitestConfig } from "./vitest.scoped-config.ts";
 

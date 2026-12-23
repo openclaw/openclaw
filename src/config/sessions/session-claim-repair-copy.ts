@@ -200,7 +200,6 @@ export async function copySessionClaimForRepair(params: {
                     destinationDb
                       .insertInto("session_windows")
                       .values(mapped)
-                      // A new logical entry already created its current window in this transaction.
                       .onConflict((conflict) => conflict.column("session_id").doUpdateSet(mapped)),
                   );
                   copySqliteSessionGenerationRows({

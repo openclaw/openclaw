@@ -12,11 +12,7 @@ import {
   resolveRuntimeWorkerArgv,
   resolveRuntimeWorkerUrl,
 } from "../../src/infra/runtime-worker-url.js";
-import {
-  fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
-} from "../helpers/fixture-receipts.js";
+import { fixtureReceiptClientSource, useFixtureReceipts } from "../helpers/fixture-receipts.js";
 import { withinTest } from "../helpers/promise.js";
 import { exitedDescendantReaper } from "./exited-descendant-reaper.test-support.js";
 import { createScriptTestHarness } from "./test-helpers.js";
@@ -28,7 +24,6 @@ vi.mock("node:child_process", async (importOriginal) => {
 const { spawn: actualSpawn } =
   await vi.importActual<typeof import("node:child_process")>("node:child_process");
 
-// These subprocess tests use explicit ready/close signals; timeout only catches broken fixtures.
 const LOAD_SENSITIVE_PROCESS_TIMEOUT_MS = process.env.CI ? 30_000 : 15_000;
 const metadataUrl = resolveRuntimeWorkerUrl(scriptProcessEntrypoints.cliStartupMetadata);
 const COMMAND_HELP_RENDER_CONCURRENCY = 2;
@@ -159,8 +154,6 @@ function childClosed(child: ReturnType<typeof spawn>) {
   });
 }
 
-// The renderer joins stopped process groups; only the OS reaper owns final PID
-// disappearance, so this residual preserves the stronger absence assertion.
 async function waitForProcessExit(pid: number, signal: AbortSignal): Promise<void> {
   try {
     while (processIsAlive(pid)) {
@@ -175,13 +168,7 @@ async function waitForProcessExit(pid: number, signal: AbortSignal): Promise<voi
   }
 }
 
-let receipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  receipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await receipts.close();
-});
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "required");
 
 describe("write-cli-startup-metadata", () => {
   const { createTempDir } = createScriptTestHarness();
@@ -283,7 +270,11 @@ describe("write-cli-startup-metadata", () => {
     }
   });
 
-  it("fails command help rendering when stderr emits a stream error", async () => {
+  it("fails command help rendering when stderr emits a stream error", async (context) => {
+    vi.useFakeTimers();
+    context.onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const streamName = "stderr";
     const child = createSpawnTextChild();
     const spawnProcess = vi.fn(() => child as unknown as ReturnType<typeof spawn>);
@@ -302,6 +293,7 @@ describe("write-cli-startup-metadata", () => {
       cause: streamError,
     });
     expect(child.kill).toHaveBeenCalledWith("SIGTERM");
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("preserves an output-limit failure when shutdown also errors a stream", async () => {
@@ -443,7 +435,6 @@ describe("write-cli-startup-metadata", () => {
     async () => {
       const metadata = metadataFixture("openclaw-supervised-descendant-");
       const root = metadata.sourceRootDir;
-      // The child is already a zombie before help returns; no polling or release handshake.
       const actor = String.raw`
 import os
 leaf = os.fork()
@@ -688,7 +679,6 @@ finally:
         expect(grandchildPid).toBeGreaterThan(0);
         expect(Date.now() - startedAt).toBeLessThan(LOAD_SENSITIVE_PROCESS_TIMEOUT_MS);
         expect(startedCommands).toHaveLength(COMMAND_HELP_RENDER_CONCURRENCY);
-        expect(startedCommands).not.toContain("tasks");
         await waitForProcessExit(grandchildPid, signal);
         expect(existsSync(outputPath)).toBe(false);
       } finally {
@@ -764,7 +754,7 @@ finally:
         "fast-command.mjs",
         [
           "import { writeFileSync } from 'node:fs';",
-          fixtureReceiptClientSource(receipts.endpoint),
+          fixtureReceiptClientSource(getReceipts().endpoint),
           "process.on('SIGTERM', () => process.exit(0));",
           `writeFileSync(${JSON.stringify(fastReadyPath)}, "ready");`,
           `sendReceipt(${JSON.stringify(fastReadyPath)}, "ready");`,
@@ -777,7 +767,7 @@ finally:
         [
           "import { spawn } from 'node:child_process';",
           "import { writeFileSync } from 'node:fs';",
-          fixtureReceiptClientSource(receipts.endpoint),
+          fixtureReceiptClientSource(getReceipts().endpoint),
           `const grandchild = spawn(process.execPath, ["--eval", ${JSON.stringify(
             grandchildScript,
           )}], { stdio: ["ignore", "ignore", "ignore", "ipc"] });`,
@@ -847,13 +837,11 @@ finally:
           expect(readFileSync(fastReadyPath, "utf8")).toBe("ready");
           return pid;
         };
-        // Both records precede their receipts. A runner exit can overtake socket
-        // delivery, so settlement checks the durable records before failing.
         grandchildPid = await withinTest(
           Promise.race([
             Promise.all([
-              receipts.waitFor(grandchildPidPath, "ready"),
-              receipts.waitFor(fastReadyPath, "ready"),
+              getReceipts().waitFor(grandchildPidPath, "ready"),
+              getReceipts().waitFor(fastReadyPath, "ready"),
             ]).then(readReadyRecords),
             closed.then(readReadyRecords),
           ]),

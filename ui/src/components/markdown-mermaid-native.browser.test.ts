@@ -39,8 +39,6 @@ async function expectRecovery(source: string, index: number) {
 }
 
 beforeAll(async () => {
-  // Vite builds the classic bundle on its first request. Prepare that fixture
-  // before the native renderer's load watchdog, which still covers the iframe.
   const response = await fetch(peleScriptUrl);
   expect(response.ok).toBe(true);
   await response.arrayBuffer();
@@ -153,8 +151,6 @@ it.each(["engine load", "engine render", "image decode"])(
       pending = render("timeout", source).finally(() => {
         settled = true;
       });
-      // Load/decode arm their watchdog after the intercepted call returns.
-      // Awaiting the stall lets that synchronous registration finish.
       await stalled.promise;
       expect(schedule).toHaveBeenLastCalledWith(expect.any(Function), deadline);
       expect(vi.getTimerCount()).toBe(1);
@@ -168,7 +164,6 @@ it.each(["engine load", "engine render", "image decode"])(
       expectFailure(0, "timeout", true);
     } finally {
       try {
-        // A failed assertion must not strand the serialized native decode queue.
         decoding.resolve();
         if (pending && !settled) {
           window.dispatchEvent(new PageTransitionEvent("pagehide"));

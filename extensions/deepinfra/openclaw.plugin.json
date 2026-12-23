@@ -1,6 +1,9 @@
 {
   "id": "deepinfra",
   "categories": ["models"],
+  "homepage": "https://deepinfra.com/",
+  "privacyPolicyUrl": "https://deepinfra.com/privacy",
+  "termsOfServiceUrl": "https://deepinfra.com/terms",
   "capabilityCatalogEntry": "./capability-catalog.ts",
   "doctorContract": {
     "configRepair": true
@@ -10,6 +13,9 @@
   },
   "enabledByDefault": true,
   "providers": ["deepinfra"],
+  "providerNames": {
+    "deepinfra": "DeepInfra"
+  },
   "providerCatalogEntry": "./provider-discovery.ts",
   "providerEndpoints": [
     {

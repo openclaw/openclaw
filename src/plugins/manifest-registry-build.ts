@@ -12,7 +12,7 @@ import {
   isPluginCandidateInstallOwnerAmbiguous,
   resolvePluginCandidateInstallOwner,
 } from "./candidate-install-owner.js";
-import { normalizePluginsConfigWithResolver } from "./config-policy.js";
+import { configuredPackEntryId, normalizePluginsConfigWithResolver } from "./config-policy.js";
 import { isBundledPluginInsideDevSourceRoot } from "./dev-source-root.js";
 import {
   discoverOpenClawPlugins,
@@ -124,7 +124,6 @@ function dedupePluginDiagnostics(
   diagnostics: PluginDiagnostic[],
   discoveryDiagnostics: ReadonlySet<PluginDiagnostic>,
 ): PluginDiagnostic[] {
-  // Discovery diagnostics belong to package roots; generated compatibility warnings belong to ids.
   return dedupeByKey(diagnostics, (diagnostic) =>
     JSON.stringify([
       diagnostic.level,
@@ -172,7 +171,6 @@ function resolveDuplicatePrecedenceRank(params: {
     return 2;
   }
   if (params.candidate.origin === "bundled") {
-    // Bundled plugin ids are reserved unless the operator explicitly overrides them.
     return 3;
   }
   if (params.candidate.origin === "workspace") {
@@ -233,7 +231,6 @@ export function buildPluginManifestRegistry(
       }));
   const discovered = new Set(discovery.diagnostics);
   const diagnostics: PluginDiagnostic[] = [...discovered];
-  // Decide explicit overrides before diagnosing lower-precedence collisions.
   const candidates = discovery.candidates.toSorted(
     (left, right) =>
       Number(right.origin === "config" || right.configSelected === true) -
@@ -250,7 +247,12 @@ export function buildPluginManifestRegistry(
       .map((loadPath) => path.resolve(loadPath)),
   );
 
-  for (const candidate of candidates) {
+  for (const discoveredCandidate of candidates) {
+    const selectedId = configuredPackEntryId(discoveredCandidate, normalized);
+    const candidate =
+      selectedId && selectedId !== discoveredCandidate.effectivePluginId
+        ? { ...discoveredCandidate, idHint: selectedId, effectivePluginId: selectedId }
+        : discoveredCandidate;
     const rejectHardlinks = shouldRejectHardlinkedPluginFiles({
       origin: candidate.origin,
       rootDir: candidate.rootDir,
@@ -292,8 +294,6 @@ export function buildPluginManifestRegistry(
                 manifest: {
                   id: candidate.idHint,
                   configSchema: { type: "object", additionalProperties: false },
-                  // A standalone file has nowhere to declare activation; listing it in
-                  // plugins.load.paths is the startup opt-in. Enablement policy still applies.
                   activation: { onStartup: true },
                 },
                 manifestPath: candidate.source,
@@ -374,10 +374,17 @@ export function buildPluginManifestRegistry(
       return file.ok ? `${manifestRes.manifestPath}:${file.hash}` : manifestRes.manifestPath;
     })();
 
+    const nativeManifest = isBundleRecord
+      ? loadPluginManifest(candidate.rootDir, rejectHardlinks)
+      : undefined;
     const record = isBundleRecord
       ? buildBundleManifestRecord({
           // SAFETY: discovery pairs bundle candidates with the bundle parser above.
           manifest: manifest as Parameters<typeof buildBundleManifestRecord>[0]["manifest"],
+          nativeName:
+            nativeManifest?.ok && nativeManifest.manifest.id === manifest.id
+              ? nativeManifest.manifest.name
+              : undefined,
           candidate,
           manifestPath: manifestRes.manifestPath,
           rejectHardlinks,
@@ -411,9 +418,6 @@ export function buildPluginManifestRegistry(
     );
     const existing = seenIds.get(effectivePluginId);
     if (existing) {
-      // Check whether both candidates point to the same physical directory
-      // (e.g. via symlinks or different path representations). If so, this
-      // is a false-positive duplicate and can be silently skipped.
       const samePath = existing.candidate.rootDir === candidate.rootDir;
       const samePlugin = (() => {
         if (samePath) {
@@ -428,8 +432,6 @@ export function buildPluginManifestRegistry(
           record.sourcePreferred = true;
           existing.record.sourcePreferred = true;
         }
-        // Prefer higher-precedence origins even if candidates are passed in
-        // an unexpected order (config > workspace > global > bundled).
         if (
           PLUGIN_ORIGIN_PRIORITIES[candidate.origin]?.explicit <
           PLUGIN_ORIGIN_PRIORITIES[existing.candidate.origin]?.explicit
@@ -527,7 +529,6 @@ export function buildPluginManifestRegistry(
   return { plugins, diagnostics: dedupePluginDiagnostics(diagnostics, discovered) };
 }
 
-/** Load manifest metadata from the bundled/source plugin tree without consulting operator state. */
 export function loadBundledPluginManifestRegistry(
   params: { env?: NodeJS.ProcessEnv; bundledRoot?: string } = {},
 ): PluginManifestRegistry {

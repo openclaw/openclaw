@@ -7,13 +7,31 @@ describe("native protocol generation scope", () => {
   it.each(["packages/gateway-protocol/src/schema/frames.ts", "scripts/protocol-gen-swift.ts"])(
     "builds native consumers when only %s changes",
     (file) => {
-      expect(detectChangedScope([file])).toMatchObject({
+      expect(detectChangedScope([file], "pull_request")).toMatchObject({
         runMacos: true,
         runIosBuild: true,
         runAndroid: true,
       });
     },
   );
+  it.each([
+    ["apps/shared/OpenClawKit/Sources/OpenClawKit/GatewayChannel.swift", false],
+    ["apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-display.json", true],
+    ["apps/shared/mermaid/assets/mermaid/mermaid.html", true],
+    ["packages/mermaid-renderer/src/index.ts", true],
+    ["test/fixtures/talk-realtime-relay-contract.json", true],
+    ["apps/android/wear/src/main/AndroidManifest.xml", true],
+  ])("routes Android PR coverage for %s by consumed inputs", (file, runAndroid) => {
+    const scope = detectChangedScope([file], "pull_request");
+    expect(scope.runAndroid).toBe(runAndroid);
+    if (!runAndroid) {
+      expect(scope).toMatchObject({ runMacos: true, runIosBuild: true });
+      expect(detectChangedScope([file], "push").runAndroid).toBe(true);
+      expect(
+        detectChangedScope([file, "apps/android/build.gradle.kts"], "pull_request").runAndroid,
+      ).toBe(true);
+    }
+  });
 });
 
 describe("generated native locale scope", () => {

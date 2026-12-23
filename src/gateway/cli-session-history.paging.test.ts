@@ -1,4 +1,3 @@
-import rawFs from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -24,6 +23,7 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { readChatHistoryPageKernel } from "./chat-history-page-kernel.js";
 import { CliSessionHistoryIndex } from "./cli-session-history-index.worker.js";
+import * as claudeSource from "./cli-session-history.claude-snapshot.js";
 import { prepareCliSessionHistoryReader, type CliHistoryReaders } from "./cli-session-history.js";
 import { claudeUser, cliMeta, withClaudeProjectsDir } from "./cli-session-history.test-support.js";
 import { createReadonlySessionHistoryReader } from "./session-history-readonly-reader.js";
@@ -151,6 +151,105 @@ function readPreparedPage(
   });
 }
 
+it.each([
+  ["covered", ["saved"]],
+  ["indented prefix", ["prefix", "saved"]],
+  ["mixed prefix", ["prefix", "saved"]],
+  ["multiple text blocks", ["saved"]],
+  ["trailing thinking", ["saved"]],
+  ["interleaved thinking", ["checkpoint", "saved"]],
+  ["later repetition", ["earlier", "saved", "later"]],
+  ["last block only", ["prefix", "saved"]],
+  ["partial", ["prefix", "saved"]],
+  ["another response", ["prefix", "saved"]],
+  ["another session", ["prefix", "answer", "saved"]],
+  ["another answer", ["prefix", "saved"]],
+] as const)(
+  "reconciles the native prefix of a completed Claude answer: %s",
+  async (mode, expected) => {
+    await withPagingHistory("cli-complete", async (fixture) => {
+      const trailing =
+        mode === "trailing thinking" || mode === "last block only" || mode === "mixed prefix";
+      const saved = local(
+        "saved",
+        mode === "later repetition" ? "earlier" : null,
+        mode === "another answer" || mode === "last block only" ? "Ready." : "Status:Ready.",
+        3000,
+      );
+      await fixture.setEvents([
+        ...(mode === "later repetition" ? [local("earlier", null, "Ready.", 500)] : []),
+        {
+          ...saved,
+          message: {
+            ...saved.message,
+            idempotencyKey: "cli-assistant:finished",
+            __openclaw: cliMeta(
+              trailing ? "checkpoint" : "answer",
+              mode === "another session" ? "another-cli" : fixture.nativeId,
+            ),
+          },
+        },
+      ]);
+      const block = (uuid: string, id: string, text: string) =>
+        JSON.stringify({
+          type: "assistant",
+          uuid,
+          timestamp: new Date(1000).toISOString(),
+          message: {
+            role: "assistant",
+            id,
+            content:
+              mode === "multiple text blocks" && uuid === "prefix"
+                ? [
+                    { type: "text", text: "Sta" },
+                    { type: "text", text: "tus:" },
+                  ]
+                : [
+                    ...(mode === "mixed prefix" && uuid === "prefix"
+                      ? [{ type: "thinking", thinking: "Internal." }]
+                      : []),
+                    { type: "text", text },
+                  ],
+          },
+        });
+      const lines = [
+        block(
+          "prefix",
+          mode === "another response" ? "previous" : "same",
+          mode === "indented prefix" ? "    Status:" : "Status:",
+        ),
+      ];
+      if (mode !== "partial") {
+        lines.push(block("answer", "same", "Ready."));
+      }
+      if (mode === "later repetition") {
+        lines.push(native("later", "Ready.", 4000));
+      }
+      if (trailing || mode === "interleaved thinking") {
+        lines.splice(
+          trailing ? lines.length : 1,
+          0,
+          JSON.stringify({
+            type: "assistant",
+            uuid: "checkpoint",
+            timestamp: new Date(2000).toISOString(),
+            message: {
+              role: "assistant",
+              id: "same",
+              content: [{ type: "thinking", thinking: "Internal." }],
+            },
+          }),
+        );
+      }
+      await fs.writeFile(fixture.filePath, lines.join("\n"));
+      const page = await fixture.owner.run(fixture.target.database, () =>
+        readNativePage(historyParams(fixture, fixture.homeDir), fixture.readers),
+      );
+      expect(page.messages.map(readChatHistoryMessageId)).toEqual(expected);
+    });
+  },
+);
+
 it("pages past native interrupts without consuming an identical canonical human turn", async () => {
   await withPagingHistory("cli-interrupts", async (fixture) => {
     const { scope, entry, readers, filePath, homeDir } = fixture;
@@ -273,15 +372,12 @@ it("serves a captured history prefix while both transcripts append and observes 
       ),
     );
     await fs.writeFile(filePath, native("external-prefix"));
-    const nativePath = await fs.realpath(filePath);
-    const createReadStream = rawFs.createReadStream;
-    let nativeAppended = false;
-    const stream = vi.spyOn(rawFs, "createReadStream").mockImplementation((file, options) => {
-      if (file === nativePath && !nativeAppended) {
-        nativeAppended = true;
-        rawFs.appendFileSync(filePath, `\n${native("external-appended", undefined, 1000)}`);
-      }
-      return createReadStream(file, options);
+    const resolveSource = claudeSource.resolveClaudeCliHistorySource;
+    using capture = vi.spyOn(claudeSource, "resolveClaudeCliHistorySource");
+    capture.mockImplementationOnce(async (params) => {
+      const source = await resolveSource(params);
+      await fs.appendFile(filePath, `\n${native("external-appended", undefined, 1000)}`);
+      return source;
     });
     let localAppended = false;
     const readers = {
@@ -303,26 +399,22 @@ it("serves a captured history prefix while both transcripts append and observes 
     const params = historyParams({ scope, entry }, fixture.homeDir, 4);
     const read = () =>
       fixture.owner.run(fixture.target.database, () => readNativePage(params, readers));
-    try {
-      const first = await read();
-      expect(first.messages.map(readChatHistoryMessageId)).toEqual([
-        "local-67",
-        "local-68",
-        "local-69",
-        "local-70",
-      ]);
-      expect(first.activeLeafEntryId).toBe("local-70");
-      const next = await read();
-      expect(next.messages.map(readChatHistoryMessageId)).toEqual([
-        "local-69",
-        "local-70",
-        "external-appended",
-        "local-appended",
-      ]);
-      expect(next.activeLeafEntryId).toBe("local-appended");
-    } finally {
-      stream.mockRestore();
-    }
+    const first = await read();
+    expect(first.messages.map(readChatHistoryMessageId)).toEqual([
+      "local-67",
+      "local-68",
+      "local-69",
+      "local-70",
+    ]);
+    expect(first.activeLeafEntryId).toBe("local-70");
+    const next = await read();
+    expect(next.messages.map(readChatHistoryMessageId)).toEqual([
+      "local-69",
+      "local-70",
+      "external-appended",
+      "local-appended",
+    ]);
+    expect(next.activeLeafEntryId).toBe("local-appended");
   });
 });
 

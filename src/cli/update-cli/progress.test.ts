@@ -260,7 +260,6 @@ describe("update progress", () => {
       expect(lines.join("\n")).toContain("OpenClaw update in progress: verifying.");
       expectPhases("requested", "verifying");
     } finally {
-      // Replace and dispose a leaked observer when this regression runs on old code.
       presentation = await observe(true, context);
       presentation.dispose();
       presentation = undefined;
@@ -403,7 +402,6 @@ describe("update progress", () => {
   it("follows restart verification after step progress stops and flushes before the final report", async () => {
     presentation = await observe(true, context);
     presentation.stop();
-    // The restarted gateway writes these phases while the CLI has no active step.
     appendPhases("verifying", "restarting");
     await vi.advanceTimersByTimeAsync(250);
     expectPhases("requested", "restarting", "verifying");

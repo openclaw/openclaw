@@ -1,5 +1,6 @@
 package ai.openclaw.app.ui
 
+import ai.openclaw.app.GatewayControlPage
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.i18n.nativeString
 import androidx.compose.foundation.layout.fillMaxSize
@@ -27,22 +28,43 @@ internal fun DesktopScreen(
     // Keep the viewer's touch toolbar above the soft keyboard.
     modifier = Modifier.imePadding(),
   ) {
-    val page = controlPage
-    if (isConnected && page != null) {
+    DesktopViewer(page = controlPage, isConnected = isConnected, source = source, session = session, onBack = onBack)
+  }
+}
+
+/** Shared viewer; native presentation never takes control or settles a pending question. */
+@Composable
+internal fun DesktopViewer(
+  page: GatewayControlPage?,
+  isConnected: Boolean,
+  source: String? = null,
+  session: String? = null,
+  interactive: Boolean = true,
+  onBack: () -> Unit,
+) {
+  if (isConnected && page != null) {
+    if (page.tlsFingerprintSha256 != null) {
+      ControlUiUnavailable(
+        title = nativeString("Desktop unavailable"),
+        detail = nativeString("Embedded pages are unavailable on certificate-pinned gateways. Use the native screens instead."),
+      )
+    } else {
       // GatewayControlPage equality includes its native operator owner and the accepted TLS pin.
       key(page, source, session) {
         ControlUiWebView(
           page = page,
           url = desktopUrl(baseUrl = page.baseUrl, source = source, session = session),
           modifier = Modifier.fillMaxSize(),
+          interactive = interactive,
+          onLeaveRoute = onBack,
         )
       }
-    } else {
-      ControlUiUnavailable(
-        title = nativeString("Desktop needs a connected gateway"),
-        detail = nativeString("Connect to your gateway to view a machine screen."),
-      )
     }
+  } else {
+    ControlUiUnavailable(
+      title = nativeString("Desktop needs a connected gateway"),
+      detail = nativeString("Connect to your gateway to view a machine screen."),
+    )
   }
 }
 

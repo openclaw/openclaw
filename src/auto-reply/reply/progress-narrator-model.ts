@@ -56,7 +56,6 @@ export async function generateNarrationWithUtilityModel(params: {
   prepared: NonNullable<Awaited<ReturnType<typeof prepareNarrationModel>>>;
   input: ProgressNarrationInput;
   abortSignal: AbortSignal;
-  /** The turn's admitted authority; execution skips utility candidates its role refuses. */
   operatorAuthority?: AdmittedRunOperatorAuthority;
   timeoutMs: number;
 }): Promise<{ text: string | null; error?: string }> {

@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { useChatAbortRegistryFixture } from "./chat.abort-registry.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -106,7 +105,6 @@ it.each([
     const emitFinal = vi.fn();
     try {
       dispatchMocks.agentCommand.mockImplementationOnce(async (options) => {
-        // Actor and visibility come only from dispatch's registered owner, never tool defaults.
         const tool = createLazyExecTool({
           ...scope,
           runId,
@@ -120,7 +118,6 @@ it.each([
           notifyOnExit: false,
           preparedStoreEnvironment: {},
         });
-        // A native watcher keeps the real command alive without test sleeps or polling.
         const result = await tool.execute(
           "residual-command",
           {
@@ -212,8 +209,8 @@ it.each([
       expect(stopped.mock.calls[0]?.slice(0, 2)).toEqual([
         true,
         method === "chat.abort"
-          ? { ok: true, aborted: true, runIds: [] }
-          : { ok: true, abortedRunId: null, status: "aborted" },
+          ? { ok: true, aborted: true, runIds: [runId] }
+          : { ok: true, abortedRunId: runId, status: "aborted" },
       ]);
       expect(command).toMatchObject({ exited: true, exitReason: "manual-cancel" });
       expect(command.finalizationFailed).not.toBe(true);
@@ -230,6 +227,26 @@ it.each([
     }
   },
 );
+
+it("sessions.abort preserves queue metadata for an undispatched agent receipt", async () => {
+  const { scope, runId, key, context, register } = await abortTarget("queued-abort-receipt");
+  const registration = register({ kind: "agent" });
+  registration.initializeTiming();
+  const respond = vi.fn<RespondFn>();
+  try {
+    await stopSession(scope.sessionKey, respond, context, { runId }, null);
+    expectStopped(respond, runId);
+    expect(context.dedupe.get(key)?.payload).toMatchObject({
+      runId,
+      status: "timeout",
+      stopReason: "rpc",
+      timeoutPhase: "queue",
+      providerStarted: false,
+    });
+  } finally {
+    registration.cleanup();
+  }
+});
 
 it("sessions.abort records the rotated RPC source identity on its terminal receipt", async () => {
   const { scope, runId, context, register } = await abortTarget("rotated-abort-receipt");

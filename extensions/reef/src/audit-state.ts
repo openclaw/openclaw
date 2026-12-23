@@ -103,12 +103,10 @@ class ReefSqliteAuditStore implements ReefAuditStore {
   }
 
   async appendEvents(events: readonly ReefAuditAppendEvent[]): Promise<AuditEntry[]> {
-    // Submit before yielding: the shared owner preserves FIFO across audit handles.
     const result = await this.#operation.execute(
       { type: "append", input: { ...this.#config, events: structuredClone(events) } },
       { writeStores: [this.#config.head, this.#config.entries] },
     );
-    // A lost acknowledgement propagates; accepted writes are never replayed.
     return result.value;
   }
 

@@ -65,7 +65,27 @@ pub enum GatewayOwnership {
     Remote,
 }
 
-#[derive(Clone)]
+#[derive(PartialEq)]
+pub(crate) enum ConfirmedTerminalReply {
+    Silent,
+    Stopped,
+}
+
+impl ConfirmedTerminalReply {
+    pub(crate) fn from_receipt(receipt: &Value) -> Option<Self> {
+        if receipt["status"] == "ok" && receipt["terminalReply"]["disposition"] == "silent" {
+            Some(Self::Silent)
+        } else if receipt["status"] == "error"
+            && matches!(receipt["stopReason"].as_str(), Some("rpc" | "stop"))
+        {
+            Some(Self::Stopped)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
 pub struct GatewayWsConfig {
     pub(crate) ws_url: String,
     pub(crate) token: Option<String>,
@@ -149,9 +169,20 @@ struct ChatSendAck {
     run_id: String,
     status: String,
     #[serde(default, skip_serializing)]
+    result: Option<Value>,
+    #[serde(default, skip_serializing)]
+    summary: Option<String>,
+    #[serde(default, skip_serializing)]
     error: Option<Value>,
     #[serde(default, skip_serializing)]
     message: Option<String>,
+}
+
+impl ChatSendAck {
+    fn completed_run(&self) -> bool {
+        self.status == "ok"
+            || (self.status == "timeout" && self.summary.as_deref() == Some("aborted"))
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -182,12 +213,47 @@ pub(crate) struct ChatSendResult {
     #[serde(flatten)]
     ack: QuickChatAck,
     pub(crate) gateway_generation: GatewayGeneration,
+    #[serde(skip_serializing)]
+    pub(crate) side_question: bool,
 }
 
 impl ChatSendResult {
-    pub(crate) fn completed_run(&self) -> bool {
-        matches!(&self.ack, QuickChatAck::Run(run) if run.status == "ok")
+    pub(crate) fn run_id(&self) -> Option<&str> {
+        match &self.ack {
+            QuickChatAck::Run(run) => Some(&run.run_id),
+            QuickChatAck::Stop { .. } => None,
+        }
     }
+
+    pub(crate) fn completed_run(&self) -> bool {
+        matches!(&self.ack, QuickChatAck::Run(run) if run.completed_run())
+    }
+
+    pub(crate) fn side_reply(&self) -> Option<Value> {
+        let QuickChatAck::Run(run) = &self.ack else {
+            return None;
+        };
+        if run.status != "ok" {
+            return None;
+        }
+        side_reply(run.result.as_ref()?.get("payloads")?)
+    }
+}
+
+pub(crate) fn side_reply(payloads: &Value) -> Option<Value> {
+    let payload = payloads.as_array()?.iter().find(|payload| {
+        payload["btw"]["question"]
+            .as_str()
+            .is_some_and(|question| !question.trim().is_empty())
+    })?;
+    let text = payload["text"]
+        .as_str()
+        .filter(|text| !text.trim().is_empty())?;
+    Some(if payload["isError"].as_bool() == Some(true) {
+        json!({"role": "assistant", "content": [], "openclawRunError": {"summary": text}})
+    } else {
+        json!({"role": "assistant", "content": [{"type": "text", "text": text}]})
+    })
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -199,11 +265,18 @@ pub(crate) struct GatewayGeneration(u64);
 pub(crate) struct ChatHistoryPage {
     pub(crate) session_key: String,
     pub(crate) session_id: String,
+    pub(crate) session_info: Option<HistorySessionInfo>,
     pub(crate) messages: Vec<Value>,
     pub(crate) has_more: Option<bool>,
     pub(crate) offset: Option<u64>,
     pub(crate) next_offset: Option<u64>,
     pub(crate) total_messages: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HistorySessionInfo {
+    pub(crate) active_run_ids: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -255,6 +328,11 @@ enum GatewayRequest {
         run_id: String,
         generation: GatewayGeneration,
     },
+    AgentWait {
+        run_id: String,
+        generation: GatewayGeneration,
+        timeout_ms: u64,
+    },
     RefreshCanvasSurface {
         observed_url: String,
         generation: GatewayGeneration,
@@ -283,6 +361,7 @@ impl GatewayRequest {
             Self::AgentsList => "agents.list",
             Self::ChatSend { .. } => "chat.send",
             Self::ChatAbort { .. } => "chat.abort",
+            Self::AgentWait { .. } => "agent.wait",
             Self::RefreshCanvasSurface { .. } => "plugin.surface.refresh",
             Self::ChatHistory { .. } => "chat.history",
             #[cfg(target_os = "linux")]
@@ -358,17 +437,33 @@ impl GatewayConnectionState {
     }
 }
 
-struct RequestFailure {
+pub(crate) struct RequestFailure {
     message: String,
+    pub(crate) cancelled_chat_input: bool,
+    pub(crate) failed_chat_input: bool,
     disconnect: bool,
     connect_details: ConnectErrorDetails,
     connect_state: Option<GatewayConnectionState>,
+}
+
+impl From<String> for RequestFailure {
+    fn from(message: String) -> Self {
+        Self::method_with_details(message, None)
+    }
+}
+
+impl From<RequestFailure> for String {
+    fn from(failure: RequestFailure) -> Self {
+        failure.message
+    }
 }
 
 impl RequestFailure {
     fn transport(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
+            cancelled_chat_input: false,
+            failed_chat_input: false,
             disconnect: true,
             connect_details: ConnectErrorDetails::default(),
             connect_state: None,
@@ -385,6 +480,8 @@ impl RequestFailure {
     fn method_with_details(message: impl Into<String>, details: Option<&Value>) -> Self {
         Self {
             message: message.into(),
+            cancelled_chat_input: false,
+            failed_chat_input: false,
             disconnect: false,
             connect_details: ConnectErrorDetails::from_value(details),
             connect_state: None,
@@ -400,8 +497,24 @@ impl RequestFailure {
     fn from_shared(error: SharedClientError) -> Self {
         match error {
             SharedClientError::Gateway {
-                message, details, ..
-            } => Self::method_with_details(message, details.as_ref()),
+                method,
+                code,
+                message,
+                details,
+                ..
+            } => Self {
+                cancelled_chat_input: method == "chat.send"
+                    && code == "INVALID_REQUEST"
+                    && details
+                        .as_ref()
+                        .is_some_and(|d| d["reason"] == "chat-input-cancelled"),
+                failed_chat_input: method == "chat.send"
+                    && code == "UNAVAILABLE"
+                    && details
+                        .as_ref()
+                        .is_some_and(|d| d["reason"] == "chat-input-failed"),
+                ..Self::method_with_details(message, details.as_ref())
+            },
             SharedClientError::DispatchRejected(message) => {
                 Self::method_with_details(message, None)
             }
@@ -430,7 +543,7 @@ fn decode_response<T: DeserializeOwned>(method: &str, payload: Value) -> Result<
 
 fn complete_request<T: DeserializeOwned + Send + 'static>(
     method: &'static str,
-    reply: oneshot::Sender<Result<T, String>>,
+    reply: oneshot::Sender<Result<T, RequestFailure>>,
 ) -> RequestCompletion {
     Box::new(move |result| {
         let result = result.and_then(|payload| decode_response(method, payload));
@@ -439,7 +552,7 @@ fn complete_request<T: DeserializeOwned + Send + 'static>(
             .err()
             .filter(|failure| failure.disconnect)
             .map(|failure| RequestFailure::transport(failure.message.clone()));
-        let _ = reply.send(result.map_err(|failure| failure.message));
+        let _ = reply.send(result);
         disconnect
     })
 }
@@ -491,6 +604,18 @@ impl GatewayClient {
 
     pub(crate) fn generation(&self) -> GatewayGeneration {
         GatewayGeneration(self.inner.config_generation.load(Ordering::SeqCst))
+    }
+
+    pub(crate) fn configuration(
+        &self,
+        generation: GatewayGeneration,
+    ) -> Result<GatewayWsConfig, String> {
+        self.with_config_state(generation, |state| {
+            state
+                .config
+                .clone()
+                .ok_or_else(|| "Gateway configuration is unavailable.".to_string())
+        })
     }
 
     pub(crate) fn with_generation<T>(
@@ -606,7 +731,24 @@ impl GatewayClient {
     }
 
     pub fn configure(&self, app: &AppHandle, config: GatewayWsConfig) {
-        self.set_configuration(app, Some(config));
+        if !self.resume_if_configured(&config) {
+            self.set_configuration(app, Some(config));
+        }
+    }
+
+    fn resume_if_configured(&self, config: &GatewayWsConfig) -> bool {
+        let unchanged = self
+            .inner
+            .config
+            .lock()
+            .expect("gateway config mutex poisoned")
+            .config
+            .as_ref()
+            == Some(config);
+        if unchanged && !self.is_connected() {
+            self.resume_reconnect();
+        }
+        unchanged
     }
 
     pub fn clear_configuration(&self, app: &AppHandle) {
@@ -825,8 +967,13 @@ impl GatewayClient {
         idempotency_key: &str,
         retry_run_id: Option<String>,
         generation: GatewayGeneration,
-    ) -> Result<ChatSendResult, String> {
+    ) -> Result<ChatSendResult, RequestFailure> {
         self.with_generation(generation, || Ok(()))?;
+        let side_question = message
+            .split_once(|c: char| c == ':' || c.is_whitespace())
+            .is_some_and(|(command, _)| {
+                command.eq_ignore_ascii_case("/btw") || command.eq_ignore_ascii_case("/side")
+            });
         let request = if let Some(run_id) = retry_run_id {
             GatewayRequest::ChatAbort {
                 target: target.clone(),
@@ -847,13 +994,19 @@ impl GatewayClient {
         let ack: QuickChatAck = self.request(request).await?;
         match &ack {
             QuickChatAck::Run(run) => {
-                classify_chat_ack(run)?;
+                if !run.completed_run() {
+                    classify_chat_ack(run)?;
+                }
                 if run.run_id != idempotency_key {
-                    return Err("Gateway acknowledged a different Quick Chat run.".to_string());
+                    return Err("Gateway acknowledged a different Quick Chat run."
+                        .to_string()
+                        .into());
                 }
             }
             QuickChatAck::Stop { ok: false, .. } => {
-                return Err("Gateway did not accept the stop request.".to_string());
+                return Err("Gateway did not accept the stop request."
+                    .to_string()
+                    .into());
             }
             QuickChatAck::Stop { ok: true, .. } => {}
         }
@@ -862,7 +1015,38 @@ impl GatewayClient {
             target,
             ack,
             gateway_generation: generation,
+            side_question,
         })
+    }
+
+    pub(crate) async fn chat_run_result(
+        &self,
+        run_id: String,
+        generation: GatewayGeneration,
+        timeout_ms: u64,
+    ) -> Result<Value, String> {
+        let receipt: Value = self
+            .request(GatewayRequest::AgentWait {
+                run_id: run_id.clone(),
+                generation,
+                timeout_ms,
+            })
+            .await?;
+        self.with_generation(generation, || {
+            if receipt["runId"] != run_id {
+                return Err("Gateway returned a different Quick Chat run.".to_string());
+            }
+            Ok(receipt)
+        })
+    }
+
+    pub(crate) async fn confirm_terminal_reply(
+        &self,
+        run_id: String,
+        generation: GatewayGeneration,
+    ) -> Result<Option<ConfirmedTerminalReply>, String> {
+        let receipt = self.chat_run_result(run_id, generation, 5000).await?;
+        Ok(ConfirmedTerminalReply::from_receipt(&receipt))
     }
 
     pub(crate) async fn chat_history(
@@ -1040,7 +1224,7 @@ impl GatewayClient {
     async fn request<T: DeserializeOwned + Send + 'static>(
         &self,
         request: GatewayRequest,
-    ) -> Result<T, String> {
+    ) -> Result<T, RequestFailure> {
         self.request_with_budget(request, None).await
     }
 
@@ -1048,9 +1232,9 @@ impl GatewayClient {
         &self,
         request: GatewayRequest,
         budget: Option<Duration>,
-    ) -> Result<T, String> {
+    ) -> Result<T, RequestFailure> {
         if !self.is_connected() {
-            return Err("Gateway unreachable — retrying".to_string());
+            return Err("Gateway unreachable — retrying".to_string().into());
         }
         let commands = self
             .inner
@@ -1849,6 +2033,7 @@ async fn perform_session_request(
         GatewayRequest::AgentsList => GatewayGeneration(connection_generation),
         GatewayRequest::ChatSend { generation, .. }
         | GatewayRequest::ChatAbort { generation, .. }
+        | GatewayRequest::AgentWait { generation, .. }
         | GatewayRequest::ChatHistory { generation, .. }
         | GatewayRequest::RefreshCanvasSurface { generation, .. } => *generation,
         #[cfg(target_os = "linux")]
@@ -1888,6 +2073,9 @@ async fn perform_session_request(
             }
             params
         }
+        GatewayRequest::AgentWait {
+            run_id, timeout_ms, ..
+        } => json!({ "runId": run_id, "timeoutMs": timeout_ms }),
         GatewayRequest::ChatHistory { target, offset, .. } => {
             let mut params = json!({
                 "sessionKey": target.session_key,
@@ -2105,11 +2293,34 @@ fn dispatch_gateway_event<R: tauri::Runtime>(
     if event.event == "config.changed" {
         config_changed.store(true, Ordering::SeqCst);
     }
-    if event.event != "chat" {
+    let side_result = event.event == "chat.side_result";
+    if event.event != "chat" && !side_result {
         return;
     }
     if let Some(payload) = event.payload.as_object() {
         let mut payload = payload.clone();
+        if side_result {
+            if payload.get("kind").and_then(Value::as_str) != Some("btw") {
+                return;
+            }
+            let Some(text) = payload
+                .get("text")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+            else {
+                return;
+            };
+            if payload.get("isError").and_then(Value::as_bool) == Some(true) {
+                payload.insert("state".to_string(), json!("error"));
+                payload.insert("errorMessage".to_string(), json!(text));
+            } else {
+                payload.insert("state".to_string(), json!("final"));
+                payload.insert(
+                    "message".to_string(),
+                    json!({"role": "assistant", "content": [{"type": "text", "text": text}]}),
+                );
+            }
+        }
         // Stamp the socket that delivered this event, not whichever route is active now.
         payload.insert("gatewayGeneration".to_string(), json!(generation));
         let _ = app.emit_to(QUICKCHAT_LABEL, CHAT_EVENT, payload);
@@ -2278,7 +2489,7 @@ pub(crate) mod tests {
 
     pub(crate) struct RpcFixture {
         pub(crate) client: GatewayClient,
-        requests: mpsc::Receiver<(Value, oneshot::Sender<Result<Value, String>>)>,
+        requests: mpsc::Receiver<(Value, oneshot::Sender<Result<Value, Value>>)>,
         frames: Arc<Mutex<Vec<Value>>>,
         driver: tokio::task::JoinHandle<()>,
         server: tokio::task::JoinHandle<()>,
@@ -2315,8 +2526,8 @@ pub(crate) mod tests {
                             Ok(payload) => {
                                 json!({"type": "res", "id": frame["id"], "ok": true, "payload": payload})
                             }
-                            Err(message) => {
-                                json!({"type": "res", "id": frame["id"], "ok": false, "error": {"message": message}})
+                            Err(error) => {
+                                json!({"type": "res", "id": frame["id"], "ok": false, "error": error})
                             }
                         };
                         if socket
@@ -2397,16 +2608,29 @@ pub(crate) mod tests {
             self.driver = Self::start_driver(&self.client, generation.0, socket);
         }
 
+        pub(crate) async fn restart(&mut self) {
+            let config = self.client.inner.config.lock().unwrap().config.clone();
+            self.client.replace_configuration(None);
+            self.client.replace_configuration(config);
+            self.reconnect().await;
+        }
+
         pub(crate) async fn request(
             &mut self,
             method: &str,
-        ) -> (Value, oneshot::Sender<Result<Value, String>>) {
-            let request = tokio::time::timeout(Duration::from_secs(2), self.requests.recv())
-                .await
-                .expect("RPC fixture deadline")
-                .expect("RPC fixture closed");
+        ) -> (Value, oneshot::Sender<Result<Value, Value>>) {
+            let request = self.next_request().await;
             assert_eq!(request.0["method"], method);
             request
+        }
+
+        pub(crate) async fn next_request(
+            &mut self,
+        ) -> (Value, oneshot::Sender<Result<Value, Value>>) {
+            tokio::time::timeout(Duration::from_secs(2), self.requests.recv())
+                .await
+                .expect("RPC fixture deadline")
+                .expect("RPC fixture closed")
         }
 
         pub(crate) async fn no_request(&mut self) {
@@ -2843,7 +3067,7 @@ pub(crate) mod tests {
                 "chat must be queued before replacement"
             );
             match case {
-                "unchanged" => {}
+                "unchanged" => client.configure(app, config.clone()),
                 "replacement" | "roundtrip" => {
                     client.configure(
                         app,
@@ -2908,7 +3132,7 @@ pub(crate) mod tests {
                 "methods": methods,
                 "chatFrames": chat_frames,
                 "sendSucceeded": response.is_ok(),
-                "sendError": response.err(),
+                "sendError": response.err().map(|failure| failure.message),
             })
         }
 
@@ -3402,7 +3626,7 @@ esac
         let reply = response.await.expect("driver reply");
         match reply {
             Ok(_) => panic!("expected timeout reply"),
-            Err(error) => assert!(error.contains("agents.list request timed out")),
+            Err(error) => assert!(error.message.contains("agents.list request timed out")),
         }
         server.abort();
     }
@@ -3846,6 +4070,8 @@ esac
             assert!(classify_chat_ack(&ChatSendAck {
                 run_id: "run-1".to_string(),
                 status: status.to_string(),
+                result: None,
+                summary: None,
                 error: None,
                 message: None,
             })
@@ -3855,6 +4081,8 @@ esac
             assert!(classify_chat_ack(&ChatSendAck {
                 run_id: "run-1".to_string(),
                 status: status.to_string(),
+                result: None,
+                summary: None,
                 error: Some(json!({ "message": "not accepted" })),
                 message: None,
             })
@@ -4193,6 +4421,25 @@ esac
         }
     }
 
+    #[test]
+    fn local_recovery_resumes_only_the_unchanged_gateway() {
+        let client = GatewayClient::new();
+        let url = "ws://localhost".into();
+        let mut config = GatewayWsConfig::new(url, None, None, None, GatewayOwnership::Local);
+        let owner = client.replace_configuration(Some(config.clone()));
+        let (commands, mut receiver) = mpsc::channel(1);
+        *client.inner.commands.lock().unwrap() = Some(commands);
+
+        assert!(client.resume_if_configured(&config));
+        assert_eq!(client.generation().0, owner);
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(DriverCommand::Reconfigure)
+        ));
+        config.token = Some("rotated".into());
+        assert!(!client.resume_if_configured(&config));
+    }
+
     #[tokio::test]
     async fn reopening_quick_chat_resumes_only_a_paused_reconnect() {
         let client = GatewayClient::new();
@@ -4292,10 +4539,13 @@ esac
             ack: QuickChatAck::Run(ChatSendAck {
                 run_id: "run-1".to_string(),
                 status: "started".to_string(),
+                result: None,
+                summary: None,
                 error: None,
                 message: None,
             }),
             gateway_generation: GatewayGeneration(1),
+            side_question: true,
         };
         assert_eq!(
             serde_json::to_value(result).expect("serialized chat send result"),

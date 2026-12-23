@@ -4,9 +4,6 @@ import { controlUiE2eWaitTimeoutMs, installMockGateway } from "../test-helpers/c
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
-// openclaw/openclaw#196820: WebKit never finished style resolution when an overlay left the
-// top layer while it still tried position fallbacks, freezing the whole Control UI.
-
 let webkitBrowser: Browser | undefined;
 const suite = createControlUiE2eSuite({
   name: "overlay swap in WebKit",
@@ -58,7 +55,6 @@ suite.define(() => {
       const pin = page.locator(".sidebar-rail__pin[title]").first();
       await pin.waitFor();
       const pinTitle = (await pin.getAttribute("title"))!;
-      // Playwright locators pierce the open shadow roots that host tooltip surfaces.
       const tooltipOpen = (text: string, timeout?: number) =>
         page
           .locator(".tooltip-surface[data-phase='open']", {
@@ -69,14 +65,10 @@ suite.define(() => {
         const box = (await target.boundingBox())!;
         await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
       };
-      // The second view's tooltip opens as the first one's closes. Moving on to the pin then
-      // closes that shadow-hosted tooltip, which leaves the top layer after its exit animation.
       await hoverCenter(views.nth(0));
       await tooltipOpen((await views.nth(0).getAttribute("aria-label"))!);
       await hoverCenter(views.nth(1));
       await tooltipOpen((await views.nth(1).getAttribute("aria-label"))!);
-      // The freeze needs the pointer to rest there first: rests under about 0.7 s did not
-      // reproduce it in WebKit.
       await page.waitForTimeout(1_500);
       await hoverCenter(pin);
 

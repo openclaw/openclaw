@@ -1,12 +1,17 @@
 {
   "id": "groq",
   "categories": ["models"],
+  "homepage": "https://console.groq.com/home",
+  "termsOfServiceUrl": "https://console.groq.com/docs/legal/services-agreement",
   "activation": {
     "onStartup": false
   },
   "enabledByDefault": true,
   "providerCatalogEntry": "./provider-discovery.ts",
   "providers": ["groq"],
+  "providerNames": {
+    "groq": "Groq"
+  },
   "providerEndpoints": [
     {
       "endpointClass": "groq-native",

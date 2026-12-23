@@ -1,13 +1,9 @@
 /* @vitest-environment jsdom */
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { expect, it } from "vitest";
 import { createTestTranscript } from "../chat-view.test-helpers.ts";
 import { message } from "./chat-position-rail.test-support.ts";
 import { projectChatTranscript } from "./chat-transcript-projection.ts";
-import {
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
-  threadProps,
-} from "./chat-transcript.test-support.ts";
+import { threadProps, useTranscriptDom } from "./chat-transcript.test-support.ts";
 
 function toolResult(id: string, text: string, seq: number, toolCallId = "read-1") {
   return { ...message(id, "toolResult", text, seq, "run-1"), toolName: "read", toolCallId };
@@ -30,8 +26,7 @@ function withPositionIndex(
   }
 }
 
-beforeEach(installTranscriptDomMocks);
-afterEach(resetTranscriptTestDom);
+useTranscriptDom();
 it.each([
   {
     name: "keeps completed answers and attachment landmarks",
@@ -128,7 +123,6 @@ it("refreshes navigation visibility when retained message content changes", () =
   withPositionIndex(props, (read) => {
     const anchors = () => read().markers.map((marker) => marker.anchorId);
     expect(anchors()).toEqual(["question", "response"]);
-    // History owners publish edited messages as replacements, keeping the retained question.
     props.messages = [question, response("<thinking>Private planning</thinking>")];
     expect(anchors()).toEqual(["question"]);
     props.messages = [question, response("The visible answer is ready")];

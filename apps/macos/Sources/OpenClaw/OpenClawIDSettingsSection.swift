@@ -4,6 +4,7 @@ import SwiftUI
 /// What Settings shows about this Mac's OpenClaw ID access. Display data only.
 enum OpenClawIDSettingsPresentation: Equatable {
     case signIn(removal: MacOpenClawIDRemoval?)
+    case remoteOwner(claw: String, needsSignIn: Bool)
     /// Connected through another route (Tailscale, token, SSH); offer to switch.
     case migrate(claw: String, route: String, address: String)
     /// `needsSignIn`: without a node, the route re-reads the claw with the person's Discovery
@@ -26,6 +27,8 @@ final class OpenClawIDSettingsModel {
         case stopTools(claw: String, device: String)
         case startTools(claw: String, device: String)
         case remove(claw: String, device: String)
+        /// The claw already ended this pairing; only this Mac still has it.
+        case forget(claw: String)
 
         var id: String {
             switch self {
@@ -33,6 +36,7 @@ final class OpenClawIDSettingsModel {
             case .stopTools: "stop"
             case .startTools: "start"
             case .remove: "remove"
+            case .forget: "forget"
             }
         }
     }
@@ -41,6 +45,31 @@ final class OpenClawIDSettingsModel {
     private(set) var busy = false
     private(set) var error: String?
     private(set) var revision = 0
+    private(set) var pendingTools: MacOpenClawIDOwnerTools.Pending?
+
+    var issue: MacOpenClawIDConnectionIssue? {
+        MacOpenClawIDConnectionIssue.visible(self.store)
+    }
+
+    /// The saved pairing's own controls can't work until the issue is settled.
+    var issueReplacesPairing: Bool {
+        MacOpenClawIDConnectionIssue.blocking(self.store) != nil
+    }
+
+    func perform(_ action: MacOpenClawIDConnectionIssue.Action) {
+        if action == .removePairing, let device = self.store.load() {
+            self.confirmation = .forget(claw: device.hostname)
+        } else {
+            MacOpenClawIDIssueActions.perform(action)
+        }
+    }
+
+    var runsTools: Bool {
+        self.store.reconnect.observe()
+        _ = self.revision
+        return self.store.load()?.nodeEnrollmentID != nil
+    }
+
     @ObservationIgnored private let store: MacOpenClawIDDeviceStore
     @ObservationIgnored private let completeJoin: (String) throws -> Void
 
@@ -54,23 +83,10 @@ final class OpenClawIDSettingsModel {
 
     func presentation(state: AppState) -> OpenClawIDSettingsPresentation? {
         _ = self.revision
-        let device = InstanceIdentity.displayName
-        if let enrolled = self.store.load(), enrolled.memberRole != nil {
-            return .member(
-                claw: enrolled.hostname,
-                device: device,
-                approvedWith: enrolled.approvedWith == .invite
-                    ? "Added with an invite" : "Approved from your other device",
-                needsSignIn: self.store.session(for: enrolled) == nil)
-        }
+        self.store.reconnect.observe()
         if let enrolled = self.store.load() {
-            return .owner(
-                claw: enrolled.hostname,
-                device: device,
-                runsTools: enrolled.nodeEnrollmentID != nil,
-                approvedWith: enrolled.approvedWith == .recoveryKit
-                    ? "Approved with your recovery kit" : "Approved from your other device",
-                needsSignIn: enrolled.nodeEnrollmentID == nil && self.store.session() == nil)
+            return Self.enrolledPresentation(
+                enrolled, device: InstanceIdentity.displayName, needsSignIn: self.store.needsSignIn(enrolled))
         }
         if let join = self.store.pendingJoin() {
             return .pendingJoin(claw: join.hostname)
@@ -82,6 +98,31 @@ final class OpenClawIDSettingsModel {
             target: state.remoteTarget,
             url: state.remoteUrl,
             removal: self.store.lastRemoval())
+    }
+
+    static func enrolledPresentation(
+        _ enrolled: MacOpenClawIDDevice,
+        device: String,
+        needsSignIn: @autoclosure () -> Bool) -> OpenClawIDSettingsPresentation
+    {
+        if enrolled.memberRole != nil || enrolled.memberAccountID != nil {
+            return .member(
+                claw: enrolled.hostname,
+                device: device,
+                approvedWith: enrolled.approvedWith == .recoveryV2 ? (enrolled.memberRole ?? "Member").capitalized :
+                    (enrolled.approvedWith == .invite ? "Added with an invite" : "Approved from your other device"),
+                needsSignIn: needsSignIn())
+        }
+        if enrolled.approvedWith == .recoveryV2 {
+            return .remoteOwner(claw: enrolled.hostname, needsSignIn: needsSignIn())
+        }
+        return .owner(
+            claw: enrolled.hostname,
+            device: device,
+            runsTools: enrolled.nodeEnrollmentID != nil,
+            approvedWith: enrolled.approvedWith == .recoveryKit
+                ? "Approved with your recovery kit" : "Approved from your other device",
+            needsSignIn: needsSignIn())
     }
 
     static func unenrolledPresentation(
@@ -109,7 +150,7 @@ final class OpenClawIDSettingsModel {
             MacOpenClawIDSignInPresenter.shared.present()
         case .stopTools: self.run { try await self.stopTools() }
         case .startTools: self.run { try await self.startTools() }
-        case .remove: self.run { try await self.removeDevice() }
+        case .remove, .forget: self.run { try await self.removeDevice() }
         }
     }
 
@@ -125,17 +166,7 @@ final class OpenClawIDSettingsModel {
     /// Starts a new Discovery session for this device's route. It reads the claw only; admission
     /// still comes from the claw's snapshot listing this Mac.
     func signInAgain() {
-        self.run {
-            guard let configuration = MacOpenClawIDConfiguration.current() else {
-                throw OpenClawIDDeviceRouteError.signInRequired
-            }
-            let token = try await MacOpenClawIDSignIn(configuration: configuration).signIn()
-            let session = try await OpenClawIDDiscoveryAccount(origin: configuration.discoveryOrigin)
-                .createSession(idToken: token)
-            self.store.saveSession(session)
-            MacOpenClawIDOperatorRoute.shared.stop()
-            await GatewayEndpointStore.shared.refresh()
-        }
+        self.run { try await self.store.signInAgain() }
     }
 
     @discardableResult
@@ -147,7 +178,7 @@ final class OpenClawIDSettingsModel {
             do {
                 try await operation()
             } catch {
-                self.error = Self.message(error)
+                self.error = Self.message(error, claw: self.store.load()?.hostname)
             }
             self.busy = false
             self.revision += 1
@@ -161,7 +192,19 @@ final class OpenClawIDSettingsModel {
     }
 
     private func stopTools() async throws {
-        guard var device = self.store.load(), let nodeID = device.nodeEnrollmentID else { return }
+        guard var device = self.store.load(), device.memberRole == nil, device.memberAccountID == nil,
+              let nodeID = device.nodeEnrollmentID else { return }
+        if device.approvedWith == .recoveryV2 {
+            try await MacOpenClawIDOwnerTools.withConnection(device: device, store: self.store) {
+                try await $0.stop(id: nodeID)
+            }
+            guard self.store.load() == device else { return }
+            device.nodeEnrollmentID = nil
+            self.store.save(device)
+            MacNodeModeCoordinator.shared.deselectOpenClawIDTarget(enrollmentID: nodeID)
+            OpenClawIDV2Credential.forget(enrollmentID: nodeID)
+            return
+        }
         let keys = OpenClawIDNodeIdentityKeychainStore(enrollmentID: nodeID, purpose: .node)
         let node = try await OpenClawIDNodeIdentity.loadOrCreate(store: keys)
         try await self.actions(device).removeNode(peerKey: node.peerKey)
@@ -172,7 +215,15 @@ final class OpenClawIDSettingsModel {
     }
 
     private func startTools() async throws {
-        guard var device = self.store.load(), device.nodeEnrollmentID == nil else { return }
+        guard var device = self.store.load(), device.memberRole == nil, device.memberAccountID == nil,
+              device.nodeEnrollmentID == nil else { return }
+        if device.approvedWith == .recoveryV2 {
+            let description = try await MacNodeModeCoordinator.shared.openClawIDEnrollmentDescription()
+            self.pendingTools = try await MacOpenClawIDOwnerTools.withConnection(device: device, store: self.store) {
+                try await $0.request(description: description)
+            }
+            return
+        }
         let nodeID = UUID()
         let node = try await OpenClawIDNodeIdentity.loadOrCreate(
             store: OpenClawIDNodeIdentityKeychainStore(enrollmentID: nodeID, purpose: .node))
@@ -193,8 +244,52 @@ final class OpenClawIDSettingsModel {
         MacNodeModeCoordinator.shared.selectOpenClawIDTarget(self.store.nodeTarget(device))
     }
 
+    func approveTools() {
+        self.run {
+            guard let pending = self.pendingTools, var device = self.store.load(), device == pending.owner else {
+                self.pendingTools = nil
+                return
+            }
+            let approved = try await MacOpenClawIDOwnerTools.withConnection(device: device, store: self.store) {
+                try await $0.approve(pending)
+            }
+            guard approved else {
+                self.error = "The Gateway is still processing this request. Check again."
+                return
+            }
+            guard self.store.load() == device else {
+                OpenClawIDV2Credential.forget(enrollmentID: pending.id)
+                throw CancellationError()
+            }
+            device.nodeEnrollmentID = pending.id
+            self.store.save(device)
+            self.store.clearPendingNode(pending.id, owner: device.deviceEnrollmentID)
+            self.pendingTools = nil
+            MacNodeModeCoordinator.shared.selectOpenClawIDTarget(self.store.nodeTarget(device))
+            MacNodeModeCoordinator.shared.start()
+        }
+    }
+
+    func cancelTools() {
+        self.run {
+            guard let pending = self.pendingTools, let device = self.store.load(), device == pending.owner else {
+                self.pendingTools = nil
+                return
+            }
+            try await MacOpenClawIDOwnerTools.withConnection(device: device, store: self.store) {
+                try await $0.cancel(pending)
+            }
+            self.store.clearPendingNode(pending.id, owner: device.deviceEnrollmentID)
+            self.pendingTools = nil
+        }
+    }
+
     private func removeDevice() async throws {
         guard let device = self.store.load() else { return }
+        guard self.store.reconnect.retirement(of: device) == nil else {
+            await self.store.removeRetired(device)
+            return
+        }
         self.store.beginLocalRemoval(device)
         defer { self.store.endLocalRemoval(device) }
         do {
@@ -220,21 +315,30 @@ final class OpenClawIDSettingsModel {
             return false
         } catch OpenClawIDNodeEnrollmentError.notAdmitted {
             return true
+        } catch OpenClawIDRetirementError.retired {
+            return true
         } catch {
             return false
         }
     }
 
-    private static func message(_ error: Error) -> String {
+    nonisolated static func message(_ error: Error, claw: String?) -> String? {
+        if let issue = MacOpenClawIDConnectionIssue(error, claw: claw ?? String(localized: "your claw")) {
+            return issue.message
+        }
         switch error {
         case let refused as OpenClawIDOwnerDeviceActionError where refused.code == "seq_conflict":
-            "The claw changed while this was saved. Try again."
+            return "The claw changed while this was saved. Try again."
         case is OpenClawIDOwnerDeviceActionError:
-            "The claw refused the change. Check that this Mac is still your device."
-        case OpenClawIDDeviceRouteError.signInRequired:
-            "Sign in to OpenClaw ID again to reach your claw."
+            return "The claw refused the change. Check that this Mac is still your device."
+        case OpenClawIDNodeEnrollmentError.rollback:
+            return "This route does not follow your saved route. Import any missing signed routes in order."
+        case OpenClawIDNodeEnrollmentError.badSignature, OpenClawIDNodeEnrollmentError.rootMismatch:
+            return "This route could not be verified against your saved Gateway."
+        case MacOpenClawIDSignInError.cancelled, MacOpenClawIDSignInAgainError.differentAccount:
+            return MacOpenClawIDConnectionIssue.signInFailure(error)
         default:
-            "Couldn’t reach your claw. Check that it’s online, then try again."
+            return "Couldn’t reach your claw. Check that it’s online, then try again."
         }
     }
 }
@@ -245,7 +349,12 @@ struct OpenClawIDSettingsSection: View {
 
     var body: some View {
         Section("OpenClaw ID") {
+            if let issue = self.model.issue {
+                OpenClawIDIssueRow(issue: issue, disabled: self.model.busy) { self.model.perform($0) }
+            }
             switch self.presentation {
+            case _ where self.model.issueReplacesPairing:
+                EmptyView()
             case let .signIn(removal):
                 if let removal {
                     self.header(
@@ -275,6 +384,32 @@ struct OpenClawIDSettingsSection: View {
                     }
                     .buttonStyle(.borderedProminent)
                 }
+            case let .remoteOwner(claw, needsSignIn):
+                self.header(
+                    "Your device on \(claw)",
+                    detail: self.model.runsTools ? "This Mac runs tools for your claw." :
+                        "Chat and dashboard access only. This Mac doesn’t run tools.",
+                    icon: "checkmark.seal.fill")
+                Group {
+                    if let pending = self.model.pendingTools {
+                        OpenClawIDToolsReview(
+                            claw: claw,
+                            device: InstanceIdentity.displayName,
+                            access: pending.access,
+                            onApprove: { self.model.approveTools() },
+                            onCancel: { self.model.cancelTools() })
+                    } else if self.model.runsTools {
+                        Button("Stop using this Mac for tools…") {
+                            self.model.confirmation = .stopTools(claw: claw, device: InstanceIdentity.displayName)
+                        }
+                    } else {
+                        Button("Use this Mac for tools…") {
+                            self.model.confirmation = .startTools(claw: claw, device: InstanceIdentity.displayName)
+                        }
+                    }
+                }.disabled(self.model.busy)
+                Button("Open Dashboard") { self.model.retryPrimarySelection() }.disabled(self.model.busy)
+                if needsSignIn { self.signInAgain(claw) }
             case let .owner(claw, device, runsTools, approvedWith, needsSignIn):
                 self.header(
                     "\(device) · Your device on \(claw)",
@@ -318,7 +453,9 @@ struct OpenClawIDSettingsSection: View {
                 Text("Your assistant can’t use this Mac’s commands, screen or camera.")
                     .font(.callout).foregroundStyle(.secondary)
                 HStack {
-                    self.plain("To remove this Mac, open Your devices on another of your devices, or ask an owner.")
+                    self
+                        .plain(
+                            "To remove this Mac, open Signed-in devices on another of your devices, or ask an owner.")
                         .font(.callout).foregroundStyle(.secondary)
                     Spacer()
                     Button("Open Dashboard") { self.model.retryPrimarySelection() }.disabled(self.model.busy)
@@ -366,6 +503,38 @@ struct OpenClawIDSettingsSection: View {
             }
         }
         .padding(.vertical, 4)
+    }
+}
+
+/// The one state this Mac's OpenClaw ID connection is in, and what the person can do about it.
+struct OpenClawIDIssueRow: View {
+    let issue: MacOpenClawIDConnectionIssue
+    let disabled: Bool
+    let perform: (MacOpenClawIDConnectionIssue.Action) -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: self.issue.action == .resumeTools ? "wrench.and.screwdriver" :
+                self.issue.isNextStep ? "checkmark.shield" : "exclamationmark.shield")
+                .font(.system(size: 22, weight: .medium)).foregroundStyle(.tint).frame(width: 32)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(self.issue.title).font(.headline)
+                ForEach([self.issue.message] + self.issue.details, id: \.self) { line in
+                    Text(line).font(.subheadline).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .padding(.vertical, 4)
+        HStack {
+            Spacer()
+            if let secondary = self.issue.secondaryAction {
+                Button(self.issue.label(secondary)) { self.perform(secondary) }
+            }
+            Button(self.issue.label(self.issue.action)) { self.perform(self.issue.action) }
+                .buttonStyle(.borderedProminent)
+        }
+        .disabled(self.disabled)
     }
 }
 
@@ -430,6 +599,10 @@ struct OpenClawIDConfirmationSheet: View {
                     "To use it again, sign in and approve it from another device or with your recovery kit.",
                     icon: "key")
                 self.buttons(cancel: "Cancel", confirm: "Remove this Mac", destructive: true)
+            case let .forget(claw):
+                self.title(MacOpenClawIDIssueActions.removalTitle(claw: claw))
+                self.detail(MacOpenClawIDIssueActions.removalMessage)
+                self.buttons(cancel: "Cancel", confirm: "Remove", destructive: true)
             }
         }
         .padding(24)

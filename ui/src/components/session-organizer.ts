@@ -1,9 +1,14 @@
+import { isCronSessionDisplayKey } from "../../../src/shared/session-list-visibility.ts";
 import {
   parseSidebarEntry,
   serializeSidebarEntry,
-  type PersistedSidebarRoute,
   type SidebarZoneEntry,
 } from "../app-navigation.ts";
+import {
+  beginControlUiInteraction,
+  classifyControlUiErrorOutcome,
+} from "../app/interaction-timing.ts";
+import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import {
   readSessionDragData,
   readSidebarSectionDragData,
@@ -15,6 +20,16 @@ import {
 } from "../lib/sessions/drag.ts";
 import { sidebarReturnSection } from "../lib/sessions/grouping.ts";
 import { isSessionDeferredPatch } from "../lib/sessions/patch.ts";
+import {
+  areUiSessionKeysEquivalent,
+  resolveUiSessionRowAgentId,
+  canToggleSessionPin,
+} from "../lib/sessions/session-key.ts";
+import {
+  resolveUiSessionPlacementParentKey,
+  canPromoteSidebarSession,
+} from "../lib/sessions/sidebar-placement.ts";
+import { findSidebarSessionInTree } from "./app-sidebar-session-navigation-logic.ts";
 import {
   loadStoredCollapsedSessionSections,
   storeCollapsedSessionSections,
@@ -31,7 +46,26 @@ export type { SessionOrganizerDependencies } from "./session-organizer-types.ts"
 
 type SessionOrganizerOperations = typeof import("./session-organizer-operations.runtime.ts");
 
+function staysInDropTarget(event: DragEvent): boolean {
+  return (
+    event.relatedTarget instanceof Node &&
+    (event.currentTarget as HTMLElement).contains(event.relatedTarget)
+  );
+}
+
+function dropPosition(
+  event: DragEvent,
+  target = event.currentTarget as HTMLElement,
+): "before" | "after" {
+  const bounds = target.getBoundingClientRect();
+  return event.clientY < bounds.top + bounds.height / 2 ? "before" : "after";
+}
+
 export class SessionOrganizer {
+  declare restorePromotionFocus?: (
+    row: SidebarRecentSession,
+    controls: import("./app-sidebar-session-catalogs.ts").CatalogRowControls,
+  ) => void;
   readonly sectionHeaders = new Map<string, HTMLElement>();
   collapsedSessionSections = loadStoredCollapsedSessionSections();
   draggingSession: SidebarRecentSession | null = null;
@@ -40,6 +74,7 @@ export class SessionOrganizer {
   }
   draggingSidebarSection: string | null = null;
   sessionDropTarget: string | null = null;
+  parentDropTarget: string | null = null;
   sidebarSectionDropTarget: SidebarSectionDropTarget | null = null;
   draggingSidebarEntry: string | null = null;
   sidebarZoneDragActive = false;
@@ -58,7 +93,7 @@ export class SessionOrganizer {
     scope: SidebarSessionMutationScope,
   ): Promise<SessionOrganizerOperations | null> {
     try {
-      return await import("./session-organizer-operations.runtime.ts");
+      return await retryControlUiImport(() => import("./session-organizer-operations.runtime.ts"));
     } catch (error) {
       this.deps.sessionData.publishSessionMutationError(scope, error);
       return null;
@@ -90,18 +125,45 @@ export class SessionOrganizer {
     patch: SidebarSessionPatch,
     options: { sessionScope?: boolean } = {},
   ): Promise<SidebarSessionMutationResult> => {
-    const scope = this.deps.sessionData.beginSessionMutation(isSessionDeferredPatch(patch));
-    if (!scope) {
-      return "stale";
+    const editTiming = beginControlUiInteraction("session_edit");
+    try {
+      const scope = this.deps.sessionData.beginSessionMutation(isSessionDeferredPatch(patch));
+      if (!scope) {
+        editTiming?.cancel();
+        return "stale";
+      }
+      const operations = await this.loadOperations(scope);
+      if (!operations) {
+        const result = this.deps.sessionData.isSessionMutationScopeCurrent(scope)
+          ? "failed"
+          : "stale";
+        if (result === "failed") {
+          editTiming?.finish("error");
+        } else {
+          editTiming?.cancel();
+        }
+        return result;
+      }
+      const result = await operations.patchSession(this.deps, session, patch, scope, options);
+      if (result === "completed") {
+        editTiming?.finish("ok");
+      } else if (result === "failed") {
+        editTiming?.finish("error");
+      } else {
+        editTiming?.cancel();
+      }
+      return result;
+    } catch (err) {
+      const outcome = classifyControlUiErrorOutcome(err);
+      if (outcome) {
+        editTiming?.finish(outcome);
+      } else {
+        editTiming?.cancel();
+      }
+      throw err;
     }
-    const operations = await this.loadOperations(scope);
-    if (!operations) {
-      return this.deps.sessionData.isSessionMutationScopeCurrent(scope) ? "failed" : "stale";
-    }
-    return operations.patchSession(this.deps, session, patch, scope, options);
   };
 
-  /** `exitFrom` is the sidebar row to animate out once the archive is applied. */
   archiveSessionWithUndo(session: SidebarRecentSession, exitFrom?: HTMLElement): Promise<void> {
     return this.runOperation(
       (operations, scope) =>
@@ -125,14 +187,16 @@ export class SessionOrganizer {
     return this.deps.sidebarEntries.includes(serializeSidebarEntry({ type: "session", key }));
   }
 
-  setPersonalSessionPin(key: string, pinned: boolean): void {
+  setPersonalSessionPin(key: string, pinned?: boolean): void {
     const entry = serializeSidebarEntry({ type: "session", key });
-    if (pinned) {
-      if (!this.isPersonalSessionPin(key)) {
-        this.writeSidebarEntryAt(entry, undefined, undefined);
-      }
-    } else {
+    const wasPinned = this.deps.sidebarEntries.includes(entry);
+    if (pinned === wasPinned) {
+      return;
+    }
+    if (wasPinned) {
       this.removeSidebarEntry(entry);
+    } else {
+      this.writeSidebarEntryAt(entry);
     }
   }
 
@@ -147,27 +211,6 @@ export class SessionOrganizer {
     this.notify();
   }
 
-  startSidebarRouteDrag(event: DragEvent, route: PersistedSidebarRoute) {
-    if (!event.dataTransfer) {
-      return;
-    }
-    writeSidebarRouteDragData(event.dataTransfer, route);
-    this.draggingSidebarEntry = serializeSidebarEntry({ type: "route", route });
-    this.sidebarZoneDragActive = true;
-    this.notify();
-  }
-
-  startSidebarPluginDrag(event: DragEvent, key: string) {
-    if (!event.dataTransfer) {
-      return;
-    }
-    const entry = serializeSidebarEntry({ type: "plugin", key });
-    writeSidebarRouteDragData(event.dataTransfer, entry);
-    this.draggingSidebarEntry = entry;
-    this.sidebarZoneDragActive = true;
-    this.notify();
-  }
-
   finishSidebarEntryDrag() {
     this.draggingSidebarEntry = null;
     this.draggingSession = null;
@@ -178,15 +221,20 @@ export class SessionOrganizer {
   }
 
   get isDraggingChildSession(): boolean {
-    return this.draggingSession?.isChild === true;
+    return (
+      this.draggingSession !== null &&
+      !this.draggingSession.archived &&
+      canPromoteSidebarSession(this.draggingSession)
+    );
   }
 
   get draggingPinToOther(): boolean {
-    const key = this.draggingSessionKey;
+    const pin = this.draggingSession;
     return (
-      key !== null &&
-      this.draggingSidebarEntry === serializeSidebarEntry({ type: "session", key }) &&
-      this.deps.personalPinReturnsToOther(key)
+      pin !== null &&
+      this.draggingSidebarEntry === serializeSidebarEntry({ type: "session", key: pin.key }) &&
+      sidebarReturnSection(pin, this.deps.effectiveSessionsGrouping(), true) === "ungrouped" &&
+      this.deps.isOrdinaryPinRoot(pin)
     );
   }
 
@@ -202,7 +250,56 @@ export class SessionOrganizer {
     this.notify();
   }
 
+  dragOverSession(event: DragEvent, target: SidebarRecentSession, eligible: boolean) {
+    const source = this.draggingSession;
+    const data = event.dataTransfer;
+    if (!source || source.category || !data || !sessionDragActive(data)) {
+      return;
+    }
+    event.stopPropagation();
+    const drop = event.type === "drop";
+    const allowed =
+      eligible &&
+      !isCronSessionDisplayKey(source.key) &&
+      !isCronSessionDisplayKey(target.key) &&
+      !source.snapshot &&
+      !source.archived &&
+      !source.incognito &&
+      source.sessionId &&
+      resolveUiSessionRowAgentId(source, "") === resolveUiSessionRowAgentId(target, "") &&
+      !areUiSessionKeysEquivalent(source.key, target.key) &&
+      !areUiSessionKeysEquivalent(resolveUiSessionPlacementParentKey(source), target.key) &&
+      !findSidebarSessionInTree(source.children, (row) => row.key === target.key);
+    data.dropEffect = allowed ? "move" : "none";
+    if (allowed) {
+      event.preventDefault();
+    }
+    if (drop) {
+      if (allowed && readSessionDragData(data) === source.key) {
+        void this.patchSession(source, { sidebarParentKey: target.key }, { sessionScope: true });
+      }
+      this.finishSessionDrag();
+    } else if (
+      this.parentDropTarget !== (allowed ? target.key : null) ||
+      this.sessionListRemovalDrop ||
+      this.sessionDropTarget
+    ) {
+      this.sessionListRemovalDrop = false;
+      this.sessionDropTarget = null;
+      this.parentDropTarget = allowed ? target.key : null;
+      this.notify();
+    }
+  }
+
+  leaveSession(event: DragEvent, key: string) {
+    if (this.parentDropTarget === key && !staysInDropTarget(event)) {
+      this.parentDropTarget = null;
+      this.notify();
+    }
+  }
+
   finishSessionDrag(): void {
+    this.parentDropTarget = null;
     this.sessionDropTarget = null;
     this.finishSidebarEntryDrag();
   }
@@ -218,33 +315,10 @@ export class SessionOrganizer {
     this.notify();
   }
 
-  private draggedSidebarNavigation(dataTransfer: DataTransfer | null) {
-    const route = readSidebarRouteDragData(dataTransfer);
-    const routeEntry = parseSidebarEntry(route ? `route:${route}` : null);
-    if (routeEntry?.type === "route") {
-      return routeEntry;
-    }
-    return parseSidebarEntry(route);
-  }
-
-  private draggedSidebarEntry(dataTransfer: DataTransfer | null): string | null {
-    const navigation = this.draggedSidebarNavigation(dataTransfer);
-    if (navigation) {
-      return serializeSidebarEntry(
-        navigation.type === "session" ? { ...navigation, rail: true } : navigation,
-      );
-    }
-    const sessionKey = readSessionDragData(dataTransfer);
-    return sessionKey
-      ? serializeSidebarEntry({ type: "session", key: sessionKey, rail: true })
-      : null;
-  }
-
   private isSidebarZoneDragCompatible(dataTransfer: DataTransfer | null): boolean {
-    const entry = this.draggingSidebarEntry
-      ? parseSidebarEntry(this.draggingSidebarEntry)
-      : this.draggedSidebarNavigation(dataTransfer);
-    // During dragover browsers protect payload reads, so use the source's key.
+    const entry = parseSidebarEntry(
+      this.draggingSidebarEntry ?? readSidebarRouteDragData(dataTransfer),
+    );
     const sessionKey =
       entry?.type === "session"
         ? entry.key
@@ -272,18 +346,12 @@ export class SessionOrganizer {
       this.notify();
       return;
     }
-    const target = event.currentTarget as HTMLElement;
-    const bounds = target.getBoundingClientRect();
-    this.sidebarZoneDropTarget = {
-      entry: targetEntry,
-      position: event.clientY < bounds.top + bounds.height / 2 ? "before" : "after",
-    };
+    this.sidebarZoneDropTarget = { entry: targetEntry, position: dropPosition(event) };
     this.notify();
   }
 
   handleSidebarZoneDragLeave(event: DragEvent) {
-    const current = event.currentTarget as HTMLElement;
-    if (event.relatedTarget instanceof Node && current.contains(event.relatedTarget)) {
+    if (staysInDropTarget(event)) {
       return;
     }
     this.sidebarZoneDropTarget = null;
@@ -291,12 +359,7 @@ export class SessionOrganizer {
     this.notify();
   }
 
-  /** Insert `entry` into the freshest canonical order at the captured drop slot. */
-  writeSidebarEntryAt(
-    entry: string,
-    targetEntry: string | undefined,
-    position: "before" | "after" | undefined,
-  ) {
+  writeSidebarEntryAt(entry: string, targetEntry?: string, position?: "before" | "after") {
     const next = this.deps
       .reconciledSidebarZone()
       .sidebarEntries.filter((candidate) => candidate !== entry);
@@ -307,29 +370,27 @@ export class SessionOrganizer {
   }
 
   handleSidebarZoneDrop(event: DragEvent, targetEntry?: string) {
-    const entry = this.draggedSidebarEntry(event.dataTransfer);
+    const data = event.dataTransfer;
+    const navigation = parseSidebarEntry(readSidebarRouteDragData(data));
+    const key = navigation
+      ? navigation.type === "session"
+        ? navigation.key
+        : null
+      : readSessionDragData(data);
+    const entry = key
+      ? serializeSidebarEntry({ type: "session", key, rail: true })
+      : navigation && serializeSidebarEntry(navigation);
     if (!entry) {
       return;
     }
-    // Consume before the self-drop bailout: an unhandled drop would bubble to
-    // the zone container and append the entry at the end.
     event.preventDefault();
     event.stopPropagation();
-    if (targetEntry === entry) {
-      this.finishSidebarEntryDrag();
-      return;
+    if (
+      targetEntry !== entry &&
+      (!key || this.deps.findSidebarMenuSessionByKey(key)?.pinnable !== false)
+    ) {
+      this.writeSidebarEntryAt(entry, targetEntry, this.sidebarZoneDropTarget?.position);
     }
-    const position = this.sidebarZoneDropTarget?.position;
-    const parsedEntry = parseSidebarEntry(entry);
-    const session =
-      parsedEntry?.type === "session"
-        ? this.deps.findSidebarMenuSessionByKey(parsedEntry.key)
-        : undefined;
-    if (session && !session.pinnable) {
-      this.finishSidebarEntryDrag();
-      return;
-    }
-    this.writeSidebarEntryAt(entry, targetEntry, position);
     this.finishSidebarEntryDrag();
   }
 
@@ -342,9 +403,7 @@ export class SessionOrganizer {
 
   handleSessionListDragOver(event: DragEvent) {
     const routeDrag = sidebarRouteDragActive(event.dataTransfer);
-    const sessionKey = this.draggingSessionKey ?? readSessionDragData(event.dataTransfer);
-    const session = sessionKey ? this.deps.findSidebarMenuSessionByKey(sessionKey) : undefined;
-    if (!routeDrag && !session?.isChild) {
+    if (!routeDrag && !this.isDraggingChildSession) {
       return;
     }
     event.preventDefault();
@@ -356,15 +415,14 @@ export class SessionOrganizer {
   }
 
   handleSessionListDragLeave(event: DragEvent) {
-    const current = event.currentTarget as HTMLElement;
-    if (!(event.relatedTarget instanceof Node && current.contains(event.relatedTarget))) {
+    if (!staysInDropTarget(event)) {
       this.sessionListRemovalDrop = false;
       this.notify();
     }
   }
 
   handleSessionListDrop(event: DragEvent) {
-    const entry = this.draggedSidebarNavigation(event.dataTransfer);
+    const entry = parseSidebarEntry(readSidebarRouteDragData(event.dataTransfer));
     if (entry) {
       event.preventDefault();
       const serialized = serializeSidebarEntry(entry);
@@ -373,8 +431,8 @@ export class SessionOrganizer {
       return;
     }
     const sessionKey = readSessionDragData(event.dataTransfer);
-    const session = sessionKey ? this.deps.findSidebarMenuSessionByKey(sessionKey) : undefined;
-    if (session?.isChild) {
+    const session = this.draggingSession;
+    if (session && session.key === sessionKey && this.isDraggingChildSession) {
       event.preventDefault();
       event.stopPropagation();
       void this.promoteSession(session);
@@ -453,11 +511,9 @@ export class SessionOrganizer {
         this.finishSidebarSectionDrag();
       } else {
         data.dropEffect = "move";
-        const target = this.sectionHeaders.get(sectionId) ?? (event.currentTarget as HTMLElement);
-        const bounds = target.getBoundingClientRect();
         this.sidebarSectionDropTarget = {
           sectionId,
-          position: event.clientY < bounds.top + bounds.height / 2 ? "before" : "after",
+          position: dropPosition(event, this.sectionHeaders.get(sectionId)),
         };
         this.sessionDropTarget = null;
         this.notify();
@@ -467,7 +523,6 @@ export class SessionOrganizer {
     if (!sessionDragActive(data)) {
       return;
     }
-    // Browsers protect the payload during dragover; drop reads the transferred key.
     const key = drop ? readSessionDragData(data) : this.draggingSessionKey;
     const pinned = sectionId === "pinned";
     const fromPinned = Boolean(
@@ -478,22 +533,25 @@ export class SessionOrganizer {
         (pinned || fromPinned ? this.deps.reconciledSidebarZone().sessionRows.get(key) : undefined))
       : undefined;
     const grouping = this.deps.effectiveSessionsGrouping();
-    const groupsReturn =
-      sectionId === "groups" &&
-      session &&
-      sidebarReturnSection(session, grouping, fromPinned) === "groups";
+    const returnSection = session && sidebarReturnSection(session, grouping, fromPinned);
+    const groupsReturn = sectionId === "groups" && returnSection === sectionId;
     const personalReturn =
       fromPinned &&
-      (sectionId === "ungrouped" ? this.draggingPinToOther : groupsReturn && !session.category);
+      session &&
+      !session.category &&
+      returnSection === sectionId &&
+      this.deps.isOrdinaryPinRoot(session);
     event.stopPropagation();
     if (
-      !pinned &&
-      !personalReturn &&
-      !(
-        canWriteGroups &&
-        grouping === "category" &&
-        (groupsReturn || category || sectionId === "ungrouped")
-      )
+      pinned
+        ? !session || !canToggleSessionPin(session)
+        : !personalReturn &&
+          !(
+            canWriteGroups &&
+            grouping === "category" &&
+            (category ||
+              ((!fromPinned || session?.category) && (groupsReturn || sectionId === "ungrouped")))
+          )
     ) {
       return;
     }
@@ -514,16 +572,16 @@ export class SessionOrganizer {
       return;
     }
     if (session) {
-      if (pinned && session.pinnable && targetEntry && targetSessionKey !== key) {
+      if (pinned && targetEntry && targetSessionKey !== key) {
         const target = this.sidebarZoneDropTarget;
         this.writeSidebarEntryAt(
           serializeSidebarEntry({ type: "session", key: session.key }),
           targetEntry,
           target?.entry === targetEntry ? target.position : "before",
         );
-      } else if (personalReturn || (pinned && session.pinnable)) {
+      } else if (personalReturn || pinned) {
         this.setPersonalSessionPin(session.key, pinned);
-      } else if (!pinned && !session.snapshot) {
+      } else if (!session.snapshot) {
         void this.assignSessionCategory(session, category ?? null, fromPinned);
       }
     }
@@ -531,8 +589,7 @@ export class SessionOrganizer {
   }
 
   sectionDragLeave(event: DragEvent, sectionId: string) {
-    const current = event.currentTarget as HTMLElement;
-    if (event.relatedTarget instanceof Node && current.contains(event.relatedTarget)) {
+    if (staysInDropTarget(event)) {
       return;
     }
     if (this.sessionDropTarget === sectionId) {

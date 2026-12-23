@@ -8,6 +8,11 @@ import { mountSolid } from "../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../test-helpers/solid-settle.ts";
 import type { ImageLightboxItem, ImageLightboxProps } from "./image-lightbox.types.ts";
 
+// mock-isolation: Reject the document import after the native lightbox has opened.
+vi.mock("./file-preview-document.tsx", () => {
+  throw new Error("Document renderer failed to load");
+});
+
 vi.mock("@panzoom/panzoom", () => ({
   default: vi.fn(() => ({
     destroy: vi.fn(),
@@ -109,7 +114,6 @@ afterEach(async () => {
   container.remove();
   await Promise.resolve();
   if (vi.isFakeTimers()) {
-    // Finish delayed download revocation while this test still owns the URL stub.
     await vi.runOnlyPendingTimersAsync();
     vi.useRealTimers();
   }
@@ -148,17 +152,22 @@ it("renders video playback, footer actions and live labels", async () => {
   expect(modal.querySelector("openclaw-modal-dialog")?.label).toBe("Video preview: Renamed video");
 });
 
+async function renderPendingVideo(gallery: boolean) {
+  const original = createDeferred<Blob>();
+  fetchImage.mockResolvedValue({ ok: true, blob: () => original.promise });
+  const { modal } = await renderLightbox({
+    mediaKind: "video",
+    src: "https://example.com/demo.mp4",
+    originalSrc: "data:image/png;base64,cG5n",
+    gallery: gallery ? { index: 0, items: [async () => null, async () => null] } : undefined,
+  });
+  return { original, modal };
+}
+
 it.each([false, true])(
   "keeps video usable while its original link loads (gallery: %s)",
   async (gallery) => {
-    const original = createDeferred<Blob>();
-    fetchImage.mockResolvedValue({ ok: true, blob: () => original.promise });
-    const { modal } = await renderLightbox({
-      mediaKind: "video",
-      src: "https://example.com/demo.mp4",
-      originalSrc: "data:image/png;base64,cG5n",
-      gallery: gallery ? { index: 0, items: [async () => null, async () => null] } : undefined,
-    });
+    const { original, modal } = await renderPendingVideo(gallery);
     const video = modal.querySelector("video")!;
     const pendingLink = modal.querySelector<HTMLAnchorElement>(".open-original");
     if (gallery) {
@@ -192,14 +201,7 @@ it.each([false, true])(
 it.each(["failed", "replaced", "closed"] as const)(
   "retires original-link work without hiding video: %s",
   async (outcome) => {
-    const original = createDeferred<Blob>();
-    fetchImage.mockResolvedValue({ ok: true, blob: () => original.promise });
-    const { modal } = await renderLightbox({
-      mediaKind: "video",
-      src: "https://example.com/demo.mp4",
-      originalSrc: "data:image/png;base64,cG5n",
-      gallery: { index: 0, items: [async () => null, async () => null] },
-    });
+    const { original, modal } = await renderPendingVideo(true);
     expect(modal.querySelector(".open-original")?.getAttribute("aria-disabled")).toBe("true");
     const replacement = "https://example.com/replacement.mp4";
     if (outcome === "closed") {
@@ -292,6 +294,24 @@ it.each([false, true])(
     expect(container.querySelector("openclaw-image-lightbox")).toBeNull();
   },
 );
+
+it("keeps retry and navigation in the dialog if the document renderer fails to load", async () => {
+  const photo = { src: "blob:photo", title: "Photo" };
+  const { modal } = await renderLightbox({
+    gallery: {
+      index: 0,
+      filePreview: { initial: photo, returnFocusTarget: container },
+      items: [
+        async () => photo,
+        async () => ({ src: "", title: "notes.md", document: { contents: "# Notes" } }),
+      ],
+    },
+  });
+  button(modal, ".next").click();
+  await waitForSolid(() => expect(button(modal, "dialog [role=alert] button")).toBeTruthy());
+  button(modal, ".previous").click();
+  await waitForSolid(() => expect(modal.querySelector("img")?.src).toBe(photo.src));
+});
 
 it("rejects opposing navigation while a move is pending", async () => {
   mockDecoder();

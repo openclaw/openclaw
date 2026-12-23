@@ -21,7 +21,6 @@ function timed(test: typeof it.concurrent) {
   });
 }
 const linuxIt = timed(it.skipIf(process.platform !== "linux").concurrent);
-// Raw owner lifecycle checks use the shared POSIX census on Linux and macOS.
 const posixIt = timed(it.skipIf(process.platform === "win32").concurrent);
 const noOutputs = { githubOutput: "", githubEnv: "", githubSummary: "", githubPath: "" };
 const docsClone = "Clone publish repo";
@@ -56,7 +55,6 @@ const resetProfiles = (
     ],
   ] as const
 ).map(([job, step, target, remote]) => ({ job, step, target, remote }));
-// Retry, extinction and reset ordering are owned by ci-platform-checkout.test.ts.
 linuxIt.for(resetProfiles)(
   "$job checks out its repository and target",
   async ({ job, step, target, remote }, { signal }) => {
@@ -285,7 +283,6 @@ posixIt("fetches only the harness bloblessly", async ({ signal }) => {
 
 const qaMainFetch = command("fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main");
 const qaBootstrapFetch = command("fetch --no-tags --no-recurse-submodules --depth=1 origin");
-// Real topology and protocol-base fetch proof lives in ci-workflow-evidence.test.ts.
 posixIt.for([
   { step: "Restore trusted QA harness revision", ref: harness, checkout: harness, selected: false },
   { step: "Checkout selected ref", ref: candidate, checkout: "FETCH_HEAD", selected: true },
@@ -764,6 +761,8 @@ const agentRunsRequest = command(
   "api --method GET repos/fixture/checkout/actions/workflows/docs-agent.yml/runs -f branch=main -f event=workflow_run -f per_page=100",
 );
 const agentGate = "Gate trusted main activity and hourly cadence";
+const agentCapture = "Capture docs patch";
+const agentEnforce = "Enforce existing-docs-only patch";
 const agentCommit = "Commit docs updates";
 const agentFetch = ["fetch", "--no-tags", "origin", "main"];
 const agentPush = command(
@@ -776,8 +775,19 @@ function runDocsAgent(signal: AbortSignal, step: string, options: GitOptions = {
   return runCiGitStep({
     signal,
     ...options,
-    workflow: { file: ".github/workflows/docs-agent.yml", job: "update-docs", step },
+    workflow: {
+      file: ".github/workflows/docs-agent.yml",
+      job: step === agentGate || step === agentCapture ? "update-docs" : "commit-docs",
+      step,
+    },
     fetchResults: options.fetchResults ?? [],
+    gitFault: undefined,
+    gitFaults: [
+      { match: "^apply --cached --whitespace=nowarn ", code: 0 },
+      { match: "^restore --worktree -- docs README.md CHANGELOG$", code: 0 },
+      ...(options.gitFault ? [options.gitFault] : []),
+      ...(options.gitFaults ?? []),
+    ],
     poisonPython: true,
     env: {
       EVENT_NAME: "workflow_run",
@@ -840,6 +850,7 @@ posixIt.for([
               conclusion: "success",
               steps: [{ name: "Run Codex docs agent", status: "completed", conclusion: "success" }],
             },
+            { name: "commit-docs", status: "completed", conclusion: "success", steps: [] },
           ],
         },
       ],
@@ -923,19 +934,42 @@ posixIt.for(["gate", "commit fetch", "commit push"])(
 );
 
 const agentProducers = [
-  ["ls-files", "--others", "--exclude-standard"],
-  ["diff", "HEAD", "--name-status", "--diff-filter=AD"],
-  ["diff", "--cached", "HEAD", "--name-status", "--diff-filter=AD"],
-  ["diff", "HEAD", "--name-only"],
-  ["diff", "--cached", "HEAD", "--name-only"],
+  { step: agentCapture, args: ["ls-files", "--others", "--exclude-standard"], output: true },
+  { step: agentCapture, args: ["diff", "HEAD", "--binary"], output: true },
+  { step: agentEnforce, args: ["apply", "--cached", "--whitespace=nowarn"], output: false },
+  {
+    step: agentEnforce,
+    args: ["diff", "--cached", "HEAD", "--raw", "-z", "--no-renames"],
+    output: true,
+  },
+  {
+    step: agentEnforce,
+    args: ["restore", "--worktree", "--", "docs", "README.md", "CHANGELOG"],
+    output: false,
+  },
 ];
-posixIt.for(agentProducers.map((args, index) => ({ args, index })))(
+posixIt.for(agentProducers)(
   "rejects partial docs output from failed $args",
-  async ({ args, index }, { signal }) => {
-    const report = await runDocsAgent(signal, "Enforce existing-docs-only patch", {
-      commandResults: { [args.join(" ")]: { code: 23, output: "src/forbidden.ts\n" } },
+  async (failed, { signal }) => {
+    const { step, args, output } = failed;
+    const report = await runDocsAgent(signal, step, {
+      gitFault: {
+        match: `^${args.join(" ")}`,
+        code: 23,
+        ...(output ? { output: "src/forbidden.ts\n" } : {}),
+      },
     });
-    expectGit(report, 23, agentProducers.slice(0, index + 1));
+    const patch = path.join(report.runnerTemp, "docs-agent-patch/docs-agent.patch");
+    expectGit(
+      report,
+      23,
+      agentProducers
+        .slice(0, agentProducers.indexOf(failed) + 1)
+        .filter((producer) => producer.step === step)
+        .map((producer) =>
+          producer.args[0] === "apply" ? producer.args.concat(patch) : producer.args,
+        ),
+    );
     expect(report.output).not.toContain("forbidden");
   },
 );

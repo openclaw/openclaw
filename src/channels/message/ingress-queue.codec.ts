@@ -10,8 +10,6 @@ import type {
   ChannelIngressQueueDeadLetterRecord,
 } from "./ingress-queue.types.js";
 
-// Failed rows need to distinguish a retained JSON null payload from the "null"
-// scrub marker written by older versions. Invalid JSON cannot collide with enqueue output.
 export const FAILED_NULL_PAYLOAD_SENTINEL = "OPENCLAW_CHANNEL_INGRESS_FAILED_NULL_V1";
 
 type ParseJsonResult = { ok: true; value: unknown } | { ok: false };
@@ -66,10 +64,6 @@ export function baseRecord<TPayload, TMetadata>(
 
 type ChannelIngressClaimColumns = ChannelIngressQueueClaim<unknown>["claim"];
 
-// A claimant writes token/owner/claimed_at in one UPDATE, and complete/release/
-// refresh all match on claim_token. A claimed row missing any of the three has
-// no reachable owner and could never be released; reject it instead of minting
-// sentinel claim identity that release/liveness checks silently fail against.
 export function decodeClaimColumns(row: ChannelIngressRow): ChannelIngressClaimColumns | null {
   if (!row.claim_token || !row.claim_owner || row.claimed_at === null) {
     return null;
@@ -146,7 +140,6 @@ export function failedRecord<TPayload, TMetadata>(
 
 export const CHANNEL_INGRESS_CORRUPT_REPAIR_LIMIT = 100;
 
-/** Resolve host policy only for the rows the original bounded scan would visit. */
 export function selectChannelIngressClaim(
   snapshot: ChannelIngressClaimSnapshot,
   request: ChannelIngressClaimRequest,

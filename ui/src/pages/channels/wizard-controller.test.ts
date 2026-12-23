@@ -1,8 +1,10 @@
 // @vitest-environment node
 import { afterEach, expect, it, vi } from "vitest";
+import { retainGatewayResponsePayload } from "../../../../packages/gateway-client/src/protocol-request.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { WizardStep } from "../../api/types.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import {
   createWizardTestController as createController,
   tokenStep,
@@ -190,9 +192,7 @@ it("surfaces validation errors on the re-emitted step", async () => {
 it.each([
   {
     name: "expired session",
-    error: new GatewayRequestError({
-      code: "INVALID_REQUEST",
-      message: "wizard not found",
+    error: gatewayRequestError("INVALID_REQUEST", "wizard not found", {
       details: { code: "WIZARD_NOT_FOUND" },
     }),
     message: "Setup expired. Close and restart setup.",
@@ -220,6 +220,39 @@ it.each([
       ["wizard.start", { flow: "channels", channel: "telegram" }],
       ["wizard.next", { sessionId: "s1", answer: { stepId: "step-token", value: "secret-token" } }],
       ...(cancellable ? [["wizard.cancel", { sessionId: "s1", closeInput: true }]] : []),
+    ]);
+  },
+);
+
+it.each([
+  { name: "confirmed refusal", correlated: true, startTimeout: true },
+  { name: "local lookalike", correlated: false, startTimeout: true },
+  { name: "unconfirmed reply", correlated: true, startTimeout: false },
+])(
+  "distinguishes a $name before the wizard has a session",
+  async ({ correlated, startTimeout }) => {
+    const message = "The server could not start the request within 30 seconds. Please try again.";
+    const error = new GatewayRequestError({
+      code: "UNAVAILABLE",
+      message,
+      retryable: true,
+      ...(startTimeout ? { details: { reason: "request-start-timeout" } } : {}),
+    });
+    if (correlated) {
+      retainGatewayResponsePayload(error, undefined);
+    }
+    const { controller, request } = scripted(["wizard.start", error]);
+
+    const starting = controller.start("telegram");
+    if (correlated && startTimeout) {
+      await expect(starting).rejects.toBe(error);
+      expect(controller.state).toEqual({ phase: "idle" });
+    } else {
+      await starting;
+      expect(controller.state).toEqual({ phase: "error", channel: "telegram", message });
+    }
+    expect(request.mock.calls).toEqual([
+      ["wizard.start", { flow: "channels", channel: "telegram" }],
     ]);
   },
 );

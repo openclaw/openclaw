@@ -346,8 +346,6 @@ async function runSpawnSample(
         `spawn ${mode} settlement invariant failed: ${JSON.stringify({ fanout, settledRuns, outstandingWaits: barrier.outstanding })}`,
       );
     }
-    // Terminal rows can settle before detached cleanup and requester-wake roots.
-    // Drain before reset so leaked work stays visible and cannot reach the next sample.
     const postTeardownActiveRootWork = await drainSpawnSampleActiveWork();
     result = {
       durationMs,
@@ -502,21 +500,24 @@ async function runSweepSample(childCount: number): Promise<Sample> {
   let sessionEffects = 0;
   let lostContextCompletions = 0;
   let retiredObligations = 0;
+  const unexpectedSessionEffect = () => {
+    sessionEffects += 1;
+    throw new Error("Registry-sweep benchmark attempted session effects");
+  };
   const sweeper = createSubagentRegistrySweeper({
     runs,
+    isTerminalTailActive: () => false,
+    captureChildCleanupSource: unexpectedSessionEffect,
+    countPendingDescendantRuns: unexpectedSessionEffect,
     clearPendingLifecycleError: () => {},
     sweepPendingLifecycle: () => {},
     completeSubagentRunWithRecovery: async () => {
       lostContextCompletions += 1;
     },
     resumeRequesterSettleWake: () => {},
-    // These synthetic rows suppress session effects and carry no requester delivery obligations.
     resumePendingRequesterSettlements: () => false,
     startSubagentAnnounceCleanupFlow: () => true,
-    callGateway: async () => {
-      sessionEffects += 1;
-      throw new Error("Registry-sweep benchmark attempted Gateway session effects");
-    },
+    callGateway: async () => unexpectedSessionEffect(),
     cleanupCollectorLaunchResources: async () => true,
     runContextEngineSubagentEnded: async () => {
       sessionEffects += 1;
@@ -528,6 +529,7 @@ async function runSweepSample(childCount: number): Promise<Sample> {
     retireObligations: async () => {
       retiredObligations += 1;
     },
+    detachRequester: async () => {},
     getRunsForChildSession: getSubagentRunsForChildSession,
     getRunsForCollectorGroup: () => [],
     warn: () => {},

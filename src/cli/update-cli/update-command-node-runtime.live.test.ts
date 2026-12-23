@@ -18,8 +18,6 @@ describeLive("private Node provisioning live", () => {
   it(
     "installs through the admitted owner, releases both leases, and reuses the native runtime",
     async () => {
-      // Failed or uncertain child cleanup must retain the private owner and its evidence.
-      // Delete this fixture only after the real executor and lease checks have settled.
       const fixture = createFixtureLifetime();
       const base = fs.realpathSync(fixture.createTempDir("private-node-owner-"));
       try {
@@ -187,8 +185,6 @@ describeLive("private Node provisioning live", () => {
             },
           );
         });
-        // Cleanup joins fixture.run, so call it only after that complete body returns.
-        // Windows proves this invocation's join, not custody of escaped dead-root descendants.
         await fixture.cleanup();
         expect(fs.existsSync(base)).toBe(false);
       } catch (cause) {

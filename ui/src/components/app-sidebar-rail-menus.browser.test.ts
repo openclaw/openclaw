@@ -17,7 +17,6 @@ afterEach(() => document.body.replaceChildren());
 describe.runIf("__vitest_browser__" in globalThis)("navigation rail menus", () => {
   it("opens all three menus beside the rail and restores their real trigger on Escape", async () => {
     await import("./app-sidebar.tsx");
-    // Browser shards share the registry even when the sidebar helper mocks this module.
     if (!customElements.get("openclaw-sidebar-attention")) {
       await vi.importActual("./sidebar-attention.tsx");
     }
@@ -136,7 +135,6 @@ describe.runIf("__vitest_browser__" in globalThis)("navigation rail menus", () =
       };
       onTestFinished(stop);
       try {
-        // Escape belongs to an active tooltip first; test menu dismissal without one.
         await page.elementLocator(pointerParking).hover();
         await expect.poll(() => document.querySelector("openclaw-tooltip[open]")).toBeNull();
         escape = undefined;
@@ -152,7 +150,6 @@ describe.runIf("__vitest_browser__" in globalThis)("navigation rail menus", () =
         expect(panel()).toBeNull();
         expect(document.activeElement).toBe(trigger);
       } finally {
-        // Freeze live-state evidence before afterEach removes the fixture; failure hooks run later.
         stop();
       }
     }

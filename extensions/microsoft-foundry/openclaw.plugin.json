@@ -1,11 +1,17 @@
 {
   "id": "microsoft-foundry",
   "categories": ["models"],
+  "homepage": "https://azure.microsoft.com/en-us/products/ai-foundry",
+  "privacyPolicyUrl": "https://www.microsoft.com/en-us/privacy/privacystatement",
+  "termsOfServiceUrl": "https://www.microsoft.com/licensing/terms/productoffering/MicrosoftAzure/MCA",
   "activation": {
     "onStartup": false
   },
   "enabledByDefault": true,
   "providers": ["microsoft-foundry"],
+  "providerNames": {
+    "microsoft-foundry": "Microsoft Foundry"
+  },
   "setup": {
     "providers": [
       {
