@@ -163,6 +163,7 @@ type ChatAbortRunState = ChatAbortTargetState & {
   chatRunError?: ChatRunError | null;
   chatQueue?: readonly ChatQueueItem[];
   lastLocalTerminalReconcile?: LocalTerminalReconcile | null;
+  pendingChatHistory?: () => Promise<unknown> | undefined;
   refreshCurrentChat?: () => Promise<void>;
 };
 
@@ -363,17 +364,19 @@ async function abortChatRun(state: ChatAbortRunState, intent?: ChatAbortIntent, 
     return false;
   }
   let captured = intent ?? currentChatAbortIntent(state, client);
-  const rowRuns =
+  const session =
     !captured.runId && isGatewayMethodAdvertised(state, "chat.background")
-      ? chatAbortTargetSession(state, captured)?.activeRunIds
+      ? chatAbortTargetSession(state, captured)
       : undefined;
-  if (rowRuns && rowRuns.length > 1) {
-    await state.refreshCurrentChat?.();
+  const ids = session?.activeRunIds;
+  const soleRunId = ids?.length === 1 ? ids[0] : undefined;
+  if (session && !soleRunId && isSessionRunStateActive(session)) {
+    await (state.pendingChatHistory?.() ?? state.refreshCurrentChat?.());
     const runId = state.chatRunId;
     if (
       !state.connected ||
       !runId ||
-      !rowRuns.includes(runId) ||
+      (ids?.length && !ids.includes(runId)) ||
       !ownsChatAbortIntent(state, { ...captured, runId }) ||
       chatAbortTargetSession(state, captured)?.sessionId !== captured.sessionId
     ) {
@@ -381,12 +384,11 @@ async function abortChatRun(state: ChatAbortRunState, intent?: ChatAbortIntent, 
     }
     captured = { ...captured, runId };
   }
-  const target =
-    rowRuns?.length === 1 && rowRuns[0]
-      ? { ...captured, runId: rowRuns[0], sessionAbortable: true }
-      : scope && !rowRuns
-        ? { ...captured, runId: null }
-        : captured;
+  const target = soleRunId
+    ? { ...captured, runId: soleRunId, sessionAbortable: true }
+    : scope && !session
+      ? { ...captured, runId: null }
+      : captured;
   const stopTiming = intent === undefined ? beginControlUiInteraction("stop") : null;
   const result = await requestChatAbort(client, { ...target, userInitiated: true });
   return settleChatAbortResponse(state, captured, result, stopTiming);

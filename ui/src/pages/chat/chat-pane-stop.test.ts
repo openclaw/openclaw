@@ -232,35 +232,36 @@ describe("chat pane Stop intent", () => {
   });
 
   it.each([
-    ["button", false],
-    ["slash", false],
-    ["button", true],
-    ["slash", true],
-  ] as const)(
-    "targets the foreground before history loads (%s, queued %s)",
-    async (via, queued) => {
-      const { state, session, callbacks, reconnect, request } = createStopFixture();
-      reconnect(["operator.write"], ["chat.background", "chat.abort", "sessions.abort"]);
-      state.chatRunId = null;
-      if (queued) {
-        session.activeRunIds = ["earlier-queued-id", "original-run", "queued-id"];
-        state.refreshCurrentChat = async () => {
-          state.chatRunId = "original-run";
-        };
-      }
-      if (via === "button") {
-        callbacks().onAbort?.();
-        await waitForSolid(() => expect(request).toHaveBeenCalled());
-      } else {
-        await state.handleSendChat("/stop");
-      }
-      expect(request).toHaveBeenCalledExactlyOnceWith(queued ? "chat.abort" : "sessions.abort", {
-        [queued ? "sessionKey" : "key"]: session.key,
-        runId: "original-run",
-        userInitiated: true,
-      });
-    },
-  );
+    ["button", "single"],
+    ["slash", "single"],
+    ["button", "queued"],
+    ["slash", "queued"],
+    ["button", "missing"],
+    ["slash", "missing"],
+  ] as const)("targets the foreground before history loads (%s, %s IDs)", async (via, ids) => {
+    const { state, session, callbacks, reconnect, request } = createStopFixture();
+    reconnect(["operator.write"], ["chat.background", "chat.abort", "sessions.abort"]);
+    state.chatRunId = null;
+    const refresh = ids !== "single";
+    if (refresh) {
+      session.activeRunIds =
+        ids === "queued" ? ["earlier-queued-id", "original-run", "queued-id"] : undefined;
+      state.refreshCurrentChat = async () => {
+        state.chatRunId = "original-run";
+      };
+    }
+    if (via === "button") {
+      callbacks().onAbort?.();
+      await waitForSolid(() => expect(request).toHaveBeenCalled());
+    } else {
+      await state.handleSendChat("/stop");
+    }
+    expect(request).toHaveBeenCalledExactlyOnceWith(refresh ? "chat.abort" : "sessions.abort", {
+      [refresh ? "sessionKey" : "key"]: session.key,
+      runId: "original-run",
+      userInitiated: true,
+    });
+  });
 
   it.each(["original-run", null])("keeps session Stop on older Gateways (run %s)", (runId) => {
     const fixture = createStopFixture();
