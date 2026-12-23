@@ -113,12 +113,13 @@ export async function saveModelProviderApiKey(params: {
   const connectionBinding =
     connectionId === undefined ? undefined : configuredBinding(config, connectionId);
   const store = await ensureAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir);
-  const replacementId = !connectionId
-    ? resolveAuthProfileOrder({ cfg: config, store, provider }).find((id) => {
-        const credential = store.profiles[id];
-        return credential?.type === "api_key" && !credential.keyRef;
-      })
-    : undefined;
+  const replacementId =
+    !connectionId || !sharedWrite
+      ? resolveAuthProfileOrder({ cfg: config, store, provider }).find((id) => {
+          const credential = store.profiles[id];
+          return credential?.type === "api_key" && !credential.keyRef;
+        })
+      : undefined;
   const configuredReference = connectionId
     ? resolveProviderEntryApiKeyProfileReference({ cfg: config, provider: connectionId, store })
     : undefined;
@@ -146,15 +147,21 @@ export async function saveModelProviderApiKey(params: {
       "Personal model accounts are managed in Settings → Profile → Connected accounts.",
     );
   }
-  const agentDir =
-    params.profileId && store.profiles[profileId]
-      ? await resolvePersistedAuthProfileOwnerAgentDirAsync({
-          agentDir: params.agentDir,
-          profileId,
-        })
-      : sharedWrite
-        ? undefined
-        : params.agentDir;
+  const keyExists = store.profiles[profileId] !== undefined;
+  const profileOwnerAgentDir = keyExists
+    ? await resolvePersistedAuthProfileOwnerAgentDirAsync({
+        agentDir: params.agentDir,
+        profileId,
+      })
+    : sharedWrite
+      ? undefined
+      : params.agentDir;
+  const agentDir = params.profileId
+    ? profileOwnerAgentDir
+    : sharedWrite
+      ? undefined
+      : params.agentDir;
+  const createsLocalOverride = agentDir !== undefined && profileOwnerAgentDir === undefined;
   const updatesSharedConnection = connectionId !== undefined && agentDir === undefined;
   const localCandidates = updatesSharedConnection
     ? (await listCandidateAuthProfileStores({ cfg: config })).filter(
@@ -193,10 +200,9 @@ export async function saveModelProviderApiKey(params: {
       }
     }
   };
-  const keyExists = store.profiles[profileId] !== undefined;
   const reactivatesKey = keyExists && isProfileInCooldown(store, profileId);
   const previousRoutes =
-    !keyExists || reactivatesKey
+    !keyExists || reactivatesKey || createsLocalOverride
       ? await captureBillingRoutesBeforeAuthStoreWrite(config)
       : undefined;
   let changedEligibility = false;

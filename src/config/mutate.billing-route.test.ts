@@ -2,7 +2,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { clearRuntimeAuthProfileStoreSnapshots } from "../agents/auth-profiles.js";
+import {
+  clearRuntimeAuthProfileStoreSnapshots,
+  setAuthProfileOrder,
+} from "../agents/auth-profiles.js";
 import { loadPersistedAuthProfileStore } from "../agents/auth-profiles/persisted.js";
 import { upsertAuthProfileWithLockOrThrow } from "../agents/auth-profiles/profiles.js";
 import { saveAuthProfileStore } from "../agents/auth-profiles/store-runtime.js";
@@ -226,6 +229,56 @@ it("warns when re-saving a disabled key-first key moves the plan model to it", a
   expect(saved.profileId).toBe("plan:manual");
   expect(saved.billingRouteWarnings).toEqual(keyFirstRouteWarnings);
   expect(billingWarnings()).toEqual(keyFirstRouteWarnings);
+});
+
+it("warns when an agent-local override moves an inherited plan to metered access", async () => {
+  writeConfig({
+    plugins: { allow: [] },
+    auth: {
+      profiles: {
+        "plan:account": { provider: "plan", mode: "token" },
+        "plan:manual": { provider: "plan", mode: "api_key" },
+      },
+    },
+    agents: {
+      ownership: "explicit",
+      entries: { main: { model: "plan/model-a" }, work: { model: "plan/model-a" } },
+    },
+  });
+  await upsertAuthProfileWithLockOrThrow({
+    profileId: "plan:account",
+    credential: { type: "token", provider: "plan", token: "synthetic-plan-token" },
+  });
+  await upsertAuthProfileWithLockOrThrow({
+    profileId: "plan:manual",
+    credential: { type: "api_key", provider: "plan", key: "synthetic-shared-key" },
+  });
+  const order = ["plan:account", "plan:manual"];
+  await setAuthProfileOrder({ provider: "plan", order });
+  const saveKey = () =>
+    saveModelProviderApiKey({
+      provider: "plan",
+      apiKey: "synthetic-local-key",
+      agentId: "work",
+      agentDir: path.join(stateDir, "agents", "work", "agent"),
+    });
+  const warnings = [
+    expect.stringContaining(`agents.entries.work.model.primary (agent work): ${keyFirstRoute}`),
+    expect.stringContaining(`agents.entries.work.subagents.model (agent work): ${keyFirstRoute}`),
+  ];
+
+  expect((await saveKey()).billingRouteWarnings).toEqual(warnings);
+  expect(billingWarnings()).toEqual(warnings);
+  expect(loadPersistedAuthProfileStore()?.profiles["plan:manual"]).toMatchObject({
+    key: "synthetic-shared-key",
+  });
+  expect(loadPersistedAuthProfileStore()?.order?.plan).toEqual(order);
+
+  billingLog.warn.mockClear();
+  comparisons.mockClear();
+  expect((await saveKey()).billingRouteWarnings).toBeUndefined();
+  expect(billingWarnings()).toEqual([]);
+  expect(credentialComparisons()).toEqual([]);
 });
 
 it("skips the credential comparison when no configured model had a billing route", async () => {

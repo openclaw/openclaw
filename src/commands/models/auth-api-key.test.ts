@@ -312,27 +312,35 @@ it.each([
   });
 });
 
-it.each([false, true])(
-  "saves an inherited key for the selected agent without replacing the shared key (configured=%s)",
-  async (configured) => {
-    await seedKey("sample:manual", "shared-key");
+it.each(["unconfigured", "bound", "ordered"] as const)(
+  "saves an inherited key for the selected agent without replacing the shared key (connection=%s)",
+  async (selection) => {
+    const profileId = selection === "unconfigured" ? "sample:manual" : "sample:existing";
+    await seedKey(profileId, "shared-key");
     const shared = loadPersistedAuthProfileStore()!;
     shared.usageStats = {
-      "sample:manual": { cooldownUntil: Date.now() + 60_000, cooldownReason: "rate_limit" },
+      [profileId]: { cooldownUntil: Date.now() + 60_000, cooldownReason: "rate_limit" },
     };
     authStoreRuntime.saveAuthProfileStore(shared);
-    if (configured) {
-      writeConfig(boundConfig("sample:manual"));
+    if (selection !== "unconfigured") {
+      writeConfig({
+        ...boundConfig(selection === "bound" ? profileId : undefined),
+        ...(selection === "ordered" ? { auth: { order: { sample: [profileId] } } } : {}),
+      });
     }
     const before = loadPersistedAuthProfileStore();
 
     await save();
 
     expect(loadPersistedAuthProfileStore()).toEqual(before);
-    expect(savedProfile()).toMatchObject({ key: "synthetic-new-key" });
+    expect(savedProfile(profileId)).toMatchObject({ key: "synthetic-new-key" });
     const cfg = await readConfig();
     expect(cfg.models?.providers?.sample).toEqual(
-      configured ? { ...connection, apiKey: "sample:manual" } : undefined,
+      selection === "unconfigured"
+        ? undefined
+        : selection === "bound"
+          ? { ...connection, apiKey: profileId }
+          : connection,
     );
     for (const [id, apiKey] of [
       ["writer", "synthetic-new-key"],
@@ -340,9 +348,9 @@ it.each([false, true])(
     ] as const) {
       const dir = agentDir(id);
       const store = ensureAuthProfileStoreWithoutExternalProfiles(dir);
-      expect(isProfileInCooldown(store, "sample:manual")).toBe(id === "reader");
+      expect(isProfileInCooldown(store, profileId)).toBe(id === "reader");
       await expect(
-        resolveApiKeyForProfile({ cfg, store, profileId: "sample:manual", agentDir: dir }),
+        resolveApiKeyForProfile({ cfg, store, profileId, agentDir: dir }),
       ).resolves.toMatchObject({ apiKey });
     }
     await expect(
