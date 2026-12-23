@@ -715,19 +715,6 @@ enum ChatMarkdownInlineChips {
             if let link {
                 let kind = attributed[range].runs.first?[ChatInlineChipAttribute.self]
                 #if os(iOS)
-                if case let .person(profileID) = kind {
-                    hasChip = true
-                    let name = String(attributed[range].characters)
-                        .trimmingCharacters(in: CharacterSet(charactersIn: "@"))
-                    prefix = ChatInlineGlyph.initials(
-                        name,
-                        hue: OpenClawChatParticipantColors.hue(for: profileID),
-                        font: font,
-                        environment: environment)
-                        + SwiftUI.Text(verbatim: "\u{00A0}")
-                    text = text + prefix + slice.fontWeight(.semibold)
-                    continue
-                }
                 let githubInk: Color? = if fileLabels != nil, kind == .pullRequest || kind == .issue {
                     environment.colorScheme == .dark ? OpenClawChatTheme.desktopAccent(in: .dark) : OpenClawChatTheme
                         .accent
@@ -771,7 +758,16 @@ enum ChatMarkdownInlineChips {
                         ink: githubInk)
                         + SwiftUI.Text(verbatim: "\u{00A0}")
                 }
-                if fileLabels != nil, kind != nil || session == true {
+                if case let .person(profileID) = kind {
+                    hasChip = true
+                    let label = attributed[range].characters
+                    let name = String(label.dropFirst(label.first == "@" ? 1 : 0))
+                    slice = ChatInlineGlyph.personText(
+                        name,
+                        profileID: profileID,
+                        font: font,
+                        environment: environment)
+                } else if fileLabels != nil, kind != nil || session == true {
                     let label = self.resourceLabel(in: attributed, range: range, githubInk: githubInk)
                     slice = (Text(verbatim: "\u{202F}") + prefix + Text(label).fontWeight(.medium))
                         .customAttribute(ChatInlineResourceMark(link: link, isGitHub: githubInk != nil))

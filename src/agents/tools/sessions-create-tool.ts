@@ -1,6 +1,7 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readAdmittedUnlinkedChannelRequester } from "../../auto-reply/requester-profile.js";
+import { bindAgentToolAvailability } from "../agent-tool-availability.js";
 import { runWithAgentToolSourceExecutionScope } from "../agent-tool-source-execution-guard.js";
 import { jsonResult, readToolStringParam, ToolInputError, type AnyAgentTool } from "./common.js";
 import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
@@ -13,7 +14,11 @@ import {
   captureOrchestratorGrant,
   withOrchestratorOwner,
 } from "./session-orchestrator-grant.js";
-import { SessionsCreateToolSchema, WorkerCreateSchema } from "./sessions-create-tool-schema.js";
+import {
+  IdleWorkerCreateSchema,
+  SessionsCreateToolSchema,
+  WorkerCreateSchema,
+} from "./sessions-create-tool-schema.js";
 import type { SessionsSpawnToolOptions } from "./sessions-spawn-options.js";
 import { createSessionsSpawnTool } from "./sessions-spawn-tool.js";
 import { summarizeVisibleSessionSpawnError } from "./sessions-spawn-visible-cleanup.js";
@@ -33,12 +38,12 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
   const agentId = opts?.requesterAgentIdOverride;
   const gateway = agentId ? getInProcessGatewayToolContext() : undefined;
   const orchestrator = agentId && gateway?.startupRequiredAgentId === agentId;
-  return {
+  const workerDescription =
+    "Start a top-level worker session as the owner with the worker's own permissions. Include the brief in message.";
+  const tool: AnyAgentTool = {
     label: "New session",
     name: "sessions_create",
-    description: orchestrator
-      ? "Start a top-level worker session as the owner with the worker's own permissions. Omit user."
-      : spawn.description,
+    description: orchestrator ? workerDescription : spawn.description,
     parameters: orchestrator ? WorkerCreateSchema : SessionsCreateToolSchema,
     execute: async (toolCallId, rawArgs, signal) => {
       const params = asOptionalRecord(rawArgs);
@@ -51,7 +56,7 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
       if (unknown.length) {
         throw new ToolInputError("sessions_create does not accept: " + unknown.join(", "));
       }
-      for (const key of ["label", "agentId", "cwd", "group", "model"]) {
+      for (const key of ["label", "agentId", "cwd", "projectId", "group", "model"]) {
         if (params[key] !== undefined) {
           readToolStringParam(params, key, { required: true });
         }
@@ -63,6 +68,7 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
       if (message !== undefined && !message.trim()) {
         throw new ToolInputError("message must not be blank");
       }
+      const project = params.projectId ? { projectId: params.projectId, worktree: true } : {};
       const caller = getGatewayToolCallerIdentity();
       if (orchestrator) {
         const run = caller?.operationalRunInstance;
@@ -100,6 +106,7 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
                   ...(params.group ? { category: params.group } : {}),
                   ...(params.model ? { model: params.model } : {}),
                   ...(params.cwd ? { cwd: params.cwd } : {}),
+                  ...project,
                   ...(message ? { message } : {}),
                 },
                 {
@@ -129,7 +136,12 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
       }
       const result = await spawn.execute(
         toolCallId,
-        { ...destination, visible: true, ...(message !== undefined ? { task: message } : {}) },
+        {
+          ...destination,
+          ...project,
+          visible: true,
+          ...(message !== undefined ? { task: message } : {}),
+        },
         signal,
       );
       const created = asOptionalRecord(result.details);
@@ -139,4 +151,20 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
       return sessionCreated(created.childSessionKey, created);
     },
   };
+  if (!orchestrator) {
+    return tool;
+  }
+  return bindAgentToolAvailability(tool, {
+    prepareBeforeNormalization: true,
+    prepare(current, callableTools) {
+      const includeBrief = !callableTools.has("sessions_send");
+      const fields = asOptionalRecord(asOptionalRecord(current.parameters)?.properties);
+      if (includeBrief !== Boolean(fields?.message)) {
+        current.parameters = includeBrief ? WorkerCreateSchema : IdleWorkerCreateSchema;
+      }
+      current.description = includeBrief
+        ? workerDescription
+        : "Create an idle top-level worker session as the owner with the worker's own permissions. Send the brief with sessions_send using the returned sessionKey.";
+    },
+  });
 }

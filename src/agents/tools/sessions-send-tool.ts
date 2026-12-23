@@ -36,6 +36,8 @@ import type { SessionsSendToolOptions } from "./sessions-send-tool.types.js";
 import { jsonResult } from "./tool-results.js";
 
 const SESSIONS_SEND_ADMISSION_TIMEOUT_MS = 30_000;
+const SESSIONS_SEND_UNREAD_NOTE =
+  "Sent, but not confirmed as read yet. Do not send it again while that run is active. sessions_history may not show it yet, so a missing entry does not mean it was lost. If that run fails or is stopped first, it may not be delivered.";
 
 export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgentTool {
   const ownerMode =
@@ -50,7 +52,7 @@ export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgent
     description: opts?.workerPlacement
       ? PLACED_SESSIONS_SEND_DESCRIPTION
       : ownerMode
-        ? `Send as the owner to an existing independent worker by sessionKey or label. Use followup for a separate turn or steer for an active turn. Set timeoutSeconds above zero to wait for a reply. ${SESSIONS_SEND_RESULT_GUIDANCE}`
+        ? `Send as the owner to an existing independent worker by sessionKey. Use followup for a separate turn or steer for an active turn. ${SESSIONS_SEND_RESULT_GUIDANCE}`
         : describeSessionsSendTool({
             allowThreadTargets:
               (opts?.config ?? getRuntimeConfig()).tools?.sessions?.allowThreadTargets === true,
@@ -95,6 +97,7 @@ async function executeSessionsSendWithDeadline(
   };
   const admissionComplete = createDeferredCore();
   let accepted: { runId: string; sessionKey: string } | undefined;
+  let unreadSteerKey: string | undefined;
   const timeout = () => {
     const error = accepted
       ? "The message was accepted, but the reply timed out."
@@ -106,6 +109,16 @@ async function executeSessionsSendWithDeadline(
         status: "timeout" as const,
         sentBeforeError: true as const,
         error,
+      });
+    }
+    if (unreadSteerKey !== undefined) {
+      return jsonResult({
+        runId,
+        status: "accepted",
+        sessionKey: unreadSteerKey,
+        targetDisposition: "steered",
+        delivery: { status: "skipped" },
+        note: SESSIONS_SEND_UNREAD_NOTE,
       });
     }
     const target = readSessionsSendTarget(params);
@@ -130,6 +143,9 @@ async function executeSessionsSendWithDeadline(
                   onAccepted(receipt) {
                     accepted = receipt;
                     admissionComplete.resolve();
+                  },
+                  onSteerPending: (sessionKey) => {
+                    unreadSteerKey = sessionKey;
                   },
                 },
                 retain,

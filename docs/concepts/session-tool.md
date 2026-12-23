@@ -49,15 +49,16 @@ Selecting a person does not mean that they asked for or approved the action.
 someone asks for a new session or task. It does not report back to the session that
 created it.
 
-| Parameter | Meaning                                                                   |
-| --------- | ------------------------------------------------------------------------- |
-| `message` | First message. Omit it to create an idle session.                         |
-| `label`   | Session name.                                                             |
-| `agentId` | Agent to run. Defaults to the requesting agent.                           |
-| `cwd`     | Working directory.                                                        |
-| `group`   | Sidebar group.                                                            |
-| `model`   | Model for the session.                                                    |
-| `user`    | Person to act for. Ignored for a channel sender without a linked profile. |
+| Parameter   | Meaning                                                                   |
+| ----------- | ------------------------------------------------------------------------- |
+| `message`   | First message. Omit it to create an idle session.                         |
+| `label`     | Session name.                                                             |
+| `agentId`   | Agent to run. Defaults to the requesting agent.                           |
+| `cwd`       | Working directory.                                                        |
+| `projectId` | [Project](/tools/session-project) for a new worktree.                     |
+| `group`     | Sidebar group.                                                            |
+| `model`     | Model for the session.                                                    |
+| `user`      | Person to act for. Ignored for a channel sender without a linked profile. |
 
 The result has `sessionKey`, `sessionId`, and `runStarted`, plus `runId` when a turn
 started. If the session was created but the turn failed to start, `runError` explains
@@ -100,8 +101,8 @@ openclaw gateway call sessions.create --admin --params '{"agentId":"research"}' 
 ```
 
 - Workers start with their own tools, model, and [default permissions](/gateway/permission-modes#session-root-and-defaults). They see your profile but cannot pass on your authority.
-- If [visibility](#visibility) prevents later sends, include the `message` when you create the worker. A [narrower coordinator](/gateway/config-tools/sessions-and-subagents#requests-from-a-narrower-session) also limits later sends.
-- A worker's answer stays in its own chat, unless the coordinator waits with a positive timeout.
+- The coordinator briefs workers by `sessionKey` with `sessions_send`. [Visibility](#visibility) can block delivery. [Coordinator limits](/gateway/config-tools/sessions-and-subagents#requests-from-a-narrower-session) may require command approval.
+- Without `sessions_send`, `sessions_create` offers `message` under the worker's permissions. Workers reply in their chats unless older calls wait for replies.
 - If a restart happens before the opening message runs, send it again.
 - Stopping the coordinator cancels an opening message that the worker has not accepted. After that, stop the worker in its own chat.
 - The option is the authorization. The agent can create and message workers as you no matter what woke it.
@@ -365,12 +366,12 @@ Some targets behave differently:
 | `delivery.status`    | `pending`: the result comes back later, only for your own child or yourself. `skipped`: nothing more is delivered. |
 | `status: "no_reply"` | The turn ended without text, or the target already answered directly.                                              |
 | `replyTruncated`     | The full reply was not available. Ask the target for the missing part or a file.                                   |
+| `note`               | Sent, not confirmed as read yet. Do not resend during that run.                                                    |
 | `replyWait`          | `{ status: "unavailable", reason }`: your role cannot watch that run. Read the reply later.                        |
-| `sentBeforeError`    | The message was already sent before the error. Check the run before you retry.                                     |
+| `sentBeforeError`    | Already sent. Check the run before retrying.                                                                       |
 
 <Warning>
-A timeout or error does not prove that the message was not delivered. Check the target
-with `sessions_history` before you send it again.
+Timeouts and errors can follow delivery. Check `sessions_history` before resending.
 </Warning>
 
 A peer's reply comes back only while you wait. After that, read it with

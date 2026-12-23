@@ -103,8 +103,8 @@ not "finished". The agent's shell can end when the Gateway stops. Run the printe
 `openclaw update status` command for the result.
 
 - Updates from chat stop if the requester loses permission before they start.
-- Automatic updates need a managed service. For a foreground Gateway, stop it, run
-  `openclaw update`, and start it again.
+- A foreground Gateway can restart when [automatic updates](/install/updating/automatic-updates#auto-updater)
+  are enabled. An externally supervised Gateway only shows update hints.
 - `restart-unavailable` means `OPENCLAW_NO_RESPAWN` is set. Remove it, or update from a
   terminal.
 - On `extended-stable`, automatic checks run at startup and every 24 hours when
@@ -209,7 +209,8 @@ at least 24 hours after they were replaced.
 - A plugin that does not support the new OpenClaw version is reported, and the update
   continues.
 - `plugin-target-unavailable`: the registry could not be reached, so the old plugin
-  stays. Retry with `openclaw plugins update <id>`.
+  stays. Stop the Gateway, run `openclaw plugins update <id>`, then start the Gateway
+  again.
 - If a pinned plugin's integrity does not match, it is not installed. Reinstall it only
   after you verify it.
 - If a plugin's settings cannot be migrated, they are kept. Run `openclaw doctor --fix`.

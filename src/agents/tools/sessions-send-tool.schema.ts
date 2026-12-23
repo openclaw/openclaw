@@ -31,7 +31,8 @@ export const SessionsSendToolSchema = Type.Object({
 });
 
 export const WorkerSendSchema = Type.Object({
-  ...Type.Omit(SessionsSendToolSchema, ["user", "mode"]).properties,
+  ...Type.Omit(SessionsSendToolSchema, ["user", "mode", "timeoutSeconds", "label", "agentId"])
+    .properties,
   mode: Type.Optional(Type.Union([Type.Literal("steer"), Type.Literal("followup")])),
 });
 
@@ -118,6 +119,7 @@ export const SessionsSendOutputSchema = Type.Union([
       sessionKey: Type.String(),
       targetDisposition: TargetDisposition,
       delivery: SessionsSendDeliverySchema,
+      note: Type.Optional(Type.String()),
       replyWait: Type.Optional(
         Type.Object(
           { status: Type.Literal("unavailable"), reason: Type.String() },

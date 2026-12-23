@@ -251,6 +251,9 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/lib/sessions/session-placement-recovery.ts":
     case "ui/src/components/cloud-profile-icon-data.ts":
     case "ui/src/components/solid/cloud-profile-icon.tsx":
+    case "ui/src/lib/platform-label.ts":
+    case "ui/src/lib/config/mcp-servers.ts":
+    case "ui/src/pages/chat/composer-capability-catalog.ts":
       return "route-controls-runtime";
     case "ui/src/components/solid/hub-page-header.tsx":
     case "ui/src/components/solid/settings-workspace.tsx":
@@ -438,6 +441,7 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/pages/cron/view.tsx":
     case "src/cron/run-link.ts":
       return "cron-page";
+    case "packages/plugin-package-contract/src/capabilities.ts":
     case "packages/gateway-protocol/src/clawhub-trust-error-details.ts":
     case "packages/gateway-protocol/src/capability-consent-error-details.ts":
     case "packages/gateway-protocol/src/install-policy-warning-error-details.ts":
@@ -540,7 +544,6 @@ export function createControlUiCodeSplitting(options: { includeBootGroups?: bool
                 modules.add("node_modules/@solidjs/signals/dist/prod/deferred.js");
                 modules.add("ui/src/lib/reactive/callback-owner.ts");
                 modules.add("ui/src/lib/reactive/visible-poll.ts");
-                modules.add("ui/src/lib/platform-label.ts");
                 modules.add("ui/src/lib/config/config-mutation-runner.ts");
                 modules.add("ui/src/lib/plugins/index.ts");
                 modules.add("ui/src/lib/scroll-behavior.ts");
@@ -552,8 +555,7 @@ export function createControlUiCodeSplitting(options: { includeBootGroups?: bool
                 modules.add("ui/src/i18n/locales/en-session-organization-shared.ts");
                 modules.add("ui/src/pages/chat/chat-outbox-retry.ts");
                 modules.add("ui/src/lib/chat/chat-selection-quote.ts");
-                modules.add("ui/src/pages/chat/composer-capability-catalog.ts");
-                modules.add("ui/src/lib/config/mcp-servers.ts");
+                modules.add("ui/src/lib/config-setting-id.ts");
                 modules.add("src/config/patch-replace-paths.ts");
                 modules.add("src/infra/plain-object.ts");
                 modules.add("src/infra/prototype-keys.ts");
