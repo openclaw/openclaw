@@ -39,6 +39,7 @@ import { readManagedPluginSkill } from "../../plugins/management-skill-read.js";
 import { getPluginInstance } from "../../plugins/plugin-instance-scope.js";
 import { listPluginRecipes } from "../../plugins/plugin-recipes.js";
 import { getPluginRegistryGatewayOwner } from "../../plugins/registry-lifecycle.js";
+import { resolvePluginRuntimeVersion } from "../../plugins/reported-version.js";
 import {
   getPluginRegistryVersion,
   getRetiringPluginRegistries,
@@ -124,6 +125,7 @@ export const pluginsHandlers: GatewayRequestHandlers = {
       const catalog = await listManagedPlugins({
         config: context.getRuntimeConfig(),
         cachedCatalogOnly: true,
+        ...(params.runtimeVersion === true && !params.projection ? { runtimeVersion: true } : {}),
       });
       if (params.projection === "names") {
         respond(true, { plugins: catalog.plugins.map(({ name }) => ({ name })) }, undefined);
@@ -143,6 +145,11 @@ export const pluginsHandlers: GatewayRequestHandlers = {
           generation: getPluginRegistryVersion(registry),
           plugins: catalog.plugins.map((plugin) => {
             const record = records.get(plugin.id);
+            const runtimeVersion =
+              params.runtimeVersion === true && record?.status === "loaded"
+                ? (getPluginInstance(record)?.owner?.loadedPackageVersion ??
+                  resolvePluginRuntimeVersion(record))
+                : undefined;
             const failure = failures.get(plugin.id);
             const error = failure ? `${failure.serviceId}: ${failure.error}` : record?.error;
             return Object.assign({}, plugin, {
@@ -157,6 +164,7 @@ export const pluginsHandlers: GatewayRequestHandlers = {
                     : record?.status === "disabled"
                       ? "disabled"
                       : "unloaded",
+                ...(runtimeVersion ? { version: runtimeVersion } : {}),
                 ...(error ? { error: truncateUtf16Safe(error, 2000) } : {}),
               },
             });
