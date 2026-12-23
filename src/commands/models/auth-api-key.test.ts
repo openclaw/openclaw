@@ -787,6 +787,7 @@ it("does not retry a pending credential write when its cleanup also failed", asy
 it.each([
   ['export SAMPLE_API_KEY="synthetic-pasted";', "synthetic-pasted"],
   ["tenant=synthetic-literal;", "tenant=synthetic-literal;"],
+  ["export synthetic-literal;", "export synthetic-literal;"],
 ])("saves pasted %j as %j", async (pasted, key) => {
   await save(pasted);
   expect(savedProfile()).toEqual(keyCredential(key));

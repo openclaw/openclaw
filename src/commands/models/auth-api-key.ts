@@ -61,7 +61,7 @@ export async function saveModelProviderApiKey(params: {
 }> {
   const provider = normalizeManualAuthProvider(params.provider);
   const pasted = normalizeSecretInput(params.apiKey);
-  const key = /^export\s/.test(pasted) ? normalizeApiKeyInput(pasted) : pasted;
+  const key = /^export\s+[A-Za-z_]\w*\s*=/.test(pasted) ? normalizeApiKeyInput(pasted) : pasted;
   registerSecretValueForRedaction(key);
   const validationError = !key
     ? "API key is required"

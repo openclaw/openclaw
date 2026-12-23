@@ -17,6 +17,7 @@ export const promptSecretRefForSetup: typeof import("./provider-auth-ref.js").pr
   async (...args) => (await import("./provider-auth-ref.js")).promptSecretRefForSetup(...args);
 
 const DEFAULT_KEY_PREVIEW = { head: 4, tail: 4 };
+const TRAILING_SHELL_COMMENT = /^((["'`]).*?\2(?:\s*;)?|[^\s"'`]\S*)\s+#.*$/;
 
 export function normalizeApiKeyInput(raw: string): string {
   const trimmed = normalizeStringifiedOptionalString(raw) ?? "";
@@ -29,7 +30,9 @@ export function normalizeApiKeyInput(raw: string): string {
     /^(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*\s*=\s*(.+)$/,
   );
   const valuePart = assignmentMatch
-    ? expectDefined(assignmentMatch[1], "assignment match capture group 1").trim()
+    ? expectDefined(assignmentMatch[1], "assignment match capture group 1")
+        .replace(TRAILING_SHELL_COMMENT, "$1")
+        .trim()
     : normalizedPaste;
   const withoutSemicolon = valuePart.endsWith(";") ? valuePart.slice(0, -1).trim() : valuePart;
 
