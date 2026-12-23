@@ -236,9 +236,9 @@ it("leaves a replaced database file to the claim's own read", async () => {
   try {
     expect(await prepareContinuationRouteClearance(route)).toBeUndefined();
     expect(worker).not.toHaveBeenCalled();
+    expect(() => claim()).toThrow(ContinuationEffectBlockedError);
   } finally {
     fs.renameSync(path, `${path}.foreign`);
     fs.renameSync(`${path}.original`, path);
   }
-  expect(() => claim()).toThrow(ContinuationEffectBlockedError);
 });
