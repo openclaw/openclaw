@@ -366,7 +366,7 @@ export function reconcileCronOperatorSource(params: {
       throw new TypeError("The automation's authenticated source belongs to another agent.");
     }
     const directGatewayCapture =
-      previous && retainsPreviousSource
+      previous && retainsPreviousSource && previous.directGatewayCapture !== undefined
         ? previous.directGatewayCapture
         : acceptedCapture && params.directGatewayCapture !== undefined
           ? params.directGatewayCapture
