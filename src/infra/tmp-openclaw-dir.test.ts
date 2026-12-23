@@ -125,6 +125,7 @@ describe.skipIf(process.platform === "win32")("POSIX temp directory admission an
       });
 
     expect(resolve).toThrow(/writable by group or others/);
+    expect(resolve).toThrow(/set OPENCLAW_STATE_DIR/);
     expect(fs.existsSync(path.join(stateDir, "tmp"))).toBe(false);
   });
 
@@ -163,6 +164,7 @@ describe.skipIf(process.platform === "win32")("POSIX temp directory admission an
       if (fallback === "unsafe-state") {
         expect(resolve).toThrow(unsafe);
         expect(resolve).toThrow(/chmod \+t|chmod go-w/);
+        expect(resolve).toThrow(/set OPENCLAW_STATE_DIR/);
         return;
       }
       const selected = resolve();
