@@ -100,8 +100,13 @@ export function pickFallbackThinkingLevel(params: {
   const advertised = new Set(
     supported.map((value) => {
       const level = normalizeThinkLevel(value);
+      if (binary && level && isProviderThinkLevel(level) && level !== "off") {
+        // A switch-only endpoint cannot distinguish two enabled tiers.
+        // Respect the offered name when available, otherwise use the switch.
+        return candidates.some((c) => c.level === level && c.effort === "on") ? level : "on";
+      }
       if (!model || binary) {
-        return binary && level === "low" && value.toLowerCase() !== "low" ? "on" : (level ?? value);
+        return level ?? value;
       }
       // A scalar provider may name an effort "extra-high" or "on". Match
       // literal identifiers first and reserve switch aliases for switches.
@@ -127,16 +132,18 @@ export function pickFallbackThinkingLevel(params: {
         continue;
       }
       const value = entry === "none" ? "off" : entry;
-      // A switch can be advertised as "on" or by a logical level. Every
-      // enabled choice still sends the same boolean, so only try it once.
-      const matches = candidates.filter(
-        ({ level, effort }) =>
-          !attempted.has(effort) &&
-          (effort === entry ||
-            (value === "off" &&
-              ((switchOnly && effort === "off") || (level === "off" && effort === undefined))) ||
-            (binary && effort === "on" && level === value)),
-      );
+      // An omitted field can restore the endpoint's default. Prefer an
+      // explicit disabled effort if any eligible level actually sends it.
+      const exact = candidates.filter(({ effort }) => effort === entry);
+      const matches = exact.length
+        ? exact
+        : candidates.filter(
+            ({ level, effort }) =>
+              !attempted.has(effort) &&
+              ((value === "off" &&
+                ((switchOnly && effort === "off") || (level === "off" && effort === undefined))) ||
+                (binary && effort === "on" && level === value)),
+          );
       const preferred = binary && value === "on" ? "low" : value;
       const match = matches.find(({ level }) => level === preferred) ?? matches[0];
       if (match) {

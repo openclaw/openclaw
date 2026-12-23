@@ -237,6 +237,46 @@ describe("pickFallbackThinkingLevel", () => {
     expect(pick("low")).toBeUndefined();
   });
 
+  it.each([false, true])(
+    "uses an eligible switch when low is absent (mandatory %s)",
+    (mandatory) => {
+      const message = mandatory
+        ? "Reasoning is mandatory for this endpoint"
+        : "Unsupported reasoning_effort";
+      expect(
+        pickFallbackThinkingLevel({
+          model: {
+            api: "openai-completions",
+            id: "binary",
+            provider: "example",
+            reasoning: true,
+            compat: { thinkingFormat: "qwen" },
+          },
+          message: message + ". Supported values are: low.",
+          attempted: new Set(["off"]),
+          canRetry: (level) => level === "off" || level === "high",
+        }),
+      ).toBe("high");
+    },
+  );
+
+  it("prefers an explicit none to an omitted Responses effort", () => {
+    expect(
+      pickFallbackThinkingLevel({
+        model: {
+          api: "openai-responses",
+          id: "custom",
+          provider: "example",
+          reasoning: true,
+          thinkingLevelMap: { low: "none" },
+        },
+        message: "Unsupported reasoning_effort. Supported values are: none.",
+        attempted: new Set(["high"]),
+        canRetry: (level) => level === "high" || level === "off" || level === "low",
+      }),
+    ).toBe("low");
+  });
+
   it("retries logical off when Responses encodes it as none", () => {
     expect(
       pickFallbackThinkingLevel({
