@@ -38,7 +38,6 @@ import {
 } from "./http-stream.test-support.js";
 import * as httpUtils from "./http-utils.js";
 import type { ResponseResource } from "./open-responses.schema.js";
-import { OPENAI_COMPATIBLE_SSE_KEEPALIVE_INTERVAL_MS } from "./openai-compatible-http.js";
 import { registerOpenResponsesHttpAdmissionTests } from "./openresponses-http.admission.test-support.js";
 import { registerOpenResponsesContinuationTests } from "./openresponses-http.continuation.test-support.js";
 import { browserProxyAuth } from "./server.auth.test-helpers.js";
@@ -1532,7 +1531,7 @@ describe("OpenResponses HTTP API (e2e)", () => {
       expect(received.join("")).not.toContain(": keepalive");
       expect(vi.getTimerCount()).toBe(1);
 
-      vi.advanceTimersByTime(OPENAI_COMPATIBLE_SSE_KEEPALIVE_INTERVAL_MS);
+      vi.advanceTimersByTime(15_000);
       await vi.waitFor(() => expect(received.join("")).toContain(": keepalive\n\n"));
 
       release.resolve();
