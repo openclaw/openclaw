@@ -51,6 +51,8 @@ import {
 import { queryFreshness } from "./query-freshness.js";
 import { registerRecallGateHook } from "./recall-gate-hook.js";
 import {
+  ConversationInventory,
+  type ConversationPlan,
   NOTHING_SAVED,
   REMEMBER_ATTRIBUTION_MAX_CHARS,
   RememberInput,
@@ -113,6 +115,7 @@ export function createKnowledgeService(
   }
   const instanceId = randomUUID(),
     startedAt = new Date().toISOString();
+  const queues = new WeakMap<object, { scope: string; plan: ConversationPlan }>();
   const policy = parsePolicy(api.pluginConfig);
   const stores = new Stores(api, policy, () => {
     try {
@@ -356,6 +359,39 @@ export function createKnowledgeService(
       plan_conversations: (input, context) => {
         if (context.source !== "tool") {
           return Promise.reject(chatOnly());
+        }
+        const inventory = context.tool.toolBindings?.knowledge_conversation_inventory;
+        const batch: unknown = typeof inventory === "function" ? inventory() : undefined;
+        if (batch !== undefined) {
+          if (!Check(ConversationInventory, batch)) {
+            throw new Error("Invalid conversation inventory.");
+          }
+          return use(context, "read", async (runtime, access) => {
+            const scope = JSON.stringify([runtime.vaultId, access.agentId, scopeKey(access.scope)]);
+            let queue = queues.get(batch.sources);
+            if (queue?.scope !== scope) {
+              if (batch.offset) {
+                throw new Error("The conversation plan changed. Start a new run before refilling.");
+              }
+              const plan = await runtime.client.call("planConversations", access, batch);
+              queue = { scope, plan };
+              queues.set(batch.sources, queue);
+            }
+            const { plan } = queue;
+            const offset = batch.offset ?? 0;
+            const pending = plan.pending.slice(offset, offset + batch.batchLimit);
+            return {
+              pending: [...(batch.outstanding ?? []), ...pending],
+              covered: [],
+              coveredCount: plan.covered.length,
+              remaining: plan.pending.length - offset - pending.length,
+              unavailable: batch.unavailable ?? 0,
+              previousCursors: [
+                ...(batch.previousCursors ?? []),
+                ...(plan.previousCursors?.filter((row) => pending.includes(row.sessionKey)) ?? []),
+              ],
+            };
+          });
         }
         const listed = context.tool.toolBindings?.knowledge_plan_conversations;
         const sources =

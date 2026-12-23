@@ -24,6 +24,7 @@ import type { RunIsolatedCompletionParams } from "./isolated-completion-types.js
 import {
   isMemoryScribeSelection,
   memoryImportResult,
+  scribeStatusLine,
   type MemoryScribeSource,
 } from "./knowledge-scribe-scope.js";
 import type { SandboxFsBridge } from "./sandbox/fs-bridge.types.js";
@@ -597,17 +598,7 @@ export class MemoryScribeWork {
   }
 
   formatReport = (text: string): string | undefined => {
-    const status = text
-      .split(/\n|(?<=[.!?])\s+(?=[*_`>]*scribe status\b)/i)
-      .map((line) =>
-        line
-          .replace(/[*\x60>]/g, "")
-          .trim()
-          .replace(/^_+|_+$/g, ""),
-      )
-      .findLast((line) =>
-        /^Scribe status\s*:\s*(?:on|done|failed|needs[ -]attention)\b/i.test(line),
-      );
+    const status = scribeStatusLine(text);
     if (this.historyPending || (this.savedMemories && this.savedMemories !== "complete")) {
       const report = this.report();
       const failure = /^Scribe status\s*:\s*(?:failed|needs[ -]attention)\s*[—–:-]?\s*(.+)$/i.exec(
