@@ -237,7 +237,7 @@ export async function admitReplyTurn(
               onInterrupt: (reason) => {
                 interruptedBeforeOperation = true;
                 if (isAgentRunRestartAbortReason(reason)) {
-                  operation?.abortForRestart();
+                  operation?.abort(reason);
                 } else {
                   operation?.abortByUser();
                 }
