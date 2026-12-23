@@ -822,7 +822,7 @@ enum ChatUserMessageDisclosurePolicy {
         if finishWord {
             let excerpt = text[..<end]
             let space = excerpt.lastIndex(where: \.isWhitespace) ?? text.startIndex
-            let link = ChatMarkdownPreprocessor.lastPreviewLink(in: String(excerpt))
+            let link = ChatMarkdownPreprocessor.lastPreviewLink(in: String(excerpt), continuation: text[end...])
             if let link, link.range.upperBound > end {
                 if !text[..<link.range.lowerBound].contains(where: { !$0.isWhitespace }) {
                     return link.label.isEmpty ? String(excerpt) : link.label

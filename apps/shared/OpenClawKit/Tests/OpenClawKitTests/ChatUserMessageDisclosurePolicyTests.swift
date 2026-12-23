@@ -131,6 +131,8 @@ struct ChatUserMessageDisclosurePolicyTests {
         let start = String(repeating: "x", count: 1384)
         let text = start + " [Regional trail conditions](https://example.org/)"
         #expect(ChatUserMessageDisclosurePolicy.collapsedPreview(text) == start)
+        let prose = start + " [Regional trail conditions] are updated every Friday."
+        #expect(ChatUserMessageDisclosurePolicy.collapsedPreview(prose) == start + " [Regional trail")
         let sample = "[`[demo](sample)`](https://example.org/" + String(repeating: "a", count: 2000) + ")"
         let preview = try #require(ChatUserMessageDisclosurePolicy.collapsedPreview(sample))
         let rendered = ChatMarkdownInlineChips.inlineMarkdown(preview)
