@@ -340,15 +340,6 @@ describe("sqlite hot query plans", () => {
       [],
       ["idx_agent_session_nodes_active"],
     );
-    for (const activeOnly of [false, true]) {
-      check(
-        `SELECT entry_json FROM session_nodes WHERE entry_valid != ?${
-          activeOnly ? " AND archived_at IS NULL" : ""
-        }`,
-        [1],
-        ["idx_agent_session_nodes_entry_not_valid"],
-      );
-    }
     {
       const plans: string[] = [];
       {

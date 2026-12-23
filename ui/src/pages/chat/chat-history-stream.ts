@@ -21,7 +21,6 @@ import {
   adoptStartedChatRun,
   reconcileChatRunFromSessionRow,
   setChatRunError,
-  soleActiveRunId,
 } from "./run-lifecycle.ts";
 import { materializeVisibleStreamState } from "./stream-reconciliation.ts";
 
@@ -104,7 +103,10 @@ export function applyHistoryRun(
       (item) => item.sendState === "sending" && item.sendRunId && item.sendRunId !== runId,
     );
   const activeRunIds = sessionInfo?.activeRunIds;
-  const inFlightRunId = run?.runId?.trim() ?? (state.chatRunId && soleActiveRunId(sessionInfo));
+  const soleRunId = activeRunIds?.length === 1 ? activeRunIds[0] : undefined;
+  const inFlightRunId =
+    run?.runId?.trim() ??
+    (state.chatRunId && soleRunId !== state.chatRunId ? soleRunId : undefined);
   if (!inFlightRunId) {
     if (
       !sessionInfo ||

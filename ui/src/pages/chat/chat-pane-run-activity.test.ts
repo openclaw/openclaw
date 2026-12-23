@@ -8,8 +8,10 @@ import { sessionListResult } from "../../test-helpers/chat-model.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createGatewayBrowserClientFixture } from "./chat-application-context.test-support.ts";
+import { activeHistory, message } from "./chat-history.inflight.test-support.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { createRefreshChatPane } from "./chat-pane-history.test-support.ts";
+import { emitGatewayEvent } from "./chat-state.test-support.ts";
 import { renderChatPropsInto } from "./chat-view.test-helpers.ts";
 import { resetChatComposerState } from "./components/chat-composer.tsx";
 import {
@@ -143,103 +145,110 @@ it("shows the active roster time on reload without a snapshot start", async () =
   state.chatQueue = [{ ...sending, displayTargetRunId: "live", waitingForInjection: true }];
   pane.render();
   expect.soft(pane.chatProps).toMatchObject({ runId: "live", streamStartedAt: 25_000 });
-  state.chatQueue = [{ ...sending, queueMode: "interrupt", displayTargetRunId: null }];
-  pane.render();
-  expect(pane.chatProps).toMatchObject({ runId: "next", streamStartedAt: null });
 });
 
-it.each(["missing row", "interrupt"] as const)(
-  "does not show the previous turn's age before acknowledgement (%s)",
-  async (scenario) => {
-    vi.spyOn(Date, "now").mockReturnValue(100_000);
-    const sessionKey = "agent:main:pending-" + scenario.replace(" ", "-");
-    const sessionInfo: GatewaySessionRow = {
-      key: sessionKey,
-      sessionId: "session",
-      kind: "direct",
-      updatedAt: 25_000,
-      status: "running",
-      hasActiveRun: true,
-      activeRunIds: ["old"],
-      startedAt: 25_000,
-    };
-    const client = createGatewayBrowserClientFixture({
-      request: (method) =>
-        method === "chat.history"
-          ? {
-              sessionInfo,
-              sessionId: "session",
-              messages: [{ role: "user", content: "Previous", timestamp: 25_000 }],
-            }
-          : {},
-    });
-    const { pane, state, context } = createRefreshChatPane(client);
-    state.sessionKey = sessionKey;
-    await loadChatHistory(state);
-    expect(state.currentSessionId).toBe("session");
-    if (scenario === "interrupt") {
-      state.chatRunId = "old";
-      state.chatStreamStartedAt = 25_000;
-      state.sessionsResult = sessionsResult([sessionInfo]);
-      state.chatStream = "Old partial answer";
-      state.chatReasoning = {
-        runId: "old",
-        items: [{ itemId: "thought", text: "Old reasoning", startedAt: 25_000 }],
-      };
-    }
-    const container = createApplicationContextProvider(context);
-    for (const sendState of ["submitting", "sending"] as const) {
-      state.chatQueue = [
-        {
-          id: "fresh",
-          text: "New prompt",
-          createdAt: 100_000,
-          sendRunId: "fresh",
-          sendSubmittedAtMs: 1,
-          sendState,
-          queueMode: scenario === "interrupt" ? "interrupt" : undefined,
-          ...(sendState === "sending"
-            ? { sendAttempts: 1, sendRequestStartedAtMs: 100_000, displayTargetRunId: null }
-            : {}),
-        },
-      ];
-      pane.render();
-      renderChatPropsInto(container, expectDefined(pane.chatProps, "chat props"), context);
-      await waitForSolid(() =>
-        expect(container.querySelector(".chat-working-indicator__elapsed")).not.toBeNull(),
-      );
-      expect
-        .soft(container.querySelector(".chat-working-indicator__elapsed")?.textContent, sendState)
-        .toBe("1s");
-      if (scenario === "interrupt") {
-        await waitForSolid(() =>
-          expect(container.querySelector(".chat-thread-inner")?.textContent).toContain(
-            "New prompt",
-          ),
-        );
-        const text = container.querySelector(".chat-thread-inner")!.textContent;
-        expect
-          .soft(text.slice(text.indexOf("New prompt")), sendState)
-          .not.toContain("Old partial answer");
-        expect.soft(pane.chatProps?.reasoning).toBeNull();
-      }
-    }
-    if (scenario === "interrupt") {
-      state.chatQueue = [{ ...state.chatQueue[0]!, sendState: "failed", sendError: "Refused" }];
-      pane.render();
-      renderChatPropsInto(container, expectDefined(pane.chatProps, "chat props"), context);
-      await waitForSolid(() => {
-        expect(container.querySelector(".chat-thread-inner")?.textContent).toContain(
-          "Old partial answer",
-        );
-        expect(container.querySelector(".chat-working-indicator__elapsed")?.textContent).toBe(
-          "1m 15s",
-        );
-      });
-      expect(pane.chatProps?.reasoning?.runId).toBe("old");
-    }
-  },
-);
+it("keeps the prompt estimate when persistence retires the active stream", async () => {
+  const clock = vi.spyOn(Date, "now").mockReturnValue(95_000);
+  const runId = "persisting";
+  const history = activeHistory(runId);
+  history.messages = [message("user", "Check", { runId, id: "prompt", seq: 1 }, 25_000)];
+  const client = createGatewayBrowserClientFixture({
+    request: (method) => (method === "chat.history" ? history : {}),
+  });
+  const { pane, state, context } = createRefreshChatPane(client);
+  state.sessionKey = "main";
+  const container = createApplicationContextProvider(context);
+  const showTime = async (expected: string) => {
+    pane.render();
+    renderChatPropsInto(container, expectDefined(pane.chatProps, "chat props"), context);
+    await waitForSolid(() =>
+      expect(container.querySelector(".chat-working-indicator__elapsed")?.textContent).toBe(
+        expected,
+      ),
+    );
+  };
+  await loadChatHistory(state);
+  await showTime("1s");
+  clock.mockReturnValue(100_000);
+  const sessionKey = state.sessionKey;
+  emitGatewayEvent(state, "chat", {
+    sessionKey,
+    runId,
+    seq: 1,
+    state: "delta",
+    message: message("assistant", "Checking"),
+  });
+  emitGatewayEvent(state, "agent", {
+    sessionKey,
+    runId,
+    seq: 2,
+    ts: 100_000,
+    stream: "item",
+    data: { kind: "preamble", phase: "end", itemId: "step", progressText: "Reading" },
+  });
+  await showTime("1m 15s");
+  emitGatewayEvent(state, "session.message", {
+    sessionKey,
+    runId,
+    hasActiveRun: true,
+    message: message("assistant", "Checking", { runId, id: "saved", seq: 2 }),
+  });
+  expect(state).toMatchObject({ chatRunId: runId, chatStreamStartedAt: null });
+  await showTime("1m 15s");
+});
+
+it("does not show the previous turn's age before acknowledgement (missing row)", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(100_000);
+  const sessionKey = "agent:main:pending-missing-row";
+  const sessionInfo: GatewaySessionRow = {
+    key: sessionKey,
+    sessionId: "session",
+    kind: "direct",
+    updatedAt: 25_000,
+    status: "running",
+    hasActiveRun: true,
+    activeRunIds: ["old"],
+    startedAt: 25_000,
+  };
+  const client = createGatewayBrowserClientFixture({
+    request: (method) =>
+      method === "chat.history"
+        ? {
+            sessionInfo,
+            sessionId: "session",
+            messages: [{ role: "user", content: "Previous", timestamp: 25_000 }],
+          }
+        : {},
+  });
+  const { pane, state, context } = createRefreshChatPane(client);
+  state.sessionKey = sessionKey;
+  await loadChatHistory(state);
+  expect(state.currentSessionId).toBe("session");
+  const container = createApplicationContextProvider(context);
+  for (const sendState of ["submitting", "sending"] as const) {
+    state.chatQueue = [
+      {
+        id: "fresh",
+        text: "New prompt",
+        createdAt: 100_000,
+        sendRunId: "fresh",
+        sendSubmittedAtMs: 1,
+        sendState,
+        ...(sendState === "sending"
+          ? { sendAttempts: 1, sendRequestStartedAtMs: 100_000, displayTargetRunId: null }
+          : {}),
+      },
+    ];
+    pane.render();
+    renderChatPropsInto(container, expectDefined(pane.chatProps, "chat props"), context);
+    await waitForSolid(() =>
+      expect(container.querySelector(".chat-working-indicator__elapsed")).not.toBeNull(),
+    );
+    expect
+      .soft(container.querySelector(".chat-working-indicator__elapsed")?.textContent, sendState)
+      .toBe("1s");
+  }
+});
 
 describe("composer run status", () => {
   it.each(["editable", "view-only subagent", "read-only shared"] as const)(

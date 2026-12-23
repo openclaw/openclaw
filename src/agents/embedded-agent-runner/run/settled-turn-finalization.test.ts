@@ -220,6 +220,10 @@ describe("prepareTerminalWithSettledTurnFinalization", () => {
       usage: { input: 100, cost: { total: 0.007, totalOrigin: "provider-billed" } },
       expected: 0.007,
     },
+    {
+      name: "partial hosted search",
+      usage: { input: 100, costStatus: "partial", cost: { total: 0.007 } },
+    },
     { name: "final unknown", usage: { input: 100, costStatus: "unavailable" } },
   ])("settles $name before optional pricing", async ({ usage, expected }) => {
     using source = vi.spyOn(modelsConfig, "captureModelsJsonCostSource");

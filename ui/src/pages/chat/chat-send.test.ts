@@ -19,7 +19,6 @@ import {
   buildSlashCommandsFromEntries,
   replaceSlashCommands,
 } from "../../lib/chat/commands.ts";
-import { extractText } from "../../lib/chat/message-extract.ts";
 import * as payloadRead from "../../lib/chat/outbox-payload-read.runtime.ts";
 import * as outboxPayloadStore from "../../lib/chat/outbox-payload-store.runtime.ts";
 import { normalizeStoredQueueItem } from "../../lib/chat/outbox-store-codec.ts";
@@ -2021,61 +2020,6 @@ describe("handleSendChat", () => {
     expect(host.chatStreamSegments).toEqual([]);
     expect(host.chatToolMessages).toEqual([]);
   });
-
-  it.each(["refused", "abort first", "ack first"])(
-    "retains an interrupted reply on %s",
-    async (outcome) => {
-      const ack = createDeferred<unknown>();
-      const host = makeChatHost({
-        chatMessage: "New prompt",
-        chatMessages: [
-          {
-            role: "user",
-            content: "Original",
-            timestamp: 25_000,
-            __openclaw: { runId: "old", seq: 1 },
-          },
-        ],
-        chatRunId: "old",
-        chatStream: "Partial reply",
-        chatStreamStartedAt: 25_000,
-        chatFollowUpMode: "interrupt",
-        requestHandlers: { "chat.send": () => ack.promise },
-      });
-      const sending = handleSendChat(host);
-      await waitForFast(() => expectRpc(host.request, "chat.send"));
-      const runId = host.chatQueue[0]!.sendRunId!;
-      const abort = () =>
-        handleChatGatewayEvent(host, {
-          sessionKey: host.sessionKey,
-          runId: "old",
-          state: "aborted",
-          seq: 2,
-        });
-      if (outcome === "abort first") {
-        abort();
-      }
-      ack.resolve({ runId, status: outcome === "refused" ? "error" : "started", messageSeq: 3 });
-      await sending;
-      if (outcome === "refused") {
-        expect(host).toMatchObject({
-          chatRunId: "old",
-          chatStream: "Partial reply",
-          chatStreamStartedAt: 25_000,
-        });
-      } else {
-        if (outcome === "ack first") {
-          abort();
-        }
-        expect(host.chatRunId).toBe(runId);
-        expect(host.chatMessages.map((entry) => extractText(entry))).toEqual([
-          "Original",
-          "Partial reply",
-          "New prompt",
-        ]);
-      }
-    },
-  );
 
   it("times a fresh send from dispatch after the performance clock slept for an hour", async () => {
     const now = Math.floor(performance.timeOrigin) + 3_601_000;

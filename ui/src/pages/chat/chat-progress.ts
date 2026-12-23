@@ -51,7 +51,7 @@ export function resolveLegacyCompactionMatch(
 }
 
 const workingProgressBySession = new Map<string, WorkingProgress & { provisional: boolean }>();
-const rosterStarts = new Map<string, true>();
+const rosterStarts = new Map<string, "roster" | "prompt">();
 
 export function queueItemRunId(item?: ChatQueueItem) {
   return item?.sendRunId ?? item?.pendingRunId;
@@ -72,11 +72,16 @@ export function validRunStart(start: unknown, now = Date.now()): start is number
   return typeof start === "number" && start > 0 && start <= now;
 }
 
-export function rosterStart(sessionKey: string, runId: string | null, start?: number) {
+export function rosterStart(
+  sessionKey: string,
+  runId: string | null,
+  start?: unknown,
+  source: "roster" | "prompt" = "roster",
+) {
   if (!validRunStart(start)) {
     return null;
   }
-  setSessionCacheValue(rosterStarts, JSON.stringify([sessionKey, runId, start]), true);
+  setSessionCacheValue(rosterStarts, JSON.stringify([sessionKey, runId, start]), source);
   return start;
 }
 
@@ -208,7 +213,7 @@ export function resolveWorkingProgress(
     cached && (!explicitRunId || !cached.runId || cached.runId === explicitRunId) ? cached : null;
   const now = Date.now();
   const provisional =
-    streamStartedAt && rosterStarts.has(JSON.stringify([sessionKey, runId, streamStartedAt]));
+    streamStartedAt && rosterStarts.get(JSON.stringify([sessionKey, runId, streamStartedAt]));
   const previous = cached?.runId === (explicitRunId ?? null) ? cached : null;
   const valid = (v: unknown) => validRunStart(v, now);
   const candidates = [
@@ -245,15 +250,13 @@ export function resolveWorkingProgress(
   const progress = {
     key,
     runId: explicitRunId ?? compatibleCached?.runId ?? null,
-    startedAt,
+    startedAt: !candidates.length && provisional ? streamStartedAt : startedAt,
   };
   setSessionCacheValue(workingProgressBySession, sessionKey, {
     ...progress,
+    startedAt: provisional === "roster" ? startedAt : progress.startedAt,
     provisional: !candidates.length,
   });
-  if (!candidates.length && provisional) {
-    progress.startedAt = streamStartedAt;
-  }
   return progress;
 }
 

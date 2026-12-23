@@ -60,15 +60,17 @@ async function executeCronRunOwned(params: CronRunExecutionParams): Promise<Cron
     sessionKey: params.runSessionKey,
   });
   let prompt = params.commandBody;
+  let workspaceNotice = params.workspaceNotice;
   while (true) {
     try {
       promptMediaTaskIds = getGeneratedMediaTaskIdsForSessionKey(params.runSessionKey);
-      execution = await runPrompt(prompt, runStartedAt);
+      execution = await runPrompt(prompt, runStartedAt, workspaceNotice);
       const exitWake = execution.runResult.meta?.yielded
         ? await execYield.next(params.abortSignal)
         : undefined;
       if (exitWake) {
         prompt = exitWake;
+        workspaceNotice = undefined;
         continue;
       }
       break;

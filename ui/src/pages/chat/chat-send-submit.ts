@@ -175,7 +175,7 @@ async function submitChat(
   const submitted = trimHumanMentions(draft.text, draftMentions);
   let userMessage = intent ? draft.text : submitted.text;
   const submittedAtMs = performance.now();
-  const createdAt = Date.now();
+  const createdAt = Math.max(Date.now(), performance.timeOrigin + submittedAtMs);
   const submittedSessionKey = host.sessionKey;
   const submittedSessionId = host.currentSessionId;
   const inlineFailures = readChatFailureEvidence(host, submittedSessionKey)?.pending;

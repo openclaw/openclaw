@@ -28,6 +28,7 @@ import {
 } from "./chat-history.inflight.test-support.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { makeRequestMock } from "./chat-host.test-support.ts";
+import { resolveWorkingProgress } from "./chat-progress.ts";
 import {
   admitChatSubmission,
   readChatSessionProjectionScope,
@@ -375,13 +376,7 @@ it("resolves a bounded prefix on its wire page before filling a held history gap
     .mockResolvedValueOnce({ kind: "reset" })
     .mockResolvedValueOnce({
       ...history,
-      inFlightRun: {
-        runId: SWATCH_RUN,
-        text: "",
-        textFromMessage: 1,
-        events: [],
-        startedAt: 95_000,
-      },
+      inFlightRun: { runId: SWATCH_RUN, text: "", textFromMessage: 1, events: [] },
       hasMore: true,
       nextOffset: rows.length,
       totalMessages: rows.length + 1,
@@ -391,7 +386,6 @@ it("resolves a bounded prefix on its wire page before filling a held history gap
   await loadChatHistory(state);
   await loadChatHistory(state);
   expect(state.chatMessages).toEqual([earlier, ...rows]);
-  expect(state.chatStreamStartedAt).toBe(95_000);
   assistant(state, SWATCH_RUN, SWATCH_OPENING + "\n\nResult.");
   expect(tail(state)?.trim()).toBe("Result.");
 });
@@ -750,36 +744,33 @@ it.each(["live", "other"])("uses only a matching prompt timestamp on delta (%s)"
   expect(state.chatStreamStartedAt).toBe(runId === "live" ? 95_000 : null);
 });
 
-it("fills a missing start after an untimed snapshot on delta", async () => {
-  using clock = vi.spyOn(Date, "now");
-  clock.mockReturnValue(100_000);
-  const history = activeHistory("live");
-  history.sessionInfo!.startedAt = 25_000;
-  history.messages = [message("user", "Check", { runId: "live" }, 95_000)];
-  const state = createState(history);
-  await loadChatHistory(state);
-  expect(state).toMatchObject({ chatRunId: "live", chatStreamStartedAt: null });
-  const error = { runId: "other", summary: "Other run failed" };
-  state.chatRunError = error;
-  assistant(state, "live", "Checking");
-  expect(state.chatRunError).toBe(error);
-  expect(state.chatStreamStartedAt).toBe(Date.now() - 5_000);
-  state.chatStreamStartedAt = 90_000;
-  assistant(state, "live", "Still checking");
-  expect(state.chatStreamStartedAt).toBe(90_000);
-});
-
-it("does not let delayed history replace the start of an intervening live run", async () => {
-  const history = activeHistory("live");
-  history.inFlightRun!.startedAt = 25_000;
-  const { state, response } = delayed(history);
-  const loading = loadChatHistory(state);
-  adoptStartedChatRun(state, "live", 95_000);
-  assistant(state, "live", "Checking");
-  response.resolve(history);
-  await loading;
-  expect(state.chatStreamStartedAt).toBe(95_000);
-});
+it.each([
+  [95_000, 95_000],
+  [100_100, 100_000],
+])(
+  "replaces the prompt estimate with server start %i after an untimed snapshot",
+  async (start, expected) => {
+    using clock = vi.spyOn(Date, "now");
+    clock.mockReturnValue(100_000);
+    const runId = `queued-${start}`;
+    const history = activeHistory(runId);
+    history.messages = [message("user", "Check", { runId }, 25_000)];
+    const state = createState(history);
+    const elapsed = () =>
+      Date.now() -
+      resolveWorkingProgress(state.sessionKey, runId, state.chatStreamStartedAt, [], [], [])
+        .startedAt;
+    await loadChatHistory(state);
+    const error = { runId: "other", summary: "Other run failed" };
+    state.chatRunError = error;
+    assistant(state, runId, "Checking");
+    expect(state.chatRunError).toBe(error);
+    expect(elapsed()).toBe(75_000);
+    history.inFlightRun!.startedAt = start;
+    await loadChatHistory(state);
+    expect([state.chatStreamStartedAt, elapsed()]).toEqual([expected, Date.now() - expected]);
+  },
+);
 
 it("keeps the recovered run start through tool persistence and untimed refresh", async () => {
   const history = activeHistory("live");
@@ -870,19 +861,23 @@ describe("chat history run ownership recovery", () => {
     });
   });
 
-  it("follows the only replacement run before it has a stream snapshot", async () => {
-    const next = activeHistory("resumed");
-    next.sessionInfo!.sessionId = "same-session";
-    delete next.inFlightRun;
-    const { state } = await loadMissedTerminal(next);
+  it.each(["running", "queued"] as const)(
+    "follows the only replacement run before it has a stream snapshot (%s)",
+    async (status) => {
+      const next = activeHistory("resumed");
+      next.sessionInfo!.sessionId = "same-session";
+      next.sessionInfo!.status = status;
+      delete next.inFlightRun;
+      const { state } = await loadMissedTerminal(next);
 
-    await loadChatHistory(state);
+      await loadChatHistory(state);
 
-    expect(state.chatRunId).toBe("resumed");
-    expect(renderedText(state)).not.toContain("The old response.");
-    assistant(state, "resumed", "Continuing the review.");
-    expect(state.chatStream).toBe("Continuing the review.");
-  });
+      expect(state.chatRunId).toBe("resumed");
+      expect(renderedText(state)).not.toContain("The old response.");
+      assistant(state, "resumed", "Continuing the review.");
+      expect(state.chatStream).toBe("Continuing the review.");
+    },
+  );
 
   it("does not guess the replacement from concurrent runs without a snapshot", async () => {
     const next = activeHistory("resumed");

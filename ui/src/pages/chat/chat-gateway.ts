@@ -21,7 +21,7 @@ import {
 import { hasTerminalRunOutcome } from "./chat-assistant-reply.ts";
 import { materializeVisibleAssistantStreamMessages } from "./chat-history-stream.ts";
 import type { ChatEventPayload } from "./chat-history.ts";
-import { validRunStart } from "./chat-progress.ts";
+import { rosterStart, validRunStart } from "./chat-progress.ts";
 import { withChatReasoning } from "./chat-reasoning.ts";
 import { isChatRunRecoveryStatus, reconcileChatRunStartup } from "./chat-run-startup.ts";
 import type { ChatState } from "./chat-state-contract.ts";
@@ -601,12 +601,11 @@ export function handleChatGatewayEvent(
   if (payload.state === "delta") {
     if (payload.runId && state.chatStreamStartedAt === null) {
       const last = asRecord(state.chatMessages[lastUserMessageIndex(state.chatMessages)]);
-      const start =
-        submittedRunStart(state, payload.runId) ??
-        (readSessionMessageIdentity(last)?.runId === payload.runId ? last?.timestamp : null);
-      if (validRunStart(start)) {
-        state.chatStreamStartedAt = start;
-      }
+      const submitted = submittedRunStart(state, payload.runId);
+      const prompt = readSessionMessageIdentity(last)?.runId === payload.runId ? last : null;
+      state.chatStreamStartedAt = validRunStart(submitted)
+        ? submitted
+        : rosterStart(state.sessionKey, payload.runId, prompt?.timestamp, "prompt");
     }
     const next = payload.message == null ? null : (extractText(payload.message) ?? "");
     if (

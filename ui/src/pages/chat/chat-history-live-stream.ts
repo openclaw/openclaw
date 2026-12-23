@@ -1,4 +1,5 @@
 import type { SessionProjectionRun } from "@openclaw/gateway-client/browser";
+import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
@@ -43,6 +44,10 @@ export function prepareHistoryStream(
       }
     } else {
       state.chatStream = visible;
+    }
+    const start = asPositiveFiniteNumber(run.startedAt);
+    if (start !== undefined) {
+      state.chatStreamStartedAt = Math.min(start, Date.now());
     }
     const markObservedActivity = (hasStartup: boolean) => {
       if (

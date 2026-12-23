@@ -11,7 +11,7 @@ import { isTailscaleRouteOwnershipConflictError } from "../../infra/tailscale-ro
 import { withoutFileLogging } from "../../logging/state.js";
 import { defaultRuntime } from "../../runtime.js";
 import { OpenClawDatabaseSchemaPreflightError } from "../../state/openclaw-database-preflight.messages.js";
-import { formatCliCommand } from "../command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "../command-format.js";
 
 export function isGatewayLockError(err: unknown): err is GatewayLockError {
   return err instanceof GatewayLockError || readErrorName(err) === "GatewayLockError";
@@ -111,8 +111,13 @@ export async function handleGatewayLockFailure(
     return;
   }
   const errMessage = formatErrorMessage(err);
+  const portHint =
+    err.message.startsWith("another gateway instance is already listening") &&
+    hasErrnoCode(err.cause, "EADDRINUSE")
+      ? `\nIf another program is using the port, stop it or use a different port: ${formatRecoveryCommand("openclaw gateway run --port <port>")}`
+      : "";
   defaultRuntime.error(
-    `Gateway failed to start: ${errMessage}\nIf the gateway is supervised, stop it with: ${formatCliCommand("openclaw gateway stop")}`,
+    `Gateway failed to start: ${errMessage}\nIf the gateway is supervised, stop it with: ${formatRecoveryCommand("openclaw gateway stop")}${portHint}`,
   );
   try {
     const [{ formatPortDiagnostics }, { inspectPortUsage }] = await Promise.all([

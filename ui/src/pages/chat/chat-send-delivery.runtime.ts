@@ -27,7 +27,6 @@ import {
   resolveChatRefreshSendLeaf,
   setChatError,
 } from "./chat-history-state.ts";
-import { materializeVisibleAssistantStreamMessages } from "./chat-history-stream.ts";
 import { loadChatHistory, refreshChatHistoryAfterRetry } from "./chat-history.ts";
 import { captureChatNativeRuntimeRecovery } from "./chat-model-recovery.runtime.ts";
 import {
@@ -72,11 +71,7 @@ import {
 import { refreshChatSessionListForTarget } from "./chat-session.ts";
 import { attachmentBatchRejection } from "./components/chat-attachment-admission.ts";
 import { formatConnectError } from "./connect-error.ts";
-import {
-  publishChatSessionProjectionMessages,
-  readChatSessionProjectionScope,
-  reduceChatSessionProjection,
-} from "./history-merge.ts";
+import { readChatSessionProjectionScope, reduceChatSessionProjection } from "./history-merge.ts";
 import { captureOutboxPayloadOwner } from "./outbox-payloads.ts";
 import {
   adoptStartedChatRun,
@@ -310,7 +305,6 @@ export async function sendPreparedChatQueueItem(
       const requestConnectionIsCurrent = captureChatConnectionOwner(host);
       const ownsRetry = (prepared.sendAttempts ?? 0) > 0 && captureOutboxPayloadOwner(host, scope);
       const runId = prepared.sendRunId ?? generateUUID();
-      const interruptedRunId = prepared.queueMode === "interrupt" ? host.chatRunId : null;
       const startedAt = Date.now();
       const requestStartedAtMs = performance.now();
       const { displayTargetRunId, waitingForInjection } = prepared.sendAttempts
@@ -531,17 +525,6 @@ export async function sendPreparedChatQueueItem(
         const completed = ack.status === "ok";
         if (!completed && isVisible()) {
           if ((!host.chatRunId && !steersSessionRun) || prepared.queueMode === "interrupt") {
-            if (
-              interruptedRunId &&
-              host.chatRunId === interruptedRunId &&
-              interruptedRunId !== ack.runId &&
-              host.chatStream
-            ) {
-              const messages = materializeVisibleAssistantStreamMessages(host.chatMessages, host);
-              if (messages !== host.chatMessages) {
-                publishChatSessionProjectionMessages(host, messages);
-              }
-            }
             adoptStartedChatRun(host, ack.runId, startedAt);
           }
           const acknowledgedAt = performance.now();

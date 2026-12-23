@@ -13,7 +13,11 @@ import { personActivityRouting } from "../../components/person-activity-link.ts"
 import { t } from "../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import { formatChatSelectionQuote } from "../../lib/chat/chat-selection-quote.ts";
-import { canCallGatewayMethod, isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
+import {
+  canCallGatewayMethod,
+  canPresentGatewayMethod,
+  isGatewayMethodAdvertised,
+} from "../../lib/gateway-methods.ts";
 import {
   pickFreshestObserverDigest,
   projectSessionObserverDigest,
@@ -213,11 +217,10 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
     const timingRow =
       selectedSession ?? (state.chatRunId ? getAcceptedChatHistorySession(state) : undefined);
     const soleRun = soleActiveRunId(timingRow);
-    const replacing = sending?.queueMode === "interrupt";
     const sendTarget =
       sending?.displayTargetRunId ?? (sending?.sendState === "submitting" ? soleRun : undefined);
     const projectionRunId = resolveChatProjectionRunId({
-      localRunId: (replacing ? null : (state.chatRunId ?? sendTarget)) ?? queueItemRunId(sending),
+      localRunId: state.chatRunId ?? sendTarget ?? queueItemRunId(sending),
       activeRunIds: selectedSession?.activeRunIds,
       queue: state.chatQueue,
     });
@@ -277,15 +280,18 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       isPresented: () => this.presented && !this.sessionDetailsDeferred,
       participationBlocked: sessionParticipationBlocked,
     };
+    const publicationRunActive = hasAbortableSessionRun(state);
+    const runEnded = this.publicationRunActive && !publicationRunActive;
+    this.publicationRunActive = publicationRunActive;
     synchronizeChatPanePublication({
       ...publicationPresentation,
       holder: this.publication,
       readRow: readPublicationRow,
-      runActive: hasAbortableSessionRun(state),
+      runActive: publicationRunActive,
       workspaceConflict: Boolean(workspaceConflict),
     });
     const readTaskRows = () => this.swarm.hydrator?.rows ?? [];
-    syncPublicationTasks(this.publicationTasks, readTaskRows, publicationPresentation);
+    syncPublicationTasks(this.publicationTasks, readTaskRows, publicationPresentation, runEnded);
     const sessionDisabledBanner = this.sessionDisabledBanner({
       catalogDisabledReason: catalogReason?.text ?? null,
       onModelSetup: modelSetupRequired ? onModelSetup : undefined,
@@ -524,12 +530,12 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       contextHandoff: catalog ? null : state.chatContextHandoff,
       streamSegments: catalog ? emptyTranscriptItems : state.chatStreamSegments,
       get stream() {
-        return catalog || replacing ? null : state.chatStream;
+        return catalog ? null : state.chatStream;
       },
-      reasoning: catalog || replacing ? null : state.chatReasoning,
+      reasoning: catalog ? null : state.chatReasoning,
       streamStartedAt: catalog
         ? null
-        : ((state.chatRunId && !replacing ? state.chatStreamStartedAt : null) ??
+        : ((state.chatRunId ? state.chatStreamStartedAt : null) ??
           rosterStart(state.sessionKey, runId, rowStart)),
       runId: catalog ? null : runId,
       runUsageById: catalog ? undefined : state.chatRunUsageById,
@@ -620,7 +626,11 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         hello: state.hello,
       },
       contextGateway: this.context.gateway,
-      onOpenContext: this.openContextPanel,
+      onOpenContext: canPresentGatewayMethod(gatewaySnapshot, "sessions.usage", "operator.read", {
+        requireAdvertisement: false,
+      })
+        ? this.openContextPanel
+        : undefined,
       providerUsage: {
         basePath: state.basePath,
         modelAuthStatusResult: state.modelAuthStatusResult,

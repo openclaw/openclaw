@@ -65,6 +65,7 @@ export async function runSystemAgentChatInput(params: {
   engine: Pick<SystemAgentChatEngine, "answerWizard" | "cancelWizard" | "handle">;
   input: SystemAgentChatParams;
   askWorker?: (message: string) => Promise<string>;
+  assertCurrent?: () => void;
 }): Promise<SystemAgentChatReply | undefined> {
   if (params.input.wizardAnswer !== undefined) {
     return await params.engine.answerWizard(params.input.wizardAnswer);
@@ -75,10 +76,11 @@ export async function runSystemAgentChatInput(params: {
   if (params.input.message === undefined) {
     return undefined;
   }
-  if (params.input.delegation === undefined && (params.askWorker || params.input.context)) {
+  if (params.input.delegation === undefined) {
     return await params.engine.handle(params.input.message, {
       ...(params.input.context ? { uiContext: params.input.context } : {}),
       ...(params.askWorker ? { askWorker: params.askWorker } : {}),
+      ...(params.assertCurrent ? { assertCurrent: params.assertCurrent } : {}),
     });
   }
   return await params.engine.handle(params.input.message);
