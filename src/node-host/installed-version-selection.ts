@@ -66,6 +66,6 @@ async function selectInstalled(
 export const selectInstalledNodeVersion = (...args: Parameters<typeof selectInstalled>) =>
   selectInstalled(...args).catch((error: unknown) =>
     defaultRuntime.error(
-      `Warning: the update finished, but the node on this machine may keep its own newer version. Stop the node and run ${formatCliCommand("openclaw update", args[0])} again. ${String(error)}`,
+      `Warning: the update finished, but the node on this machine may keep its own newer version. Stop the node and run the same update command again. ${String(error)}`,
     ),
   );

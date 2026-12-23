@@ -117,13 +117,15 @@ async function updateCommandWithRuntime(
       return await withUpdateDatabaseEngine(
         env,
         async (configReadable, malformedConfig) => {
-          const startedAtMs = inputOpts.dryRun ? Infinity : Date.now();
-          const settleNode = () => {
-            const result = recoveryState.triageTarget.failureResult;
-            return selectInstalledNodeVersion(env, result ? result.root : root, startedAtMs);
+          const startedAtMs = Date.now();
+          const settleNode = async (owned = false) => {
+            const installed = recoveryState.triageTarget.failureResult ?? { root };
+            if (!inputOpts.dryRun) {
+              await selectInstalledNodeVersion(env, installed.root, startedAtMs, owned);
+            }
           };
           if (await tryRunReleaseUpdateCommand(inputOpts, prepared, env)) {
-            return await selectInstalledNodeVersion(env, root, startedAtMs, true);
+            return await settleNode(true);
           }
           if (inputOpts.dryRun && resolveDebugProxySettings(env).enabled) {
             defaultRuntime.error("Warning: Debug HTTP capture is disabled during update dry runs.");
@@ -177,9 +179,9 @@ async function updateCommandWithRuntime(
                 malformedConfig,
               },
               executorOptions,
-            ).then(settleNode);
+            ).then(() => settleNode());
           }
-          return await execute().then(settleNode);
+          return await execute().then(() => settleNode());
         },
         inputOpts,
       );

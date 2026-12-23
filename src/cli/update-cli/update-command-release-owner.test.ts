@@ -816,6 +816,7 @@ type NodeSelectionCase = {
   packageSchema?: number;
   moved?: "new folder" | "unknown";
   profile?: string;
+  loop?: boolean;
   lock?: () => string;
   kept: boolean;
   message?: RegExp;
@@ -834,6 +835,13 @@ it.each<NodeSelectionCase>([
   { name: "a rolled back update", outcome: { status: "rolled-back", reason: "test" }, kept: true },
   { name: "a skipped update", outcome: { status: "skipped", reason: "test" }, kept: true },
   { name: "a dry run", dryRun: true, kept: true },
+  {
+    name: "a dry run with an unreadable selector",
+    dryRun: true,
+    selectors: ["current"],
+    loop: true,
+    kept: true,
+  },
   { name: "an older node version", version: "2026.12.17", kept: true },
   {
     name: "a different state schema",
@@ -887,7 +895,7 @@ it.each<NodeSelectionCase>([
     name: "a live activation lock",
     lock: () => `${process.pid}:node`,
     kept: true,
-    message: /^Warning: .*Another node update holds/u,
+    message: /^Warning: .*run the same update command again.*Another node update holds/u,
   },
   {
     name: "an unwritten activation lock",
@@ -929,13 +937,6 @@ it.each<NodeSelectionCase>([
     message: /run openclaw --profile work update --tag 2026\.12\.18 to/u,
   },
   {
-    name: "a live activation lock in a profile",
-    profile: "work",
-    lock: () => `${process.pid}:node`,
-    kept: true,
-    message: /run openclaw --profile work update again/u,
-  },
-  {
     name: "a lock left by a dead process",
     lock: () => `${spawnSync(process.execPath, ["-e", ""]).pid}:node`,
     kept: false,
@@ -966,7 +967,7 @@ it.each<NodeSelectionCase>([
     );
   }
   for (const name of selectors) {
-    await fs.symlink(runtime, path.join(directory, name), "junction");
+    await fs.symlink(entry.loop ? name : runtime, path.join(directory, name), "junction");
   }
   const lock = path.join(directory, "activation.lock");
   if (entry.lock) {
