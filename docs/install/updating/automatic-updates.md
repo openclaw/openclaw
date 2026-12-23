@@ -83,9 +83,13 @@ Turn on Gateway automatic updates in **Settings → Updates** (`/settings/update
 `OPENCLAW_NO_AUTO_UPDATE=1` also turns off automatic checks and updates. See
 [Usage telemetry and update checks](/gateway/telemetry) for what the daily check sends.
 
-Automatic installation needs a [managed Gateway service](/cli/gateway#manage-the-gateway-service).
-A Gateway running in a terminal, or under an external supervisor, only shows update hints.
-Stop it, run `openclaw update`, and start it again.
+With automatic updates enabled, both a [managed Gateway service](/cli/gateway#manage-the-gateway-service)
+and a Gateway running in a terminal can install an eligible update and restart.
+For update hints without automatic installation, leave `update.checkOnStart` on
+and set `update.auto.enabled` to `false`.
+
+A Gateway under an external supervisor only shows update hints. Use the
+supervisor to stop it, run `openclaw update`, then start it again.
 
 | Channel           | Behavior                                                                     |
 | ----------------- | ---------------------------------------------------------------------------- |
