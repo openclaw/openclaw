@@ -101,8 +101,7 @@ you to check any completed work before you continue.
 If a model repeats whitespace endlessly inside a tool call, OpenClaw stops it and may
 retry once. If that fails and a fallback model is available, the fallback continues from
 the completed tool results. Otherwise the turn ends with `degenerate_output`. Earlier
-actions in that turn may have completed, so check before you repeat the request. A
-repetition stop on a model set to continue once is handed to the fallback the same way.
+actions in that turn may have completed, so check before you repeat the request.
 
 ## Managed Git operations
 

@@ -133,6 +133,31 @@ describe("a second blank tool call with a fallback model", () => {
     expect(await handleAssistantFailureAfterRecovery(fixture)).toMatchObject({ action: "proceed" });
   });
 
+  it.each([
+    [
+      "an answer written before the second runaway",
+      (attempt: { assistantTexts: string[]; messagesSnapshot: unknown[] }) => {
+        attempt.assistantTexts.push("The note is written.");
+        const last = attempt.messagesSnapshot.at(-1) as { content: unknown[] };
+        last.content = [{ type: "text", text: "The note is written." }];
+      },
+    ],
+    [
+      "a reply already delivered",
+      (attempt: { sourceReplyDelivered?: boolean }) => {
+        attempt.sourceReplyDelivered = true;
+      },
+    ],
+  ] as const)("does not hand off after %s", async (_name, settleReply) => {
+    const fixture = await recoverAfterTransportDrop(withFallback);
+    expect(fixture.recovery).toMatchObject({ action: "retry" });
+    settleReply(fixture.attempt as never);
+    fixture.recovery = await fixture.recover();
+    expect(fixture.recovery).toEqual({ action: "proceed" });
+    expect(getAgentRunContext(runId)?.transcriptContinuation).toBeUndefined();
+    expect(await handleAssistantFailureAfterRecovery(fixture)).toMatchObject({ action: "proceed" });
+  });
+
   it.each<[string, TransportDropScenario]>([
     ["no prior completed tools", { noTools: true }],
     ["unrecorded tool results", { missingToolResult: true }],

@@ -701,7 +701,20 @@ export async function recoverEmbeddedRunAttempt(input: {
     );
   }
   let keepPromptFailureOnModel = false;
-  const stoppedOutputHandoff = canFallback && stoppedOutputDeclined === "stopped_output_retry_used";
+  let stoppedOutputHandoff = false;
+  if (
+    canFallback &&
+    stoppedOutputDeclined === "stopped_output_retry_used" &&
+    recoveryAssistant?.errorCode === DEGENERATE_OUTPUT_ERROR_CODE
+  ) {
+    // The stopped response may already hold the answer; hand off only while a reply is owed.
+    const reply = await resolveReplyAfterFailedModelStep(attempt, params.resolveReplyDelivery);
+    if (reply === "owed") {
+      stoppedOutputHandoff = true;
+    } else {
+      stoppedOutputDeclined = `reply_${reply}`;
+    }
+  }
   const modelHandoff =
     canFallback &&
     (failureReason === "rate_limit" ||

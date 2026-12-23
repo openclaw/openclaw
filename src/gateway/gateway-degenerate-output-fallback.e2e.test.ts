@@ -23,7 +23,17 @@ const PRIMARY = "runaway-primary";
 const BACKUP = "steady-backup";
 const ANSWER = "The note was saved once.";
 
-function writeWhitespaceRunaway(response: ServerResponse, id: string) {
+function writeWhitespaceRunaway(response: ServerResponse, id: string, answer?: string) {
+  const message = answer
+    ? {
+        type: "message",
+        id: `msg_${id}`,
+        role: "assistant",
+        status: "completed",
+        content: [{ type: "output_text", text: answer, annotations: [] }],
+      }
+    : undefined;
+  const toolIndex = message ? 1 : 0;
   const item = {
     type: "function_call",
     id: `fc_${id}`,
@@ -34,10 +44,27 @@ function writeWhitespaceRunaway(response: ServerResponse, id: string) {
   };
   writeOpenAiResponsesSse(response, [
     { type: "response.created", response: { id } },
-    { type: "response.output_item.added", output_index: 0, item },
+    ...(message
+      ? [
+          {
+            type: "response.output_item.added",
+            output_index: 0,
+            item: { ...message, status: "in_progress", content: [] },
+          },
+          {
+            type: "response.output_text.delta",
+            item_id: message.id,
+            output_index: 0,
+            content_index: 0,
+            delta: answer,
+          },
+          { type: "response.output_item.done", output_index: 0, item: message },
+        ]
+      : []),
+    { type: "response.output_item.added", output_index: toolIndex, item },
     {
       type: "response.function_call_arguments.delta",
-      output_index: 0,
+      output_index: toolIndex,
       item_id: item.id,
       delta: `{"command": "${" ".repeat(2_048)}`,
     },
@@ -53,6 +80,7 @@ async function startSuite() {
   const effects = path.join(state.workspaceDir, "effects.txt");
   const chatEvents: unknown[] = [];
   const requests: Array<{ model: string; body: string }> = [];
+  let answerBeforeSecondRunaway = false;
   const { listener, claim, releaseListener } = await reserveTestPortListener({
     offsets: [0],
     signal,
@@ -85,7 +113,11 @@ async function startSuite() {
               responseId: "response-answer",
             });
           } else {
-            writeWhitespaceRunaway(response, `response-runaway-${requests.length}`);
+            writeWhitespaceRunaway(
+              response,
+              `response-runaway-${requests.length}`,
+              answerBeforeSecondRunaway && requests.length === 3 ? ANSWER : undefined,
+            );
           }
         })().catch((error: unknown) => response.destroy(error as Error));
       }),
@@ -168,7 +200,8 @@ async function startSuite() {
 
   return {
     close,
-    async run(agentId: "main" | "solo") {
+    async run(agentId: "main" | "solo", options: { answerBeforeSecondRunaway?: boolean } = {}) {
+      answerBeforeSecondRunaway = options.answerBeforeSecondRunaway ?? false;
       requests.length = 0;
       chatEvents.length = 0;
       await rm(effects, { force: true });
@@ -208,11 +241,14 @@ afterAll(async () => {
   await suite?.close();
 });
 
-async function runTurn(agentId: "main" | "solo") {
+async function runTurn(
+  agentId: "main" | "solo",
+  options?: { answerBeforeSecondRunaway?: boolean },
+) {
   if (!suite) {
     throw new Error("Gateway has not started");
   }
-  return await suite.run(agentId);
+  return await suite.run(agentId, options);
 }
 
 it(
@@ -236,5 +272,16 @@ it(
     expect(outcome.effects).toEqual(["ran"]);
     expect(outcome.models).toEqual([PRIMARY, PRIMARY, PRIMARY]);
     expect(outcome.shown).not.toContain(ANSWER);
+  },
+);
+
+it(
+  "keeps an answer written before the second runaway and does not ask the backup",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async () => {
+    const outcome = await runTurn("main", { answerBeforeSecondRunaway: true });
+    expect(outcome.effects).toEqual(["ran"]);
+    expect(outcome.models).toEqual([PRIMARY, PRIMARY, PRIMARY]);
+    expect(outcome.shown).toContain(ANSWER);
   },
 );

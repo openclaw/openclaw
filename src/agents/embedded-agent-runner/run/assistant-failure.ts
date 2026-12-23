@@ -3,7 +3,7 @@ import { sanitizeForLog } from "../../../../packages/terminal-core/src/ansi.js";
 import type { ThinkLevel } from "../../../auto-reply/thinking.js";
 import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { classifyGatewayStorageFailure } from "../../../infra/sqlite-error-diagnostics.js";
-import { DEGENERATE_OUTPUT_ERROR_CODE, REPETITIVE_OUTPUT_ERROR_CODE } from "../../../llm/types.js";
+import { DEGENERATE_OUTPUT_ERROR_CODE } from "../../../llm/types.js";
 import { isTerminalAssistantError } from "../../../llm/utils/retry.js";
 import {
   isModelInCredentialListing,
@@ -190,8 +190,7 @@ export async function handleEmbeddedAssistantFailure(input: {
   const rateLimitHandoff = continuation && assistantFailoverReason === "rate_limit";
   const stoppedOutputHandoff =
     continuation === "model_fallback" &&
-    (failedAssistant?.errorCode === DEGENERATE_OUTPUT_ERROR_CODE ||
-      failedAssistant?.errorCode === REPETITIVE_OUTPUT_ERROR_CODE);
+    failedAssistant?.errorCode === DEGENERATE_OUTPUT_ERROR_CODE;
   const currentAttemptReplaySafe = isCurrentAttemptReplaySafe(attempt);
   if (
     !continuation &&

@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import {
   clearAgentRunContext,
+  getAgentRunContext,
   registerAgentRunContext,
 } from "../../../infra/agent-run-registry.js";
 import { sleepWithAbort } from "../../../infra/backoff.js";
@@ -130,7 +131,7 @@ it("continues settled tool results once per run after a repetition stop", async 
   expect(fixture.failoverRetryController.advanceAuthProfile).not.toHaveBeenCalled();
 });
 
-it("hands a second repetition stop to the next model after the one continuation", async () => {
+it("ends the turn after a second repetition stop even with a fallback model", async () => {
   registerAgentRunContext("run:transport-drop", {});
   try {
     const fixture = await recoverAfterTransportDrop({
@@ -141,14 +142,9 @@ it("hands a second repetition stop to the next model after the one continuation"
     });
     expect(fixture.recovery).toMatchObject({ action: "retry" });
     fixture.recovery = await fixture.recover();
-    expect(fixture.recovery).toEqual({
-      action: "proceed",
-      settledToolContinuation: "model_fallback",
-    });
-    await expect(handleAssistantFailureAfterRecovery(fixture)).rejects.toMatchObject({
-      name: "FailoverError",
-      code: "openclaw_repetitive_output",
-    });
+    expect(fixture.recovery).toEqual({ action: "proceed" });
+    expect(getAgentRunContext("run:transport-drop")?.transcriptContinuation).toBeUndefined();
+    expect(await handleAssistantFailureAfterRecovery(fixture)).toMatchObject({ action: "proceed" });
   } finally {
     clearAgentRunContext("run:transport-drop");
   }
