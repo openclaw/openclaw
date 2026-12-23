@@ -31,6 +31,7 @@ import {
 } from "../admitted-run-context.js";
 import { narrowToolsAllowToSenderCeiling } from "../agent-command-execution-identity.js";
 import { projectAgentRunAttemptTerminal } from "../agent-run-terminal-outcome.js";
+import { prepareAgentRunTerminalReply } from "../agent-run-terminal-reply.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import {
   isHostScopedAgentToolActive,
@@ -403,9 +404,11 @@ export async function runAgentHarnessAttempt(
       const batch = internalParams.completionCheck?.conversationScribe;
       if (
         !selection.builtIn &&
-        batch?.batch &&
+        batch?.trackingBatch &&
         result.terminal.kind === "ok" &&
-        batch.checkReply(result.assistantTexts.at(-1) ?? "")
+        batch.checkReply(
+          prepareAgentRunTerminalReply({ rawText: result.assistantTexts.at(-1) }).text,
+        )
       ) {
         throw new Error(
           "Scribe status: failed — the harness ended before completing the conversation batch.",

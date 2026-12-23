@@ -356,7 +356,8 @@ export class StorageConversations extends StorageIngestion {
     const lines = previous.split("\n");
     if (
       published &&
-      (cursor?.through !== input.through ||
+      cursor &&
+      (cursor.through !== input.through ||
         cursor.requestId !== requestId ||
         cursor.listedAt === listedAt)
     ) {

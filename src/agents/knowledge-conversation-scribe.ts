@@ -25,6 +25,7 @@ export class ConversationScribeWork {
     start: number;
   };
   private more = true;
+  private observedList = false;
   private lastHint?: string;
   private stalls = 0;
   failure?: string;
@@ -88,6 +89,7 @@ export class ConversationScribeWork {
       return;
     }
     if (name === "sessions_list" && !error && Array.isArray(data.sessions)) {
+      this.observedList = true;
       this.more = data.hasMore === true;
       for (const value of data.sessions) {
         const row = asOptionalRecord(value);
@@ -338,11 +340,21 @@ export class ConversationScribeWork {
     return this.pending.get(key);
   }
 
+  get trackingBatch() {
+    return this.batch > 0 && this.observedList;
+  }
+
   checkReply(finalText: string) {
-    const finalStatus = finalText.trim().split("\n").at(-1)?.replace(/[*`>]/g, "").trim();
-    return /^Scribe status:\s*failed\b/i.test(finalStatus ?? "")
+    const finalStatus = finalText
+      .trim()
+      .split("\n")
+      .at(-1)
+      ?.replace(/[*`>]/g, "")
+      .trim()
+      .replace(/^_+|_+$/g, "");
+    return /^Scribe status\s*:\s*failed\b/i.test(finalStatus ?? "")
       ? undefined
-      : this.check(/^Scribe status:\s*needs[ -]attention\b/i.test(finalStatus ?? ""));
+      : this.check(/^Scribe status\s*:\s*needs[ -]attention\b/i.test(finalStatus ?? ""));
   }
 
   check(allowIncomplete = false): string | undefined {
