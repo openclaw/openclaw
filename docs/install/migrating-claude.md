@@ -81,6 +81,8 @@ OpenClaw refuses to execute hooks, trust permission allowlists, or decode opaque
 
 Without `--from`, OpenClaw inspects the default Claude Code home at `~/.claude`, the sampled Claude Code `~/.claude.json` state file, and the Claude Desktop MCP config on macOS.
 
+To import a copied Claude Code home, select its `.claude` directory, for example `--from /backup/home/.claude` or `--import-source /backup/home/.claude` during onboarding. User-scope Claude Code MCP servers are read from the sibling `/backup/home/.claude.json`, not from the current machine's home. If that file is missing, no user-scope Claude Code MCP servers are imported.
+
 When `--from` points at a project root, OpenClaw imports only that project's Claude files, such as `CLAUDE.md`, `.claude/settings.json`, `.claude/commands/`, `.claude/skills/`, and `.mcp.json`. It does not read your global Claude home during a project-root import.
 
 ## Recommended flow
