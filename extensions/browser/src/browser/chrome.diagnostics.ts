@@ -234,14 +234,22 @@ function classifyChromeVersionError(error: unknown) {
   return { code: "http_unreachable", message } as const;
 }
 
-function isCdpDnsResolutionError(error: unknown): boolean {
+export function isCdpDnsResolutionError(error: unknown): boolean {
   return collectErrorGraphCandidates(error, ({ cause, errors }) => [
     cause,
     ...(Array.isArray(errors) ? errors : []),
   ]).some((candidate) => {
     const code = extractErrorCode(candidate);
-    return code === "ENOTFOUND" || code === "EAI_AGAIN" || code === "ESERVFAIL";
+    if (code === "ENOTFOUND" || code === "EAI_AGAIN" || code === "ESERVFAIL") {
+      return true;
+    }
+    // dns.lookup returning no usable addresses throws a code-less error.
+    return candidate instanceof Error && candidate.message.startsWith("Unable to resolve hostname");
   });
+}
+
+export function isTerminalDnsResolutionMessage(message: string): boolean {
+  return !message.includes("EAI_AGAIN");
 }
 
 export function formatChromeCdpDiagnostic(diagnostic: ChromeCdpDiagnostic): string {
@@ -320,6 +328,8 @@ export async function diagnoseChromeCdp(
       safeChromeCdpErrorMessage(err),
     );
   }
+  const classifyValidationError = (err: unknown): ChromeCdpDiagnosticCode =>
+    isCdpDnsResolutionError(err) ? "dns_resolution_failed" : "websocket_ssrf_blocked";
   signal?.throwIfAborted();
   const cdpControlPolicy = scopeCdpPolicyToConfiguredEndpoint(cdpUrl, ssrfPolicy);
   const webSocket = isWebSocketUrl(cdpUrl);
@@ -371,7 +381,7 @@ export async function diagnoseChromeCdp(
     });
   } catch (err) {
     signal?.throwIfAborted();
-    return failure("websocket_ssrf_blocked", safeChromeCdpErrorMessage(err), wsUrl);
+    return failure(classifyValidationError(err), safeChromeCdpErrorMessage(err), wsUrl);
   }
 
   const diagnostic = await diagnoseEndpoint(wsUrl, discoveredPin?.lookup, version);

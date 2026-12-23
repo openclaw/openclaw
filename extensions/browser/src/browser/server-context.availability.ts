@@ -14,6 +14,7 @@ import {
 } from "./cdp-timeouts.js";
 import {
   appendCdpPath,
+  classifyCdpFailure,
   fetchJson,
   normalizeCdpHttpBaseForJsonEndpoints,
   redactCdpUrl,
@@ -23,6 +24,7 @@ import {
   type ChromeCdpDiagnostic,
   diagnoseChromeCdp,
   formatChromeCdpDiagnostic,
+  isTerminalDnsResolutionMessage,
 } from "./chrome.diagnostics.js";
 import {
   inspectLocalChromeHeadlessMode,
@@ -73,7 +75,6 @@ type AvailabilityDeps = {
 
 type AvailabilityOps = Pick<
   ProfileContext,
-  | "diagnoseCdpTransport"
   | "isHttpReachable"
   | "isTransportAvailable"
   | "isReachable"
@@ -190,14 +191,34 @@ export function createProfileAvailability({
       signal,
     );
   };
-  const throwRemoteCdpHttpUnavailable = async (): Promise<never> => {
-    const diagnostic = await describeCdpDiagnostic();
+  const formatPolicyRemedy = (reason: "private" | "blocklist" | "authority-change"): string => {
+    if (reason === "blocklist") {
+      return (
+        `The hostname matches browser.ssrfPolicy.blockedHostnames. Remove it from that list ` +
+        "if this endpoint is trusted."
+      );
+    }
+    if (reason === "authority-change") {
+      return (
+        `Chrome advertises a debugger endpoint with a different authority than the configured ` +
+        `cdpUrl. Point browser.profiles.${profile.name}.cdpUrl at the endpoint Chrome actually ` +
+        "advertises, or allow the discovered authority change via browser.ssrfPolicy."
+      );
+    }
+    return (
+      `Add the host to browser.ssrfPolicy.allowedHostnames, ` +
+      "or set browser.ssrfPolicy.dangerouslyAllowPrivateNetwork=true if this network is trusted. " +
+      "See https://docs.openclaw.ai/tools/browser/configuration#ssrf-policy."
+    );
+  };
+  const throwRemoteCdpHttpUnavailable = async (signal?: AbortSignal): Promise<never> => {
+    const diagnostic = await describeCdpDiagnostic(undefined, signal);
     if (isCdpBlockedByPolicyDiagnostic(diagnostic)) {
+      const reason =
+        runtime.cdpFailure?.kind === "policy-blocked" ? runtime.cdpFailure.reason : "private";
       throw new BrowserProfileUnavailableError(
         `Remote CDP for profile "${profile.name}" is blocked by the browser SSRF policy at ${redactedProfileCdpUrl}. ` +
-          `The endpoint was not contacted. Add the host to browser.ssrfPolicy.allowedHostnames, ` +
-          "or set browser.ssrfPolicy.dangerouslyAllowPrivateNetwork=true if this network is trusted. " +
-          "See https://docs.openclaw.ai/tools/browser/configuration#ssrf-policy.",
+          `The endpoint was not contacted. ${formatPolicyRemedy(reason)}`,
       );
     }
     if (!diagnostic.ok && diagnostic.code === "dns_resolution_failed") {
@@ -211,14 +232,31 @@ export function createProfileAvailability({
         `${formatChromeCdpDiagnostic(diagnostic)}`,
     );
   };
-  const diagnoseCdpTransport: AvailabilityOps["diagnoseCdpTransport"] = describeCdpDiagnostic;
+  const recordCdpFailure = (error: unknown): void => {
+    const classification = classifyCdpFailure(error);
+    if (classification.kind === "other") {
+      runtime.cdpFailure = undefined;
+      runtime.cdpFailureObservedAt = undefined;
+      return;
+    }
+    runtime.cdpFailure = classification;
+    runtime.cdpFailureObservedAt = performance.now();
+  };
   const readCdpPages = async (timeoutMs: number | undefined, signal?: AbortSignal) => {
-    const targets = await fetchJson<{ type: string; url: string }[]>(
-      appendCdpPath(normalizeCdpHttpBaseForJsonEndpoints(profile.cdpUrl), "/json/list"),
-      resolveTimeouts(timeoutMs).httpTimeoutMs,
-      { signal },
-      getCdpReachabilityPolicy(),
-    );
+    let targets: { type: string; url: string }[];
+    try {
+      targets = await fetchJson<{ type: string; url: string }[]>(
+        appendCdpPath(normalizeCdpHttpBaseForJsonEndpoints(profile.cdpUrl), "/json/list"),
+        resolveTimeouts(timeoutMs).httpTimeoutMs,
+        { signal },
+        getCdpReachabilityPolicy(),
+      );
+    } catch (err) {
+      recordCdpFailure(err);
+      throw err;
+    }
+    runtime.cdpFailure = undefined;
+    runtime.cdpFailureObservedAt = undefined;
     return targets.filter((target) => target.type === "page");
   };
   const observeExternalBrowserMode = async (
@@ -454,7 +492,9 @@ export function createProfileAvailability({
             !diagnostic.ok &&
             (diagnostic.connectionRefused === true ||
               diagnostic.code === "ssrf_blocked" ||
-              diagnostic.code === "websocket_ssrf_blocked");
+              diagnostic.code === "websocket_ssrf_blocked" ||
+              (diagnostic.code === "dns_resolution_failed" &&
+                isTerminalDnsResolutionMessage(diagnostic.message)));
         },
       });
       if (ready) {
@@ -584,7 +624,7 @@ export function createProfileAvailability({
           );
         }
         throw remoteCdp
-          ? await throwRemoteCdpHttpUnavailable()
+          ? await throwRemoteCdpHttpUnavailable(signal)
           : new BrowserProfileUnavailableError(
               `Browser attachOnly is enabled and profile "${profile.name}" is not running.`,
             );
@@ -658,9 +698,11 @@ export function createProfileAvailability({
         remoteCdp
           ? isCdpBlockedByPolicyDiagnostic(diagnostic)
             ? `Remote CDP websocket for profile "${profile.name}" is blocked by the browser SSRF policy. ` +
-              "Add the host to browser.ssrfPolicy.allowedHostnames, or set " +
-              "browser.ssrfPolicy.dangerouslyAllowPrivateNetwork=true if this network is trusted. " +
-              "See https://docs.openclaw.ai/tools/browser/configuration#ssrf-policy."
+              formatPolicyRemedy(
+                runtime.cdpFailure?.kind === "policy-blocked"
+                  ? runtime.cdpFailure.reason
+                  : "private",
+              )
             : dnsFailed
               ? `Remote CDP websocket for profile "${profile.name}" could not resolve its CDP hostname. ` +
                 `Check DNS for the CDP host. ${formatChromeCdpDiagnostic(diagnostic)}`
@@ -769,7 +811,6 @@ export function createProfileAvailability({
   };
 
   return {
-    diagnoseCdpTransport,
     isHttpReachable,
     isTransportAvailable,
     isReachable,

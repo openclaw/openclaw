@@ -118,27 +118,7 @@ async function buildBrowserStatus(
   const profileState = current.profiles.get(profileCtx.profile.name);
   const lifecycle = profileState ? getProfileLifecycle(profileState) : null;
   const running = profileState?.running;
-  let cdpBlockedByPolicy = false;
-  if (
-    !cdpReady &&
-    profileCtx.profile.cdpUrl &&
-    !capabilities.usesChromeMcp &&
-    capabilities.mode !== "local-extension"
-  ) {
-    try {
-      const diagnostic = await profileCtx.diagnoseCdpTransport(
-        STATUS_CDP_TRANSPORT_TIMEOUT_MS,
-        signal,
-      );
-      cdpBlockedByPolicy =
-        !diagnostic.ok &&
-        (diagnostic.code === "ssrf_blocked" || diagnostic.code === "websocket_ssrf_blocked");
-    } catch (err) {
-      if (isProfileRestartRequiredError(err)) {
-        throw err;
-      }
-    }
-  }
+  const cdpBlockedByPolicy = !cdpReady && profileState?.cdpFailure?.kind === "policy-blocked";
   const canInspectManagedGraphics =
     inspectGraphics &&
     capabilities.mode === "local-managed" &&

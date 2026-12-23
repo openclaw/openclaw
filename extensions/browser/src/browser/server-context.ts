@@ -153,8 +153,6 @@ function createProfileContext(
         return await rawSelection.ensureTabAvailable(targetId, { ...options, signal });
       });
     },
-    diagnoseCdpTransport: (timeoutMs, callerSignal) =>
-      withLease(callerSignal, (signal) => rawAvailability.diagnoseCdpTransport(timeoutMs, signal)),
     isHttpReachable: (timeoutMs, callerSignal) =>
       withLease(callerSignal, (signal) => rawAvailability.isHttpReachable(timeoutMs, signal)),
     isTransportAvailable: (timeoutMs, callerSignal, pageProbe) =>

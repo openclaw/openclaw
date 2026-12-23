@@ -41,6 +41,7 @@ import {
   type ChromeCdpDiagnostic,
   diagnoseChromeCdp,
   formatChromeCdpDiagnostic,
+  isTerminalDnsResolutionMessage,
   type ChromeVersion,
   readChromeVersionWithCredentialFallback,
   safeChromeCdpErrorMessage,
@@ -793,7 +794,9 @@ async function launchOpenClawChromeLocked(
         (finalDiagnostic.ok ||
           !["ssrf_blocked", "http_unreachable", "http_status_failed", "invalid_json"].includes(
             finalDiagnostic.code,
-          ));
+          ) ||
+          (finalDiagnostic.code === "dns_resolution_failed" &&
+            isTerminalDnsResolutionMessage(finalDiagnostic.message)));
       if (launchHttpReachable) {
         const cdpDeadline = performance.now() + resolved.localCdpReadyTimeoutMs;
         while (!finalDiagnostic?.ok && !hasExited() && performance.now() < cdpDeadline) {

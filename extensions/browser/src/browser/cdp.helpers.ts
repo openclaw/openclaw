@@ -12,6 +12,7 @@ import { getHeadersWithAuth, stripCdpUrlCredentials } from "./cdp-auth.js";
 import { withManagedProxyForCdpUrl, withNoProxyForCdpUrl } from "./cdp-proxy-bypass.js";
 import { CDP_HTTP_REQUEST_TIMEOUT_MS } from "./cdp-timeouts.js";
 import { withCdpSocket } from "./cdp-websocket.js";
+import { isCdpDnsResolutionError } from "./chrome.diagnostics.js";
 import type { BrowserTabOwnership } from "./client.types.js";
 import { BrowserCdpEndpointBlockedError } from "./errors.js";
 import { resolveBrowserRateLimitMessage } from "./rate-limit-message.js";
@@ -395,6 +396,30 @@ export async function closeTrackedCdpTarget(
     }
     return { status: "unavailable", reason: "target-lookup-failed" };
   }
+}
+
+export type CdpFailureClassification =
+  | { kind: "policy-blocked"; reason: "private" | "blocklist" | "authority-change" }
+  | { kind: "dns"; terminal: boolean }
+  | { kind: "other" };
+
+export function classifyCdpFailure(error: unknown): CdpFailureClassification {
+  if (error instanceof BrowserCdpEndpointBlockedError) {
+    const cause = error.cause instanceof SsrFBlockedError ? error.cause.message : undefined;
+    if (cause?.includes("not in allowlist")) {
+      return { kind: "policy-blocked", reason: "blocklist" };
+    }
+    if (cause?.includes("changed configured authority")) {
+      return { kind: "policy-blocked", reason: "authority-change" };
+    }
+    return { kind: "policy-blocked", reason: "private" };
+  }
+  const dnsError = isCdpDnsResolutionError(error);
+  if (dnsError) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { kind: "dns", terminal: !message.includes("EAI_AGAIN") };
+  }
+  return { kind: "other" };
 }
 
 type CdpFetchResult = {
