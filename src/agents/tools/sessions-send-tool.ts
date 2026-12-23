@@ -52,7 +52,7 @@ export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgent
     description: opts?.workerPlacement
       ? PLACED_SESSIONS_SEND_DESCRIPTION
       : ownerMode
-        ? `Send as the owner to an existing independent worker by sessionKey. Use followup for a separate turn or steer for an active turn. ${SESSIONS_SEND_RESULT_GUIDANCE}`
+        ? `Send as the owner by sessionKey to an existing chat the owner can write to, including a shared chat. The Gateway must verify the owner’s sign-in for each send. Use followup for a separate turn or steer for an active turn. ${SESSIONS_SEND_RESULT_GUIDANCE}`
         : describeSessionsSendTool({
             allowThreadTargets:
               (opts?.config ?? getRuntimeConfig()).tools?.sessions?.allowThreadTargets === true,
