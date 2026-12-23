@@ -677,8 +677,6 @@
     if (count < 1000) {
       return count.toString();
     }
-    // Each bound is where the shorter form would round up into the next one,
-    // so 9,950 reads "10k" and 999,500 reads "1.0M", not "10.0k" and "1000k".
     if (count < 9950) {
       return (count / 1000).toFixed(1) + "k";
     }
