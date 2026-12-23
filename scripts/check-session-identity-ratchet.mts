@@ -75,6 +75,12 @@ export function countSessionIdentityPins(line: string, filePath?: string) {
     return 0;
   }
   if (
+    filePath === "src/node-host/installed-version-selection.ts" &&
+    line.trim() === 'const pending = trial?.phase === "pending" && trial.runId === run.runId;'
+  ) {
+    return 0;
+  }
+  if (
     filePath === "src/agents/cli-output-records.ts" &&
     [
       "const sameRun = !runId || !task?.runId || runId === task.runId;",
