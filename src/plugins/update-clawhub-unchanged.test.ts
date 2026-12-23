@@ -173,6 +173,41 @@ it("populates a retained bundle receipt once without treating presentation as a 
   });
 });
 
+it("keeps the registry version and presentation when the upgraded bundle omits its version", async () => {
+  await withPluginState("clawhub-upgrade-unversioned", async (state) => {
+    const { config } = await prepareBundle(state);
+    const version = "1.2.5";
+    const entries = {
+      [bundleManifest]: JSON.stringify({ name: "demo", skills: ["./skills"] }),
+      "skills/demo/SKILL.md": "---\nname: demo\ndescription: New skill\n---\n",
+    };
+    const { integrity } = await mockRelease(entries, version, { officialBundle: true });
+    vi.mocked(packages.fetchClawHubPackageVersion).mockResolvedValue({
+      package: { name: "demo", displayName: "Latest", family: "bundle-plugin" },
+      version: {
+        version,
+        createdAt: 0,
+        changelog: "",
+        pluginManifestSummary: { presentation: { displayName: "Versionless release" } },
+      },
+    });
+    const result = await updateNpmInstalledPlugins({
+      config,
+      onCapabilityConsent: acceptCapabilities,
+    });
+    expect(result.config.plugins?.installs?.demo).toMatchObject({
+      version,
+      integrity,
+      clawhubReleasePresentation: {
+        packageName: "demo",
+        version,
+        displayName: "Versionless release",
+      },
+    });
+    expect(result.outcomes[0]).toMatchObject({ status: "updated", nextVersion: version });
+  });
+});
+
 it("upgrades a manifest-only bundle from its selected local version", async () => {
   await withPluginState("clawhub-upgrade-bundle", async (state) => {
     const { config, installPath, release } = await prepareBundle(state, "1.2.5");
