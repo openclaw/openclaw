@@ -44,6 +44,7 @@ import {
 import { defaultRuntime, type RuntimeEnv } from "../runtime.js";
 import { displayPath } from "../utils.js";
 import { resolveClawHubInstallConfirmation } from "./clawhub-install-confirmation.js";
+import { rescopeRecoveryCommandsInText } from "./command-format.js";
 import { resolveInstallPolicyWarningAcknowledgementCliOptions } from "./install-policy-warning-acknowledgement.js";
 import { confirmNonClawHubInstall } from "./non-clawhub-install-acknowledgement.js";
 import { resolvePluginCapabilityConsentCliOptions } from "./plugin-capability-consent.js";
@@ -197,7 +198,7 @@ export async function runPluginInstallCommand(params: RunPluginInstallCommandPar
             }
             return {
               plugin: gatewayResult.plugin,
-              warnings: gatewayResult.warnings,
+              warnings: (gatewayResult.warnings ?? []).map((w) => rescopeRecoveryCommandsInText(w)),
               application: gatewayResult.runtime,
             };
           }

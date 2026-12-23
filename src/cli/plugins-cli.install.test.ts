@@ -1124,5 +1124,41 @@ describe("plugins cli install", () => {
       expect(logs).toContain("Applied in Gateway generation 7.");
       expectNoCalls(installNpm, installNpmHooks);
     });
+
+    it.each([
+      [undefined, undefined, "openclaw plugins doctor"],
+      ["work", undefined, "openclaw --profile work plugins doctor"],
+      [undefined, "demo", "openclaw --container demo plugins doctor"],
+    ] as const)(
+      "rescopes Gateway-returned repair hints (profile=%s, container=%s)",
+      async (profile, container, command) => {
+        const plugin = {
+          id: "demo",
+          name: "Demo",
+          installed: true,
+          enabled: true,
+          state: "enabled",
+        };
+        const runtime = { operationId: "installed-demo", generation: 7, pluginIds: ["demo"] };
+        pluginLifecycleGatewayMock.mockResolvedValue({
+          plugin,
+          runtime,
+          warnings: [
+            'Installed plugin "demo" is shadowed by a configured plugin source. Run `openclaw plugins doctor`.',
+          ],
+        });
+
+        await withEnvAsync({ OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: container }, () =>
+          installAcknowledged("npm:demo@1.2.3"),
+        );
+
+        const matched = logs.find(
+          (entry) =>
+            entry.includes("shadowed by a configured plugin source") && entry.includes(command),
+        );
+        expect(matched).toBeDefined();
+        expectNoCalls(installNpm, installNpmHooks);
+      },
+    );
   });
 });

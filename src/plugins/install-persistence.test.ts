@@ -676,8 +676,10 @@ it.each([
     const warnings = warn.mock.calls.map(([message]) => String(message));
     expect(warnings).toHaveLength(3);
     const warningText = warnings.join("\n");
-    expect(warningText).toContain(`Run \`${command}\``);
     expect(warningText).not.toContain("/private/");
+    const cleanupCall = warnings.find((msg) => msg.includes("could not be fully cleaned up"));
+    expect(cleanupCall).toBeDefined();
+    expect(cleanupCall).toContain(`Run \`${command}\``);
   },
 );
 

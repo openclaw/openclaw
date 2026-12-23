@@ -31,6 +31,23 @@ export function formatNonDevRecoveryCommand(
   return !profile || profile === "dev" ? command : formatRecoveryCommand(command, env);
 }
 
+const RECOVERY_COMMAND_IN_TEXT_RE = /`((?:(?:pnpm|npm|bunx|npx)\s+)?openclaw[^`]*)`/g;
+
+/**
+ * Re-apply the current process's profile/container selectors to every
+ * `openclaw …` command found inside backticks in a warning or hint string.
+ * Idempotent for commands that already carry the selector flags.
+ */
+export function rescopeRecoveryCommandsInText(
+  text: string,
+  env: Record<string, string | undefined> = process.env,
+): string {
+  return text.replace(RECOVERY_COMMAND_IN_TEXT_RE, (match, command: string) => {
+    const rescoped = formatRecoveryCommand(command, env);
+    return rescoped === command ? match : `\`${rescoped}\``;
+  });
+}
+
 function formatCommand(
   command: string,
   env: Record<string, string | undefined>,
