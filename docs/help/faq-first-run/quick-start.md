@@ -86,8 +86,8 @@ where to run the Gateway see
     **Localhost (same machine):**
 
     - Open `http://127.0.0.1:18789/`.
-    - If it asks for a token or password, paste the value of `gateway.auth.token` (or `OPENCLAW_GATEWAY_TOKEN`) or `gateway.auth.password` (or `OPENCLAW_GATEWAY_PASSWORD`).
-    - No token yet? Run `openclaw doctor --generate-gateway-token`.
+    - If the dashboard asks for a token or password, run `openclaw gateway auth-token --show` in an interactive terminal on the Gateway host and paste the output into **Gateway secret**. You can also use `OPENCLAW_GATEWAY_TOKEN`, or the password from `gateway.auth.password` (or `OPENCLAW_GATEWAY_PASSWORD`). `openclaw config get gateway.auth.token` prints a redacted placeholder.
+    - No token configured yet? Run `openclaw doctor --generate-gateway-token`, restart the Gateway, then run `openclaw gateway auth-token --show`. See [Dashboard](/web/dashboard) for the full recovery steps.
     - If PowerShell says running scripts is disabled, use [npm's `openclaw.cmd`](/platforms/windows#powershell-execution-policy).
 
     **Not on localhost:**
