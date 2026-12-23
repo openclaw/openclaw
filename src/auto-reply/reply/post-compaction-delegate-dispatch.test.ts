@@ -4,6 +4,7 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
 import * as sessionAccessorModule from "../../config/sessions/session-accessor.js";
 import * as sessionStoreModule from "../../config/sessions/store-writer-state.js";
 import type { SessionEntry, SessionPostCompactionDelegate } from "../../config/sessions/types.js";
@@ -42,6 +43,11 @@ const stateDirs = createTempDirTracker();
 
 beforeEach(() => {
   vi.stubEnv("OPENCLAW_STATE_DIR", stateDirs.make("post-compaction-dispatch-state-"));
+  setRuntimeConfigSnapshot({});
+});
+
+afterEach(() => {
+  clearRuntimeConfigSnapshot();
 });
 
 const mockRegistryState = vi.hoisted(() => ({
@@ -50,6 +56,11 @@ const mockRegistryState = vi.hoisted(() => ({
   admittedRunIds: new Map<string, string>(),
 }));
 
+// These cases cover queueing, not ownership: the source session has no stored row.
+vi.mock("../continuation/requester-occurrence.js", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  loadRequesterSessionEntryInWorker: async () => undefined,
+}));
 vi.mock("../../agents/subagents/registry/subagent-registry-read.js", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   getSubagentRunByChildSessionKey: (childSessionKey: string) =>

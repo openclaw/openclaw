@@ -2,6 +2,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { sql } from "kysely";
 import {
   createSqliteQueryCache,
+  executeSqliteQuerySync,
   getNodeSqliteKysely,
   prepareSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
@@ -21,7 +22,9 @@ import type { SessionEntry } from "./types.js";
 
 export type { SqliteSessionOwnerRow } from "./session-entry-storage.types.js";
 
-const ownerColumnAvailability = new WeakMap<SqliteSchemaFacts, boolean>();
+type SessionOwnerColumnSupport = "none" | "partial" | "complete";
+
+const ownerColumnAvailability = new WeakMap<SqliteSchemaFacts, SessionOwnerColumnSupport>();
 const rawOwnerColumnRead = createSqliteQueryCache((database) =>
   prepareSqliteQuerySync(database, () =>
     getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database)
@@ -34,6 +37,27 @@ function actorFromColumns(type: unknown, id: unknown): SessionActor | undefined 
   const normalizedType = type === "human" || type === "agent" || type === "system" ? type : null;
   const normalizedId = normalizeOptionalString(id);
   return normalizedType && normalizedId ? { type: normalizedType, id: normalizedId } : undefined;
+}
+
+/** Only empty owner columns prove absence: the projection also drops a partial or unknown owner. */
+export function isSqliteSessionOwnerProvenAbsent(
+  database: EngineConnection,
+  sessionKey: string,
+): boolean {
+  const support = readSessionOwnerColumnSupport(database);
+  if (support !== "complete") {
+    // A store without any owner column can't hold an owner; an incomplete group can hide one.
+    return support === "none";
+  }
+  const row = executeSqliteQuerySync(
+    database,
+    getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database)
+      .selectFrom("session_nodes")
+      .select(["owner_actor_type", "owner_actor_id"])
+      .where("session_key", "=", sessionKey)
+      .limit(1),
+  ).rows[0];
+  return row !== undefined && row.owner_actor_type === null && row.owner_actor_id === null;
 }
 
 export function readSqliteSessionOwner(row: SqliteSessionOwnerRow): SessionEntry["owner"] {
@@ -61,32 +85,44 @@ export function projectSqliteSessionOwner(
   return owner ? { ...entry, owner } : entry;
 }
 
-export function hasSqliteSessionOwnerColumns(database: EngineConnection): boolean {
+function classifySessionOwnerColumns(
+  columns: { has(columnName: string): boolean } | undefined,
+): SessionOwnerColumnSupport {
+  const present = SESSION_OWNER_COLUMN_DEFINITIONS.filter(({ columnName }) =>
+    columns?.has(columnName),
+  ).length;
+  if (present === 0) {
+    return "none";
+  }
+  return present === SESSION_OWNER_COLUMN_DEFINITIONS.length ? "complete" : "partial";
+}
+
+function readSessionOwnerColumnSupport(database: EngineConnection): SessionOwnerColumnSupport {
   if (isPostgresSqlConnection(database)) {
-    const columns = readTableColumns(database, "session_nodes");
-    return SESSION_OWNER_COLUMN_DEFINITIONS.every(({ columnName }) => columns.has(columnName));
+    return classifySessionOwnerColumns(readTableColumns(database, "session_nodes"));
   }
   return runSqliteReadOperationSync(database, () => {
     const schema = getAdmittedSqliteSchemaFacts(database);
     if (schema) {
-      let available = ownerColumnAvailability.get(schema);
-      if (available === undefined) {
+      let support = ownerColumnAvailability.get(schema);
+      if (support === undefined) {
         const definition = schema.tableSql.get("session_nodes");
-        const columns =
+        support = classifySessionOwnerColumns(
           definition === undefined
             ? undefined
-            : parseSqliteTableDefinition(definition, "session_nodes").columns;
-        available = SESSION_OWNER_COLUMN_DEFINITIONS.every(({ columnName }) =>
-          columns?.has(columnName),
+            : parseSqliteTableDefinition(definition, "session_nodes").columns,
         );
-        ownerColumnAvailability.set(schema, available);
+        ownerColumnAvailability.set(schema, support);
       }
-      return available;
+      return support;
     }
     const tableInfoRows = rawOwnerColumnRead(database)(undefined).rows;
-    const columns = new Set(
-      tableInfoRows.flatMap((row) => (typeof row.name === "string" ? [row.name] : [])),
+    return classifySessionOwnerColumns(
+      new Set(tableInfoRows.flatMap((row) => (typeof row.name === "string" ? [row.name] : []))),
     );
-    return SESSION_OWNER_COLUMN_DEFINITIONS.every(({ columnName }) => columns.has(columnName));
   });
+}
+
+export function hasSqliteSessionOwnerColumns(database: EngineConnection): boolean {
+  return readSessionOwnerColumnSupport(database) === "complete";
 }

@@ -12,6 +12,7 @@ import {
   assignSessionOwner,
   captureSessionRecipientAuthority,
   deleteSessionEntryLifecycle,
+  loadSessionEntry,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import { addSessionMember, removeSessionMember } from "../config/sessions/session-sharing-store.js";
@@ -30,6 +31,44 @@ import { configureRestartSessionEventMocks } from "./server-restart-sentinel.tes
 import * as restartUpdateRun from "./server-restart-update-run.js";
 
 const { mocks } = await import("./server-restart-sentinel.mocks.test-harness.js");
+
+const mainThreadOwnerRead = vi.hoisted(() => ({ refuse: false, calls: 0 }));
+
+vi.mock("../config/sessions/session-accessor.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../config/sessions/session-accessor.js")>();
+  return {
+    ...actual,
+    loadSessionEntry: (...args: Parameters<typeof actual.loadSessionEntry>) => {
+      mainThreadOwnerRead.calls += 1;
+      if (mainThreadOwnerRead.refuse) {
+        throw new Error("PostgreSQL connections must run in a worker");
+      }
+      return actual.loadSessionEntry(...args);
+    },
+  };
+});
+
+const workerOwnerRead = vi.hoisted(() => ({
+  refuse: false,
+  stateDir: undefined as string | undefined,
+}));
+
+vi.mock("../config/sessions/session-entry-read-runtime.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../config/sessions/session-entry-read-runtime.js")>();
+  return {
+    ...actual,
+    readSessionEntryWithOwnerAbsenceInWorker: async (
+      ...args: Parameters<typeof actual.readSessionEntryWithOwnerAbsenceInWorker>
+    ) => {
+      workerOwnerRead.stateDir = args[0].env?.OPENCLAW_STATE_DIR;
+      if (workerOwnerRead.refuse) {
+        throw new Error("session worker is unavailable");
+      }
+      return await actual.readSessionEntryWithOwnerAbsenceInWorker(...args);
+    },
+  };
+});
 
 vi.resetModules();
 
@@ -101,6 +140,7 @@ describe("restart recovery of queued continuation deliveries", () => {
     });
     mocks.parseSessionThreadInfo.mockReset();
     mocks.parseSessionThreadInfo.mockReturnValue({ baseSessionKey: null, threadId: undefined });
+    mocks.resolveSessionAgentId.mockReset().mockReturnValue("agent-from-key");
     mocks.loadSessionEntry.mockReset();
     mocks.loadSessionEntry.mockImplementation((sessionKey: string) => ({
       cfg: { commands: { ownerAllowFrom: ["+15550002"] } },
@@ -433,6 +473,7 @@ describe("restart recovery of queued continuation deliveries", () => {
       await import("../infra/session-delivery-queue-storage.js");
     const { captureContinuationQueueContext } =
       await import("../auto-reply/continuation/queue-context.js");
+    await storeRequester({ sessionId: "orig-s1", lifecycleRevision: "orig-r1" });
     await enqueueQueueEntryInterruptedNotice({
       entry: {
         id: "pc-entry-unchanged-1",
@@ -452,17 +493,8 @@ describe("restart recovery of queued continuation deliveries", () => {
         row.idempotencyKey === "continuation-spawn-interrupted:queue-entry:pc-entry-unchanged-1",
     );
     expect(noticeRow).toBeDefined();
+    expect(mocks.enqueueSystemEvent).toHaveBeenCalledTimes(1);
     mocks.enqueueSystemEvent.mockClear();
-    mocks.loadSessionEntry.mockReturnValue({
-      cfg: {},
-      agentId: "main",
-      entry: { sessionId: "orig-s1", lifecycleRevision: "orig-r1", updatedAt: 2 },
-      store: {},
-      storePath: "/tmp/sessions.json",
-      canonicalKey: "agent:main:main",
-      storeKeys: ["agent:main:main"],
-      legacyKey: undefined,
-    });
     await deliverQueuedSessionDelivery({
       deps: {} as never,
       stateDir: testState.stateDir,
@@ -470,6 +502,450 @@ describe("restart recovery of queued continuation deliveries", () => {
     }).catch(() => undefined);
     expect(mocks.enqueueSystemEvent).toHaveBeenCalledTimes(1);
   });
+
+  type StoredRequester = {
+    sessionId: string;
+    lifecycleRevision?: string;
+    ownerColumns?: { type: string | null; id: string | null };
+  };
+
+  function setRequesterOwnerColumns(ownerColumns: {
+    type: string | null;
+    id: string | null;
+  }): void {
+    const { changes } = openOpenClawAgentDatabase({ agentId: "main", env: testState.env })
+      .db.prepare(
+        "UPDATE session_nodes SET owner_actor_type = ?, owner_actor_id = ? WHERE session_key = ?",
+      )
+      .run(ownerColumns.type, ownerColumns.id, "agent:main:main");
+    expect(Number(changes)).toBe(1);
+  }
+
+  // The notice check reads the owner columns itself, so these cases need a stored row.
+  async function storeRequester({ ownerColumns, ...current }: StoredRequester): Promise<void> {
+    const sessionKey = "agent:main:main";
+    const scope = { agentId: "main", env: testState.env, sessionKey };
+    await upsertSessionEntryCore(scope, { ...current, updatedAt: 2 });
+    // The notice reads the requester through the real store of its own agent.
+    mocks.resolveSessionAgentId.mockReturnValue("main");
+    const database = openOpenClawAgentDatabase({ agentId: "main", env: testState.env });
+    if (ownerColumns) {
+      setRequesterOwnerColumns(ownerColumns);
+    }
+    mocks.loadSessionEntry.mockReturnValue({
+      cfg: {},
+      agentId: "main",
+      entry: loadSessionEntry(scope),
+      store: {},
+      storePath: database.path,
+      canonicalKey: sessionKey,
+      storeKeys: [sessionKey],
+      legacyKey: undefined,
+    });
+  }
+
+  const undecodableOwners = [
+    { label: "a type but no id", ownerColumns: { type: "human", id: null } },
+    { label: "an id but no type", ownerColumns: { type: null, id: "alice" } },
+    { label: "an unknown type", ownerColumns: { type: "martian", id: "alice" } },
+    { label: "a blank id", ownerColumns: { type: "human", id: " " } },
+  ];
+
+  it.each<{
+    name: string;
+    expected: { sessionId: string; lifecycleRevision?: string; ownerAbsent: true };
+    current: StoredRequester;
+    delivered: number;
+  }>([
+    {
+      name: "delivers once to the unchanged ownerless requester",
+      expected: { sessionId: "ownerless-s1", ownerAbsent: true },
+      current: { sessionId: "ownerless-s1" },
+      delivered: 1,
+    },
+    {
+      name: "delivers once to the unchanged ownerless requester with a revision",
+      expected: { sessionId: "ownerless-s1", lifecycleRevision: "r1", ownerAbsent: true },
+      current: { sessionId: "ownerless-s1", lifecycleRevision: "r1" },
+      delivered: 1,
+    },
+    {
+      name: "refuses an ownerless requester replaced after the notice was written",
+      expected: { sessionId: "ownerless-s1", ownerAbsent: true },
+      current: { sessionId: "ownerless-s2" },
+      delivered: 0,
+    },
+    {
+      name: "refuses an ownerless requester that gained an owner",
+      expected: { sessionId: "ownerless-s1", ownerAbsent: true },
+      current: {
+        sessionId: "ownerless-s1",
+        ownerColumns: { type: "human", id: "alice" },
+      },
+      delivered: 0,
+    },
+    {
+      name: "refuses an ownerless requester that gained a revision",
+      expected: { sessionId: "ownerless-s1", ownerAbsent: true },
+      current: { sessionId: "ownerless-s1", lifecycleRevision: "r2" },
+      delivered: 0,
+    },
+    ...undecodableOwners.flatMap(({ label, ownerColumns }) =>
+      [undefined, "r1"].map((lifecycleRevision) => {
+        const current = {
+          sessionId: "ownerless-s1",
+          ...(lifecycleRevision ? { lifecycleRevision } : {}),
+        };
+        return {
+          name: `refuses a requester whose owner now has ${label}${lifecycleRevision ? ", with a revision" : ""}`,
+          expected: { ...current, ownerAbsent: true as const },
+          current: { ...current, ownerColumns },
+          delivered: 0,
+        };
+      }),
+    ),
+  ])("interrupted spawn notice $name", async ({ expected, current, delivered }) => {
+    const { buildContinuationSpawnInterruptedNotice } =
+      await import("../auto-reply/continuation/custody/spawn-interrupted-notice.js");
+    const payload = buildContinuationSpawnInterruptedNotice({
+      sessionKey: "agent:main:main",
+      source: {
+        kind: "record",
+        recordId: "ownerless-record",
+        childRunIds: ["continuation:ownerless-record:1"],
+      },
+      task: "ownerless delegate task",
+      expectedRequesterOccurrence: expected,
+    });
+    const storedEntry = JSON.stringify({
+      ...payload,
+      id: "ownerless-record-notice",
+      enqueuedAt: Date.now(),
+      retryCount: 0,
+    });
+    const entry = JSON.parse(storedEntry);
+    await storeRequester(current);
+    await deliverQueuedSessionDelivery({
+      deps: {} as never,
+      stateDir: testState.stateDir,
+      entry,
+    }).catch(() => undefined);
+    expect(mocks.enqueueSystemEvent).toHaveBeenCalledTimes(delivered);
+  });
+
+  // A PostgreSQL Gateway refuses session store reads on its main thread.
+  it("reads the ownerless requester of an interrupted spawn notice in the session worker", async () => {
+    const { buildContinuationSpawnInterruptedNotice } =
+      await import("../auto-reply/continuation/custody/spawn-interrupted-notice.js");
+    const payload = buildContinuationSpawnInterruptedNotice({
+      sessionKey: "agent:main:main",
+      source: {
+        kind: "record",
+        recordId: "worker-read-record",
+        childRunIds: ["continuation:worker-read-record:1"],
+      },
+      task: "ownerless delegate task",
+      expectedRequesterOccurrence: { sessionId: "ownerless-s1", ownerAbsent: true },
+    });
+    await storeRequester({ sessionId: "ownerless-s1" });
+    mainThreadOwnerRead.calls = 0;
+    mainThreadOwnerRead.refuse = true;
+    try {
+      await deliverQueuedSessionDelivery({
+        deps: {} as never,
+        stateDir: testState.stateDir,
+        entry: {
+          ...payload,
+          id: "worker-read-notice",
+          enqueuedAt: Date.now(),
+          retryCount: 0,
+        },
+      }).catch(() => undefined);
+    } finally {
+      mainThreadOwnerRead.refuse = false;
+    }
+    expect(mainThreadOwnerRead.calls).toBe(0);
+    expect(mocks.enqueueSystemEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { name: "delivers to the unchanged ownerless source", ownerColumns: undefined, delivered: 1 },
+    {
+      name: "refuses an ownerless source that gained an owner",
+      ownerColumns: { type: "human", id: "alice" },
+      delivered: 0,
+    },
+    ...undecodableOwners.map(({ label, ownerColumns }) => ({
+      name: `refuses a source whose owner now has ${label}`,
+      ownerColumns,
+      delivered: 0,
+    })),
+  ])(
+    "post-compaction queue-entry interrupted notice $name",
+    async ({ ownerColumns, delivered }) => {
+      const { enqueueQueueEntryInterruptedNotice } =
+        await import("../auto-reply/reply/post-compaction-delegate-acceptance.js");
+      const { loadPendingSessionDeliveries } =
+        await import("../infra/session-delivery-queue-storage.js");
+      const { captureContinuationQueueContext } =
+        await import("../auto-reply/continuation/queue-context.js");
+      await storeRequester({ sessionId: "ownerless-s1" });
+      await enqueueQueueEntryInterruptedNotice({
+        entry: {
+          id: "pc-entry-ownerless",
+          kind: "postCompactionDelegate",
+          sessionKey: "agent:main:main",
+          sourceSessionId: "ownerless-s1",
+          sourceOwnerAbsent: true,
+          task: "post-compaction ownerless task",
+          createdAt: Date.now(),
+          enqueuedAt: Date.now(),
+          retryCount: 0,
+        },
+      });
+      const pending = await loadPendingSessionDeliveries(captureContinuationQueueContext());
+      const noticeRow = pending.find(
+        (row) =>
+          row.idempotencyKey === "continuation-spawn-interrupted:queue-entry:pc-entry-ownerless",
+      );
+      expect(noticeRow).toBeDefined();
+      expect(mocks.enqueueSystemEvent).toHaveBeenCalledTimes(1);
+      mocks.enqueueSystemEvent.mockClear();
+      await storeRequester({ sessionId: "ownerless-s1", ownerColumns });
+      await deliverQueuedSessionDelivery({
+        deps: {} as never,
+        stateDir: testState.stateDir,
+        entry: noticeRow!,
+      }).catch(() => undefined);
+      expect(mocks.enqueueSystemEvent).toHaveBeenCalledTimes(delivered);
+    },
+  );
+
+  const startOwnerlessNotice = async () => {
+    const { enqueueQueueEntryInterruptedNotice } =
+      await import("../auto-reply/reply/post-compaction-delegate-acceptance.js");
+    return () =>
+      enqueueQueueEntryInterruptedNotice({
+        entry: {
+          id: "pc-entry-race",
+          kind: "postCompactionDelegate",
+          sessionKey: "agent:main:main",
+          sourceSessionId: "ownerless-s1",
+          sourceOwnerAbsent: true,
+          task: "post-compaction ownerless race task",
+          createdAt: Date.now(),
+          enqueuedAt: Date.now(),
+          retryCount: 0,
+        },
+      });
+  };
+  const loadRaceNoticeRow = async () => {
+    const { loadPendingSessionDeliveries } =
+      await import("../infra/session-delivery-queue-storage.js");
+    const { captureContinuationQueueContext } =
+      await import("../auto-reply/continuation/queue-context.js");
+    const pending = await loadPendingSessionDeliveries(captureContinuationQueueContext());
+    return pending.find(
+      (row) => row.idempotencyKey === "continuation-spawn-interrupted:queue-entry:pc-entry-race",
+    );
+  };
+  const changedRequesters: { change: string; current: StoredRequester }[] = [
+    { change: "was replaced", current: { sessionId: "ownerless-s2" } },
+    {
+      change: "gained a revision",
+      current: { sessionId: "ownerless-s1", lifecycleRevision: "r2" },
+    },
+    {
+      change: "gained an owner",
+      current: { sessionId: "ownerless-s1", ownerColumns: { type: "human", id: "alice" } },
+    },
+    ...undecodableOwners.map(({ label, ownerColumns }) => ({
+      change: `has an owner with ${label}`,
+      current: { sessionId: "ownerless-s1", ownerColumns },
+    })),
+  ];
+
+  it.each([{ change: "is missing", current: undefined }, ...changedRequesters])(
+    "queue-entry notice is neither queued nor surfaced when the requester $change before the enqueue",
+    async ({ current }) => {
+      const enqueueNotice = await startOwnerlessNotice();
+      if (current) {
+        await storeRequester(current);
+      }
+      await enqueueNotice();
+      expect(await loadRaceNoticeRow()).toBeUndefined();
+      expect(mocks.enqueueSystemEvent).not.toHaveBeenCalled();
+      expect(mocks.requestContinuationWake).not.toHaveBeenCalled();
+    },
+  );
+
+  it("queue-entry notice stays owed while its requester is unreadable and goes out once it reads", async () => {
+    const enqueueNotice = await startOwnerlessNotice();
+    await storeRequester({ sessionId: "ownerless-s1" });
+    mainThreadOwnerRead.refuse = true;
+    workerOwnerRead.refuse = true;
+    try {
+      await expect(enqueueNotice()).rejects.toMatchObject({
+        name: "SessionDeliveryDeferredError",
+      });
+      expect(await loadRaceNoticeRow()).toBeUndefined();
+      expect(mocks.enqueueSystemEvent).not.toHaveBeenCalled();
+      workerOwnerRead.refuse = false;
+      await enqueueNotice();
+    } finally {
+      mainThreadOwnerRead.refuse = false;
+      workerOwnerRead.refuse = false;
+    }
+    expect(await loadRaceNoticeRow()).toBeDefined();
+    expect(mocks.enqueueSystemEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads an ownerless requester from the notice queue's own state directory", async () => {
+    const { buildContinuationSpawnInterruptedNotice } =
+      await import("../auto-reply/continuation/custody/spawn-interrupted-notice.js");
+    const payload = buildContinuationSpawnInterruptedNotice({
+      sessionKey: "agent:main:main",
+      source: {
+        kind: "record",
+        recordId: "queue-state-record",
+        childRunIds: ["continuation:queue-state-record:1"],
+      },
+      task: "ownerless delegate task",
+      expectedRequesterOccurrence: { sessionId: "ownerless-s1", ownerAbsent: true },
+    });
+    const storedEntry = JSON.stringify({
+      ...payload,
+      id: "queue-state-notice",
+      enqueuedAt: Date.now(),
+      retryCount: 0,
+    });
+    await storeRequester({ sessionId: "ownerless-s1" });
+    workerOwnerRead.stateDir = undefined;
+    vi.stubEnv("OPENCLAW_STATE_DIR", `${testState.stateDir}-ambient`);
+    try {
+      await deliverQueuedSessionDelivery({
+        deps: {} as never,
+        stateDir: testState.stateDir,
+        entry: JSON.parse(storedEntry),
+      }).catch(() => undefined);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(workerOwnerRead.stateDir).toBe(testState.stateDir);
+  });
+
+  const ownerColumnNames = [
+    "owner_actor_type",
+    "owner_actor_id",
+    "owner_assigned_by_type",
+    "owner_assigned_by_id",
+    "owner_assigned_at",
+  ];
+  it.each([
+    { schema: "every owner column and no owner", owner: undefined, dropped: [], ownerAbsent: true },
+    {
+      schema: "no owner columns at all",
+      owner: undefined,
+      dropped: ownerColumnNames,
+      ownerAbsent: true,
+    },
+    {
+      schema: "an owner but an incomplete column group",
+      owner: { type: "human", id: "alice" },
+      dropped: ["owner_assigned_at"],
+      ownerAbsent: false,
+    },
+    {
+      schema: "no owner values and an incomplete column group",
+      owner: undefined,
+      dropped: ["owner_assigned_at"],
+      ownerAbsent: false,
+    },
+  ])("the worker read reports ownerAbsent=$ownerAbsent for $schema", async (row) => {
+    const { readSessionEntryWithOwnerAbsenceInWorker } =
+      await import("../config/sessions/session-entry-read-runtime.js");
+    await storeRequester({ sessionId: "ownerless-s1", ownerColumns: row.owner });
+    const { db } = openOpenClawAgentDatabase({ agentId: "main", env: testState.env });
+    for (const column of row.dropped) {
+      db.exec(`ALTER TABLE session_nodes DROP COLUMN ${column}`);
+    }
+    const read = await readSessionEntryWithOwnerAbsenceInWorker(
+      { sessionKey: "agent:main:main", agentId: "main", readConsistency: "latest" },
+      () => {},
+    );
+    expect(read).toMatchObject({
+      entry: { sessionId: "ownerless-s1" },
+      ownerAbsent: row.ownerAbsent,
+    });
+  });
+
+  it.each([
+    { label: "a decodable identity", ownerColumns: { type: "human", id: "alice" } },
+    ...undecodableOwners,
+  ])(
+    "queue-entry notice is queued but not surfaced when an owner with $label appears between the check and the commit",
+    async ({ ownerColumns }) => {
+      const enqueueNotice = await startOwnerlessNotice();
+      await storeRequester({ sessionId: "ownerless-s1" });
+      const storage = await import("../infra/session-delivery-queue-storage.js");
+      const enqueueWithStatus = storage.enqueueSessionDeliveryWithStatus;
+      const enqueueSpy = vi
+        .spyOn(storage, "enqueueSessionDeliveryWithStatus")
+        .mockImplementationOnce(async (...args) => {
+          setRequesterOwnerColumns(ownerColumns);
+          return await enqueueWithStatus(...args);
+        });
+      try {
+        await enqueueNotice();
+        expect(enqueueSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        enqueueSpy.mockRestore();
+      }
+      // The row keeps the captured occurrence, so its own delivery holds it too.
+      const noticeRow = await loadRaceNoticeRow();
+      expect(noticeRow).toBeDefined();
+      await deliverQueuedSessionDelivery({
+        deps: {} as never,
+        stateDir: testState.stateDir,
+        entry: noticeRow!,
+      }).catch(() => undefined);
+      expect(mocks.enqueueSystemEvent).not.toHaveBeenCalled();
+      expect(mocks.requestContinuationWake).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(changedRequesters)(
+    "queue-entry notice stays queued but is not surfaced when the requester $change after the commit",
+    async ({ current }) => {
+      const enqueueNotice = await startOwnerlessNotice();
+      await storeRequester({ sessionId: "ownerless-s1" });
+      const storage = await import("../infra/session-delivery-queue-storage.js");
+      const enqueueWithStatus = storage.enqueueSessionDeliveryWithStatus;
+      const enqueueSpy = vi
+        .spyOn(storage, "enqueueSessionDeliveryWithStatus")
+        .mockImplementationOnce(async (...args) => {
+          const result = await enqueueWithStatus(...args);
+          await storeRequester(current);
+          return result;
+        });
+      try {
+        await enqueueNotice();
+        expect(enqueueSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        enqueueSpy.mockRestore();
+      }
+      const noticeRow = await loadRaceNoticeRow();
+      expect(noticeRow).toBeDefined();
+      expect(mocks.enqueueSystemEvent).not.toHaveBeenCalled();
+      expect(mocks.requestContinuationWake).not.toHaveBeenCalled();
+      await deliverQueuedSessionDelivery({
+        deps: {} as never,
+        stateDir: testState.stateDir,
+        entry: noticeRow!,
+      }).catch(() => undefined);
+      expect(mocks.enqueueSystemEvent).not.toHaveBeenCalled();
+    },
+  );
 
   it("preserves distinct durable identities for identical recovered system events", async () => {
     const createEntry = (id: string) =>

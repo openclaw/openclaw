@@ -319,6 +319,7 @@ export function buildPostCompactionDelegateDeliveryPayload(params: {
   sessionKey: string;
   sourceSessionId?: string;
   sourceLifecycleRevision?: string;
+  sourceOwnerAbsent?: true;
   delegate: SessionPostCompactionDelegate;
   sequence: number;
   compactionCount?: number;
@@ -333,6 +334,7 @@ export function buildPostCompactionDelegateDeliveryPayload(params: {
     ...(params.sourceLifecycleRevision
       ? { sourceLifecycleRevision: params.sourceLifecycleRevision }
       : {}),
+    ...(params.sourceOwnerAbsent ? { sourceOwnerAbsent: true as const } : {}),
     task: params.delegate.task,
     createdAt: params.delegate.createdAt,
     firstArmedAt: params.delegate.firstArmedAt ?? params.delegate.createdAt,
@@ -452,6 +454,7 @@ export async function enqueuePostCompactionDelegateDelivery(
     sessionKey: string;
     sourceSessionId?: string;
     sourceLifecycleRevision?: string;
+    sourceOwnerAbsent?: true;
     delegate: SessionPostCompactionDelegate;
     sequence: number;
     compactionCount?: number;

@@ -27,6 +27,14 @@ vi.mock("../../config/sessions/session-accessor.js", async (importOriginal) => (
   loadSessionEntry: ({ sessionKey }: { sessionKey: string }) => loadOwnerSession(sessionKey),
 }));
 
+vi.mock("../../config/sessions/session-entry-read-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../config/sessions/session-entry-read-runtime.js")>()),
+  readSessionEntryWithOwnerAbsenceInWorker: async ({ sessionKey }: { sessionKey: string }) => {
+    const entry: Record<string, unknown> | undefined = loadOwnerSession(sessionKey);
+    return { entry, ownerAbsent: entry !== undefined && !entry.owner };
+  },
+}));
+
 vi.mock("../../logging/subsystem.js", async (importOriginal) => {
   const noop = (): void => {};
   const logger = {

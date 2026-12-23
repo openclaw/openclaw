@@ -55,6 +55,13 @@ import {
   resolveQueuedDelegateCounts,
   updateDelegateRecord,
 } from "./delegate-flow-store.js";
+import { captureContinuationQueueContext } from "./queue-context.js";
+import {
+  captureRequesterOccurrence,
+  loadRequesterSessionEntryInWorker,
+  matchesRequesterOccurrence,
+} from "./requester-occurrence.js";
+import type { RequesterOccurrence } from "./requester-occurrence.types.js";
 import type { ChainState, PendingContinuationDelegate } from "./types.js";
 
 export { resolveQueuedDelegateCounts };
@@ -346,7 +353,12 @@ export async function consumePendingDelegates(
   sessionKey: string,
   options: QueuedDelegateCutoff & {
     ignoreDelay?: boolean;
-    requesterOccurrence?: { sessionId: string; lifecycleRevision: string };
+    requesterOccurrence?: RequesterOccurrence;
+    ownerAgentId?: string;
+    /** The session that asked; a different current occupant is not captured. */
+    requesterSessionId?: string;
+    /** Called when the requester could not be read and nothing was claimed. */
+    onRequesterUnreadable?: () => void;
   } = {},
 ): Promise<PendingContinuationDelegate[]> {
   const delegates: PendingContinuationDelegate[] = [];
@@ -356,25 +368,35 @@ export async function consumePendingDelegates(
     return delegates;
   }
   let requesterOccurrence = options.requesterOccurrence;
-  if (!requesterOccurrence) {
-    try {
-      const storePath = resolveSessionStorePathCore(getRuntimeConfig().session?.store, {
-        agentId: parseAgentSessionKey(sessionKey)?.agentId,
-      });
-      const currentEntry = loadSessionEntry({
-        hydrateSkillPromptRefs: false,
-        readConsistency: "latest",
-        sessionKey,
-        storePath,
-      });
-      if (currentEntry?.sessionId && currentEntry?.lifecycleRevision) {
-        requesterOccurrence = {
-          sessionId: currentEntry.sessionId,
-          lifecycleRevision: currentEntry.lifecycleRevision,
-        };
+  try {
+    const queueContext = captureContinuationQueueContext();
+    const currentEntry = await loadRequesterSessionEntryInWorker(
+      sessionKey,
+      options.ownerAgentId,
+      () => queueContext.admission.assertCurrent(),
+    );
+    if (requesterOccurrence) {
+      // The caller's snapshot carries no owner fact; add it only while that session is still current.
+      if (
+        matchesRequesterOccurrence(currentEntry, requesterOccurrence) &&
+        captureRequesterOccurrence(currentEntry)?.ownerAbsent
+      ) {
+        requesterOccurrence = { ...requesterOccurrence, ownerAbsent: true };
       }
-    } catch {
-      // Best-effort authoritative capture; if unavailable, claim remains unproven and held at recovery.
+    } else if (
+      !options.requesterSessionId ||
+      options.requesterSessionId === currentEntry?.sessionId
+    ) {
+      requesterOccurrence = captureRequesterOccurrence(currentEntry);
+    }
+  } catch (error) {
+    // Claiming with no occurrence would leave an interrupted spawn unprovable, so stay queued.
+    if (!options.requesterOccurrence) {
+      log.warn(
+        `[continuation:delegate-claim-held] requester unreadable session=${sessionKey} error=${String(error)}`,
+      );
+      options.onRequesterUnreadable?.();
+      return delegates;
     }
   }
   for (const record of queuedRecords) {

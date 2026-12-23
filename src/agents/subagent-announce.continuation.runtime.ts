@@ -453,8 +453,14 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
     });
   }
 
+  let toolClaimHeld = false;
   const toolDelegates = isChain
-    ? await consumePendingDelegates(params.childSessionKey, ownQueue)
+    ? await consumePendingDelegates(params.childSessionKey, {
+        ...ownQueue,
+        onRequesterUnreadable: () => {
+          toolClaimHeld = true;
+        },
+      })
     : [];
   if (!isChain) {
     // Only due rows are claimed here. A delegate not yet due keeps the hedge the
@@ -937,7 +943,8 @@ async function coordinateSubagentContinuationInOwnedWork(params: {
       });
     }
   }
-  if (deferInitialDrain && !postBracketDrainArmed && !bracketDrainArmed) {
+  // A held claim left its rows queued with no timer: drain them even when a bracket is armed.
+  if (!postBracketDrainArmed && (toolClaimHeld || (deferInitialDrain && !bracketDrainArmed))) {
     const state = await accounting.buildChildContinuationSpawnState(
       (parseContinuationChainHop(params.task) ?? 0) + (bracketReserved ? 1 : 0),
     );

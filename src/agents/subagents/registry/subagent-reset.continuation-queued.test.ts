@@ -433,6 +433,7 @@ it("an owed interrupted notice from a pre-reset occurrence is never delivered to
   expect(claimed?.claimedRequesterOccurrence).toEqual({
     sessionId: "parent",
     lifecycleRevision: "r1-before-reset",
+    ownerAbsent: true,
   });
   const current = (await readRecord(delegate.recordId))!;
   // Simulate crash between terminalization (failed + terminalNoticePending) and notice settlement.
@@ -563,6 +564,7 @@ it("a queued interrupted notice bound to r1 is refused on restart replay after r
   expect(claimed?.claimedRequesterOccurrence).toEqual({
     sessionId: "parent-r1",
     lifecycleRevision: "r1-orig",
+    ownerAbsent: true,
   });
   const current = (await readRecord(delegate.recordId))!;
   const updated = await updateContinuationRecords(
@@ -671,6 +673,7 @@ it("requeueing a pre-dispatch initialize failure clears stale claim occurrence s
   expect(firstClaim?.claimedRequesterOccurrence).toEqual({
     sessionId: "parent",
     lifecycleRevision: "r1-attempt-1",
+    ownerAbsent: true,
   });
 
   const requeued = await requeuePendingDelegate(
@@ -686,6 +689,7 @@ it("requeueing a pre-dispatch initialize failure clears stale claim occurrence s
   expect(secondClaim?.claimedRequesterOccurrence).toEqual({
     sessionId: "parent",
     lifecycleRevision: "r2-attempt-2",
+    ownerAbsent: true,
   });
 });
 

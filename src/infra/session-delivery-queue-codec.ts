@@ -115,7 +115,8 @@ type QueuedSessionDeliveryGenericPayload =
       recipientAuthority?: SessionRecipientAuthority;
       expectedRequesterOccurrence?: {
         sessionId: string;
-        lifecycleRevision: string;
+        lifecycleRevision?: string;
+        ownerAbsent?: true;
       };
       deliveryContext?: SessionDeliveryContext;
       idempotencyKey?: string;
@@ -166,6 +167,7 @@ type QueuedPostCompactionDelegatePayload = {
   sessionKey: string;
   sourceSessionId?: string;
   sourceLifecycleRevision?: string;
+  sourceOwnerAbsent?: true;
   task: string;
   createdAt: number;
   firstArmedAt?: number;
@@ -341,7 +343,8 @@ const QueuedPlainSystemEventSchema = z
     expectedRequesterOccurrence: z
       .object({
         sessionId: z.string().min(1),
-        lifecycleRevision: z.string().min(1),
+        lifecycleRevision: z.string().min(1).optional(),
+        ownerAbsent: z.literal(true).optional(),
       })
       .strict()
       .optional(),
@@ -462,6 +465,7 @@ const QueuedPostCompactionDelegateSchema = z
     sessionKey: z.string().trim().min(1),
     sourceSessionId: z.string().trim().min(1).optional(),
     sourceLifecycleRevision: z.string().trim().min(1).optional(),
+    sourceOwnerAbsent: z.literal(true).optional(),
     task: z.string().trim().min(1).max(4096),
     createdAt: z.number(),
     firstArmedAt: z.number().optional(),

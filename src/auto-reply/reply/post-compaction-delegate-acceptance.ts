@@ -8,7 +8,9 @@ import { generateChainId } from "../../infra/secure-random.js";
 import {
   enqueueSessionDeliveryWithStatus,
   SessionDeliveryDeadLetteredError,
+  SessionDeliveryDeferredError,
 } from "../../infra/session-delivery-queue-storage.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
   formatContinuationChildRunId,
   parseContinuationChildRunId,
@@ -18,6 +20,11 @@ import { surfaceDurableContinuationNotice } from "../continuation/continuation-n
 import { buildContinuationSpawnInterruptedNotice } from "../continuation/custody/spawn-interrupted-notice.js";
 import type { DelegateAdmissionEvidence } from "../continuation/delegate-dispatch-accepted-children.js";
 import { captureContinuationQueueContext } from "../continuation/queue-context.js";
+import {
+  loadRequesterSessionEntryInWorker,
+  matchesRequesterOccurrence,
+} from "../continuation/requester-occurrence.js";
+import type { RequesterOccurrence } from "../continuation/requester-occurrence.types.js";
 import { withContinuationOwner } from "../continuation/system-event-ownership.js";
 import type { ChainState } from "../continuation/types.js";
 import type {
@@ -26,32 +33,76 @@ import type {
 } from "./post-compaction-delegate-delivery.types.js";
 import { assertPostCompactionSourceLifecycle } from "./post-compaction-source-lifecycle.js";
 
+const log = createSubsystemLogger("continuation/delegate-interrupted");
+
 export async function enqueueQueueEntryInterruptedNotice(params: {
   entry: QueuedPostCompactionDelegateDelivery;
   queueContext?: OpenClawStateWorkerContext;
 }): Promise<void> {
-  const expectedRequesterOccurrence =
-    params.entry.sourceSessionId && params.entry.sourceLifecycleRevision
-      ? {
-          sessionId: params.entry.sourceSessionId,
-          lifecycleRevision: params.entry.sourceLifecycleRevision,
-        }
-      : undefined;
-  if (!expectedRequesterOccurrence) {
+  const { sourceSessionId, sourceLifecycleRevision, sourceOwnerAbsent } = params.entry;
+  if (!sourceSessionId || (!sourceLifecycleRevision && !sourceOwnerAbsent)) {
+    log.warn(
+      `[continuation:delegate-spawn-interrupted-notice-held] entry=${params.entry.id} session=${params.entry.sessionKey} holding interrupted notice because no requester occurrence was captured`,
+    );
+    return;
+  }
+  const occurrence: RequesterOccurrence = {
+    sessionId: sourceSessionId,
+    ...(sourceLifecycleRevision ? { lifecycleRevision: sourceLifecycleRevision } : {}),
+    ...(sourceOwnerAbsent ? { ownerAbsent: true as const } : {}),
+  };
+  const queueContext = params.queueContext ?? captureContinuationQueueContext();
+  const occurrenceMatches = async (): Promise<boolean> =>
+    matchesRequesterOccurrence(
+      await loadRequesterSessionEntryInWorker(
+        params.entry.sessionKey,
+        undefined,
+        () => queueContext.admission.assertCurrent(),
+        { ...process.env, ...queueContext.environment },
+      ),
+      occurrence,
+    );
+  const warnHeld = () =>
+    log.warn(
+      `[continuation:delegate-spawn-interrupted-notice-held] entry=${params.entry.id} session=${params.entry.sessionKey} holding interrupted notice because requester occurrence changed`,
+    );
+  let current: boolean;
+  try {
+    current = await occurrenceMatches();
+  } catch (error) {
+    // Unavailable evidence is not a changed owner: the entry stays pending for the next drain.
+    throw new SessionDeliveryDeferredError(
+      `requester occurrence is unreadable for entry ${params.entry.id}: ${String(error)}`,
+    );
+  }
+  if (!current) {
+    warnHeld();
     return;
   }
   const notice = buildContinuationSpawnInterruptedNotice({
     sessionKey: params.entry.sessionKey,
     source: { kind: "queue-entry", entryId: params.entry.id },
     task: params.entry.task,
-    expectedRequesterOccurrence,
+    expectedRequesterOccurrence: occurrence,
   });
   // Insert-if-absent under the entry-derived key: a redelivery after a crash
   // between this insert and the entry's settlement resolves to the same row.
-  const enqueued = await enqueueSessionDeliveryWithStatus(
-    notice,
-    params.queueContext ?? captureContinuationQueueContext(),
-  );
+  // The session row lives in the agent database, so it can change between the read above and
+  // this commit. The notice carries its occurrence: the recheck below and durable delivery
+  // both hold it then.
+  const enqueued = await enqueueSessionDeliveryWithStatus(notice, queueContext);
+  try {
+    if (!(await occurrenceMatches())) {
+      warnHeld();
+      return;
+    }
+  } catch (error) {
+    // The notice is durable by now; only the immediate surface is skipped.
+    log.warn(
+      `[continuation:delegate-spawn-interrupted-notice-held] entry=${params.entry.id} session=${params.entry.sessionKey} requester occurrence is unreadable; leaving the notice to durable delivery: ${String(error)}`,
+    );
+    return;
+  }
   if (notice.kind === "systemEvent" && enqueued.status !== "unknown") {
     await surfaceDurableContinuationNotice({
       entryId: enqueued.id,

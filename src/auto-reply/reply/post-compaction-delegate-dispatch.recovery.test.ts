@@ -16,7 +16,8 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
 import * as sessionAccessorModule from "../../config/sessions/session-accessor.js";
 import * as sessionStoreModule from "../../config/sessions/store-writer-state.js";
 import type { SessionEntry, SessionPostCompactionDelegate } from "../../config/sessions/types.js";
@@ -26,6 +27,7 @@ import {
   loadPendingSessionDelivery,
   markSessionDeliveryAttemptStarted,
   SessionDeliveryDeadLetteredError,
+  SessionDeliveryDeferredError,
   SessionDeliverySafeRetryError,
 } from "../../infra/session-delivery-queue-storage.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
@@ -78,6 +80,14 @@ const mockRegistryState = vi.hoisted(() => ({
   /** Requester of a C-era row under a derived child session key (default: the owner). */
   legacyRequesterByChild: new Map<string, string>(),
 }));
+
+beforeEach(() => {
+  setRuntimeConfigSnapshot({});
+});
+
+afterEach(() => {
+  clearRuntimeConfigSnapshot();
+});
 
 vi.mock("../../agents/subagents/registry/subagent-registry-read.js", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -808,6 +818,31 @@ describe("post-compaction queue drain admission (RFC §5.4.4)", () => {
       expect(harness.enqueueInterruptedNotice).toHaveBeenCalledWith({ entry });
       expect(harness.markPendingDelegateSpawnAccepted).not.toHaveBeenCalled();
       expect(harness.reserveAcceptedPostCompactionChainHop).not.toHaveBeenCalled();
+    });
+  });
+
+  it("keeps a started attempt's entry while its notice's requester is unreadable, then settles it once", async () => {
+    await withSeededStore(async (storePath) => {
+      const harness = createDeliveryDeps({ storePath });
+      harness.enqueueInterruptedNotice.mockRejectedValueOnce(
+        new SessionDeliveryDeferredError("requester occurrence is unreadable"),
+      );
+      const entry = createQueuedEntry({
+        sourceFlowId: "pc-flow-unreadable",
+        sourceExpectedRevision: 2,
+        deliveryStartedAt: DELIVERY_NOW_MS - 1_000,
+        retryCount: 1,
+      });
+
+      await expect(
+        deliverQueuedPostCompactionDelegate({ entry }, harness.deps),
+      ).rejects.toBeInstanceOf(SessionDeliveryDeferredError);
+      await expect(
+        deliverQueuedPostCompactionDelegate({ entry }, harness.deps),
+      ).rejects.toBeInstanceOf(SessionDeliveryDeadLetteredError);
+
+      expect(harness.enqueueInterruptedNotice).toHaveBeenCalledTimes(2);
+      expect(harness.spawnSubagentDirect).not.toHaveBeenCalled();
     });
   });
 

@@ -253,6 +253,7 @@ export async function releaseStagedPostCompactionDelegateToQueue(params: {
   delegate: SessionPostCompactionDelegate;
   sourceSessionId?: string;
   sourceLifecycleRevision?: string;
+  sourceOwnerAbsent?: true;
   sequence: number;
   compactionCount?: number;
   deliveryContext?: SessionDeliveryContext;
@@ -277,6 +278,7 @@ export async function releaseStagedPostCompactionDelegateToQueue(params: {
       ...(params.sourceLifecycleRevision
         ? { sourceLifecycleRevision: params.sourceLifecycleRevision }
         : {}),
+      ...(params.sourceOwnerAbsent ? { sourceOwnerAbsent: true } : {}),
       delegate,
       sequence: params.sequence,
       compactionCount: params.compactionCount,

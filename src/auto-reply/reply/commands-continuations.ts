@@ -1,6 +1,7 @@
 // Continuation (karmaterminal): /continuations lists the session's live continuation elections and
 // cancels the ones the owner names: the explicit "stop the search" that /new and /reset never
 // perform implicitly.
+import type { RequesterOccurrenceEntry } from "../continuation/requester-occurrence.types.js";
 import { commandReply, defineAuthorizedTextCommand, matchCommandPrefix } from "./command-gates.js";
 import { resolveCommandSourceSessionKey } from "./command-source-session-key.js";
 import type { CommandHandler } from "./commands-types.js";
@@ -35,8 +36,12 @@ async function listLiveElections(
     { subagentRuns },
     { getRuntimeConfig },
     { resolveSessionStorePathCore },
-    { loadSessionEntry },
-    { isSameSessionOccurrence },
+    {
+      matchesRequesterOccurrence,
+      readRequesterOccurrenceEntryInWorker,
+      resolveClaimedRequesterOccurrence,
+    },
+    { captureContinuationQueueContext },
   ] = await Promise.all([
     import("../continuation/custody/custody-store.js"),
     import("../continuation/delegate-flow-store.js"),
@@ -47,24 +52,16 @@ async function listLiveElections(
     import("../../agents/subagents/registry/subagent-registry-memory.js"),
     import("../../config/config.js"),
     import("../../config/sessions/paths.js"),
-    import("../../config/sessions/session-accessor.js"),
-    import("../../config/sessions/session-archive-undo.js"),
+    import("../continuation/requester-occurrence.js"),
+    import("../continuation/queue-context.js"),
   ]);
-  let currentOwnerEntry: { sessionId: string; lifecycleRevision?: string } | undefined;
+  let currentOwnerEntry: RequesterOccurrenceEntry | undefined;
   try {
     const storePath = resolveSessionStorePathCore(getRuntimeConfig().session?.store, { agentId });
-    const loaded = loadSessionEntry({
-      hydrateSkillPromptRefs: false,
-      readConsistency: "latest",
-      sessionKey,
-      storePath,
-    });
-    if (loaded?.sessionId) {
-      currentOwnerEntry = {
-        sessionId: loaded.sessionId,
-        ...(loaded.lifecycleRevision ? { lifecycleRevision: loaded.lifecycleRevision } : {}),
-      };
-    }
+    const queueContext = captureContinuationQueueContext();
+    currentOwnerEntry = await readRequesterOccurrenceEntryInWorker({ sessionKey, storePath }, () =>
+      queueContext.admission.assertCurrent(),
+    );
   } catch {
     currentOwnerEntry = undefined;
   }
@@ -80,11 +77,7 @@ async function listLiveElections(
         continue;
       }
       const state = decodeDelegateState(record);
-      const planned = state?.persistedChainState?.expectedRequesterOccurrence;
-      const occurrence =
-        planned?.sessionId && planned?.lifecycleRevision
-          ? { sessionId: planned.sessionId, lifecycleRevision: planned.lifecycleRevision }
-          : state?.claimedRequesterOccurrence;
+      const occurrence = resolveClaimedRequesterOccurrence(state);
       if (!occurrence) {
         heldClaims.push({ record, reason: "held: requester incarnation unproven" });
         continue;
@@ -93,7 +86,7 @@ async function listLiveElections(
         heldClaims.push({ record, reason: "held: current session occurrence unreadable" });
         continue;
       }
-      if (!isSameSessionOccurrence(currentOwnerEntry, occurrence)) {
+      if (!matchesRequesterOccurrence(currentOwnerEntry, occurrence)) {
         heldClaims.push({ record, reason: "held: requester incarnation replaced" });
         continue;
       }
@@ -113,15 +106,11 @@ async function listLiveElections(
   );
   for (const record of owedFailed) {
     const state = decodeDelegateState(record);
-    const planned = state?.persistedChainState?.expectedRequesterOccurrence;
-    const occurrence =
-      planned?.sessionId && planned?.lifecycleRevision
-        ? { sessionId: planned.sessionId, lifecycleRevision: planned.lifecycleRevision }
-        : state?.claimedRequesterOccurrence;
+    const occurrence = resolveClaimedRequesterOccurrence(state);
     if (
       !occurrence ||
       !currentOwnerEntry ||
-      !isSameSessionOccurrence(currentOwnerEntry, occurrence)
+      !matchesRequesterOccurrence(currentOwnerEntry, occurrence)
     ) {
       heldClaims.push({
         record,
