@@ -2244,6 +2244,7 @@ src/shared/run-failure-notice.ts
 src/shared/sandbox-workspace-paths.ts
 src/shared/search-case.ts
 src/shared/settle-within.ts
+src/shared/shell-quote.ts
 src/shared/store-writer-acquisitions.ts
 src/shared/store-writer-queue.ts
 src/shared/subagent-completion.ts
