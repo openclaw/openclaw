@@ -381,7 +381,7 @@ export function projectChatTranscript(
   } satisfies StreamGroupOptions;
   const hideAttachedContext = [
     props.sessionKey,
-    props.selectedSession?.forkSource?.sessionKey,
+    (props.transcriptMetadata ?? props.selectedSession)?.forkSource?.sessionKey,
   ].some((key) => key !== undefined && isChatHomeSession(key, props.mainKey));
   const renderGroupOptions = (item: MessageGroup) => {
     const continuation = continuations.get(item.key);

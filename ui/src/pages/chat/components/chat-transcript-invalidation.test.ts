@@ -32,6 +32,7 @@ import {
 } from "../chat-thread.ts";
 import { createTestTranscript } from "../chat-view.test-helpers.ts";
 import { saveChatSessionScrollPosition } from "../scroll.ts";
+import { projectChatTranscriptMetadata } from "../session-message-cache.ts";
 import { settleChatMount } from "../test-helpers/chat-mount-frames.ts";
 import {
   render,
@@ -112,14 +113,21 @@ describe("chat transcript invalidation", () => {
       },
     ]);
     props.mainKey = "home";
+    const session = selectedSession(
+      props,
+      source ? { forkSource: { sessionKey: source, sessionId: "source" } } : {},
+    );
+    props.transcriptMetadata = projectChatTranscriptMetadata(session);
     const { container, rerender } = threadFixture(props);
-    rerender();
-    props.selectedSession = selectedSession(props, {
-      ...(source ? { forkSource: { sessionKey: source, sessionId: "source" } } : {}),
-    });
-    rerender();
-    expect(container.textContent).toContain("What is left here?");
-    expect(container.querySelectorAll(".chat-context-attachment")).toHaveLength(count);
+    const expectLabels = () => {
+      rerender();
+      expect(container.textContent).toContain("What is left here?");
+      expect(container.querySelectorAll(".chat-context-attachment")).toHaveLength(count);
+    };
+    expectLabels();
+    props.transcriptMetadata = undefined;
+    props.selectedSession = session;
+    expectLabels();
   });
 
   it.each(["ready", "delayed"])(
