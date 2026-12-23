@@ -676,12 +676,88 @@ describe("Telegram transcript-backed answer recovery through HTTP", () => {
     expect(http.texts().filter(Boolean)).toEqual(["Two files.", "Done."]);
   });
 
-  it("sends a failed file again when a final without text adds buttons to it", async () => {
-    let calls = 0;
-    const { cfg, dispatch, files, notices, rejectedCount } = await rejectedFilesCase(
-      "failed-file-with-buttons",
-      (name) => name === "B.txt" && ++calls <= 2,
-    );
+  it.each([
+    { name: "every file arrived", rejections: 0, tried: "ABC", uploads: "ABC" },
+    {
+      name: "a rejected file arrived on its second try",
+      rejections: 1,
+      tried: "ABCB",
+      uploads: "ACB",
+    },
+    { name: "a file stayed rejected", rejections: 99, tried: "ABCB", uploads: "AC" },
+  ])(
+    "sends the buttons of a final without text and no file again when $name",
+    async ({ rejections, tried: expectedTries, uploads: expectedUploads }) => {
+      let tried = "";
+      let rejected = 0;
+      const { cfg, dispatch, files, notices } = await rejectedFilesCase(
+        "buttons-after-files",
+        (name) => {
+          tried += name[0];
+          return name === "B.txt" && ++rejected <= rejections;
+        },
+      );
+      await dispatch(async () => undefined, {
+        cfg,
+        allowErrors: true,
+        telegramCfg: { richMessages: true },
+        producer: async ({ dispatcher }) => {
+          dispatcher.sendBlockReply({ text: "Three files.", mediaUrls: files });
+          await dispatcher.waitForIdle();
+          dispatcher.sendFinalReply({
+            mediaUrls: files,
+            presentation: {
+              blocks: [
+                {
+                  type: "buttons",
+                  buttons: [{ label: "Retry", url: "https://example.com/retry" }],
+                },
+              ],
+            },
+          });
+          return { queuedFinal: true, counts: dispatcher.getQueuedCounts() };
+        },
+      });
+      const withButtons = acceptedCalls.filter((call) =>
+        JSON.stringify(call.fields).includes("https://example.com/retry"),
+      );
+      expect(withButtons).toHaveLength(1);
+      expect(JSON.stringify(withButtons[0]!.fields)).toContain("Choose an option.");
+      expect(tried).toBe(expectedTries);
+      expect((await uploadTexts()).map((text) => text.trim()).join("")).toBe(expectedUploads);
+      expect(notices()).toHaveLength(rejections === 99 ? 1 : 0);
+    },
+  );
+
+  it.each([
+    {
+      name: "table",
+      content: {
+        presentation: {
+          blocks: [
+            {
+              type: "table" as const,
+              caption: "Servers",
+              headers: ["Name", "State"],
+              rows: [["alpha", "healthy"]],
+            },
+          ],
+        },
+      },
+      arrived: "healthy",
+    },
+    {
+      name: "reaction",
+      content: { channelData: { telegram: { reaction: { emoji: "👍", replyToId: "77" } } } },
+      arrived: "👍",
+    },
+    {
+      name: "interactive text",
+      content: { interactive: { blocks: [{ type: "text" as const, text: "Ready" }] } },
+      arrived: "Ready",
+    },
+  ])("sends a final $name without repeating its files", async ({ content, arrived }) => {
+    const { cfg, dispatch, files } = await rejectedFilesCase("content-after-files", () => false);
     await dispatch(async () => undefined, {
       cfg,
       allowErrors: true,
@@ -689,27 +765,50 @@ describe("Telegram transcript-backed answer recovery through HTTP", () => {
       producer: async ({ dispatcher }) => {
         dispatcher.sendBlockReply({ text: "Three files.", mediaUrls: files });
         await dispatcher.waitForIdle();
-        dispatcher.sendFinalReply({
-          mediaUrls: [files[1]!],
-          presentation: {
-            blocks: [
-              {
-                type: "buttons",
-                buttons: [{ label: "Retry", url: "https://example.com/retry" }],
-              },
-            ],
-          },
-        });
+        dispatcher.sendFinalReply({ mediaUrls: files, ...content });
         return { queuedFinal: true, counts: dispatcher.getQueuedCounts() };
       },
     });
     expect(
-      acceptedCalls.filter((call) => JSON.stringify(call.fields).includes("Retry")),
+      acceptedCalls.filter((call) => JSON.stringify(call.fields).includes(arrived)),
     ).toHaveLength(1);
-    expect(rejectedCount()).toBe(2);
-    expect(await uploadTexts()).toEqual(["A\n", "C\n", "B\n"]);
-    expect(notices()).toHaveLength(1);
+    expect((await uploadTexts()).map((text) => text.trim()).join("")).toBe("ABC");
   });
+
+  it.each([false, true])(
+    "sends a final text with buttons once without its files when richMessages is %s",
+    async (richMessages) => {
+      const { cfg, dispatch, files } = await rejectedFilesCase("text-after-files", () => false);
+      await dispatch(async () => undefined, {
+        cfg,
+        allowErrors: true,
+        telegramCfg: { richMessages },
+        producer: async ({ dispatcher }) => {
+          dispatcher.sendBlockReply({ text: "Three files.", mediaUrls: files });
+          await dispatcher.waitForIdle();
+          dispatcher.sendFinalReply({
+            text: "Pick one.",
+            mediaUrls: files,
+            presentation: {
+              blocks: [
+                {
+                  type: "buttons",
+                  buttons: [{ label: "Retry", url: "https://example.com/retry" }],
+                },
+              ],
+            },
+          });
+          return { queuedFinal: true, counts: dispatcher.getQueuedCounts() };
+        },
+      });
+      const sent = acceptedCalls.map((call) => JSON.stringify(call.fields));
+      const withText = sent.filter((fields) => fields.includes("Pick one."));
+      expect(withText).toHaveLength(1);
+      expect(withText[0]).toContain("https://example.com/retry");
+      expect(sent.join("\n")).not.toContain("Choose an option.");
+      expect((await uploadTexts()).map((text) => text.trim()).join("")).toBe("ABC");
+    },
+  );
 
   it("sends the text once when a blocked voice message comes before a file", async () => {
     const { cfg, dispatch, files, workspace } = await rejectedFilesCase(

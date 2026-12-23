@@ -63,6 +63,7 @@ suite.define(() => {
       await page.getByRole("button", { name: "Open card", exact: true }).click();
       const chip = composer.locator(".chat-attachment-thumb", { hasText: card.title });
       await chip.waitFor();
+      expect(await textarea.evaluate((element) => document.activeElement === element)).toBe(true);
       expect(await dock.getByText("Working on:").count()).toBe(0);
       expect(await chip.locator(".chat-attachment-preview-icon svg").count()).toBe(1);
       const frame = await takeControlUiScreenshotFrame(page, composer, [chip], {
