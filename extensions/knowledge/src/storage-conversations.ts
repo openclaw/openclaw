@@ -357,9 +357,9 @@ export class StorageConversations extends StorageIngestion {
     if (
       published &&
       cursor &&
-      (cursor.through !== input.through ||
-        cursor.requestId !== requestId ||
-        cursor.listedAt === listedAt)
+      (cursor.through > input.through ||
+        (cursor.through === input.through &&
+          (cursor.requestId !== requestId || cursor.listedAt === listedAt)))
     ) {
       return published;
     }

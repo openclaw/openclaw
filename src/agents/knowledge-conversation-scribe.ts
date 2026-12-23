@@ -25,7 +25,7 @@ export class ConversationScribeWork {
     start: number;
   };
   private more = true;
-  private observedList = false;
+  explicitPages = false;
   private lastHint?: string;
   private stalls = 0;
   failure?: string;
@@ -89,7 +89,7 @@ export class ConversationScribeWork {
       return;
     }
     if (name === "sessions_list" && !error && Array.isArray(data.sessions)) {
-      this.observedList = true;
+      this.explicitPages = false;
       this.more = data.hasMore === true;
       for (const value of data.sessions) {
         const row = asOptionalRecord(value);
@@ -341,7 +341,7 @@ export class ConversationScribeWork {
   }
 
   get trackingBatch() {
-    return this.batch > 0 && this.observedList;
+    return this.batch > 0 && !this.explicitPages;
   }
 
   checkReply(finalText: string) {
