@@ -194,7 +194,7 @@ function argvFromCommand(
       return null;
     }
     executable = value.value;
-  } else if (node.type === "declaration_command") {
+  } else if (node.type === "declaration_command" || node.type === "unset_command") {
     executable = node.text.trimStart().match(/^\S+/)?.[0] ?? "";
   } else {
     const trimmed = node.text.trimStart();
@@ -211,7 +211,8 @@ function argvFromCommand(
       appendTestCommandArguments(child, parsed, state);
     } else if (
       COMMAND_ARGUMENT_NODE_TYPES.has(child.type) ||
-      (node.type === "declaration_command" && child.type === "variable_assignment")
+      (node.type === "declaration_command" && child.type === "variable_assignment") ||
+      (node.type === "unset_command" && child.type === "variable_name")
     ) {
       appendCommandArgument(child, parsed, state);
     }
@@ -265,7 +266,10 @@ function hasAmbiguousTokenSeparator(node: TreeSitterNode, source: string): boole
 
 function isCommandLikeNode(node: TreeSitterNode): boolean {
   return (
-    node.type === "command" || node.type === "declaration_command" || node.type === "test_command"
+    node.type === "command" ||
+    node.type === "declaration_command" ||
+    node.type === "unset_command" ||
+    node.type === "test_command"
   );
 }
 
