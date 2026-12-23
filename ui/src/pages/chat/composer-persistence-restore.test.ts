@@ -600,7 +600,7 @@ it("restores updates replays and clears a Matrix draft without changing its stor
   expect(vi.mocked(write).mock.calls.every(([scope]) => scope.scopeKey === scopeKey)).toBe(true);
 });
 
-it("restores an explicit public destination while the current private selection is unverified", async () => {
+it("rejects another public destination without changing the unverified private selection", async () => {
   draftRead().mockResolvedValue(missing);
   const client = {
     recoveryScope: "test-owner",
@@ -629,8 +629,8 @@ it("restores an explicit public destination while the current private selection 
   };
   sessionStorage.setItem(tabKey, JSON.stringify(store));
   const before = sessionStorage.getItem(tabKey);
-  expect(persistence.restore({ sessionKey: publicKey })).toBe(true);
-  expect(state.chatMessage).toBe("public saved draft");
+  expect(persistence.restore({ sessionKey: publicKey })).toBe(false);
+  expect(state.chatMessage).toBe("private memory");
   expect(sessionStorage.getItem(tabKey)).toBe(before);
 });
 
@@ -662,4 +662,36 @@ it("defers an explicit private destination while the public selection is unverif
   const stored = sessionStorage.getItem(tabKey);
   expect(persistence.restore({ sessionKey: privateKey })).toBe(false);
   expect(sessionStorage.getItem(tabKey)).toBe(stored);
+});
+
+it("rejects a restore for another session without overwriting the selected draft", async () => {
+  draftRead().mockResolvedValue(missing);
+  const source = "agent:main:restore-source";
+  const destination = "agent:main:restore-destination";
+  const goalMode: ChatGoalDraftMode = { action: "start", sessionId: "destination-goal" };
+  const state = createState({ sessionKey: source, chatMessage: "source draft" });
+  expect(persist(state)).toBe(true);
+  expect(persist(state, destination, { draft: "destination draft", goalMode })).toBe(true);
+  const persistence = persistenceFor(state);
+  await persistence.restoring;
+  state.chatMessage = "source pending edit";
+  persistence.schedule();
+  const restored = persistence.restore({ sessionKey: destination });
+  persistence.persistNow();
+  await settleStorage();
+  expect(load(state, source).snapshot?.draft).toBe("source pending edit");
+  expect(load(state, source).snapshot?.goalMode ?? null).toBeNull();
+  expect(load(state, destination).snapshot).toMatchObject({
+    draft: "destination draft",
+    goalMode,
+  });
+  expect(restored).toBe(false);
+  expect(state.chatMessage).toBe("source pending edit");
+  state.sessionKey = destination;
+  expect(persistence.restore()).toBe(true);
+  expect(state.chatMessage).toBe("destination draft");
+  expect(state.chatGoalDraftMode).toEqual(goalMode);
+  persistence.persistNow();
+  await settleStorage();
+  expect(load(state, source).snapshot?.draft).toBe("source pending edit");
 });

@@ -292,16 +292,20 @@ export class ChatComposerPersistence {
     this.#clearTimer();
   }
 
-  #deferPrivateRestore(state: DurableChatComposerPersistenceState, sessionKey = state.sessionKey) {
+  #deferPrivateRestore(state: DurableChatComposerPersistenceState) {
     return (
       !state.client?.recoveryScopeReady &&
-      isIncognitoComposerScope(state, resolveStoredUiConversationIdentity(state, sessionKey))
+      isIncognitoComposerScope(state, resolveStoredUiConversationIdentity(state, state.sessionKey))
     );
   }
 
   restore(options: RestoreOptions = {}): boolean {
     const state = this.#getState();
-    if (!state || this.#deferPrivateRestore(state, options.sessionKey)) {
+    if (
+      !state ||
+      (options.sessionKey !== undefined && options.sessionKey !== state.sessionKey) ||
+      this.#deferPrivateRestore(state)
+    ) {
       return false;
     }
     const restored = this.#adoptStoredBaseline(state, false, options);
@@ -315,17 +319,19 @@ export class ChatComposerPersistence {
   #adoptStoredBaseline(
     state: DurableChatComposerPersistenceState,
     useLatestAttempt = false,
-    restore?: RestoreOptions,
+    restore?: Pick<RestoreOptions, "preserveCurrent">,
   ) {
     if (restore) {
       state.chatMessage = normalizeChatComposerDraft(state.chatMessage);
     }
-    const sessionKey = restore?.sessionKey ?? state.sessionKey;
-    const loaded = loadChatComposerState(state, sessionKey);
+    const loaded = loadChatComposerState(state, state.sessionKey);
     const stored = loaded.snapshot;
     if (restore && stored) {
       if (
-        !isIncognitoComposerScope(state, resolveStoredUiConversationIdentity(state, sessionKey)) &&
+        !isIncognitoComposerScope(
+          state,
+          resolveStoredUiConversationIdentity(state, state.sessionKey),
+        ) &&
         (!restore.preserveCurrent ||
           (!state.chatMessage && !state.chatGoalDraftMode && !state.chatReplyTarget))
       ) {
@@ -340,9 +346,6 @@ export class ChatComposerPersistence {
       }
     }
     this.#durablePersistence.resetRestoreScope();
-    if (sessionKey !== state.sessionKey) {
-      return stored;
-    }
     const { revisions } = loaded;
     this.#committedDraftRevision = revisions.committed;
     this.#latestDraftRevision = revisions.latestAttempt;
