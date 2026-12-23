@@ -1213,7 +1213,12 @@ function requireClawHubBootstrapRunBinding(run: unknown, expectedRunId: string) 
   if (String(runId) !== expectedRunId) {
     throw new Error(`Plugin ClawHub New run id is ${runId}, expected ${expectedRunId}.`);
   }
-  if (run.name !== "Plugin ClawHub New") {
+  const recovery =
+    typeof run.display_title === "string" &&
+    /^plugin-clawhub-new\.yml \[v[0-9.-]+(?:beta\.[0-9]+)?\] readback=[1-9][0-9]*\/1 parent=[1-9][0-9]*\/[1-9][0-9]*$/u.test(
+      run.display_title,
+    );
+  if (run.name !== "Plugin ClawHub New" && !(recovery && run.name === run.display_title)) {
     throw new Error("Plugin ClawHub New run has an unexpected workflow name.");
   }
   if (run.event !== "workflow_dispatch") {
@@ -1239,6 +1244,7 @@ function requireClawHubBootstrapRunBinding(run: unknown, expectedRunId: string) 
     run,
     runAttempt,
     runId,
+    recovery,
     terminalRunAttempt: String(runAttempt),
     workflowPath,
   };
@@ -1372,7 +1378,10 @@ export function validateClawHubBootstrapEvidence(params: {
   if (!isJsonRecord(params.evidence)) {
     throw new Error("Plugin ClawHub New readback evidence is invalid.");
   }
-  if (params.evidence.schemaVersion !== 2 || params.evidence.verificationMode !== "postpublish") {
+  if (
+    params.evidence.schemaVersion !== (runBinding.recovery ? 3 : 2) ||
+    params.evidence.verificationMode !== "postpublish"
+  ) {
     throw new Error("Plugin ClawHub New readback evidence schema or mode is invalid.");
   }
   if (params.evidence.repository !== params.repo) {
@@ -1406,6 +1415,34 @@ export function validateClawHubBootstrapEvidence(params: {
   }
   if (BigInt(producerRunAttempt) > BigInt(terminalRunAttempt)) {
     throw new Error("Plugin ClawHub New producer attempt is newer than its terminal attempt.");
+  }
+  let producerRunId = runId;
+  let producerWorkflowSha = headSha;
+  let recovery;
+  if (runBinding.recovery) {
+    producerRunId = requirePositiveIntegerString(
+      params.evidence.producerRunId,
+      "bootstrap producer run id",
+    );
+    producerWorkflowSha = requireCommitSha(
+      params.evidence.producerWorkflowSha,
+      "bootstrap producer workflow SHA",
+    );
+    const parent = requireString(params.evidence.parent, "bootstrap approval parent");
+    const approvedWorkflowSha = requireCommitSha(
+      params.evidence.approvedWorkflowSha,
+      "approved bootstrap workflow SHA",
+    );
+    if (
+      producerRunId === runId ||
+      producerRunAttempt !== "1" ||
+      terminalRunAttempt !== "1" ||
+      runBinding.run.display_title !==
+        `plugin-clawhub-new.yml [v${params.expectedVersion}] readback=${producerRunId}/1 parent=${parent}`
+    ) {
+      throw new Error("Plugin ClawHub New recovery tuple mismatch.");
+    }
+    recovery = { producerRunId, producerWorkflowSha, parent, approvedWorkflowSha };
   }
   const expectedToolchain = readTrustedClawHubToolchainIdentity();
   for (const [key, expected] of Object.entries(expectedToolchain)) {
@@ -1469,8 +1506,8 @@ export function validateClawHubBootstrapEvidence(params: {
   }
   requireArtifactWorkflowRun(params.packageArtifact, {
     label: "Plugin ClawHub New package artifact",
-    runId,
-    headSha,
+    runId: producerRunId,
+    headSha: producerWorkflowSha,
   });
   const packageArtifactDigest = requireArtifactDigest(
     params.packageArtifact.digest,
@@ -1485,7 +1522,7 @@ export function validateClawHubBootstrapEvidence(params: {
   ) {
     throw new Error("Plugin ClawHub New package artifact digest mismatch.");
   }
-  const expectedPackageArtifactName = `clawhub-bootstrap-${params.releaseSha.slice(0, 12)}-${runId}-${producerRunAttempt}`;
+  const expectedPackageArtifactName = `clawhub-bootstrap-${params.releaseSha.slice(0, 12)}-${producerRunId}-${producerRunAttempt}`;
   if (params.packageArtifact.name !== expectedPackageArtifactName) {
     throw new Error(
       "Plugin ClawHub New package artifact name does not bind the target and attempt.",
@@ -1515,6 +1552,7 @@ export function validateClawHubBootstrapEvidence(params: {
       packageArtifactId,
       packageArtifactDigest,
       packageCount: expectedPackages.length,
+      ...recovery,
       ...expectedToolchain,
     },
   };

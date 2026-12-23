@@ -1229,6 +1229,48 @@ describe("validateClawHubBootstrapEvidence", () => {
     });
   });
 
+  it("binds a fresh readback to the failed producer, parent and original pack", () => {
+    const producerWorkflowSha = "e".repeat(40);
+    const name = "plugin-clawhub-new.yml [v2026.7.1-beta.3] readback=32/1 parent=31/1";
+    const artifactName = `clawhub-bootstrap-${releaseSha.slice(0, 12)}-32-1`;
+    const recovered = {
+      run: { ...run, name, display_title: name, run_attempt: 1 },
+      readbackArtifact: { ...readbackArtifact, name: "clawhub-bootstrap-readback-34-1" },
+      packageArtifact: {
+        ...packageArtifact,
+        name: artifactName,
+        workflow_run: { ...workflowRun, id: 32, head_sha: producerWorkflowSha },
+      },
+      evidence: {
+        ...evidence,
+        schemaVersion: 3,
+        terminalRunAttempt: "1",
+        artifactName,
+        producerRunId: "32",
+        producerWorkflowSha,
+        parent: "31/1",
+        approvedWorkflowSha: "f".repeat(40),
+      },
+    };
+    expect(validate(recovered).bootstrapEvidence).toMatchObject({
+      producerRunId: "32",
+      producerWorkflowSha,
+      parent: "31/1",
+    });
+    expect(() =>
+      validate({ ...recovered, evidence: { ...recovered.evidence, parent: "30/1" } }),
+    ).toThrow("recovery tuple");
+    expect(() =>
+      validate({
+        ...recovered,
+        packageArtifact: { ...recovered.packageArtifact, workflow_run: workflowRun },
+      }),
+    ).toThrow("different workflow run");
+    expect(() =>
+      validate({ ...recovered, evidence: { ...recovered.evidence, schemaVersion: 2 } }),
+    ).toThrow("schema or mode");
+  });
+
   it("rejects drift in the immutable bootstrap publication binding", () => {
     const packageEvidence = expectDefined(
       evidence.packages[0],

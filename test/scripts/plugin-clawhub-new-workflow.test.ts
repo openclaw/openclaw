@@ -14,6 +14,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { requirePublishedBootstrap } from "../../scripts/recover-clawhub-bootstrap-readback.mjs";
 
 type Step = {
   env?: Record<string, string>;
@@ -274,6 +275,57 @@ esac
     const publish = job("publish_bootstrap_plugins");
     expect(publish.if).toContain("inputs.pretag_validation != true");
     expect(publish.if).toContain("inputs.dry_run != true");
+  });
+
+  it("only recovers a proven publication followed by a failed readback", () => {
+    const recovery = job("recover_bootstrap_readback");
+    expect(recovery.permissions).toEqual({ actions: "read", contents: "read" });
+    expect(recovery.environment).toBe("clawhub-plugin-bootstrap");
+    expect(job("publish_bootstrap_plugins").if).toContain("inputs.readback_run_id == ''");
+    expect(step(job("resolve_bootstrap_plan"), "Resolve plugin bootstrap plan").if).toBe(
+      "inputs.readback_run_id == ''",
+    );
+    const env = { READBACK_RUN_ID: "32", RELEASE_TAG: "v2026.7.1-beta.3", RELEASE_PARENT: "31/1" };
+    const run = {
+      id: 32,
+      run_attempt: 1,
+      head_sha: "a".repeat(40),
+      status: "completed",
+      conclusion: "failure",
+      display_title: "plugin-clawhub-new.yml [v2026.7.1-beta.3] publish parent=31/1",
+      repository: { full_name: "openclaw/openclaw" },
+      head_branch: "main",
+      path: ".github/workflows/plugin-clawhub-new.yml",
+      event: "workflow_dispatch",
+    };
+    const publication = {
+      name: "Publish exact ClawHub bootstrap artifacts",
+      conclusion: "success",
+    };
+    const binding = { run_id: 32, run_attempt: 1, head_sha: run.head_sha, status: "completed" };
+    const sourceJobs = {
+      total_count: 3,
+      jobs: [
+        { ...binding, name: "Validate release publish approval", conclusion: "success" },
+        { ...binding, name: "Validate immutable bootstrap handoff", conclusion: "success" },
+        {
+          ...binding,
+          name: "publish_bootstrap_plugins",
+          conclusion: "failure",
+          steps: [
+            publication,
+            { name: "Verify exact ClawHub registry artifact bytes", conclusion: "failure" },
+            { name: "Upload ClawHub bootstrap readback evidence", conclusion: "skipped" },
+          ],
+        },
+      ],
+    };
+    requirePublishedBootstrap(run, sourceJobs, env);
+    expect(() =>
+      requirePublishedBootstrap(run, sourceJobs, { ...env, RELEASE_PARENT: "31/2" }),
+    ).toThrow("original failed");
+    publication.conclusion = "failure";
+    expect(() => requirePublishedBootstrap(run, sourceJobs, env)).toThrow("Publish exact");
   });
 
   it("requires an exact attested parent tuple for approved dry-run validation", () => {
