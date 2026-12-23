@@ -128,6 +128,7 @@ function projectInventoryActor(actor: NonNullable<SessionListRow["createdActor"]
 
 export function createSessionsListTool(opts?: {
   compact?: (page: unknown) => boolean;
+  unseen?: () => unknown;
   agentSessionKey?: string;
   sessionReadAgentOnly?: boolean;
   excludeSessionKey?: string;
@@ -640,6 +641,40 @@ export function createSessionsListTool(opts?: {
               warning: `Session visibility is restricted (effective tools.sessions.visibility=${visibility}: ${describeSessionVisibilityScope(visibility, { spawnRestricted: restrictToSpawned })}). Sessions outside that scope are omitted from results and count.${creatorReadRefused ? ` ${renderCreatorReadAudienceRefusal("list")}` : ""}`,
             };
 
+      let unconfirmed: string[] = [];
+      if (initialOffset > 0 && nextOffset === undefined && opts?.unseen) {
+        const prior = opts.unseen();
+        if (Array.isArray(prior) && prior.length) {
+          const present = new Set(rows.map((row) => row.key));
+          const missing = prior.filter(
+            (key): key is string => typeof key === "string" && !present.has(key),
+          );
+          for (const [index, key] of missing.entries()) {
+            signal?.throwIfAborted();
+            if (index >= 8) {
+              unconfirmed = missing.slice(index);
+              break;
+            }
+            const current = await gatewayCall<{ session: GatewaySessionListRow | null }>({
+              method: "sessions.describe",
+              ...(signal ? { signal } : {}),
+              params: {
+                key: resolveInternalSessionKey({ key, alias }),
+                agentId: requesterAgentId,
+                includeDerivedTitles: false,
+                includeLastMessage: false,
+              },
+            }).catch(() => undefined);
+            if (
+              current?.session !== null &&
+              !(archived === false && current?.session?.archived === true)
+            ) {
+              unconfirmed = missing.slice(index);
+              break;
+            }
+          }
+        }
+      }
       const finalize = (visible: readonly boolean[]) => {
         signal?.throwIfAborted();
         if (gatewayContext && getInProcessGatewayToolContext() !== gatewayContext) {
@@ -696,6 +731,7 @@ export function createSessionsListTool(opts?: {
               createdAt,
             })),
             listOffset: initialOffset,
+            unconfirmed,
             archived,
             fullInventory:
               agentId === requesterAgentId &&

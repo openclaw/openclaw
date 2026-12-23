@@ -457,6 +457,7 @@ function* createOpenClawToolsSteps(
     inlineWidgetClientAvailable &&
     options?.clientCaps?.includes("inline-widgets") !== true;
   const { sessionReadAgentOnly } = resolveSessionReadInvocationPolicy(options);
+  const unseen = options?.toolBindings?.knowledge_conversation_unseen;
   const compactList = options?.toolBindings?.knowledge_conversation_compact;
   const historyAfter = options?.toolBindings?.knowledge_conversation_history_after;
   const recoveryExhausted = options?.toolBindings?.knowledge_conversation_exhausted;
@@ -690,6 +691,7 @@ function* createOpenClawToolsSteps(
       return refusal ? gateAgentToolExecution(tool, refusal) : tool;
     }),
     createSessionsListTool({
+      unseen: typeof unseen === "function" ? () => unseen() : undefined,
       compact: typeof compactList === "function" ? (page) => compactList(page) === true : undefined,
       ...sessionLookupToolOptions,
       requesterAgentIdOverride: sessionAgentId,

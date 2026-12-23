@@ -581,6 +581,26 @@ it("skips a complete empty source and still checkpoints the readable source", ()
   expect(work.check()).toContain("offset 200");
   observe("sessions_list", { ...listing, listOffset: 200, hasMore: false });
   expect(work.inventory()).toMatchObject({ outstanding: [], sources: [] });
+  const repeated = { ...listing, sessions: [{ key: readable, updatedAt: 4000 }] };
+  observe("sessions_list", { ...repeated, listOffset: 0, hasMore: true, nextOffset: 200 });
+  observe("sessions_list", { ...repeated, listOffset: 200, hasMore: false });
+  work.inventory();
+  observe("knowledge_plan_conversations", {
+    pending: [],
+    covered: [],
+    coveredCount: 1,
+    remaining: 0,
+  });
+  expect(work.formatReport("Scribe status: on")).toContain("remaining unknown");
+  observe("sessions_list", { ...listing, listOffset: 0, hasMore: false });
+  work.inventory();
+  observe("knowledge_plan_conversations", {
+    pending: [],
+    covered: [],
+    coveredCount: 0,
+    remaining: 0,
+  });
+  expect(work.formatReport("Scribe status: on")).toContain("0 remaining");
 });
 
 it("does not skip a terminal empty page after readable messages", () => {

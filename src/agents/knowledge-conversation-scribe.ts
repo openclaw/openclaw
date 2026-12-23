@@ -34,7 +34,9 @@ export class ConversationScribeWork {
   };
   private more = true;
   private listOffset = 0;
-  private unlisted = new Set<string>();
+  private readonly seen = new Map<string, boolean>();
+  private uncertain = false;
+  private unresolved: string[] = [];
   explicitPages = false;
   private visibility?: "self" | "tree";
   private unavailable = 0;
@@ -122,7 +124,8 @@ export class ConversationScribeWork {
           );
         }
         if (data.listOffset === 0) {
-          this.unlisted = new Set(this.listed.keys());
+          this.seen.clear();
+          this.uncertain = false;
         }
       }
       this.listOffset = typeof data.nextOffset === "number" ? data.nextOffset : 0;
@@ -131,6 +134,10 @@ export class ConversationScribeWork {
       const ownJob = parseCronRunScopeSuffix(this.sessionKey).baseSessionKey;
       for (const value of data.sessions) {
         const row = asOptionalRecord(value);
+        if (inventoryPage && typeof row?.key === "string") {
+          this.uncertain ||= this.seen.has(row.key);
+          this.seen.set(row.key, false);
+        }
         if (
           typeof row?.key === "string" &&
           row.key !== this.sessionKey &&
@@ -152,20 +159,24 @@ export class ConversationScribeWork {
           ) {
             this.created.set(row.key, row.createdAt);
           }
-          this.unlisted.delete(row.key);
+          if (inventoryPage) {
+            this.seen.set(row.key, true);
+          }
           this.listed.set(row.key, activity);
         }
       }
-      if (inventoryPage && data.hasMore === false && this.unlisted.size) {
-        this.invalidatePlan();
-        for (const key of this.unlisted) {
-          this.listed.delete(key);
-          this.created.delete(key);
-          if (this.windows.get(key)?.state !== "published") {
-            this.windows.delete(key);
+      if (inventoryPage && data.hasMore === false) {
+        this.unresolved = Array.isArray(data.unconfirmed)
+          ? data.unconfirmed.filter((key): key is string => typeof key === "string")
+          : [];
+        this.uncertain ||= this.unresolved.length > 0;
+        for (const key of this.listed.keys()) {
+          if (!this.seen.get(key)) {
+            this.invalidatePlan();
+            this.listed.delete(key);
+            this.created.delete(key);
           }
         }
-        this.unlisted.clear();
       }
     } else if (
       name === "knowledge_plan_conversations" &&
@@ -393,7 +404,7 @@ export class ConversationScribeWork {
     const pending = [];
     const previousCursors = [];
     for (const [sessionKey, window] of this.windows) {
-      if (outstanding(window)) {
+      if (this.listed.has(sessionKey) && outstanding(window)) {
         pending.push(sessionKey);
         if (window.cursor) {
           previousCursors.push({ sessionKey, ...window.cursor });
@@ -408,6 +419,10 @@ export class ConversationScribeWork {
       offset: this.snapshot.offset,
       batchLimit: Math.max(0, this.batch - this.published - pending.length),
     };
+  }
+
+  unseen() {
+    return [...this.listed.keys(), ...this.unresolved].filter((key) => !this.seen.has(key));
   }
 
   isListedAt(key: string, updatedAt: number): boolean {
@@ -426,6 +441,7 @@ export class ConversationScribeWork {
       return "covered";
     }
     if (
+      !this.listed.has(key) ||
       (this.batch > 0 && this.published >= this.batch) ||
       window?.state !== "pending" ||
       !window.complete ||
@@ -453,7 +469,10 @@ export class ConversationScribeWork {
     let unfinished = 0;
     let skipped = 0;
     let incomplete = this.unavailable;
-    for (const window of this.windows.values()) {
+    for (const [key, window] of this.windows) {
+      if (!this.listed.has(key)) {
+        continue;
+      }
       if (window.state === "empty" || window.state === "missing") {
         skipped++;
       } else if (window.state === "incomplete") {
@@ -463,11 +482,15 @@ export class ConversationScribeWork {
       }
     }
     const state =
-      unfinished || incomplete || /^scribe status\s*:\s*needs[ -]attention\b/i.test(status)
+      this.uncertain ||
+      unfinished ||
+      incomplete ||
+      /^scribe status\s*:\s*needs[ -]attention\b/i.test(status)
         ? "needs attention"
         : "on";
-    const deferred =
-      this.remaining === undefined
+    const deferred = this.uncertain
+      ? ", remaining unknown — the list changed during paging; retry next run"
+      : this.remaining === undefined
         ? ""
         : `, ${this.remaining + unfinished + this.deferred} remaining`;
     const scope = this.visibility ? ` (visibility: ${this.visibility})` : "";
@@ -487,7 +510,9 @@ export class ConversationScribeWork {
   }
 
   check(allowIncomplete = false, missingReport = false): string | undefined {
-    const incomplete = [...this.windows].filter(([, window]) => window.state === "incomplete");
+    const incomplete = [...this.windows].filter(
+      ([key, window]) => this.listed.has(key) && window.state === "incomplete",
+    );
     if (!this.batch && allowIncomplete && !incomplete.length) {
       return undefined;
     }
@@ -498,8 +523,11 @@ export class ConversationScribeWork {
       hint =
         "Call knowledge_plan_conversations for the eligible rows from your in-scope session list before ending.";
     } else {
-      for (const key of (this.remaining !== undefined ? this.windows : this.listed).keys()) {
+      for (const key of this.listed.keys()) {
         const window = this.windows.get(key);
+        if (this.remaining !== undefined && !window) {
+          continue;
+        }
         if (
           !window ||
           (this.remaining === undefined && window.updatedAt !== this.listed.get(key))
@@ -567,6 +595,7 @@ export function createConversationScribeToolBindings(
     knowledge_conversation_history_after: (key: string) => getWork()?.historyAfter(key),
     knowledge_conversation_exhausted: (key: string, offset: number) =>
       getWork()?.recoveryExhausted(key, offset),
+    knowledge_conversation_unseen: () => getWork()?.unseen(),
     knowledge_conversation_inventory: () => getWork()?.inventory(),
     knowledge_conversation_compact: (details: unknown) => {
       const work = getWork();
