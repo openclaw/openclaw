@@ -50,8 +50,8 @@ const mocks = getAgentTestMocks();
 describe("gateway agent handler", () => {
   afterEach(describe0AfterEach0);
 
-  it.each(["profile", "synthetic", "profileless", "system"] as const)(
-    "records direct accepted agent input once across retries: %s",
+  it.each(["profile", "synthetic", "profileless", "operator-ui", "system"] as const)(
+    "identifies and records direct accepted agent input once across retries: %s",
     async (kind) => {
       primeMainAgentRun();
       const profile = ensureProfileForEmail("agent-participant@example.test");
@@ -71,10 +71,13 @@ describe("gateway agent handler", () => {
         connect: {
           minProtocol: 1,
           maxProtocol: 1,
-          client: { id: "cli", mode: "cli", platform: "test", version: "test" },
+          client:
+            kind === "operator-ui"
+              ? { id: "openclaw-tui", mode: "ui", platform: "test", version: "test" }
+              : { id: "cli", mode: "cli", platform: "test", version: "test" },
           scopes: ["operator.admin"],
         },
-        ...(kind !== "profileless"
+        ...(kind !== "profileless" && kind !== "operator-ui"
           ? {
               authenticatedUserProfile: gatewayProfile(
                 profile.id,
@@ -85,6 +88,18 @@ describe("gateway agent handler", () => {
           : {}),
         ...(kind === "synthetic" ? { internal: { syntheticClient: true } } : {}),
       };
+      const identity =
+        kind === "profile"
+          ? { type: "profile", id: profile.id }
+          : kind === "profileless"
+            ? {
+                type: "observation",
+                pluginId: null,
+                accountId: null,
+                senderKind: "unknown",
+                id: "cli",
+              }
+            : undefined;
       try {
         const respond = vi.fn();
         const before = Date.now();
@@ -93,20 +108,12 @@ describe("gateway agent handler", () => {
         expect(respond.mock.calls.some(([ok, value]) => ok && value?.status === "accepted")).toBe(
           true,
         );
-        if (kind === "profile" || kind === "profileless") {
+        expect((await waitForAgentCommandCall()).inputParticipant).toEqual(identity);
+        if (identity) {
           expect(record).toHaveBeenCalledOnce();
           expect(record).toHaveBeenCalledWith(
             expect.objectContaining({
-              identity:
-                kind === "profile"
-                  ? { type: "profile", id: profile.id }
-                  : {
-                      type: "observation",
-                      pluginId: null,
-                      accountId: null,
-                      senderKind: "unknown",
-                      id: "cli",
-                    },
+              identity,
               agentId: "main",
               sessionKey: "agent:main:main",
             }),
