@@ -109,13 +109,37 @@ describe("catalog compare released report", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
   it.each([
-    { hasSelector: true, hasOrigin: true, hasNormalizer: true, savedLevel: "persistent" },
-    { hasSelector: true, hasOrigin: false, hasNormalizer: true, savedLevel: "ultra" },
-    { hasSelector: true, hasOrigin: true, hasNormalizer: false, savedLevel: "high" },
-    { hasSelector: false, hasOrigin: false, hasNormalizer: false, savedLevel: "high" },
+    {
+      hasSelector: true,
+      hasOrigin: true,
+      hasNormalizer: true,
+      hasProfile: true,
+      savedLevel: "persistent",
+    },
+    {
+      hasSelector: true,
+      hasOrigin: false,
+      hasNormalizer: true,
+      hasProfile: false,
+      savedLevel: "ultra",
+    },
+    {
+      hasSelector: true,
+      hasOrigin: true,
+      hasNormalizer: false,
+      hasProfile: true,
+      savedLevel: "high",
+    },
+    {
+      hasSelector: false,
+      hasOrigin: false,
+      hasNormalizer: false,
+      hasProfile: false,
+      savedLevel: "high",
+    },
   ])(
     "keeps a removed $savedLevel preference distinct from a request (selector=$hasSelector, origin=$hasOrigin)",
-    ({ hasSelector, hasOrigin, hasNormalizer, savedLevel }) => {
+    ({ hasSelector, hasOrigin, hasNormalizer, hasProfile, savedLevel }) => {
       const root = fs.realpathSync(tempDirs.make("catalog-report-"));
       fs.writeFileSync(path.join(root, "npm"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
       const version = "2099.1.1";
@@ -140,7 +164,7 @@ describe("catalog compare released report", () => {
       }
       function prepareRemoteModelCatalogStartupSnapshot() {}
       function ensurePluginRegistryLoaded() {}
-      function loadManifestModelCatalog() { return [{provider:"fixture",id:"team/model",compat:{defaultThinkingLevel:"low"}}]; }
+      function loadManifestModelCatalog() { return [{provider:"fixture",id:"team/model",params:{canonicalModelId:"backing"},compat:{defaultThinkingLevel:"low"}}]; }
       function hasProfileDefaultOrigin(compat) { return compat?.defaultThinkingLevel === "low" && levels.length === 1; }
       function resolveModelThinkingProfile() {}
       function resolveThinkingProfile() { return { levels: levels.map(id => ({ id })) }; }
@@ -148,7 +172,14 @@ describe("catalog compare released report", () => {
       function normalizeThinkLevel(level) {
         return level === "persistent" && ${savedLevel !== "persistent"} ? undefined : level;
       }
-      function resolveThinkingSelectionForModel({ level }) {
+      function resolveProviderModelProfilePolicy({ provider }) { return { provider }; }
+      function prepareProvisionalModelProfile({ provider, modelId, wireModelId, selectedModel, modelParams, runtime, policy }) {
+        if (provider !== policy?.provider || modelId !== "team/model" || wireModelId !== selectedModel?.id ||
+            modelParams?.canonicalModelId !== "backing" || runtime !== "openclaw") throw new Error("wrong profile route");
+        return { preferred: levels.at(-1) };
+      }
+      function resolveThinkingSelectionForModel({ level, preparedModelProfile }) {
+        if (level === undefined && preparedModelProfile) return { level: preparedModelProfile.preferred, supported: true };
         if (level && !normalizeThinkLevel(level)) throw new Error("unsupported preference probe");
         const supported = levels.includes(level);
         return { level: supported ? level : "low", supported };
@@ -166,6 +197,7 @@ describe("catalog compare released report", () => {
         prepareRemoteModelCatalogStartupSnapshot, ensurePluginRegistryLoaded,
         loadManifestModelCatalog, resolveThinkingProfile, resolveThinkingDefaultForModel,
         ${hasSelector ? "resolveThinkingSelectionForModel as select," : ""}
+        ${hasProfile ? "prepareProvisionalModelProfile as prepare, resolveProviderModelProfilePolicy as policy," : ""}
         ${hasNormalizer ? "normalizeThinkLevel as normalize," : ""}
         ${hasOrigin ? "hasProfileDefaultOrigin as origin," : ""}
         resolveModelAsync, mapThinkingLevelForProvider, mapThinkingLevel,
@@ -212,6 +244,7 @@ describe("catalog compare released report", () => {
         unavailable: [
           ...(hasSelector ? [] : ["inherited thinking selection"]),
           ...(hasSelector && !hasNormalizer ? ["host-only thinking preferences"] : []),
+          ...(hasSelector && !hasProfile ? ["prepared thinking default"] : []),
           ...(hasOrigin ? [] : ["catalog default origin"]),
         ],
       });
@@ -221,6 +254,13 @@ describe("catalog compare released report", () => {
       expect(changed("request.outcome")).toMatchObject({ model, before: `tested-${savedLevel}` });
       expect(changed("request.outcome")).not.toHaveProperty("after");
       const origin = report.changes.find((change) => change.field === "catalog.profileDefault");
+      const selected = report.changes.find((change) => change.field === "openclaw.selectedDefault");
+      if (hasProfile) {
+        expect(selected).toMatchObject({ model, before: savedLevel, after: "low" });
+        expect(report.changes.some((change) => change.field === "openclaw.default")).toBe(false);
+      } else {
+        expect(selected).toBeUndefined();
+      }
       if (hasOrigin) {
         expect(origin).toMatchObject({ model, after: "low" });
         expect(origin).not.toHaveProperty("before");

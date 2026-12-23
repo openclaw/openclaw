@@ -433,6 +433,7 @@ type Entry = {
   provider: string;
   id: string;
   cost?: unknown;
+  params?: Record<string, unknown>;
   compat?: { defaultThinkingLevel?: string };
 };
 type ThinkingParams = {
@@ -441,6 +442,7 @@ type ThinkingParams = {
   catalog: Entry[];
   agentRuntime: string;
   providerPolicySource: "active";
+  preparedModelProfile?: unknown;
 };
 type StreamResult = { stopReason?: string; errorMessage?: string };
 type StreamFn = (
@@ -456,6 +458,17 @@ type Readers = {
   prepareRemoteModelCatalogStartupSnapshot(): Promise<unknown>;
   loadManifestModelCatalog(params: { config: object }): Entry[];
   hasProfileDefaultOrigin?(compat: Entry["compat"]): boolean;
+  prepareProvisionalModelProfile?(params: {
+    config: object;
+    provider: string;
+    modelId: string;
+    wireModelId: string;
+    selectedModel: Entry;
+    modelParams?: Entry["params"];
+    runtime: "openclaw";
+    policy: unknown;
+  }): unknown;
+  resolveProviderModelProfilePolicy?(params: { provider: string }): unknown;
   ensurePluginRegistryLoaded(params: { config: object; scope: "all" }): Promise<void>;
   captureRuntimeConfigAsyncReader(): () => Promise<unknown>;
   normalizeThinkLevel?(level: string): string | undefined;
@@ -484,9 +497,6 @@ const READERS: Array<[keyof Readers, string?]> = [
   ["ensurePluginRegistryLoaded"],
   ["captureRuntimeConfigAsyncReader"],
   ["resolveThinkingProfile", "function resolveModelThinkingProfile("],
-  ["resolveThinkingSelectionForModel"],
-  ["normalizeThinkLevel"],
-  ["hasProfileDefaultOrigin"],
   ["resolveThinkingDefaultForModel"],
   ["resolveModelAsync"],
   ["registerProviderStreamForModel"],
@@ -500,13 +510,18 @@ for (const [name, marker] of args.refreshOnly
       ["refreshRemoteModelCatalog", "captureRuntimeConfigAsyncReader"].includes(reader),
     )
   : READERS) {
-  found[name] = await releasedExport(
-    name,
-    marker,
-    name === "resolveThinkingSelectionForModel" ||
-      name === "normalizeThinkLevel" ||
-      name === "hasProfileDefaultOrigin",
-  );
+  found[name] = await releasedExport(name, marker);
+}
+if (!args.refreshOnly) {
+  for (const name of [
+    "resolveThinkingSelectionForModel",
+    "normalizeThinkLevel",
+    "hasProfileDefaultOrigin",
+    "prepareProvisionalModelProfile",
+    "resolveProviderModelProfilePolicy",
+  ] as const) {
+    found[name] = await releasedExport(name, undefined, true);
+  }
 }
 // SAFETY: each entry is the release's own function of that source name; released dist ships no types.
 const reader = found as Readers;
@@ -619,6 +634,21 @@ const preferences = [
   "adaptive",
   ...["ultra", "persistent"].filter((level) => reader.normalizeThinkLevel?.(level) === level),
 ];
+const { prepareProvisionalModelProfile, resolveProviderModelProfilePolicy } = reader;
+const prepareProfile =
+  prepareProvisionalModelProfile && resolveProviderModelProfilePolicy
+    ? (entry: Entry) =>
+        prepareProvisionalModelProfile({
+          config,
+          provider: entry.provider,
+          modelId: entry.id,
+          wireModelId: entry.id,
+          selectedModel: entry,
+          modelParams: entry.params,
+          runtime: "openclaw",
+          policy: resolveProviderModelProfilePolicy({ provider: entry.provider }),
+        })
+    : undefined;
 const rows: RowObservation[] = [];
 for (const entry of catalog) {
   const ref = `${entry.provider}/${entry.id}`;
@@ -632,19 +662,22 @@ for (const entry of catalog) {
     };
     const { levels } = reader.resolveThinkingProfile(params);
     const select = runtime === "openclaw" ? reader.resolveThinkingSelectionForModel : undefined;
-    const automatic = select?.(params);
+    const selectionParams = {
+      ...params,
+      preparedModelProfile: select && prepareProfile?.(entry),
+    };
     return {
       offered: levels.map((level) => level.id),
       labels: Object.fromEntries(
         levels.flatMap(({ id, label }) => (label && label !== id ? [[id, label] as const] : [])),
       ),
       default: reader.resolveThinkingDefaultForModel(params) ?? null,
-      selectedDefault: automatic?.level,
+      selectedDefault: prepareProfile ? select?.(selectionParams).level : undefined,
       inherited:
         select &&
         Object.fromEntries(
           preferences.map((level) => {
-            const selection = select({ ...params, level });
+            const selection = select({ ...selectionParams, level });
             return [level, { level: selection.level, supported: selection.supported }];
           }),
         ),
@@ -678,6 +711,9 @@ const run: ReleaseRun = {
     ...(reader.resolveThinkingSelectionForModel ? [] : ["inherited thinking selection"]),
     ...(reader.resolveThinkingSelectionForModel && !reader.normalizeThinkLevel
       ? ["host-only thinking preferences"]
+      : []),
+    ...(reader.resolveThinkingSelectionForModel && !prepareProfile
+      ? ["prepared thinking default"]
       : []),
     ...(reader.hasProfileDefaultOrigin ? [] : ["catalog default origin"]),
   ],
