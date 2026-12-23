@@ -5,6 +5,35 @@ import { t } from "../wizard/i18n/index.js";
 import { isMissingPathError } from "./errno.js";
 import { extractErrorCode, formatErrorMessageWithCode } from "./errors.js";
 
+function workspacePathError(workspaceDir: string, error: unknown): string {
+  switch (extractErrorCode(error)) {
+    case "ENOTDIR":
+      return t("wizard.setup.workspaceNotDirectory", { path: workspaceDir });
+    case "ELOOP":
+      return t("wizard.setup.workspaceSymlinkLoop", { path: workspaceDir });
+    default:
+      return t("wizard.setup.workspacePathError", {
+        path: workspaceDir,
+        error: formatErrorMessageWithCode(error),
+      });
+  }
+}
+
+export async function validateLocalWorkspaceForCreation(
+  workspaceDir: string,
+): Promise<string | undefined> {
+  try {
+    const stats = await fs.promises.stat(workspaceDir);
+    return stats.isDirectory()
+      ? undefined
+      : t("wizard.setup.workspaceNotDirectory", { path: workspaceDir });
+  } catch (error) {
+    return extractErrorCode(error) === "ENOENT"
+      ? undefined
+      : workspacePathError(workspaceDir, error);
+  }
+}
+
 export function inspectWorkspacePath(
   workspaceDir: string,
 ): { message: string; missingLinkTarget?: boolean } | undefined {
@@ -30,14 +59,7 @@ export function inspectWorkspacePath(
         : { message: t("wizard.setup.workspaceNotDirectory", { path: candidate }) };
     } catch (error) {
       if (!isMissingPathError(error)) {
-        const message =
-          extractErrorCode(error) === "ELOOP"
-            ? t("wizard.setup.workspaceSymlinkLoop", { path: candidate })
-            : t("wizard.setup.workspacePathError", {
-                path: candidate,
-                error: formatErrorMessageWithCode(error),
-              });
-        return { message };
+        return { message: workspacePathError(candidate, error) };
       }
     }
     const parent = path.dirname(candidate);

@@ -630,18 +630,25 @@ describe("agents add command", () => {
             }
           : {
               status: "error",
-              reason: "write-failed",
+              reason: "invalid-workspace",
               agentId: "work",
-              message: "controlled create failure",
+              message: "Invalid --workspace: file\nname",
             },
       );
-      await add();
+      const creation = add({ json: true });
       if (created) {
+        await creation;
         expect(hook).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cfg: config }));
         expect(createAgent.mock.invocationCallOrder[0]!).toBeLessThan(
           hook.mock.invocationCallOrder[0]!,
         );
       } else {
+        await expect(creation).rejects.toMatchObject({
+          name: "ExpectedCliError",
+          humanOutput: "Invalid --workspace: file\\nname",
+          machineOutput: "Invalid --workspace: file\nname",
+        });
+        expectUnused(writeConfig);
         expect(hook).not.toHaveBeenCalled();
       }
     },

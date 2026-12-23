@@ -126,6 +126,7 @@ vi.mock("../infra/fs-safe.js", async (importOriginal) => ({
 
 import { assertRetainedPostgresAgentStores } from "./agent-create-retained-postgres.js";
 import { checkAgentCreationGate, createAgent } from "./agent-create.js";
+import { registerAgentWorkspaceAccess } from "./workspace-access.js";
 
 function migration(overrides: Partial<LegacyMainSessionMigrationResult> = {}) {
   return {
@@ -220,11 +221,27 @@ describe("createAgent", () => {
       {
         status: "error",
         reason: "invalid-workspace",
-        message: `Invalid --workspace: "${blocker}" is not a directory. Choose a workspace inside a directory.`,
+        message: expect.stringContaining(blocker),
       },
     );
     expect(mocks.ensureAgentWorkspace).not.toHaveBeenCalled();
     expect(mocks.persisted).toEqual({});
+  });
+
+  it("creates an agent with a provider workspace even when its host path is a file", async () => {
+    const hostFile = fileURLToPath(new URL("./agent-create.ts", import.meta.url));
+    const release = registerAgentWorkspaceAccess(hostFile, {
+      bridge: { readFile: vi.fn(), writeFile: vi.fn(), stat: vi.fn() },
+    });
+    try {
+      await expectCreation(
+        { name: "researcher", workspace: hostFile, skipBootstrap: true },
+        { status: "created", workspace: hostFile },
+      );
+      expect(mocks.persisted).toHaveProperty("agents.entries.researcher.workspace", hostFile);
+    } finally {
+      release();
+    }
   });
 
   it.each(["missing", "empty", "mismatched"])(
