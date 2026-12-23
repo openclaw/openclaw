@@ -814,14 +814,11 @@ enum ChatUserMessageDisclosurePolicy {
         }
         if finishWord, !text[end].isWhitespace {
             let excerpt = text[..<end]
-            if let space = excerpt.lastIndex(where: \.isWhitespace),
-               units.distance(from: units.startIndex, to: space) >= self.collapsedCharacterLimit
-            {
-                end = space
-            } else if let close = ChatMarkdownPreprocessor.lastLinkEnd(in: String(excerpt)),
-                      units.distance(from: units.startIndex, to: close) >= self.collapsedCharacterLimit
-            {
-                end = close
+            let space = excerpt.lastIndex(where: \.isWhitespace) ?? text.startIndex
+            let link = ChatMarkdownPreprocessor.lastLinkEnd(in: String(excerpt)) ?? text.startIndex
+            let boundary = max(space, link)
+            if units.distance(from: units.startIndex, to: boundary) >= self.collapsedCharacterLimit {
+                end = boundary
             }
         }
         return String(text[..<end]).trimmingCharacters(in: .whitespacesAndNewlines)

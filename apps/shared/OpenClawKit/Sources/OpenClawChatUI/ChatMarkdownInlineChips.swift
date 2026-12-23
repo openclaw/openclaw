@@ -1,4 +1,5 @@
 import Foundation
+import Markdown
 import SwiftUI
 
 enum ChatInlineChipKind: Hashable, Sendable {
@@ -410,9 +411,25 @@ enum ChatMarkdownInlineChips {
         types: NSTextCheckingResult.CheckingType.link.rawValue)
 
     static func faviconHosts(in excerpt: String) -> Set<String> {
-        let range = NSRange(excerpt.startIndex..., in: excerpt)
-        let links = self.linkDetector?.matches(in: excerpt, range: range) ?? []
-        return Set(links.compactMap { $0.url?.host?.lowercased() })
+        var hosts = Set<String>()
+        func collect(_ node: any Markup) {
+            if let link = node as? Markdown.Link {
+                if let target = link.destination, let host = URL(string: target)?.host {
+                    hosts.insert(host.lowercased())
+                }
+            } else if let text = node as? Markdown.Text {
+                let range = NSRange(text.string.startIndex..., in: text.string)
+                for match in self.linkDetector?.matches(in: text.string, range: range) ?? [] {
+                    if let host = match.url?.host { hosts.insert(host.lowercased()) }
+                }
+            } else if !(node is Markdown.Image) {
+                for child in node.children {
+                    collect(child)
+                }
+            }
+        }
+        collect(Document(parsing: excerpt))
+        return hosts
     }
 
     /// Turns GitHub item references into chips and marks file references in rendered prose.

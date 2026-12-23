@@ -103,8 +103,15 @@ struct ChatUserMessageDisclosurePolicyTests {
         #expect(ChatUserMessageDisclosurePolicy.collapsedPreview(link + "internationalization") == link)
     }
 
+    @Test func `the end of a titled link wins over whitespace inside its title`() {
+        let trail = "[Trail](https://example.org/" + String(repeating: "x", count: 670) + ") "
+        let map = "[Map](https://example.org/ \"" + String(repeating: "a", count: 640) + " ridge\")"
+        let text = trail + map + String(repeating: "internationalization", count: 3)
+        #expect(ChatUserMessageDisclosurePolicy.collapsedPreview(text) == trail + map)
+    }
+
     @Test func `lookahead does not request a favicon for a hidden list item`() throws {
-        let list = (1...12).map { "- Stop \($0)" }.joined(separator: "\n")
+        let list = "[unused]: https://example.org/\n\n" + (1...10).map { "- Stop \($0)" }.joined(separator: "\n")
         let text = list + "\n- [Trail](https://example.org/)\n- Finish"
         let excerpt = try #require(ChatUserMessageDisclosurePolicy.prefix(text))
         #expect(ChatMarkdownInlineChips.faviconHosts(in: excerpt).isEmpty)
