@@ -12,6 +12,9 @@ const catalog = {
       composerInput: "Chat composer",
       workspaceRemoved: "This conversation’s workspace was removed.",
       predictionHint: "Tab to complete",
+      predictionHintTouch: "Space to complete",
+      predictionAvailableTouch:
+        "Suggested message: {text}. Press Space to use it, or type to dismiss. It won’t be sent automatically.",
       predictionAvailable:
         "Suggested message: {text}. Press Tab to use it, or Escape to dismiss. It won’t be sent automatically.",
       proposal: {

@@ -14,11 +14,12 @@ import { isGatewayMethodAdvertised } from "../../../lib/gateway-methods.ts";
 import type { createMcpAppCatalog } from "../../../lib/mcp-app-catalog.ts";
 import { handleNavigationClick } from "../../../lib/navigation-click.ts";
 import { projectGateway } from "../../../lib/reactive/application.ts";
+import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import "../../../styles/chat/composer-surface.css";
 import "../../../styles/chat/composer-mobile.css";
-import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
+import { keyboardHintsVisible } from "../../../lib/reactive/keyboard-hints.ts";
 import { createLayoutMeasurement } from "../../../lib/reactive/layout-measurement.ts";
 import type {
   BindComposerActionMenu,
@@ -232,7 +233,12 @@ export function renderChatComposerView(
   };
   const predictionAnnouncement = () => {
     const text = context().predictionText;
-    return text ? t("chat.composer.predictionAvailable", { text }) : "";
+    if (!text) {
+      return "";
+    }
+    return keyboardHintsVisible()
+      ? t("chat.composer.predictionAvailable", { text })
+      : t("chat.composer.predictionAvailableTouch", { text });
   };
   const primaryComposerStatus = createMemo(() =>
     props.disabledReason
@@ -671,7 +677,9 @@ export function renderChatComposerView(
                   <span class="agent-chat__composer-prediction" aria-hidden="true">
                     {context().predictionText}{" "}
                     <span class="agent-chat__composer-prediction-hint">
-                      {t("chat.composer.predictionHint")}
+                      {keyboardHintsVisible()
+                        ? t("chat.composer.predictionHint")
+                        : t("chat.composer.predictionHintTouch")}
                     </span>
                   </span>
                 </Show>

@@ -9,16 +9,17 @@ import {
 import { t } from "../../../i18n/index.ts";
 import { registerChatGoalsEnglish } from "../../../i18n/locales/en-chat-goals.ts";
 import type { HumanMention } from "../../../lib/chat/chat-types.ts";
-import "../../../components/tooltip.ts";
 import {
   canSubmitBeforeChatHistory,
   isChatControlCommand,
   isModelIndependentChatCommand,
   parseSlashCommand,
 } from "../../../lib/chat/commands.ts";
+import "../../../components/tooltip.ts";
 import { updateHumanMentions } from "../../../lib/chat/human-mentions.ts";
 import * as composerInput from "../../../lib/composer-input.ts";
 import { clearCompositionEnd, recordCompositionEnd } from "../../../lib/ime.ts";
+import { keyboardHints } from "../../../lib/keyboard-hints.ts";
 import { isSessionRunVisuallyActive } from "../../../lib/session-run-state.ts";
 import { detectTextDirection } from "../../../lib/text-direction.ts";
 import { chatGoalCreationObjective } from "../chat-goals.ts";
@@ -411,11 +412,27 @@ export function createChatComposerContext(
     shareTypingSelection(target);
   };
   const handleBeforeInput = (event: InputEvent) => {
-    prediction?.dismiss();
     const target = event.target;
     if (!(target instanceof HTMLTextAreaElement) || target !== state.composerTextarea) {
       return;
     }
+    // Soft keyboards can insert a space without sending a usable keydown.
+    if (
+      prediction?.text &&
+      !target.value &&
+      canCompose &&
+      !state.composerComposing &&
+      !event.isComposing &&
+      event.cancelable &&
+      event.inputType === "insertText" &&
+      event.data === " " &&
+      !keyboardHints.visible()
+    ) {
+      event.preventDefault();
+      acceptPrediction();
+      return;
+    }
+    prediction?.dismiss();
     state.mentionInput = {
       value: target.value,
       start: target.selectionStart,
