@@ -137,7 +137,7 @@ const CONTAINED_HOST_OWNED_TOOLS = [
 ];
 const AGY_NOTICE = /(?:^|\n)⚠ ?([^\n]*?)\s*$/;
 const AGY_BACKEND_ERROR = /^([A-Z][A-Z_]*) \(code (\d{3})\): (.+)$/;
-const AGY_QUOTA_PENDING = /(?:^|\n)⚠ ?Individual quota reached\.[^\n]*(?:\n\s*[^\n]*)?$/;
+const AGY_QUOTA_PENDING = /(?:^|\n)⚠ ?Individual quota reached\.[^\n]*(?:\n\s*(?:E[^\n]*)?)?$/;
 const AGY_QUOTA =
   /(?:^|\n)⚠ ?(Individual quota reached\. Please upgrade your subscription to increase your limits\. Resets in ((?:\d+[dhms])+)\.)(?:\s+Error ID:[^\n]*)?\s*$/;
 const AGY_VERIFICATION_REQUIRED = "Verification Required";

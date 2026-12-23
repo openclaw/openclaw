@@ -3563,14 +3563,16 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
   });
 
-  it.each(["onPermissionRequest", "onElicitation", "steerTurn", undefined])(
-    "holds a split quota notice and keeps it as the reply after a request or follow-up: %s",
+  it.each(["onPermissionRequest", "onElicitation", "steerTurn", "other line", undefined])(
+    "holds a split quota notice and keeps it as the reply after a request, follow-up or other line: %s",
     async (asked) => {
       let handle: Parameters<typeof setActiveEmbeddedRun>[1] | undefined;
       await captureActiveRun((registered) => {
         handle = registered;
       });
-      const chunks = [`${quota} Resets in 40s.`, "\nError", " ID: ab12-3456"];
+      const otherLine = asked === "other line";
+      const next = otherLine ? "\nThen" : "\nError";
+      const chunks = [`${quota} Resets in 40s.`, next, " ID: ab12-3456"];
       streamMock.createElicitationHandler.mockReset().mockReturnValue(vi.fn());
       streamMock.consume.mockImplementation(
         async (params: {
@@ -3614,7 +3616,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
           ? { terminal: { kind: "ok" }, assistantTexts: [chunks.join("")] }
           : { terminal: { kind: "failed", error: { status: 429 } }, assistantTexts: [] },
       );
-      expect(onPartialReply).toHaveBeenCalledTimes(asked ? 1 : 0);
+      expect(onPartialReply).toHaveBeenCalledTimes(otherLine ? 2 : asked ? 1 : 0);
     },
   );
 
