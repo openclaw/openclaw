@@ -85,7 +85,7 @@ function transcriptContent(messages: unknown[] | undefined) {
 }
 
 it(
-  "finishes started Goal returns after role loss, refuses the next start, and honors Stop",
+  "stops started Goal returns on role loss, refuses the next start, and honors Stop",
   { timeout: 120_000 },
   async ({ signal }) => {
     const state = await createOpenClawTestState({
@@ -444,11 +444,29 @@ it(
             status: "delivered",
             requesterDelivery: { state: "consumed" },
           });
+          const childSessionKey = child && child.childSessionKey;
+          expect(history.messages).toContainEqual(
+            expect.objectContaining({
+              subagentCompletions: [{ runId: scenario.childRunId, sessionKey: childSessionKey }],
+            }),
+          );
+          const childHistory = await admin.request<{ messages: unknown[] }>("chat.history", {
+            sessionKey: childSessionKey,
+            limit: 100,
+          });
+          expect(childHistory.messages.map(assistantText)).toContain(scenario.childResult);
+          expect(
+            history.messages.filter(
+              (message) =>
+                assistantText(message) ===
+                `Stopped 1 run started by ${scenario.name}: their access to this session changed.`,
+            ),
+          ).toHaveLength(1);
           expect(
             history.messages.some((message) =>
               assistantText(message)?.includes(scenario.settledText),
             ),
-          ).toBe(true);
+          ).toBe(false);
           expect(
             events.slice(beforeRevocation.events).filter((event) => {
               const payload = asOptionalRecord(event.payload);
@@ -501,7 +519,7 @@ it(
               );
             }),
           ).toEqual([]);
-          expect(scenario.parentCalls).toBe(5);
+          expect(scenario.parentCalls).toBe(4);
           const revoked = await connectGatewayClient({
             ...connection,
             url: `wss://127.0.0.1:${gateway.port}`,
@@ -521,7 +539,7 @@ it(
           ).rejects.toThrow(`Session "${scenario.sessionKey}" was not found.`);
           const refusedDrained = await wait(waitForGatewayActiveWork(30_000));
           expect(refusedDrained.drained).toBe(true);
-          expect(scenario.parentCalls).toBe(5);
+          expect(scenario.parentCalls).toBe(4);
           expect(scenario.childCalls).toBe(beforeRevocation.child);
         } else if (scenario.stop) {
           expect(scenario.parentCalls).toBe(beforeRevocation.parent);
