@@ -43,7 +43,7 @@ function renderJsoncValue(
 }
 
 export function setJsonlOcPath(ast: JsonlAst, path: OcPath, newValue: JsoncValue): JsonlAst {
-  const head = path.section;
+  const [head, ...segments] = splitOcPathSlots(path.section, path.item, path.field);
   if (head === undefined) {
     throw new OcPathEditError("unresolved");
   }
@@ -58,7 +58,7 @@ export function setJsonlOcPath(ast: JsonlAst, path: OcPath, newValue: JsoncValue
     throw new OcPathEditError("not-a-value-line");
   }
 
-  const match = resolveJsoncValueOcPath(target.value, splitOcPathSlots(path.item, path.field));
+  const match = resolveJsoncValueOcPath(target.value, segments);
   if (match === null) {
     throw new OcPathEditError("unresolved");
   }
