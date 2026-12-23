@@ -427,6 +427,8 @@ export const SETTINGS_SEARCH_TARGETS = {
     labelKey: "configView.chatPrefs.title",
     searchKeys: [
       "configView.chatPrefs.githubLinks",
+      "configView.chatPrefs.githubReader",
+      "configView.chatPrefs.githubWebsite",
       "configView.chatPrefs.openLinksExternally",
       "configView.chatPrefs.openLinksExternallyHint",
       "configView.chatPrefs.messageWidth",
