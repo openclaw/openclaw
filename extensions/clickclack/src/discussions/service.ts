@@ -64,7 +64,10 @@ export class ClickClackDiscussionService {
   readonly provider: SessionDiscussionProvider;
   readonly #runtime: PluginRuntime;
   readonly #store: ClickClackDiscussionBindingStore;
-  readonly #clientFactory: (account: ResolvedClickClackAccount) => ClickClackClient;
+  readonly #clientFactory: (
+    account: ResolvedClickClackAccount,
+    signal?: AbortSignal | null,
+  ) => ClickClackClient;
   #installationId: string | undefined;
   readonly #detachedBindings: DetachedDiscussionBindingRetention;
   readonly #sessionQueue = new KeyedAsyncQueue();
@@ -80,11 +83,11 @@ export class ClickClackDiscussionService {
   constructor(runtime: PluginRuntime) {
     this.#runtime = runtime;
     this.#store = getClickClackDiscussionBindingStore(runtime);
-    this.#clientFactory = (account) =>
+    this.#clientFactory = (account, signal) =>
       createClickClackClient({
         baseUrl: account.apiEndpoint,
         token: account.token,
-        signal: this.#scheduler?.signal,
+        ...(signal === null ? {} : { signal: signal ?? this.#scheduler?.signal }),
       });
     this.#detachedBindings = new DetachedDiscussionBindingRetention({
       runtime,
@@ -280,7 +283,7 @@ export class ClickClackDiscussionService {
         runtime: this.#runtime,
         store: this.#store,
         account,
-        clientFactory: this.#clientFactory,
+        clientFactory: (clientAccount) => this.#clientFactory(clientAccount, null),
         installationId: this.#installationId,
         sessionKey,
         ensureTimer: () => this.#ensureTimer(),

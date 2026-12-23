@@ -100,6 +100,33 @@ describe("ClickClack discussion service", () => {
     }
   });
 
+  it("drains an admitted discussion open before cancelling background work", async () => {
+    await h.service.bindGatewayEvents(undefined, createTestPluginServiceScheduler());
+    const entered = createDeferred<void>();
+    const release = createDeferred<ClickClackChannel>();
+    h.createChannel.mockImplementationOnce(async (_workspaceId, input) => {
+      entered.resolve();
+      return await release.promise;
+    });
+
+    const opening = h.service.open(sessionKey);
+    await entered.promise;
+    let cleaned = false;
+    const cleanup = h.service.cleanup().then(() => {
+      cleaned = true;
+    });
+    await Promise.resolve();
+    expect(cleaned).toBe(false);
+
+    const createInput = h.createChannel.mock.calls[0]?.[1];
+    if (!createInput) {
+      throw new Error("Expected the delayed discussion create request");
+    }
+    release.resolve(discussionChannel(createInput));
+    await expect(opening).resolves.toMatchObject({ state: "open" });
+    await cleanup;
+  });
+
   it.each(["disabled", "retargeted", "revoked", "replaced"] as const)(
     "does not update or resurrect a discussion after %s during binding preparation",
     async (change) => {
