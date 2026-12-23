@@ -393,6 +393,36 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     },
   );
 
+  it.each([
+    { mode: "ask", changed: false },
+    { mode: "ask", changed: true },
+    { mode: "auto", changed: false },
+  ] as const)(
+    "rechecks AWK files with the request's cleared AWKPATH ($mode, changed=$changed)",
+    async ({ mode, changed }) => {
+      vi.stubEnv("AWKPATH", path.join(root, "search"));
+      const script = path.join(root, "rules.awk");
+      fs.writeFileSync(script, 'BEGIN { print "approved" }\n');
+      const review = reviewer();
+      if (mode === "ask") {
+        approve(
+          "allow-once",
+          changed ? () => fs.writeFileSync(script, 'BEGIN { print "changed" }\n') : undefined,
+        );
+      }
+      const result = await tool(review, mode).execute("awk", {
+        command: "awk -f rules.awk",
+        env: { AWKPATH: "" },
+      });
+      expect(review).toHaveBeenCalledTimes(mode === "auto" ? 1 : 0);
+      expect(result.details.status).toBe(changed ? "failed" : "completed");
+      expect(JSON.stringify(result.content)).toContain(
+        changed ? "script operand changed" : "approved",
+      );
+      expect(boundary.spawn).toHaveBeenCalledTimes(changed ? 0 : 1);
+    },
+  );
+
   it("keeps the Gateway work limit ahead of inline review", async () => {
     const exec = createExecTool({
       host: "gateway",

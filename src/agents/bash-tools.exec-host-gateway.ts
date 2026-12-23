@@ -542,22 +542,17 @@ export async function processGatewayAllowlist(
     if (!mutableFileBinding) {
       return deny("SYSTEM_RUN_DENIED: mutable file approval binding is unavailable");
     }
-    const approvalMutableFileBinding = mutableFileBinding;
-    const resolveApprovalDrift = () =>
-      resolveGatewayExecApprovalDrift({
-        binding: approvalMutableFileBinding,
-        cwdSnapshot: approvedCwdSnapshot,
-        cwd: params.workdir,
-      });
+    const approvalContext = {
+      binding: mutableFileBinding,
+      cwdSnapshot: approvedCwdSnapshot,
+      command: params.command,
+      cwd: params.workdir,
+      env: params.env,
+    };
+    const resolveApprovalDrift = () => resolveGatewayExecApprovalDrift(approvalContext);
     const revalidateBeforeExecution =
-      approvedCwdSnapshot || approvalMutableFileBinding.operands.length > 0
-        ? () =>
-            revalidateGatewayExecApprovalBinding({
-              binding: approvalMutableFileBinding,
-              cwdSnapshot: approvedCwdSnapshot,
-              command: params.command,
-              cwd: params.workdir,
-            })
+      approvedCwdSnapshot || mutableFileBinding.operands.length > 0
+        ? () => revalidateGatewayExecApprovalBinding(approvalContext)
         : undefined;
     const authorizationCandidates = allowlistEval.authorizationPlan?.ok
       ? allowlistEval.authorizationPlan.groups.flatMap((group) => group.candidates)
@@ -645,12 +640,7 @@ export async function processGatewayAllowlist(
           if (decision.risk !== "low" && decision.risk !== "medium") {
             break;
           }
-          const deniedResult = await revalidateGatewayExecApprovalBinding({
-            binding: approvalMutableFileBinding,
-            cwdSnapshot: approvedCwdSnapshot,
-            command: params.command,
-            cwd: params.workdir,
-          });
+          const deniedResult = await revalidateGatewayExecApprovalBinding(approvalContext);
           if (deniedResult) {
             return { deniedResult };
           }
@@ -1181,6 +1171,7 @@ export async function processGatewayAllowlist(
               cwdSnapshot: approvedCwdSnapshot,
               command: params.command,
               cwd: params.workdir,
+              env: params.env,
             }),
         }
       : {}),

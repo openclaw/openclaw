@@ -853,10 +853,12 @@ export async function prepareSystemRunMutableFileBinding(params: {
 export async function revalidateSystemRunMutableFileBinding(params: {
   binding: SystemRunMutableFileBinding;
   cwd?: string;
+  env?: NodeJS.ProcessEnv;
 }): Promise<{ ok: true } | { ok: false; message: string }> {
   const current = await prepareMutableFileBindingsForArgv({
     commands: params.binding.commands.map((argv) => ({ argv })),
     cwd: params.cwd,
+    env: params.env,
   });
   if (!current.ok) {
     return { ok: false, message: APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE };
