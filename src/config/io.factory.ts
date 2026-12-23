@@ -207,3 +207,14 @@ export async function readConfigSnapshotBeforeEngineSelection(
   }
   return snapshot;
 }
+
+export async function isConfiguredLocalGateway(
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<boolean> {
+  try {
+    const cfg = await createConfigIO({ env, pluginValidation: "skip" }).loadConfigAsync();
+    return cfg.gateway?.mode === "local";
+  } catch {
+    return false;
+  }
+}
