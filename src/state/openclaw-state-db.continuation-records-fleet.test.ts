@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -8,6 +9,8 @@ import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "./openclaw-state-db.js";
+import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
+import { getOpenClawStatePredecessorSchema } from "./openclaw-state-schema-runtime.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
@@ -18,9 +21,8 @@ afterEach(() => {
 // continuation_records (a first-use table) and its indexes exactly as the deployed
 // continuation composite 7b0631086b created them on fleet state databases. Its
 // terminal_notice_pending CHECK still lists the retired 'rollback-election-conflict';
-// the state schema compatibility map admits that exact legacy column definition. Its terminal_notice_pending
-// CHECK still lists 'rollback-election-conflict'; nothing writes that value any more,
-// but an existing database must keep opening without a repair or a migration.
+// nothing writes that value any more, and the state schema compatibility map admits that
+// exact legacy column definition so these databases still upgrade and keep opening.
 const FLEET_CONTINUATION_RECORDS_DDL = `CREATE TABLE IF NOT EXISTS continuation_records (
   record_id TEXT NOT NULL PRIMARY KEY CHECK (length(record_id) > 0),
   kind TEXT NOT NULL CHECK (kind IN ('work', 'delegate', 'post_compaction')),
@@ -79,25 +81,52 @@ function canonicalContinuationRecordsDdl(): string {
   return [table[0], ...indexes].join("\n\n");
 }
 
-function openWithContinuationRecords(prefix: string, ddl: string): () => unknown {
+// A version-42 state database, as the fleet runs it, holding one owed continuation notice.
+function seedVersion42Database(prefix: string, ddl: string) {
   const env = { OPENCLAW_STATE_DIR: tempDirs.make(prefix) };
-  const statePath = openOpenClawStateDatabase({ env }).path;
-  closeOpenClawStateDatabaseForTest();
+  const statePath = resolveOpenClawStateSqlitePath(env);
+  fs.mkdirSync(path.dirname(statePath), { recursive: true });
   withDatabase(statePath, (database) => {
+    database.exec(getOpenClawStatePredecessorSchema(42));
+    database.exec("DROP TABLE continuation_records;");
     database.exec(ddl);
+    database.exec("PRAGMA user_version = 42;");
+    database.exec(`INSERT INTO continuation_records(
+      record_id, kind, owner_session_key, revision, status, phase,
+      created_at, updated_at, ended_at, state_json, terminal_notice_pending
+    ) VALUES (
+      'rec-owed', 'delegate', 'agent:main:main', 1, 'failed', 'running',
+      1, 1, 1, '{}', 'delegate-spawn-interrupted'
+    );`);
   });
-  return () => openOpenClawStateDatabase({ env });
+  return { env, statePath };
 }
 
 describe("continuation_records written by an earlier continuation build", () => {
-  it("opens a state database whose continuation_records came from the fleet composite", () => {
-    const env = { OPENCLAW_STATE_DIR: tempDirs.make("openclaw-continuation-records-fleet-") };
-    const statePath = openOpenClawStateDatabase({ env }).path;
-    closeOpenClawStateDatabaseForTest();
-    withDatabase(statePath, (database) => {
-      database.exec(FLEET_CONTINUATION_RECORDS_DDL);
-    });
+  it("upgrades and reopens a state database whose continuation_records came from the fleet composite", () => {
+    const { env } = seedVersion42Database(
+      "openclaw-continuation-records-fleet-",
+      FLEET_CONTINUATION_RECORDS_DDL,
+    );
 
+    const { db } = openOpenClawStateDatabase({ env });
+    expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 43 });
+    expect(
+      db
+        .prepare(
+          "SELECT record_id, owner_lineage_id, obligation_state, terminal_notice_pending FROM continuation_records",
+        )
+        .all(),
+    ).toEqual([
+      {
+        record_id: "rec-owed",
+        owner_lineage_id: null,
+        obligation_state: "owed",
+        terminal_notice_pending: "delegate-spawn-interrupted",
+      },
+    ]);
+
+    closeOpenClawStateDatabaseForTest();
     expect(() => openOpenClawStateDatabase({ env })).not.toThrow();
   });
 
@@ -114,11 +143,13 @@ describe("continuation_records written by an earlier continuation build", () => 
   });
 
   it("opens a state database whose continuation_records uses the canonical DDL", () => {
-    const open = openWithContinuationRecords(
-      "openclaw-continuation-records-canonical-",
-      canonicalContinuationRecordsDdl(),
-    );
-    expect(open).not.toThrow();
+    const env = { OPENCLAW_STATE_DIR: tempDirs.make("openclaw-continuation-records-canonical-") };
+    const statePath = openOpenClawStateDatabase({ env }).path;
+    closeOpenClawStateDatabaseForTest();
+    withDatabase(statePath, (database) => {
+      database.exec(canonicalContinuationRecordsDdl());
+    });
+    expect(() => openOpenClawStateDatabase({ env })).not.toThrow();
   });
 
   it("still rejects any other drift in the terminal_notice_pending CHECK", () => {
@@ -127,7 +158,9 @@ describe("continuation_records written by an earlier continuation build", () => 
       "'some-other-notice'",
     );
     expect(drifted).not.toBe(FLEET_CONTINUATION_RECORDS_DDL);
-    const open = openWithContinuationRecords("openclaw-continuation-records-drifted-", drifted);
-    expect(open).toThrow(/column definitions differ for continuation_records/u);
+    const { env } = seedVersion42Database("openclaw-continuation-records-drifted-", drifted);
+    expect(() => openOpenClawStateDatabase({ env })).toThrow(
+      /column definitions differ for continuation_records/u,
+    );
   });
 });
