@@ -168,7 +168,8 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
                 comparePluginCatalogEntries(left, right, state.category),
               )
             : items,
-        ...(page.nextCursor && (page.nextCursor !== page.requestedCursor || page.remoteError)
+        ...(page.nextCursor &&
+        (page.nextCursor !== page.requestedCursor || page.manualContinuation || page.remoteError)
           ? { nextCursor: page.nextCursor }
           : {}),
       };

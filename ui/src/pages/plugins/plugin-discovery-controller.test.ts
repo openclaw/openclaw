@@ -525,6 +525,7 @@ it("can continue an empty filtered window before and after results arrive", asyn
       manualContinuation: true,
       capabilityFilterIncomplete: "unsupported",
     },
+    { items: [], nextCursor: "a", manualContinuation: true },
     { items: [entry(1)], nextCursor: "b" },
     {
       items: [],
@@ -536,6 +537,12 @@ it("can continue an empty filtered window before and after results arrive", asyn
   ]);
   await discovery.select({ intent: "all", category: "web", capabilities: "web-fetch" });
   expect(read().result?.manualContinuation).toBe(true);
+  await discovery.loadMore();
+  expect(read().result).toMatchObject({
+    items: [entry(1)],
+    nextCursor: "a",
+    manualContinuation: true,
+  });
   await discovery.loadMore();
   expect(read().result?.manualContinuation).toBeUndefined();
   await discovery.loadMore();

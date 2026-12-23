@@ -17,7 +17,10 @@ import {
   parsePluginCapabilities,
 } from "../../packages/plugin-package-contract/src/capabilities.js";
 import { validatePluginCategories } from "../../packages/plugin-package-contract/src/index.js";
+import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import { normalizeCatalogIconUrl } from "../plugins/catalog-icon-registry.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
+import { monotonicDeadlineAfter, remainingMonotonicMs } from "../shared/monotonic-time.js";
 import { isCanonicalClawHubPackageName } from "../templates/schema-portability.js";
 import {
   ClawHubRequestError,
@@ -490,6 +493,7 @@ const capabilityVocabularies = createStaleWhileRevalidateCache<ReadonlySet<strin
     error instanceof ClawHubRequestError && error.status === 404 ? 30_000 : 0,
 });
 const MAX_CAPABILITY_PAGES_PER_READ = 8;
+const CAPABILITY_SCAN_BUDGET_MS = 25_000;
 
 async function registryFiltersCapabilities(
   baseUrl: string,
@@ -538,40 +542,79 @@ export async function fetchClawHubPluginCatalog(
   }
   const baseUrl = resolveClawHubBaseUrl(params.baseUrl);
   const capabilities = requested.join(",");
-  const visited = new Set<string>();
+  const caller = params.signal ?? getAsyncWorkSignal();
+  caller?.throwIfAborted();
+  const deadline = monotonicDeadlineAfter(CAPABILITY_SCAN_BUDGET_MS);
+  const budget = new AbortController();
+  const signal = caller ? AbortSignal.any([caller, budget.signal]) : budget.signal;
+  let completed: CatalogReadResult | undefined;
   let support: Awaited<ReturnType<typeof registryFiltersCapabilities>> | undefined;
-  let cursor = params.cursor;
-  for (let page = 1; ; page++) {
-    if (cursor) {
-      visited.add(cursor);
-    }
-    const { items, nextCursor, ...facts } = await fetchClawHubPluginCatalogPage({
-      ...params,
-      baseUrl,
-      capabilities,
-      cursor,
-    });
-    if (!support && items.some((item) => item.capabilities === undefined)) {
-      support = await registryFiltersCapabilities(baseUrl, requested, params.signal);
-    }
-    const matches = items.filter(({ capabilities: declared }) =>
+
+  function project(page: CatalogReadResult, manual: boolean): CatalogReadResult {
+    const items = page.items.filter(({ capabilities: declared }) =>
       declared === undefined
         ? support === "supported"
         : requested.every((slug) => declared.includes(slug)),
     );
-    const next = nextCursor && !visited.has(nextCursor) ? nextCursor : undefined;
-    const atLimit = page >= MAX_CAPABILITY_PAGES_PER_READ;
-    if (matches.length || !next || atLimit) {
-      return {
-        ...facts,
-        items: matches,
-        ...(next ? { nextCursor: next } : {}),
-        ...(support && support !== "supported" ? { capabilityFilterIncomplete: support } : {}),
-        ...(next && atLimit ? { manualContinuation: true } : {}),
-      };
-    }
-    cursor = next;
+    const verification =
+      support ??
+      (page.items.some((item) => item.capabilities === undefined) ? "unavailable" : undefined);
+    return {
+      ...page,
+      items,
+      ...(verification && verification !== "supported"
+        ? { capabilityFilterIncomplete: verification }
+        : {}),
+      ...(manual && page.nextCursor ? { manualContinuation: true } : {}),
+    };
   }
+
+  return await raceWithTimeout(
+    async () => {
+      const visited = new Set<string>();
+      let cursor = params.cursor;
+      for (let page = 1; ; page++) {
+        signal.throwIfAborted();
+        if (cursor) {
+          visited.add(cursor);
+        }
+        const { nextCursor, ...result } = await fetchClawHubPluginCatalogPage({
+          ...params,
+          baseUrl,
+          capabilities,
+          cursor,
+          signal,
+        });
+        signal.throwIfAborted();
+        const next = nextCursor && !visited.has(nextCursor) ? nextCursor : undefined;
+        completed = { ...result, ...(next ? { nextCursor: next } : {}) };
+        if (!support && result.items.some((item) => item.capabilities === undefined)) {
+          support = await registryFiltersCapabilities(baseUrl, requested, signal);
+        }
+        const atLimit =
+          page >= MAX_CAPABILITY_PAGES_PER_READ || remainingMonotonicMs(deadline) <= 0;
+        const filtered = project(completed, atLimit);
+        if (filtered.items.length || !next || atLimit) {
+          return filtered;
+        }
+        cursor = next;
+      }
+    },
+    CAPABILITY_SCAN_BUDGET_MS,
+    (): CatalogReadResult => {
+      caller?.throwIfAborted();
+      const error = new Error("ClawHub capability scan exceeded its 25-second reply budget.");
+      budget.abort(error);
+      if (completed) {
+        return project(completed, true);
+      }
+      if (params.cursor) {
+        return { items: [], nextCursor: params.cursor, manualContinuation: true };
+      }
+      throw error;
+    },
+    { ref: false, signal: caller },
+  );
 }
 
 async function fetchClawHubPluginCatalogPage(

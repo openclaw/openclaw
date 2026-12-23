@@ -123,7 +123,7 @@ describeControlUiE2e("Control UI installed plugin catalog", () => {
       id: "ch_web_" + index,
       catalog: { name, summary, official: true, categories: ["web"], author: "openclaw" },
     }));
-    const { page } = await setupPluginPage({
+    const { page, gateway } = await setupPluginPage({
       "plugins.list": inventory([]),
       "plugins.catalog.browse": {
         cases: [
@@ -142,12 +142,16 @@ describeControlUiE2e("Control UI installed plugin catalog", () => {
     const remove = page.getByRole("button", { name: "Remove web-fetch" });
     await remove.waitFor();
     await captureScreenshot(page, "web-fetch-after.png", "viewport");
+    const reads = (await gateway.getRequests("plugins.list")).length;
+    expect(reads).toBeGreaterThan(0);
     await remove.click();
     await searchOnly.waitFor();
     expect(new URL(page.url()).search).toBe("?category=web");
+    expect(await gateway.getRequests("plugins.list")).toHaveLength(reads);
     await page.goBack();
     await remove.waitFor();
     expect(await searchOnly.count()).toBe(0);
+    expect(await gateway.getRequests("plugins.list")).toHaveLength(reads);
   });
 
   it.each([
