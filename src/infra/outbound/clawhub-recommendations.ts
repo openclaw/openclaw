@@ -357,7 +357,9 @@ export async function resolveClawHubRecommendations(
             .filter(Boolean)
             .join("\n")
         : "plugin" in request
-          ? `No ClawHub plugin named “${request.plugin}” was found, so no card is shown. Check the exact package name, or search by capability instead.`
+          ? params.config.gateway?.controlUi?.enabled === false
+            ? "No public ClawHub plugin matched that exact name. Ask the operator to review the exact package with an authorized ClawHub account."
+            : "No public ClawHub plugin matched that exact name. Sign in to the Control UI and look up the exact package on the Plugins page with an authorized ClawHub account."
           : "skill" in request
             ? `No ClawHub skill named “${request.skill}” was found, so no card is shown. Check the exact reference, or search by capability instead.`
             : `No ClawHub ${request.kind ?? "plugin or skill"} match was returned for “${request.query}”. Try a more specific capability name.`,

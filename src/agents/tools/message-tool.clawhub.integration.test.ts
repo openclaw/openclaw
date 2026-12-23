@@ -538,7 +538,7 @@ it.each([
   [
     "a package that is missing or not a plugin",
     new ClawHubRequestError({ path: "/detail", status: 404, body: "Package not found" }),
-    "No ClawHub plugin named “openclaw-music-manager” was found, so no card is shown. Check the exact package name, or search by capability instead.",
+    "No public ClawHub plugin matched that exact name. Sign in to the Control UI and look up the exact package on the Plugins page with an authorized ClawHub account.",
   ],
   [
     "a registry failure",
@@ -551,8 +551,31 @@ it.each([
   expect(recommendations).toEqual([]);
   expect(reply?.text).toBe(text);
   expectNotice(result, text);
+  expect(registry.detail).toHaveBeenCalledExactlyOnceWith({
+    packageName: "openclaw-music-manager",
+    skipAuth: true,
+  });
   expect(registry.plugins).not.toHaveBeenCalled();
   expect(registry.skills).not.toHaveBeenCalled();
+});
+it("keeps a headless exact miss anonymous without pointing to a disabled UI", async () => {
+  registry.detail.mockRejectedValue(
+    new ClawHubRequestError({ path: "/detail", status: 404, body: "Not found" }),
+  );
+  const { reply, recommendations } = await search(
+    { plugin: "@maker/example" },
+    undefined,
+    undefined,
+    {},
+    { gateway: { controlUi: { enabled: false } } },
+  );
+  expect(recommendations).toEqual([]);
+  expect(reply?.text).toContain("authorized ClawHub account");
+  expect(reply?.text).not.toContain("Control UI");
+  expect(registry.detail).toHaveBeenCalledExactlyOnceWith({
+    packageName: "@maker/example",
+    skipAuth: true,
+  });
 });
 it("rejects an exact plugin name combined with search fields", async () => {
   await expect(search({ plugin: "@openclaw/whatsapp", query: "whatsapp" })).rejects.toThrow(

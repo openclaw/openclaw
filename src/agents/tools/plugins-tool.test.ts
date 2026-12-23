@@ -164,6 +164,9 @@ it.each([
       await expect(failed).rejects.not.toThrow("Plugins page");
       if (hosted) {
         await expect(failed).rejects.not.toThrow("openclaw plugins install");
+      } else {
+        await expect(failed).rejects.toThrow(`no file or directory named ${pluginId}`);
+        await expect(failed).rejects.toThrow("local paths take precedence");
       }
       expect(callGateway).not.toHaveBeenCalled();
     } finally {

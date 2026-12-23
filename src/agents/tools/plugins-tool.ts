@@ -166,7 +166,7 @@ async function handOffOfficialInstall(id: string): Promise<never> {
     throw new ToolInputError(
       summary +
         (same
-          ? `Ask the operator to review and run openclaw plugins install ${id} themselves. Never run it for them or substitute a package name.`
+          ? `Ask the operator to use a directory with no file or directory named ${id} because local paths take precedence. They can run openclaw plugins install ${id} themselves. If the selected source or release differs, stop for fresh review. Never run it for them.`
           : "The CLI cannot confirm the same catalog source and release. Stop for fresh review by the operator; do not offer a replacement command or card."),
     );
   }
