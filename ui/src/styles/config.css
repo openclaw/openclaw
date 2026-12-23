@@ -563,10 +563,16 @@
     --settings-accent-swatch-size: 36px;
 
     display: grid;
-    grid-template-columns: repeat(6, var(--settings-accent-swatch-size));
+    grid-template-columns: repeat(6, minmax(0, var(--settings-accent-swatch-size)));
     justify-content: space-between;
     gap: var(--space-3) 0;
     width: 100%;
+  }
+
+  .settings-accent-swatch {
+    width: auto;
+    height: auto;
+    aspect-ratio: 1;
   }
 }
 
