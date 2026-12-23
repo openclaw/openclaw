@@ -1,6 +1,6 @@
 import { normalizeUniqueSingleOrTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "../cli/command-format.js";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -98,7 +98,7 @@ function formatValues(values: string[]): string {
 }
 
 function formatCliArgs(args: string[]): string {
-  return formatCliCommand(args.map(quoteCliArg).join(" "));
+  return formatRecoveryCommand(args.map(quoteCliArg).join(" "));
 }
 
 function formatRotateCommand(deviceId: string, role: string): string {
@@ -267,7 +267,7 @@ function describeLocalDeviceAuthReadFailure(subject: string, error: unknown): He
     path: "identity.device-auth",
     requirement: "local-device-auth-unreadable",
     message: `Could not read ${subject}, so local device token scopes were not checked: ${sanitizeTerminalText(shortenHomeInString(formatErrorMessage(error)))}`,
-    fixHint: `Keep the client credential store and correct the reported access or corruption error, then rerun openclaw doctor and inspect the device with ${inspectCommand}.`,
+    fixHint: `Keep the client credential store and correct the reported access or corruption error, then rerun ${formatCliArgs(["openclaw", "doctor"])} and inspect the device with ${inspectCommand}.`,
   };
 }
 
