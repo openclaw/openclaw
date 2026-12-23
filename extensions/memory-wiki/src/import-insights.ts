@@ -8,7 +8,12 @@ import {
   MEMORY_WIKI_DASHBOARD_ITEM_LIMIT,
   type MemoryWikiImportInsightItem,
 } from "./compiled-cache.js";
-import { HUMAN_START_MARKER, WIKI_RELATED_START_MARKER, type WikiPageSummary } from "./markdown.js";
+import {
+  maskMarkdownCode,
+  WIKI_RELATED_END_MARKER,
+  WIKI_RELATED_START_MARKER,
+} from "./markdown-links.js";
+import { HUMAN_END_MARKER, HUMAN_START_MARKER, type WikiPageSummary } from "./markdown.js";
 
 function normalizeStringArray(value: unknown): string[] {
   return filterStringEntries(value).filter((entry) => entry.trim().length > 0);
@@ -43,22 +48,9 @@ function extractHeadingSection(body: string, heading: string): string[] {
     return [];
   }
   const section: string[] = [];
-  for (let i = startIndex + 1; i < lines.length; i++) {
-    const line = lines[i];
+  for (const line of lines.slice(startIndex + 1)) {
     if (line.startsWith("## ")) {
-      if (heading !== "Active Branch Transcript") {
-        break;
-      }
-      let next = i + 1;
-      while (lines[next]?.trim() === "") {
-        next++;
-      }
-      if (
-        (line.trimEnd() === "## Notes" && lines[next]?.trim() === HUMAN_START_MARKER) ||
-        (line.trimEnd() === "## Related" && lines[next]?.trim() === WIKI_RELATED_START_MARKER)
-      ) {
-        break;
-      }
+      break;
     }
     section.push(line.trimEnd());
   }
@@ -105,21 +97,57 @@ function extractPreferenceSignals(lines: string[]): string[] {
 type TranscriptTurn = {
   role: "user" | "assistant";
   text: string;
+  maskedFirst?: string;
 };
 
 function parseTranscriptTurns(body: string): TranscriptTurn[] {
-  const blocks: Array<{ role: TranscriptTurn["role"]; lines: string[] }> = [];
-  for (const line of extractHeadingSection(body, "Active Branch Transcript")) {
-    const heading = line.trim();
-    if (heading === "### User" || heading === "### Assistant") {
-      blocks.push({ role: heading === "### User" ? "user" : "assistant", lines: [] });
+  const rawLines = body.split(/\r?\n/);
+  const maskedLines = maskMarkdownCode(body, true).split(/\r?\n/);
+  const isLine = (i: number, text: string) =>
+    rawLines[i]?.trim() === text && maskedLines[i]?.trim() === text;
+  const startIndex = rawLines.findIndex((_, i) => isLine(i, "## Active Branch Transcript"));
+  if (startIndex < 0) {
+    return [];
+  }
+  const tail = maskedLines.slice(startIndex + 1).join("\n");
+  const footerBoundary = (heading: string, startMarker: string, endMarker: string) => {
+    const endPos = tail.lastIndexOf(endMarker);
+    const startPos =
+      endPos < startMarker.length ? -1 : tail.lastIndexOf(startMarker, endPos - startMarker.length);
+    if (startPos < 0) {
+      return rawLines.length;
+    }
+    const start = startIndex + tail.slice(0, startPos).split("\n").length;
+    for (let i = start - 1; i > startIndex; i--) {
+      if (isLine(i, heading)) {
+        return i;
+      }
+    }
+    return start;
+  };
+  const endIndex = Math.min(
+    footerBoundary("## Notes", HUMAN_START_MARKER, HUMAN_END_MARKER),
+    footerBoundary("## Related", WIKI_RELATED_START_MARKER, WIKI_RELATED_END_MARKER),
+  );
+  const blocks: Array<{ role: TranscriptTurn["role"]; raw: string[]; masked: string[] }> = [];
+  for (let i = startIndex + 1; i < endIndex; i++) {
+    if (isLine(i, "### User") || isLine(i, "### Assistant")) {
+      const role = rawLines[i].trim() === "### User" ? "user" : "assistant";
+      blocks.push({ role, raw: [], masked: [] });
     } else {
-      blocks.at(-1)?.lines.push(line);
+      blocks.at(-1)?.raw.push(rawLines[i].trimEnd());
+      blocks.at(-1)?.masked.push(maskedLines[i].trimEnd());
     }
   }
-  return blocks
-    .map(({ role, lines }) => ({ role, text: lines.join("\n").trim() }))
-    .filter((turn) => turn.text.length > 0);
+  return blocks.flatMap(({ role, raw, masked }) => {
+    const start = raw.findIndex((line) => line.trim());
+    if (start < 0) {
+      return [];
+    }
+    const blank = raw.findIndex((line, i) => i > start && !line.trim());
+    const maskedFirst = masked.slice(start, blank < 0 ? undefined : blank).join("\n");
+    return [{ role, text: raw.join("\n").trim(), maskedFirst }];
+  });
 }
 
 function firstParagraph(text: string): string | undefined {
@@ -155,7 +183,7 @@ function extractCorrectionSignals(turns: TranscriptTurn[]): string[] {
       if (!first) {
         return [];
       }
-      const normalized = first.toLowerCase();
+      const normalized = (turn.maskedFirst ?? first).toLowerCase();
       return correctionPatterns.some((pattern) => normalized.includes(pattern))
         ? [shortenSentence(first, 160)]
         : [];

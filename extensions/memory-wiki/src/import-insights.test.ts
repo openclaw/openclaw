@@ -19,7 +19,33 @@ type SignalCase = {
   expectedCorrections: string[];
   withheld: boolean;
 };
+type TranscriptCase = { transcript: string; opener: string; corrections: string[] };
 describe("projectMemoryWikiImportInsight", () => {
+  it.each`
+    name                                   | transcript                                                                                                                                                                                                                                                                                            | opener                                                    | corrections
+    ${"fenced and inline-code roles"}      | ${"### User\n## Example\n~~~md\n### Assistant\nYou're right.\n~~~\n### Assistant `x`\nYou're right.\n### Assistant\nUse blue."}                                                                                                                                                                       | ${"Use blue."}                                            | ${[]}
+    ${"fenced assistant correction"}       | ${"### Assistant\n## Example\n~~~md\n### Assistant\nYou're right.\n~~~"}                                                                                                                                                                                                                              | ${"## Example\n~~~md\n### Assistant\nYou're right.\n~~~"} | ${[]}
+    ${"fenced footer and literal markers"} | ${`### User\nExplain <!-- openclaw:human:start -->.\n~~~md\n## Notes\n<!-- openclaw:human:start -->\n<!-- openclaw:human:end -->\n~~~\n<!-- openclaw:human:end --><!-- openclaw:human:start -->\n### Assistant\n${correction}\n## Notes\n<!-- openclaw:human:start -->\n<!-- openclaw:human:end -->`} | ${correction}                                             | ${[correction]}
+    ${"prose before managed notes"}        | ${"### User\nPlan?\n### Assistant\nUse blue.\n## Notes\nIntro prose.\n### Assistant\nYou're right, use red.\n<!-- openclaw:human:start -->\n### Assistant\nYou're right.\n<!-- openclaw:human:end -->"}                                                                                               | ${"Use blue."}                                            | ${[]}
+  `("handles $name", ({ transcript, opener, corrections }: TranscriptCase) => {
+    const scan = scanWikiPageSummary({
+      absolutePath: "/vault/sources/chat.md",
+      relativePath: "sources/chat.md",
+      raw: renderWikiMarkdown({
+        frontmatter: { pageType: "source", sourceType: "chatgpt-export", title: "Chat" },
+        body: `## Active Branch Transcript\n${transcript}`,
+      }),
+    });
+    const insight =
+      scan.status === "valid" ? projectMemoryWikiImportInsight(scan.page, scan.parsed) : null;
+    expect(insight).toMatchObject({
+      assistantOpener: opener,
+      assistantMessageCount: 1,
+      correctionSignals: corrections,
+      candidateSignals: corrections.length ? [prefixed] : [],
+    });
+  });
+
   it.each`
     name                   | preferences                                             | corrections                                              | expected                                                | expectedCorrections                   | withheld
     ${"case and cap"}      | ${["same", "same", "Same", "third", "fourth", "fifth"]} | ${[correction]}                                          | ${["same", "Same", "third", "fourth"]}                  | ${[correction]}                       | ${false}
