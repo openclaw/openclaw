@@ -378,7 +378,7 @@ it.each(["inline", "reference"] as const)(
     vi.stubEnv("OPENCLAW_PROFILE", "default");
     vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
     const refused = save();
-    await expect(refused).rejects.toThrow("shared key from config");
+    await expect(refused).rejects.toThrow('shared key for "sample"');
     await expect(refused).rejects.toThrow(
       "openclaw --profile default models list --agent 'writer' --provider 'sample' --plain",
     );

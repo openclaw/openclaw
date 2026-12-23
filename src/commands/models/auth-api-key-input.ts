@@ -107,7 +107,7 @@ export function assertApiKeyPasteAllowed(
   );
   throw new Error(
     [
-      `Provider ${JSON.stringify(params.provider)}: shared key from config; nothing saved.${keepModel ? "" : " Choose <provider/model> from the list."}`,
+      `Your config sets a shared key for ${JSON.stringify(params.provider)}, so nothing was saved. To give ${JSON.stringify(params.agentId)} its own key, run these ${keepModel ? "two commands:" : "three commands, choosing <provider/model> from the list:"}`,
       paste,
       ...(keepModel
         ? []

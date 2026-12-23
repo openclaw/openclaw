@@ -220,7 +220,7 @@ it.each(["scalar", "object", "inherited"] as const)(
         const profileId = tty ? "synthetic:work-private-2" : "synthetic:work-private";
         const primary = `synthetic/model-a@${profileId}`;
         const output = errors.mock.calls.flat().join("\n");
-        expect(output).toContain('Provider "synthetic"');
+        expect(output).toContain('shared key for "synthetic"');
         expect(output).toContain(
           `openclaw models auth paste-api-key --agent 'work' --provider 'synthetic' --profile-id '${profileId}'`,
         );
