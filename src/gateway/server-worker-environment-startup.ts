@@ -781,6 +781,7 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
     },
     bindDeviceNodeControl: (transport) => {
       deviceRuntime.bindNodeTransport(transport);
+      transport.bindEnvironmentOwnership?.(isEnvironmentOwnedNode);
       if (workerNodeDesktopStreamBroker) {
         workerNodePortalCarrier?.bindRuntime({
           transport,
