@@ -75,7 +75,13 @@ export class ComposerMicrophoneOwner extends EventTarget {
     if (this.dictationStatus === "unavailable" || this.dictationStatus === "unknown") {
       void this.loadCatalog();
     }
-    return (await this.catalogRead)?.transcription?.ready;
+    for (;;) {
+      const read = this.catalogRead;
+      const catalog = await read;
+      if (read === this.catalogRead) {
+        return catalog?.transcription?.ready;
+      }
+    }
   };
   private stopFocus: (() => void) | undefined;
   canConfigure = true;

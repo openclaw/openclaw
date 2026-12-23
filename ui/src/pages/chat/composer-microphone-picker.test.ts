@@ -322,3 +322,14 @@ it("does not reuse a ready answer for a guest", async () => {
   expect(picker.realtimeStatus).toBe("unavailable");
   expect(catalogKeys(request)).toHaveLength(2);
 });
+
+it("uses the latest readiness when a focus refresh overtakes a pending dictation check", async () => {
+  const first = createDeferred<ReturnType<typeof catalog>>();
+  const load = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue(catalog(false));
+  connect(async (method) => (method === "talk.catalog" ? load() : {}));
+  const answer = picker.readDictationReady();
+  window.dispatchEvent(new Event("focus"));
+  await vi.waitFor(() => expectStatus("unavailable"));
+  first.resolve(catalog(true));
+  await expect(answer).resolves.toBe(false);
+});
