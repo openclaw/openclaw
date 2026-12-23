@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { getRuntimeConfig, getRuntimeConfigSnapshot } from "../config/config.js";
+import { getRuntimeConfig } from "../config/config.js";
 import { assertRequiredWorkerLocalExecution } from "../config/required-worker-profile.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import type { SessionTranscriptRuntimeTarget } from "../config/sessions/session-accessor.js";
@@ -135,17 +135,6 @@ export function withoutRequiredSessionPlacement<T>(task: () => T): T {
   return requiredPlacementScope.exit(task);
 }
 
-function resolveAdmissionRuntimeConfig(explicitConfig?: OpenClawConfig): OpenClawConfig {
-  const snapshot = getRuntimeConfigSnapshot();
-  if (snapshot) {
-    return snapshot;
-  }
-  if (explicitConfig !== undefined) {
-    return explicitConfig;
-  }
-  return getRuntimeConfig();
-}
-
 export async function withRequiredSessionPlacement<T>(
   identity: Omit<LocalTurnPlacementClaim, "runId">,
   options: {
@@ -171,7 +160,7 @@ export async function withRequiredSessionPlacement<T>(
     return await task();
   }
   const required =
-    resolveAdmissionRuntimeConfig(options.config).cloudWorkers?.requiredProfile ??
+    getRuntimeConfig().cloudWorkers?.requiredProfile ??
     options.config?.cloudWorkers?.requiredProfile;
   if (!required) {
     return await task();
@@ -284,7 +273,7 @@ async function executeAdmittedSessionPlacementTurn(
     onAdmitted?.();
   };
   const runAdmittedLocalTurn = async () => {
-    assertRequiredWorkerLocalExecution(resolveAdmissionRuntimeConfig(params.config), "Gateway");
+    assertRequiredWorkerLocalExecution(getRuntimeConfig(), "Gateway");
     assertRequiredWorkerLocalExecution(params.config ?? {}, "Gateway");
     const settle = resolveSessionPlacementForcedTerminalSettlement();
     const assertPlacementCurrent = resolveSessionPlacementTurnSettlementAssertion();
@@ -357,7 +346,7 @@ export async function withLocalSessionPlacementTurnSettlement(
   > = {},
 ): Promise<EmbeddedAgentRunResult> {
   const assertLocalAllowed = () => {
-    assertRequiredWorkerLocalExecution(resolveAdmissionRuntimeConfig(), "Local CLI");
+    assertRequiredWorkerLocalExecution(getRuntimeConfig(), "Local CLI");
   };
   assertLocalAllowed();
   const provider = state.provider;

@@ -9,20 +9,10 @@ import {
   type SessionPlacementAdmissionProvider,
 } from "./session-placement-admission.js";
 
-const state = vi.hoisted(() => ({
-  config: {} as OpenClawConfig,
-  throwOnRead: false,
-}));
+const state = vi.hoisted(() => ({ config: {} as OpenClawConfig }));
 vi.mock("../config/config.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../config/config.js")>()),
-  getRuntimeConfig: () => {
-    if (state.throwOnRead) {
-      throw new Error(
-        "Runtime config is not prepared. Await captureRuntimeConfigAsyncReader()() first.",
-      );
-    }
-    return state.config;
-  },
+  getRuntimeConfig: () => state.config,
 }));
 const identity = {
   sessionId: "required-session",
@@ -59,7 +49,6 @@ afterEach(() => {
   uninstall?.();
   uninstall = undefined;
   state.config = {};
-  state.throwOnRead = false;
 });
 
 describe("required worker run admission", () => {
@@ -204,19 +193,21 @@ describe("required worker run admission", () => {
     );
   });
 
-  it("uses explicit config without throwing when runtime config snapshot is unprepared", async () => {
-    state.throwOnRead = true;
-    const explicitConfig: OpenClawConfig = {};
-    await expect(
-      withRequiredSessionPlacement({ sessionId: "helper" }, { config: explicitConfig }, noop),
-    ).resolves.toBeUndefined();
-    const result = { meta: { durationMs: 1 } };
-    await expect(
-      withSessionPlacementTurnAdmission(
-        turn,
-        { ...turn, config: explicitConfig },
-        async () => result,
-      ),
-    ).resolves.toBe(result);
-  });
+  it.each(["runtime", "candidate"])(
+    "honors the required profile in the %s config",
+    async (source) => {
+      const explicitConfig = source === "candidate" ? state.config : {};
+      if (source === "candidate") {
+        state.config = {};
+      }
+      const run = vi.fn(localResult);
+      await expect(
+        withRequiredSessionPlacement({ sessionId: "helper" }, { config: explicitConfig }, run),
+      ).rejects.toThrow("available Gateway placement owner");
+      await expect(
+        withSessionPlacementTurnAdmission(turn, { ...turn, config: explicitConfig }, run),
+      ).rejects.toThrow("Gateway execution is disabled");
+      expect(run).not.toHaveBeenCalled();
+    },
+  );
 });
