@@ -45,7 +45,7 @@ function endpointSocket(entry: string): string | undefined {
   }
 }
 
-function assertInspectionFallbackAllowed(error: unknown) {
+export function assertInspectionFallbackAllowed(error: unknown) {
   if (error instanceof GatewayServiceAuthorityError) {
     throw error;
   }

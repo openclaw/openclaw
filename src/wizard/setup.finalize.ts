@@ -31,7 +31,11 @@ import {
 import type { OnboardOptions } from "../commands/onboard-types.js";
 import type { requestOnboardingWelcome } from "../commands/onboard-welcome.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { CONTAINER_SERVICE_DOCS_URL, detectServiceContainer } from "../daemon/container-host.js";
+import {
+  assertInspectionFallbackAllowed,
+  CONTAINER_SERVICE_DOCS_URL,
+  detectServiceContainer,
+} from "../daemon/container-host.js";
 import { hasOrphanedGatewayLauncher } from "../daemon/schtasks-layout.js";
 import { isGatewayServiceInstalled } from "../daemon/service-load-state.js";
 import {
@@ -199,6 +203,25 @@ function buildGatewayRecoveryProjection(params: {
   };
 }
 
+async function ensureLingerForGatewayService(params: {
+  runtime: RuntimeEnv;
+  prompter: WizardPrompter;
+}): Promise<void> {
+  if (process.platform !== "linux") {
+    return;
+  }
+  const { ensureSystemdUserLingerInteractive } = await import("../commands/systemd-linger.js");
+  await ensureSystemdUserLingerInteractive({
+    runtime: params.runtime,
+    prompter: {
+      confirm: params.prompter.confirm,
+      note: params.prompter.note,
+    },
+    reason: t("wizard.finalize.systemdLingerReason"),
+    requireConfirm: false,
+  });
+}
+
 export async function ensureGatewayServiceForOnboarding(params: {
   flow: WizardFlow;
   opts: Pick<OnboardOptions, "installDaemon" | "daemonRuntime">;
@@ -254,19 +277,6 @@ export async function ensureGatewayServiceForOnboarding(params: {
     };
   }
 
-  if (process.platform === "linux" && systemdAvailable && opts.installDaemon !== false) {
-    const { ensureSystemdUserLingerInteractive } = await import("../commands/systemd-linger.js");
-    await ensureSystemdUserLingerInteractive({
-      runtime,
-      prompter: {
-        confirm: prompter.confirm,
-        note: prompter.note,
-      },
-      reason: t("wizard.finalize.systemdLingerReason"),
-      requireConfirm: false,
-    });
-  }
-
   const explicitInstallDaemon = opts.installDaemon;
   let installDaemon: boolean;
   if (explicitInstallDaemon !== undefined) {
@@ -300,12 +310,16 @@ export async function ensureGatewayServiceForOnboarding(params: {
     };
   }
 
+  let lingerSetup: Promise<void> | undefined;
+  const ensureLinger = () => (lingerSetup ??= ensureLingerForGatewayService({ runtime, prompter }));
+
   let gateway: GatewayServiceSetupOutcome = { status: "ready", action: "reused" };
   const service = resolveGatewayService();
   const rebuildLeftover =
     process.platform === "win32" &&
     (await hasOrphanedGatewayLauncher(process.env).catch(() => false));
   if (params.loadedAction === "resume" && !rebuildLeftover) {
+    await ensureLinger();
     try {
       const started = await startGatewayService(
         service,
@@ -337,8 +351,23 @@ export async function ensureGatewayServiceForOnboarding(params: {
       };
     }
   }
-  let shouldInstall =
-    rebuildLeftover || !(await isGatewayServiceInstalled(service, { env: process.env }));
+  let installed: boolean;
+  try {
+    installed =
+      !rebuildLeftover && (await isGatewayServiceInstalled(service, { env: process.env }));
+  } catch (error) {
+    getAsyncWorkSignal()?.throwIfAborted();
+    assertInspectionFallbackAllowed(error);
+    const inspectionError = formatErrorMessage(error);
+    await prompter.note(
+      t("wizard.finalize.gatewayServiceInstallFailedWithError", { error: inspectionError }),
+      "Gateway",
+    );
+    await prompter.note(gatewayInstallErrorHint(), "Gateway");
+    return { gateway: { status: "failed", error: inspectionError }, containerWithoutUserSystemd };
+  }
+  await ensureLinger();
+  let shouldInstall = !installed;
   if (!shouldInstall) {
     const action =
       (params.loadedAction === "restart" ? params.loadedAction : undefined) ??

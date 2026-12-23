@@ -59,6 +59,58 @@ describe("ensureGatewayServiceForOnboarding", () => {
     expect(service.restart).not.toHaveBeenCalled();
   });
 
+  describe("on a Linux host", () => {
+    beforeEach(() => {
+      mockProcessPlatform("linux");
+    });
+
+    it("leaves lingering alone when advanced setup declines the service", async () => {
+      const prompter = createWizardPrompter();
+
+      const result = await ensureGatewayServiceForOnboarding(
+        createFinalizeArgs("advanced", { opts: { installDaemon: undefined }, prompter }),
+      );
+
+      expect(result.gateway).toEqual({ status: "skipped", reason: "explicit" });
+      expect(prompter.confirm).toHaveBeenCalledOnce();
+      expect(ensureSystemdUserLingerInteractive).not.toHaveBeenCalled();
+    });
+
+    it("reports a requested install as failed when the existing-service check fails", async () => {
+      service.hasInstalledDefinition.mockRejectedValueOnce(
+        Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" }),
+      );
+      const prompter = createWizardPrompter();
+
+      const result = await ensureGatewayServiceForOnboarding(
+        createFinalizeArgs("advanced", { opts: { installDaemon: true }, prompter }),
+      );
+
+      expect(result.gateway).toEqual({ status: "failed", error: "EACCES: permission denied" });
+      expect(prompter.note).toHaveBeenCalledWith(
+        "Gateway service install failed: EACCES: permission denied",
+        "Gateway",
+      );
+      expect(ensureSystemdUserLingerInteractive).not.toHaveBeenCalled();
+      expect(service.install).not.toHaveBeenCalled();
+    });
+
+    it("stops if setup is cancelled during the existing-service check", async () => {
+      const scope = new AsyncWorkScope();
+      const cancelled = new Error("setup cancelled");
+      service.hasInstalledDefinition.mockImplementationOnce(async () => {
+        scope.beginClose(cancelled);
+        throw new Error("inspection interrupted");
+      });
+      const args = createFinalizeArgs("quickstart", { opts: { installDaemon: true } });
+
+      await expect(scope.run(() => ensureGatewayServiceForOnboarding(args))).rejects.toBe(
+        cancelled,
+      );
+      expect(ensureSystemdUserLingerInteractive).not.toHaveBeenCalled();
+    });
+  });
+
   describe("inside a distrobox that shares the host's user manager", () => {
     beforeEach(() => {
       mockProcessPlatform("linux");
@@ -154,6 +206,27 @@ describe("ensureGatewayServiceForOnboarding", () => {
 
       expect(result.gateway).toEqual({ status: "skipped", reason: "explicit" });
       expect(prompter.confirm).toHaveBeenCalledOnce();
+      expect(ensureSystemdUserLingerInteractive).not.toHaveBeenCalled();
+      expect(service.install).not.toHaveBeenCalled();
+    });
+
+    it("reports QuickStart's install as failed when the check fails in a box with its own user manager", async () => {
+      setHostUserRuntime("private");
+      service.hasInstalledDefinition.mockRejectedValue(
+        Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" }),
+      );
+      const prompter = createWizardPrompter();
+
+      const result = await ensureGatewayServiceForOnboarding(
+        createFinalizeArgs("quickstart", { opts: { installDaemon: undefined }, prompter }),
+      );
+
+      expect(result.gateway).toEqual({ status: "failed", error: "EACCES: permission denied" });
+      expect(prompter.note).toHaveBeenCalledWith(
+        "Gateway service install failed: EACCES: permission denied",
+        "Gateway",
+      );
+      expect(ensureSystemdUserLingerInteractive).not.toHaveBeenCalled();
       expect(service.install).not.toHaveBeenCalled();
     });
 
