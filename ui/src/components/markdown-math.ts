@@ -3,6 +3,7 @@ import type { MarkdownIt, StateBlock, StateInline } from "markdown-it";
 import { isMarkdownFenceOpener } from "../../../packages/markdown-core/src/fences.js";
 import { findMarkdownCodeSpans } from "../../../packages/markdown-core/src/markdown-code-regions.js";
 import { isInsideCode as isInsideSpan } from "../../../packages/markdown-core/src/reasoning-tag-syntax.js";
+import { escapeHtml } from "../../../src/shared/html-escape.js";
 
 export const MAX_MATH_SCAN = 4096;
 const MAX_MATH_EXPRESSIONS = 200;
@@ -25,17 +26,13 @@ function renderMath(
 ): string {
   const displayMode = closer !== "\\)";
   const opener = closer === "\\]" ? "\\[" : displayMode ? "$$" : "\\(";
-  const literal = escapeMathFallback(opener + source + closer);
+  const literal = escapeHtml(opener + source + closer);
   if (budget.rendered >= MAX_MATH_EXPRESSIONS) {
     return literal;
   }
   budget.rendered += 1;
   const tabIndex = displayMode ? ' tabindex="0"' : "";
   return `<openclaw-markdown-math data-display="${displayMode}"${tabIndex}>${literal}</openclaw-markdown-math>`;
-}
-
-function escapeMathFallback(source: string): string {
-  return source.replace(/&/gu, "&amp;").replace(/</gu, "&lt;").replace(/>/gu, "&gt;");
 }
 
 export function findUnescapedMathDelimiter(source: string, needle: string, start: number): number {
@@ -176,6 +173,10 @@ function parseInlineMath(state: StateInline, silent: boolean): boolean {
   }
   state.pos += close + 2;
   if (silent) {
+    return true;
+  }
+  if (closer === "\\]" && state.linkLevel > 0) {
+    state.pending += `[${state.md.utils.unescapeAll(latex)}]`;
     return true;
   }
   const token = state.push("math_inline", "span", 0);
