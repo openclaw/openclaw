@@ -129,12 +129,12 @@ export async function isNodeOnlyUpdateInstallation(
   if ((await resolveGatewayService().hasInstalledDefinition?.({ env }).catch(ig)) !== false) {
     return false;
   }
-  const savedNode = await loadNodeHostConfig(env)
-    .then((c) => Boolean(c?.gateway))
-    .catch(ig);
   return (
     ((await resolveNodeService().hasInstalledDefinition?.({ env }).catch(ig)) === true ||
-      (savedNode === true && !(await mayConfigureLocalGateway(env)))) &&
+      (!(await mayConfigureLocalGateway(env)) &&
+        (await loadNodeHostConfig(env)
+          .then((c) => Boolean(c?.gateway))
+          .catch(ig)) === true)) &&
     (await readActiveGatewayLockIdentity({ env, requireInspection: true, timeoutMs: 10_000 })
       .then((owner) => !owner)
       .catch(ig)) === true
