@@ -57,16 +57,17 @@ describe("config comparison copy without recorded history", () => {
     "keeps the only good copy after five ordinary %s reads",
     async (mode) => {
       const { configPath, deps, io, anomalies } = fixture({ lastGood: largeRaw });
+      const reader = createConfigIO({ ...deps, observe: false });
       for (let read = 0; read < 5; read += 1) {
         if (mode === "async") {
           await io.readConfigFileSnapshot();
         } else {
-          observeConfigSnapshotSync(deps, await io.readConfigFileSnapshot({ observe: false }));
+          observeConfigSnapshotSync(deps, await reader.readConfigFileSnapshot());
         }
       }
       expect(anomalies()).toHaveLength(1);
 
-      const snapshot = await io.readConfigFileSnapshot();
+      const snapshot = await reader.readConfigFileSnapshot();
       const notice = await io.readConfigShrinkNotice(snapshot);
       expect(notice).toContain(`Your config shrank from ${Buffer.byteLength(largeRaw)} to`);
       expect(notice).toContain(`${configPath}.last-good`);
