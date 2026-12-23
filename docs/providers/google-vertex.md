@@ -116,6 +116,26 @@ recognized ADC file (`authorized_user`, `service_account`, or `external_account`
 OpenClaw discovers the ADC marker automatically. Metadata-only deployments use
 the stored marker described above.
 
+### Audio transcription
+
+Vertex AI is never picked automatically for audio. Add an entry with the `audio`
+capability to use it:
+
+```json5
+{
+  tools: {
+    media: {
+      models: [{ provider: "google-vertex", model: "gemini-2.5-flash", capabilities: ["audio"] }],
+    },
+  },
+}
+```
+
+Without `capabilities`, a `google-vertex` entry is used for images only. Audio uses
+the same credentials as chat: a selected API key is sent as `x-goog-api-key`,
+otherwise ADC is used. Without a recognized ADC file, store the marker described
+above, including when a proxy adds its own authentication.
+
 ### Environment variables
 
 | Variable                         | Purpose                                                                                                                                                        |

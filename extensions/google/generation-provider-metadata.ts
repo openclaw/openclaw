@@ -13,6 +13,7 @@ import type {
 } from "openclaw/plugin-sdk/video-generation";
 import type { GoogleGenerationCapability } from "./model-auth-policy.js";
 import { hasGoogleVertexEndpointConfig } from "./src/google-api-base-url.js";
+import { GCP_VERTEX_CREDENTIALS_MARKER, hasGoogleVertexAdcSync } from "./vertex-adc-config.js";
 
 export const DEFAULT_GOOGLE_IMAGE_MODEL = "gemini-nano-banana-2.1";
 const NANO_BANANA_3 = "gemini-nano-banana-3";
@@ -147,8 +148,9 @@ export function createGoogleVertexMediaUnderstandingProviderMetadata(): Omit<
     sharedEntryCapabilities: ["image"],
     defaultModels: { ...GOOGLE_VERTEX_MEDIA_UNDERSTANDING_DEFAULT_MODELS },
     resolveAuth: (ctx) =>
-      hasGoogleVertexEndpointConfig({ baseUrl: ctx.providerConfig?.baseUrl })
-        ? { kind: "none", source: "google-vertex-adc" }
+      hasGoogleVertexEndpointConfig({ baseUrl: ctx.providerConfig?.baseUrl }) &&
+      hasGoogleVertexAdcSync()
+        ? { kind: "api-key", apiKey: GCP_VERTEX_CREDENTIALS_MARKER, source: "gcloud adc" }
         : null,
   };
 }

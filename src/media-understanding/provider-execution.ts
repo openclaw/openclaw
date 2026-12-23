@@ -74,17 +74,27 @@ export function resolveMediaRequestHeaders(
   );
 }
 
-export function resolveProviderRequestContext(params: {
+type ProviderRequestContextParams = {
   cfg: OpenClawConfig;
   entry: MediaUnderstandingModelConfig;
   config?: MediaUnderstandingConfig;
   providerId: string;
-}) {
+};
+
+function resolveProviderRequestBaseUrl(params: ProviderRequestContextParams): string | undefined {
+  return (
+    params.entry.baseUrl ??
+    params.config?.baseUrl ??
+    findNormalizedProviderValue(params.cfg.models?.providers, params.providerId)?.baseUrl
+  );
+}
+
+export function resolveProviderRequestContext(params: ProviderRequestContextParams) {
   const providerConfig = findNormalizedProviderValue(
     params.cfg.models?.providers,
     params.providerId,
   );
-  const baseUrl = params.entry.baseUrl ?? params.config?.baseUrl ?? providerConfig?.baseUrl;
+  const baseUrl = resolveProviderRequestBaseUrl(params);
   const mergedHeaders: Record<string, string> = {};
   for (const headers of [providerConfig?.headers, params.config?.headers, params.entry.headers]) {
     for (const [key, value] of Object.entries(headers ?? {})) {
@@ -336,15 +346,17 @@ export async function resolveProviderExecutionAuth(params: {
         }
       }
     }
-    const requestContext = resolveProviderRequestContext({
-      cfg: params.cfg,
-      entry: params.entry,
-      config: params.cfg.tools?.media?.[params.capability],
-      providerId: params.providerId,
-    });
+    const baseUrl = params.provider?.resolveAuth
+      ? resolveProviderRequestBaseUrl({
+          cfg: params.cfg,
+          entry: params.entry,
+          config: params.cfg.tools?.media?.[params.capability],
+          providerId: params.providerId,
+        })
+      : undefined;
     const effectiveProviderConfig =
-      requestContext.baseUrl && requestContext.baseUrl !== providerConfig?.baseUrl
-        ? { models: [], ...providerConfig, baseUrl: requestContext.baseUrl }
+      baseUrl && baseUrl !== providerConfig?.baseUrl
+        ? { models: [], ...providerConfig, baseUrl }
         : providerConfig;
     const context = {
       config: params.cfg,

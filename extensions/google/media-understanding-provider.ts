@@ -28,6 +28,7 @@ import {
   resolveGoogleVertexLocationId,
   resolveGoogleVertexProjectId,
 } from "./src/google-api-base-url.js";
+import { isGoogleVertexCredentialsMarker } from "./vertex-adc-config.js";
 import { resolveGoogleVertexAuthorizedUserHeaders } from "./vertex-adc.js";
 
 const DEFAULT_GOOGLE_VIDEO_PROMPT = "Describe the video.";
@@ -198,10 +199,13 @@ export async function transcribeGoogleVertexAudio(
     explicitAuth?.mode === "header" ||
     headers.has("authorization");
   if (!hasExplicitRequestAuth) {
-    const adcHeaders = await resolveGoogleVertexAuthorizedUserHeaders(params.fetchFn);
-    headers.set("authorization", adcHeaders.Authorization);
-    if (adcHeaders["x-goog-user-project"] && !headers.has("x-goog-user-project")) {
-      headers.set("x-goog-user-project", adcHeaders["x-goog-user-project"]);
+    const authHeaders = isGoogleVertexCredentialsMarker(params.apiKey)
+      ? await resolveGoogleVertexAuthorizedUserHeaders(params.fetchFn)
+      : { "x-goog-api-key": params.apiKey };
+    for (const [name, value] of Object.entries(authHeaders)) {
+      if (!headers.has(name)) {
+        headers.set(name, value);
+      }
     }
   }
 

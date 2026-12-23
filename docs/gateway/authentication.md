@@ -133,7 +133,7 @@ Key priority order per provider:
 3. `<PROVIDER>_API_KEY`
 4. `<PROVIDER>_API_KEY_*` (any env var with this prefix)
 
-Google providers (`google`, `google-vertex`) additionally fall back to `GOOGLE_API_KEY`. The combined list is deduplicated before use.
+The `google` provider additionally falls back to `GOOGLE_API_KEY`. `google-vertex` does not use Gemini keys; its own environment key is `GOOGLE_CLOUD_API_KEY`. The combined list is deduplicated before use.
 
 OpenClaw rotates to the next key only when the error message matches: `rate_limit`, `rate limit`, `429`, `quota exceeded`/`quota_exceeded`, `resource exhausted`/`resource_exhausted`, or `too many requests`. Other errors are not retried with alternate keys. If all keys fail, the final error from the last attempt is returned.
 

@@ -1,4 +1,7 @@
+import { writeFileSync } from "node:fs";
+import path from "node:path";
 import { createCapturedPluginRegistration } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { withTempDir } from "openclaw/plugin-sdk/test-env";
 import {
   createRequestCaptureJsonFetch,
   installPinnedHostnameTestHooks,
@@ -47,7 +50,7 @@ describe("transcribeGoogleVertexAudio", () => {
       fileName: "voice.ogg",
       mime: "audio/ogg",
       language: "es-MX",
-      apiKey: "must-not-be-sent",
+      apiKey: "gcp-vertex-credentials",
       headers: { "x-goog-api-key": "also-must-not-be-sent" },
       timeoutMs: 1500,
       fetchFn,
@@ -64,7 +67,10 @@ describe("transcribeGoogleVertexAudio", () => {
     expect(headers.get("x-goog-user-project")).toBe("quota-project");
     expect(headers.has("x-goog-api-key")).toBe(false);
 
-    const body = JSON.parse(String(init?.body)) as {
+    if (typeof init?.body !== "string") {
+      throw new Error("expected a JSON request body");
+    }
+    const body = JSON.parse(init.body) as {
       contents?: Array<{
         parts?: Array<{
           text?: string;
@@ -82,7 +88,26 @@ describe("transcribeGoogleVertexAudio", () => {
     expect(init?.signal).toBeInstanceOf(AbortSignal);
   });
 
-  it("registers an audio-only google-vertex provider with fail-closed ADC auth resolution", () => {
+  it("sends a selected API key instead of the machine's Google credentials", async () => {
+    const { fetchFn, getRequest } = createRequestCaptureJsonFetch({
+      candidates: [{ content: { parts: [{ text: "keyed" }] } }],
+    });
+
+    await transcribeGoogleVertexAudio({
+      buffer: Buffer.from("audio"),
+      fileName: "voice.wav",
+      apiKey: "selected-key",
+      timeoutMs: 1000,
+      fetchFn,
+    });
+
+    expect(resolveGoogleVertexAuthorizedUserHeadersMock).not.toHaveBeenCalled();
+    const headers = new Headers(getRequest().init?.headers);
+    expect(headers.get("x-goog-api-key")).toBe("selected-key");
+    expect(headers.has("authorization")).toBe(false);
+  });
+
+  it("registers an audio-only google-vertex provider with fail-closed ADC auth resolution", async () => {
     const captured = createCapturedPluginRegistration({ id: "google" });
     googlePlugin.register(captured.api);
 
@@ -99,25 +124,35 @@ describe("transcribeGoogleVertexAudio", () => {
       resolveAuth: expect.any(Function),
       transcribeAudio: expect.any(Function),
     });
-    expect(provider?.resolveAuth?.({ provider: "google-vertex" })).toEqual({
-      kind: "none",
-      source: "google-vertex-adc",
-    });
+    await withTempDir("openclaw-vertex-adc-", async (tempDir) => {
+      vi.stubEnv("GOOGLE_APPLICATION_CREDENTIALS", path.join(tempDir, "missing.json"));
+      expect(provider?.resolveAuth?.({ provider: "google-vertex" })).toBeNull();
 
-    vi.stubEnv("GOOGLE_CLOUD_LOCATION", "");
-    expect(provider?.resolveAuth?.({ provider: "google-vertex" })).toBeNull();
-    expect(
-      provider?.resolveAuth?.({
-        provider: "google-vertex",
-        providerConfig: { baseUrl: "https://us-central1-aiplatform.googleapis.com", models: [] },
-      }),
-    ).toEqual({
-      kind: "none",
-      source: "google-vertex-adc",
-    });
+      const credentialsPath = path.join(tempDir, "adc.json");
+      writeFileSync(credentialsPath, JSON.stringify({ type: "authorized_user" }), { mode: 0o600 });
+      vi.stubEnv("GOOGLE_APPLICATION_CREDENTIALS", credentialsPath);
+      expect(provider?.resolveAuth?.({ provider: "google-vertex" })).toEqual({
+        kind: "api-key",
+        apiKey: "gcp-vertex-credentials",
+        source: "gcloud adc",
+      });
 
-    vi.stubEnv("GOOGLE_CLOUD_PROJECT", "");
-    expect(provider?.resolveAuth?.({ provider: "google-vertex" })).toBeNull();
+      vi.stubEnv("GOOGLE_CLOUD_LOCATION", "");
+      expect(provider?.resolveAuth?.({ provider: "google-vertex" })).toBeNull();
+      expect(
+        provider?.resolveAuth?.({
+          provider: "google-vertex",
+          providerConfig: { baseUrl: "https://us-central1-aiplatform.googleapis.com", models: [] },
+        }),
+      ).toEqual({
+        kind: "api-key",
+        apiKey: "gcp-vertex-credentials",
+        source: "gcloud adc",
+      });
+
+      vi.stubEnv("GOOGLE_CLOUD_PROJECT", "");
+      expect(provider?.resolveAuth?.({ provider: "google-vertex" })).toBeNull();
+    });
   });
 
   it("uses the unprefixed global Vertex host via GCLOUD_PROJECT", async () => {
@@ -220,7 +255,7 @@ describe("transcribeGoogleVertexAudio", () => {
     const result = await transcribeGoogleVertexAudio({
       buffer: Buffer.from("audio"),
       fileName: "voice.wav",
-      apiKey: "unused",
+      apiKey: "gcp-vertex-credentials",
       request: { auth: { mode: "provider-default" } },
       timeoutMs: 1000,
       fetchFn,
