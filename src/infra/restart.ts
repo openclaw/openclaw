@@ -113,7 +113,7 @@ function armPendingRestartTimer(requestedDueAt: number, nowMs: number): void {
       pendingRestartSkipDeferral = false;
       pendingRestartPreparing = true;
       const pendingCheck = preRestartCheck;
-      if (scheduledSkipDeferral || (!pendingCheck && !isGatewayUpdatePreparing())) {
+      if (scheduledSkipDeferral || !pendingCheck) {
         void emitPreparedGatewayRestart(undefined, scheduledReason, undefined, {
           scheduledRequest: request,
         });
@@ -124,7 +124,7 @@ function armPendingRestartTimer(requestedDueAt: number, nowMs: number): void {
       deferGatewayRestartUntilIdle(
         {
           getPendingCount: () => {
-            const pending = pendingCheck?.() ?? 0;
+            const pending = pendingCheck();
             if (pending > 0 && !deferred) {
               deferred = true;
               restartLog.info(`${label} deferring for active work pending=${pending}`);
@@ -652,10 +652,7 @@ export function deferGatewayRestartUntilIdle(
       return undefined;
     }
   };
-  const waitingForUpdate = () =>
-    scheduledRequest
-      ? scheduledRequest.updateRunId === undefined && isGatewayUpdatePreparing()
-      : shouldDeferConfigRestart();
+  const waitingForUpdate = () => !scheduledRequest && shouldDeferConfigRestart();
   const isIdleOutsideCaller = () => {
     const current = readPendingCount();
     return (

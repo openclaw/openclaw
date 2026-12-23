@@ -37,7 +37,6 @@ import {
   consumeGatewayRestartIntent,
   deferGatewayRestartUntilIdle,
   markGatewayRestartHandled,
-  peekGatewayRestartReason,
   requestGatewayRestartWithSignalAdmission,
   resetGatewayRestartStateForInProcessRestart,
   scheduleGatewayRestart,
@@ -167,17 +166,36 @@ describe("deferGatewayRestartUntilIdle timeout", () => {
     expect(emitRestart).not.toHaveBeenCalled();
   });
 
-  it("releases a scheduled restart after the last active update stops", async () => {
+  it("releases recovery after the last active update stops", async () => {
     const stopped = new AbortController();
-    using _first = beginGatewayUpdatePreparation(stopped.signal);
-    scheduleGatewayRestart({ reason: "config.patch", delayMs: 0 });
+    const first = beginGatewayUpdatePreparation(stopped.signal);
+    onTestFinished(() => first[Symbol.dispose]());
+    forceAfterBudget({ emitRestart });
     {
-      using _second = beginGatewayUpdatePreparation();
+      using _ = beginGatewayUpdatePreparation();
       stopped.abort();
       await advanceRestart(1_000, 0);
+      expect(emitRestart).not.toHaveBeenCalled();
     }
+    await advanceRestart(500, 0);
+    expect(emitRestart).toHaveBeenCalledOnce();
+  });
+
+  it("honors an explicit safe restart deadline during an update", async () => {
+    using _ = beginGatewayUpdatePreparation();
+    setPreRestartDeferralCheck(() => 1);
+    scheduleGatewayRestart({ reason: "gateway.restart.safe", delayMs: 0 });
+    await advanceRestart(299_500, 0);
     await advanceRestart(500, 1);
-    expect(peekGatewayRestartReason()).toBe("config.patch");
+    expect(consumeGatewayRestartIntent()).toMatchObject({ force: true });
+  });
+
+  it("runs the chat restart acknowledgement during an update", async () => {
+    using _ = beginGatewayUpdatePreparation();
+    const beforeEmit = vi.fn(async () => {});
+    scheduleGatewayRestart({ reason: "/restart", delayMs: 0, emitHooks: { beforeEmit } });
+    await advanceRestart(0, 1);
+    expect(beforeEmit).toHaveBeenCalledOnce();
   });
 
   it("waits indefinitely when maxWaitMs is not specified", () => {
