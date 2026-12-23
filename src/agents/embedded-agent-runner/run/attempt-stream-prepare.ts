@@ -655,7 +655,7 @@ function prepareStream(
     kind: "embedded",
     runId: attempt.runId,
     canMoveToBackground,
-    saveBackgroundShellCalls: input.background?.saveShellCalls,
+    backgroundShellWriter: input.background?.backgroundShellWriter,
     moveToBackground: () =>
       input.background !== undefined &&
       canMoveToBackground() &&

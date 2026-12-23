@@ -116,8 +116,31 @@ export function canMoveSessionOperationToBackground(operation?: ReplyOperation):
   );
 }
 
-export function saveBackgroundShellCalls(operation: ReplyOperation) {
-  return foregroundAttempt(operation)?.attachment.handle.saveBackgroundShellCalls?.();
+const movingShells = new WeakSet<ReplyOperation>();
+
+export function prepareBackgroundShellMove(operation: ReplyOperation) {
+  const save = foregroundAttempt(operation)?.attachment.handle.backgroundShellWriter?.();
+  if (!save) {
+    return undefined;
+  }
+  return async <T>(move: () => Promise<T>) => {
+    if (movingShells.has(operation)) {
+      throw new Error("This command is already being moved.");
+    }
+    movingShells.add(operation);
+    try {
+      await save(true);
+      try {
+        return await move();
+      } finally {
+        if (!getBackgroundSessionOperation(operation)) {
+          await save(false);
+        }
+      }
+    } finally {
+      movingShells.delete(operation);
+    }
+  };
 }
 
 export function moveSessionOperationToBackground(

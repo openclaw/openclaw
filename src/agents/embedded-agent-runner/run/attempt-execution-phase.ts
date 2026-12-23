@@ -186,10 +186,8 @@ export async function runEmbeddedAttemptExecutionPhase(
             : isModelCallActive())
         );
       },
-      saveShellCalls: () =>
-        sessionRuntime.sessionManager.hasPendingToolResults?.()
-          ? toolBase.moveShellCalls?.()
-          : undefined,
+      backgroundShellWriter: () =>
+        sessionRuntime.sessionManager.hasPendingToolResults?.() ? toolBase.shellWriter : undefined,
       detach: () => {
         if (!sessionRuntime.detachBackgroundTranscript()) {
           return false;

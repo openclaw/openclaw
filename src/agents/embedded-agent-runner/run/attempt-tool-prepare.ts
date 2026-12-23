@@ -253,13 +253,13 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   const toolSearchCatalogRef = toolSurfaceRuntime.toolSearchCatalogRef;
   const nestedToolActivityState = createAttemptNestedToolActivityState();
   const admittedShellCalls = new Set<string>();
-  let moveShellCalls: (() => Promise<void>) | undefined;
+  let shellWriter: ((background: boolean) => Promise<void>) | undefined;
   const admitShellCall = createShellCallAdmission(
     attempt,
     attempt.onBackgroundTranscript
       ? (callId, move) => {
           admittedShellCalls.add(callId);
-          moveShellCalls = move;
+          shellWriter = move;
         }
       : undefined,
   );
@@ -684,8 +684,8 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       toolSearchRuntimeConfig,
       nestedToolActivityState,
       admittedShellCalls,
-      get moveShellCalls() {
-        return moveShellCalls;
+      get shellWriter() {
+        return shellWriter;
       },
       toolsEnabled,
       toolsRaw,

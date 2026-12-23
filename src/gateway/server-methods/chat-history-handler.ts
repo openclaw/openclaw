@@ -307,7 +307,16 @@ export async function handleChatHistoryRequest({
     ) => {
       const backgroundRuns =
         liveTarget &&
-        listBackgroundChatRuns(context, liveTarget, client, { ok: true, value: selectedSession });
+        (deltaCursor === undefined ||
+          hasGatewayClientCap(
+            client?.connect.caps,
+            GATEWAY_CLIENT_CAPS.CHAT_HISTORY_BACKGROUND_RUNS,
+          ))
+          ? listBackgroundChatRuns(context, liveTarget, client, {
+              ok: true,
+              value: selectedSession,
+            })
+          : undefined;
       const projected = projectOperatorModelRead(
         modelReadScope,
         backgroundRuns?.length ? { ...payload, backgroundRuns } : payload,

@@ -7,7 +7,7 @@ import { ErrorCodes } from "../../../packages/gateway-protocol/src/schema/error-
 import { selectBySessionId } from "../../config/sessions/session-entry-view.js";
 import {
   getBackgroundSessionOperation,
-  saveBackgroundShellCalls,
+  prepareBackgroundShellMove,
   moveSessionOperationToBackground,
 } from "../../sessions/session-controller.background.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
@@ -85,8 +85,8 @@ export const handleChatBackground: GatewayRequestHandler = async (options) => {
     }
     return { key: params.sessionKey, agentId: agent.agentId };
   };
-  const move = (saved?: ReplyOperation) =>
-    withReadySessionRows(
+  const move = (saved?: ReplyOperation): Promise<() => void | Promise<void>> =>
+    withReadySessionRows<() => void | Promise<void>>(
       requireSessionRowProjection(context),
       (cfg) => [query(cfg)],
       (read) => {
@@ -94,8 +94,7 @@ export const handleChatBackground: GatewayRequestHandler = async (options) => {
         const presentation = prepareProjectedSessionPresentation(read, client);
         const denied = presentation.authorizeDescription(selected);
         if (denied) {
-          respond(false, undefined, denied);
-          return undefined;
+          return () => respond(false, undefined, denied);
         }
         const row = presentation.target(selected);
         if (
@@ -103,12 +102,12 @@ export const handleChatBackground: GatewayRequestHandler = async (options) => {
           !presentation.sharing.canReadTarget(row) ||
           !selectBySessionId(row.entry, params.sessionId)
         ) {
-          respondError(
-            respond,
-            ErrorCodes.INVALID_REQUEST,
-            "This chat is unavailable. Reopen it and try again.",
-          );
-          return undefined;
+          return () =>
+            respondError(
+              respond,
+              ErrorCodes.INVALID_REQUEST,
+              "This chat is unavailable. Reopen it and try again.",
+            );
         }
         const target = captureSessionTarget({
           storeScope: row.storePath,
@@ -123,8 +122,7 @@ export const handleChatBackground: GatewayRequestHandler = async (options) => {
         const session = { ok: true as const, value: { ...row, cfg: read.state.cfg } };
         const runRequester = bindChatAbortManagedSession(requester, session);
         if (source && !canRequesterAbortChatRun(getChatRunAbortAuthority(source), runRequester)) {
-          respondError(respond, ErrorCodes.INVALID_REQUEST, "unauthorized");
-          return undefined;
+          return () => respondError(respond, ErrorCodes.INVALID_REQUEST, "unauthorized");
         }
         const operation = selectBySessionId(source?.input.claim?.operation, target.incarnation);
         if (
@@ -134,9 +132,12 @@ export const handleChatBackground: GatewayRequestHandler = async (options) => {
           canMoveChatRunToBackground(source)
         ) {
           if (!saved) {
-            const saving = saveBackgroundShellCalls(operation);
+            const saving = prepareBackgroundShellMove(operation);
             if (saving) {
-              return { saving, operation };
+              return async () => {
+                const finish = await saving(() => move(operation));
+                await finish();
+              };
             }
           }
           if (
@@ -166,22 +167,20 @@ export const handleChatBackground: GatewayRequestHandler = async (options) => {
         }
         const runs = listBackgroundChatRuns(context, target, client, session);
         const moved = Boolean(operation && source?.adapter.background && isRpcSourceActive(source));
-        respond(true, { moved, runs });
-        return undefined;
+        return () => respond(true, { moved, runs });
       },
     );
-  const pending = await move();
-  if (pending) {
-    try {
-      await pending.saving;
-    } catch {
-      respondError(
-        respond,
-        ErrorCodes.UNAVAILABLE,
-        "The command could not be moved. Try again when it finishes.",
-      );
-      return;
+  const finish = await move();
+  try {
+    await finish();
+  } catch (error) {
+    if (error instanceof SessionMutationAuthorizationChangedError) {
+      throw error;
     }
-    await move(pending.operation);
+    respondError(
+      respond,
+      ErrorCodes.UNAVAILABLE,
+      "The command could not be moved. Try again when it finishes.",
+    );
   }
 };

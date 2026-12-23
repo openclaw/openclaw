@@ -46,6 +46,7 @@ import {
 } from "../config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { amendSessionFailureNotice } from "../config/sessions/session-run-failure-notice.js";
+import { admitSessionShellCall } from "../config/sessions/session-shell-call.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
 import {
   SessionTranscriptWriterClaimReboundError,
@@ -1020,6 +1021,22 @@ describe("durable pre-reply run failure", () => {
       const foreground = loadSessionEntry(target);
       assert(foreground);
       const moved = "background-run";
+      if (data.stopReason === "restart") {
+        const receipt = await admitSessionShellCall({
+          target: { ...target, storePath: captureRpcTargetForTest(target).storeScope },
+          fallbackFence: {
+            ...target,
+            expectedWriterRunId: moved,
+            expectedLifecycleRevision: foreground.lifecycleRevision,
+          },
+          runId: moved,
+          callId: "finished",
+          captureNotice: async () => undefined,
+          assertBackgroundOwner: () => {},
+        });
+        await receipt.recordDeferredOutcome({ kind: "exited", exitCode: 0 });
+        expect(loadSessionEntry(target)?.pendingShellCalls?.runId).toBe(moved);
+      }
       await registerActiveRpcSourceForTest(
         moved,
         {

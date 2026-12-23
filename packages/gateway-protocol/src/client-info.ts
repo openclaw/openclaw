@@ -81,6 +81,7 @@ export const GATEWAY_CLIENT_CAPS = {
   CHAT_SEND_TIMING: "chat-send-timing",
   CHAT_VIDEO_UPLOAD: "chat-video-upload",
   CHAT_QUEUE_STATUS: "chat-queue-status",
+  CHAT_HISTORY_BACKGROUND_RUNS: "chat-history-background-runs",
   CHAT_HISTORY_QUEUE_OBSERVATION: "chat-history-queue-observation",
   CHAT_HISTORY_COMPACT_DELTA: "chat-history-compact-delta-v1",
   CHAT_HISTORY_SILENT_REPLY: "chat-history-silent-reply",

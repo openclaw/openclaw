@@ -31,7 +31,7 @@ import {
 } from "../config/sessions/transcript-shell-receipt.js";
 import { runExec } from "../process/exec.js";
 import {
-  saveBackgroundShellCalls,
+  prepareBackgroundShellMove,
   moveSessionOperationToBackground,
 } from "../sessions/session-controller.background.js";
 import { assertSessionControllerOperation } from "../sessions/session-controller.identity.js";
@@ -504,10 +504,10 @@ function backgroundShellSession() {
   const session = seedShellSession("original");
   const { sessionId, sessionKey } = session.target;
   const moved = createTestReplyOperation({ sessionId, sessionKey });
-  let saveShellCalls: (() => Promise<void>) | undefined;
+  let saveShellCalls: ((background: boolean) => Promise<void>) | undefined;
   const handle = {
     ...createEmbeddedRunHandle({ runId: "original" }),
-    saveBackgroundShellCalls: () => saveShellCalls?.(),
+    backgroundShellWriter: () => saveShellCalls,
     moveToBackground: () => true,
   };
   attachActiveEmbeddedRun(sessionId, handle, sessionKey, undefined, "main", moved);
@@ -515,10 +515,12 @@ function backgroundShellSession() {
     detachActiveEmbeddedRun(sessionId, handle);
     moved.complete();
   });
-  const move = async (save?: () => Promise<void>) => {
+  const move = async (save?: typeof saveShellCalls) => {
     saveShellCalls = save;
-    await saveBackgroundShellCalls(moved);
-    expect(moveSessionOperationToBackground(moved, "original-chat", "Inventory")).toBe(true);
+    const commit = async () =>
+      moveSessionOperationToBackground(moved, "original-chat", "Inventory");
+    const prepare = prepareBackgroundShellMove(moved);
+    expect(await (prepare ? prepare(commit) : commit())).toBe(true);
   };
   return { ...session, moved, move };
 }
@@ -527,7 +529,13 @@ it("keeps a running command's receipt across a move and a second command", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     const { target, attempt, moved, move, db, seed, pendingShellCalls } = backgroundShellSession();
     const pending = await createShellCallAdmission({ ...attempt, replyOperation: moved })!("first");
-    await move(pending.moveToBackground);
+    await pending.setBackground(true);
+    await pending.setBackground(false);
+    expect(loadSessionEntryReadOnly(target)?.pendingShellCalls).toEqual({
+      runId: "original",
+      calls: [{ callId: "first", key: pending.key }],
+    });
+    await move(pending.setBackground);
     const replyOperation = createTestReplyOperation({ sessionId: target.sessionId });
     onTestFinished(() => replyOperation.complete());
     const runId = "foreground";
@@ -563,6 +571,20 @@ it("keeps a running command's receipt across a move and a second command", () =>
     await second.recordDeferredOutcome({ kind: "exited", exitCode: 0 });
     const cleared = await applySessionEntryOperation(target, { kind: "shell-call", runId });
     expect(cleared?.pendingShellCalls).toBeUndefined();
+  }));
+
+it("moves a reply after its command exits before the next poll", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const { attempt, moved, move, storedShellCalls } = backgroundShellSession();
+    const receipt = await createShellCallAdmission({ ...attempt, replyOperation: moved })!(
+      "finished",
+    );
+    await receipt.recordDeferredOutcome(
+      { kind: "exited", exitCode: 0 },
+      { requireAdmittingWriter: true },
+    );
+    await move(receipt.setBackground);
+    expect(storedShellCalls()).toBeUndefined();
   }));
 
 it("admits a background command while the foreground writer changes", () =>

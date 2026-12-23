@@ -36,7 +36,7 @@ export function createShellCallAdmission(
     | "sourceReplyDeliveryMode"
     | "admittedRunContext"
   >,
-  onAdmitted?: (callId: string, move: () => Promise<void>) => void,
+  onAdmitted?: (callId: string, setBackground: (background: boolean) => Promise<void>) => void,
 ) {
   if (
     attempt.oneShotCliRun ||
@@ -171,7 +171,7 @@ export function createShellCallAdmission(
       if (!replyOperation || !onAdmitted || getBackgroundSessionOperation(replyOperation)) {
         return;
       }
-      onAdmitted(id, receipt.moveToBackground);
+      onAdmitted(id, receipt.setBackground);
       emitAgentEvent({
         runId,
         sessionKey: target.sessionKey,

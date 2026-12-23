@@ -99,7 +99,7 @@ async function plan(
     const seed = surface.compactTools(uncompactedTools);
     const preparedToolBase = {
       admittedShellCalls: new Set<string>(),
-      moveShellCalls: undefined,
+      shellWriter: undefined,
       settleSessionEventSteerEligibility() {},
       bindRunAbortDeadline() {},
       toolHookContext: {

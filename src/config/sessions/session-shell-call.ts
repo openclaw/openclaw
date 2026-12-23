@@ -89,10 +89,10 @@ export async function admitSessionShellCall(params: {
   let observationKey: string | undefined;
   return {
     ...receipt,
-    moveToBackground: async () => {
+    setBackground: async (background: boolean) => {
       const saved = await applySessionEntryOperation(
         target,
-        { kind: "shell-call", runId, background: true, expected },
+        { kind: "shell-call", runId, background, expected },
         {
           ...sessionEntryCommitGuardOptions(assertCurrent),
           preserveActivity: true,
@@ -100,7 +100,13 @@ export async function admitSessionShellCall(params: {
           requireWriteSuccess: true,
         },
       );
-      if (!findPendingShellRun(saved?.pendingShellCalls, runId)?.background) {
+      const run = findPendingShellRun(saved?.pendingShellCalls, runId);
+      if (
+        saved?.sessionId !== expected.sessionId ||
+        saved.lifecycleRevision !== expected.lifecycleRevision ||
+        saved.activeWriterRunId !== writer ||
+        (run && Boolean(run.background) !== background)
+      ) {
         throw new Error("The command could not be moved. Try again when it finishes.");
       }
     },

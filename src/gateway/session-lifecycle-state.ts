@@ -1,7 +1,10 @@
 import { normalizeOptionalString as normalizeLifecycleRunId } from "@openclaw/normalization-core/string-coerce";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { getRuntimeConfig } from "../config/io.js";
-import { applySessionEntryTargetOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
+import {
+  applySessionEntryOperation,
+  applySessionEntryTargetOperation,
+} from "../config/sessions/session-accessor.sqlite-entry.js";
 import { isSameSessionOccurrence } from "../config/sessions/session-archive-undo.js";
 import { sessionEntryViewPrecondition } from "../config/sessions/session-entry-view.js";
 import { findPendingShellRun } from "../config/sessions/session-restart-resume-scope.js";
@@ -340,7 +343,30 @@ async function persistPreparedGatewaySessionLifecycleEvent(
       terminal.stopReason === "restart" &&
       findPendingShellRun(previousEntry.pendingShellCalls, background.runId)
     ) {
-      return;
+      const checked = await applySessionEntryOperation(
+        {
+          agentId: sessionEntry.agentId,
+          storePath: sessionEntry.storePath,
+          sessionKey: sessionEntry.canonicalKey,
+        },
+        {
+          kind: "shell-call",
+          runId: background.runId,
+          expected: {
+            sessionId: background.sessionId,
+            lifecycleRevision: background.lifecycleRevision,
+          },
+        },
+        {
+          assertCommitAllowed: params.assertCommitAllowed,
+          skipMaintenance: true,
+          preserveActivity: true,
+          requireWriteSuccess: true,
+        },
+      );
+      if (findPendingShellRun(checked?.pendingShellCalls, background.runId)) {
+        return;
+      }
     }
     failedRun =
       terminal?.reason === "cancelled" && terminal.stopReason === "restart"

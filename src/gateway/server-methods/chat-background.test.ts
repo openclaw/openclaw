@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import {
   attachActiveEmbeddedRun,
@@ -5,6 +6,7 @@ import {
 } from "../../agents/embedded-agent-runner/runs.js";
 import { createEmbeddedRunHandle } from "../../agents/embedded-agent-runner/runs.test-support.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
+import { appendTranscriptMessage } from "../../config/sessions/session-accessor.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
   createHistoryEventHandler,
@@ -24,6 +26,9 @@ it("moves only the requested live turn and stops it without stopping the next tu
     const scope = await seedHistorySession("background", {
       visibility: "shared",
       createdActor: { type: "human", source: "profile", id: "other" },
+    });
+    await appendTranscriptMessage(scope, {
+      message: { role: "user", content: "Count the boxes.", timestamp: 1 },
     });
     const context = await createHistoryReadContext({
       getSessionEventSubscriberConnIds: () => new Set(["starter"]),
@@ -48,10 +53,11 @@ it("moves only the requested live turn and stops it without stopping the next tu
       target,
     );
     const abort = vi.fn();
+    const save = vi.fn(async (_background: boolean) => {});
     const handle = {
       ...createEmbeddedRunHandle({ runId, abort }),
       canMoveToBackground: () => true,
-      saveBackgroundShellCalls: vi.fn(async () => {}),
+      backgroundShellWriter: () => save,
       moveToBackground: vi.fn(() => {
         emitSessionsChanged(context, { ...scope, reason: "update" }, { accessChanged: false });
         return true;
@@ -98,12 +104,18 @@ it("moves only the requested live turn and stops it without stopping the next tu
         inFlightRun: { runId, canMoveToBackground: true },
       });
       expect((await readHistory(other))[1]).not.toHaveProperty("inFlightRun.canMoveToBackground");
-      handle.saveBackgroundShellCalls.mockRejectedValueOnce(new Error("write failed"));
+      save.mockRejectedValueOnce(new Error("write failed"));
       expect((await chatRpc(context, owner, "chat.background", params))[0]).toBe(false);
       expect(handle.moveToBackground).not.toHaveBeenCalled();
       expect((await readHistory())[1]).toMatchObject({
         inFlightRun: { runId, canMoveToBackground: true },
       });
+      handle.moveToBackground.mockReturnValueOnce(false);
+      expect(await chatRpc(context, owner, "chat.background", params)).toEqual([
+        true,
+        { moved: false, runs: [] },
+      ]);
+      expect(save.mock.calls).toEqual([[true], [true], [false]]);
       const moved = [true, { moved: true, runs: [{ runId, label }] }];
       expect(await chatRpc(context, owner, "chat.background", params)).toEqual(moved);
       expect(context.broadcastToConnIds).toHaveBeenCalledWith(
@@ -124,9 +136,20 @@ it("moves only the requested live turn and stops it without stopping the next tu
       expect((await readHistory(other))[1]).toMatchObject({
         backgroundRuns: [{ runId, label, canStop: false }],
       });
+      const cursor = asOptionalRecord(history[1])?.deltaCursor;
+      expect(cursor).toBeTypeOf("string");
+      const delta = async () =>
+        (
+          await chatRpc(context, owner, "chat.history", { sessionKey: scope.sessionKey, cursor })
+        )[1];
+      const legacy = await delta();
+      expect(legacy).toMatchObject({ kind: "delta" });
+      expect(legacy).not.toHaveProperty("backgroundRuns");
+      owner.connect.caps = ["chat-history-background-runs"];
+      expect(await delta()).toMatchObject({ kind: "delta", backgroundRuns: [{ runId, label }] });
       const next = await registerActiveRpcSourceForTest("next", { kind: "chat-send" }, target);
       expect(await chatRpc(context, owner, "chat.background", params)).toEqual(moved);
-      expect(handle.moveToBackground).toHaveBeenCalledOnce();
+      expect(handle.moveToBackground).toHaveBeenCalledTimes(2);
       expect(await chatRpc(context, owner, "chat.abort", params)).toMatchObject([
         true,
         { aborted: true, runIds: [runId] },

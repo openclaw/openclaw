@@ -49,7 +49,7 @@ export type PrepareEmbeddedAttemptStreamInput = {
   markExternalAbort: () => void;
   background?: {
     available: () => boolean;
-    saveShellCalls: () => Promise<void> | undefined;
+    backgroundShellWriter: () => ((background: boolean) => Promise<void>) | undefined;
     detach: () => boolean;
   };
   recoverStalledModelCall?: () => boolean;
