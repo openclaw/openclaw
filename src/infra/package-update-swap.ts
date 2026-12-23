@@ -10,8 +10,6 @@ import {
 import { encodePackageActivationLauncher } from "./package-update-activation-journal.js";
 import { preparePackageActivation } from "./package-update-activation.js";
 import {
-  activateStagedNpmPackageRoot,
-  backupNpmPackageRoot,
   capturePackageLaunchers,
   type PackageLauncherBackup,
   discardPackageLauncherBackup,
@@ -42,6 +40,11 @@ import {
   type StagedPackageSwapResult,
   type StagedPackageSwapParams,
 } from "./package-update-swap-contract.js";
+import {
+  canExchangeStagedPackageRoot,
+  publishJournaledPackageRoot,
+  publishStagedPackageRoot,
+} from "./package-update-swap-publish.js";
 import { createPackageSwapResults } from "./package-update-swap-results.js";
 import {
   captureLegacyPackageBackupRetirement,
@@ -64,7 +67,6 @@ import { SystemPackageOwnershipError } from "./update-system-package-ownership.j
 
 export { removePackageUpdatePath } from "./package-update-filesystem.js";
 
-/** Install a verified stage: the release switch where it can be used, otherwise the swap below. */
 export const swapStagedPackageInstall = (params: StagedPackageSwapParams) =>
   params.stage.release || params.stage.releaseUnavailable
     ? installStagedPackage(params, swapStagedPackageDirectory)
@@ -91,7 +93,6 @@ async function swapStagedPackageDirectory(
     params.reserveInstallSlot?.(targetSwapRoot);
   }
 
-  // Recovery artifacts must survive cleanupGlobalRenameDirs on a later update.
   let backupRoot = path.join(
     targetLayout.globalRoot,
     `.openclaw.package-backup-${process.pid}-${Date.now()}`,
@@ -105,8 +106,11 @@ async function swapStagedPackageDirectory(
   let previousIdentity: PackageDirectoryIdentity | undefined;
   let rootLink: Awaited<ReturnType<typeof createNpmPackageRootLinkLifecycle>> | undefined;
   let packageBackedUp = false;
+  let publishByExchange = false;
+  let publicationUncertain = false;
+  let publication: string | null;
   let displacedCandidateRoot: string | undefined;
-  const baseline = createPackageIntegrityReader(params.timeoutMs);
+  const baseline = createPackageIntegrityReader(params.timeoutMs, { warnings });
   const launchers: PackageLauncherBackup = { entries: [] };
   const shims = launchers.entries;
   const rollback: Array<(assertCurrent: () => void) => Promise<void>> = [];
@@ -129,6 +133,12 @@ async function swapStagedPackageDirectory(
         "Preparation custody is retained by the package recovery journal; run its repair command.",
       ];
     }
+    if (publicationUncertain) {
+      packageRollbackVerified = false;
+      return [
+        `Package publication ended in an unknown state; inspect ${targetSwapRoot} and ${backupRoot} before restarting.`,
+      ];
+    }
     const messages: string[] = [];
     packageRollbackVerified =
       hadPackage &&
@@ -144,9 +154,6 @@ async function swapStagedPackageDirectory(
         previousRoot = previous ? { kind: "directory", tree: previous } : previousRoot;
       }
       if (!native && (packageBackedUp || (!hadPackage && rollback.length > 0))) {
-        // Refuse known-bad recovery material before touching the candidate or
-        // its launchers, including launchers from a package-absent baseline.
-        // This observation does not exclude concurrent writers.
         await verifyRetainedNpmRootRecovery(
           { root: backupRoot, hadPackage, previousRoot, previousIdentity, targetSwapRoot, shims },
           params.timeoutMs,
@@ -182,21 +189,15 @@ async function swapStagedPackageDirectory(
         await restore(assertCurrent);
         assertCurrent();
       } catch (restoreError) {
-        // Ownership loss stops all compensation, including partial activation.
-        // It is not an ordinary restore failure that permits the next launcher.
         assertCurrent();
         packageRollbackVerified = false;
         messages.push(`rollback failed: ${formatErrorMessage(restoreError)}`);
-        // Keep a fully activated candidate's launchers on package refusal.
-        // A partial activation still needs its registered shim compensation.
         if (!native && restore === rollback[0] && activationCompleted) {
           break;
         }
       }
     }
     if (native && rollback.length === 0 && hadPackage && previousVersion) {
-      // Copy cleanup can remove the inventory before failing on a runtime file.
-      // Verify against the pre-move file list, including for older packages.
       const original = await verifyPackageUpdateRecovery(params.installTarget.packageRoot);
       packageRollbackVerified =
         original.serviceRestartSafe &&
@@ -212,7 +213,6 @@ async function swapStagedPackageDirectory(
     }
     if (!native) {
       try {
-        // Successful restores own their bytes; external checkouts remain independently mutable.
         await rootLink?.verifyRuntime?.();
         if (packageRollbackVerified && !previousRoot) {
           warnings.push(
@@ -270,12 +270,10 @@ async function swapStagedPackageDirectory(
           previousRoot = await baseline.rootEntry(targetSwapRoot);
         }
       } catch (error) {
-        // Preserve the scan cause if the identity fallback also fails.
         baselineError = new Error("Baseline package scan failed", { cause: error });
         if (!isPackageIntegrityResourceError(error)) {
           throw error;
         }
-        // Capture the identity before mutation even when the full walk exhausted its budget.
         previousIdentity =
           (await createPackageIntegrityReader(params.timeoutMs).directoryIdentity(
             targetSwapRoot,
@@ -307,18 +305,19 @@ async function swapStagedPackageDirectory(
         (await readPackageDistInventoryIfPresent(params.installTarget.packageRoot!)) ??
         (await collectPackageDistInventory(params.installTarget.packageRoot!));
     }
+    publishByExchange =
+      hadPackage && !rootLink && (await canExchangeStagedPackageRoot(stagedSwapRoot));
     replayLocalOverrides = await preparePackageSwapLocalOverrides({
       ...params,
       hadPackage,
       rootLinked: Boolean(rootLink),
       targetSwapRoot,
-      backupRoot,
+      backupRoot: publishByExchange ? targetSwapRoot : backupRoot,
     });
     packageRollbackVerified = hadPackage && previousVersion !== null;
   };
   try {
     await readBaseline();
-    // The optional tree scan must not consume the launcher backup's deadline.
     const launcherReader = createPackageIntegrityReader(params.timeoutMs);
     await capturePackageLaunchers(launchers, params, targetLayout, launcherReader);
     const retireLegacyBackups = params.onTransaction
@@ -335,8 +334,6 @@ async function swapStagedPackageDirectory(
       previousRoot?.kind === "directory"
     ) {
       if (params.localOverrides?.reapply) {
-        // Replaying edits changes the sealed candidate digest. Keep that existing
-        // update path instead of creating a journal for a mutable candidate.
         const message =
           "Standalone package publication repair is unavailable while replaying local overrides; the existing package backup and rollback path remains in use.";
         warnings.push(message);
@@ -385,8 +382,6 @@ async function swapStagedPackageDirectory(
         }
       }
     }
-    // Validation and launcher backup finish while the old Gateway is serving.
-    // Only this boundary authorizes the orchestrator to suspend the service.
     const assertProjectUnchanged = native
       ? await finalizeNativePackageStage(native, params.packageName)
       : undefined;
@@ -399,12 +394,9 @@ async function swapStagedPackageDirectory(
       throw new PackageUpdateActivationError(error);
     }
     if (native) {
-      // Service preparation can wait for drain; revalidate the project copied before that wait.
       await native.assertUnchanged();
     }
     if (process.platform === "freebsd") {
-      // Draining and project validation may outlive package ownership. Refuse
-      // before registering a transaction or replacing any live entry.
       await assertSwapTargetUnowned(targetSwapRoot, shims, params.timeoutMs);
       params.assertCurrent?.();
     }
@@ -415,8 +407,6 @@ async function swapStagedPackageDirectory(
       let rollbackResult: ReturnType<PackageUpdateTransaction["rollback"]> | undefined;
       let retainedAssertion: (() => void) | undefined = params.activation?.fence.assertCurrent;
       const retainAuthority = (assertCurrent: () => void) => {
-        // Replays and completion keep the first executor. A later caller cannot
-        // re-admit a transaction whose original owner has been revoked.
         retainedAssertion ??= assertCurrent;
         retainedAssertion();
         return retainedAssertion;
@@ -451,11 +441,8 @@ async function swapStagedPackageDirectory(
               activePackageRoot,
             });
           }
-          // Repeated completion paths must never remove an already-restored package.
           rollbackResult ??= (async () => {
             const rollbackStartedAt = Date.now();
-            // Late verification can outlive another global install. Check before
-            // restoring any launcher or project bytes, or we'd erase sibling changes.
             try {
               await assertRollbackSafe?.();
             } catch (error) {
@@ -489,8 +476,6 @@ async function swapStagedPackageDirectory(
           if (retirement) {
             return await retirement;
           }
-          // Retire backups only after verified activation or restoration. A failed
-          // backup move can leave its published copy as the only intact installation.
           const outcomeVerified = rollbackResult
             ? (await rollbackResult).exitCode === 0 && packageRollbackVerified
             : (native ? projectActivated : activationCompleted) && activationVerified;
@@ -505,15 +490,12 @@ async function swapStagedPackageDirectory(
               name: "package-backup-retention",
             };
           }
-          // Seal automatic rollback once retirement begins, but retain the actual
-          // outcome. A repeated completion must not report a renamed backup gone.
           retirement ??= retireVerifiedPackageSwap({
             activation,
             rootLink,
             hadPackage,
             previousRoot,
             backupRoot,
-            // Rollback snapshots remain recovery evidence even after successful restoration.
             databaseBackupRoot: rollbackResult ? undefined : transaction.databaseBackupRoot,
             discardDatabaseCaptures: transaction.discardDatabaseCaptures,
             retireLegacyBackups: rollbackResult ? undefined : retireLegacyBackups,
@@ -530,8 +512,6 @@ async function swapStagedPackageDirectory(
     }
     const restorePackage = async (assertCurrent: () => void) => {
       if (!native && hadPackage) {
-        // Retain the candidate until the exact old object is restored. A
-        // denied/cross-device rename must not silently copy or strand it.
         const candidatePresent = await pathEntryExists(targetSwapRoot);
         const displaced = `${backupRoot}.candidate`;
         activePackageRoot = null;
@@ -588,30 +568,24 @@ async function swapStagedPackageDirectory(
       params.onLiveMutation?.();
       liveMutationStarted = true;
       packageRollbackVerified = false;
-      await activation.publish(false, async (previous, copied) => {
-        if (copied) {
-          warnings.push("EXDEV during package backup rename; using a verified rollback copy.");
-        }
-        previousRoot = { kind: "directory", tree: previous };
-        packageBackedUp = true;
-        activePackageRoot = null;
-        activation!.assertCurrent();
-        await replayLocalOverrides?.({
-          backupRoot,
-          packageRoot: path.join(activation!.anchor, "candidate"),
-        });
-        activation!.assertCurrent();
+      publication = await publishJournaledPackageRoot({
+        activation,
+        liveRoot: targetSwapRoot,
+        backupRoot,
+        warnings,
+        replayLocalOverrides,
+        onDisplaced: (previous) => {
+          previousRoot = { kind: "directory", tree: previous };
+          packageBackedUp = true;
+          activePackageRoot = null;
+        },
       });
       activePackageRoot = targetPackageRoot;
       projectActivated = true;
     } else {
       const assertForwardCurrent = retainMutationAuthority(params.assertCurrent ?? (() => {}));
       await rootLink?.assertLiveUnchanged();
-      // Link inspection and local override replay may outlive forward admission.
       assertForwardCurrent();
-      // A native refusal must still allow the unchanged Gateway to restart.
-      // Mark mutation only now: a copy-fallback move can fail after partial publication,
-      // and only a completed backup permits restoration.
       params.onLiveMutation?.();
       liveMutationStarted = true;
       packageRollbackVerified = false;
@@ -626,47 +600,29 @@ async function swapStagedPackageDirectory(
           previousRoot?.kind === "directory" ||
           previousIdentity !== undefined;
       };
-      if (hadPackage) {
-        if (native) {
-          await movePackageRoot(targetSwapRoot, backupRoot, {
-            operation: "backup",
-            assertCaller: assertForwardCurrent,
-            warn: (message) => warnings.push(message),
-            onPublished: () => {
-              // A published copy owns compensation even if source cleanup is refused.
-              recordPackageBackup();
-              rollback.push(restorePackage);
-              assertForwardCurrent();
-            },
-          });
-        } else if (rootLink) {
-          assertForwardCurrent();
-          const acquisition = await rootLink.acquire();
-          if (!acquisition.acquired) {
-            activePackageRoot = null;
-            throw new Error(acquisition.error);
-          }
-        } else {
-          await backupNpmPackageRoot(targetSwapRoot, backupRoot, assertForwardCurrent, warnings);
-        }
-        if (!native) {
-          recordPackageBackup();
-        }
-      }
-      if (!native || !hadPackage) {
-        rollback.push(restorePackage);
-      }
-      await replayLocalOverrides?.();
-      await activateStagedNpmPackageRoot(stagedSwapRoot, targetSwapRoot, undefined, {
+      publication = await publishStagedPackageRoot({
+        stagedRoot: stagedSwapRoot,
+        liveRoot: targetSwapRoot,
+        backupRoot,
+        hadPackage,
+        native: native !== undefined,
+        rootLink,
+        exchange: publishByExchange,
         assertCaller: assertForwardCurrent,
+        warnings,
+        replayLocalOverrides,
+        onBackedUp: recordPackageBackup,
+        onRollbackOwed: () => rollback.push(restorePackage),
         onPublished: () => {
           activePackageRoot = targetPackageRoot;
           projectActivated = true;
         },
-        warnings,
+        onUnpublished: (uncertain) => {
+          activePackageRoot = null;
+          publicationUncertain ||= uncertain;
+        },
       });
       for (const shim of shims) {
-        // Register before copying: replacing an entry can fail after removing it.
         rollback.push(restoreShim(shim));
         await copyPathEntry(shim.source, shim.destination, assertForwardCurrent);
       }
@@ -686,8 +642,6 @@ async function swapStagedPackageDirectory(
       );
     }
     if (activation && !retained) {
-      // Retirement may remove the previous generation before its final acknowledgement.
-      // From here, preserve the resumable receipt instead of starting compensation.
       activationRetirementStarted = true;
       results.activationWarning(await activation.retireVerified());
     }
@@ -696,12 +650,17 @@ async function swapStagedPackageDirectory(
       : [
           hadPackage && !retained
             ? rootLink
-              ? await rootLink.retire()
+              ? ((await rootLink.retire())?.message ?? null)
               : await discardPackageUpdateBackup(backupRoot, "old package", targetLayout.globalRoot)
             : null,
           !retained ? await discardPackageLauncherBackup(launchers, targetLayout.globalRoot) : null,
         ];
-    return results.committed(activePackageRoot, hadPackage, cleanup, postVerifyStep);
+    return results.committed(
+      activePackageRoot,
+      hadPackage,
+      [publication, ...cleanup],
+      postVerifyStep,
+    );
   } catch (error) {
     if (hasCommandProcessCleanupError(error)) {
       throw error;
@@ -722,8 +681,6 @@ async function swapStagedPackageDirectory(
     }
     const errors = [results.rollbackError(baselineError ?? error)];
     if (!retained && !liveMutationStarted && !activation && !preparationCustody) {
-      // Preparation can fail before a baseline exists. There is nothing to
-      // restore; the caller independently verifies the untouched runtime.
       packageRollbackVerified = false;
       const cleanup = await discardPackageLauncherBackup(launchers, targetLayout.globalRoot);
       if (cleanup) {

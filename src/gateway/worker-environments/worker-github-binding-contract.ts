@@ -1,6 +1,6 @@
 import type { WorkerGitHubLaunchBinding } from "../../worker/launch-descriptor.js";
 
-export type WorkerGitHubBindingRefresh = {
+type WorkerGitHubBindingRefresh = {
   generation: number;
   token: string;
   expiresAtMs?: number;

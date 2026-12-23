@@ -11,28 +11,23 @@ import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-i
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import type { ChatHistoryResult } from "../pages/chat/chat-history-snapshot.ts";
-import { pairControlUiPage } from "../test-helpers/control-ui-browser-pairing.ts";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
-import { controlUiSessionUrl, pauseVirtualClock } from "../test-helpers/control-ui-e2e.ts";
-import { observeBackgroundWorkRpc } from "./background-work.real-gateway.test-support.ts";
-import { connectChatGateway, runGatewayCli } from "./chat-real-gateway.test-support.ts";
+import { pauseVirtualClock } from "../test-helpers/control-ui-e2e.ts";
+import { createChatGatewayFixture } from "./chat-real-gateway.test-support.ts";
 import {
   createWaitClockInstance,
+  createWaitClockPage,
+  openWaitClockSession,
   startWaitClockProvider,
   waitClockFixture as fixture,
 } from "./chat-wait-clock.real-gateway.test-support.ts";
-import {
-  createControlUiE2eContextOptions,
-  createControlUiE2eSuite,
-} from "./control-ui-e2e-suite.test-support.ts";
+import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
-// Product E2E: one actual native visible child and three parent turns, not an external-provider live test.
-// The exact same assertions run against baseline and candidate asset roots.
 const uiRoot = path.resolve(process.env.OPENCLAW_UI_E2E_WAIT_CLOCK_UI_ROOT || "dist/control-ui");
 let instance: OpenClawTestInstance;
-let client: Awaited<ReturnType<typeof connectChatGateway>>;
+const { resources, getClient } = createChatGatewayFixture(() => instance);
 let provider: Awaited<ReturnType<typeof startWaitClockProvider>>;
 let artifactDir: string;
 const screenshots: string[] = [];
@@ -49,17 +44,9 @@ const saveProof = () =>
 const suite = createControlUiE2eSuite({
   name: "Child handoff status through a real Gateway",
   startServerBeforeBrowser: true,
-  resources: {
-    async run(signal) {
-      client = await connectChatGateway(instance, signal);
-    },
-    async close() {
-      await client?.stopAndWait();
-    },
-  },
+  resources,
   async startServer() {
     artifactDir = createControlUiE2eArtifactDir("wait-clock-" + path.basename(uiRoot));
-    // No implicit runtime build, Vite server or Gateway substitution.
     await Promise.all(
       [
         "dist/index.js",
@@ -94,7 +81,7 @@ const suite = createControlUiE2eSuite({
 });
 
 const call = <T = Record<string, unknown>>(method: string, params: Record<string, unknown>) =>
-  client.request<T>(method, params);
+  getClient().request<T>(method, params);
 async function rows() {
   const result = await call<SessionsListResult>("sessions.list", { agentId: "main", limit: 50 });
   const parent = result.sessions.find((row) => row.key === fixture.key);
@@ -133,6 +120,17 @@ async function clocks(parent: Locator) {
     })),
   );
 }
+async function resumedContinuation(parent: Locator) {
+  const activity = parent
+    .locator(".chat-tool-row--subagent, .chat-continuation-activity[data-source=subagent]")
+    .filter({ hasText: /finished.*later/u });
+  await expect.poll(() => activity.count()).toBe(1);
+  await activity.waitFor();
+  const delay = (await activity.locator(".chat-tool-row__detail").textContent())?.trim() ?? "";
+  expect(delay).toMatch(/^· \d+[ms](?: \d+s)? later$/u);
+  expect(await parent.locator(".chat-handoff-sessions").count()).toBe(0);
+  return delay;
+}
 async function capture(page: Page, parent: Locator, name: string, content: Locator[]) {
   const text = (await page.locator("body").textContent()) ?? "";
   // oxlint-disable-next-line unicorn/prefer-dom-node-text-content -- innerText separately proves rendered visible text.
@@ -170,33 +168,15 @@ suite.define(() => {
     await suite.runScenario(test, {
       retainedState: () => instance.stateDir,
       run: async (signal) => {
-        const context = await suite.newBrowserContext({
-          ...createControlUiE2eContextOptions(),
-          viewport: { width: 1440, height: 1000 },
-          colorScheme: "dark",
-        });
-        await context.addInitScript(() => {
-          localStorage.setItem(
-            "openclaw:control-ui:community-invite:v2",
-            JSON.stringify({ dismissedAtMs: 1770000000000 }),
-          );
-        });
-        const page = await context.newPage();
-        await page.clock.install();
-        const wire = observeBackgroundWorkRpc(page, signal);
+        const { context, page, wire } = await createWaitClockPage(suite, signal);
         try {
           proof.stage = "create parent and pair browser";
-          await call("sessions.create", {
-            key: fixture.key,
-            agentId: "main",
-            label: fixture.label,
+          const { parent, composer } = await openWaitClockSession({
+            page,
+            instance,
+            baseUrl: suite.server.baseUrl,
+            client: getClient(),
           });
-          await pairControlUiPage(page, (args) => runGatewayCli(instance, args));
-          await page.goto(controlUiSessionUrl(suite.server.baseUrl, fixture.key));
-          await waitForControlUiGatewayReady(page);
-          const parent = page.locator("openclaw-chat-pane.chat-pane-cache__pane--active");
-          const composer = parent.getByRole("textbox", { name: "Chat composer", exact: true });
-          await composer.waitFor();
           const script = await page
             .locator('script[type="module"][src]')
             .first()
@@ -213,7 +193,6 @@ suite.define(() => {
           const send = async (message: string) => {
             const before = wire.completed.length;
             await composer.fill(message);
-            // A yielded parent still owns an active child; its primary action may say Steer.
             await parent.locator(".chat-send-btn--send").click();
             const rpc = await wire.waitFor((entry) => entry.request.method === "chat.send", before);
             expect(rpc.response.ok, JSON.stringify(rpc.response.error)).toBe(true);
@@ -224,10 +203,12 @@ suite.define(() => {
           await expect.poll(() => provider.requests.length).toBeGreaterThan(0);
           await provider.waitForChild(signal);
           await expect.poll(async () => (await rows()).parent.endedAt ?? 0).toBeGreaterThan(0);
-          await waiting.getByText("Wait for subagents", { exact: true }).waitFor();
+          await waiting.getByText("Waiting for subagents", { exact: true }).waitFor();
           expect(await waiting.count()).toBe(1);
           expect(await clocks(parent)).toEqual([]);
-          expect(await parent.locator(".agent-chat__composer-run-status").count()).toBe(0);
+          expect(
+            await parent.getByRole("paragraph").filter({ hasText: fixture.acknowledgment }).count(),
+          ).toBe(1);
           const initial = await rows();
           assertChildContinues(initial.parent, initial.child);
           const initialHistory = await call<ChatHistoryResult>("chat.history", {
@@ -263,6 +244,7 @@ suite.define(() => {
           expect(updated.child.startedAt).toBe(initial.child.startedAt);
           const updatedClocks = await clocks(parent);
           expect(updatedClocks).toEqual([]);
+          expect(await parent.locator(".chat-handoff-resume").count()).toBe(0);
           proof.updated = {
             parent: lifecycle(updated.parent),
             child: lifecycle(updated.child),
@@ -277,8 +259,6 @@ suite.define(() => {
           await expect.poll(() => updateReply.count()).toBe(1);
           await updateReply.waitFor();
           await waiting.waitFor({ state: "hidden" });
-          // Reload can hydrate with chat.history.delta; use a fresh public history RPC
-          // to independently bind the settled parent to its persisted lifecycle.
           const history = await call<ChatHistoryResult>("chat.history", {
             sessionKey: fixture.key,
             limit: 50,
@@ -292,6 +272,9 @@ suite.define(() => {
           expect(history.sessionInfo!.endedAt).toBe(updated.parent.endedAt);
           const reloadedClocks = await clocks(parent);
           expect(reloadedClocks).toEqual([]);
+          expect(await parent.locator(".chat-handoff-resume").count()).toBe(0);
+          expect(JSON.stringify(history.messages)).toContain(fixture.acknowledgment);
+          expect(JSON.stringify(history.messages)).toContain("already_pending");
           proof.reloaded = {
             parent: lifecycle(reloaded.parent),
             child: lifecycle(reloaded.child),
@@ -301,6 +284,7 @@ suite.define(() => {
           await capture(page, parent, "after-reload", [updateReply]);
 
           proof.stage = "actual child completion and parent resume";
+          const completionReleasedAt = Date.now();
           provider.releaseChild();
           await expect
             .poll(async () => (await rows()).parent.endedAt ?? 0)
@@ -317,12 +301,30 @@ suite.define(() => {
           expect(completed.parent.endedAt).toBeGreaterThanOrEqual(completed.parent.startedAt!);
           expect(completed.child.endedAt).toBeGreaterThanOrEqual(initial.child.startedAt!);
           expect(await clocks(parent)).toEqual([]);
+          const completedResume = await resumedContinuation(parent);
+          const duration = completedResume;
+          const displayedMs = [...duration.matchAll(/(\d+)([ms])/gu)].reduce(
+            (sum, match) => sum + Number(match[1]) * (match[2] === "m" ? 60_000 : 1_000),
+            0,
+          );
+          expect(displayedMs).toBeGreaterThanOrEqual(
+            Math.max(1_000, completionReleasedAt - updated.parent.endedAt!) - 2_000,
+          );
+          expect(displayedMs).toBeLessThanOrEqual(Date.now() - updated.parent.endedAt! + 1_000);
+          await page.reload();
+          await waitForControlUiGatewayReady(page);
+          await expect.poll(() => resumedReply.count()).toBe(1);
+          await resumedReply.waitFor();
+          const persistedResume = await resumedContinuation(parent);
+          expect(persistedResume).toBe(completedResume);
+          await waiting.waitFor({ state: "hidden" });
           expect(provider.parentRequests()).toBe(5);
           await provider.check();
           proof.completed = {
             parent: lifecycle(completed.parent),
             child: lifecycle(completed.child),
             parentRequests: provider.parentRequests(),
+            resumed: persistedResume,
           };
           proof.complete = true;
           proof.stage = "complete";

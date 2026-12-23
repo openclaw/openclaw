@@ -3,7 +3,9 @@ import { availableParallelism } from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { afterAll, afterEach, expect, it, vi } from "vitest";
+import type { StandaloneBuildInfo } from "../../cli-invocation.mjs";
 import { createGatewayStartupTrace } from "../gateway/server-startup-trace.js";
+import { NativeWorker } from "../infra/worker-native-handle.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import * as jitiFactory from "./jiti-factory.js";
 import { pluginFixtureConfig, writeFixtureJson } from "./loader-fixture-builders.test-support.js";
@@ -18,6 +20,7 @@ import {
 import { createPluginCache, withPluginCache } from "./plugin-cache.js";
 import * as preparation from "./plugin-generation-worker.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
+import * as runtimeArtifactFingerprint from "./plugin-runtime-artifact-fingerprint.js";
 import { withPluginSourceCaptureStorage } from "./plugin-source-capture-context.js";
 import * as sourceReferences from "./plugin-source-references.js";
 import { capturePluginStateOperationModuleSource } from "./plugin-state-operation-source.js";
@@ -25,9 +28,117 @@ import { loadValidatedPublicSurfaceModule } from "./public-surface-loader.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   resetPluginLoaderTestStateForTest();
 });
 afterAll(cleanupPluginLoaderFixturesForTest);
+
+it.each(["async", "sync"] as const)(
+  "loads a bundled plugin (%s) without walking its directory or spawning a fingerprint worker",
+  async (mode) => {
+    const bundled = makePluginLoaderTempDir();
+    const plugin = writePlugin({
+      id: "bundled-artifact",
+      dir: path.join(bundled, "bundled-artifact"),
+      filename: "index.cjs",
+      registration: "",
+    });
+    const assets = path.join(plugin.dir, "assets");
+    fs.mkdirSync(assets);
+    fs.writeFileSync(path.join(assets, "resource.txt"), "bundled content");
+    process.env.OPENCLAW_BUNDLED_PLUGINS_DIR = bundled;
+    delete process.env.OPENCLAW_DISABLE_BUNDLED_PLUGINS;
+    const openDirectory = vi.spyOn(fs, "opendirSync");
+    const fingerprint = vi.spyOn(
+      runtimeArtifactFingerprint,
+      "fingerprintPluginRuntimeArtifactFiles",
+    );
+    const posts = vi.spyOn(NativeWorker.prototype, "postMessage");
+    await using cache = createPluginCache();
+    const options = {
+      activate: false,
+      config: {
+        plugins: {
+          allow: [plugin.id],
+          entries: { [plugin.id]: { enabled: true } },
+          slots: { memory: "none" },
+        },
+      },
+    };
+    const registry = await withPluginCache(cache, () =>
+      mode === "async" ? loadOpenClawPluginsAsync(options) : loadOpenClawPlugins(options),
+    );
+    expect(registry.plugins.find(({ id }) => id === plugin.id)).toMatchObject({
+      origin: "bundled",
+      status: "loaded",
+    });
+    expect(openDirectory.mock.calls.map(([directory]) => directory)).not.toContain(assets);
+    expect(fingerprint).not.toHaveBeenCalled();
+    expect(
+      posts.mock.contexts.filter(
+        (worker): worker is NativeWorker =>
+          worker instanceof NativeWorker && worker.sourcePath?.includes("fs-safe-copy") === true,
+      ),
+    ).toEqual([]);
+  },
+);
+
+it.each(["async", "sync"] as const)(
+  "resolves state operations from the standalone image with %s loading",
+  async (mode) => {
+    const bundled = makePluginLoaderTempDir();
+    const plugin = writePlugin({
+      id: "image-operations",
+      dir: path.join(bundled, "image-operations"),
+      filename: "index.cjs",
+      registration: "",
+    });
+    const operation = path.join(plugin.dir, "upload-operation-api.cjs");
+    vi.stubGlobal("__openclawStandaloneIsEmbeddedModule", (filename: string) =>
+      [plugin.file, operation].includes(filename),
+    );
+    vi.stubGlobal("__openclawStandaloneBuildInfo", {
+      mode: "aot",
+      openclaw: { version: "2026.12.21" },
+      bun: { version: "1.5.0" },
+      build: {
+        id: "image-one",
+        flavor: "standard",
+        pluginSetSha256: "a".repeat(64),
+        moduleGraphSha256: "b".repeat(64),
+      },
+    } satisfies StandaloneBuildInfo);
+    process.env.OPENCLAW_BUNDLED_PLUGINS_DIR = bundled;
+    delete process.env.OPENCLAW_DISABLE_BUNDLED_PLUGINS;
+    await using cache = createPluginCache();
+    const options = {
+      activate: false,
+      config: {
+        plugins: {
+          allow: [plugin.id],
+          entries: { [plugin.id]: { enabled: true } },
+          slots: { memory: "none" },
+        },
+      },
+    };
+    const registry = await withPluginCache(cache, () =>
+      mode === "async" ? loadOpenClawPluginsAsync(options) : loadOpenClawPlugins(options),
+    );
+    const record = registry.plugins.find(({ id }) => id === plugin.id);
+    expect(record).toMatchObject({ origin: "bundled", status: "loaded" });
+    const source = capturePluginStateOperationModuleSource(getPluginInstance(record!), () => {});
+
+    expect(source?.resolve("upload-operation-api.js")).toMatchObject({
+      modulePath: operation,
+      boundaryRoot: plugin.dir,
+      origin: "bundled",
+      pluginId: plugin.id,
+    });
+    expect(() => source?.resolve("missing-operation-api.js")).toThrow(
+      "absent from its captured source family",
+    );
+  },
+);
 
 it.each([
   ["async", "relative"],
@@ -76,6 +187,7 @@ it.each([
       { stateDir: makePluginLoaderTempDir(), placement: "state" },
       () =>
         withPluginCache(cache, async () => {
+          const posts = vi.spyOn(NativeWorker.prototype, "postMessage");
           const visit = vi.spyOn(sourceReferences, "visitPluginSourceReferences");
           const createResolver = vi.spyOn(jitiFactory, "createJiti");
           const options = {
@@ -97,6 +209,15 @@ it.each([
           if (mode === "async") {
             expect(visit).not.toHaveBeenCalled();
             expect(createResolver).not.toHaveBeenCalled();
+            const workers = new Set(
+              posts.mock.contexts.filter(
+                (worker): worker is NativeWorker =>
+                  worker instanceof NativeWorker &&
+                  worker.sourcePath?.includes("plugin-generation-preparation") === true,
+              ),
+            );
+            expect(workers.size).toBe(1);
+            expect([...workers][0]?.executionStopped).toBe(true);
           } else {
             expect(visit).toHaveBeenCalled();
           }
@@ -105,15 +226,36 @@ it.each([
             () => {},
           )!;
           fs.unlinkSync(dependency);
-          for (const name of ["state-operation-api.cjs", "other-operation-api.cjs"]) {
-            expect(
-              loadValidatedPublicSurfaceModule({
-                ...source.resolve(name),
-                capturedSource: true,
-                surfaceLabel: "bundled operation fixture",
-              }),
-            ).toMatchObject({ value: "captured" });
+          const readOperation = (owner: typeof source, name: string) =>
+            loadValidatedPublicSurfaceModule({
+              ...owner.resolve(name),
+              capturedSource: true,
+              surfaceLabel: "bundled operation fixture",
+            });
+          expect(readOperation(source, "state-operation-api.cjs")).toMatchObject({
+            value: "captured",
+          });
+          if (mode === "async") {
+            fs.writeFileSync(dependency, "exports.value = 'replacement';");
+            const nextRoot = makePluginLoaderTempDir();
+            fs.cpSync(bundled, nextRoot, { recursive: true });
+            process.env.OPENCLAW_BUNDLED_PLUGINS_DIR = nextRoot;
+            await using replacement = createPluginCache();
+            await withPluginCache(replacement, async () => {
+              const next = await loadOpenClawPluginsAsync({ ...options, cache: false });
+              const nextRecord = next.plugins.find(({ id }) => id === plugin.id)!;
+              const nextSource = capturePluginStateOperationModuleSource(
+                getPluginInstance(nextRecord),
+                () => {},
+              )!;
+              expect(readOperation(nextSource, "other-operation-api.cjs")).toMatchObject({
+                value: "replacement",
+              });
+            });
           }
+          expect(readOperation(source, "other-operation-api.cjs")).toMatchObject({
+            value: "captured",
+          });
         }),
     );
   },
@@ -399,7 +541,6 @@ it.each([
           ]),
         },
       });
-      // A strict caller reuses lenient registration work; a strict failure discards its registry.
       expect(Reflect.get(globalThis, counterKey)).toBe(first === "lenient" ? 1 : 2);
     } finally {
       Reflect.deleteProperty(globalThis, counterKey);

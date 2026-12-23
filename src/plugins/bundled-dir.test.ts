@@ -127,7 +127,6 @@ describe("resolveBundledPluginsDir", () => {
 
     delete process.env.OPENCLAW_DISABLE_BUNDLED_PLUGINS;
     fs.mkdirSync(path.join(repoRoot, "node_modules", ".pnpm"), { recursive: true });
-    // Module-root resolution may still diagnose the real checkout hosting this test.
     expect(
       withPluginCache(createPluginCache(), () => resolveSourceCheckoutDependencyDiagnostic())
         ?.source,

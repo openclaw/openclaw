@@ -8,6 +8,21 @@ import { XAI_BASE_URL } from "./model-definitions.js";
 import { buildXaiSpeechProvider } from "./speech-provider.js";
 import { listXaiTtsVoices, xaiTTS, xaiTTSStream } from "./tts.js";
 
+const profileFormat = vi.hoisted(() => vi.fn<() => "wav" | undefined>());
+// mock-isolation: vary the generated fallback without changing the provider's format policy.
+vi.mock("./model-profiles/speech.generated.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./model-profiles/speech.generated.js")>();
+  return {
+    ...actual,
+    XAI_SPEECH_DEFAULTS: {
+      ...actual.XAI_SPEECH_DEFAULTS,
+      get outputFormat() {
+        return profileFormat() ?? actual.XAI_SPEECH_DEFAULTS.outputFormat;
+      },
+    },
+  };
+});
+
 const ttsRequest = {
   text: "hello",
   apiKey: "dummy",
@@ -92,6 +107,7 @@ describe("xai tts", () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     resolveKey.mockReset().mockResolvedValue({ apiKey: undefined });
+    profileFormat.mockReset();
     fetchMock.mockReset();
     vi.unstubAllEnvs();
   });
@@ -177,6 +193,111 @@ describe("xai tts", () => {
         ...overrides,
       };
     }
+    it.each([
+      [{}, "eve"],
+      [{ voice: " custom-voice " }, "custom-voice"],
+      [{ voiceId: " rex ", voice: "ara" }, "rex"],
+      [{ voiceId: " ", voice: "ara" }, "eve"],
+    ] as const)("sends the resolved voice for %j", async (config, expected) => {
+      const providerConfig = provider.resolveConfig?.({
+        cfg: {},
+        timeoutMs: 5_000,
+        rawConfig: { providers: { xai: { apiKey: "xai-key", ...config } } },
+      });
+      expect(providerConfig?.voiceId).toBe(expected);
+      audioResponse();
+      const result = await provider.synthesize(request({ providerConfig }));
+      expect(result).toMatchObject({
+        outputFormat: "mp3",
+        fileExtension: ".mp3",
+        voiceCompatible: false,
+      });
+      expect(await capturedRequest().json()).toEqual({
+        text: "hello",
+        voice_id: expected,
+        language: "en",
+        output_format: { codec: "mp3" },
+      });
+    });
+
+    it.each([
+      [undefined, undefined, undefined, "eve"],
+      ["ara", undefined, undefined, "ara"],
+      ["ara", "leo", undefined, "leo"],
+      ["ara", "leo", "custom-voice", "custom-voice"],
+    ] as const)(
+      "applies TTS %s, Talk %s and request %s in order",
+      async (base, talk, override, expected) => {
+        const context = { cfg: {}, timeoutMs: 5_000 };
+        const xai = { apiKey: "xai-key", voiceId: base, responseFormat: "wav" };
+        const talkProviderConfig = { voiceId: talk };
+        const resolved = provider.resolveTalkConfig?.({
+          ...context,
+          baseTtsConfig: { providers: { xai } },
+          talkProviderConfig,
+        });
+        const providerConfig = provider.resolveConfig?.({
+          ...context,
+          rawConfig: { providers: { xai: resolved } },
+        });
+        const providerOverrides = provider.resolveTalkOverrides?.({
+          talkProviderConfig,
+          params: { voiceId: override },
+        });
+        audioResponse();
+        await provider.synthesize(request({ providerConfig, providerOverrides }));
+        expect(await capturedRequest().json()).toMatchObject({
+          voice_id: expected,
+          output_format: { codec: "wav" },
+        });
+      },
+    );
+
+    it.each([
+      [undefined, undefined, undefined, "en"],
+      ["de", undefined, undefined, "de"],
+      ["de", " FR ", undefined, "fr"],
+      ["de", "fr", "pt-BR", "pt-br"],
+    ] as const)(
+      "applies language from speech %s, Talk %s and request %s",
+      async (base, talk, override, expected) => {
+        const talkProviderConfig = { languageCode: talk };
+        const providerConfig = provider.resolveTalkConfig?.({
+          cfg: {},
+          timeoutMs: 5_000,
+          baseTtsConfig: { providers: { xai: { apiKey: "xai-key", languageCode: base } } },
+          talkProviderConfig,
+        });
+        const providerOverrides = provider.resolveTalkOverrides?.({
+          talkProviderConfig,
+          params: { language: override },
+        });
+        audioResponse();
+        await provider.synthesize(request({ providerConfig, providerOverrides }));
+        expect(await capturedRequest().json()).toMatchObject({ language: expected });
+      },
+    );
+
+    it.each([
+      ["audio-file", {}, "wav"],
+      ["audio-file", { responseFormat: "mulaw" }, "mulaw"],
+      ["voice-note", {}, "mp3"],
+      ["voice-note", { responseFormat: "alaw" }, "mp3"],
+    ] as const)(
+      "selects the codec and extension for %s with %j",
+      async (target, config, expected) => {
+        profileFormat.mockReturnValue("wav");
+        audioResponse();
+        const result = await provider.synthesize(
+          request({ target, providerConfig: { apiKey: "xai-key", ...config } }),
+        );
+        expect(result).toMatchObject({ outputFormat: expected, fileExtension: `.${expected}` });
+        expect(await capturedRequest().json()).toMatchObject({
+          output_format: { codec: expected },
+        });
+      },
+    );
+
     it("streams alaw when requested by a compatible caller", async () => {
       const created = new Promise<InstanceType<typeof FakeWebSocket>>((resolve) => {
         FakeWebSocket.onCreate = resolve;
@@ -186,6 +307,7 @@ describe("xai tts", () => {
       );
       const ws = await created;
       expect(new URL(ws.url ?? "").searchParams.get("codec")).toBe("alaw");
+      expect(new URL(ws.url ?? "").searchParams.get("voice")).toBe("eve");
       ws.emit("open");
       const result = await pending;
       expect(result?.outputFormat).toBe("alaw");
@@ -193,6 +315,7 @@ describe("xai tts", () => {
     });
 
     it("honors voice, language, and speed overrides for telephony output", async () => {
+      profileFormat.mockReturnValue("wav");
       audioResponse();
       const result = await provider.synthesizeTelephony?.(
         request({
@@ -253,6 +376,12 @@ describe("xai tts", () => {
       await provider.synthesize(request({ cfg, providerConfig: {}, target: "voice-note" }));
       expect(resolveKey).toHaveBeenCalledWith({ provider: "xai", cfg });
       expect(capturedRequest().headers.get("authorization")).toBe("Bearer oauth-bearer");
+      expect(await capturedRequest().json()).toEqual({
+        text: "hello",
+        voice_id: "eve",
+        language: "en",
+        output_format: { codec: "mp3" },
+      });
     });
   });
 
@@ -299,6 +428,48 @@ describe("xai tts", () => {
         "xAI TTS voices: malformed JSON response",
       );
     });
+  });
+
+  it.each([
+    [{}, "en"],
+    [{ language: " " }, "en"],
+    [{ language: " PT-BR " }, "pt-br"],
+    [{ language: "auto" }, "auto"],
+  ] as const)("sends the same language over HTTP and WebSocket for %j", async (input, expected) => {
+    audioResponse();
+    await synthesize(input);
+    expect(await capturedRequest().json()).toMatchObject({ language: expected });
+    const { result, ws } = await openStream(input);
+    try {
+      expect(new URL(ws?.url ?? "").searchParams.get("language")).toBe(expected);
+    } finally {
+      await result.release();
+    }
+  });
+
+  it.each([
+    [{}, "wav"],
+    [{ responseFormat: "alaw" }, "alaw"],
+  ] as const)("uses the same codec over HTTP and WebSocket for %j", async (input, expected) => {
+    profileFormat.mockReturnValue("wav");
+    audioResponse();
+    await synthesize(input);
+    expect(await capturedRequest().json()).toMatchObject({ output_format: { codec: expected } });
+    const { result, ws } = await openStream(input);
+    try {
+      expect(new URL(ws?.url ?? "").searchParams.get("codec")).toBe(expected);
+    } finally {
+      await result.release();
+    }
+  });
+
+  it("rejects malformed languages before either transport opens", async () => {
+    audioResponse();
+    const input = { language: "en_US" };
+    await expect(synthesize(input)).rejects.toThrow("xAI language");
+    await expect(stream(input).pending).rejects.toThrow("xAI language");
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(FakeWebSocket.instances).toHaveLength(0);
   });
 
   describe("xaiTTSStream", () => {

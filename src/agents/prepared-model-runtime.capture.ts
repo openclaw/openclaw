@@ -1,6 +1,11 @@
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { Model } from "../llm/types.js";
 import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
-import { copyPreparedModelRuntimeAuthBindings } from "./prepared-model-runtime-auth.js";
+import {
+  bindPreparedModelRuntimeAuth,
+  copyPreparedModelRuntimeAuthBindings,
+  getPreparedModelRuntimePolicyConfigReader,
+} from "./prepared-model-runtime-auth.js";
 import { mergePreparedNativeCatalog } from "./prepared-model-runtime.catalog-publication.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.types.js";
 
@@ -15,21 +20,18 @@ const catalogCaptures = new WeakMap<
   }
 >();
 
-/** Passive inventory captured at admission; the caller must hold the matching turn lease. */
 export function readCapturedPreparedModelRuntimeCatalog(
   snapshot: PreparedModelRuntimeSnapshot,
 ): ModelCatalogSnapshot | undefined {
   return snapshot.capturedModelCatalog?.admitted;
 }
 
-/** Exact catalog the picker read at admission; route evidence for native-owned models. */
 export function readAdmittedPublishedModelCatalog(
   snapshot: PreparedModelRuntimeSnapshot,
 ): ModelCatalogSnapshot | undefined {
   return snapshot.capturedModelCatalog?.published;
 }
 
-/** Captures published executable and native model facts without changing any open lease. */
 export function capturePreparedModelRuntimeCatalog(
   snapshot: PreparedModelRuntimeSnapshot,
   source: PreparedModelRuntimeSnapshot | undefined,
@@ -55,14 +57,18 @@ export function capturePreparedModelRuntimeCatalog(
           routeVariants: [...catalog.routeVariants, ...snapshot.modelCatalog.routeVariants],
         })
       : (catalog ?? snapshot.modelCatalog);
+    // Resolution consumes both the published models and catalog-only facts.
+    // A replacement of either must leave existing runs on their original memo.
+    const routeModelResolutionMemo = new Map<string, Promise<Model>>();
     cached = {
+      memo: routeModelResolutionMemo,
       models,
       catalog,
       admittedCatalog,
-      // Preserve bare configured owners when there are no capability rows to capture.
       capturedSnapshot: hasCatalogFacts
         ? Object.freeze({
             ...snapshot,
+            routeModelResolutionMemo,
             capturedModelCatalog: {
               admitted: admittedCatalog,
               published: catalog ?? snapshot.modelCatalog,
@@ -72,12 +78,11 @@ export function capturePreparedModelRuntimeCatalog(
               : {}),
           })
         : snapshot,
-      memo: cached && cached.models === models ? cached.memo : new Map(),
     };
     catalogCaptures.set(snapshot, cached);
   }
   const capturedNative = cached.capturedSnapshot;
-  if (!models?.size) {
+  if (!models) {
     if (capturedNative !== snapshot) {
       copyPreparedModelRuntimeAuthBindings(snapshot, capturedNative);
     }
@@ -89,10 +94,40 @@ export function capturePreparedModelRuntimeCatalog(
       admitted: cached.admittedCatalog,
       published: cached.catalog ?? snapshot.modelCatalog,
     },
-    readPublishedModels: () => models,
     routeModelResolutionMemo: cached.memo,
-    createStores: (publishedModels = models) => snapshot.createStores(publishedModels),
+    createStores: (publishedModels, selectedModel) =>
+      snapshot.createStores(publishedModels ?? models, selectedModel),
   });
   copyPreparedModelRuntimeAuthBindings(snapshot, captured);
   return captured;
+}
+
+export function withPreparedModelRuntimePolicyConfig(
+  snapshot: PreparedModelRuntimeSnapshot,
+  readPolicyConfig: (() => OpenClawConfig) | undefined,
+): PreparedModelRuntimeSnapshot {
+  if (getPreparedModelRuntimePolicyConfigReader(snapshot) === readPolicyConfig) {
+    return snapshot;
+  }
+  const captured = Object.freeze({ ...snapshot });
+  copyPreparedModelRuntimeAuthBindings(snapshot, captured);
+  bindPreparedModelRuntimeAuth(captured, { readPolicyConfig });
+  return captured;
+}
+
+export function stampPreparedModelRuntimeSnapshotConfig(
+  snapshot: PreparedModelRuntimeSnapshot,
+  config: OpenClawConfig,
+  readPolicyConfig: (() => OpenClawConfig) | undefined,
+): PreparedModelRuntimeSnapshot {
+  if (
+    snapshot.config === config &&
+    getPreparedModelRuntimePolicyConfigReader(snapshot) === readPolicyConfig
+  ) {
+    return snapshot;
+  }
+  const stamped = Object.freeze({ ...snapshot, config });
+  copyPreparedModelRuntimeAuthBindings(snapshot, stamped);
+  bindPreparedModelRuntimeAuth(stamped, { readPolicyConfig });
+  return stamped;
 }

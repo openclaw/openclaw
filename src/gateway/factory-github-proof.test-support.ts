@@ -1,4 +1,3 @@
-/** Fresh session item-read claims for Factory GitHub admission tests. */
 export function createFactoryGitHubReadClaim(requestDigest: string) {
   return {
     purpose: "session-item-read" as const,

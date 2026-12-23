@@ -1,4 +1,3 @@
-// Common tool helper tests cover shared parsing used by multiple agent tools.
 import { describe, expect, test } from "vitest";
 import { isTrustedToolExecutionPreflightError } from "../tool-execution-error.js";
 import { parseAvailableTags, ToolAuthorizationError, ToolInputError } from "./common.js";

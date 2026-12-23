@@ -9,8 +9,6 @@
   min-width: 0;
 }
 
-/* Escape-hatch padding for dashboard content inside a .settings-group;
-   matches the .settings-row inline padding. */
 .usage-panel {
   padding: var(--space-4);
 }
@@ -104,7 +102,6 @@
   font-size: 11px;
 }
 
-/* Header: a quiet toolbar and a summary strip on the page surface, no card. */
 .usage-header {
   position: relative;
   z-index: 2;
@@ -124,7 +121,6 @@
 .usage-toolbar,
 .daily-chart-header,
 .sessions-card-header,
-.sessions-card-meta,
 .timeseries-header-row,
 .context-breakdown-header,
 .session-detail-header {
@@ -135,7 +131,6 @@
   gap: 8px;
 }
 
-/* Carapace summary strip: hairline-divided cells on one bordered surface. */
 .usage-summary-strip {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
@@ -157,7 +152,6 @@
   padding: 0 12px;
 }
 
-/* Fixed width: loading status and the lower-bound chip swap without moving Pin or Export. */
 .usage-summary-strip__status {
   display: inline-flex;
   align-items: center;
@@ -210,9 +204,7 @@
 
 .usage-date-input,
 .usage-select,
-.usage-query-input,
-.usage-filters-inline select,
-.usage-filters-inline input[type="text"] {
+.usage-query-input {
   min-height: var(--settings-control-height);
   border: 1px solid var(--field-border);
   border-radius: var(--field-radius);
@@ -224,10 +216,6 @@
 .usage-select {
   height: var(--settings-control-height);
   padding: 0 var(--field-padding-inline);
-}
-
-select.usage-select {
-  width: auto;
 }
 
 .usage-separator,
@@ -277,6 +265,7 @@ select.usage-select {
 
 .usage-query-section {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
 
@@ -298,6 +287,11 @@ select.usage-select {
 
 .usage-query-count {
   margin-left: auto;
+}
+
+.usage-query-spinner--hidden {
+  visibility: hidden;
+  animation: none;
 }
 
 .usage-filter-select,
@@ -350,7 +344,6 @@ select.usage-select {
   max-width: min(320px, calc(100vw - 48px));
 }
 
-/* Searchable value lists: the search stays put while the rows scroll under it. */
 .oc-menu:has(> .usage-value-picker__search) {
   --oc-overlay-max-width: min(320px, calc(100dvw - 16px));
 
@@ -372,7 +365,7 @@ select.usage-select {
 }
 
 .usage-value-picker__search > svg,
-.usage-filter-menu__query > svg {
+.usage-filter-menu__query > :first-child {
   flex: none;
   width: 14px;
   height: 14px;
@@ -390,11 +383,10 @@ select.usage-select {
   color: var(--text-strong);
   font: inherit;
   font-size: var(--control-ui-text-sm);
-}
 
-.usage-value-picker__search input::placeholder,
-.usage-filter-menu__query input::placeholder {
-  color: var(--text-tertiary);
+  &::placeholder {
+    color: var(--text-tertiary);
+  }
 }
 
 .usage-value-picker__action {
@@ -482,7 +474,6 @@ select.usage-select {
   color: var(--muted);
 }
 
-/* One Filter menu: query on top, a submenu per field, then Has errors. */
 .oc-menu.usage-filter-menu__panel {
   width: min(280px, calc(100dvw - 16px));
   background: var(--bg-elevated);
@@ -524,7 +515,6 @@ select.usage-select {
   margin-inline-start: auto;
 }
 
-/* Applied filters: their own row under the toolbar, one chip per field. */
 .usage-applied-row {
   display: flex;
   flex-wrap: wrap;
@@ -652,7 +642,6 @@ select.usage-select {
   white-space: nowrap;
 }
 
-/* View settings live in one Display menu next to refresh. */
 .oc-menu.usage-display-menu__panel {
   width: min(300px, calc(100dvw - 16px));
   background: var(--bg-elevated);
@@ -702,39 +691,13 @@ select.usage-select {
   color: var(--muted);
 }
 
-/* The phone sheet trigger is a button; the desktop icon button owns its own open state. */
 .btn.usage-display-menu__trigger[aria-expanded="true"] {
   background: var(--bg-hover);
 }
 
-.usage-filter-option {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 8px;
-  align-items: center;
-  padding: 6px 8px;
-  min-height: var(--menu-item-height);
-  border-radius: var(--menu-item-radius);
-  background: transparent;
-  font-size: 12px;
-}
-
-.usage-filter-option .oc-menu-item__check,
 .usage-value-picker__option .oc-menu-item__check {
   order: 0;
   margin-inline-start: 0;
-}
-
-.usage-filter-select [data-value="command:clear"] + .usage-filter-option {
-  margin-block-start: 9px;
-}
-
-.usage-filter-select [data-value="command:clear"] + .usage-filter-option::before {
-  position: absolute;
-  inset-inline: 8px;
-  top: -5px;
-  border-top: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
-  content: "";
 }
 
 .usage-query-chips,
@@ -747,11 +710,11 @@ select.usage-select {
 
 .usage-query-chip,
 .usage-query-suggestion {
+  min-width: 0;
   gap: 5px;
   border-radius: var(--radius-full);
 }
 
-/* Active day, hour and session filters read as removable chips above the totals. */
 .filter-chip {
   display: inline-flex;
   align-items: center;
@@ -784,7 +747,6 @@ select.usage-select {
   color: var(--text);
 }
 
-/* Visibility inherits through the display: contents tooltip host. */
 .usage-partial-notice--off {
   visibility: hidden;
 }
@@ -814,6 +776,7 @@ select.usage-select {
 
 .usage-query-chip button {
   display: grid;
+  flex: none;
   width: 14px;
   height: 14px;
   place-items: center;
@@ -862,6 +825,10 @@ select.usage-select {
   margin-top: 4px;
 }
 
+.usage-spin {
+  animation: btn-spinner-spin 0.9s linear infinite;
+}
+
 .usage-empty-block {
   padding: 18px 14px;
   border: 1px dashed color-mix(in srgb, var(--border) 70%, transparent);
@@ -871,11 +838,6 @@ select.usage-select {
   font-size: 12px;
 }
 
-.usage-empty-block--compact {
-  padding: 10px;
-  border-style: solid;
-}
-
 .usage-summary-grid,
 .session-summary-grid,
 .usage-insights-grid,
@@ -883,8 +845,6 @@ select.usage-select {
   display: grid;
   gap: 10px;
 }
-
-/* Long conversation text must not recursively size implicit grid columns in WebKit. */
 
 .usage-summary-grid {
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -953,8 +913,7 @@ select.usage-select {
 
 .usage-summary-sub,
 .session-summary-meta,
-.usage-list-sub,
-.usage-section-meta {
+.usage-list-sub {
   font-size: 12px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
@@ -995,7 +954,6 @@ select.usage-select {
   outline-offset: 2px;
 }
 
-/* Lists differ in length: flow them as balanced columns instead of a grid with holes. */
 .usage-insights-grid {
   display: block;
   columns: 3 16rem;
@@ -1023,12 +981,6 @@ select.usage-select {
     box-shadow 0.18s var(--ease-out);
 }
 
-/* Fixed width: identity names arrive with the data and must not move the controls beside it. */
-select.usage-creator-filter {
-  width: 260px;
-  max-width: 100%;
-}
-
 .usage-creator-row--unrecorded :is(th, td) {
   color: var(--muted);
 }
@@ -1053,7 +1005,6 @@ select.usage-creator-filter {
   white-space: nowrap;
 }
 
-/* Identities may be long keys; numbers never break mid-value. */
 .usage-creators-table tbody th:first-child {
   overflow-wrap: anywhere;
   white-space: normal;
@@ -1155,8 +1106,6 @@ select.usage-creator-filter {
   display: inline-block;
 }
 
-/* Short ranges keep natural 11px cells; longer ranges shrink to the panel
-   instead of adding a second horizontal scroll surface. */
 .usage-heatmap__svg {
   display: block;
   width: min(100%, var(--usage-heatmap-width));
@@ -1200,8 +1149,8 @@ select.usage-creator-filter {
 }
 
 .context-breakdown-item {
-  display: flex;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: 12px;
   align-items: baseline;
   padding: 8px 0;
@@ -1209,7 +1158,6 @@ select.usage-creator-filter {
   font-size: 13px;
 }
 
-/* Insight rows: name and value, a share bar, then quiet detail; names never wrap mid-word. */
 .usage-list-item {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -1259,7 +1207,6 @@ select.usage-creator-filter {
 }
 
 .context-breakdown-item .mono {
-  max-width: 80%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1315,85 +1262,6 @@ select.usage-creator-filter {
   border-top: 1px solid var(--border);
 }
 
-.usage-summary-strip--windows {
-  grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr));
-}
-
-.cost-window {
-  display: grid;
-  align-content: start;
-  gap: 4px;
-  min-width: 0;
-  padding: 14px 16px;
-}
-
-.cost-window__label {
-  color: var(--muted);
-  font-size: var(--control-ui-text-xs);
-}
-
-.cost-window__value {
-  color: var(--text-strong);
-  font-size: 1.375rem;
-  font-variant-numeric: tabular-nums;
-  font-weight: 600;
-  letter-spacing: -0.02em;
-  line-height: 1.15;
-}
-
-.cost-window__meta {
-  color: var(--muted);
-  font-size: var(--control-ui-text-xs);
-  font-variant-numeric: tabular-nums;
-}
-
-/* Mini daily columns: tinted by value; the newest day stands out; hover reads a day out. */
-.usage-bars {
-  position: relative;
-  display: flex;
-  align-items: flex-end;
-  gap: 2px;
-  height: 36px;
-  margin-top: 14px;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
-}
-
-.usage-bars__bar {
-  flex: 1 1 0;
-  min-width: 2px;
-  border-radius: 2px 2px 0 0;
-  background: color-mix(in srgb, var(--accent) var(--usage-bar-tint, 45%), transparent);
-}
-
-.usage-bars__bar--current {
-  background: var(--accent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent);
-}
-
-.usage-bars__bar--hover {
-  background: var(--text-strong);
-}
-
-.usage-bars__tip {
-  position: absolute;
-  right: 0;
-  bottom: calc(100% + 4px);
-  padding: 2px 8px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--bg-elevated);
-  color: var(--muted);
-  font-size: var(--control-ui-text-xs);
-  white-space: nowrap;
-  pointer-events: none;
-}
-
-.usage-bars__tip b {
-  color: var(--text-strong);
-  font-variant-numeric: tabular-nums;
-}
-
-/* One shrinkable column: a wide child must not widen its card past the grid track. */
 .daily-chart-compact,
 .cost-breakdown,
 .sessions-card,
@@ -1404,14 +1272,12 @@ select.usage-creator-filter {
   gap: 12px;
 }
 
-/* Daily columns: one button per day, stacked by series; the plot owns hover and dimming. */
 .daily-chart {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   gap: var(--space-3);
 }
 
-/* Tick labels center on the top, middle and base gridlines. */
 .daily-chart-scale {
   position: relative;
   height: 11rem;
@@ -1467,7 +1333,6 @@ select.usage-creator-filter {
   cursor: default;
 }
 
-/* Only the column dims; its date label stays readable. */
 .daily-bar-wrapper--dim .daily-bar {
   opacity: 0.35;
 }
@@ -1518,8 +1383,6 @@ select.usage-creator-filter {
   font-weight: 400;
 }
 
-/* The readout stays inside the plot so it never covers the header controls. */
-/* A day the report has not reached yet: a dashed baseline instead of a zero. */
 .daily-bar-wrapper--pending::after {
   position: absolute;
   inset: auto 15% 0;
@@ -1573,7 +1436,6 @@ select.usage-creator-filter {
   font-weight: 500;
 }
 
-/* Composition bars are a fixed thin band; content never stretches them. */
 .cost-breakdown-bar,
 .context-stacked-bar {
   display: flex;
@@ -1658,13 +1520,8 @@ select.usage-creator-filter {
   gap: 14px;
 }
 
-.sessions-card-stats {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: 8px 12px;
-}
-
 .sessions-sort {
+  margin-inline-start: auto;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -1679,7 +1536,6 @@ select.usage-creator-filter {
   font-size: var(--field-font-size);
 }
 
-/* Sessions read as a divided list; the page scrolls, the list does not. */
 .session-bars {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -1807,8 +1663,6 @@ select.usage-creator-filter {
   font-size: 13px;
 }
 
-/* The detail panel is a side column: its sections stack. */
-
 .usage-badges {
   margin-bottom: 2px;
 }
@@ -1889,24 +1743,6 @@ select.usage-creator-filter {
   background: var(--bg);
 }
 
-.usage-filters-inline {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-}
-
-.usage-filters-inline select[multiple] {
-  min-width: 150px;
-  min-height: 112px;
-  padding: 8px;
-}
-
-.usage-filters-inline input[type="text"] {
-  flex: 1 1 220px;
-  padding: 0 var(--field-padding-inline);
-}
-
 :root[data-theme-mode="light"] .session-bar-row,
 :root[data-theme-mode="light"] .usage-insight-card,
 :root[data-theme-mode="light"] .session-timeseries-compact,
@@ -1933,7 +1769,6 @@ select.usage-creator-filter {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  /* Three metrics per row; actions take a full row below with a fixed layout. */
   .usage-summary-strip {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
@@ -1987,7 +1822,6 @@ select.usage-creator-filter {
     container-type: inline-size;
   }
 
-  /* Numbers keep their natural width; the identity takes the rest and wraps. */
   .usage-creators-table {
     table-layout: auto;
   }
@@ -2000,14 +1834,12 @@ select.usage-creator-filter {
     border-top: 0;
   }
 
-  .usage-controls,
-  .usage-filters-inline {
+  .usage-controls {
     align-items: stretch;
   }
 
   .usage-date-range,
   .usage-query-actions,
-  .sessions-card-meta,
   .timeseries-controls {
     justify-content: flex-start;
   }
@@ -2025,7 +1857,6 @@ select.usage-creator-filter {
   }
 }
 
-/* Phone toolbar: presets, then agent, metric, and the filter sheet's trigger. */
 @media (max-width: 640px) {
   openclaw-usage-page .content-header.hub-page-header--untabbed {
     grid-template-columns: minmax(0, 1fr) auto;
@@ -2044,10 +1875,7 @@ select.usage-creator-filter {
     width: 100%;
   }
 
-  .usage-toolbar--phone .usage-presets > .settings-segmented__btn,
-  .usage-filter-sheet .oc-sheet__body > .settings-segmented > .settings-segmented__btn {
-    flex: 1 1 auto;
-    justify-content: center;
+  .usage-toolbar--phone .usage-presets > .settings-segmented__btn {
     min-width: 0;
     padding-inline: var(--space-1);
   }
@@ -2098,7 +1926,6 @@ select.usage-creator-filter {
     margin-left: 0;
   }
 
-  /* Chart selections and query terms read as one row of applied filters. */
   .usage-applied-filters {
     display: flex;
     flex-wrap: wrap;
@@ -2136,7 +1963,6 @@ select.usage-creator-filter {
     min-width: 0;
   }
 
-  /* A full date plus its calendar needs more than half of the narrowest phones. */
   .usage-filter-sheet__fields .field:nth-child(-n + 2) {
     flex-basis: 150px;
   }
@@ -2145,7 +1971,6 @@ select.usage-creator-filter {
     gap: var(--space-3);
   }
 
-  /* The query's own Filter sits beside its field; the sheet's other buttons take the row. */
   .oc-popover.oc-sheet .oc-sheet__body .usage-query-bar .btn {
     flex: none;
     width: auto;
@@ -2170,7 +1995,6 @@ select.usage-creator-filter {
     width: 100%;
   }
 
-  /* A facet reads as a labelled select: its label above, its value in the field. */
   .usage-filter-sheet__facets .usage-filter-trigger,
   .usage-filter-sheet__facets .usage-filter-trigger:hover,
   .usage-filter-sheet__facets .usage-filter-trigger[aria-expanded="true"] {
@@ -2215,8 +2039,7 @@ select.usage-creator-filter {
     width: 16px;
     height: 16px;
     background: var(--text-tertiary);
-    mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='m6 9 6 6 6-6'/></svg>")
-      center / contain no-repeat;
+    mask: var(--select-chevron-mask);
   }
 
   .usage-filter-sheet__facets .usage-filter-trigger[aria-expanded="true"] .settings-count {
@@ -2224,8 +2047,6 @@ select.usage-creator-filter {
   }
 }
 
-/* Phones: the panel opens by scrolling to it, its X shares the title row, and the
-   conversation filters are the page's facet menus. */
 @media (max-width: 640px) {
   .usage-session-detail-column {
     scroll-margin-top: var(--space-3);
@@ -2237,7 +2058,6 @@ select.usage-creator-filter {
     align-items: start;
   }
 
-  /* The tooltip host lays out as its button, so both claim the title row's end. */
   .session-detail-header > openclaw-tooltip,
   .session-detail-header .session-detail-close {
     grid-area: 1 / 2;
@@ -2246,11 +2066,8 @@ select.usage-creator-filter {
   .session-detail-header > .session-detail-stats {
     grid-column: 1 / -1;
   }
-
-  /* Side by side when both labels fit; wider mono themes wrap instead of truncating. */
 }
 
-/* Legend: every stacked series with its share of the range. */
 .daily-chart-legend {
   display: flex;
   flex-wrap: wrap;
@@ -2268,7 +2085,6 @@ select.usage-creator-filter {
   gap: var(--space-2);
 }
 
-/* Too narrow for four columns: the identity takes its own line above the numbers. */
 @container (max-width: 320px) {
   .usage-creators-table,
   .usage-creators-table thead,

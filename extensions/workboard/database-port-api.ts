@@ -11,7 +11,6 @@ import { SCHEMA_VERSION } from "./src/workboard-schema.js";
 
 class WorkboardPortSchemaError extends Error {}
 
-/** Read-only version evidence before the owner is allowed to migrate a private copy. */
 function inspectWorkboardPortSource(db: DatabaseSync) {
   admitSqliteSchema(db);
   const userVersion = getAdmittedSqliteSchemaFacts(db)?.userVersion ?? 0;
@@ -41,7 +40,6 @@ function inspectWorkboardPortSource(db: DatabaseSync) {
   };
 }
 
-/** Only private copies/staged destinations: reuse the normal owner's migrations and admission. */
 function admitWorkboardPort(dbPath: string, input?: DatabaseEngineInput): void {
   createWorkboardDatabase(dbPath, undefined, input).close();
 }

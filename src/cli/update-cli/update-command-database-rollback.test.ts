@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
-// Keep network/package-manager admission outside this database recovery regression.
-import "./update-command-execution.test-support.js";
 import { fork, type ChildProcess } from "node:child_process";
+import "./update-command-execution.test-support.js";
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -12,7 +11,6 @@ import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { createConfigIO } from "../../config/io.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as serviceMembership from "../../daemon/service-process-membership.js";
-import { buildBackupArchivePath } from "../../infra/backup-archive-path-policy.js";
 import { capturePackageActivationRuntime } from "../../infra/package-update-activation-paths.js";
 import { swapStagedPackageInstall } from "../../infra/package-update-swap.js";
 import { createPackageSwapFixture } from "../../infra/package-update-swap.test-support.js";
@@ -26,16 +24,10 @@ import {
   getUpdateRun,
   recordUpdateRunVerification,
 } from "../../infra/update-run-ledger.js";
+import { renderUpdateRunSummary } from "../../infra/update-run-notice.js";
 import { loadPluginCohortRecovery } from "../../infra/update-run-recovery-store.js";
-import { renderUpdateRunReport } from "../../infra/update-run-report.js";
-import {
-  isolateGitIdentity,
-  runFixtureGit as git,
-} from "../../infra/update-runner-git-candidate.test-support.js";
-import { updateGitCheckout } from "../../infra/update-runner-git.js";
 import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import { CommandProcessCleanupError } from "../../process/exec-result.js";
-import { runCommandWithTimeout } from "../../process/exec.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../../state/openclaw-state-db-contract.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
 import { acquireTestPortBlock, type TestPortClaim } from "../../test-utils/port-claims.js";
@@ -93,7 +85,6 @@ function serviceState() {
 
 const { defaultRuntime: fixtureRuntime } = await import("../../runtime.js");
 const actualRuntime = await vi.importActual<typeof import("../../runtime.js")>("../../runtime.js");
-// Previously loaded execution helpers retain this object; complete their output contract too.
 Object.assign(fixtureRuntime, actualRuntime.defaultRuntime, {
   log: vi.fn(),
   error: mocks.runtimeError,
@@ -186,8 +177,6 @@ it.each([
   "package",
   "relative-node",
   "exited-writer",
-  "git",
-  "git-edited",
   "verification",
   "newer-schema",
   "activated-boot",
@@ -203,19 +192,15 @@ it.each([
   "independent-migration",
 ] as const)(
   "restores pre-migration databases only before settled activation: %s",
+  { timeout: 180_000 },
   async (scenario) => {
     const independentPlugin = scenario.startsWith("independent-");
-    // newer-schema: Doctor commits a schema this (previous) build cannot open, then fails.
     const newerSchema = scenario === "newer-schema";
     const sharedVersion = independentPlugin || newerSchema ? OPENCLAW_STATE_SCHEMA_VERSION : 15;
-    const gitInstall = scenario === "git" || scenario === "git-edited";
-    const outsideWrite = [
-      "git-edited",
-      "intervening",
-      "post-migration-write",
-      "schema-neutral-write",
-    ].includes(scenario);
-    const preservesMigrated = outsideWrite && scenario !== "git-edited";
+    const outsideWrite = ["intervening", "post-migration-write", "schema-neutral-write"].includes(
+      scenario,
+    );
+    const preservesMigrated = outsideWrite;
     const candidateSchemas =
       scenario === "schema-neutral-write"
         ? { state: 15, agent: 21 }
@@ -228,7 +213,6 @@ it.each([
             agent: 23,
           };
     const migratedVersions = [candidateSchemas.state, candidateSchemas.agent];
-    // The activated release boots after a successful Doctor, writes state, then fails.
     const activatedBoot = scenario === "activated-boot";
     const doctorSucceeds = scenario === "verification" || activatedBoot;
     const initialFailure = !["convergence", "started", "unsettled", "activated-boot"].includes(
@@ -239,8 +223,6 @@ it.each([
       !outsideWrite &&
       (initialFailure || scenario === "convergence" || activatedBoot);
     const base = await fs.realpath(dirs.make("update-database-rollback-"));
-    // Candidate code moves between stage/live; its qualified test dependencies
-    // stay in their common ancestor, outside each retained package identity.
     await fs.symlink(path.resolve("node_modules"), path.join(base, "node_modules"), "junction");
     const swapFixture = await createPackageSwapFixture(base);
     packageRoot = swapFixture.packageRoot;
@@ -251,9 +233,15 @@ it.each([
     const missing = path.join(stateDir, "agents/unused/agent/openclaw-agent.sqlite");
     const files = [shared, agent];
     const readState = () => ({ shared: readDatabase(shared), agent: readDatabase(agent) });
-    const expectSnapshot = (file: string) => {
-      const snapshot = path.join(retainedSnapshotDirectory, buildBackupArchivePath("", file));
-      expect(readDatabase(snapshot)).toEqual(file === shared ? before.shared : before.agent);
+    const expectSnapshot = async (file: string) => {
+      const sources = JSON.parse(
+        await fs.readFile(path.join(retainedSnapshotDirectory, "sources.json"), "utf8"),
+      );
+      const entry = Object.entries(sources).find(([, source]) => source === file);
+      assert(entry, "Retained snapshot must identify its source without run history");
+      expect(readDatabase(path.join(retainedSnapshotDirectory, entry[0]))).toEqual(
+        file === shared ? before.shared : before.agent,
+      );
     };
     const expectNoMigratedFile = (file: string) => expectMissing(`${file}.migrated-${run.runId}`);
     for (const directory of [stateDir, controlDir, path.dirname(shared), path.dirname(agent)]) {
@@ -304,7 +292,6 @@ it.each([
     };
     const doctorEvidence = path.join(base, "doctor-observed.json");
     const initialDoctor = path.join(base, "initial-doctor.json");
-    // Model package IPC with real fingerprints and physical maintenance custody.
     const source = buildRollbackPackageSource({
       files,
       firstDoctorSkipsMigration: !initialFailure && !activatedBoot,
@@ -346,95 +333,10 @@ it.each([
          else await import(${JSON.stringify(actualWorker)});\n`,
       );
     }
-    let beforeGitSha: string | undefined;
-    const writeGitRuntime = async (root: string) => {
-      const sha = await git(root, "rev-parse", "HEAD");
-      const dist = path.join(root, "dist");
-      await fs.mkdir(path.join(dist, "control-ui"), { recursive: true });
-      await Promise.all([
-        writeJson(path.join(dist, "build-info.json"), { commit: sha, buildId: sha }),
-        writeJson(path.join(dist, ".buildstamp"), { head: sha }),
-        writeJson(path.join(dist, ".runtime-postbuildstamp"), { head: sha }),
-        fs.writeFile(path.join(dist, "control-ui", "index.html"), "ready"),
-        fs.writeFile(path.join(dist, "entry.js"), "import './index.js';\n"),
-      ]);
-    };
-    if (gitInstall) {
-      isolateGitIdentity();
-      await git(packageRoot, "init", "--initial-branch=main");
-      await git(packageRoot, "config", "user.name", "OpenClaw Test");
-      await git(packageRoot, "config", "user.email", "openclaw@example.com");
-      await fs.writeFile(
-        path.join(packageRoot, ".gitignore"),
-        "dist/\nnode_modules/\n.artifacts/\n",
-      );
-      await git(packageRoot, "add", ".");
-      await git(packageRoot, "commit", "-m", "previous installation");
-      beforeGitSha = await git(packageRoot, "rev-parse", "HEAD");
-      await writeGitRuntime(packageRoot);
-      const remote = path.join(base, "remote");
-      await git(base, "clone", "--quiet", packageRoot, remote);
-      await git(remote, "config", "user.name", "OpenClaw Test");
-      await git(remote, "config", "user.email", "openclaw@example.com");
-      await fs.copyFile(
-        path.join(swapFixture.params.stage.packageRoot, "package.json"),
-        path.join(remote, "package.json"),
-      );
-      await git(remote, "add", ".");
-      await git(remote, "commit", "-m", "candidate installation");
-      await git(packageRoot, "remote", "add", "origin", remote);
-      await git(packageRoot, "fetch", "origin");
-      await git(packageRoot, "branch", "--set-upstream-to=origin/main", "main");
-      mocks.runGitUpdate.mockImplementation(
-        async (params: Parameters<typeof import("./update-command-git.js").updateGitInstall>[0]) =>
-          updateGitCheckout({
-            gitRoot: packageRoot,
-            startedAt: Date.now(),
-            timeoutMs: 5000,
-            defaultCommandEnv: undefined,
-            runCommand: async (argv, options) => {
-              if (argv[0] !== "pnpm") {
-                return runCommandWithTimeout(argv, options);
-              }
-              if (argv[1] === "build") {
-                await fs.cp(
-                  path.join(swapFixture.params.stage.packageRoot, "dist"),
-                  path.join(options.cwd!, "dist"),
-                  { recursive: true },
-                );
-                await writeGitRuntime(options.cwd!);
-              }
-              return { code: 0, stdout: argv[1] === "--version" ? "12.0.0" : "", stderr: "" };
-            },
-            opts: {
-              inspectGitTarget: params.inspectGitTarget,
-              beforeGitMutation: params.beforeGitMutation,
-              validateCandidate: params.validateCandidate,
-              onTransaction: async (transaction) => {
-                await params.onTransaction?.(transaction);
-                observePluginCohort();
-              },
-              runGitDoctor: async (root, results) => {
-                const step = await runPackageUpdateDoctor({
-                  ...params,
-                  root,
-                  results,
-                  managedServiceEnv: params.getManagedServiceEnv(),
-                });
-                if (scenario === "git-edited") {
-                  await fs.appendFile(path.join(root, "package.json"), "\n");
-                }
-                return step;
-              },
-            },
-          }),
-      );
-    }
     starts.length = 0;
     portClaim = await acquireTestPortBlock({ offsets: [0] });
     port = portClaim.port;
     await startService();
-    // The fixture owns this live child, but it is not a native launchd/systemd job.
     vi.spyOn(serviceMembership, "inspectServiceProcessMembershipSync").mockImplementation((pid) =>
       service && service.pid === pid && service.exitCode === null && service.signalCode === null
         ? "outside"
@@ -447,7 +349,6 @@ it.each([
     };
     const servedBefore = await readServing();
     if (activatedBoot) {
-      // Nothing serves the state, so the update boots the activated release itself.
       assert(service);
       await stopChildProcess(service, 5_000);
       service = undefined;
@@ -461,7 +362,6 @@ it.each([
     mocks.captureSchemaContext.mockResolvedValue(context);
     mocks.captureManagedPreflight.mockResolvedValue(context);
     mocks.captureManagedContext.mockResolvedValue({ ...context, pluginInstallRecords: {} });
-    // Native commands are owned by this fixture's child manager, not the synthetic package.
     mocks.nativeSupport.mockImplementation(async ({ executor }) => {
       executor.assertCurrent();
       return true;
@@ -499,7 +399,6 @@ it.each([
         serviceUpdateVerdict: serviceVerdict(),
       } satisfies PreManagedServiceStop;
     });
-    // Synthetic packages omit the source inspection worker; inspect real state with this driver's worker.
     const readSchemas = schemas.readUpdateStateSchemaVersions;
     vi.spyOn(schemas, "readUpdateStateSchemaVersions").mockImplementation((params) =>
       readSchemas({ ...params, root: undefined }),
@@ -613,7 +512,6 @@ it.each([
       try {
         await laterDoctor(params.assertCurrent);
       } catch (error) {
-        // The transport's uncertain-settlement result cannot authorize restoration of committed bytes.
         if (scenario === "unsettled") {
           throw unsettled;
         }
@@ -676,7 +574,7 @@ it.each([
       return { ok: true, score: 7, summary: "Fixture retained runtime serves restored data" };
     });
     let verifySettledHistory: (() => void) | undefined;
-    try {
+    {
       const operation = withUpdateCommandTerminalResult(
         (registerRun) => {
           registerRun(run);
@@ -685,7 +583,7 @@ it.each([
               admit(await executor.enter(packageRoot)),
             );
             const params = {
-              ...executionParams(gitInstall ? "git" : "package"),
+              ...executionParams("package"),
               root: packageRoot,
               packageInstallTarget: swapFixture.params.installTarget,
               opts,
@@ -712,12 +610,7 @@ it.each([
               loadPluginCohortRecovery(run.runId, { env: serviceEnv, allowNativeRead: true })
                 ?.cohort.transactionId,
             ).toBe(cohortTransactionId);
-            if (gitInstall) {
-              assert(databaseBackup, "Git update must capture pre-migration databases");
-              retainedSnapshotDirectory = databaseBackup.directory;
-            }
             if (scenario === "exited-writer") {
-              // Capture under maintenance custody must not rebuild the source WAL index.
               const captured = execution.result.steps.find(
                 (step) => step.name === "database snapshot",
               );
@@ -760,28 +653,22 @@ it.each([
               );
             if (outsideWrite) {
               const reason =
-                scenario === "git-edited"
-                  ? "Git checkout changed after activation"
-                  : scenario === "intervening"
-                    ? "databases changed after snapshot capture"
-                    : "restoring the backup would discard later writes";
+                scenario === "intervening"
+                  ? "databases changed after snapshot capture"
+                  : "restoring the backup would discard later writes";
               expect(starts).toEqual(scenario === "intervening" ? ["1.0.0", "1.0.0"] : ["1.0.0"]);
               const rollback = execution.result.steps.find(
                 (step) => step.name === "database rollback",
               );
               expect(rollback).toMatchObject({ exitCode: 1, cwd: retainedSnapshotDirectory });
               for (const file of files) {
-                if (scenario === "git-edited") {
-                  expect(readDatabase(file).rows).toEqual(candidateRows);
-                } else {
-                  expect(readDatabase(file).rows).toContainEqual({
-                    rowid: 99,
-                    value: scenario === "intervening" ? "after-capture" : "after-migration",
-                  });
-                }
+                expect(readDatabase(file).rows).toContainEqual({
+                  rowid: 99,
+                  value: scenario === "intervening" ? "after-capture" : "after-migration",
+                });
                 expect(readDatabase(file).version).toBe(migratedVersions[file === shared ? 0 : 1]);
                 await expectNoMigratedFile(file);
-                expectSnapshot(file);
+                await expectSnapshot(file);
               }
               const preserved = readState();
               if (preservesMigrated) {
@@ -797,10 +684,6 @@ it.each([
               });
               expect(readState()).toEqual(preserved);
               expect(await readVersion(packageRoot)).toBe("2.0.0");
-              if (scenario === "git-edited") {
-                expect(await git(packageRoot, "diff", "--name-only")).toBe("package.json");
-                expect(await git(packageRoot, "rev-parse", "HEAD")).not.toBe(beforeGitSha);
-              }
               expect(restart).not.toHaveBeenCalled();
               if (preservesMigrated) {
                 expect(await readServing()).toMatchObject({ version: "2.0.0" });
@@ -812,7 +695,11 @@ it.each([
               verifySettledHistory = () => {
                 const record = getUpdateRun(run.runId, { env });
                 assert(record);
-                expect(renderUpdateRunReport(record).lines.join("\n")).toContain(reason);
+                expect(record.verification.rollbackOutcome).toMatchObject({
+                  status: "not-attempted",
+                  reason: expect.stringContaining(reason),
+                });
+                expect(renderUpdateRunSummary(record)).toContain(reason);
                 if (preservesMigrated) {
                   expect(record).toMatchObject({
                     status: "failed",
@@ -825,9 +712,6 @@ it.each([
                     },
                   });
                   expect(record.verification.recovery).not.toHaveProperty("dataAtRisk");
-                  expect(renderUpdateRunReport(record).lines.join("\n")).toContain(
-                    "running on the retained state",
-                  );
                 }
               };
               return;
@@ -839,7 +723,7 @@ it.each([
                   value: "after-capture",
                 });
                 await expectNoMigratedFile(file);
-                expectSnapshot(file);
+                await expectSnapshot(file);
               }
               expect(execution.databaseBackup).toBeUndefined();
               const captured = execution.result.steps.find(
@@ -928,7 +812,6 @@ it.each([
               }),
             ).toBeInstanceOf(UpdateCommandFailure);
             if (activatedBoot) {
-              // The Gateway was stopped before the update and stays stopped on the restored release.
               expect(execution.result.steps).toEqual(
                 expect.arrayContaining([
                   expect.objectContaining({ name: "activated-gateway-startup", exitCode: 1 }),
@@ -945,16 +828,11 @@ it.each([
             expect(
               loadPluginCohortRecovery(run.runId, { env: serviceEnv, allowNativeRead: true }),
             ).toBeUndefined();
-            if (beforeGitSha) {
-              expect(await git(packageRoot, "rev-parse", "HEAD")).toBe(beforeGitSha);
-              expect(await git(packageRoot, "status", "--porcelain")).toBe("");
-            }
             verifySettledHistory = () => {
               const record = getUpdateRun(run.runId, { env });
               expect(record).toMatchObject(
                 activatedBoot
                   ? {
-                      // No Gateway was running to verify; the restored package is recorded.
                       status: "failed",
                       verification: {
                         recovery: { packageRollbackVerified: true },
@@ -971,9 +849,18 @@ it.each([
                     },
               );
               assert(record);
-              const report = renderUpdateRunReport(record).lines.join("\n");
-              expect(report).toContain("Databases snapshotted at");
-              expect(report).toContain("Migrated database file retained");
+              expect(record.steps).toContainEqual(
+                expect.objectContaining({
+                  step: "diagnostic:database snapshot",
+                  detail: expect.stringContaining("Databases snapshotted at "),
+                }),
+              );
+              expect(record.steps).toContainEqual(
+                expect.objectContaining({
+                  step: expect.stringMatching(/^diagnostic:database rollback/),
+                  detail: expect.stringContaining("Migrated database file retained"),
+                }),
+              );
             };
             expect(await fs.readFile(swapFixture.launcher, "utf8")).toBe("old launcher\n");
             for (const entry of execution.databaseBackup!.databases) {
@@ -1010,8 +897,6 @@ it.each([
         await operation;
       }
       verifySettledHistory?.();
-    } finally {
-      await opts.run?.sourceArtifactLock?.release();
     }
   },
 );

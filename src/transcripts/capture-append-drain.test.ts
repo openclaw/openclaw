@@ -3,11 +3,12 @@ import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { TranscriptStartError } from "./capture-startup.js";
 import { isTranscriptSessionStarting, startTranscripts } from "./capture.js";
-import type { TranscriptSessionDescriptor, TranscriptStartRequest } from "./provider-types.js";
+import type { TranscriptStartRequest } from "./provider-types.js";
 import {
   transcriptStatusRoom as room,
   useTranscriptStatusFixture,
 } from "./status.producer.test-harness.js";
+import type { TranscriptSessionDescriptor } from "./types.js";
 
 const fixture = useTranscriptStatusFixture();
 type Fixture = ReturnType<typeof fixture>;
@@ -100,7 +101,6 @@ describe("transcript capture accepted append drainage", () => {
       await expect(rejected).rejects.toBe(failure);
       expect.soft(await f.store.readUtterancesForSession(session)).toEqual([]);
       terminal = Promise.resolve(request.onStatus?.({ active: false }));
-      // Allow the terminal callback to reach storage while the accepted append is held.
       await setImmediate();
       expect.soft(events).toEqual([]);
     } finally {
@@ -160,7 +160,6 @@ describe("transcript capture accepted append drainage", () => {
     const { session } = request;
     try {
       await Promise.all([appends.entered, titleFailed.promise]);
-      // Let the failed-start catch reach its drain while accepted speech remains held.
       await setImmediate();
       late = Promise.resolve(request.onUtterance({ text: "Speech after title failure" }));
       void late.then(lateSettled, lateSettled);
@@ -332,7 +331,6 @@ describe("transcript capture accepted append drainage", () => {
     const speech = "Speech that ends capture";
     const terminal = createDeferred();
     const toJSON = () => {
-      // Provider metadata can synchronously end capture while this speech is being prepared.
       void Promise.resolve(request.onStatus?.({ active: false })).then(
         terminal.resolve,
         terminal.reject,

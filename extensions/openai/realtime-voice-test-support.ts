@@ -81,9 +81,6 @@ export function createOpenAIRealtimeMockState() {
   };
 }
 
-/** Native workers do not inherit Vitest's ws mock. Keep registered GPT-Live
- * provider tests on the real media owner with fake wire I/O, without changing
- * the legacy FakeWebSocket behavior relied on by the GA suites. */
 export async function createTestMediaSocketFactory(
   FakeWebSocket: ReturnType<typeof createOpenAIRealtimeMockState>["FakeWebSocket"],
 ) {

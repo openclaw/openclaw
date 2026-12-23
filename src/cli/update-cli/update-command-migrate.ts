@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import type { BackupSqliteSnapshotFact } from "../../commands/backup-resource-inventory.js";
-import { projectHeartbeatConfigForUpdateAdmission } from "../../commands/doctor-automatic-heartbeat-repair.js";
+import { projectLegacyConfigForUpdateAdmission } from "../../commands/doctor-automatic-heartbeat-repair.js";
 import { prepareDoctorDatabasePreflight } from "../../commands/doctor-database-preflight.js";
 import {
   assertConfigFileWritePathSnapshot,
@@ -38,7 +38,16 @@ import {
 import { createUpdateRun, recordUpdateRunDiagnostic } from "../../infra/update-run-ledger.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { defaultRuntime, ExitError } from "../../runtime.js";
+import {
+  AgentDatabaseAdmissionError,
+  classifyAgentDatabaseFailure,
+  isAgentDatabaseCorruptionRefusal,
+} from "../../state/agent-database-admission.js";
 import { withArtifactPreservingStateReads } from "../../state/artifact-preserving-state-reads.js";
+import {
+  getIndeterminateAgentDatabaseId,
+  getOpenClawDatabaseReadinessFailure,
+} from "../../state/openclaw-database-preflight.js";
 import { VERSION } from "../../version.js";
 import { measureGatewayBootstrapStep } from "../startup-trace.js";
 import { automaticallyCleanUpdateRecovery } from "./automatic-cleanup.js";
@@ -51,11 +60,11 @@ import {
   captureUpdateConfigSnapshot,
   readUpdateConfigSnapshot,
 } from "./update-command-config-snapshot.js";
+import { withUpdateFinishDatabaseEngines } from "./update-command-database-engine.js";
 
 const ReceiptSchema = z.object({
   schemaVersion: z.literal(1),
   runId: z.string().uuid(),
-  // Receipts written before this field remain on disk and must stay finishable.
   startedAtMs: z.number().int().nonnegative().optional(),
   stateDir: z.string(),
   configPath: z.string(),
@@ -152,11 +161,7 @@ async function readConfigIdentity(configPath: string): Promise<Receipt["configId
     : null;
 }
 
-/** The external supervisor owns drain/start; the candidate owns backup and schema repair. */
-export async function updateMigrateCommand(
-  backupRoot: string,
-  options: { fullIntegrityCheck?: boolean } = {},
-): Promise<void> {
+export async function updateMigrateCommand(backupRoot: string): Promise<void> {
   const startedAtMs = Date.now();
   const measure = <T>(phase: string, run: () => T | Promise<T>) =>
     withDoctorProgress(
@@ -171,16 +176,45 @@ export async function updateMigrateCommand(
     );
   }
   const env = process.env;
-  // Validate Doctor's projection without retiring config before its state is backed up.
   const source = await measure("config-admission", () =>
     withArtifactPreservingStateReads(() =>
       captureTargetDatabaseSchemaContext(env, {
         validateConfigForAdmission: (snapshot) =>
-          projectHeartbeatConfigForUpdateAdmission(snapshot, env, false),
+          projectLegacyConfigForUpdateAdmission(snapshot, env, false),
       }),
     ),
   );
   const preflight = await measure("schema-preflight", () => prepareDoctorDatabasePreflight());
+  const corrupt = [
+    ...preflight.indeterminate.map(
+      (row) =>
+        [
+          getIndeterminateAgentDatabaseId(row),
+          row.path,
+          getOpenClawDatabaseReadinessFailure(row),
+        ] as const,
+    ),
+    ...(preflight.agentRefusals ?? []).map(
+      (refusal) =>
+        [
+          refusal.agentId,
+          refusal.paths[0],
+          new AgentDatabaseAdmissionError(refusal).cause,
+        ] as const,
+    ),
+  ]
+    .map(
+      ([agentId, pathname, cause]) =>
+        agentId && pathname && classifyAgentDatabaseFailure(agentId, pathname, cause),
+    )
+    .find(
+      (refused): refused is AgentDatabaseAdmissionError =>
+        refused instanceof AgentDatabaseAdmissionError &&
+        isAgentDatabaseCorruptionRefusal(refused.refusal),
+    );
+  if (corrupt) {
+    throw corrupt;
+  }
   if (hasSchemaRefusal(preflight)) {
     throw new Error(formatSchemaRefusalLines(preflight).join("\n"));
   }
@@ -218,6 +252,7 @@ export async function updateMigrateCommand(
           config: source.config,
           env,
           stopped: true,
+          postgresSchemaCaptures: source.config.database?.postgres?.recoveryCaptures === "server",
         }),
       );
       lock.assertCurrent();
@@ -265,15 +300,12 @@ export async function updateMigrateCommand(
   } finally {
     await lock.release();
   }
-  // Update mode reuses this capture instead of creating a second standalone Doctor archive.
-  // The supervisor retains service ownership and its admission fence through verification.
   const doctorEnv = {
     OPENCLAW_SERVICE_REPAIR_POLICY: "external",
     OPENCLAW_UPDATE_IN_PROGRESS: "1",
     OPENCLAW_UPDATE_POST_CORE_CONVERGENCE: "1",
     OPENCLAW_UPDATE_PARENT_SUPPORTS_DOCTOR_CONFIG_WRITE: "1",
     OPENCLAW_UPDATE_PARENT_RUNS_POST_ACTIVATION_INSPECTIONS: "reported-checks",
-    // Native migration owns the in-process receipt, not an inherited parent IPC file.
     [UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH_ENV]: "",
   };
   const previous = Object.fromEntries(Object.keys(doctorEnv).map((key) => [key, env[key]]));
@@ -288,7 +320,6 @@ export async function updateMigrateCommand(
             repair: true,
             nonInteractive: true,
             workspaceSuggestions: false,
-            fullIntegrityCheck: options.fullIntegrityCheck,
           },
           undefined,
           preflight,
@@ -339,7 +370,6 @@ export async function updateMigrateCommand(
   });
 }
 
-/** Rollback of a stopped, still-fenced candidate may discard its startup bookkeeping. */
 export async function updateRestoreCommand(backupRoot: string): Promise<void> {
   const { file, receipt } = await readReceipt(backupRoot);
   if (receipt.status === "finished") {
@@ -352,6 +382,13 @@ export async function updateRestoreCommand(backupRoot: string): Promise<void> {
         runId: receipt.runId,
         env: process.env,
         assertCurrent: () => {},
+        onJournalReconciliationFailures: (failures) => {
+          for (const failure of failures) {
+            console.error(
+              `[update] journal policy re-establishment failed (recoverable; while no process holds the files run PRAGMA journal_mode=WAL): ${failure}`,
+            );
+          }
+        },
       });
       receipt.status = "restoring-config";
       receipt.databaseIdentities = toReceiptIdentities(await readIdentities(receipt.databases));
@@ -377,7 +414,6 @@ export async function updateRestoreCommand(backupRoot: string): Promise<void> {
           const configPath = config.pathSnapshot.targetPath;
           const current = await readUpdateConfigSnapshot(configPath);
           assertCurrent();
-          // Unchanged includes may be readable but intentionally not writable by the runtime.
           if (current.raw === config.raw) {
             continue;
           }
@@ -408,7 +444,6 @@ export async function updateRestoreCommand(backupRoot: string): Promise<void> {
             }
             (receipt.configDisplacementHashes ??= {})[target] = current.hash;
             await saveReceipt(file, receipt);
-            // Keep the selected config readable until its original is atomically restored.
             const staged = `${target}.pending-${randomUUID()}`;
             try {
               await writeTextAtomic(staged, current.raw, {
@@ -469,7 +504,6 @@ export async function updateRestoreCommand(backupRoot: string): Promise<void> {
   defaultRuntime.writeJson({ status: receipt.status, receipt: file, databases: receipt.databases });
 }
 
-/** The supervisor calls this only after accepting the candidate and retiring its rollback journal. */
 export async function updateFinishCommand(backupRoot: string): Promise<void> {
   const { file, receipt } = await readReceipt(backupRoot);
   if (receipt.status !== "migrated" && receipt.status !== "finished") {
@@ -478,132 +512,154 @@ export async function updateFinishCommand(backupRoot: string): Promise<void> {
   receipt.status = "finished";
   receipt.configFiles = [];
   await saveReceipt(file, receipt);
-  const removed = await removePackageUpdatePath(receipt.backup.directory);
-  const warnings = [
-    ...(receipt.warnings ?? []),
-    ...(removed
-      ? []
-      : [`Backup cleanup remains pending at ${receipt.backup.directory}; retry update finish.`]),
-  ];
-  const cleanupDiagnostics: string[] = [];
-  // Cleanup retires rollback originals only after a later update succeeds. Starting the
-  // run at migration keeps originals from this update's own Doctor run protected; a
-  // receipt without its start time cannot prove that ordering and is not recorded.
-  if (receipt.startedAtMs !== undefined) {
-    try {
-      const recorded = createUpdateRun(
-        {
-          runId: receipt.runId,
-          trigger: "cli",
-          accepted: { startedAtMs: receipt.startedAtMs },
-          after: { version: VERSION },
-        },
-        { env: process.env },
+  const warnings = [...(receipt.warnings ?? [])];
+  try {
+    const exportDirectories = receipt.backup.databases.flatMap((entry) =>
+      entry.exportDirectory ? [entry.exportDirectory] : [],
+    );
+    if (
+      exportDirectories.length > 0 &&
+      (await fs.stat(receipt.backup.directory).catch(ignoreMissingPath))
+    ) {
+      const { config } = await captureTargetDatabaseSchemaContext(process.env);
+      const { discardPostgresSchemaCaptures } = await import("../../snapshot/database-backup.js");
+      await discardPostgresSchemaCaptures(config, exportDirectories);
+    }
+    if (!(await removePackageUpdatePath(receipt.backup.directory))) {
+      warnings.push(
+        `Backup cleanup remains pending at ${receipt.backup.directory}; retry update finish.`,
       );
-      for (const [index, warning] of (receipt.warnings ?? []).entries()) {
-        recordUpdateRunDiagnostic(
-          receipt.runId,
-          warning,
-          { env: process.env },
-          `warning:doctor:${index}`,
-        );
-      }
-      if (receipt.deferredInspectionCheckIds?.length) {
-        const pendingStep = "warning:post-activation doctor inspections";
-        recordUpdateRunDiagnostic(
-          receipt.runId,
-          "Deferred Doctor inspections are pending; retry update finish if interrupted.",
-          { env: process.env },
-          pendingStep,
-        );
-        const [
-          { readConfigFileSnapshot },
-          { updateRunStepsFromResultStep },
-          { waitForGatewayHttpReadiness },
-          { resolveUpdateRoot },
-          { runPostActivationInspections },
-        ] = await Promise.all([
-          import("../../config/config.js"),
-          import("../../infra/update-run-step.js"),
-          import("../daemon-cli/restart-health-probe.js"),
-          import("./shared.js"),
-          import("./update-command-post-activation-inspections.js"),
-        ]);
-        const root = await resolveUpdateRoot();
-        const { config } = await readConfigFileSnapshot();
-        const readiness = await waitForGatewayHttpReadiness({
-          config,
-          port: resolveGatewayPort(config),
-          attempts: 1,
-          deadlineAt: performance.now() + 3_000,
-          delayMs: 0,
-          requireChannelHealth: false,
-        });
-        const result = await runPostActivationInspections({
-          root,
-          gatewayReady: readiness.coreReady === true,
-          result: {
-            status: "ok",
-            mode: "unknown",
-            durationMs: 0,
-            steps: [
-              {
-                name: "openclaw doctor",
-                command: "doctor --repair",
-                cwd: root,
-                durationMs: 0,
-                exitCode: 0,
-                deferredInspectionCheckIds: receipt.deferredInspectionCheckIds,
-              },
-            ],
+    }
+  } catch (error) {
+    warnings.push(
+      `Backup cleanup remains pending at ${receipt.backup.directory} (${formatErrorMessage(error)}); retry update finish.`,
+    );
+  }
+  const cleanupDiagnostics: string[] = [];
+  const { startedAtMs } = receipt;
+  if (startedAtMs !== undefined) {
+    let historyRecorded = false;
+    try {
+      const recordHistory = () => {
+        const recorded = createUpdateRun(
+          {
+            runId: receipt.runId,
+            trigger: "cli",
+            accepted: { startedAtMs },
+            after: { version: VERSION },
           },
-        });
-        const inspection = result.steps.at(-1)!;
-        const complete = inspection.deferredInspectionCheckIds?.length === 0;
-        // Replace earlier retry warnings while preserving bounded lint findings in status.
-        const diagnostics = new Map(
-          recorded.steps
-            .filter((step) => step.step.startsWith(`warning:${inspection.name}`))
-            .map((step) => [step.step, ""]),
+          { env: process.env },
         );
-        diagnostics.set(pendingStep, "");
-        diagnostics.set(inspection.name, "");
-        for (const step of updateRunStepsFromResultStep(inspection)) {
-          if (step.detail !== undefined) {
-            diagnostics.set(step.step, step.detail);
+        for (const [index, warning] of (receipt.warnings ?? []).entries()) {
+          recordUpdateRunDiagnostic(
+            receipt.runId,
+            warning,
+            { env: process.env },
+            `warning:doctor:${index}`,
+          );
+        }
+        historyRecorded = true;
+        return recorded;
+      };
+      await withUpdateFinishDatabaseEngines(process.env, recordHistory, async (recorded) => {
+        if (receipt.deferredInspectionCheckIds?.length) {
+          const pendingStep = "warning:post-activation doctor inspections";
+          recordUpdateRunDiagnostic(
+            receipt.runId,
+            "Deferred Doctor inspections are pending; retry update finish if interrupted.",
+            { env: process.env },
+            pendingStep,
+          );
+          const [
+            { readConfigFileSnapshot },
+            { updateRunStepsFromResultStep },
+            { waitForGatewayHttpReadiness },
+            { resolveUpdateRoot },
+            { runPostActivationInspections },
+          ] = await Promise.all([
+            import("../../config/config.js"),
+            import("../../infra/update-run-step.js"),
+            import("../daemon-cli/restart-health-probe.js"),
+            import("./shared.js"),
+            import("./update-command-post-activation-inspections.js"),
+          ]);
+          const root = await resolveUpdateRoot();
+          const { config } = await readConfigFileSnapshot();
+          const readiness = await waitForGatewayHttpReadiness({
+            config,
+            port: resolveGatewayPort(config),
+            attempts: 1,
+            deadlineAt: performance.now() + 3_000,
+            delayMs: 0,
+            requireChannelHealth: false,
+          });
+          const result = await runPostActivationInspections({
+            root,
+            gatewayReady: readiness.coreReady === true,
+            result: {
+              status: "ok",
+              mode: "unknown",
+              durationMs: 0,
+              steps: [
+                {
+                  name: "openclaw doctor",
+                  command: "doctor --repair",
+                  cwd: root,
+                  durationMs: 0,
+                  exitCode: 0,
+                  deferredInspectionCheckIds: receipt.deferredInspectionCheckIds,
+                },
+              ],
+            },
+          });
+          const inspection = result.steps.at(-1)!;
+          const complete = inspection.deferredInspectionCheckIds?.length === 0;
+          const diagnostics = new Map(
+            recorded.steps
+              .filter((step) => step.step.startsWith(`warning:${inspection.name}`))
+              .map((step) => [step.step, ""]),
+          );
+          diagnostics.set(pendingStep, "");
+          diagnostics.set(inspection.name, "");
+          for (const step of updateRunStepsFromResultStep(inspection)) {
+            if (step.detail !== undefined) {
+              diagnostics.set(step.step, step.detail);
+            }
+          }
+          const settledWarning = diagnostics.get(pendingStep)!;
+          diagnostics.delete(pendingStep);
+          diagnostics.set(pendingStep, settledWarning);
+          for (const [step, detail] of diagnostics) {
+            recordUpdateRunDiagnostic(receipt.runId, detail, { env: process.env }, step);
+          }
+          warnings.push(
+            ...(inspection.warnings ??
+              [inspection.advisory?.message].filter((message): message is string =>
+                Boolean(message),
+              )),
+          );
+          if (complete) {
+            receipt.deferredInspectionCheckIds = [];
+            await saveReceipt(file, receipt);
+          } else {
+            warnings.push("Deferred Doctor inspections remain pending; retry update finish.");
           }
         }
-        // Retire the pending warning last, after the findings are durable.
-        const settledWarning = diagnostics.get(pendingStep)!;
-        diagnostics.delete(pendingStep);
-        diagnostics.set(pendingStep, settledWarning);
-        for (const [step, detail] of diagnostics) {
-          recordUpdateRunDiagnostic(receipt.runId, detail, { env: process.env }, step);
+        const cleanup = await automaticallyCleanUpdateRecovery(receipt.runId, process.env);
+        cleanupDiagnostics.push(...(cleanup?.diagnostics ?? []));
+        if (cleanup?.advisory) {
+          warnings.push(cleanup.advisory.message);
         }
-        warnings.push(
-          ...(inspection.warnings ??
-            [inspection.advisory?.message].filter((message): message is string =>
-              Boolean(message),
-            )),
-        );
-        if (complete) {
-          receipt.deferredInspectionCheckIds = [];
-          await saveReceipt(file, receipt);
-        } else {
-          warnings.push("Deferred Doctor inspections remain pending; retry update finish.");
-        }
-      }
-      const cleanup = await automaticallyCleanUpdateRecovery(receipt.runId, process.env);
-      cleanupDiagnostics.push(...(cleanup?.diagnostics ?? []));
-      if (cleanup?.advisory) {
-        warnings.push(cleanup.advisory.message);
-      }
+      });
     } catch (error) {
       if (hasCommandProcessCleanupError(error)) {
         throw error;
       }
+      const pending = historyRecorded
+        ? "Deferred inspections or recovery cleanup"
+        : "Update history or deferred inspections";
       warnings.push(
-        `Update history or deferred inspections did not complete for this accepted update (${formatErrorMessage(error)}); retry update finish.`,
+        `${pending} did not complete for this accepted update (${formatErrorMessage(error)}); retry update finish.`,
       );
     }
   }

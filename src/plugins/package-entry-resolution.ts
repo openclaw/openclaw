@@ -2,16 +2,24 @@ import fs from "node:fs";
 import path from "node:path";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isEmbeddedStandaloneModule } from "../../cli-invocation.mjs";
-import { matchRootFileOpenFailure, openRootFile } from "../infra/boundary-file-read.js";
+import {
+  isRootFileMissingFailure,
+  matchRootFileOpenFailure,
+  openRootFile,
+  type RootFileOpenFailure,
+} from "../infra/boundary-file-read.js";
 import { resolveRootPath } from "../infra/boundary-path.js";
+import { hasErrnoCode } from "../infra/errno.js";
+import { pluginPathFailureDiagnostic } from "./discovery-availability.js";
 import type { PluginDiagnostic } from "./manifest-types.js";
 import { getPackageManifestMetadata, type PackageManifest } from "./manifest.js";
 import {
   isTypeScriptPackageEntry,
   listBuiltRuntimeEntryCandidates,
 } from "./package-entrypoints.js";
-import { checkPluginCacheEntry, pluginCacheExistsSync } from "./plugin-cache-files.js";
+import { checkPluginCacheEntry, pluginCacheStatSync } from "./plugin-cache-files.js";
 import type { PluginOrigin } from "./plugin-origin.types.js";
+import { groupPluginRecords } from "./record-groups.js";
 
 type ExtensionEntryValidation = { ok: true; exists: boolean } | { ok: false; error: string };
 
@@ -26,15 +34,22 @@ type PackageEntrySourceParams = {
   pluginIdHint?: string;
   sourceLabel: string;
   diagnostics: PluginDiagnostic[];
+  origin: PluginOrigin;
   rejectHardlinks?: boolean;
 };
 
 function reportPackageEntryDiagnostic(
-  params: Pick<PackageEntrySourceParams, "diagnostics" | "pluginIdHint" | "sourceLabel">,
+  params: Pick<PackageEntrySourceParams, "diagnostics" | "pluginIdHint" | "sourceLabel" | "origin">,
   level: PluginDiagnostic["level"],
   message: string,
+  failure?: RootFileOpenFailure,
 ): null {
   params.diagnostics.push({
+    ...(failure &&
+    !(failure.reason === "path" && !failure.error) &&
+    !isRootFileMissingFailure(failure)
+      ? pluginPathFailureDiagnostic(params.sourceLabel, params.origin, failure.error ?? failure)
+      : {}),
     level,
     ...(params.pluginIdHint ? { pluginId: params.pluginIdHint } : {}),
     message,
@@ -192,7 +207,6 @@ async function validatePackageEntryForInstall(params: {
   return { ok: false, error: `${params.entryKind} entry not found: ${params.entry}` };
 }
 
-/** Validates package extension/setup entries before installing a plugin package. */
 export async function validatePackageExtensionEntriesForInstall(params: {
   packageDir: string;
   extensions: string[];
@@ -239,6 +253,25 @@ export async function validatePackageExtensionEntriesForInstall(params: {
   return { ok: true };
 }
 
+function findExistingPackageEntry(
+  params: PackageEntrySourceParams,
+  candidates: readonly string[],
+): string | undefined {
+  for (const candidate of candidates) {
+    const source = path.resolve(params.packageDir, candidate);
+    try {
+      if (pluginCacheStatSync(source, true)) {
+        return candidate;
+      }
+    } catch (error) {
+      if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ENOTDIR")) {
+        params.diagnostics.push(pluginPathFailureDiagnostic(source, params.origin, error));
+      }
+    }
+  }
+  return undefined;
+}
+
 function resolvePackageEntrySource(params: PackageEntrySourceParams): string | null {
   const source = path.resolve(params.packageDir, params.entryPath);
   const rejectHardlinks = params.rejectHardlinks ?? true;
@@ -250,48 +283,22 @@ function resolvePackageEntrySource(params: PackageEntrySourceParams): string | n
     }
   }
 
-  const candidate = candidates.find((entry) => pluginCacheExistsSync(entry)) ?? source;
-  const opened = checkPluginCacheEntry({
-    rootDir: params.packageDir,
-    relativePath: path.relative(params.packageDir, candidate),
-    rootRealPath: params.packageRootRealPath,
-    rejectHardlinks,
-  });
-  if (!opened.ok) {
-    return matchRootFileOpenFailure(opened, {
-      path: () => null,
-      io: () =>
-        reportPackageEntryDiagnostic(
-          params,
-          "warn",
-          `extension entry unreadable (I/O error): ${params.entryPath}`,
-        ),
-      fallback: () =>
-        reportPackageEntryDiagnostic(
-          params,
-          "error",
-          `extension entry escapes package directory: ${params.entryPath}`,
-        ),
-    });
-  }
-  return opened.exists ? opened.path : null;
+  // Probe failures remain visible to cleanup, but do not select an entry.
+  // Once selected, a candidate must pass safety validation without fallback.
+  const candidate = findExistingPackageEntry(params, candidates) ?? source;
+  return (
+    resolveSafePackageEntry({
+      ...params,
+      entryPath: path.relative(params.packageDir, candidate),
+    })?.existingSource ?? null
+  );
 }
 
 function resolveSafePackageEntry(
   params: PackageEntrySourceParams,
 ): { relativePath: string; existingSource?: string } | null {
   const absolutePath = path.resolve(params.packageDir, params.entryPath);
-  if (pluginCacheExistsSync(absolutePath)) {
-    const existingSource = resolvePackageEntrySource(params);
-    if (!existingSource) {
-      return null;
-    }
-    return {
-      relativePath: path.relative(params.packageDir, absolutePath).replace(/\\/g, "/"),
-      existingSource,
-    };
-  }
-
+  const relativePath = path.relative(params.packageDir, absolutePath).replace(/\\/g, "/");
   const checked = checkPluginCacheEntry({
     rootDir: params.packageDir,
     relativePath: params.entryPath,
@@ -299,13 +306,19 @@ function resolveSafePackageEntry(
     rejectHardlinks: params.rejectHardlinks ?? true,
   });
   if (!checked.ok) {
+    if (isRootFileMissingFailure(checked) || (checked.reason === "path" && !checked.error)) {
+      return { relativePath };
+    }
     return reportPackageEntryDiagnostic(
       params,
-      "error",
-      `extension entry escapes package directory: ${params.entryPath}`,
+      checked.reason === "io" ? "warn" : "error",
+      checked.reason === "io"
+        ? `extension entry unreadable (I/O error): ${params.entryPath}`
+        : `extension entry escapes package directory: ${params.entryPath}`,
+      checked,
     );
   }
-  return { relativePath: path.relative(params.packageDir, absolutePath).replace(/\\/g, "/") };
+  return { relativePath, ...(checked.exists ? { existingSource: checked.path } : {}) };
 }
 
 function resolvePackageRuntimeEntrySource(
@@ -314,7 +327,6 @@ function resolvePackageRuntimeEntrySource(
     runtimeEntryPath?: string;
     runtimeEntryLabel?: string;
     origin: PluginOrigin;
-    // undefined preserves the origin default; false explicitly allows source fallback.
     requireBuiltRuntimeEntry?: boolean;
   },
 ): string | null {
@@ -340,16 +352,10 @@ function resolvePackageRuntimeEntrySource(
 
   if (params.origin === "config" || params.origin === "global") {
     const builtEntryCandidates = listBuiltRuntimeEntryCandidates(safeEntry.relativePath);
-    for (const candidate of builtEntryCandidates) {
-      if (!pluginCacheExistsSync(path.resolve(params.packageDir, candidate))) {
-        continue;
-      }
-      return resolvePackageEntrySource({
-        ...params,
-        entryPath: candidate,
-      });
+    const candidate = findExistingPackageEntry(params, builtEntryCandidates);
+    if (candidate) {
+      return resolvePackageEntrySource({ ...params, entryPath: candidate });
     }
-    // Installed packages must ship compiled JS for TS entries; only trusted source paths fall back.
     if (
       (params.requireBuiltRuntimeEntry ?? params.origin === "global") &&
       isTypeScriptPackageEntry(safeEntry.relativePath)
@@ -384,7 +390,6 @@ function resolvePackageRuntimeEntrySource(
   );
 }
 
-/** Resolves the runtime setup source for a plugin package manifest. */
 export function resolvePackageSetupSource(params: {
   packageDir: string;
   packageRootRealPath?: string;
@@ -414,14 +419,12 @@ export function resolvePackageSetupSource(params: {
   });
 }
 
-/** Resolves runtime extension sources for a plugin package manifest. */
 export function resolvePackageRuntimeExtensionSources(
   params: Parameters<typeof resolvePackageRuntimeExtensions>[0],
 ): string[] {
   return resolvePackageRuntimeExtensions(params).map((entry) => entry.source);
 }
 
-/** Keeps declarations paired with their runtime sources when earlier entries cannot resolve. */
 export function resolvePackageRuntimeExtensions(params: {
   packageDir: string;
   packageRootRealPath?: string;
@@ -450,4 +453,27 @@ export function resolvePackageRuntimeExtensions(params: {
     });
     return source ? [{ entryPath, source }] : [];
   });
+}
+
+export type PackEntryIdHints = { idHint: string; runtimeIdHint?: string };
+
+export function preparePackEntryIds(
+  packageId: string,
+  extensions: readonly string[],
+  runtimeIds: Iterable<string>,
+) {
+  const declared = groupPluginRecords(extensions, (file) =>
+    path.win32.parse(file).name.toLowerCase(),
+  );
+  const released = groupPluginRecords(runtimeIds, (id) => id.toLowerCase());
+  return (entry: string, runtimeId: string): PackEntryIdHints => {
+    const name = path.win32.parse(entry).name;
+    const idHint = packageId + "/" + name;
+    return extensions.length > 1 &&
+      declared.get(name.toLowerCase())?.length === 1 &&
+      released.get(runtimeId.toLowerCase())?.length === 1 &&
+      !released.has(idHint.toLowerCase())
+      ? { idHint, runtimeIdHint: runtimeId }
+      : { idHint: runtimeId };
+  };
 }

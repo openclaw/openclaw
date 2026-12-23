@@ -103,7 +103,6 @@ async function getLayoutPage(viewport: (typeof viewports)[number], colorScheme: 
     sessionStorage.clear();
     Object.assign(window, { __OPENCLAW_NATIVE_EMBED__: { platform: "ios", formFactor } });
   }, viewport.formFactor);
-  // Retire the preceding route and reset the only mutable preference in this matrix.
   await evaluateControlUiContext(page, (context) => {
     context.theme.setMode("system");
     context.navigate("about");
@@ -116,7 +115,7 @@ async function getLayoutPage(viewport: (typeof viewports)[number], colorScheme: 
 suite.define(() => {
   for (const destination of [
     { from: "memory", route: "memory-import", title: "Import memory", tab: "Settings" },
-    { from: "skills", route: "plugins", title: "Plugins", tab: "Plugins" },
+    { from: "skills", route: "plugins", title: "Customize", tab: "Plugins" },
     { from: "skills", route: "skill-workshop", title: "Skill workshop", tab: "Skill workshop" },
   ] as const) {
     it(`returns from embedded ${destination.route} through its page link and direct entry`, async () => {
@@ -143,7 +142,9 @@ suite.define(() => {
           await waitForControlUiRoute(page, { routeId: destination.from });
           if (destination.from === "memory") {
             await page.getByRole("tab", { name: destination.tab, exact: true }).click();
-            await page.locator('a[href="/memory-import"]').click();
+            const importLink = page.getByRole("link", { name: /^Import memory/u });
+            expect(await importLink.getAttribute("href")).toBe("/memory-import?agent=main");
+            await importLink.click();
           } else {
             await page.getByRole("tab", { name: destination.tab, exact: true }).click();
           }
@@ -152,11 +153,18 @@ suite.define(() => {
           await header.getByRole("heading", { name: destination.title, exact: true }).waitFor();
           expect(await page.locator(".shell-nav, openclaw-app-topbar").count()).toBe(0);
           await header.getByRole("button", { name: "Back", exact: true }).click();
-          // Memory's document link uses the parent fallback; hub tabs use app history.
           await waitForControlUiRoute(page, {
             routeId: destination.from,
-            pathname: pathForRoute(destination.from),
+            pathname:
+              destination.from === "memory"
+                ? "/settings/memory/settings"
+                : pathForRoute(destination.from),
           });
+          if (destination.from === "memory") {
+            await page
+              .getByRole("tab", { name: destination.tab, exact: true, selected: true })
+              .waitFor();
+          }
 
           await page.goto(
             new URL(pathForRoute(destination.route), suite.server.baseUrl).toString(),

@@ -7,13 +7,29 @@ read_when:
 title: "Configuration — runtime basics"
 ---
 
-Top-level runtime keys: `worktreeRoot`, `worktreeAcceleration`, `worktreeMaxCount`, `repositoryBranchPrefix`, `models.*`, `discovery.*`, `update.*`, `acp.*`, and `wizard.*`.
+Where agent worktrees live, how OpenClaw finds models and other machines, and how it updates. For other keys, see [Configuration reference](/gateway/configuration-reference).
 
-For the full key index and the other top-level config domains, see [Configuration reference](/gateway/configuration-reference).
+<a id="worktreeacceleration" />
+<a id="worktreemaxcount" />
 
-## `worktreeRoot`
+## Worktrees
 
-Optional global root directory for [managed worktree](/concepts/managed-worktrees) checkouts. Defaults to `<openclaw-state-dir>/worktrees`.
+These top-level keys control [managed worktrees](/concepts/managed-worktrees):
+
+| Key                      | Default                 | Description                                                                                                                      |
+| ------------------------ | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `worktreeRoot`           | `<state-dir>/worktrees` | Where new worktrees are created.                                                                                                 |
+| `worktreeAcceleration`   | `true`                  | Use fast filesystem copies when available: Btrfs on Linux, APFS on macOS, or ReFS on Windows. `false` uses normal Git checkouts. |
+| `worktreeMaxCount`       | `4096`                  | Maximum worktrees for this state directory.                                                                                      |
+| `repositoryBranchPrefix` | `openclaw`              | Prefix for new cloud session branches.                                                                                           |
+
+<Warning>
+At the `worktreeMaxCount` limit, OpenClaw removes merged worktrees first, then the longest-unused ones. This includes worktrees you created and those with unsaved changes. It saves a recovery snapshot first and keeps the worktree if that fails. Lowering the limit can remove existing worktrees.
+</Warning>
+
+If every worktree is in use, creating a new one fails and the error lists the owners. Raise the limit or wait for runs to finish.
+
+### `worktreeRoot`
 
 ```json5
 {
@@ -21,52 +37,20 @@ Optional global root directory for [managed worktree](/concepts/managed-worktree
 }
 ```
 
-Use an absolute Gateway-host path, `~` for the Gateway user's home directory, or `~/` followed by a folder inside it; relative paths are rejected. OpenClaw creates checkouts at `<worktreeRoot>/<repo-fingerprint>/<name>`. This setting applies to all agents and all managed-worktree owners, with no per-agent override. The shared state database and allocation limits remain under the existing state directory.
+Use an absolute path, `~`, or `~/` and a folder. Relative paths are rejected. The change applies to new worktrees only. Existing ones stay where they are, so keep the old location available.
 
-Changes affect new allocations only. Registered worktrees retain their original paths for reuse, cleanup, and snapshot restore; existing checkouts are not moved automatically. Keep their original storage available while those records are still needed.
+### `repositoryBranchPrefix`
 
-## `repositoryBranchPrefix`
-
-Sets the prefix for new remote repository session branches, including forks. The default is `openclaw`; branches use `<prefix>/<workspace GUID>`. For example, `repositoryBranchPrefix: "clawson"` creates `clawson/<workspace GUID>`.
-
-The prefix must be one ASCII component of 1–64 characters: start with a letter or digit, then use letters, digits, underscores, or hyphens. Changing it leaves existing saved branches unchanged. This root setting does not change local worktree branch names.
-
-## `worktreeAcceleration`
-
-Optional global boolean for [managed worktree filesystem acceleration](/concepts/managed-worktrees#filesystem-acceleration). Defaults to `true`, which selects an available filesystem backend automatically and otherwise uses normal Git checkout.
-
-```json5
-{
-  worktreeAcceleration: false,
-}
-```
-
-Set `false` to use normal Git checkout and file copying for new worktrees. This option applies across agents and managed-worktree owners; existing checkouts are unchanged. Supported backends are Btrfs snapshots on Linux, APFS directory clones on macOS, and ReFS block clones on Windows. Repository setup and dependencies remain per-worktree.
-
-## `worktreeMaxCount`
-
-Optional positive integer limiting live [managed worktrees](/concepts/managed-worktrees#capacity-and-eviction) across all agents, repositories, and owners in the same OpenClaw state directory. Defaults to `4096`. Removed checkouts with retained recovery snapshots do not count toward this limit.
-
-```json5
-{
-  worktreeMaxCount: 4096,
-}
-```
-
-The cap is enforced: cleanup purges merged or squashed branches first, then idle worktrees by last-used age, including manual checkouts and unsaved data. Snapshot capture is best effort during cap eviction; a failed snapshot does not prevent purge. Lowering the cap can therefore remove existing checkouts. Live runs remain protected; if no other checkout can be evicted, creation fails with the cap and live owners in the error. Raise `worktreeMaxCount` or let those runs finish before retrying.
-
-Background maintenance and creation use the same eviction owner. Concurrent creates cannot each claim the final slot. Disk-space admission remains a separate guard even when the configured count leaves room.
+Branches are named `<prefix>/<workspace GUID>`. The prefix can have 1–64 letters, digits, underscores, or hyphens, and must start with a letter or digit. Existing branches and local worktree branches do not change.
 
 ## Models
 
-Provider definitions, model allowlists, and custom provider setup live in
-[Configuration - tools and custom providers](/gateway/config-tools#custom-providers-and-base-urls).
-The `models` root also owns global model-catalog behavior.
+To add providers and restrict models, see [Custom providers](/gateway/config-tools/custom-providers).
 
 ```json5
 {
   models: {
-    // Optional. Hosted catalog updates default on.
+    // Optional. Hosted catalog updates are on by default.
     catalogRefresh: {
       enabled: true,
       // url: "https://catalog.example.com/openclaw/catalog.json",
@@ -75,84 +59,19 @@ The `models` root also owns global model-catalog behavior.
 }
 ```
 
-- `models.mode`: provider catalog behavior (`merge` or `replace`).
-- `models.providers`: custom provider map keyed by provider id.
-- `models.providers.*.localService`: optional on-demand process manager for
-  local model servers. OpenClaw checks the configured health endpoint, starts
-  the absolute `command` when needed, waits for readiness, then sends the model
-  request. See [Local model services](/gateway/local-model-services).
-- `models.catalogRefresh.enabled`: controls the hosted model catalog refresh
-  (default: `true`). Set it to `false` to prevent all remote catalog requests;
-  model metadata and pricing then stay at the values shipped in the installed
-  release or declared under `models.providers.*.models[].cost`.
-- `models.catalogRefresh.url`: optional HTTPS mirror override (plain HTTP is
-  accepted only for explicit localhost testing). The default is
-  `https://catalog.openclaw.ai/models/v3/catalog.json`. Mirrors can serve v1, v2, or v3.
-  After an upgrade, a catalog downloaded from the earlier v1 or v2 default keeps
-  serving, including offline, until the first v3 download succeeds.
-  The Gateway checks in the background at startup and every six hours. On constrained
-  hosts, automatic checks wait for more than 20% available process memory and retry
-  once per minute; manual `openclaw models refresh` remains immediate. A compatible
-  download is prepared and published as one model-and-pricing generation without a
-  Gateway restart. Readers retain the current generation until preparation
-  succeeds; a release whose bundled catalog is newer always wins.
+| Key                        | Default                                              | Description                                                                                                               |
+| -------------------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `mode`                     | `merge`                                              | `replace` uses only the models in your config.                                                                            |
+| `providers`                | unset                                                | [Custom providers](/gateway/config-tools/custom-providers).                                                               |
+| `providers.*.localService` | unset                                                | Starts a local model server when it is needed. See [Local model services](/gateway/local-model-services).                 |
+| `catalogRefresh.enabled`   | `true`                                               | Download new model metadata and prices. `false` stops all catalog requests and uses the values shipped with your release. |
+| `catalogRefresh.url`       | `https://catalog.openclaw.ai/models/v3/catalog.json` | HTTPS mirror. Plain HTTP works only for localhost.                                                                        |
 
-Unknown input modalities are dropped from individual remote model rows with a
-warning naming the row. Malformed model rows are skipped without rejecting the
-other models; required bundle and provider fields remain strictly validated.
-If no valid model rows remain, the download is rejected and the previous catalog
-stays active. Pricing-only v1 catalogs without model providers remain supported.
-The v1 and v2 publisher outputs keep the `text`, `image`, and `document` input
-modalities accepted by released clients. They omit native-only decision models
-and inference capabilities. Chat defaults and recommendations exclude native-only models.
-Rows with only unsupported input modalities are omitted rather than exposed as
-text models; defaults and recommendations do not reference omitted hosted rows.
+The Gateway checks at startup and every six hours, and applies updates without a restart. If a download fails, it keeps the previous catalog. To check now, run `openclaw models refresh`.
 
-Downloads use a separate SQLite cache key; existing v1 and v2 cache entries
-remain intact for older clients. Catalog publishers write both wires with
-`--out <v1-file> --out-v2 <v2-file>` when running
-`scripts/publish-model-catalog.mts`.
+Costs you set yourself win over catalog prices. A model with an unknown price is not necessarily free.
 
-Add `--out-v3 <v3-file>` to publish the default task-capable catalog. V3 retains
-canonical `inference` facts for native Decision models and models that support
-both chat and Decisions. Native-only rows never become chat defaults or
-recommendations. The v1 and v2 outputs stay unchanged for released clients that
-still read them. The v3 wire version is
-independent of the Decision provider SDK version. Installed plugins still own
-route eligibility, authentication, and execution; catalog metadata grants none
-of those capabilities.
-
-V3 changes only by adding fields. Readers ignore fields they do not know, at any
-level, so a newer publisher never needs a v4 for an additive change. The
-publisher still rejects unknown row, provider, pricing, and `inference` fields, so
-typos there fail before publication. Never
-rename, retype, remove, or reuse a v3 field. Mark every non-chat row with
-`inference.chat: false` so older readers keep it out of chat.
-
-V3 readers also tolerate values they do not know, degrading only the affected
-field and warning with the row: `null` is treated as absent, pricing with an
-unknown status, unit, or currency (or invalid rates) becomes unknown pricing, an
-unknown row status is read as `deprecated`, and invalid context window options
-or an invalid `inference.decision` are dropped while the row stays. An unknown provider
-`api` is ignored, and invalid standalone pricing entries or recommendations are
-skipped. A row whose own `api` is unknown is skipped, since the client cannot
-call that transport; the installed release's bundled row, if any, stays in use.
-
-V2 includes pricing in each model row. Unknown or unavailable pricing does not
-mean a model is free. Models outside the catalog, such as older model IDs or
-models routed through a gateway, use standalone rates in the same file: a
-gateway that charges the vendor's price reads that vendor's rate once, without a
-per-gateway copy. Explicit model costs still take precedence.
-
-Native decision usage keeps the provider's reported USD cost, including zero.
-Without a reported cost, estimation uses token rates captured from the prepared
-provider route. Missing rates or billable counters, request-based billing, and
-native non-token units leave the cost unknown.
-
-Pricing updates ship in the same hosted catalog file as model metadata. The
-retired `models.pricing` toggle is removed automatically by `openclaw doctor
---fix`; use `models.catalogRefresh.enabled: false` when OpenClaw must avoid all
-hosted catalog traffic.
+`openclaw doctor --fix` removes the retired `models.pricing` key. To publish your own catalog, see [Model manifests](/plugins/manifest/models).
 
 ## Discovery
 
@@ -168,12 +87,18 @@ hosted catalog traffic.
 }
 ```
 
-- `minimal` (default): omit `cliPath` + `sshPort` from TXT records.
-- `full`: include `cliPath` + `sshPort`; LAN multicast advertising still requires the bundled `bonjour` plugin to be enabled.
-- `off`: suppress LAN multicast advertising without changing plugin enablement.
-- The bundled `bonjour` plugin auto-starts on macOS hosts and is opt-in on Linux, Windows, and containerized Gateway deployments.
-- Hostname defaults to the system hostname when it is a valid DNS label, falling back to `openclaw`. Override with `OPENCLAW_MDNS_HOSTNAME`.
-- `OPENCLAW_DISABLE_BONJOUR=1` disables mDNS advertising outright, overriding `discovery.mdns.mode`.
+`mode` controls what the Gateway announces on the local network:
+
+- `minimal` (default): announces the Gateway without its CLI path and SSH port.
+- `full`: includes them.
+- `off`: announces nothing.
+
+Announcements need the bundled `bonjour` plugin. It starts by itself on macOS. Enable it on Linux, Windows, and in containers.
+
+| Variable                     | Effect                                                                                  |
+| ---------------------------- | --------------------------------------------------------------------------------------- |
+| `OPENCLAW_MDNS_HOSTNAME`     | Hostname to announce. Default: the system hostname, or `openclaw` if that is not valid. |
+| `OPENCLAW_DISABLE_BONJOUR=1` | Turns announcements off, whatever `mode` says.                                          |
 
 ### Wide-area (DNS-SD)
 
@@ -185,9 +110,7 @@ hosted catalog traffic.
 }
 ```
 
-Setting `discovery.wideArea.domain` enables wide-area discovery and writes a unicast DNS-SD zone under `~/.openclaw/dns/`. For cross-network discovery, pair with a DNS server (CoreDNS recommended) + Tailscale split DNS.
-
-Setup: `openclaw dns setup --apply`.
+Set `domain` to find the Gateway from other networks. OpenClaw writes a DNS zone under `~/.openclaw/dns/`. Serve it with a DNS server such as CoreDNS, and use Tailscale split DNS. To set it up, run `openclaw dns setup --apply`.
 
 ---
 
@@ -206,14 +129,15 @@ Setup: `openclaw dns setup --apply`.
 }
 ```
 
-- `channel`: release channel - `"stable"`, `"extended-stable"`, `"beta"`, or `"dev"`. Extended-stable is package-only: foreground commands own installation, while the Gateway may emit read-only update hints.
-- `checkOnStart`: check for updates through `https://telemetry.openclaw.ai/api/latest-version` when the Gateway starts and at most once every 24 hours afterward (default: `true`). The default request shares only the OpenClaw version and platform information in its `User-Agent`; anonymous feature statistics are included only when `telemetry.enabled` is `true`. Setting this to `false`, or setting `OPENCLAW_NO_AUTO_UPDATE=1`, prevents all automatic update requests, feature statistics, and update notices, even when `auto.enabled` is `true`. Stored extended-stable selections use the same read-only hint and 24-hour hint schedule.
-- `auto.enabled`: enable background auto-update campaigns for stable and beta package installs and dev git installs when `checkOnStart` is also enabled (default: `false`). Extended-stable never applies automatically.
+| Key            | Default                           | Description                                                                                                                 |
+| -------------- | --------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `channel`      | see [Updating](/install/updating) | `"stable"`, `"extended-stable"`, `"beta"`, or `"dev"`.                                                                      |
+| `checkOnStart` | `true`                            | Check for updates at startup and once a day. Sends the OpenClaw version and platform.                                       |
+| `auto.enabled` | `false`                           | Install updates in the background. Requires `checkOnStart`. Not available for `extended-stable`, which you update yourself. |
 
-Headless nodes have a separate default-on `nodeHost.autoUpdate.enabled` policy
-with hourly checks and idle-only activation. `update.checkOnStart: false` and
-`OPENCLAW_NO_AUTO_UPDATE=1` disable that policy too. See
-[Headless node updates](/install/updating/automatic-updates#headless-node-updates).
+`checkOnStart: false` or `OPENCLAW_NO_AUTO_UPDATE=1` stops all automatic checks, notices, and updates. This includes headless nodes, which otherwise update themselves while idle. Turn that off on its own with `nodeHost.autoUpdate.enabled: false`. See [Headless node updates](/install/updating/automatic-updates#headless-node-updates).
+
+Anonymous feature statistics are separate and off by default. See [Telemetry](/gateway/config-observability#telemetry).
 
 ---
 
@@ -236,23 +160,24 @@ with hourly checks and idle-only activation. `update.checkOnStart: false` and
 }
 ```
 
-- `enabled`: global ACP feature gate (default: `true`; set `false` to hide ACP dispatch and spawn affordances).
-- `dispatch.enabled`: independent gate for ACP session turn dispatch (default: `true`). Set `false` to keep ACP commands available while blocking execution.
-- `backend`: default ACP runtime backend id (must match a registered ACP runtime plugin).
-  Install the backend plugin first, and if `plugins.allow` is set, include the backend plugin id (for example `acpx`) or the ACP backend will not load.
-- `fallbacks`: ordered list of fallback ACP backend ids tried when the primary backend fails early with a transient-looking error (unavailable, rate-limited, quota exhausted, or overloaded) before it produced any output. Each entry must match a registered ACP runtime plugin backend.
-- `defaultAgent`: fallback ACP target agent id when spawns do not specify an explicit target.
-- `allowedAgents`: allowlist of agent ids permitted for ACP runtime sessions; empty means no additional restriction.
-- `stream.repeatSuppression`: suppress repeated status/tool lines per turn (default: `true`).
-- `stream.deliveryMode`: `"live"` streams incrementally; `"final_only"` buffers until turn terminal events.
-- `stream.tagVisibility`: record of tag names to boolean visibility overrides for streamed events.
-- `runtime.installCommand`: optional install command to run when bootstrapping an ACP runtime environment.
+| Key                        | Default     | Description                                                                                           |
+| -------------------------- | ----------- | ----------------------------------------------------------------------------------------------------- |
+| `enabled`                  | `true`      | Turn ACP on or off.                                                                                   |
+| `dispatch.enabled`         | `true`      | `false` keeps ACP commands but blocks runs.                                                           |
+| `backend`                  | unset       | ACP runtime plugin. Install it first. If you set `plugins.allow`, add its id, such as `acpx`.         |
+| `fallbacks`                | unset       | Backends to try when the first is unavailable, overloaded, or out of quota before it produces output. |
+| `defaultAgent`             | unset       | Agent to use when none is named.                                                                      |
+| `allowedAgents`            | all         | Agent ids that ACP can use.                                                                           |
+| `stream.repeatSuppression` | `true`      | Hide repeated status and tool lines.                                                                  |
+| `stream.deliveryMode`      | see example | `"live"` streams the reply. `"final_only"` sends it when the turn ends.                               |
+| `stream.tagVisibility`     | unset       | Show or hide streamed events by tag name.                                                             |
+| `runtime.installCommand`   | unset       | Command that installs an ACP runtime.                                                                 |
 
 ---
 
 ## Wizard
 
-Behavior and metadata for CLI guided setup flows (`onboard`, `configure`, `doctor`):
+Setup commands (`onboard`, `configure`, and `doctor`) store their state here:
 
 ```json5
 {
@@ -269,32 +194,16 @@ Behavior and metadata for CLI guided setup flows (`onboard`, `configure`, `docto
 }
 ```
 
-- `wizard.accessMode`: discovery consent chosen at the start of guided onboarding. `"full"` (recommended) lets setup look for AI apps, keys, and local runtimes automatically; `"guarded"` makes setup ask once before looking around and offers manual configuration instead.
+| Key                  | Default           | Description                                                                                                                                                            |
+| -------------------- | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `accessMode`         | set at onboarding | `"full"` lets setup look for AI apps, keys, and local models. `"guarded"` asks first.                                                                                  |
+| `appRecommendations` | `true`            | `false` turns off app recommendations and blocks the Gateway from reading installed apps on nodes. Nodes also need their own sharing setting, which is off by default. |
 
-- `wizard.appRecommendations` defaults to `true`. Set it to `false` to disable installed-application recommendations during guided or classic onboarding and block Gateway `device.apps` access. Node hosts still require their separate, default-off installed-app sharing flag before they advertise the command.
+The other keys are written by setup.
 
----
+<a id="bridge-legacy-removed" />
+<a id="legacy-bridge-config-historical-reference" />
 
-## Bridge (legacy, removed)
+## Bridge (removed)
 
-Current builds no longer include the TCP bridge. Nodes connect over the Gateway WebSocket. `bridge.*` keys are no longer part of the config schema (validation fails until removed; `openclaw doctor --fix` can strip unknown keys).
-
-<Accordion title="Legacy bridge config (historical reference)">
-
-```json
-{
-  "bridge": {
-    "enabled": true,
-    "port": 18790,
-    "bind": "tailnet",
-    "tls": {
-      "enabled": true,
-      "autoGenerate": true
-    }
-  }
-}
-```
-
-</Accordion>
-
----
+The TCP bridge no longer exists, and `bridge.*` keys fail validation. Run `openclaw doctor --fix` to remove them. Nodes connect over the Gateway WebSocket.

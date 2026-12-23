@@ -18,7 +18,7 @@ const { takeScreenshotViaPlaywright: capture, screenshotWithLabelsViaPlaywright:
   await import("./pw-tools-core.interactions.content.js");
 const downloads = await import("./pw-tools-core.downloads.js");
 
-const target = { cdpUrl: "http://127.0.0.1:18792", targetId: "T1" };
+const target = { cdpPolicy: {}, cdpUrl: "http://127.0.0.1:18792", targetId: "T1" };
 
 it("screenshots a ref locator", async () => {
   const refScreenshot = vi.fn(async () => Buffer.from("R"));
@@ -38,6 +38,31 @@ it("screenshots a ref locator", async () => {
   expect(sessionMocks.refLocator).toHaveBeenCalledWith(page, "76");
   expect(refScreenshot).toHaveBeenCalledWith({ type: "jpeg", timeout: 0 });
 });
+it.each([
+  [undefined, ["bringToFront", "screenshot"]],
+  [false, ["Page.startScreencast", "screenshot", "Page.stopScreencast", "detach"]],
+])(
+  "renders a background tab for capture without taking focus in headed Chrome (headless=%s)",
+  async (headless, calls) => {
+    const order: string[] = [];
+    const session = {
+      on: () => {},
+      send: async (method: string) => void order.push(method),
+      detach: async () => void order.push("detach"),
+    };
+    setPwToolsCoreCurrentPage({
+      context: () => ({ newCDPSession: async () => session }),
+      bringToFront: async () => void order.push("bringToFront"),
+      evaluate: async () => null,
+      screenshot: async () => {
+        order.push("screenshot");
+        return Buffer.from("P");
+      },
+    });
+    await capture({ ...target, headless });
+    expect(order).toEqual(calls);
+  },
+);
 it("rejects fullPage for element or ref screenshots", async () => {
   const locator = {};
   setPwToolsCoreCurrentRefLocator(locator);
@@ -106,6 +131,7 @@ it.each(["Emulation.setTouchEmulationEnabled", "Playwright.screenshot"])(
     const session = { send } as unknown as CDPSession;
     const page = {
       viewportSize: () => ({ width: 390, height: 664 }),
+      evaluate: async () => null,
       setViewportSize: vi.fn(async () => {}),
       screenshot: vi.fn(async () => {
         await waitAt("Playwright.screenshot");

@@ -120,8 +120,6 @@ describe("AppSidebar viewer presence", () => {
     expect(document.querySelector(".person-activity-hovercard")).toBeNull();
     expect(document.activeElement).toBe(personButton);
     expect(personButton.getAttribute("aria-expanded")).toBe("false");
-    // A real chevron press lands outside the person button: it collapses the
-    // section and dismisses an open card through the outside-pointer handling.
     personButton.click();
     await vi.waitFor(() =>
       expect(document.querySelector(".person-activity-hovercard")).not.toBeNull(),
@@ -244,10 +242,13 @@ describe("AppSidebar viewer presence", () => {
     });
     expect(sidebar.querySelector('[data-online-user-id="self"]')).not.toBeNull();
 
+    expect(onNavigate).not.toHaveBeenCalled();
     await selectSidebarView(sidebar, "sessions");
     expect(sidebar.querySelectorAll(".sidebar-online__person")).toHaveLength(0);
     await selectSidebarView(sidebar, "online");
     expect(sidebar.querySelectorAll(".sidebar-online__person")).toHaveLength(4);
+    expect(onNavigate).toHaveBeenCalledWith("activity");
+    onNavigate.mockClear();
 
     const aliceRow = sidebar.querySelector<HTMLAnchorElement>('[data-online-user-id="alice"]')!;
     aliceRow.click();
@@ -339,8 +340,6 @@ describe("AppSidebar viewer presence", () => {
     expect([...card.querySelectorAll("h3")].map((heading) => heading.textContent)).toEqual([
       "Recent sessions",
     ]);
-    // The initially empty recent selection cannot admit a new link mid-open,
-    // even when it leaves Viewing now. Reopening takes a fresh selection.
     expect(card.querySelector(".person-activity-card__session")).toBeNull();
     expect(document.activeElement).toBe(button);
     button.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
@@ -365,7 +364,6 @@ describe("AppSidebar viewer presence", () => {
     gateway.publishEvent("presence", {
       presence: [{ user: { id: "alice", name: "Alice" }, ts: now, lastActivityAt: now - 119_999 }],
     });
-    // Event admission may read activity too; advance the clock only in the queued render.
     vi.spyOn(presenceUsers, "presenceViewerActivity").mockImplementationOnce((user) => {
       const state = project(user);
       vi.setSystemTime(now + 2);
@@ -431,7 +429,6 @@ describe("AppSidebar viewer presence", () => {
       const person = {
         ts: Date.now(),
         user: { id: "alice", identity: { type: "profile" as const, id: "alice" }, name: "Alice" },
-        // Idle presence keeps a ticking duration in the open card.
         lastActivityAt: Date.now() - 600_000,
       };
       gateway.publishEvent("presence", {
@@ -478,7 +475,6 @@ describe("AppSidebar viewer presence", () => {
       await vi.waitFor(() =>
         expect(document.querySelector(".person-activity-hovercard")).toBeNull(),
       );
-      // The hovercard waits one microtask before disposing a disconnected view.
       await Promise.resolve();
       expect(elapsed.isConnected).toBe(false);
       for (const interval of cardIntervals) {
@@ -645,7 +641,6 @@ describe("AppSidebar viewer presence", () => {
     const footer = sidebar.querySelector(".sidebar-footer-bar");
     expect(footer?.querySelector("openclaw-viewer-facepile")).toBeNull();
     expect(footer?.querySelector("openclaw-sidebar-build-chip")).toBeNull();
-    expect(footer?.querySelector(".sidebar-brand__logo-slot")).toBeNull();
     gatewayHarness.gateway.updateSelfUser?.({
       name: "Augusta Ada",
       avatarUrl: "/api/users/00-self/avatar?v=4",

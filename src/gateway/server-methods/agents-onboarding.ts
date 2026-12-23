@@ -19,10 +19,12 @@ import { readSessionCreationReceiptInWorker } from "../../config/sessions/sessio
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { onAgentEventForRun } from "../../infra/agent-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { buildAgentOnboardingGreeting } from "../../shared/agent-onboarding.js";
 import { runOutsideAsyncWorkScope } from "../../shared/async-work-scope.js";
+import { resolveNavigatorLocale } from "../../shared/control-ui-locale.js";
 import {
   OPENCLAW_TRANSCRIPT_ARTIFACT_API,
   OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
@@ -47,13 +49,18 @@ import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.j
 import { createSystemAgentGatewayRuntime } from "./system-agent-execution.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
+function creationLocale({ params, client }: GatewayRequestHandlerOptions) {
+  return resolveNavigatorLocale(
+    typeof params.locale === "string" ? params.locale : (client?.connect.locale ?? ""),
+  );
+}
+
 export type PreparedAgentOnboarding = {
   expectedConfigHash: string | null;
   assertAuthorityCurrent: () => void;
   assertCurrent: () => void;
 };
 
-/** Verify the primary route before the creation owner writes any agent state. */
 export async function prepareAgentOnboarding(
   options: GatewayRequestHandlerOptions,
   agentId: string,
@@ -87,7 +94,6 @@ export async function prepareAgentOnboarding(
       "Gateway settings are saved but not active yet. Wait for application to finish, then retry creation.",
     );
   }
-  // Match creation's prospective model/workspace without publishing its roster entry.
   const candidate = applyAgentConfig(runtimeConfig, {
     agentId,
     ...(params.model ? { model: params.model } : {}),
@@ -113,7 +119,6 @@ export async function prepareAgentOnboarding(
   };
 }
 
-/** Creation has committed; session preparation failure must retain that agent's receipt. */
 export async function completeAgentOnboarding(
   options: GatewayRequestHandlerOptions,
   agentId: string,
@@ -168,8 +173,6 @@ export async function completeAgentOnboarding(
         ...(prePublication?.templateInitialization
           ? { templateInitialization: prePublication.templateInitialization }
           : {}),
-        // Add owns the prospective config and revalidates it before publishing. The
-        // session owner prepares only this private target; it never activates a roster.
         ...(!prePublication ? { getCurrentConfig: options.context.getRuntimeConfig } : {}),
         agentId,
         key: sessionKey,
@@ -182,7 +185,6 @@ export async function completeAgentOnboarding(
         ...(!prePublication
           ? {
               initialAssistantMessage: {
-                // This is saved conversation, not model output or a delivery-only mirror.
                 message: {
                   ...buildAssistantMessage({
                     model: {
@@ -193,7 +195,10 @@ export async function completeAgentOnboarding(
                     content: [
                       {
                         type: "text",
-                        text: buildAgentOnboardingGreeting(cfg.agents?.entries?.[agentId]?.name),
+                        text: buildAgentOnboardingGreeting(
+                          cfg.agents?.entries?.[agentId]?.name,
+                          creationLocale(options),
+                        ),
                       },
                     ],
                     stopReason: "stop",
@@ -232,8 +237,6 @@ export async function completeAgentOnboarding(
     return {
       sessionKey,
       status: "completed",
-      // Cleanup owns only this unpublished incarnation, not a saved approval. Once
-      // Add publishes the agent, it discards this cleanup and keeps the session.
       rollback: Object.assign(
         () => (prePublication.recover ? Promise.resolve() : rollbackPreparedAgentSession(session)),
         prePublication.initializationPending
@@ -282,8 +285,6 @@ export async function completeAgentOnboarding(
         let session = preparation.committed;
         if (!session) {
           const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId });
-          // This operation's receipt is committed atomically with the row. Reconcile
-          // the original destination; absence never settles an unknown writer outcome.
           const stored = await readSessionCreationReceiptInWorker(
             { agentId, storePath },
             operation.digest,
@@ -343,23 +344,31 @@ async function rollbackPreparedAgentSession(session: CreatedGatewaySession): Pro
   }
 }
 
-/** Start the first real agent turn after the create receipt has reached the UI. */
 export async function startAgentOnboardingConversation(
   options: GatewayRequestHandlerOptions,
   agentId: string,
   sessionKey: string,
   opening: "new-agent" | "template" = "new-agent",
-  /** Chat-based Template Add only: the caller has built the one setup opening. */
   templateSetupPrompt?: string,
   onStarted?: () => void,
-): Promise<void> {
+  onModelRequested?: () => void,
+): Promise<void | "greeting-pending"> {
   const releaseAuthorization = options.sessionMutationAuthorization?.retain?.();
   using _ = { [Symbol.dispose]: () => releaseAuthorization?.() };
   let response: Parameters<GatewayRequestHandlerOptions["respond"]> | undefined;
   const setup = opening === "template" && templateSetupPrompt !== undefined;
-  const runId = setup
-    ? `agents.create:${agentId}:template-setup:${randomUUID()}`
-    : `agents.create:${agentId}:${opening === "template" ? "template-greeting" : "onboarding-question"}`;
+  const runId =
+    opening === "template"
+      ? `agents.create:${agentId}:template-${setup ? "setup" : "greeting"}:${randomUUID()}`
+      : `agents.create:${agentId}:onboarding-question`;
+  const stopModelRequestWatch = onModelRequested
+    ? onAgentEventForRun(runId, (event) => {
+        if (event.stream === "run_status" && event.data.phase === "starting_model") {
+          stopModelRequestWatch?.();
+          onModelRequested();
+        }
+      })
+    : undefined;
   try {
     await runOutsideAsyncWorkScope(() =>
       handleTrustedInternalChatSend(
@@ -373,6 +382,7 @@ export async function startAgentOnboardingConversation(
               opening === "template"
                 ? (templateSetupPrompt ?? TEMPLATE_AGENT_OPENING_MESSAGE)
                 : [
+                    `Write the question, role names and descriptions in the user’s selected language (${creationLocale(options)}). Use the wording below for meaning, not as text to repeat verbatim. Continue in that language unless the user indicates otherwise.`,
                     "A short introduction has already been saved in this agent’s conversation. Ask the user in plain text: What role would you like me to take on?",
                     "Offer these four single-agent roles: Chief of staff (coordinates work and priorities), Researcher (finds and summarizes evidence), Writer (turns notes and sources into drafts), and Reviewer (checks work against requirements). Invite the user to describe a different role if they prefer. Do not offer a team. Ask only about the role in this opening turn; do not ask for their goal or mention a later follow-up yet. End the message there and wait for their reply.",
                     "After the user replies, ask one open-ended follow-up that invites a little detail about the specific thing they want to achieve. Tailor it to their answer, but do not provide another list or hard-code the follow-up wording. Then continue normally after they answer.",
@@ -389,7 +399,6 @@ export async function startAgentOnboardingConversation(
           respond: (...args) => {
             if (!response) {
               response = args;
-              // The ordinary source owns its run/queue admission before revealing chat.
               if (args[0]) {
                 onStarted?.();
               }
@@ -399,8 +408,6 @@ export async function startAgentOnboardingConversation(
         undefined,
         {
           transcript: { display: false },
-          // An empty runtime allowlist removes every tool. The setup turn needs the
-          // agent's own tool policy, so that turn passes no runtime allowlist at all.
           ...(setup ? { templateSetup: true as const } : { toolsAllow: [] }),
           ...(opening === "template" ? { deferWorkspaceBootstrap: true as const } : {}),
         },
@@ -410,8 +417,6 @@ export async function startAgentOnboardingConversation(
       throw new Error(formatErrorMessage(response[2]));
     }
     if (opening === "template") {
-      // Wait for this source's settled publication, not admission or progress sends.
-      // Setup follows the ordinary runtime deadline plus publication grace.
       const terminal = await runOutsideAsyncWorkScope(() =>
         waitForAgentJob({
           runId,
@@ -424,6 +429,9 @@ export async function startAgentOnboardingConversation(
             : 120_000,
         }),
       );
+      if (!terminal && !setup && response?.[0]) {
+        return "greeting-pending";
+      }
       if (terminal?.status !== "ok" || terminal.terminalReply?.disposition !== "visible") {
         throw new Error(
           `Template opening did not produce a visible greeting: ${terminal?.error ?? terminal?.status ?? "timed out waiting for chat completion"}. The agent and conversation were kept.`,
@@ -437,10 +445,11 @@ export async function startAgentOnboardingConversation(
     options.context.logGateway.warn(
       `could not start onboarding for agent ${agentId}: ${formatErrorMessage(error)}`,
     );
+  } finally {
+    stopModelRequestWatch?.();
   }
 }
 
-/** Install outcomes are delivered as a new hidden turn, after the opening settles. */
 export async function startTemplateDependencyConversation(
   options: GatewayRequestHandlerOptions,
   agent: { agentId: string; sessionKey: string },

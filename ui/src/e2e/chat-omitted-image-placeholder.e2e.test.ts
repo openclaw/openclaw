@@ -122,7 +122,6 @@ suite.define(() => {
             }
             await page.locator('.chat-activity-group__summary[aria-expanded="false"]').click();
           }
-          // The expanded result repeats its call as a nested row; target the result summary.
           const screenshotSummary = page.locator(
             "button.chat-tool-msg-summary:not(.chat-tool-row)",
             {

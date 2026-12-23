@@ -7,16 +7,15 @@ import {
   createSolidPngBuffer,
   createTinyJpegBuffer,
 } from "../../test/helpers/image-fixtures.js";
-import { getImageMetadata } from "../media/image-ops.js";
-import { resizeToJpeg } from "../media/media-services.js";
+import { getImageMetadata, resizeToJpeg } from "../media/image-ops.js";
 import {
   sanitizeContentBlocksImages,
   sanitizeImageBlocks,
   sanitizeToolResultImages,
 } from "./tool-images.js";
 
-vi.mock("../media/media-services.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../media/media-services.js")>();
+vi.mock("../media/image-ops.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../media/image-ops.js")>();
   return { ...actual, resizeToJpeg: vi.fn(actual.resizeToJpeg) };
 });
 
@@ -25,11 +24,11 @@ vi.mock("@openclaw/media-core/base64", async (importOriginal) => {
   return { ...actual, canonicalizeBase64: vi.fn(actual.canonicalizeBase64) };
 });
 
-function imageBlock(data: Buffer | string, mimeType = "image/png") {
+function imageBlock(data: Buffer | string) {
   return {
     type: "image" as const,
     data: typeof data === "string" ? data : data.toString("base64"),
-    mimeType,
+    mimeType: "image/png",
   };
 }
 function omitted(text: string) {
@@ -119,6 +118,17 @@ describe("tool image sanitizing", () => {
       },
     );
 
+    it("keeps encoder error details out of prompt image omission reasons", async () => {
+      const onOmission = vi.fn();
+      resizeToJpegMock.mockRejectedValueOnce(new Error("fixture/private-source.png"));
+      const result = await sanitizeImageBlocks([solidImage(7, 13)], "prompt:images", {
+        verifyDecodability: true,
+        onOmission,
+      });
+      expect(result).toEqual({ images: [], dropped: 1 });
+      expect(onOmission.mock.calls).toEqual([["image processing failed"]]);
+    });
+
     it("evicts older replacements when retained bytes exceed the budget", async () => {
       const blocks = Array.from({ length: 8 }, (_, index) => solidImage(2001, 16 + index));
       const replacement = Buffer.alloc(3 * 1024 * 1024);
@@ -131,7 +141,6 @@ describe("tool image sanitizing", () => {
       }
       resizeToJpegMock.mockClear();
 
-      // Check the newest entry before reinserting the evicted oldest entry.
       const last = expectDefined(blocks.at(-1), "last image");
       expect(await replay(last)).toEqual(replaced(last));
       expect(resizeToJpegMock).not.toHaveBeenCalled();
@@ -179,7 +188,6 @@ describe("tool image sanitizing", () => {
   }, 20_000);
 
   it("downscales a tall screenshot above the generic decode cap", async () => {
-    // 25.2 MP: over MAX_IMAGE_INPUT_PIXELS, which used to drop the image before any resize.
     const tall = createSolidPngBuffer(2000, 12_600, { r: 17, g: 31, b: 47 });
     const image = getImageBlock(await sanitize(tall, { maxDimensionPx: 1200 }));
     expect(image.mimeType).toBe("image/jpeg");

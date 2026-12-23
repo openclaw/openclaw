@@ -104,6 +104,39 @@ describe("stateless Template Add", () => {
     });
   };
 
+  it("installs welcome metadata as ordinary agent configuration", async () => {
+    const manifestPath = path.join(stateDir, "source", "CLAW.md");
+    await writeFile(
+      manifestPath,
+      [
+        "---",
+        "schemaVersion: 1",
+        "agent:",
+        "  id: briefing",
+        "  description: Follows your repositories.",
+        "  recommendedPrompts:",
+        "    - Set up a repository",
+        "    - Brief me on recent changes",
+        "---",
+        "Follow tracked projects.",
+        "",
+      ].join("\n"),
+    );
+    const read = await readTemplateManifestFile(manifestPath);
+    assert(read.ok, JSON.stringify(read.diagnostics));
+    source = read;
+    const plan = await buildPlan();
+    expect(plan.blockers).toEqual([]);
+    const result = await apply(plan);
+    expect(result.status, JSON.stringify(result.error)).toBe("complete");
+    expect(config.agents.entries).toMatchObject({
+      briefing: {
+        description: "Follows your repositories.",
+        recommendedPrompts: ["Set up a repository", "Brief me on recent changes"],
+      },
+    });
+  });
+
   it("builds a declared skill folder and preserves supporting bytes and executability after Add", async () => {
     const root = path.join(stateDir, "source");
     const skill = path.join(root, "bundles", "incident-guide");
@@ -134,6 +167,18 @@ describe("stateless Template Add", () => {
       path.join(root, "CLAW.md"),
       "---\nschemaVersion: 1\nagent: { id: incident-agent }\nskills:\n  - path: bundles/incident-guide\n---\nHelp triage incidents.\n",
     );
+    if (process.platform !== "win32") {
+      await writeFile(path.join(skill, "run"), "echo hello\n", { mode: 0o755 });
+      const published = await buildTemplateProject(
+        root,
+        path.join(stateDir, "public.tgz"),
+        "clawhub",
+      );
+      await using extracted = await extractBuiltTemplateArtifact(published.artifact);
+      const optional = "template-scripts/skills/incident-guide/run";
+      expect((await stat(path.join(extracted.packageRoot, optional))).mode & 0o111).not.toBe(0);
+      expect(published.files).not.toContain("bundles/incident-guide/run");
+    }
     const built = await buildTemplateProject(root, path.join(stateDir, "template.tgz"));
     await using artifact = await extractBuiltTemplateArtifact(built.artifact);
     const read = await readTemplateManifestFile(artifact.packageRoot);
@@ -297,21 +342,20 @@ describe("stateless Template Add", () => {
     ).toThrow(`agent ${agentId} is deleted`);
 
     const plan = await buildPlan();
-    const prepareAgentSession = vi.fn(async () => {
-      expect(isAgentDeletionBlocked(agentId)).toBe(false);
-      runOpenClawAgentWriteTransaction(
-        (database) =>
-          writeSessionEntry(database, `agent:${agentId}:main`, {
-            sessionId: "prepared-chat-after-readd",
-            updatedAt: Date.now(),
-          }),
-        { agentId, env: process.env },
-      );
-      return async () => {};
+    const failed = await apply(plan, {
+      commitConfig: undefined,
+      configWriteOptions: {
+        beforeCommit: async () => {
+          throw new Error("Config write refused");
+        },
+      },
     });
-    const result = await apply(plan, { prepareAgentSession, getCurrentConfig: () => config });
+    expect(failed.error).toMatchObject({ code: "add_failed", message: "Config write refused" });
+    expect(readAgentDeletionJournal(agentId, {}, "runtime")?.operationId).toBe(
+      deletion.operationId,
+    );
 
-    expect(prepareAgentSession).toHaveBeenCalledOnce();
+    const result = await apply(plan);
     expect(result.status).toBe("complete");
     expect(readAgentDeletionJournal(agentId, {}, "runtime")).toBeUndefined();
     expect(isAgentDeletionBlocked(agentId)).toBe(false);
@@ -765,6 +809,28 @@ describe("stateless Template Add", () => {
     expect(result.error?.message).toContain("Workspace changed");
     expect(Object.keys(config.agents.entries)).toEqual(["main", "workspace-agent"]);
     expect(existsSync(path.join(plan.agent.workspace, "USER.md"))).toBe(true);
+  });
+
+  it("removes the new agent from the config file when runtime activation fails", async () => {
+    const plan = await buildPlan();
+    const result = await apply(plan, {
+      commitConfig: undefined,
+      waitForAgentRuntime: async () => {
+        throw new Error("runtime unavailable");
+      },
+    });
+
+    expect(result).toMatchObject({
+      status: "partial",
+      configCommitted: false,
+      workspaceCreated: false,
+      error: { code: "add_failed", message: "runtime unavailable" },
+    });
+    const written = JSON.parse(await readFile(path.join(stateDir, "openclaw.json"), "utf8"));
+    expect(Object.keys(written.agents.entries)).toEqual(["main"]);
+    expect(existsSync(plan.agent.workspace)).toBe(false);
+    config = written;
+    expect((await buildPlan()).agent.finalId).toBe(plan.agent.finalId);
   });
 
   it("does not touch shared requirements when agent publication fails", async () => {

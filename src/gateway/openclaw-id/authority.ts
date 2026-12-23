@@ -1,9 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-// The Gateway's OpenClaw ID membership authority (spec sections 4 and 7). It
-// owns the claw record: it loads it once, applies writes with the protocol's
-// reference rules, writes through to SQLite and reports the side effects the
-// Gateway must perform. Discovery is never consulted for any decision here.
 import {
   activeOwnerDevices,
   DEFAULT_INACTIVITY_WINDOWS,
@@ -19,7 +15,6 @@ import {
   bytesToHex,
   submitRedemption,
   submitStatement,
-  type AuthorityState,
   type Channel,
   type Ed25519PublicKey,
   type InactivityWindows,
@@ -28,6 +23,7 @@ import {
   registerInvite,
   ROOT_EPOCH,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import type { ScheduledWorkImpact } from "../../cron/service/openclaw-id-impact.js";
 import { notifyListeners, registerListener } from "../../shared/listeners.js";
 import type { AuthorityAccepted, AuthorityRefusal } from "./authority-result.js";
 import { verifyBinding } from "./binding-check.js";
@@ -40,31 +36,57 @@ import {
   assertSameClawIdentity,
   assertStoredClawText,
   clawStoreRows,
+  emptyRecord,
   readStoredClaw,
+  remotePaused,
   writeStoredClaw,
   storedOwnerProfile,
   type InviteReport,
   type OpenClawIdAccount,
   type StoredClaw,
 } from "./claw-store.js";
-import { nextPeopleExpiry } from "./invite-expiry.js";
-import { withSweptInvites, resolveReport, resolvedInvite } from "./invite-sweep.js";
 import {
-  canonicalMemberProfiles,
-  retainMemberProfiles,
-  type OpenClawIdMemberProfiles,
-} from "./member-profiles.js";
+  createClientRecoveryOperations,
+  type ClientRecoveryTrustSource,
+} from "./client-recovery-operations.js";
+import type { ResetScheduler } from "./client-trust.js";
+import { registrationForRun } from "./exclusive-registration.js";
+import { nextPeopleExpiry } from "./invite-expiry.js";
+import {
+  deleteEndedInvitePlaceholders,
+  selectInviteProfile,
+  type InviteRegistration,
+  type InviteRegistrationResult,
+} from "./invite-profile.js";
+import { withSweptInvites, resolveReport, resolvedInvite } from "./invite-sweep.js";
+import { recordLiveActivity, expireLivePeers, nextLiveExpiry } from "./live-activity.js";
+import { createLiveMembership } from "./live-membership.js";
+import { createBrowserRequestHandler, retainBrowserRequests } from "./member-browser-requests.js";
+import type { PreparedMemberRole } from "./member-profile-role-contract.js";
+import { createCanonicalMemberProfiles, type OpenClawIdMemberProfiles } from "./member-profiles.js";
+import { retainMemberRecoveryUses } from "./member-recovery-uses.js";
 import {
   assertMemberRoleDefined,
+  assertSandboxGrantReady,
   roleChangeDisconnects,
-  refuseUndefinedMemberRole,
+  refuseMemberRole,
 } from "./member-role-change.js";
-import { readMemberView, readOwnerView } from "./membership-views.js";
+import {
+  listAdmitted,
+  listBoundMemberTokens,
+  listOrphanedMemberTokens,
+  readMemberView,
+  readOwnerView,
+} from "./membership-views.js";
 import { createNodeInviteOperations } from "./node-invites.js";
+import { ownerAttentionBaseline } from "./owner-attention.js";
 import { createRebindOperations } from "./rebind-operations.js";
+import { clientResetImpact, resetImpact } from "./remote-access-inventory.js";
+import { createTokenBindingOperations, type DeviceTokenRef } from "./token-binding-operations.js";
+import { sameAuthority } from "./tunnel-principal.js";
 import type { OpenClawIdTunnelPrincipal } from "./tunnel-principal.js";
+import { createUnlinkOperations } from "./unlink-operations.js";
 
-/** What the local link ceremony signs for: the claw's identity and keys. */
 export type LinkPreparation = {
   claw_id: string;
   hostname: string;
@@ -74,18 +96,14 @@ export type LinkPreparation = {
   root_epoch: typeof ROOT_EPOCH;
 };
 
-/** The owner-signed result of the local link ceremony. */
 export type LinkCommit = {
   root_pub: Ed25519PublicKey;
-  /** MembershipChange { op: add_owner_device, cert: OwnerDeviceCert(D1) }, seq 1, signed by R. */
   owner_device: unknown;
-  /** ServerBinding(seq 1), signed by R. */
   binding: unknown;
 };
 
 const nowSeconds = () => Math.floor(Date.now() / 1000);
 
-/** Who sent a mailbox redemption, as asserted by OpenClaw ID. */
 export type RedemptionSender = {
   account_id: string;
   email: string | null;
@@ -93,82 +111,85 @@ export type RedemptionSender = {
   location_hint?: string | null;
 };
 
-function emptyRecord(clawId: string): StoredClaw {
-  return {
-    v: 1,
-    claw_id: clawId,
-    hostname: null,
-    authority: null,
-    binding: null,
-    discovery: {
-      owner_account_id: null,
-      published_binding_seq: 0,
-      published_snapshot_seq: 0,
-      mailbox_cursor: null,
-    },
-  };
-}
-
-/** A tunnel-issued device token and the device key it is bound to. */
-export type DeviceTokenRef = { deviceId: string; role: string; peerKey: string };
-
-/** Creates the authority owner over the persisted claw record. */
 export function createOpenClawIdAuthority(
   store: {
     read: () => Promise<StoredClaw | undefined>;
-    write: (record: StoredClaw, assertCurrent?: () => void) => Promise<void>;
+    clear?: (assertCurrent: () => void) => Promise<void>;
+    write: (
+      record: StoredClaw,
+      assertCurrent?: () => void,
+      roles?: readonly PreparedMemberRole[],
+      onCommitted?: () => void,
+    ) => Promise<void>;
     profiles?: OpenClawIdMemberProfiles;
+    clientRecovery?: ClientRecoveryTrustSource;
   } = {
     read: readStoredClaw,
     write: writeStoredClaw,
   },
+  memberRolesEnabled: () => boolean = () => true,
+  onMemberAccessReduced?: (profileId: string) => Promise<void>,
+  resetScheduler?: () => ResetScheduler | undefined,
+  readStartup?: () => Promise<StoredClaw | undefined>,
 ) {
-  const profiles = store.profiles ?? canonicalMemberProfiles;
+  const held = registrationForRun(store.clientRecovery);
+  const profiles = store.profiles ?? createCanonicalMemberProfiles(onMemberAccessReduced);
   let record: StoredClaw | undefined;
   let loading: Promise<StoredClaw | undefined> | undefined;
   let writeFailure: Error | undefined;
   const peopleListeners = new Set<() => void>();
-  // Writes run one at a time so each sees the state the previous one committed.
   let queue: Promise<unknown> = Promise.resolve();
+  const settleRoles = (roles: readonly PreparedMemberRole[], recoveredCommit = false) =>
+    Promise.all(
+      [...new Map(roles.map((role) => [role.assignment.profileId, role])).values()].map((role) =>
+        role.settle(recoveredCommit),
+      ),
+    );
 
-  // Complete local storage upgrades before publishing the loaded record or token bindings.
+  let initialRead = readStartup;
   const readInitial = async (): Promise<void> => {
-    const stored = await store.read();
+    const read = initialRead ?? store.read;
+    initialRead = undefined;
+    const stored = await read();
     if (!stored) {
       return;
     }
     let current = needsAllowlistUpgrade(stored)
       ? await upgradeToAllowlist(stored, nowSeconds())
       : stored;
-    current = upgradeNodeCollections(current);
-    if (
-      Object.keys(current.authority?.members ?? {}).some(
-        (id) => !Object.hasOwn(current.member_approved_at ?? {}, id),
-      )
-    ) {
-      current = await retainMemberProfiles(stored, current, profiles);
+    current = retainBrowserRequests(upgradeNodeCollections(current), nowSeconds());
+    const retained = await retainMemberRecoveryUses(stored, current, profiles, memberRolesEnabled);
+    let committed = false;
+    try {
+      if (retained.record !== stored) {
+        try {
+          await store.write(retained.record, retained.assertCurrent, retained.roles, () => {
+            record = retained.record;
+            committed = true;
+          });
+        } catch (error) {
+          if (!committed) {
+            throw error;
+          }
+        }
+      }
+      record = retained.record;
+    } finally {
+      await settleRoles(retained.roles);
     }
-    if (current !== stored) {
-      await store.write(current);
-    }
-    record = current;
   };
 
-  // Check the live failure cell after awaits instead of retaining a narrowed pre-await value.
   const assertReadable = () => {
     if (writeFailure) {
       throw writeFailure;
     }
   };
 
-  // Loads the record once. Every caller shares the first read, so a second, later
-  // read can never replace a change committed after the first one.
   const load = async (): Promise<StoredClaw | undefined> => {
     assertReadable();
     loading ??= readInitial().then(
       () => record,
       (error: unknown) => {
-        // A failed read is retried by the next caller.
         loading = undefined;
         throw error;
       },
@@ -184,54 +205,143 @@ export function createOpenClawIdAuthority(
     return next;
   };
 
-  const commit = async (candidate: StoredClaw, assertCurrent?: () => void) => {
-    const next = await retainMemberProfiles(record, candidate, profiles);
-    const previous = record;
-    assertCurrent?.();
-    try {
-      await store.write(next, assertCurrent);
-    } catch (error) {
-      // A rejected acknowledgement can follow a durable commit. Withdraw cached authority
-      // before reconciliation; no synchronous admission or later write may use a stale row.
-      writeFailure = new Error(
-        "OpenClaw ID storage outcome is uncertain; restart to reload authority",
-        { cause: error },
-      );
+  const reconcileRejectedWrite = async (
+    error: unknown,
+    previous: StoredClaw | undefined,
+    next: StoredClaw | undefined,
+  ) => {
+    const failure = new Error(
+      "OpenClaw ID storage outcome is uncertain; restart to reload authority",
+      {
+        cause: error,
+      },
+    );
+    writeFailure = failure;
+    const withdraw = () => {
       record = undefined;
       notifyListeners(peopleListeners, undefined);
-      let stored: StoredClaw | undefined;
-      try {
-        stored = await store.read();
-      } catch {
-        throw writeFailure;
-      }
-      if (!stored || !isDeepStrictEqual(clawStoreRows(stored), clawStoreRows(next))) {
-        if (
-          isDeepStrictEqual(stored && clawStoreRows(stored), previous && clawStoreRows(previous))
-        ) {
-          record = previous;
-          writeFailure = undefined;
-        }
-        throw error;
-      }
-      // One coherent read confirmed this exact postimage. Continue its effects once, no replay.
-      writeFailure = undefined;
+    };
+    if (next) {
+      withdraw();
     }
-    record = next;
-    // Publish only committed People/display facts, before any network side effects.
-    if (
-      previous?.authority !== next.authority ||
-      previous?.invite_reports !== next.invite_reports ||
-      previous?.owner_profile !== next.owner_profile ||
-      previous?.discovery.owner_account_id !== next.discovery.owner_account_id
-    ) {
-      notifyListeners(peopleListeners, undefined);
+    try {
+      const stored = await store.read();
+      const rows = stored && clawStoreRows(stored);
+      if (isDeepStrictEqual(rows, next && clawStoreRows(next))) {
+        writeFailure = undefined;
+        return;
+      }
+      if (isDeepStrictEqual(rows, previous && clawStoreRows(previous))) {
+        record = previous;
+        writeFailure = undefined;
+      }
+    } catch {
+      throw failure;
+    } finally {
+      if (writeFailure && record) {
+        withdraw();
+      }
+    }
+    throw error;
+  };
+
+  let detached = false;
+  const operatorsPaused = () => record?.upgrade?.state === "confirmed" || remotePaused(record);
+  const commit = async (
+    candidate: StoredClaw,
+    assertCurrent?: () => void,
+    requestedRoles?: ReadonlyMap<string, string>,
+    transition = false,
+  ) => {
+    if (detached || (operatorsPaused() && !transition)) {
+      throw new Error("OpenClaw ID protocol switch in progress");
+    }
+    const retained = retainBrowserRequests(candidate, nowSeconds(), record);
+    const prepared = await retainMemberRecoveryUses(
+      record,
+      retained,
+      profiles,
+      memberRolesEnabled,
+      requestedRoles,
+    );
+    const next = prepared.record;
+    const previous = record;
+    let committed = false;
+    let recoveredCommit = false;
+    const install = () => {
+      if (committed) {
+        return;
+      }
+      record = next;
+      committed = true;
+      if (
+        previous?.upgrade !== next.upgrade ||
+        previous?.formerPeople !== next.formerPeople ||
+        previous?.authority !== next.authority ||
+        previous?.client_trust !== next.client_trust ||
+        previous?.invite_reports !== next.invite_reports ||
+        previous?.member_browser_requests !== next.member_browser_requests ||
+        previous?.owner_profile !== next.owner_profile ||
+        previous?.discovery.owner_account_id !== next.discovery.owner_account_id
+      ) {
+        notifyListeners(peopleListeners, undefined);
+      }
+    };
+    const assertCommitCurrent = () => {
+      prepared.assertCurrent();
+      assertCurrent?.();
+    };
+    assertCommitCurrent();
+    try {
+      try {
+        await store.write(next, assertCommitCurrent, prepared.roles, install);
+      } catch (error) {
+        if (committed) {
+          return;
+        }
+        await reconcileRejectedWrite(error, previous, next);
+        recoveredCommit = true;
+      }
+      install();
+    } finally {
+      try {
+        await settleRoles(prepared.roles, recoveredCommit);
+      } finally {
+        if (committed) {
+          await deleteEndedInvitePlaceholders(previous, next, profiles);
+        }
+      }
     }
   };
 
-  // Who the tunnel device `peerKey` is in the record already loaded, synchronously.
+  function currentV2Peer(peerKey: string): OpenClawIdTunnelPrincipal | undefined {
+    const trust = record?.client_trust;
+    if (!trust || trust.pendingReset) {
+      return undefined;
+    }
+    const { clawId, generation } = trust.binding;
+    const lineage = (grantId: string) => ({ v: 2 as const, clawId, generation, grantId });
+    const node = trust.nodes?.find((n) => n.peerKey === peerKey);
+    if (node) {
+      return { kind: "node", peerKey, authority: lineage(node.grantId) };
+    }
+    const subject = trust.subjects.find((s) => s.devices.some((d) => d.peerKey === peerKey));
+    if (!subject) {
+      return undefined;
+    }
+    const { accountId, grantId } = subject.registration;
+    return subject.member
+      ? {
+          kind: "member",
+          peerKey,
+          accountId,
+          role: subject.member.role,
+          authority: lineage(grantId),
+        }
+      : { kind: "owner", peerKey, authority: lineage(grantId) };
+  }
   const currentPeer = (peerKey: string): OpenClawIdTunnelPrincipal | undefined => {
-    if (!isIrohEndpointKey(peerKey)) {
+    if (remotePaused(record) || detached || !isIrohEndpointKey(peerKey)) {
       return undefined;
     }
     const state = record?.authority;
@@ -251,6 +361,9 @@ export function createOpenClawIdAuthority(
         peerKey,
         authority: { ...source, listedSeq: node.listed_seq },
       };
+    }
+    if (operatorsPaused()) {
+      return undefined;
     }
     if (owner) {
       return {
@@ -281,14 +394,125 @@ export function createOpenClawIdAuthority(
   };
 
   return {
-    /** Loads the record (once); call before reading state synchronously. */
     load,
 
-    /** Observes committed membership and account display changes from every writer. */
+    transitionPreparation(
+      action: "prepare" | "confirm" | "cancel",
+      attemptId: string,
+      guard: () => void,
+    ) {
+      return serialize(async () => {
+        const current = await load();
+        if (!current?.authority) {
+          return false;
+        }
+        const { upgrade, ...rest } = current;
+        if (action === "prepare") {
+          const attention = ownerAttentionBaseline(current);
+          await commit(
+            {
+              ...rest,
+              upgrade: { state: "preparing", attemptId, ...(attention ? { attention } : {}) },
+            },
+            guard,
+          );
+        } else {
+          if (!upgrade || "change" in upgrade || upgrade.attemptId !== attemptId) {
+            return false;
+          }
+          if (action === "confirm") {
+            if (upgrade.state !== "preparing") {
+              return false;
+            }
+            await commit({ ...rest, upgrade: { ...upgrade, state: "confirmed" } }, guard);
+          } else {
+            await commit(rest, guard, undefined, true);
+          }
+        }
+        return true;
+      });
+    },
+    transitionUpgrade(expected: StoredClaw, next: StoredClaw, guard: () => void) {
+      return serialize(async () => {
+        if ((await load()) !== expected) {
+          throw new Error("OpenClaw ID link changed during upgrade");
+        }
+        await commit(next, guard, undefined, true);
+        if (next.client_trust && !expected.client_trust) {
+          detached = true;
+        }
+      });
+    },
+    dismissFormerPeople(guard: () => void) {
+      return serialize(async () => {
+        const current = await load();
+        if (current?.client_trust && current.formerPeople) {
+          const { formerPeople: _snapshot, ...next } = current;
+          await commit(next, guard);
+        }
+      });
+    },
+    retireClientTrust(clawId: string, assertRetired: () => void) {
+      return serialize(async () => {
+        const current = await load();
+        if (!store.clear || !current?.client_trust || current.claw_id !== clawId) {
+          return false;
+        }
+        const guard = () => {
+          assertRetired();
+          if (record !== current) {
+            throw new Error("The OpenClaw ID installation changed");
+          }
+        };
+        guard();
+        try {
+          await store.clear(guard);
+        } catch (error) {
+          await reconcileRejectedWrite(error, current, undefined);
+        }
+        record = undefined;
+        notifyListeners(peopleListeners, undefined);
+        await deleteEndedInvitePlaceholders(current, undefined, profiles);
+        return true;
+      });
+    },
+
+    liveMembership: createLiveMembership({
+      serialize,
+      load,
+      commit,
+      profiles,
+      current: () => record,
+      source: store.clientRecovery,
+      onReduced: onMemberAccessReduced,
+    }),
+    clientRecovery: createClientRecoveryOperations({
+      serialize,
+      load,
+      commit,
+      current: () => record,
+      source: store.clientRecovery,
+      scheduler: resetScheduler,
+    }),
+
+    initializeMemberProfileRoles(): Promise<void> {
+      return serialize(async () => {
+        const current = await load();
+        if (
+          memberRolesEnabled() &&
+          current &&
+          Object.keys(current.authority?.members ?? {}).some(
+            (id) => !current.member_profile_roles?.[id],
+          )
+        ) {
+          await commit(current);
+        }
+      });
+    },
+
     onPeopleChanged: (listener: () => void): (() => void) =>
       registerListener(peopleListeners, listener),
 
-    /** Persists only a server-verified sign-in; another subject cannot replace a linked owner. */
     recordVerifiedAccount(account: OpenClawIdAccount): Promise<void> {
       return serialize(async () => {
         const current = (await load()) ?? emptyRecord(bytesToHex(randomBytes(16)));
@@ -300,7 +524,6 @@ export function createOpenClawIdAuthority(
       });
     },
 
-    /** Prepares key hashing once, then checks the current authority synchronously at disclosure. */
     async prepareOwnerPeerCheck(peerKey: string): Promise<() => boolean> {
       if (!isIrohEndpointKey(peerKey)) {
         return () => false;
@@ -309,6 +532,8 @@ export function createOpenClawIdAuthority(
       return () => {
         const state = record?.authority;
         return Boolean(
+          !operatorsPaused() &&
+          !detached &&
           state &&
           activeOwnerDevices(state, nowSeconds()).some((device) =>
             device.cert.body.peer_keys.includes(peerKey),
@@ -317,30 +542,24 @@ export function createOpenClawIdAuthority(
       };
     },
 
-    /** Reads member display from the canonical profile owner, never as access authority. */
+    currentV2Peer,
     memberProfiles: profiles.read,
-    /** Eligible local profiles for owner-selected invitations; never membership authority. */
+    memberBrowserRequest: createBrowserRequestHandler({ serialize, load, commit }),
     inviteProfiles: profiles.inviteProfiles,
 
-    /** The current record, if loaded. */
     current(): StoredClaw | undefined {
       return record;
     },
 
-    /**
-     * Ensures a claw id exists, records the hostname Discovery assigned for the owner's chosen
-     * name and returns the values the link ceremony signs.
-     */
     prepareLink(params: {
       kSrv: IrohEndpointKey;
       kGw: Ed25519PublicKey;
       hostname: string;
-      /** Throws once the caller's ceremony authority is gone; checked at the write. */
       guard?: () => void;
     }): Promise<LinkPreparation | AuthorityRefusal> {
       return serialize(async () => {
         const current = await load();
-        if (current?.authority) {
+        if (current?.authority || current?.client_trust) {
           return { ok: false, code: "already_linked", detail: "this claw is already linked" };
         }
         const next = current ?? emptyRecord(bytesToHex(randomBytes(16)));
@@ -359,12 +578,6 @@ export function createOpenClawIdAuthority(
       });
     },
 
-    /**
-     * Pins R for good, admits owner device D1 and stores the ServerBinding.
-     * Only on the `local_operator` ceremony channel: relayed traffic never runs a root
-     * ceremony. `expected.guard` throws once the caller's live ceremony authority is gone;
-     * it is checked at the write, which then rejects.
-     */
     commitLink(
       input: LinkCommit,
       channel: Channel | undefined,
@@ -378,7 +591,7 @@ export function createOpenClawIdAuthority(
         if (!current?.hostname) {
           return { ok: false, code: "not_prepared", detail: "prepare the link first" };
         }
-        if (current.authority) {
+        if (current.authority || current.client_trust) {
           return { ok: false, code: "already_linked", detail: "this claw is already linked" };
         }
         const linked = linkClaw({ claw_id: current.claw_id, root_pub: input.root_pub }, channel);
@@ -400,9 +613,9 @@ export function createOpenClawIdAuthority(
         if (!binding.ok) {
           return binding;
         }
-        // The caller's live ceremony authority is checked at the durable write itself.
+        const discovery = { ...current.discovery, registration_unsent: true };
         await commit(
-          { ...current, authority: added.state, binding: binding.statement },
+          { ...current, authority: added.state, binding: binding.statement, discovery },
           expected.guard,
         );
         return {
@@ -413,7 +626,6 @@ export function createOpenClawIdAuthority(
       });
     },
 
-    /** Applies an owner-signed statement that arrived on `channel`. */
     submit(input: unknown, channel: Channel): Promise<AuthorityAccepted | AuthorityRefusal> {
       return serialize<AuthorityAccepted | AuthorityRefusal>(async () => {
         const stored = await load();
@@ -421,7 +633,6 @@ export function createOpenClawIdAuthority(
           return { ok: false, code: "not_linked", detail: "this claw is not linked" };
         }
         const now = nowSeconds();
-        // Expired redemptions are consumed first, so a late approval cannot admit anyone.
         const { record: current, events: expiry } = withSweptInvites(
           { ...stored, authority: stored.authority },
           now,
@@ -433,40 +644,40 @@ export function createOpenClawIdAuthority(
           }
           return { ok: false, code: result.code, detail: result.detail };
         }
-        assertMemberRoleDefined(input);
+        const roleChange = assertMemberRoleDefined(input);
+        await assertSandboxGrantReady(input);
         const resolved = resolvedInvite(input);
-        await commit({
-          ...current,
-          authority: result.state,
-          ...(resolved
-            ? {
-                invite_reports: resolveReport(
-                  current.invite_reports,
-                  resolved.inviteId,
-                  resolved.resolution,
-                  now,
-                ),
-              }
-            : {}),
-        });
+        await commit(
+          {
+            ...current,
+            authority: result.state,
+            ...(resolved
+              ? {
+                  invite_reports: resolveReport(
+                    current.invite_reports,
+                    resolved.inviteId,
+                    resolved.resolution,
+                    now,
+                  ),
+                }
+              : {}),
+          },
+          undefined,
+          roleChange && result.status === "applied"
+            ? new Map([[roleChange.account_id, roleChange.role]])
+            : undefined,
+        );
         const reconnect = roleChangeDisconnects(current.authority, result.state);
         return {
           ok: true,
           status: result.status,
           events: [...expiry, ...result.events, ...reconnect],
         };
-      }).catch(refuseUndefinedMemberRole);
+      }).catch(refuseMemberRole);
     },
 
-    /**
-     * Registers an owner-signed InviteCap and its proof key, sent directly by an
-     * owner device (tunnel or loopback, never the mailbox).
-     */
-    registerInvite(
-      input: { cap: unknown; proofKey: Uint8Array; existingProfileId?: string },
-      channel: Channel,
-    ): Promise<AuthorityAccepted | AuthorityRefusal> {
-      return serialize(async () => {
+    registerInvite(input: InviteRegistration, channel: Channel): Promise<InviteRegistrationResult> {
+      return serialize<InviteRegistrationResult>(async () => {
         const stored = await load();
         if (!stored?.authority) {
           return { ok: false, code: "not_linked", detail: "this claw is not linked" };
@@ -486,44 +697,59 @@ export function createOpenClawIdAuthority(
           }
           return { ok: false, code: result.code, detail: result.detail };
         }
-        let inviteReports = current.invite_reports;
-        if (input.existingProfileId !== undefined) {
-          const profile = (await profiles.inviteProfiles()).find(
-            ({ id }) => id === input.existingProfileId,
-          );
-          if (!profile) {
-            return {
-              ok: false,
-              code: "profile_unavailable",
-              detail:
-                "Choose a personal profile that is not linked to OpenClaw ID, or invite without an existing profile.",
-            };
-          }
-          const inviteId = Object.keys(result.state.invites).find(
-            (id) => !Object.hasOwn(current.authority.invites, id),
-          )!;
-          inviteReports = {
-            ...inviteReports,
-            [inviteId]: {
-              email: null,
-              display_name: null,
-              location_hint: null,
-              existingProfile: profile,
-            },
-          };
+        await assertSandboxGrantReady(input.cap);
+        const inviteId = Object.keys(result.state.invites).find(
+          (id) => !Object.hasOwn(current.authority.invites, id),
+        )!;
+        const existingProfile = await selectInviteProfile(
+          input,
+          current,
+          result.state.invites[inviteId]!,
+          profiles,
+        );
+        if (existingProfile && "ok" in existingProfile) {
+          return existingProfile;
         }
         const next = { ...current, authority: result.state };
-        Object.assign(next, inviteReports ? { invite_reports: inviteReports } : {});
+        if (existingProfile) {
+          next.invite_reports = {
+            ...current.invite_reports,
+            [inviteId]: { email: null, display_name: null, location_hint: null, existingProfile },
+          };
+        }
         await commit(next);
-        return { ok: true, status: result.status, events: [...events, ...result.events] };
-      });
+        return {
+          ok: true,
+          status: result.status,
+          events: [...events, ...result.events],
+          ...(existingProfile?.placeholder ? { profileId: existingProfile.id } : {}),
+        };
+      }).catch(refuseMemberRole);
     },
 
     ...createNodeInviteOperations({ serialize, load, commit }),
+    ...createTokenBindingOperations({ serialize, load, commit }),
 
     ...createRebindOperations({ serialize, load, commit }),
+    resetImpact(scheduledWorkImpact?: ScheduledWorkImpact) {
+      return serialize(async () => {
+        if (!loading) {
+          return {
+            ok: false,
+            code: "not_ready",
+            detail: "OpenClaw ID has not loaded yet",
+          } satisfies AuthorityRefusal;
+        }
+        await loading;
+        assertReadable();
+        if (record?.client_trust) {
+          return clientResetImpact(record.client_trust, store.clientRecovery, resetScheduler?.());
+        }
+        return resetImpact(record, nowSeconds(), scheduledWorkImpact);
+      });
+    },
+    ...createUnlinkOperations({ serialize, load, commit, emptyRecord }),
 
-    /** Records an invite redemption from the mailbox as pending (it admits nothing). */
     redeem(
       input: unknown,
       sender: RedemptionSender,
@@ -568,7 +794,6 @@ export function createOpenClawIdAuthority(
       });
     },
 
-    /** The device key a tunnel-issued token belongs to (from memory; load first). */
     tokenBinding(deviceId: string, role: string): string | undefined {
       assertReadable();
       return record?.token_bindings?.find(
@@ -576,132 +801,56 @@ export function createOpenClawIdAuthority(
       )?.peer_key;
     },
 
-    /** Records (or replaces) the device key a token was issued to. */
-    bindToken(deviceId: string, role: string, peerKey: string): Promise<void> {
-      return serialize(async () => {
-        const current = await load();
-        if (!current) {
-          return;
-        }
-        const others = (current.token_bindings ?? []).filter(
-          (binding) => binding.device_id !== deviceId || binding.role !== role,
-        );
-        await commit({
-          ...current,
-          token_bindings: [
-            ...others,
-            { device_id: deviceId, role, peer_key: peerKey, bound_at: nowSeconds() },
-          ],
-        });
-      });
-    },
-
-    /** The tunnel-issued tokens bound to these device keys (from memory; load first). */
     tokensBoundTo(peerKeys: readonly string[]): DeviceTokenRef[] {
-      return (record?.token_bindings ?? [])
-        .filter((binding) => peerKeys.includes(binding.peer_key))
-        .map((binding) => ({
-          deviceId: binding.device_id,
-          role: binding.role,
-          peerKey: binding.peer_key,
-        }));
+      return listBoundMemberTokens(record, peerKeys);
     },
 
-    /**
-     * Tokens still bound to a device key that is no longer in the membership:
-     * removals whose revocation did not finish. The binding keeps refusing them
-     * meanwhile.
-     */
     async orphanedTokens(): Promise<DeviceTokenRef[]> {
-      const current = await load();
-      const members = new Set<string>(current?.authority ? memberKeys(current.authority) : []);
-      return (current?.token_bindings ?? [])
-        .filter((binding) => !members.has(binding.peer_key))
-        .map((binding) => ({
-          deviceId: binding.device_id,
-          role: binding.role,
-          peerKey: binding.peer_key,
-        }));
+      return listOrphanedMemberTokens(await load());
     },
 
-    /** Drops the bindings of tokens whose revocation was confirmed. */
-    unbindTokens(tokens: readonly DeviceTokenRef[]): Promise<void> {
-      return serialize(async () => {
-        const current = await load();
-        const confirmed = (binding: { device_id: string; role: string; peer_key: string }) =>
-          tokens.some(
-            (token) =>
-              token.deviceId === binding.device_id &&
-              token.role === binding.role &&
-              token.peerKey === binding.peer_key,
-          );
-        if (current && (current.token_bindings ?? []).some(confirmed)) {
-          await commit({
-            ...current,
-            token_bindings: (current.token_bindings ?? []).filter((binding) => !confirmed(binding)),
-          });
-        }
-      });
-    },
-
-    /** Drops the bindings of removed device keys; returns the (device, role) tokens to revoke. */
-    unbindPeers(peerKeys: readonly string[]): Promise<Array<{ deviceId: string; role: string }>> {
-      return serialize(async () => {
-        const current = await load();
-        const removed = (current?.token_bindings ?? []).filter((binding) =>
-          peerKeys.includes(binding.peer_key),
-        );
-        if (current && removed.length > 0) {
-          await commit({
-            ...current,
-            token_bindings: (current.token_bindings ?? []).filter(
-              (binding) => !peerKeys.includes(binding.peer_key),
-            ),
-          });
-        }
-        return removed.map((binding) => ({ deviceId: binding.device_id, role: binding.role }));
-      });
-    },
-
-    /** Only this member account's devices, without owner, invite or other-account details. */
     async memberView(peerKey: string) {
       const current = await load();
-      const view = await readMemberView(current, currentPeer(peerKey));
+      const view = await readMemberView(current, currentPeer(peerKey), profiles.read);
       return record === current ? view : undefined;
     },
 
-    /**
-     * What an owner device reaching the claw over the tunnel may read: the seq to
-     * sign the next change at, the binding, every active owner device with who
-     * approved it, members and invites. Undefined unless `peerKey` belongs to an
-     * active owner device.
-     */
     async ownerView(peerKey: string) {
       const current = await load();
-      const view = await readOwnerView(current, peerKey);
+      const view = await readOwnerView(current, peerKey, profiles.read);
       return record === current ? view : undefined;
     },
 
-    /**
-     * Who the tunnel device `peerKey` is right now: an active owner device, a
-     * member with their role, a node-only key, or undefined when not admitted.
-     * An owner device that is also listed as a member is the owner.
-     */
     async resolvePeer(peerKey: string): Promise<OpenClawIdTunnelPrincipal | undefined> {
       await load();
       return currentPeer(peerKey);
     },
 
-    /** resolvePeer against the record already loaded, synchronously; undefined before a load. */
     currentPeer,
 
-    /**
-     * Records that the tunnel admitted `peerKey` now (its inactivity clock restarts).
-     * Writes only when `last_seen` moved past the protocol's resolution.
-     */
     recordSeen(peerKey: string): Promise<void> {
       return serialize(async () => {
         const current = await load();
+        if (
+          current?.client_trust &&
+          !current.client_trust.pendingReset &&
+          isIrohEndpointKey(peerKey)
+        ) {
+          const trust = current.client_trust;
+          const live = held(trust.binding);
+          if (!live) {
+            return;
+          }
+          const updated = recordLiveActivity(trust, peerKey, nowSeconds());
+          if (updated) {
+            await commit({ ...current, client_trust: updated }, () => {
+              if (!live()) {
+                throw new Error("OpenClaw ID registration changed");
+              }
+            });
+          }
+          return;
+        }
         if (!current?.authority || !isIrohEndpointKey(peerKey)) {
           return;
         }
@@ -712,14 +861,25 @@ export function createOpenClawIdAuthority(
       });
     },
 
-    /**
-     * Drops owner devices and member browsers unused for longer than the inactivity
-     * windows (protocol defaults where unset). Devices a dropped owner device approved
-     * stay. Returns the dropped peer keys.
-     */
     dropInactive(windows: Partial<InactivityWindows> = {}): Promise<IrohEndpointKey[]> {
       return serialize(async () => {
         const current = await load();
+        if (current?.client_trust && !current.client_trust.pendingReset) {
+          const trust = current.client_trust;
+          const live = held(trust.binding);
+          if (!live) {
+            return [];
+          }
+          const updated = await expireLivePeers(trust, withDefaults(windows), nowSeconds());
+          if (updated) {
+            await commit({ ...current, client_trust: updated }, () => {
+              if (!live()) {
+                throw new Error("OpenClaw ID registration changed");
+              }
+            });
+          }
+          return [];
+        }
         const dropped = current?.authority
           ? dropInactive(current.authority, nowSeconds(), withDefaults(windows))
           : null;
@@ -731,21 +891,20 @@ export function createOpenClawIdAuthority(
       });
     },
 
-    /** Durable pairing provenance compares the original listing, independently of Labs. */
     isCurrentNodeListing(source: {
       peerKey: string;
-      authority: NonNullable<OpenClawIdTunnelPrincipal["authority"]>;
+      authority: NonNullable<Extract<OpenClawIdTunnelPrincipal, { kind: "node" }>["authority"]>;
     }): boolean {
-      const current = currentPeer(source.peerKey);
+      const current = record?.client_trust
+        ? currentV2Peer(source.peerKey)
+        : currentPeer(source.peerKey);
       return (
         current?.kind === "node" &&
-        current.authority?.clawId === source.authority.clawId &&
-        current.authority.rootPub === source.authority.rootPub &&
-        current.authority.listedSeq === source.authority.listedSeq
+        current.authority !== undefined &&
+        sameAuthority(current.authority, source.authority)
       );
     },
 
-    /** Peer keys the tunnel child may admit now (nodes, members and active owner devices). */
     async admittedPeerKeys(): Promise<{ seq: number; admitted: IrohEndpointKey[] }> {
       const state = (await load())?.authority;
       if (!state) {
@@ -754,17 +913,19 @@ export function createOpenClawIdAuthority(
       return { seq: state.seq, admitted: listAdmitted(state, nowSeconds()) };
     },
 
-    /** Next time-derived People change in the loaded record, even with the tunnel offline. */
     nextPeopleExpiry(): number | undefined {
-      return nextPeopleExpiry(record?.authority, nowSeconds());
+      return nextPeopleExpiry(record, nowSeconds());
     },
 
-    /**
-     * When (unix seconds) the next owner device certificate expires or the next key
-     * becomes due for the inactivity drop; undefined when neither is pending.
-     */
     async nextOwnerExpiry(windows: Partial<InactivityWindows> = {}): Promise<number | undefined> {
-      const state = (await load())?.authority;
+      const current = await load();
+      const trust = current?.client_trust;
+      if (trust) {
+        return !trust.pendingReset && held(trust.binding)
+          ? nextLiveExpiry(trust, withDefaults(windows))
+          : undefined;
+      }
+      const state = current?.authority;
       if (!state) {
         return undefined;
       }
@@ -775,7 +936,6 @@ export function createOpenClawIdAuthority(
       return due.length > 0 ? Math.min(...due) : undefined;
     },
 
-    /** Peer keys of inactive owner devices and their bound nodes, for expiry teardown. */
     async expiredOwnerPeers(): Promise<IrohEndpointKey[]> {
       const state = (await load())?.authority;
       if (!state) {
@@ -792,8 +952,7 @@ export function createOpenClawIdAuthority(
       return [...expired].filter((key) => !isAdmitted(state, key, now)).toSorted();
     },
 
-    /** Records mirror progress; recovery may require the same committed binding through settlement. */
-    recordDiscovery(update: Partial<StoredClaw["discovery"]>, expected?: StoredClaw) {
+    recordDiscovery(update: Partial<StoredClaw["discovery"]>, expected?: StoredClaw | string) {
       return serialize(async () => {
         for (const field of ["owner_account_id", "mailbox_cursor"] as const) {
           if (Object.hasOwn(update, field)) {
@@ -801,15 +960,19 @@ export function createOpenClawIdAuthority(
           }
         }
         const current = await load();
-        if (expected) {
+        if (typeof expected === "string" ? current?.claw_id !== expected : false) {
+          return;
+        }
+        if (expected && typeof expected !== "string") {
           assertSameClawIdentity(current, expected);
         }
         if (current) {
           const next = { ...current, discovery: { ...current.discovery, ...update } };
-          const owner = next.discovery.owner_account_id;
-          // Omit an absent or unrelated profile; explicit undefined is not valid store JSON.
-          // A link code for another account must never adopt this sign-in's profile.
-          if (!next.owner_profile || (owner && next.owner_profile.sub !== owner)) {
+          const discoveredOwnerId = next.discovery.owner_account_id;
+          if (
+            !next.owner_profile ||
+            (discoveredOwnerId && next.owner_profile.sub !== discoveredOwnerId)
+          ) {
             delete next.owner_profile;
           }
           await commit(next);
@@ -821,21 +984,6 @@ export function createOpenClawIdAuthority(
 
 export type OpenClawIdAuthority = ReturnType<typeof createOpenClawIdAuthority>;
 
-// Inactivity windows with the protocol defaults filled in.
 function withDefaults(windows: Partial<InactivityWindows>): InactivityWindows {
   return { ...DEFAULT_INACTIVITY_WINDOWS, ...windows };
-}
-
-// Every listed node, member or owner device key, admitted now or not.
-function memberKeys(state: AuthorityState): Set<IrohEndpointKey> {
-  return new Set<IrohEndpointKey>([
-    ...Object.values(state.members).flatMap((member) => member.peer_keys),
-    ...Object.values(state.owner_devices).flatMap((record) => record.cert.body.peer_keys),
-    ...Object.keys(state.nodes).filter(isIrohEndpointKey),
-  ]);
-}
-
-// Every candidate key that passes the protocol's admission rule at `now`.
-function listAdmitted(state: AuthorityState, now: number): IrohEndpointKey[] {
-  return [...memberKeys(state)].filter((key) => isAdmitted(state, key, now)).toSorted();
 }

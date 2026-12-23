@@ -1,5 +1,4 @@
-// Plugin Prerelease Test Plan tests cover plugin prerelease test plan script behavior.
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, matchesGlob } from "node:path";
 import { runInNewContext } from "node:vm";
@@ -18,8 +17,14 @@ import {
   createPluginPrereleaseTestPlan,
   resolvePluginPrereleaseExtensionRuntime,
 } from "../../scripts/lib/plugin-prerelease-test-plan.mts";
+import { resolveVitestPretestBuildMode } from "../../scripts/lib/vitest-build-prerequisites.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
-import { evaluateWorkflowExpression, evaluateWorkflowRunner } from "./ci-workflow.test-support.js";
+import {
+  evaluateWorkflowExpression,
+  evaluateWorkflowRunner,
+  runWorkflowShellScript,
+} from "./ci-workflow.test-support.js";
+import { parseExtensionMatrix } from "./plugin-prerelease.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
@@ -81,8 +86,7 @@ function runPluginPhaseValidation(params: {
   if (!step?.run) {
     throw new Error("Missing plugin prerelease phase validation step");
   }
-  return spawnSync("bash", ["-c", step.run], {
-    encoding: "utf8",
+  return runWorkflowShellScript(step.run, {
     env: {
       CANDIDATE_ARTIFACT_JSON: params.candidateArtifactJson ?? "",
       EXPECTED_SHA: params.expectedSha ?? "",
@@ -99,6 +103,7 @@ function runPluginManifest(
   runtimePolicy = "",
   targetRoot?: string,
   runnerBackend = "",
+  boatJobLimit = "20",
 ) {
   const workflow = readPluginPrereleaseWorkflow();
   const step = workflow.jobs.preflight.steps.find(
@@ -113,16 +118,19 @@ function runPluginManifest(
     "./.frv-tooling/scripts/lib/ci-blacksmith-capacity.mjs",
     new URL("../../scripts/lib/ci-blacksmith-capacity.mjs", import.meta.url).href,
   );
-  const result = spawnSync("bash", ["-c", run], {
+  const result = runWorkflowShellScript(run, {
     cwd: targetRoot,
-    encoding: "utf8",
+    linuxWorkflow: true,
     env: {
       FULL_RELEASE_VALIDATION: eventName === "schedule" ? "false" : "true",
       GITHUB_EVENT_NAME: eventName,
+      GITHUB_REPOSITORY: "openclaw/openclaw",
+      GITHUB_RUN_ATTEMPT: "1",
       GITHUB_OUTPUT: outputPath,
       PATH: process.env.PATH,
       PHASE: phase,
       OPENCLAW_CI_RUNNER_BACKEND: runnerBackend,
+      OPENCLAW_CI_BOAT_NODE_JOB_LIMIT: boatJobLimit,
       OPENCLAW_CI_TEST_RUNTIME_POLICY: runtimePolicy,
     },
   });
@@ -151,8 +159,7 @@ function runPluginSummary(params: {
   if (!step?.run) {
     throw new Error("Missing plugin prerelease summary step");
   }
-  return spawnSync("bash", ["-c", step.run], {
-    encoding: "utf8",
+  return runWorkflowShellScript(step.run, {
     env: {
       DOCKER_RESULT: params.docker,
       EXTENSIONS_RESULT: params.extensions,
@@ -552,7 +559,21 @@ export const createExtensionTestShards = () => [{
     expect(evaluate(exclusions.env.NODE_TEST_EXCLUDE_PATTERNS_JSON)).toBe("[]");
     expect(evaluate(exclusions.env.EXTENSION_TEST_EXCLUDE_PATTERNS_JSON)).toBe("[]");
     const extensionJob = workflow.jobs["plugin-prerelease-extension-shard"];
-    expect(extensionJob.strategy).toMatchObject({ "max-parallel": 12, "fail-fast": false });
+    expect(extensionJob.strategy).toMatchObject({ "fail-fast": false });
+    const parallelism = extensionJob.strategy["max-parallel"];
+    const boat = { runnerBackend: "boat" } as const;
+    expect(evaluate(parallelism, boat)).toBe(14);
+    expect(evaluate(parallelism)).toBe(12);
+    expect(evaluate(parallelism, { ...boat, runAttempt: 2 })).toBe(12);
+    expect(evaluate(parallelism, { ...boat, repository: "contributor/openclaw" })).toBe(12);
+    expect(evaluate(parallelism, { ...boat, eventName: "workflow_dispatch" })).toBe(12);
+    expect(
+      evaluate(parallelism, {
+        ...boat,
+        eventName: "workflow_dispatch",
+        inputs: { full_release_validation: true },
+      }),
+    ).toBe(36);
     expect(
       extensionJob.steps.find((step: WorkflowStep) => step.name === "Run extension shard").env,
     ).toMatchObject({
@@ -565,8 +586,8 @@ export const createExtensionTestShards = () => [{
       ).if,
     ).toBe("matrix.requires_bun == true");
 
-    const hourly = runPluginManifest("independent", "schedule");
-    const boatHourly = runPluginManifest("independent", "schedule", "", undefined, "boat");
+    const hourly = runPluginManifest("independent", "schedule", "", undefined, "boat", "");
+    const boatHourly = runPluginManifest("independent", "schedule", "", undefined, "boat", "21");
     const release = runPluginManifest("independent");
     const forcedNode = runPluginManifest("independent", "workflow_dispatch", "node");
     expect(hourly.result.status, hourly.result.stderr).toBe(0);
@@ -593,15 +614,83 @@ export const createExtensionTestShards = () => [{
     const boatRows = JSON.parse(
       expectDefined(outputs(boatHourly.output).plugin_prerelease_extension_matrix, "Boat matrix"),
     ).include;
-    expect(boatRows).toEqual(
-      physicalRows.map((row: Record<string, unknown>) =>
-        Object.assign({}, row, {
-          runner_label: row.runner_label === "blacksmith-4vcpu-ubuntu-2404" ? "boat-large" : "boat",
-        }),
-      ),
+    const releasedFileRows = parseExtensionMatrix(
+      outputs(release.output).plugin_prerelease_extension_matrix,
+    ).filter((row) => ["telegram", "codex"].includes(row.extensions_csv));
+    const hourlyFileRows = parseExtensionMatrix(selected.plugin_prerelease_extension_matrix).filter(
+      (row) => ["telegram", "codex"].includes(row.extensions_csv),
     );
+    for (const row of hourlyFileRows) {
+      const selection = { config: row.vitest_config, includePatterns: row.includePatterns };
+      expect(row.exclusion_configs).toEqual([selection]);
+      expect(row.pretest_build_mode).toBe(
+        resolveVitestPretestBuildMode([
+          { configs: [selection.config], includePatterns: selection.includePatterns },
+        ]),
+      );
+    }
+    expect(hourlyFileRows.slice(0, 2).map((row) => row.includePatterns)).toEqual(
+      releasedFileRows.slice(0, 2).map((row) => row.includePatterns),
+    );
+    expect(
+      hourlyFileRows.filter((row) => row.pretest_build_mode === "runtime").length,
+    ).toBeLessThan(releasedFileRows.filter((row) => row.pretest_build_mode === "runtime").length);
+    expect(
+      boatRows.filter((row: { runner_label: string }) => row.runner_label.startsWith("boat")),
+    ).toHaveLength(2);
+    expect(
+      boatRows.map(({ runner_label: _label, ...row }: Record<string, unknown>) => row),
+    ).toEqual(physicalRows.map(({ runner_label: _label, ...row }: Record<string, unknown>) => row));
+    expect(
+      physicalRows.every((row: { runner_label: string }) => row.runner_label === "ubuntu-24.04"),
+    ).toBe(true);
+    for (const allowance of ["invalid", "1"]) {
+      const limited = runPluginManifest(
+        "independent",
+        "schedule",
+        "",
+        undefined,
+        "boat",
+        allowance,
+      );
+      expect(limited.result.status, limited.result.stderr).toBe(0);
+      const rows = JSON.parse(
+        expectDefined(
+          outputs(limited.output).plugin_prerelease_extension_matrix,
+          "limited Boat matrix",
+        ),
+      ).include;
+      expect(
+        rows.filter((row: { runner_label: string }) => row.runner_label.startsWith("boat")),
+      ).toHaveLength(allowance === "1" ? 1 : 0);
+      expect(
+        rows.every(
+          (row: { runner_label: string }) =>
+            row.runner_label.startsWith("boat") || row.runner_label === "ubuntu-24.04",
+        ),
+      ).toBe(true);
+      expect(rows.map(({ runner_label: _label, ...row }: Record<string, unknown>) => row)).toEqual(
+        physicalRows.map(({ runner_label: _label, ...row }: Record<string, unknown>) => row),
+      );
+    }
+    expect(
+      boatRows
+        .filter((row: { runner_label: string }) => row.runner_label.startsWith("boat"))
+        .every((row: { task: string }) => row.task === "extension-file-shard"),
+    ).toBe(true);
+    const mixedBatches = boatRows.filter(
+      (row: { task: string }) => row.task === "extensions-batch",
+    );
+    expect(mixedBatches.length).toBeGreaterThan(0);
+    expect(
+      mixedBatches.every((row: { runner_label: string }) => row.runner_label === "ubuntu-24.04"),
+    ).toBe(true);
+    for (const [index, row] of boatRows.entries()) {
+      if (!row.runner_label.startsWith("boat")) {
+        expect(row).toEqual(physicalRows[index]);
+      }
+    }
     const boatLabels = new Set(boatRows.map((row: Record<string, unknown>) => row.runner_label));
-    expect(boatLabels).toEqual(new Set(["boat", "boat-large"]));
     for (const runner_label of boatLabels) {
       for (const releaseRunnerGroup of ["", "release-runners"]) {
         for (const eventName of ["schedule", "workflow_dispatch"] as const) {
@@ -619,59 +708,86 @@ export const createExtensionTestShards = () => [{
     }
     const ownership = (matrix: string | undefined) => [
       ...new Map(
-        JSON.parse(expectDefined(matrix, "extension matrix"))
-          .include.map(
-            ({
-              requires_bun: _bun,
-              test_runtime_policy: _policy,
-              test_runtime: _runtime,
-              ...row
-            }: Record<string, unknown>) => {
-              row.check_name = String(row.check_name).replace(/ \((?:node|bun)\)$/u, "");
-              return row;
-            },
-          )
-          .map((row: Record<string, unknown>) => [row.check_name, row]),
+        parseExtensionMatrix(matrix).map(
+          ({
+            runner_label: _label,
+            requires_bun: _bun,
+            test_runtime_policy: _policy,
+            test_runtime: _runtime,
+            ...row
+          }) => {
+            row.check_name = row.check_name.replace(/ \((?:node|bun)\)$/u, "");
+            return [row.check_name, row] as const;
+          },
+        ),
       ).values(),
     ];
-    expect(ownership(selected.plugin_prerelease_extension_matrix)).toEqual(
-      ownership(outputs(release.output).plugin_prerelease_extension_matrix),
+    const otherCoverage = (rows: ReturnType<typeof ownership>) => {
+      const fileJobs = rows.filter(
+        (row) => row.task === "extension-file-shard" && row.extensions_csv !== "knowledge",
+      );
+      return {
+        fileJobs: fileJobs.map(
+          ({
+            includePatterns,
+            exclusion_configs: _exclusions,
+            pretest_build_mode: _build,
+            ...job
+          }) => ({ ...job, fileCount: includePatterns.length }),
+        ),
+        fileSelectors: fileJobs
+          .flatMap((row) =>
+            row.includePatterns.map((file) => JSON.stringify([row.vitest_config, file])),
+          )
+          .toSorted(),
+        batchSelectors: rows
+          .flatMap((row) =>
+            row.task === "extensions-batch"
+              ? row.exclusion_configs.flatMap(({ config, includePatterns }) =>
+                  includePatterns
+                    .filter((pattern) => !pattern.startsWith("extensions/knowledge/"))
+                    .map((pattern) => JSON.stringify([config, pattern])),
+                )
+              : [],
+          )
+          .toSorted(),
+      };
+    };
+    const releaseOwnership = ownership(outputs(release.output).plugin_prerelease_extension_matrix);
+    expect(otherCoverage(ownership(selected.plugin_prerelease_extension_matrix))).toEqual(
+      otherCoverage(releaseOwnership),
     );
     for (const [run, policy] of [
       [release, "dual-all"],
       [forcedNode, "node"],
     ] as const) {
       const matrix = outputs(run.output).plugin_prerelease_extension_matrix;
-      expect(ownership(matrix)).toEqual(ownership(selected.plugin_prerelease_extension_matrix));
-      const rows = JSON.parse(expectDefined(matrix, "extension matrix")).include as {
-        task: string;
-        test_runtime_policy: string;
-        test_runtime?: string;
-        check_name: string;
-        requires_bun: boolean;
-      }[];
+      expect(ownership(matrix)).toEqual(releaseOwnership);
+      const rows = parseExtensionMatrix(matrix);
+      const usesRuntimePolicy = (row: (typeof rows)[number]) =>
+        row.task === "extensions-batch" || row.extensions_csv === "knowledge";
       expect(
         rows.every((row) =>
-          row.task === "extensions-batch"
+          usesRuntimePolicy(row)
             ? row.test_runtime_policy === policy &&
               row.requires_bun === (row.test_runtime === "bun") &&
               row.check_name.endsWith(` (${row.test_runtime})`)
             : row.test_runtime_policy === "node" && !row.requires_bun,
         ),
       ).toBe(true);
-      const batches = rows.filter((row) => row.task === "extensions-batch");
-      expect(new Set(batches.map((row) => row.check_name)).size).toBe(batches.length);
+      const runtimeRows = rows.filter(usesRuntimePolicy);
+      expect(new Set(runtimeRows.map((row) => row.check_name)).size).toBe(runtimeRows.length);
       if (policy === "dual-all") {
-        for (const row of batches.filter((entry) => entry.test_runtime === "node")) {
-          expect(batches).toContainEqual({
+        for (const row of runtimeRows.filter((entry) => entry.test_runtime === "node")) {
+          expect(runtimeRows).toContainEqual({
             ...row,
             check_name: row.check_name.replace(/ \(node\)$/u, " (bun)"),
             test_runtime: "bun",
             requires_bun: true,
           });
         }
-        expect(batches.filter((row) => row.test_runtime === "node")).toHaveLength(
-          batches.length / 2,
+        expect(runtimeRows.filter((row) => row.test_runtime === "node")).toHaveLength(
+          runtimeRows.length / 2,
         );
       }
     }
@@ -846,6 +962,7 @@ export const createExtensionTestShards = () => [{
       "resolve_target",
       "plugin_compatibility_readiness",
       "evidence_reuse",
+      "npm_preflight_first",
     ]);
     expect(fullReleaseWorkflow.jobs.normal_ci.if).toContain(
       "needs.resolve_target.result == 'success'",
@@ -902,8 +1019,6 @@ export const createExtensionTestShards = () => [{
     expect(fullReleaseSource).not.toContain(
       "has failed child jobs before the workflow completed; cancelling the remaining run.",
     );
-    expect(fullReleaseSource).not.toContain("trap cancel_child");
-    expect(fullReleaseSource).not.toContain("cancel_child_on_failure");
     expect(fullReleaseSource).not.toContain("exit_on_parent_signal");
     expect(fullReleaseSource).not.toContain("disable_child_cleanup");
     expect(fullReleaseSource).not.toContain("cancel_child");

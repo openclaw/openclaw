@@ -1,4 +1,3 @@
-// TTS contract suites provide reusable text-to-speech plugin contract assertions.
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { ResolvedTtsConfig, SpeechProviderPlugin } from "openclaw/plugin-sdk/speech-core";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -86,8 +85,6 @@ function createResolvedModel(provider: string, modelId: string) {
       contextWindow: 128000,
       maxTokens: 8192,
     } satisfies Model<"openai-completions">,
-    authStorage: { profiles: {} },
-    modelRegistry: { find: vi.fn() },
   };
 }
 
@@ -139,8 +136,8 @@ function createSummarizeTextDeps() {
   };
 }
 
-function createAudioBuffer(length = 2): Buffer {
-  return Buffer.from(new Uint8Array(length).fill(1));
+function createAudioBuffer(): Buffer {
+  return Buffer.from(new Uint8Array(2).fill(1));
 }
 
 function resolveTestProviderConfig(
@@ -786,7 +783,7 @@ export function describeTtsProviderRuntimeContract() {
               resolveConfig: () => ({}),
               isConfigured: () => true,
               synthesize: async () => ({
-                audioBuffer: createAudioBuffer(2),
+                audioBuffer: createAudioBuffer(),
                 outputFormat: "mp3",
                 fileExtension: ".mp3",
                 voiceCompatible: true,
@@ -794,7 +791,7 @@ export function describeTtsProviderRuntimeContract() {
               ...(name === "telephony"
                 ? {
                     synthesizeTelephony: async () => ({
-                      audioBuffer: createAudioBuffer(2),
+                      audioBuffer: createAudioBuffer(),
                       outputFormat: "mp3",
                       sampleRate: 24000,
                     }),
@@ -879,8 +876,6 @@ export function describeTtsProviderRuntimeContract() {
           throw new Error("expected synthesis failure error message");
         }
         expect(errorMessage).toBe("TTS conversion failed: openai: provider failed");
-        expect(errorMessage).not.toContain("TTS conversion failed: TTS conversion failed:");
-        expect(errorMessage.match(/TTS conversion failed:/g)).toHaveLength(1);
       });
     });
   });
@@ -988,4 +983,3 @@ export function describeTtsAutoApplyContract() {
     });
   });
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

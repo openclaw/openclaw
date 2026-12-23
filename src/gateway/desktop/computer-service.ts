@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { Value } from "typebox/value";
 import type { ComputerInvokeParams } from "../../../packages/gateway-protocol/src/schema/computer.js";
+import { ComputerTakeControlParamsSchema } from "../../agents/tools/computer-tool-control.js";
+import { isComputerObservationAction } from "../../agents/tools/computer-tool-shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { AgentRunDelegatedAuthority } from "../../infra/agent-run-authority.types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -58,7 +61,6 @@ type HostRuntime = {
   };
 };
 
-/** Owns the Gateway transport, while registered providers retain native action semantics. */
 export function createGatewayComputerService(options: {
   getConfig(): OpenClawConfig;
   getPluginRegistry(): PluginRegistry;
@@ -86,7 +88,6 @@ export function createGatewayComputerService(options: {
         plugin?.enabled === true &&
         plugin.status === "loaded" &&
         config.plugins?.enabled !== false &&
-        // Loading a node provider's default policy does not enable Gateway control.
         config.plugins?.entries?.[entry.pluginId]?.enabled === true
       );
     });
@@ -146,8 +147,6 @@ export function createGatewayComputerService(options: {
       if (!(error instanceof ComputerHostFinalizationError)) {
         throw error;
       }
-      // Physical cleanup is proven; report lost finalization without blocking
-      // the desktop or Gateway shutdown behind a process that has already exited.
       log.warn(error.message);
     }
   };
@@ -161,8 +160,6 @@ export function createGatewayComputerService(options: {
     if (runtime.closed || runtime.execution?.requests.size) {
       return;
     }
-    // Match the provider's five-minute idle execution lifetime. Discovery alone
-    // retains the desktop only for the ordinary observer linger period.
     runtime.idleTimer = setTimeout(
       () => retireInBackground(runtime),
       runtime.execution ? 300_000 : 60_000,
@@ -253,7 +250,6 @@ export function createGatewayComputerService(options: {
       const provider = current?.provider ?? configuredProvider();
       const affected = provider !== undefined && changedPluginIds.has(provider.pluginId);
       if (affected) {
-        // Fence discovery and input before the reload owner starts asynchronous draining.
         paused = true;
       }
       return {
@@ -288,8 +284,6 @@ export function createGatewayComputerService(options: {
       try {
         if (provider) {
           const config = options.getConfig();
-          // Declarations describe the action surface, not a prepared native generation.
-          // Plugin reload/config publication replaces their owning command/config identity.
           if (declaration?.command !== provider.command || declaration.config !== config) {
             declaration = {
               command: provider.command,
@@ -311,6 +305,11 @@ export function createGatewayComputerService(options: {
     async invoke(request: ComputerInvokeRequest): Promise<unknown> {
       const isClose =
         request.command === "computer.act" && request.params.action === "__close_execution";
+      const isTakeControl =
+        request.command === "computer.act" && request.params.action === "__take_control";
+      if (isTakeControl && !Value.Check(ComputerTakeControlParamsSchema, request.params)) {
+        throw new Error("Invalid computer takeover request");
+      }
       const input = parseNodeWorkerComputerInput(
         JSON.stringify(
           isClose
@@ -320,9 +319,12 @@ export function createGatewayComputerService(options: {
                 reason: request.params.reason ?? "completion",
               }
             : {
-                operation: request.command === "screen.snapshot" ? "snapshot" : "act",
+                operation:
+                  request.command === "screen.snapshot" || isTakeControl ? "snapshot" : "act",
                 providerGeneration: request.generation,
-                params: request.params,
+                params: isTakeControl
+                  ? { executionId: request.params.executionId }
+                  : request.params,
               },
         ),
       );
@@ -330,8 +332,6 @@ export function createGatewayComputerService(options: {
         throw new Error("Invalid computer invocation");
       }
       const runtime = current;
-      // An invocation can use only the generation returned by discovery. It never
-      // starts a replacement desktop for a possibly completed input operation.
       if (!runtime) {
         if (isClose) {
           return { ok: true };
@@ -373,6 +373,25 @@ export function createGatewayComputerService(options: {
       request.assertCurrent();
       request.signal?.throwIfAborted();
       request.ownerSignal?.throwIfAborted();
+      if (isTakeControl) {
+        if (!options.hostDesktopService) {
+          throw new Error("Gateway host desktop takeover is unavailable");
+        }
+        options.hostDesktopService.assertAvailable();
+        options.hostDesktopService.takeControl(
+          JSON.stringify([request.owner, logicalId, request.idempotencyKey]),
+        );
+        return { ok: true };
+      }
+      const isInput =
+        input.operation === "act" &&
+        !isComputerObservationAction(
+          input.params.action,
+          input.params.action === "browser_dialog" ? input.params.dialogAction : undefined,
+        );
+      if (isInput) {
+        options.hostDesktopService?.assertComputerInputAllowed();
+      }
       const onOwnerClosed = () => retireInBackground(runtime);
       const execution = (runtime.execution ??= {
         owner: request.owner,
@@ -405,6 +424,9 @@ export function createGatewayComputerService(options: {
         assertCurrent: () => {
           assertRuntime(runtime);
           request.assertCurrent();
+          if (isInput) {
+            options.hostDesktopService?.assertComputerInputAllowed();
+          }
         },
       });
       execution.requests.set(request.idempotencyKey, { input: signature, result });

@@ -4,7 +4,7 @@ import { reportCommittedInlineAuthFailure } from "./constants.js";
 import { observeCanonicalAuthProfileCredentials } from "./credential-observation.js";
 import type { InlineAuthFailureReceipt } from "./inline-usage-kernel.js";
 import {
-  assertAuthProfileMigrationCandidates,
+  prepareAuthProfileMigrationCandidates,
   assertAuthProfileMigrationStateAtDatabasePath,
 } from "./legacy-source-diagnostic.js";
 import { getRuntimeAuthProfileStoreMutationRevisionAtDatabasePath } from "./mutation-lineage.js";
@@ -39,7 +39,6 @@ import type {
   PreparedAuthProfileStoreOwner,
 } from "./types.js";
 
-/** Reconcile committed facts through the existing snapshot owner, without native host rereads. */
 export async function publishInlineAuthFailure(
   owner: PreparedAuthProfileStoreOwner,
   receipt: Pick<InlineAuthFailureReceipt, "publication">,
@@ -54,7 +53,6 @@ export async function publishInlineAuthFailure(
   const agentDir = path.dirname(owner.databasePath);
   const shared = owner.databasePath === owner.sharedDatabasePath;
   const current = getOwnedRuntimeAuthProfileStoreSnapshotAtDatabasePath(owner.databasePath);
-  // Capture affected owners before mutation notification; overlays are selected again at publication.
   const entries = [
     ...(current ? [current] : []),
     ...(shared ? listRuntimeAuthProfileStoreSnapshotsForSharedOwner(owner) : []),
@@ -144,23 +142,27 @@ export async function publishInlineAuthFailure(
               owner.location === "state-db" ? "shared-state" : "agent",
             );
       const local = await read(targetOwner.databasePath, "agent");
-      inherited?.assertCurrent();
-      local.assertCurrent();
-      assertAuthProfileMigrationCandidates({
+      await prepareAuthProfileMigrationCandidates({
         databasePath: targetOwner.databasePath,
         candidates:
           targetOwner.databasePath === targetOwner.sharedDatabasePath
             ? candidates.shared
             : candidates.local,
-        hasCredentials: () => Object.keys(local.store.profiles).length > 0,
+        hasCredentials: Object.keys(local.store.profiles).length > 0,
+        assertCurrent: local.assertCurrent,
       });
       if (inherited) {
-        assertAuthProfileMigrationCandidates({
+        await prepareAuthProfileMigrationCandidates({
           databasePath: targetOwner.sharedDatabasePath,
           candidates: candidates.shared,
-          hasCredentials: () => Object.keys(inherited.store.profiles).length > 0,
+          hasCredentials: Object.keys(inherited.store.profiles).length > 0,
+          assertCurrent: inherited.assertCurrent,
         });
       }
+      inherited?.assertCurrent();
+      local.assertCurrent();
+      assertAuthProfileMigrationStateAtDatabasePath(targetOwner.databasePath);
+      assertAuthProfileMigrationStateAtDatabasePath(targetOwner.sharedDatabasePath);
       const refreshed: AuthProfileStore = inherited
         ? mergeLocalAuthProfileStoreWithInheritedStore(local.store, inherited.store)
         : setRuntimeLocalProfileMetadata(local.store, listRuntimeLocalProfileIds(local.store));

@@ -1,25 +1,24 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../../test/helpers/promise.js";
 import { tryFastAbortFromMessage } from "../../../auto-reply/reply/abort.js";
 import { handleStopCommand } from "../../../auto-reply/reply/commands-session-abort.js";
 import { buildCommandTestParams } from "../../../auto-reply/reply/commands.test-harness.js";
 import { drainFormattedSystemEvents } from "../../../auto-reply/reply/session-system-events.js";
 import { buildTestCtx } from "../../../auto-reply/reply/test-ctx.js";
+import * as sessionAccessor from "../../../config/sessions/session-accessor.js";
 import { replaceSessionEntry } from "../../../config/sessions/session-accessor.js";
 import {
   canRequesterAbortChatRun,
   resolveChatAbortRequester,
 } from "../../../gateway/server-methods/chat-abort-authorization.js";
 import { handleChatAbortRequestWithLifecycle } from "../../../gateway/server-methods/chat-abort-handler.js";
+import * as abortSnapshot from "../../../gateway/server-methods/chat-aborted-partial.js";
 import { requireLastRespondCall } from "../../../gateway/server-methods/chat.abort-authorization.test-helpers.js";
 import { invokeChatAbortHandler } from "../../../gateway/server-methods/chat.abort.test-helpers.js";
 import { createSyntheticPluginRuntimeClient } from "../../../gateway/server-plugin-runtime-client.js";
+import { loadGatewaySessionEntryReadOnlyInWorker } from "../../../gateway/session-utils.js";
 import { onAgentEvent } from "../../../infra/agent-events.js";
 import {
   captureExecRequestOwners,
@@ -44,6 +43,7 @@ import {
   waitForExecSession,
   type ProcessSession,
 } from "../../bash-process-registry.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 import { createLazyExecTool } from "../../lazy-exec-tool.js";
 import {
   killAllControlledSubagentRuns,
@@ -53,7 +53,6 @@ import {
   captureExecRequestSubagentSelection,
   resolveSubagentController,
 } from "../registry/subagent-control-scope.js";
-import * as nativeSession from "../registry/subagent-control-session.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import { subscribeSubagentRunChanges } from "../registry/subagent-registry-publication.js";
 import {
@@ -82,7 +81,7 @@ export async function retainOriginalRequest(
   text: string,
   lifecycleRevision?: string,
 ) {
-  const original = {
+  const target = {
     runId,
     sessionId,
     sessionKey: "agent:main:main",
@@ -90,13 +89,22 @@ export async function retainOriginalRequest(
     ownerConnId: "request-owner",
   };
   await replaceSessionEntry(
-    { storePath: bound.storePath, sessionKey: original.sessionKey },
+    { storePath: bound.storePath, sessionKey: target.sessionKey },
     {
-      sessionId: original.sessionId,
+      sessionId: target.sessionId,
       updatedAt: Date.now(),
       ...(lifecycleRevision ? { lifecycleRevision } : {}),
     },
   );
+  const session = await loadGatewaySessionEntryReadOnlyInWorker({
+    cfg: bound.cfg,
+    key: target.sessionKey,
+    agentId: target.agentId,
+  });
+  const original = {
+    ...target,
+    storePath: expectDefined(session.readSource, "original request store").path,
+  };
   const owners = await withExecRequestTurn({ identity: original }, async () =>
     expectDefined(captureExecRequestOwners(original), "original request owners"),
   );
@@ -160,10 +168,12 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
     "consumed-channel",
     "consumed-command-handler",
     "consumed-generation-replaced",
+    "consumed-channel-generation-replaced",
     "consumed-active-revoked",
   ] as const)(
     "preserves routed native Stop authority and existing receipts (%s)",
     async (mode, { signal }) => {
+      const replacedGeneration = mode.endsWith("generation-replaced");
       const bound = await options.createBoundParent();
       const { runtime } = await options.createBoundGateway(bound);
       if (mode !== "consumed-active-revoked") {
@@ -182,6 +192,7 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
         agentId: original.agentId,
         sessionKey: original.sessionKey,
         sessionId: original.sessionId,
+        storePath: original.storePath,
       };
       const telegramContext = {
         Provider: "telegram",
@@ -193,8 +204,7 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
       const commandReady = createDeferred<ProcessSession>();
       void commandReady.promise.catch(() => undefined);
       const completeModel = createDeferred();
-      const cleanupEntered = createDeferred();
-      const releaseCleanup = createDeferred();
+      const cleanupGate = createEnteredGate();
       const terminal = createDeferred<SubagentRunRecord>();
       let childRunId: string | undefined;
       let childSessionKey: string | undefined;
@@ -252,8 +262,7 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
               waitForExtinction: async () => {
                 await managed.wait();
                 const outcome = await managed.waitForExtinction?.();
-                cleanupEntered.resolve();
-                await releaseCleanup.promise;
+                await cleanupGate.hold();
                 return outcome;
               },
             };
@@ -269,6 +278,7 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
       const stopObserving = subscribeSubagentRunChanges("persistence", inspectTerminal);
       const loop = await import("../../embedded-agent-runner/run-loop.js");
       const native = await import("../../embedded-agent-runner/run-orchestrator.js");
+      let nativeCompletion: ReturnType<typeof native.runEmbeddedAgent> | undefined;
       const model = vi
         .spyOn(loop, "runPreparedEmbeddedLoop")
         .mockImplementationOnce(async (_refresh, input) => {
@@ -294,15 +304,6 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
           expect(asOptionalRecord(result.details)?.status).toBe("running");
           command = commandSession(result, "real child command");
           expect(readExecRequestOwners(command)).toEqual(requestOwners);
-          if (mode !== "retained-exact") {
-            const service = await exec.execute(
-              "independent-routed-child-service",
-              { command: watchedCommand, background: true, timeoutSeconds: 60 },
-              run.abortSignal,
-            );
-            independent = commandSession(service, "independent service");
-            expect(readExecRequestOwners(independent)).toBeUndefined();
-          }
           commandReady.resolve(command);
           modelPhase = "held";
           await completeModel.promise;
@@ -318,6 +319,7 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
         });
       options.runEmbeddedAgent.mockImplementationOnce((params) => {
         const result = native.runEmbeddedAgent(params);
+        nativeCompletion = result;
         void result.then(
           (completed) => {
             nativeStatus = "resolved";
@@ -332,9 +334,20 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
       });
       const failures: unknown[] = [];
       await collectFailure(failures, async () => {
+        const parentIdentity = parentRequestIdentity(parentRunId, parentSessionKey);
+        const parentExec = await withExecRequestTurn(
+          { identity: parentIdentity, owners },
+          async () =>
+            commandTool({
+              ...parentIdentity,
+              config: bound.cfg,
+              cwd: expectDefined(bound.cfg.agents?.defaults?.workspace, "fixture workspace"),
+              scopeKey: parentSessionKey,
+            }),
+        );
         const invoke = await withExecRequestTurn(
           {
-            identity: parentRequestIdentity(parentRunId, parentSessionKey),
+            identity: parentIdentity,
             owners,
           },
           async () =>
@@ -353,6 +366,15 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
         const runningCommand = await withinTest(commandReady.promise, signal).catch(
           reportNativeFailure,
         );
+        if (mode !== "retained-exact") {
+          const service = await parentExec.execute("independent-parent-service", {
+            command: watchedCommand,
+            background: true,
+            timeoutSeconds: 60,
+          });
+          independent = commandSession(service, "independent service");
+          expect(readExecRequestOwners(independent)).toBeUndefined();
+        }
         let receipt: ReturnType<typeof completionReceipt> | undefined;
         if (mode === "consumed-active-revoked") {
           expect(subagentRuns.get(childRunId)?.execution.endedAt).toBeUndefined();
@@ -365,14 +387,23 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
             execution: { outcome: { status: "ok" } },
             completion: { resultText: "Completed child result" },
           });
+          await withinTest(waitForExecSession(runningCommand), signal);
+          await withinTest(
+            expectDefined(nativeCompletion, "native child completion"),
+            signal,
+          ).catch(reportNativeFailure);
+          await withinTest(options.settleRootWork(true), signal);
+          expect(runningCommand.exited).toBe(true);
+          expect(
+            isPidDefinitelyDead(expectDefined(runningCommand.pid, "completed child command pid")),
+          ).toBe(true);
         }
-        expect(runningCommand.exited).toBe(false);
+        expect(runningCommand.exited).toBe(mode !== "consumed-active-revoked");
         bound.admission.close();
         bound.parent.cleanup();
         expect(captureExecRequestCancellation(original).owners).toEqual(owners);
         const stop = createCustodyStop(bound, original);
         if (mode !== "retained-exact") {
-          // Retire the occurrence through prompt adoption, bypassed by this parent fixture.
           const admittedContext = await drainFormattedSystemEvents({
             cfg: bound.cfg,
             agentId: original.agentId,
@@ -388,7 +419,7 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
           expect(captureExecRequestCancellation(original).owners).toEqual([]);
           const historical = requireLastRespondCall(await stop(original.ownerConnId, true));
           expect(historical.slice(0, 2)).toEqual([true, { ok: true, aborted: false, runIds: [] }]);
-          expect(runningCommand.exited).toBe(false);
+          expect(runningCommand.exited).toBe(mode !== "consumed-active-revoked");
           const laterIdentity = {
             runId: "later-routed-human",
             sessionKey: parentSessionKey,
@@ -409,7 +440,7 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
           );
           const foreign = requireLastRespondCall(await stop("another-owner", false));
           expect(foreign.slice(0, 2)).toEqual([true, { ok: true, aborted: false, runIds: [] }]);
-          expect(runningCommand.exited).toBe(false);
+          expect(runningCommand.exited).toBe(mode !== "consumed-active-revoked");
         }
         if (mode === "consumed-active-revoked") {
           const source = new AbortController();
@@ -442,7 +473,6 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
             sessionOrigin: {
               target: {
                 ...originalTarget,
-                storePath: bound.storePath,
                 lifecycleRevision: "original-request-generation",
               },
               acceptsRequest: (identity) =>
@@ -475,54 +505,70 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
             assertCurrent: authority.assertCurrent,
             suppressTaskDelivery: true,
           });
-          await withinTest(
-            awaitGateBeforeSettlement(
-              cleanupEntered.promise,
-              activeStop,
-              "Native Stop returned before accepted command cleanup",
-            ),
+          await cleanupGate.waitForEntry(
+            activeStop,
+            "Native Stop returned before accepted command cleanup",
             signal,
           );
           expect(source.signal.aborted).toBe(true);
           expect(subagentRuns.get(childRunId)?.killIntent).toBeDefined();
-          releaseCleanup.resolve();
+          cleanupGate.release();
           const stopped = await withinTest(activeStop, signal);
-          expect(stopped).toMatchObject({
-            status: "error",
-            killed: 1,
-            error: expect.stringContaining("Requester revoked after native acceptance"),
-          });
-        } else if (mode === "consumed-generation-replaced") {
-          const prepare = nativeSession.prepareSubagentKillSession;
+          expect(stopped).toMatchObject({ status: "ok", killed: 1 });
+        } else if (replacedGeneration) {
           let replaced = false;
-          const preparation = vi
-            .spyOn(nativeSession, "prepareSubagentKillSession")
-            .mockImplementation(async (...args) => {
-              const session = await prepare(...args);
-              if (!replaced && args[1] === childSessionKey) {
-                try {
-                  await replaceSessionEntry(
-                    { storePath: bound.storePath, sessionKey: original.sessionKey },
-                    {
-                      sessionId: original.sessionId,
-                      lifecycleRevision: "replacement-request-generation",
-                      updatedAt: Date.now(),
-                    },
-                  );
-                  replaced = true;
-                } catch (error) {
-                  await session.release();
-                  throw error;
+          const replaceGeneration = async () => {
+            if (!replaced) {
+              await replaceSessionEntry(
+                { storePath: bound.storePath, sessionKey: original.sessionKey },
+                {
+                  sessionId: original.sessionId,
+                  lifecycleRevision: "replacement-request-generation",
+                  updatedAt: Date.now(),
+                },
+              );
+              replaced = true;
+            }
+          };
+          const prepareSnapshot = abortSnapshot.prepareChatAbortSessionSnapshot;
+          const resolveTarget = sessionAccessor.resolveSessionAbortTarget;
+          const preparations = [
+            vi
+              .spyOn(abortSnapshot, "prepareChatAbortSessionSnapshot")
+              .mockImplementation(async (...args) => {
+                const snapshot = await prepareSnapshot(...args);
+                if (args[0].key === original.sessionKey) {
+                  await replaceGeneration();
                 }
-              }
-              return session;
-            });
-          restorePreparation = () => preparation.mockRestore();
-          await expect(stop(original.ownerConnId, false)).rejects.toThrow(
-            /original session generation/,
-          );
+                return snapshot;
+              }),
+            vi
+              .spyOn(sessionAccessor, "resolveSessionAbortTarget")
+              .mockImplementation(async (...args) => {
+                const target = await resolveTarget(...args);
+                if (args[0].sessionKey === original.sessionKey) {
+                  await replaceGeneration();
+                }
+                return target;
+              }),
+          ];
+          restorePreparation = () => preparations.forEach((spy) => spy.mockRestore());
+          const stopped =
+            mode === "consumed-channel-generation-replaced"
+              ? tryFastAbortFromMessage({
+                  cfg: bound.cfg,
+                  ctx: buildTestCtx({
+                    CommandBody: "/stop",
+                    RawBody: "/stop",
+                    CommandAuthorized: true,
+                    ...telegramContext,
+                    AgentId: original.agentId,
+                  }),
+                })
+              : stop(original.ownerConnId, false);
+          await expect(stopped).rejects.toThrow(/original session generation/);
           expect(replaced).toBe(true);
-          expect(runningCommand.exited).toBe(false);
+          expect(runningCommand.exited).toBe(true);
           expect(owners.every((owner) => !owner.signal.aborted)).toBe(true);
         } else if (mode === "consumed-command-handler") {
           const entry = expectDefined(readSession(original.sessionKey), "original session");
@@ -546,7 +592,7 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
           );
           expect(stopped).toMatchObject({
             shouldContinue: false,
-            reply: { text: "⚙️ Agent was aborted." },
+            reply: { text: "⚙️ Nothing was running." },
           });
           expect(readSession(original.sessionKey)).toMatchObject({
             abortedLastRun: true,
@@ -566,7 +612,7 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
           });
           expect(stopped).toMatchObject({
             handled: true,
-            aborted: true,
+            aborted: false,
             stoppedSubagents: 0,
             failedSubagents: 0,
           });
@@ -574,9 +620,14 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
           const stopped = requireLastRespondCall(
             await stop(original.ownerConnId, mode === "retained-exact"),
           );
-          expect(stopped.slice(0, 2)).toEqual([true, { ok: true, aborted: true, runIds: [] }]);
+          expect(stopped.slice(0, 2)).toEqual([
+            true,
+            mode === "retained-exact"
+              ? { ok: true, aborted: true, runIds: [original.runId] }
+              : { ok: true, aborted: false, runIds: [] },
+          ]);
         }
-        if (mode !== "consumed-generation-replaced") {
+        if (!replacedGeneration) {
           expect(runningCommand).toMatchObject({ exited: true, exitReason: "manual-cancel" });
           expect(isPidDefinitelyDead(expectDefined(runningCommand.pid, "child command pid"))).toBe(
             true,
@@ -605,7 +656,7 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
         }
       });
       completeModel.resolve();
-      releaseCleanup.resolve();
+      cleanupGate.release();
       restorePreparation?.();
       stopLifecycle();
       stopObserving();

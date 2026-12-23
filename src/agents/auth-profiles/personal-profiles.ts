@@ -1,7 +1,6 @@
 import { readUserModelAuthProfile } from "../../state/user-model-accounts.js";
 import type { AuthProfileStore, UserModelAuthProfile } from "./types.js";
 
-/** Personal credentials enter only the selected turn's view, never the shared profile pool. */
 export function materializePersonalAuthProfile(
   store: AuthProfileStore,
   profileId: string,
@@ -13,7 +12,6 @@ export function materializePersonalAuthProfile(
   );
 }
 
-/** Merge an explicitly selected account already read through its canonical owner. */
 export function materializePreparedPersonalAuthProfile(
   store: AuthProfileStore,
   profileId: string,

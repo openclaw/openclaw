@@ -20,7 +20,9 @@ import type {
   GatewayServiceCommandConfig,
   GatewayServiceInstallArgs,
 } from "../../daemon/service-types.js";
+import { distroboxTestEnv, setHostUserRuntime } from "../../test-utils/container-host-fs.js";
 import { withEnvAsync } from "../../test-utils/env.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { runNodeDaemonInstall, runNodeDaemonLifecycle, runNodeDaemonStatus } from "./daemon.js";
 
 const TLS_FINGERPRINT = "ab".repeat(32);
@@ -82,6 +84,16 @@ vi.mock("../../daemon/node-service.js", async (importOriginal) => ({
 vi.mock("../../commands/daemon-install-runtime-warning.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../commands/daemon-install-runtime-warning.js")>()),
   emitNodeRuntimeWarning: mocks.emitNodeRuntimeWarning,
+}));
+vi.mock("node:fs", async (importOriginal) =>
+  (await import("../../test-utils/container-host-fs.js")).withHostUserRuntime(
+    await importOriginal<typeof import("node:fs")>(),
+  ),
+);
+vi.mock("../../daemon/systemd-user-transport.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../daemon/systemd-user-transport.js")>()),
+  resolveSystemdUserTransport: (await import("../../test-utils/container-host-fs.js"))
+    .selectTestTransport,
 }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -151,10 +163,7 @@ beforeEach(() => {
   pinSnapshotMock.mockReturnValue({ revision: "empty", stored: false });
 });
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 describe("runNodeDaemonInstall", () => {
   const originalArgv = process.argv;
@@ -188,6 +197,54 @@ describe("runNodeDaemonInstall", () => {
     mocks.isSystemdUserServiceAvailable.mockResolvedValue(true);
     mocks.resolveSystemdUserServiceAccount.mockReturnValue("pi");
     mocks.readSystemdUserLingerStatus.mockResolvedValue({ user: "pi", linger: "no" });
+  });
+
+  describe("inside a distrobox container", () => {
+    beforeEach(() => {
+      useLinuxPlatform();
+      setHostUserRuntime("shared");
+      for (const [key, value] of Object.entries(distroboxTestEnv)) {
+        vi.stubEnv(key, value);
+      }
+    });
+
+    afterEach(() => {
+      setHostUserRuntime("absent");
+    });
+
+    it("refuses a new node service before writing it", async () => {
+      await runNodeDaemonInstall({});
+
+      expect(mocks.runtime.error).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'Node install blocked: OpenClaw is running inside the distrobox container "dev-box"',
+        ),
+      );
+      expect(pinMigrationMock).not.toHaveBeenCalled();
+      expect(mocks.service.install).not.toHaveBeenCalled();
+    });
+
+    it("names the container refusal in JSON output", async () => {
+      await runNodeDaemonInstall({ json: true });
+
+      expectJson({ ok: false, result: "container-shares-host-manager" });
+      expect(mocks.runtime.exit).toHaveBeenCalledWith(1);
+      expect(mocks.service.install).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["a wrapper starts it", { OPENCLAW_WRAPPER: "/home/test/.local/bin/openclaw-dev-box" }, null],
+      ["the service already exists", {}, { programArguments: ["/opt/node", "node", "run"] }],
+    ])("installs when %s", async (_case, env, existing) => {
+      for (const [key, value] of Object.entries(env)) {
+        vi.stubEnv(key, value);
+      }
+      mocks.service.readCommand.mockResolvedValue(existing);
+
+      await runNodeDaemonInstall({ force: true });
+
+      expect(installedCommand().length).toBeGreaterThan(0);
+    });
   });
 
   it.each([

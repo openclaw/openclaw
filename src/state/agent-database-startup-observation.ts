@@ -8,38 +8,41 @@ import {
   assertAgentDatabaseAdmitted,
   readAgentDatabaseAdmissionRefusal,
 } from "./agent-database-admission.js";
-import type { AgentDatabasePreparation } from "./agent-database-preparation-context.js";
+import type {
+  AgentDatabasePreparation,
+  AgentInputRecoveryAdmission,
+} from "./agent-database-preparation-context.js";
 import type { PendingAgentDatabaseRecovery } from "./agent-database-startup.types.js";
 
-/** Observe the startup owner's current work without exposing its lifecycle or write borrow. */
 export function createAgentDatabaseStartupObservation(
   pendingAgents: ReadonlyMap<string, PendingAgentDatabaseRecovery>,
   lifetime: AbortSignal,
-  observePreparedIntegrity?: AgentDatabasePreparation["observePreparedIntegrity"],
 ): AgentDatabasePreparation {
-  const inputs = new Map<
-    string,
-    { sessions: ReadonlyMap<string, Promise<void>>; completion: Promise<void> }
-  >();
+  const inputs = new Map<string, AgentInputRecoveryAdmission>();
+  const retireWhenComplete = (key: string, recovery: AgentInputRecoveryAdmission) => {
+    const retire = async () => {
+      const deferred = recovery.deferred;
+      if (deferred?.pending?.size) {
+        await Promise.allSettled(deferred.pending);
+      }
+      if (!deferred?.size && !deferred?.pending?.size && inputs.get(key) === recovery) {
+        inputs.delete(key);
+      }
+    };
+    void recovery.completion.then(retire, retire);
+  };
   return {
-    observePreparedIntegrity,
     get hasPendingAgents() {
       return pendingAgents.size > 0 || inputs.size > 0;
     },
     registerInputRecovery(agentId, recovery) {
       const key = normalizeAgentId(agentId);
       inputs.set(key, recovery);
-      const retire = () => {
-        if (inputs.get(key) === recovery) {
-          inputs.delete(key);
-        }
-      };
-      void recovery.completion.then(retire, retire);
+      retireWhenComplete(key, recovery);
     },
     isAgentInputRecoveryPending(agentId) {
       return inputs.has(normalizeAgentId(agentId));
     },
-    /** Join only the current agent preparation, without holding channel startup or healthy agents. */
     waitForAgentPreparation(agentId, options = {}) {
       const key = normalizeAgentId(agentId);
       const pending = pendingAgents.get(key);
@@ -49,16 +52,26 @@ export function createAgentDatabaseStartupObservation(
       const signal = options.signal ? AbortSignal.any([lifetime, options.signal]) : lifetime;
       const waitForInputs = () => {
         const recovery = options.forInput ? inputs.get(key) : undefined;
-        const selected = options.sessionKey
-          ? recovery?.sessions.get(normalizeSessionKeyPreservingOpaquePeerIds(options.sessionKey))
-          : recovery?.completion;
+        const sessionKey = options.sessionKey
+          ? normalizeSessionKeyPreservingOpaquePeerIds(options.sessionKey)
+          : undefined;
+        const selected = sessionKey ? recovery?.sessions.get(sessionKey) : recovery?.completion;
+        if (selected && sessionKey && !signal.aborted) {
+          recovery?.prioritize?.(sessionKey);
+        }
         return selected && recovery
           ? racePromiseWithAbortSignal(
               selected === recovery.completion
                 ? selected
                 : Promise.race([selected, recovery.completion]),
               signal,
-            )
+            ).then(async () => {
+              const resume = sessionKey ? recovery.deferred?.get(sessionKey) : undefined;
+              if (resume) {
+                const replay = resume().then(() => retireWhenComplete(key, recovery));
+                await racePromiseWithAbortSignal(replay, signal);
+              }
+            })
           : undefined;
       };
       if (!pending || readAgentDatabaseAdmissionRefusal(agentId, options) !== pending.refusal) {
@@ -69,7 +82,6 @@ export function createAgentDatabaseStartupObservation(
           options.forWrite === false && !options.forInput ? pending.readReady : pending.completion;
         return readiness && racePromiseWithAbortSignal(readiness, signal).then(waitForInputs);
       }
-      // Bound the caller's wait without cancelling the Gateway's preparation or native authority.
       return raceWithTimeout(
         pending.completion,
         1_000,

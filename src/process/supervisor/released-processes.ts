@@ -1,14 +1,18 @@
 import { readProcessIdentity, isSupported } from "@openclaw/proc-safe/identity";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
+import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
 import { isPidDefinitelyDead, isPidDefinitelyDeadAsync } from "../../shared/pid-alive.js";
 import { sleep } from "../../utils/sleep.js";
 import { readCommandProcessStartTime } from "../command-process-identity.js";
 import { GRACEFUL_CANCEL_TIMEOUT_MS } from "./cancellation-policy.js";
 import type { ReleasedProcess } from "./types.js";
 
+export const loadSupervisorLogRuntime = createLazyRuntimeModule(
+  () => import("./supervisor-log.runtime.js"),
+);
+
 const REAP_INTERVAL_MS = 5_000;
 
-/** A process a command left running, pinned to its start time so a reused PID is never signalled. */
 type AdoptedProcess = ReleasedProcess & {
   scopeKey: string;
   startTime?: number | Promise<number | undefined>;
@@ -40,7 +44,6 @@ function startTimeOf(pid: number): number | undefined | Promise<number | undefin
   }
 }
 
-/** Undefined means inspection could not prove either the recorded process or its exit. */
 async function isSameLiveProcess(
   entry: Pick<AdoptedProcess, "pid" | "startTime">,
 ): Promise<boolean | undefined> {
@@ -81,7 +84,6 @@ function reap(): Promise<void> {
   }));
 }
 
-/** Stopping is confirmed only by observing that the recorded process identity is gone. */
 export type StopOutcome = { status: "stopped" } | { status: "uncertain"; reason: string };
 
 const KILL_CONFIRM_TIMEOUT_MS = 2_000;
@@ -94,9 +96,7 @@ async function waitForExit(entry: Pick<AdoptedProcess, "pid" | "startTime">, tim
   return (await isSameLiveProcess(entry)) === false;
 }
 
-/** SIGTERM, then SIGKILL after the cancel grace; each signal re-checks process identity. */
 async function terminate(entry: Pick<AdoptedProcess, "pid" | "startTime">): Promise<StopOutcome> {
-  // "sent", "gone", or the reason the signal failed.
   const signal = async (
     name: NodeJS.Signals,
   ): Promise<{ result: "sent" | "gone" } | { failed: string }> => {
@@ -143,22 +143,12 @@ function stopEntry(entry: AdoptedProcess): Promise<StopOutcome> {
     if (outcome.status === "stopped") {
       settle(entry);
     } else {
-      // Keep the record: the process may still run. A later stop can retry.
       entry.stopping = undefined;
     }
     return outcome;
   }));
 }
 
-/** Stop a process that cannot be adopted (over the cap) by its observed identity. */
-export async function killReleasedProcess(survivor: ReleasedProcess): Promise<StopOutcome> {
-  return await terminate({ pid: survivor.pid, startTime: startTimeOf(survivor.pid) });
-}
-
-/**
- * Take custody of a handed-off process: it is reaped when it exits and stopped on
- * request, session reset, or host stop. Undefined when it already exited.
- */
 export function adoptReleasedProcess(
   scopeKey: string,
   survivor: ReleasedProcess,
@@ -168,8 +158,6 @@ export function adoptReleasedProcess(
   if (startTime === undefined && isPidDefinitelyDead(survivor.pid)) {
     return undefined;
   }
-  // Publish custody before Linux birth I/O settles; shutdown and Stop join the same capture.
-  // An already-exited Linux survivor may remain visible until the next reap confirms it.
   const entry: AdoptedProcess = Object.assign({}, survivor, { scopeKey, startTime, onExit });
   state.adopted.add(entry);
   state.reaper ??= setInterval(() => {
@@ -179,7 +167,6 @@ export function adoptReleasedProcess(
   return { stop: () => stopEntry(entry) };
 }
 
-/** A one-shot run ends: its processes keep running without OpenClaw. */
 export async function forgetReleasedProcesses(scopeKey: string): Promise<ReleasedProcess[]> {
   const handedOff: ReleasedProcess[] = [];
   for (const entry of state.adopted) {
@@ -201,7 +188,6 @@ export async function forgetReleasedProcesses(scopeKey: string): Promise<Release
   return handedOff;
 }
 
-/** Host stop: stop every adopted process and report those whose exit could not be confirmed. */
 export async function stopReleasedProcesses(): Promise<void> {
   const entries = [...state.adopted];
   const outcomes = await Promise.all(entries.map(stopEntry));
@@ -210,8 +196,7 @@ export async function stopReleasedProcesses(): Promise<void> {
     return outcome.status === "uncertain" ? [`pid ${entry.pid} (${outcome.reason})`] : [];
   });
   if (unconfirmed.length > 0) {
-    // The records stay; a later stop retries them.
-    const { warnProcessSupervisorFailure } = await import("./supervisor-log.runtime.js");
+    const { warnProcessSupervisorFailure } = await loadSupervisorLogRuntime();
     warnProcessSupervisorFailure(
       `Could not confirm that these processes stopped: ${unconfirmed.join(", ")}`,
     );

@@ -20,7 +20,6 @@ import { waitForGatewayDispatch } from "../server-in-process-dispatch.js";
 import { disconnectGatewayClient, startGatewayWithClient } from "../test-helpers.e2e.js";
 import { buildMockOpenAiResponsesProvider } from "../test-openai-responses-model.js";
 
-// Optional maintenance owns unrelated roots while this manual-RPC fixture stays open.
 vi.mock("../server-idle-task.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../server-idle-task.js")>()),
   scheduleGatewayIdleTask: () => ({ stop: vi.fn() }),
@@ -194,7 +193,6 @@ it.for(["reset", "complete"] as const)(
                 ? item.content
                 : (item.content?.map((part) => part.text).join("\n") ?? ""),
             );
-          // Completion messages quote child tasks; route by the admitted assignment.
           const assignment = userTexts.findLast((text) => text.includes("[Subagent Task]"));
           const task = assignment?.split("[Subagent Task]").at(-1);
           const marked = task
@@ -315,7 +313,6 @@ it.for(["reset", "complete"] as const)(
           tools: {
             profile: "full",
             codeMode: false,
-            // The scripted lifecycle proof also asserts direct publication tools after resume.
             toolSearch: false,
             allow: [
               "sessions_spawn",
@@ -337,7 +334,6 @@ it.for(["reset", "complete"] as const)(
             yielded?: boolean;
             message?: Record<string, unknown>;
           };
-          // Yield and queued admission also emit finals; wait for the resumed reply.
           if (
             requester &&
             payload.sessionKey === requester.childSessionKey &&
@@ -367,7 +363,6 @@ it.for(["reset", "complete"] as const)(
         idempotencyKey: randomUUID(),
       });
       expect(started.status).toBe("started");
-      // Bind waits to the test signal so a stall still reaches the Gateway cleanup below.
       await withinTest(rootFinished.promise, signal);
       await withinTest(requesterYielded.promise, signal);
       const waitResult = await withinTest(requesterWaitFinished.promise, signal);
@@ -391,7 +386,6 @@ it.for(["reset", "complete"] as const)(
         expect(fixtureErrors).toEqual([]);
         return;
       }
-      // A confirmed kill retires its row, so retain the last published terminal facts.
       const lastPublished = new Map<string, SubagentRunRecord>();
       const recordPublished = () => {
         for (const receipt of [requester, child]) {
@@ -412,8 +406,6 @@ it.for(["reset", "complete"] as const)(
       expect(reset.state).toBe("final");
       const closed = await withinTest(nestedClosed.promise, signal);
       await withinTest(settleSubagentRegistryPersistenceWork(), signal);
-      // The reported continuation arrived 127 ms after acknowledgement on 2026-09-10.
-      // This window observes absence after synchronization with real cancellation.
       await delay(1_000);
       expect(fixtureErrors, "provider fixture failures").toEqual([]);
       expect(unexpectedInference, "requester must not reach inference after reset").toBe(0);

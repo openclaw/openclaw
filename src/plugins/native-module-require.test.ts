@@ -7,6 +7,7 @@ import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { spawnNodeEvalSync } from "../test-utils/node-process.js";
 import {
+  clearNativeRepositorySourceModulesForTest,
   isJavaScriptModulePath,
   resolvePluginLoaderTryNative,
   tryNativeRequireJavaScriptModule,
@@ -108,6 +109,46 @@ console.log("external capture retained; compiled entry untouched");
   );
 });
 
+it.skipIf(process.platform === "win32")(
+  "keeps Node file URL identities distinct and refuses an ambiguous Bun hook target",
+  async () => {
+    await expectProbe(
+      (ownerUrl, dir) => `const plainPath = path.join(${JSON.stringify(dir)}, "a.mjs");
+const literalPath = plainPath + "?b.mjs";
+fs.writeFileSync(plainPath, "export const value = 1;");
+fs.writeFileSync(literalPath, "export const value = 2;");
+const plain = pathToFileURL(plainPath);
+plain.search = "?b.mjs?x";
+const literal = pathToFileURL(literalPath);
+literal.search = "?x";
+assert.equal((await import(plain.href)).value, 1);
+assert.equal((await import(literal.href)).value, 2);
+
+let resolve;
+globalThis.Bun = {
+  main: "entry.mjs",
+  plugin({ setup }) {
+    setup({ onResolve(_options, callback) { resolve = callback; } });
+  },
+};
+const { registerCapturedPluginModuleResolver } = await import(${JSON.stringify(ownerUrl)});
+const dispose = registerCapturedPluginModuleResolver({
+  prepare: (request) => request === "plain" ? plain.href : literal.href,
+  resolve() {},
+});
+assert.deepEqual(resolve({ path: "plain", importer: "" }), {
+  path: plainPath + plain.search, namespace: "file",
+});
+assert.throws(() => resolve({ path: "literal", importer: "" }), /Bun cannot resolve plugin module URL/);
+dispose();
+console.log("distinct on Node; ambiguous Bun redirect refused");
+`,
+      "distinct on Node; ambiguous Bun redirect refused",
+      { node: true },
+    );
+  },
+);
+
 it("uses source-transform fallback only when native TLA loading needs it", () => {
   const modulePath = writeFile(
     tempDirs.make("openclaw-native-require-"),
@@ -123,6 +164,29 @@ it("uses source-transform fallback only when native TLA loading needs it", () =>
   }
 });
 
+it("evicts native repository sources between test files but keeps dependencies", () => {
+  const root = tempDirs.make("openclaw-native-require-");
+  const source = writeFile(root, "state.cjs", "module.exports = { generation: {} };\n");
+  fs.mkdirSync(path.join(root, "node_modules"));
+  const dependency = writeFile(
+    path.join(root, "node_modules"),
+    "dependency.cjs",
+    "module.exports = { instance: {} };\n",
+  );
+  const load = (modulePath: string) => {
+    const result = tryNativeRequireJavaScriptModule(modulePath);
+    expect(result.ok).toBe(true);
+    return result.ok ? result.moduleExport : undefined;
+  };
+  const retiredSource = load(source);
+  const retainedDependency = load(dependency);
+
+  clearNativeRepositorySourceModulesForTest(root);
+
+  expect(load(source)).not.toBe(retiredSource);
+  expect(load(dependency)).toBe(retainedDependency);
+});
+
 it("declines an in-flight ESM require race for source-transform fallback", () => {
   const modulePath = writeFile(
     tempDirs.make("openclaw-native-require-"),
@@ -133,7 +197,6 @@ it("declines an in-flight ESM require race for source-transform fallback", () =>
 });
 
 it("keeps native paths, file URLs, and source SDK aliases on the process module graph", async () => {
-  // tsx's CommonJS hook accepts file URLs and masks Node's native contract.
   await expectProbe(
     (
       ownerUrl,
@@ -178,9 +241,7 @@ console.log("native contracts passed");
   );
 });
 
-// Exercise Node's ESM hooks even when the parent suite runs under Bun.
 it("retains terminal ESM failures across eviction and alias changes until a new path loads", async () => {
-  // tsx changes named-import linking, so this contract needs an unhooked Node process.
   await expectProbe(
     (
       ownerUrl,

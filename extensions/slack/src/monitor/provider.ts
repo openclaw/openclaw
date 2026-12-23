@@ -96,8 +96,6 @@ function resolveSlackRuntimeIdentity(params: {
   botUserId?: unknown;
   botId?: unknown;
 }): SlackRuntimeIdentity | undefined {
-  // User identity has no bot_id; its human id is both the mention target and self-send dedupe
-  // source. Bot identity stays bot_id-gated so token mismatches fail closed.
   const botUserId = normalizeOptionalString(params.botUserId);
   const botId = normalizeOptionalString(params.botId);
   if (!botUserId || (params.identity === "bot" && !botId)) {
@@ -240,7 +238,6 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
 
   const slackCfg = account.config;
   const slashCommand = resolveSlackSlashCommandConfig(opts.slashCommand ?? slackCfg.slashCommand);
-  const mediaMaxBytes = (opts.mediaMaxMb ?? slackCfg.mediaMaxMb ?? 20) * 1024 * 1024;
   const slackDispatchers = resolveSlackMonitorDispatchers(slackMode);
   const clientOptions = resolveSlackWebClientOptions({}, slackDispatchers.webApi);
   const durableIngress = createSlackDurableIngress({
@@ -298,9 +295,6 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
         identity.apiAppId &&
         current.installationIdentity.kind !== "degraded"
       ) {
-        // HTTP accounts have no app token and auth.test omits app_id for bot tokens,
-        // so the first signed event is the earliest trusted source. Recorded once;
-        // later mismatches are dropped by shouldDropMismatchedSlackEvent, never re-learned.
         applySlackInstallationIdentity(current, {
           ...current.installationIdentity,
           apiAppId: identity.apiAppId,
@@ -439,12 +433,9 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
     installationIdentity,
     ...resolveSlackMonitorPolicy(cfg, account.accountId, runtime),
     slashCommand,
-    mediaMaxBytes,
   });
   monitorContextRef.current = ctx;
 
-  // Slack's socket-mode client keeps ping/pong health private and closes on
-  // missed pongs. App events are useful status activity, but not transport proof.
   const trackEvent = opts.setStatus
     ? () => {
         opts.setStatus!({ lastEventAt: Date.now(), lastInboundAt: Date.now() });
@@ -616,7 +607,7 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
 
   const stopOnAbort = () => {
     if (opts.abortSignal?.aborted && slackMode === "socket") {
-      void gracefulStopSlackApp(app, socketClient);
+      void gracefulStopSlackApp(app);
     }
   };
   opts.abortSignal?.addEventListener("abort", stopOnAbort, { once: true });
@@ -625,6 +616,7 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
     installationIdentity.kind,
     installationIdentity.kind === "workspace" ? installationIdentity.teamId : undefined,
   );
+  ctx.isInstallationCurrent = installationState.isCurrent;
 
   try {
     await installSlackRuntimeForIdentity(installationIdentity);
@@ -700,7 +692,7 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
               ),
             );
           }
-          await gracefulStopSlackApp(app, socketClient);
+          await gracefulStopSlackApp(app);
         } catch (err) {
           trackSlackAuthFailure(
             err,
@@ -737,7 +729,6 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
       runtime.log?.(
         `slack relay mode connecting to ${relayConfig.url} gateway_id:${relayConfig.gatewayId}`,
       );
-      // Keep relay identity on the account default so claimed events retain it after restart.
       durableIngress.attachRelayDispatch(async (message, turnAdoptionLifecycle) => {
         await handleSlackMessage(relaySource.requireSlackMessageEvent(message), {
           source: "message",
@@ -771,9 +762,7 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
     unregisterSocketModeConnectionDiagnostics();
     unregisterHttpHandler?.();
     await durableIngress.stop();
-    await gracefulStopSlackApp(app, socketClient);
+    await gracefulStopSlackApp(app);
     await slackDispatchers.close();
   }
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

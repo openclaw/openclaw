@@ -1,11 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, vi } from "vitest";
-// Real shared-state worker proof: bounded sections, restart recovery and one-transaction rollback.
 import {
   formatIrohEndpointKey,
   signStatement,
+  type MailboxMessage,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { withEngineStoreAdmission } from "../../infra/database-engine/admission-scope.js";
 import { sqliteWorkerOwnerProbe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { stateTest } from "../../plugin-state/plugin-state-fixtures.test-support.js";
@@ -18,6 +19,7 @@ import { readStoredClaw, writeStoredClaw } from "./claw-store.js";
 import { fullClaw } from "./claw-store.test-support.js";
 import { stageGatewayKey } from "./gateway-key.js";
 import { applyMailboxMessage } from "./mailbox-reader.js";
+import { memberAddition } from "./member-addition.test-support.js";
 import { linkedClaw, ownerInvite, redemptionMail, serviceFor } from "./openclaw-id.test-support.js";
 import { ed25519PublicKeyHex, loadOrCreateEndpointKey } from "./tunnel-child/keyfile.js";
 import * as tunnelRuntime from "./tunnel-runtime.js";
@@ -42,7 +44,6 @@ it("rolls every section back when a later section fails inside the real writer t
   const record = fullClaw();
   await writeStoredClaw(record);
   const { db } = openOpenClawStateDatabase();
-  // Synthetic schema fault rejects a later INSERT, after current and owner-devices were replaced.
   withEngineStoreAdmission(() =>
     db.exec(`
     CREATE TRIGGER refuse_claw_members BEFORE INSERT ON plugin_state_entries
@@ -62,12 +63,177 @@ it("rolls every section back when a later section fails inside the real writer t
   expect(await readStoredClaw()).toMatchObject(record);
 });
 
+it("restores browser notices and cancellation receipts without changing membership or profiles", async ({
+  state,
+}) => {
+  state.applyEnv();
+  const store = { read: readStoredClaw, write: writeStoredClaw };
+  const claw = await linkedClaw(store);
+  const peer = formatIrohEndpointKey(new Uint8Array(32).fill(42));
+  expect(
+    await claw.authority.submit(
+      await claw.sign(memberAddition("member", "viewer", [peer], null)),
+      "tunnel",
+    ),
+  ).toMatchObject({ ok: true });
+  const before = structuredClone(claw.authority.current()!.authority);
+  const now = Math.floor(Date.now() / 1000);
+  const message: MailboxMessage = {
+    message_id: "browser-mail",
+    claw_id: claw.clawId,
+    to: "gateway",
+    from: {
+      account_id: "member",
+      display_name: "Untrusted",
+      email: null,
+      device_fp: null,
+      reported_by: "openclaw-id",
+    },
+    received_at: now,
+    expires_at: now + 86400,
+    location_hint: "x".repeat(400),
+    payload: {
+      kind: "member_browser_request",
+      request_id: "a".repeat(32),
+      action: "request",
+      member_account_id: "member",
+      label: "Browser",
+      expires_at: now + 1800,
+    },
+  };
+  const profiles = await claw.authority.memberProfiles(["member"]);
+  expect(await claw.authority.memberBrowserRequest(message)).toMatchObject({
+    ok: true,
+    events: [],
+  });
+  await closeOpenClawStateDatabaseAsync();
+  const reopened = createOpenClawIdAuthority(store);
+  await reopened.load();
+  expect(reopened.current()?.authority).toEqual(before);
+  expect(reopened.current()?.member_browser_requests?.member?.notice).toMatchObject({
+    requestId: "a".repeat(32),
+    location: "x".repeat(256),
+  });
+  expect(await reopened.memberProfiles(["member"])).toEqual(profiles);
+  if (message.payload.kind !== "member_browser_request") {
+    throw new Error("fixture");
+  }
+  message.payload.action = "cancel";
+  expect(await reopened.memberBrowserRequest(message)).toMatchObject({ ok: true });
+  for (const char of ["b", "c", "d", "e"]) {
+    message.payload.request_id = char.repeat(32);
+    expect(await reopened.memberBrowserRequest(message)).toMatchObject({ ok: true });
+  }
+  await closeOpenClawStateDatabaseAsync();
+  const canceled = createOpenClawIdAuthority(store);
+  message.payload.action = "request";
+  message.payload.request_id = "a".repeat(32);
+  expect(await canceled.memberBrowserRequest(message)).toMatchObject({
+    ok: false,
+    code: "replayed",
+  });
+  expect(canceled.current()?.member_browser_requests?.member?.notice).toBeNull();
+  expect(canceled.current()?.member_browser_requests?.member?.terminal).toHaveLength(3);
+  expect(canceled.current()?.member_browser_requests?.member?.blockedUntil).toBe(
+    message.payload.expires_at,
+  );
+  message.payload.request_id = "b".repeat(32);
+  expect(await canceled.memberBrowserRequest(message)).toMatchObject({
+    ok: false,
+    code: "replayed",
+  });
+  message.payload.request_id = "e".repeat(32);
+  expect(await canceled.memberBrowserRequest(message)).toMatchObject({
+    ok: false,
+    code: "rate_limited",
+  });
+  expect(canceled.current()?.authority).toEqual(before);
+});
+
+it("opens pre-notice v2 rows and adds browser requests without changing schema or other values", async ({
+  state,
+}) => {
+  state.applyEnv();
+  const { member_browser_requests: requests, ...record } = fullClaw("Example");
+  record.authority!.members = Object.fromEntries(
+    Object.entries(record.authority!.members).slice(0, 2),
+  );
+  record.authority!.owner_devices = Object.fromEntries(
+    Object.entries(record.authority!.owner_devices).slice(0, 2),
+  );
+  record.authority!.invites = {};
+  record.invite_reports = {};
+  record.member_approved_at = Object.fromEntries(
+    Object.entries(record.member_approved_at!).slice(0, 2),
+  );
+  record.token_bindings = record.token_bindings!.slice(0, 2);
+  const { authority, invite_reports, member_approved_at, token_bindings, ...core } = record;
+  const { owner_devices, members, invites, ...anchor } = authority!;
+  const priorRows = {
+    current: { ...core, v: 2, authority: anchor },
+    "owner-devices": owner_devices,
+    members,
+    invites,
+    "invite-reports": invite_reports,
+    "member-approvals": member_approved_at,
+    "token-bindings": { v: 1, bindings: token_bindings },
+  };
+  const store = createCorePluginStateKeyedStore<unknown>({
+    ownerId: "core:openclaw-id",
+    namespace: "claw",
+    retention: "retained",
+  });
+  for (const [key, value] of Object.entries(priorRows)) {
+    await store.register(key, value);
+  }
+  const unrelated = createCorePluginStateKeyedStore<unknown>({
+    ownerId: "core:openclaw-id",
+    namespace: "upgrade-sentinel",
+    retention: "retained",
+  });
+  await unrelated.register("untouched", { value: "preserve me" });
+  const inspect = () =>
+    withEngineStoreAdmission(() => {
+      const { db } = openOpenClawStateDatabase();
+      return {
+        schema: db.prepare("SELECT type, name, sql FROM sqlite_schema ORDER BY type, name").all(),
+        version: db.prepare("PRAGMA user_version").get(),
+        unrelated: db
+          .prepare("SELECT * FROM plugin_state_entries WHERE namespace = 'upgrade-sentinel'")
+          .all(),
+      };
+    });
+  const before = inspect();
+  await closeOpenClawStateDatabaseAsync();
+  const loaded = await readStoredClaw();
+  expect(loaded).toEqual(record);
+  expect(inspect()).toEqual(before);
+  const [accountId, request] = Object.entries(requests!)[0]!;
+  await writeStoredClaw({ ...loaded!, member_browser_requests: { [accountId]: request } });
+  await closeOpenClawStateDatabaseAsync();
+  expect(await readStoredClaw()).toEqual({
+    ...record,
+    member_browser_requests: { [accountId]: request },
+  });
+  expect(inspect()).toEqual(before);
+  const rows = new Map((await store.entries()).map(({ key, value }) => [key, value]));
+  for (const [key, value] of Object.entries(priorRows)) {
+    expect(rows.get(key)).toEqual(value);
+  }
+  expect(rows.get("member-browser-requests:0")).toEqual({ [accountId]: request });
+});
+
 it("moves prior rows without losing bindings and refuses an incomplete partitioned record", async ({
   state,
 }) => {
   state.applyEnv();
-  // A small monolithic predecessor fits the old value cap and represents an existing installation.
-  const record = { ...fullClaw(), authority: null, invite_reports: {}, token_bindings: [] };
+  const record = {
+    ...fullClaw(),
+    authority: null,
+    invite_reports: {},
+    member_browser_requests: {},
+    token_bindings: [],
+  };
   const store = createCorePluginStateKeyedStore<unknown>({
     ownerId: "core:openclaw-id",
     namespace: "claw",
@@ -85,23 +251,81 @@ it("moves prior rows without losing bindings and refuses an incomplete partition
   await expect(readStoredClaw()).rejects.toThrow("missing token-bindings");
 });
 
+it("unlinks a claw stored before unlinking existed and keeps its pending unlink across reopen", async ({
+  state,
+}) => {
+  state.applyEnv();
+  const claw = await linkedClaw();
+  const { authority, invite_reports, member_approved_at, token_bindings, ...core } =
+    claw.authority.current()!;
+  const { owner_devices, members, invites, ...anchor } = authority!;
+  const { registration_unsent: _unsent, ...discovery } = core.discovery;
+  core.discovery = discovery;
+  const priorRows = {
+    current: { ...core, v: 2, authority: anchor },
+    "owner-devices": owner_devices,
+    members,
+    invites,
+    "invite-reports": invite_reports ?? {},
+    "member-approvals": member_approved_at ?? {},
+    "token-bindings": { v: 1, bindings: token_bindings ?? [] },
+  };
+  expect(JSON.stringify(priorRows)).not.toMatch(/pending_unlinks|registration_unsent/);
+  const store = createCorePluginStateKeyedStore<unknown>({
+    ownerId: "core:openclaw-id",
+    namespace: "claw",
+    retention: "retained",
+  });
+  for (const [key, value] of Object.entries(priorRows)) {
+    await store.register(key, value);
+  }
+  await closeOpenClawStateDatabaseAsync();
+  const upgraded = createOpenClawIdAuthority();
+  await upgraded.load();
+  const config = { enabled: true, discoveryUrl: "https://discovery.example.test" };
+  const { service } = serviceFor(upgraded, config, claw.stateDir);
+  let up = false;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+    if (!up) {
+      throw new TypeError("fetch failed");
+    }
+    return Response.json({ claw_id: claw.clawId, hostname: "h", unlinked_at: 1 });
+  });
+  try {
+    expect(await service.unlink.preview("local_operator")).toMatchObject({
+      claw_id: claw.clawId,
+      ownerDevices: 1,
+    });
+    expect(await service.unlink.run("local_operator", claw.clawId)).toMatchObject({
+      ok: true,
+      discovery: "pending",
+    });
+  } finally {
+    await service.stop();
+  }
+  await closeOpenClawStateDatabaseAsync();
+  const reopened = await readStoredClaw();
+  expect(reopened).toMatchObject({ authority: null, binding: null, hostname: null });
+  expect(reopened?.pending_unlinks).toEqual([
+    expect.objectContaining({ hostname: claw.authority.current()!.hostname }),
+  ]);
+  up = true;
+  const restarted = serviceFor(createOpenClawIdAuthority(), config, claw.stateDir);
+  await restarted.service.reconcileRuntimePolicy();
+  await vi.waitFor(async () => expect((await readStoredClaw())?.pending_unlinks).toBeUndefined());
+  await restarted.service.stop();
+});
+
 it("settles a durably committed removal after its write acknowledgement is lost", async ({
   state,
 }) => {
   state.applyEnv();
   const claw = await linkedClaw({ read: readStoredClaw, write: writeStoredClaw });
   const { service, effects } = serviceFor(claw.authority);
-  // Use a distinct member peer, not the owner's endpoint, so admission checks test removal.
   const memberKey = formatIrohEndpointKey(new Uint8Array(32).fill(42));
   expect(
     await claw.authority.submit(
-      await claw.sign({
-        op: "add",
-        account_id: "member",
-        role: "operator",
-        peer_keys: [memberKey],
-        invite_id: null,
-      }),
+      await claw.sign(memberAddition("member", "operator", [memberKey], null)),
       "tunnel",
     ),
   ).toMatchObject({ ok: true });
@@ -154,13 +378,7 @@ it("restores approved invite replays after reopening and keeps pre-upgrade consu
     ).toMatchObject([{ ok: true, status: "pending" }]);
     expect(
       await claw.authority.submit(
-        await claw.sign({
-          op: "add",
-          account_id: accountId,
-          role: "operator",
-          peer_keys: [mail.peerKey],
-          invite_id: invite.inviteId,
-        }),
+        await claw.sign(memberAddition(accountId, "operator", [mail.peerKey], invite.inviteId)),
         "tunnel",
       ),
     ).toMatchObject({ ok: true });
@@ -168,7 +386,6 @@ it("restores approved invite replays after reopening and keeps pre-upgrade consu
   };
   const current = await approve("bob@example.test", "acct-bob");
   const legacy = await approve("carol@example.test", "acct-carol");
-  // A consumed invite stored before approval identities were retained has no approved field.
   const stored = (await readStoredClaw())!;
   const { approved: _dropped, ...legacyInvite } = stored.authority!.invites[legacy.inviteId]!;
   await writeStoredClaw({
@@ -213,7 +430,6 @@ for (const end of ["disable", "stop"] as const) {
     const endpointFile = path.join(directory, "endpoint.key");
     const { key: endpoint } = await loadOrCreateEndpointKey(endpointFile);
     const record = (await readStoredClaw())!;
-    // Bootstrap a signed fixture whose two active key files match its binding.
     await writeStoredClaw({
       ...record,
       binding: await signStatement(
@@ -258,32 +474,30 @@ for (const end of ["disable", "stop"] as const) {
       verified ||= valid;
       return valid;
     });
-    const entered = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
+    const gate = createEnteredGate();
     const dispatch = sqliteWorkerOwnerProbe.command(stateWriter, async (command, args, scope) => {
       if (command.type === "pluginState.replace") {
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
       }
       return scope.execute(command, args);
     });
     const pending = service.rebind("commit", "local_operator", { binding });
     try {
-      await entered.promise;
+      await gate.entered;
       expect(verified).toBe(true);
       if (end === "stop") {
         await service.stop();
       } else {
         config.enabled = false;
       }
-      release.resolve();
+      gate.release();
       const result = await pending;
       expect(await readStoredClaw()).toEqual(before);
       expect(authority.current()).toEqual(before);
       expect(activeKeys()).toEqual(beforeKeys);
       expect(result).toMatchObject({ ok: false, code: "rebind_cancelled" });
     } finally {
-      release.resolve();
+      gate.release();
       await pending.catch(() => {});
       dispatch.mockRestore();
       await service.stop();

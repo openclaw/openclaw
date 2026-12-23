@@ -1,4 +1,5 @@
 import { asSafeIntegerInRange } from "@openclaw/normalization-core/number-coercion";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
 import type {
   ChatInputReceipts,
@@ -8,12 +9,7 @@ import type {
   ChatHistoryResetResult,
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { GatewaySessionRow, GatewaySessionsDefaults } from "../../api/types.ts";
-import { t } from "../../i18n/index.ts";
 import type { ChatMetadataResult } from "../../lib/chat/chat-metadata-cache.ts";
-import {
-  nativeHistoryMessageSourceIdentity,
-  oldestNativeHistoryMessage,
-} from "../../lib/chat/history-message-identity.ts";
 import {
   isUiSelectedGlobalSessionKey,
   resolveUiSelectedSessionAgentId,
@@ -50,14 +46,15 @@ export type ChatHistoryResult = {
   thinkingLevel?: string;
   verboseLevel?: string;
   defaults?: GatewaySessionsDefaults;
-  sessionInfo?: GatewaySessionRow;
+  sessionInfo?: GatewaySessionRow & { silentReplyRunId?: string };
   sessionInfoSnapshotAt?: number;
   metadata?: Partial<ChatMetadataResult>;
   inFlightRun?: {
     runId: string;
     text?: string;
+    textThroughEventSeq?: number;
+    textFromMessage?: number | number[];
     startedAt?: number;
-    sessionAbortable?: boolean;
     events?: AgentEventPayload[];
     plan?: { steps: Array<{ step: string; status: string }>; explanation?: string };
   };
@@ -99,6 +96,32 @@ export function isHistoryCursor(
   return "kind" in result;
 }
 
+export function attachHistoryActivity<Result extends ChatHistoryResponse>(result: Result): Result {
+  if (isHistoryCursor(result) && result.kind === "reset") {
+    return result;
+  }
+  if (!result.activity || !result.messages) {
+    return result;
+  }
+  const byId = new Map(result.activity.map((entry) => [entry.messageId, entry.items]));
+  const withActivity = (message: unknown) => {
+    const record = asOptionalRecord(message);
+    const id = record?.messageId ?? asOptionalRecord(record?.["__openclaw"])?.id;
+    const activity = typeof id === "string" ? byId.get(id) : undefined;
+    return record && activity ? { ...record, activity } : message;
+  };
+  return {
+    ...result,
+    messages: result.messages.map((entry) => {
+      if (!isHistoryCursor(result)) {
+        return withActivity(entry);
+      }
+      const envelope = asOptionalRecord(entry);
+      return envelope ? { ...envelope, message: withActivity(envelope.message) } : entry;
+    }),
+  };
+}
+
 export function resolveChatHistoryPagination(
   result: ChatHistoryResult | undefined,
   totalMessages?: number,
@@ -126,20 +149,6 @@ export function historySessionId(result: ChatHistoryResult): string | null {
     normalizeNullableString(result.sessionInfo?.sessionId) ??
     normalizeNullableString(result.sessionId)
   );
-}
-
-export function reopenChatHistoryBoundary(
-  state: ChatState,
-  boundary: string,
-  pagination: ChatHistoryPagination,
-): void {
-  if (
-    nativeHistoryMessageSourceIdentity(oldestNativeHistoryMessage(state.chatMessages)) !== boundary
-  ) {
-    throw new Error(t("chat.thread.earlierInterrupted"));
-  }
-  state.chatHistoryPagination = pagination;
-  commitCurrentChatHistorySnapshot(state);
 }
 
 export function commitCurrentChatHistorySnapshot(
@@ -186,26 +195,5 @@ export function commitCurrentChatHistorySnapshot(
       pagination: state.chatHistoryPagination,
       sessionId: state.currentSessionId ?? null,
     },
-  );
-}
-
-export function clearHistoryCursor(state: ChatState, sessionKey: string, agentId?: string): void {
-  delete state.chatHistoryCursor;
-  if (!state.chatMessagesBySession) {
-    return;
-  }
-  const snapshot = readChatSessionSnapshot(state.chatMessagesBySession, state, {
-    sessionKey,
-    agentId,
-  });
-  if (snapshot?.deltaCursor === undefined && snapshot?.historyState === undefined) {
-    return;
-  }
-  const { deltaCursor: _deltaCursor, historyState: _historyState, ...withoutCursor } = snapshot;
-  cacheChatSessionSnapshot(
-    state.chatMessagesBySession,
-    state,
-    { sessionKey, agentId },
-    withoutCursor,
   );
 }

@@ -3,6 +3,7 @@ import * as registry from "../agents/bash-process-registry.js";
 import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "../agents/bash-process-registry.test-support.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
+import { expectRpcSuccess } from "./rpc-frame.test-support.js";
 import { disposeSessionReadContexts } from "./server-methods/sessions-read-cache.test-support.js";
 import { writeSessionStore } from "./test-helpers.js";
 import {
@@ -70,21 +71,18 @@ test("sessions.processes.list exposes only owned background processes without co
 
   const listed = await directSessionReq("sessions.processes.list", { key: "main" });
 
-  expect(listed).toMatchObject({
-    ok: true,
-    payload: {
-      sessionId: "sess-main",
-      truncated: false,
-      processes: [
-        {
-          processId: "visible-process",
-          instanceId: expect.any(String),
-          tail: "Building the package\n",
-          status: "running",
-        },
-        { processId: "finished-visible" },
-      ],
-    },
+  expectRpcSuccess(listed, {
+    sessionId: "sess-main",
+    truncated: false,
+    processes: [
+      {
+        processId: "visible-process",
+        instanceId: expect.any(String),
+        tail: "Building the package\n",
+        status: "running",
+      },
+      { processId: "finished-visible" },
+    ],
   });
   expect(registry.prepareSessionPoll(running, undefined).output).toBe("Building the package\n");
   expect(running.terminalPollObserved).toBeUndefined();

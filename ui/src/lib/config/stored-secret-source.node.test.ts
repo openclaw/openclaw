@@ -15,8 +15,6 @@ import {
 import { storedSkillApiKeySource } from "../skills/api-key-source.ts";
 import { storedSecretSource } from "./stored-secret-source.ts";
 
-// Every snapshot here goes through the Gateway's own include, env and redaction code, so the form
-// is classified from exactly what config.get would send it.
 const { uiHints: hints } = buildConfigSchemaCore();
 const ENV = { SET_TOKEN: "env-token-value-not-real", OTHER_TOKEN: "other-env-value-not-real" };
 
@@ -88,7 +86,6 @@ describe("storedSecretSource, against the Gateway's own redaction", () => {
       gateway: { auth: { token: "plain-token-not-real" } },
       channels: { discord: { token: value } },
     });
-    // The Gateway can't show this file's text without the resolved value, so it withholds it.
     expect(snapshot.raw).toBeNull();
     expect(storedSecretSource(snapshot, discord)).toEqual(reference);
     expect(storedSecretSource(snapshot, token)).toEqual(reference);
@@ -99,7 +96,6 @@ describe("storedSecretSource, against the Gateway's own redaction", () => {
       gateway: { auth: { token: "plain-token-not-real" } },
       channels: { discord: { token: "Bearer ${UNSET_TOKEN}" } },
     });
-    // The template stays as text, so the file's text still matches; the warning gives it away.
     expect(snapshot.raw).toEqual(expect.any(String));
     expect(snapshot.config?.channels).toEqual({ discord: { token: "__OPENCLAW_REDACTED__" } });
     expect(storedSecretSource(snapshot, discord)).toEqual(reference);
@@ -213,7 +209,6 @@ describe("storedSecretSource, against the Gateway's own redaction", () => {
     expect(storedSecretSource({ ...snapshot, includedPaths: ["/fixture/x.json5"] }, token)).toEqual(
       reference,
     );
-    // A value the form sees that the file doesn't author, such as a runtime default.
     expect(storedSecretSource(snapshot, ["gateway", "auth", "password"])).toEqual(reference);
     expect(
       storedSecretSource(

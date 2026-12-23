@@ -1,6 +1,6 @@
 import { once } from "node:events";
 import https from "node:https";
-import { setImmediate as nextTurn } from "node:timers/promises";
+import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
 import tls from "node:tls";
 import { expect, it, vi } from "vitest";
 import { reefPlugin, ReefTransportClient, type ReefKeys } from "../../extensions/reef/api.js";
@@ -30,7 +30,6 @@ const closeGateway = createGatewayCloseTestHandlerFactory(
 );
 const closeDeps = createGatewayCloseTestDepsFactory(mocks);
 
-// Public synthetic identity; the loopback relay never authenticates or sends messages.
 const keys: ReefKeys = {
   signing: {
     secretKey: "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
@@ -88,8 +87,6 @@ it("Gateway shutdown releases Reef TLS and timers when the relay withholds its c
     server.listen(claim.port, "127.0.0.1");
     await once(server, "listening");
     server.unref();
-    // Exclude fixture-owned handles from the census. The real client remains
-    // referenced; the relay deliberately never reads its close frame.
     server.on("connection", (socket) => socket.unref());
     relay.on("connection", (socket) => socket.pause());
     await runtime.state
@@ -105,7 +102,6 @@ it("Gateway shutdown releases Reef TLS and timers when the relay withholds its c
     setReefRuntime(runtime);
     setActivePluginRegistry(registry);
     vi.stubEnv("REEF_TEST_KEY", "test-only-credential");
-    // Fixed REST responses isolate the inbox from the shared HTTP connection pool.
     vi.spyOn(ReefTransportClient.prototype, "listFriends").mockResolvedValue({ friendships: [] });
     vi.spyOn(ReefTransportClient.prototype, "pull").mockResolvedValue({ entries: [], cursor: 0 });
     const connect = vi.spyOn(tls, "connect");
@@ -114,7 +110,14 @@ it("Gateway shutdown releases Reef TLS and timers when the relay withholds its c
         .getActiveResourcesInfo()
         .filter((name) => /^(TCP|TLS)|^Timeout$/.test(name))
         .toSorted();
+    // A setup timer expiring during shutdown would mask a leaked Reef timer.
+    // vi.waitFor would count its own polling timers in this snapshot.
+    const deadline = performance.now() + 1000;
+    while (resources().includes("Timeout") && performance.now() < deadline) {
+      await delay(10);
+    }
     const before = resources();
+    expect(before).not.toContain("Timeout");
     expect((await manager.startChannel("reef")).get("default")).toEqual({ status: "handed-off" });
     await vi.waitFor(
       () => {
@@ -130,7 +133,6 @@ it("Gateway shutdown releases Reef TLS and timers when the relay withholds its c
     await closeGateway(closeDeps({ channelIds: ["reef"], stopChannel: manager.stopChannel }))({
       reason: "Reef shutdown regression",
     });
-    // Node removes destroyed handles after the close callbacks have run.
     await nextTurn();
     expect.soft(clientSocket?.destroyed).toBe(true);
     expect(resources()).toEqual(before);

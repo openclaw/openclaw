@@ -37,7 +37,7 @@ vi.mock("./conversation-store-state.js", () => ({
   }),
 }));
 
-const TOKEN = "test-graph-token";
+const TOKEN = { accessToken: "test-graph-token", origin: "https://graph.microsoft.com" };
 const CHAT_ID = "19:abc@thread.tacv2";
 const CHANNEL_TO = "team-id-1/channel-id-1";
 const CHAT_PATH = `/chats/${encodeURIComponent(CHAT_ID)}`;

@@ -1,17 +1,25 @@
-import { createContext, createSignal, createUniqueId, onCleanup, onSettled } from "solid-js";
-import { findMenuShortcut, registerMenuShortcuts } from "../../../components/menu-shortcuts.ts";
+import {
+  createContext,
+  createSignal,
+  createUniqueId,
+  onCleanup,
+  onSettled,
+  type Element as SolidElement,
+} from "solid-js";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 
 export type ChatModelSearchRow = {
   key: string;
   list?: string;
   name: string;
+  catalogName?: string;
   keywords?: string;
   providerLabel: string;
   reference: string;
+  preference?: "favorite" | "recommended" | "snapshot";
+  modelId?: string;
   disabled: boolean;
   selected: boolean;
-  /** Rows without global shortcuts still consume digit positions. */
   hasShortcut: boolean;
   provider?: string;
   more?: boolean;
@@ -27,6 +35,11 @@ export type ChatModelSearchCatalog = {
 
 type SearchMatch = { row: ChatModelSearchRow; rank: number };
 export type ChatModelSearchView = {
+  onSearchKeydown(event: KeyboardEvent): void;
+  status?: () => SolidElement;
+  focusOnRowMount(key: string): void;
+  onPickerKeydown(event: KeyboardEvent): void;
+  rowRef(readKey: () => string): (node: HTMLElement) => HTMLElement;
   matches(): SearchMatch[];
   selectable(): SearchMatch[];
   reveal(key: string): void;
@@ -34,7 +47,6 @@ export type ChatModelSearchView = {
   isHighlighted(key: string): boolean;
   highlight(value: string | undefined): void;
   providerOpen(provider: string): boolean;
-  /** Return to the opening provider so a closed picker never reopens elsewhere. */
   resetProvider(): void;
   moreOpen(provider: string): boolean;
   filtering(): boolean;
@@ -54,38 +66,69 @@ type ModelSearchState = {
   details?: HTMLDetailsElement;
   summary?: HTMLElement;
   input?: HTMLInputElement;
+  pendingSearchFocus?: Element | null;
   focusRow?: string;
   rows: Map<string, HTMLElement>;
-  query(): string;
   setQuery(value: string): void;
   view?: ChatModelSearchView;
 };
 const pickers = new WeakMap<HTMLDetailsElement, ModelSearchState>();
 
-/** The lazy panel supplies a catalog accessor; only focus and activation retain DOM refs. */
 export function createChatModelSearch() {
   const prefix = `chat-model-picker-${createUniqueId()}`;
   const [query, setQuery] = createSignal("");
   const [open, setOpen] = createSignal(false);
-  const state: ModelSearchState = { rows: new Map(), query, setQuery };
+  const state: ModelSearchState = { rows: new Map(), setQuery };
   const optionId = (key: string) => `${prefix}-option-${encodeURIComponent(key)}`;
   const listId = (key: string) => `${prefix}-list-${encodeURIComponent(key)}`;
-  onSettled(() =>
-    state.details
-      ? registerMenuShortcuts(state.details, () => {
-          const items = (state.view?.selectable() ?? []).slice(0, 9).flatMap(({ row }, index) => {
-            const element = state.rows.get(row.key);
-            return row.hasShortcut && element ? [{ element, key: String(index + 1) }] : [];
-          });
-          // The document-level typing handler must leave search activation to this picker.
-          if (state.input) {
-            items.push({ element: state.input, key: "/" });
-          }
-          return items;
-        })
-      : undefined,
-  );
+  const [inputView, setInputView] = createSignal<ChatModelSearchView>();
+  function focusSearch() {
+    const details = state.details;
+    if (state.pendingSearchFocus === undefined || !details) {
+      return;
+    }
+    if (
+      !details.isConnected ||
+      !details.open ||
+      details.ownerDocument.activeElement !== state.pendingSearchFocus
+    ) {
+      state.pendingSearchFocus = undefined;
+    } else if (state.input?.isConnected) {
+      state.pendingSearchFocus = undefined;
+      state.input.focus({ preventScroll: true });
+    }
+  }
   return {
+    inputView,
+    activeDescendant() {
+      const key = inputView()?.highlighted();
+      return key ? optionId(key) : undefined;
+    },
+    updateQuery(this: void, value: string) {
+      setQuery(value);
+      const view = state.view;
+      if (!view) {
+        return;
+      }
+      view.highlight(undefined);
+      onSettled(() => {
+        const key = view.highlighted();
+        if (key) {
+          view.reveal(key);
+        }
+      });
+    },
+    inputRef() {
+      return elementRef<HTMLInputElement>((element) => {
+        state.input = element;
+        queueMicrotask(focusSearch);
+        return () => {
+          if (state.input === element) {
+            state.input = undefined;
+          }
+        };
+      });
+    },
     query,
     open,
     optionId,
@@ -99,35 +142,14 @@ export function createChatModelSearch() {
     summaryRef(this: void, element: HTMLElement) {
       state.summary = element;
     },
-    inputRef() {
-      return elementRef<HTMLInputElement>((element) => {
-        state.input = element;
-        return () => {
-          if (state.input === element) {
-            state.input = undefined;
-          }
-        };
-      });
+    focusOnOpen() {
+      state.pendingSearchFocus = state.details?.ownerDocument.activeElement;
+      if (state.input) {
+        queueMicrotask(focusSearch);
+      }
     },
     rowRef(readKey: () => string) {
-      let element: HTMLElement;
-      onSettled(() => {
-        // The keyed row keeps this identity for its mounted lifetime.
-        const initialKey = readKey();
-        state.rows.set(initialKey, element);
-        if (state.focusRow === initialKey) {
-          state.focusRow = undefined;
-          if (state.details?.open) {
-            element.focus({ preventScroll: true });
-          }
-        }
-        return () => {
-          if (state.rows.get(initialKey) === element) {
-            state.rows.delete(initialKey);
-          }
-        };
-      });
-      return (node: HTMLElement) => (element = node);
+      return state.view?.rowRef(readKey);
     },
     row(key: string) {
       return state.view?.row(key);
@@ -135,18 +157,21 @@ export function createChatModelSearch() {
     highlighted: () => state.view?.highlighted(),
     isHighlighted: (key: string) => state.view?.isHighlighted(key) ?? false,
     bindView(view: ChatModelSearchView) {
-      // Rows read this synchronous bridge while mounting; cleanup belongs to this primitive.
       state.view = view;
+      onSettled(() => {
+        setInputView(view);
+        return () => setInputView(undefined);
+      });
       onCleanup(() => {
         if (state.view === view) {
           state.view = undefined;
         }
       });
+      return state;
     },
   };
 }
 
-// Account sections also render independently outside a model picker.
 export const ChatModelSearchContext = createContext<ReturnType<
   typeof createChatModelSearch
 > | null>(null);
@@ -164,10 +189,11 @@ export function resetModelSearch(details: HTMLDetailsElement): void {
   if (state) {
     state.focusRow = undefined;
   }
-  // Clear explicit navigation even when the query is already empty.
   state?.view?.highlight(undefined);
-  // Escape also clears search while open; only dismissal resets the tab.
   if (!details.open) {
+    if (state) {
+      state.pendingSearchFocus = undefined;
+    }
     state?.view?.resetProvider();
   }
   state?.setQuery("");
@@ -196,38 +222,5 @@ export function clearChatModelSearchOnEscape(event: KeyboardEvent): boolean {
 }
 
 export function handleModelPickerKeydown(event: KeyboardEvent): void {
-  const state = chatModelSearchState(event.currentTarget);
-  const details = state?.details;
-  if (
-    !state ||
-    event.defaultPrevented ||
-    !details?.open ||
-    event.isComposing ||
-    event.keyCode === 229 ||
-    event.metaKey ||
-    event.ctrlKey ||
-    event.altKey ||
-    event.target instanceof HTMLInputElement ||
-    event
-      .composedPath()
-      .some(
-        (target) =>
-          target instanceof HTMLElement &&
-          target !== details &&
-          target.matches('[role="menu"][popover], details[data-chat-native-picker]'),
-      )
-  ) {
-    return;
-  }
-  const target = findMenuShortcut(details, event.key);
-  if (!target) {
-    return;
-  }
-  event.preventDefault();
-  event.stopPropagation();
-  if (target instanceof HTMLInputElement) {
-    target.focus({ preventScroll: true });
-  } else {
-    target.click();
-  }
+  chatModelSearchState(event.currentTarget)?.view?.onPickerKeydown(event);
 }

@@ -1,5 +1,5 @@
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
-import { isAlias, isNode, parseDocument } from "yaml";
+import { isAlias, isMap, isScalar, parseDocument } from "yaml";
 import type { MdAst } from "./ast.js";
 import { OcPathEditError } from "./edit-error.js";
 import { replaceMdSource } from "./emit.js";
@@ -20,23 +20,54 @@ export function setMdOcPath(ast: MdAst, path: OcPath, newValue: string): MdAst {
     const offset = sourceLineOffset(ast.raw, existing.line);
     const source = ast.raw.slice(offset, sourceLineOffset(ast.raw, ast.frontmatterEndLine));
     const prefix = /^[^:\r\n]*:[ \t]*/.exec(source)?.[0];
-    // YAML owns the selected value's extent, including block scalars and maps.
-    const value = parseDocument(source, { prettyErrors: false, logLevel: "silent" }).get(
-      existing.key,
-      true,
-    );
-    if (prefix === undefined || !isNode(value) || !value.range) {
+    const { contents, errors } = parseDocument(source.replace(/\r(?!\n)/g, "\n"), {
+      keepSourceTokens: true,
+      prettyErrors: false,
+      logLevel: "silent",
+    });
+    const pair = isMap(contents) ? contents.items[0] : undefined;
+    if (prefix === undefined || !isScalar(pair?.key) || pair.key.source !== existing.key) {
       throw new OcPathEditError("unresolved");
     }
-    const end = value.range[1];
-    const separator = source.slice(0, end).match(/\r?\n$/)?.[0] ?? (source[end] === "#" ? " " : "");
-    const anchor = !isAlias(value) && value.anchor ? `&${value.anchor} ` : "";
+    const value = pair.value;
+    if (!value?.range) {
+      throw new OcPathEditError("unresolved");
+    }
+    const [start, end, nodeEnd] = value.range;
+    const invalidValue = errors.some(({ pos }) => pos[0] <= end || pos[0] < nodeEnd);
+    const wouldDropComment =
+      typeof pair.key.value !== "string" &&
+      (source.slice(prefix.length, start).includes("#") ||
+        (value.comment != null && end === nodeEnd));
+    if (invalidValue || wouldDropComment) {
+      throw new OcPathEditError("unresolved");
+    }
+    const separator =
+      source.slice(0, end).match(/(?:\r\n|\r|\n)$/)?.[0] ?? (source[end] === "#" ? " " : "");
+    let leading = prefix.endsWith(":") ? " " : "";
+    const sep = pair.srcToken?.sep;
+    if (sep?.some((token) => token.type === "comment" && token.offset < start)) {
+      leading = source.slice(prefix.length, start);
+      const tag = sep.find((token) => token.type === "tag");
+      if (tag && "source" in tag) {
+        leading =
+          source.slice(prefix.length, tag.offset) +
+          source.slice(tag.offset + tag.source.length, start).replace(/^[ \t]*/, "");
+      }
+      if (/[\r\n]$/.test(leading)) {
+        leading += "  ";
+      } else if (start === end && !/[ \t]$/.test(leading)) {
+        leading += " ";
+      }
+    } else if (!isAlias(value) && value.anchor) {
+      leading += `&${value.anchor} `;
+    }
     const idx = ast.frontmatter.indexOf(existing);
     return replaceMdSource(
       ast,
       offset + prefix.length,
       offset + end,
-      (prefix.endsWith(":") ? " " : "") + anchor + formatFrontmatterValue(newValue) + separator,
+      leading + formatFrontmatterValue(newValue) + separator,
       (shifted) => ({
         ...shifted,
         frontmatter: shifted.frontmatter.map((entry, index) =>
@@ -75,16 +106,17 @@ export function setMdOcPath(ast: MdAst, path: OcPath, newValue: string): MdAst {
     throw new OcPathEditError("unresolved");
   }
   const start = offset + prefix.length;
-  const lastLine = item.textLine + prefix.split("\n").length + item.kv.value.split("\n").length - 2;
+  const lastLine =
+    item.textLine + prefix.split(/\r\n?|\n/).length + item.kv.value.split(/\r\n?|\n/).length - 2;
   const lineEnd = sourceLineOffset(ast.raw, lastLine + 1);
-  const ending = ast.raw.slice(start, lineEnd).match(/\r?\n$/)?.[0] ?? "";
+  const ending = ast.raw.slice(start, lineEnd).match(/(?:\r\n|\r|\n)$/)?.[0] ?? "";
   const blockIdx = ast.blocks.indexOf(block);
   const itemIdx = block.items.indexOf(item);
   return replaceMdSource(
     ast,
     start,
     lineEnd - ending.length,
-    newValue.replace(/\r?\n/g, sourceLineEnding(ast.raw)),
+    newValue.replace(/\r\n?|\n/g, sourceLineEnding(ast.raw, true)),
     (shifted) => ({
       ...shifted,
       blocks: shifted.blocks.map((entry, index) =>

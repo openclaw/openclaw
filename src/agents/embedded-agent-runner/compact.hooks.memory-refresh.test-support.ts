@@ -9,7 +9,7 @@ import type { CompactHooksQueuedCompaction } from "./compact.hooks.metadata.test
 type CompactionConfig = (mode: "await" | "off" | "async") => OpenClawConfig;
 
 export function registerDirectProviderRefreshTests(params: {
-  compactTesting: () => typeof import("./compact.hooks.owner-test-support.js");
+  compactTesting: () => typeof import("./compaction-hooks.js");
   compactionConfig: CompactionConfig;
   sessionKey: string;
   sessionFile: () => string;
@@ -51,7 +51,6 @@ export function registerQueuedProviderRefreshTest(params: {
   sessionId: () => string;
 }): void {
   it("preserves an explicit sandbox in queued provider refresh authority", async () => {
-    // The harness resets modules before loading compaction; bind in that same module lifetime.
     const { bindMemoryProvider } = await import("../../plugins/memory-provider-adapter.js");
     const audience = {
       kind: "conversation" as const,

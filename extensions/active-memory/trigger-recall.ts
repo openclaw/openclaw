@@ -19,16 +19,8 @@ import { buildMemoryAudienceCacheIdentity } from "./recall-state.js";
 const TRIGGER_CANDIDATE_LIMIT = 24;
 const TRIGGER_INJECTION_LIMIT = 3;
 const MAX_TRIGGER_CONTEXT_CHARS = 1800;
-// 0.65 measured on a 20-trigger/50-unrelated synthetic corpus: zero false
-// positives down to 0.60, while 0.72 rejected legitimate paraphrases and the
-// 0.68 ceiling of single-word concept triggers (0.85 * 0.8 phrase weight) that
-// the promotion writer emits. Raising this silently disables trigger recall
-// for promoted entries; lowering it below ~0.6 starts admitting topic drift.
 const STRONG_TRIGGER_MATCH_SCORE = 0.65;
 const WORD_RE = /[\p{L}\p{N}_]+/gu;
-// These scripts do not separate words with spaces (Hangul attaches particles),
-// so a trigger word containing them matches anywhere in the message. Accepted
-// tradeoff: without word segmentation it can also match inside a longer word.
 const UNSPACED_SCRIPT_RE =
   /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 
@@ -129,10 +121,6 @@ export function buildTriggerRecallContext(matches: TriggerRecallMatch[]): string
   return buildPromptPrefix(truncateUtf16Safe(summary, MAX_TRIGGER_CONTEXT_CHARS));
 }
 
-/**
- * Which contract serves lane one. A native provider answers under the caller's
- * authority; a legacy runtime keeps its manager path and its established results.
- */
 export type TriggerRecallSource =
   | { kind: "native"; context: MemoryCallerContext }
   | { kind: "legacy" };
@@ -145,7 +133,6 @@ type TriggerLookupParams = {
   activeProjectKeys?: string[];
   signal?: AbortSignal;
   runId?: string;
-  /** Undefined uses legacy query identity; null disables request-local reuse. */
   requestKey?: string | null;
   authorityFingerprint?: string;
   debug?: (message: string) => void;
@@ -168,7 +155,6 @@ async function loadTriggerRecallCandidates(params: TriggerLookupParams) {
     : await loadLegacyTriggerRecallCandidates(params);
 }
 
-// Eligible provider facts win; between equally eligible copies the scored one keeps its relevance.
 function prefersTriggerEntry(next: MemorySearchHit, current: MemorySearchHit): boolean {
   const nextEligible = next.automaticRecall?.eligible === true;
   if (nextEligible !== (current.automaticRecall?.eligible === true)) {
@@ -214,8 +200,6 @@ async function loadNativeTriggerRecallCandidates(
       );
       return [];
     }
-    // Providers without a project filter return unfiltered entries; the
-    // all-of project check below applies the active keys either way.
     const projectFilter = lookup.provider.capabilities.projectFilter
       ? { activeProjectKeys: [...activeProjectKeys] }
       : {};
@@ -227,7 +211,6 @@ async function loadNativeTriggerRecallCandidates(
             maxResults: TRIGGER_CANDIDATE_LIMIT,
             minScore: 0,
             sources: ["memory"],
-            // Lane one stays local and deterministic; do not embed the query.
             lexicalOnly: true,
             ...projectFilter,
           })
@@ -269,10 +252,6 @@ async function loadNativeTriggerRecallCandidates(
   }
 }
 
-/**
- * Lane one's view of a legacy result: curated eligibility over every stored project key,
- * the annotation-free snippet, and the `path#L<start>` citation legacy prompts carry.
- */
 function toLegacyTriggerRecallHit(entry: MemorySearchResult, providerId: string): MemorySearchHit {
   const projectKeys = entry.projectKey
     ? [
@@ -291,7 +270,6 @@ function toLegacyTriggerRecallHit(entry: MemorySearchResult, providerId: string)
     source: entry.source,
     citations: [{ label: `${entry.path}#L${String(entry.startLine)}` }],
     automaticRecall: {
-      // A project annotation without a usable key never matches the active set.
       eligible:
         entry.source === "memory" &&
         isAutomaticMemoryEntryEligible(entry) &&
@@ -302,8 +280,6 @@ function toLegacyTriggerRecallHit(entry: MemorySearchResult, providerId: string)
   };
 }
 
-// Legacy runtimes keep their manager calls, and the scored retrieval copy of a chunk
-// replaces its unscored trigger candidate.
 async function loadLegacyTriggerRecallCandidates(params: TriggerLookupParams) {
   const activeProjectKeys = params.activeProjectKeys ?? [];
   const lookup = await racePromiseWithAbortSignal(
@@ -318,16 +294,14 @@ async function loadLegacyTriggerRecallCandidates(params: TriggerLookupParams) {
     return [];
   }
   const lookupWork = Promise.all([
-    // Either optional source can supply trigger recall when the other is unavailable.
     lookup.manager
       .search(params.query, {
         maxResults: TRIGGER_CANDIDATE_LIMIT,
         minScore: 0,
         sources: ["memory"],
         signal: params.signal,
-        // Lane-1 runs on every eligible inbound message; it must stay
-        // deterministic and local, so query embedding is disabled.
         lexicalOnly: true,
+        purpose: "trigger-recall",
         activeProjectKeys: [...activeProjectKeys],
       })
       .catch(() => []),
@@ -393,7 +367,6 @@ function resolveTriggerRecallCandidates(params: TriggerLookupParams) {
   return entry.promise;
 }
 
-// Native lookups run under caller authority that can lapse; legacy lookups carry none.
 function assertTriggerSourceCurrent(source: TriggerRecallSource): void {
   if (source.kind === "native") {
     source.context.assertCurrent();

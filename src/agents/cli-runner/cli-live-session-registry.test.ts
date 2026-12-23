@@ -9,13 +9,13 @@ import { materializeSkill } from "../../skills/loading/skill-materializer.js";
 import type { SkillSnapshot } from "../../skills/types.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { hasModelFallbackStop } from "../failover-error.js";
 import { createAgentCleanupScope } from "../run-cleanup-timeout.js";
 import {
   acceptsCliLiveSession,
   closeCliLiveSession,
   createCliLiveSessionCapability,
-  getCliLiveSessionApprovalGrants,
   getCliLiveSessionGeneration,
   hasCliLiveSession,
   restartCliLiveSession,
@@ -43,6 +43,7 @@ async function createOwner(
     env?: Record<string, string>;
     nativeLogin?: string;
     mcpConfigHash?: string;
+    onProcessReused?: () => void;
   } = {},
 ) {
   const index = ++nextOwnerId;
@@ -67,21 +68,16 @@ async function createOwner(
   context.effectiveAuthProfileId = options.authProfileId;
   context.preparedBackend.mcpConfigHash = options.mcpConfigHash;
   if (options.nativeLogin) {
-    context.cliHistoryWriter = {
-      authFingerprint: options.nativeLogin,
+    context.cliHistoryAdmission = {
+      replaysHistory: true,
+      accountFingerprint: options.nativeLogin,
       bindsNativeLogin: true,
-    } as NonNullable<typeof context.cliHistoryWriter>;
+    };
   }
   admissions.push(admission);
   context.params.admittedRunContext = await admission.admit("plugin-harness");
   const controller = new AbortController();
   context.params.abortSignal = controller.signal;
-  let callerCurrent = true;
-  context.params.assertCurrent = () => {
-    if (!callerCurrent) {
-      throw new Error("caller is no longer active");
-    }
-  };
   const grant = options.capture
     ? {
         transportToken: options.capture.token,
@@ -104,6 +100,7 @@ async function createOwner(
     ...(options.cleanup ? { claimResources: () => options.cleanup } : {}),
     ...(options.capture ? { captureKey: options.capture.key } : {}),
     ...(options.requiredGeneration ? { requiredGeneration: options.requiredGeneration } : {}),
+    ...(options.onProcessReused ? { onProcessReused: options.onProcessReused } : {}),
   });
   const exited = createDeferred();
   const close = vi.fn(() => {
@@ -132,7 +129,6 @@ async function createOwner(
     close,
     context,
     controller,
-    revokeCaller: () => (callerCurrent = false),
     exited,
     grant,
     register,
@@ -164,33 +160,26 @@ describe("generic plugin-owned live session registry", () => {
   it.each([{ agentAccountId: "telegram-account" }, { authProfileId: "different-profile" }])(
     "retires one conversation's conflicting process before replacement: %j",
     async (scope) => {
-      const entered = createDeferred();
-      const held = createDeferred();
+      const enteredGate = createEnteredGate();
       const original = await registeredOwner({
         ...scope,
-        cleanup: async () => {
-          entered.resolve();
-          await held.promise;
-        },
+        cleanup: enteredGate.wait,
       });
-      getCliLiveSessionApprovalGrants(original.context)?.add("Read");
       const next = await createOwner({ sessionId: original.sessionId });
 
       let restarting: Promise<void> | undefined;
       try {
         expect(next.capability.current()).toBe(original.session);
         expect(next.capability.fingerprint).not.toBe(original.session.fingerprint);
-        expect(getCliLiveSessionApprovalGrants(next.context)).toBeUndefined();
         expect(() => next.capability.activate(original.session)).toThrow("admitted run");
         restarting = next.capability.restart();
-        await entered.promise;
+        await enteredGate.entered;
         expect(() => next.register()).toThrow("cleanup has not settled");
       } finally {
-        held.resolve();
+        enteredGate.release();
         await restarting;
       }
       next.register();
-      expect(getCliLiveSessionApprovalGrants(next.context)?.size).toBe(0);
       expect(original.capability.current()).toBe(next.session);
       expect(original.close).toHaveBeenCalledOnce();
     },
@@ -248,57 +237,40 @@ describe("generic plugin-owned live session registry", () => {
     expect(hasCliLiveSession(identity)).toBe(false);
   });
 
-  it.each(["admission", "caller", "signal"] as const)(
-    "rejects registration after %s revocation",
-    async (revocation) => {
-      const owner = await createOwner();
-      if (revocation === "admission") {
-        owner.admission.close();
-      } else if (revocation === "caller") {
-        owner.revokeCaller();
-      } else {
-        owner.controller.abort();
-      }
+  it("reports only a process an earlier turn started as reused", async () => {
+    const startedReused = vi.fn();
+    const original = await createOwner({ onProcessReused: startedReused });
+    original.register();
+    original.capability.activate(original.session);
+    expect(startedReused).not.toHaveBeenCalled();
 
-      expect(() => owner.register()).toThrow(
-        revocation === "signal" ? /no longer active|aborted/ : "no longer active",
-      );
-      expect(
-        hasCliLiveSession({
-          backendId: "claude-cli",
-          agentId: "main",
-          sessionId: owner.sessionId,
-          sessionKey: owner.sessionKey,
-        }),
-      ).toBe(false);
-    },
-  );
-
-  it("fences caller-revoked live access while allowing its owned cleanup", async () => {
-    const owner = await registeredOwner();
-    owner.capability.activate(owner.session);
-    expect(owner.capability.current()).toBe(owner.session);
-    owner.revokeCaller();
-    expect(owner.controller.signal.aborted).toBe(false);
-    expect(() => owner.capability.current()).toThrow("caller is no longer active");
-    expect(() => owner.capability.activate(owner.session)).toThrow("caller is no longer active");
-    await expect(owner.capability.restart()).rejects.toThrow("caller is no longer active");
-    expect(owner.close).not.toHaveBeenCalled();
-    await closeCliLiveSession(owner.context, "restart");
-    expect(owner.close).toHaveBeenCalledOnce();
+    const nextReused = vi.fn();
+    const next = await createOwner({ sessionId: original.sessionId, onProcessReused: nextReused });
+    next.capability.activate(original.session);
+    expect(nextReused).toHaveBeenCalledOnce();
   });
 
-  it.each(["current", "caller", "signal"] as const)(
-    "rechecks authority after cross-route process cleanup (%s)",
+  it("rejects registration after cancellation", async () => {
+    const owner = await createOwner();
+    owner.controller.abort();
+    expect(() => owner.register()).toThrow();
+    expect(
+      hasCliLiveSession({
+        backendId: "claude-cli",
+        agentId: "main",
+        sessionId: owner.sessionId,
+        sessionKey: owner.sessionKey,
+      }),
+    ).toBe(false);
+  });
+
+  it.each(["current", "signal"] as const)(
+    "honors cancellation after cross-route process cleanup (%s)",
     async (revoked) => {
-      const entered = createDeferred();
-      const held = createDeferred();
+      const enteredGate = createEnteredGate();
       const owner = await registeredOwner({
         agentAccountId: "telegram-account",
-        cleanup: async () => {
-          entered.resolve();
-          await held.promise;
-        },
+        cleanup: enteredGate.wait,
       });
       const restarting = await createOwner({ sessionId: owner.sessionId });
       const run = restarting.capability.restart();
@@ -307,22 +279,16 @@ describe("generic plugin-owned live session registry", () => {
         (error: unknown) => error,
       );
       try {
-        await entered.promise;
+        await enteredGate.entered;
         expect(() => restarting.register()).toThrow("cleanup has not settled");
-        if (revoked === "caller") {
-          restarting.revokeCaller();
-        } else if (revoked === "signal") {
-          restarting.controller.abort(new Error("turn cancelled"));
+        if (revoked === "signal") {
+          restarting.controller.abort();
         }
       } finally {
-        held.resolve();
+        enteredGate.release();
       }
       expect(await observed).toEqual(
-        revoked === "caller"
-          ? new Error("caller is no longer active")
-          : revoked === "signal"
-            ? expect.objectContaining({ name: "AbortError" })
-            : "restarted",
+        revoked === "signal" ? expect.objectContaining({ name: "AbortError" }) : "restarted",
       );
       expect(owner.close).toHaveBeenCalledOnce();
     },
@@ -514,35 +480,6 @@ describe("generic plugin-owned live session registry", () => {
     expect(original.capability.current()).toBeUndefined();
   });
 
-  it.each(["admission", "caller"] as const)(
-    "fences MCP capture when %s authority closes during process transfer",
-    async (authority) => {
-      const original = await registeredOwner({
-        sessionId: "transfer-closed-owner",
-        capture: { token: "original-process-token", key: "original-capture" },
-      });
-      const resumed = await createOwner({
-        sessionId: "transfer-closed-owner",
-        capture: { token: "replacement-turn-token", key: "replacement-capture" },
-      });
-      resumed.grant?.adoptProcessToken.mockImplementation(() => {
-        if (authority === "caller") {
-          resumed.revokeCaller();
-        } else {
-          resumed.admission.close();
-        }
-      });
-
-      expect(() => resumed.capability.activate(original.session)).toThrow("no longer active");
-
-      expect(resumed.grant?.adoptProcessToken).toHaveBeenCalledExactlyOnceWith(
-        "original-process-token",
-      );
-      expect(resumed.beginCapture).not.toHaveBeenCalled();
-      expect(original.capability.current()).toBe(original.session);
-    },
-  );
-
   it.each([true, false])(
     "rejects changed capture topology (original captured=%s)",
     async (captured) => {
@@ -599,7 +536,6 @@ describe("generic plugin-owned live session registry", () => {
       original.exited.resolve();
       const successor = await createOwner({ sessionId: original.sessionId });
       expect(() => successor.register()).toThrow("cleanup has not settled");
-      original.revokeCaller();
       const completed = vi.fn();
       const rejected = vi.fn();
       const closing = closeCliLiveSession(original.context, "restart").then(completed, rejected);
@@ -615,7 +551,6 @@ describe("generic plugin-owned live session registry", () => {
       expect(fails ? rejected : completed).toHaveBeenCalledOnce();
       if (fails) {
         expect(rejected).toHaveBeenCalledWith(failure);
-        // The joined turn saw the failure; a later turn can start a replacement.
         await restartCliLiveSession(successor.context);
         successor.register();
         expect(successor.capability.current()).toBe(successor.session);

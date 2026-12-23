@@ -1,12 +1,21 @@
 import { brotliCompressSync, constants } from "node:zlib";
-import { gzip } from "libdeflate";
+import { isControlUiChatLocalePreloadAsset } from "./control-ui-chat-locale-preloads.ts";
+import { gzipControlUiAsset } from "./control-ui-gzip.ts";
 
-// Deferred tiny chunks remain identity responses to bound installed sidecar count.
 export function shouldPrecompressControlUiAsset(file: string, bytes: number, boot: boolean) {
-  return bytes >= 16 * 1024 || file.toLowerCase().endsWith(".css") || boot;
+  const asset = file.toLowerCase();
+  if (boot || asset === "sw.js" || asset.endsWith(".css")) {
+    return true;
+  }
+  if (!asset.endsWith(".js")) {
+    return bytes >= 18 * 1024;
+  }
+  if (asset.startsWith("assets/plugins/")) {
+    return bytes >= 24 * 1024;
+  }
+  return bytes >= (isControlUiChatLocalePreloadAsset(file) ? 16 : 128) * 1024;
 }
 
-/** Keep asset identities, but remove generated hashes from budget compression. */
 export function createControlUiBudgetNormalizer(assetNames: Iterable<string>) {
   const names = new Map<string, string>();
   for (const name of assetNames) {
@@ -22,19 +31,22 @@ export function measureControlUiBudgetAsset(
   source: string,
   normalize: (source: string) => string,
   served: { gzipBytes: number; brotliBytes: number },
-  compression: { eligible: boolean; boot: boolean },
+  compression: { eligible: boolean; boot: boolean; indexedGzip?: boolean },
 ) {
   const normalized = normalize(source);
-  // Unchanged input already has the canonical build's compressed bytes.
   if (normalized === source) {
     return { gzipBytes: served.gzipBytes, brotliBytes: served.brotliBytes };
   }
   const body = Buffer.from(normalized);
+  const gzipBytes =
+    (compression.indexedGzip ?? compression.eligible)
+      ? Math.min(body.byteLength, gzipControlUiAsset(body).byteLength)
+      : body.byteLength;
   if (!compression.eligible) {
-    return { gzipBytes: body.byteLength, brotliBytes: body.byteLength };
+    return { gzipBytes, brotliBytes: body.byteLength };
   }
   return {
-    gzipBytes: Math.min(body.byteLength, gzip(body, 12).byteLength),
+    gzipBytes,
     brotliBytes: Math.min(
       body.byteLength,
       brotliCompressSync(body, {

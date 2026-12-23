@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { t } from "../../i18n/index.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
   createComposerContainer,
@@ -12,13 +13,15 @@ import {
   resetComposerFixture,
   renderComposerInto,
 } from "./chat-composer.test-support.ts";
+import { getChatComposerState } from "./components/chat-composer-state.ts";
 import { installChatComposerPickerDismissal } from "./components/chat-picker-overlay.ts";
 import type { ChatQuestionCard } from "./components/chat-question-card.ts";
-import { MockDictationAudioContext } from "./talk/input.test-support.ts";
+import { RealtimeTalkInputOwner } from "./talk/capture.ts";
+import { audioFixture, MockDictationAudioContext } from "./talk/input.test-support.ts";
 import * as realtimeTalkInput from "./talk/input.ts";
 
-const discoverRealtimeTalkInputsMock = vi.fn();
-const openMicrophoneMock = vi.fn();
+const mockMicrophone = () => vi.spyOn(RealtimeTalkInputOwner.prototype, "open");
+
 function renderComposer(overrides: Parameters<typeof props>[0], attached = false) {
   const container = createComposerContainer();
   if (attached) {
@@ -37,14 +40,16 @@ function renderComposer(overrides: Parameters<typeof props>[0], attached = false
 
 const microphoneGuidance =
   "Waiting for microphone access. Bring this tab to the foreground and allow access if prompted.";
-const voiceButton = (container: Element) => button(container, t("chat.composer.startVoiceInput"));
+const voiceButton = (container: Element) =>
+  button(container, t("chat.composer.dictationCapability"));
 
 async function mountTalk(
   catalog: { transcription: { ready: boolean }; realtime?: { ready: boolean } },
-  overrides: Parameters<typeof props>[0] = {},
+  overrides: Parameters<typeof props>[0],
   session = false,
 ) {
   vi.useFakeTimers();
+  const addEventListener = vi.fn<GatewayBrowserClient["addEventListener"]>(() => () => undefined);
   const request = vi.fn(async (method: string) => {
     if (method === "talk.config") {
       return { config: {} };
@@ -68,7 +73,8 @@ async function mountTalk(
     {
       gatewayClient: {
         request,
-        ...(session ? { addEventListener: vi.fn(() => () => undefined) } : {}),
+        connected: true,
+        ...(session ? { addEventListener } : {}),
       } as unknown as GatewayBrowserClient,
       onToggleRealtimeTalk: vi.fn(),
       ...overrides,
@@ -78,14 +84,21 @@ async function mountTalk(
   await vi.waitFor(() =>
     expect(request).toHaveBeenCalledWith("talk.catalog", { sessionKey: "main" }),
   );
-  return { ...view, request };
+  await vi.advanceTimersByTimeAsync(0);
+  return { ...view, request, addEventListener };
 }
+
+it("names the composer with a label element", () => {
+  const { textarea } = renderComposer({}, true);
+  expect(Array.from(textarea.labels ?? [], (label) => label.textContent)).toEqual([
+    t("chat.composer.composerInput"),
+  ]);
+});
 
 it("shares the active caret on input and selection-only changes", () => {
   const draft = "First line\n😀 second line\nLast line  ";
   const onTypingChange = vi.fn();
-  const { container, textarea } = renderComposer({ draft, onTypingChange });
-  document.body.append(container);
+  const { textarea } = renderComposer({ draft, onTypingChange }, true);
   textarea.focus();
   textarea.setSelectionRange(14, 14);
   textarea.dispatchEvent(new InputEvent("input", { bubbles: true }));
@@ -103,7 +116,7 @@ it.each([
   { name: "goal Enter", key: {}, goal: true },
   { name: "slash argument Enter", key: {}, command: true },
 ])("stops the submitted preview before $name dispatch", ({ key, goal, command }) => {
-  let draft = command ? "/tools c" : "A shared draft";
+  const draft = command ? "/tools c" : "A shared draft";
   const onTypingChange = vi.fn();
   let typingAtSubmit: unknown;
   const submit = vi.fn(() => {
@@ -111,10 +124,6 @@ it.each([
   });
   const { textarea } = renderComposer({
     draft,
-    getDraft: () => draft,
-    onDraftChange: (next) => {
-      draft = next;
-    },
     onTypingChange,
     onSend: submit,
     ...(goal
@@ -156,34 +165,13 @@ it("labels the send action as Suggest and emits ephemeral typing state", () => {
   expect(onTypingChange).toHaveBeenLastCalledWith(false);
 });
 
-function dictationPointer(type: "pointerdown" | "pointerup", pointerId: number): PointerEvent {
-  const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0 });
-  Object.defineProperty(event, "pointerId", { value: pointerId });
-  return event as PointerEvent;
-}
-
-const mountComposer = (overrides: Parameters<typeof props>[0]) => renderComposer(overrides, true);
-
 beforeEach(() => {
   onTestFinished(installChatComposerPickerDismissal(document));
   vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
   vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined);
-  // ESM imports remain live when the composer was cached by another test file.
-  // Patch the shared dependencies instead of clearing isolate:false's registry.
-  vi.spyOn(realtimeTalkInput, "discoverRealtimeTalkInputs").mockImplementation(
-    discoverRealtimeTalkInputsMock,
-  );
-  vi.spyOn(realtimeTalkInput.RealtimeTalkInputOwner.prototype, "open").mockImplementation(
-    openMicrophoneMock,
-  );
 });
 
-afterEach(async () => {
-  await resetComposerFixture(() => {
-    discoverRealtimeTalkInputsMock.mockReset();
-    openMicrophoneMock.mockReset();
-  });
-});
+afterEach(() => resetComposerFixture());
 
 it("keeps offline outbox rows editable across connection and sending updates", async () => {
   const {
@@ -234,25 +222,25 @@ it("shows actionable connecting guidance in a visible status region", () => {
 });
 
 it("shows dictation starting at once and microphone guidance only when access is slow", async () => {
-  // Load the lazy dictation phase view first, as a browser that already fetched its chunk.
   await import("./components/composer-dictation-status.tsx");
-  vi.useFakeTimers();
-  openMicrophoneMock.mockReturnValue(new Promise(() => {}));
+  await import("./composer-dictation-session.ts");
+  const open = mockMicrophone().mockReturnValue(new Promise(() => {}));
   const dismissRecovery = vi.fn();
-  const { container, query } = mountComposer({
-    gatewayClient: {
-      request: vi.fn(async () => ({ transcription: { ready: true } })),
-    } as unknown as GatewayBrowserClient,
-    onToggleRealtimeTalk: vi.fn(),
-    realtimeTalkStatus: "error",
-    realtimeTalkDetail: "The selected microphone is unavailable",
-    onUseSystemDefaultMicrophone: vi.fn(),
-    onDismissRealtimeTalkError: dismissRecovery,
-  });
+  const { container, query } = await mountTalk(
+    { transcription: { ready: true } },
+    {
+      realtimeTalkStatus: "error",
+      realtimeTalkDetail: "The selected microphone is unavailable",
+      onUseSystemDefaultMicrophone: vi.fn(),
+      onDismissRealtimeTalkError: dismissRecovery,
+    },
+    true,
+  );
   await vi.advanceTimersByTimeAsync(0);
-  voiceButton(container).dispatchEvent(dictationPointer("pointerdown", 15));
+  voiceButton(container).click();
   expect(dismissRecovery).toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(800);
+  expect(open).toHaveBeenCalledOnce();
   const starting = query('.agent-chat__dictation-status[role="status"]');
   expect(starting?.textContent).toBe(t("chat.composer.dictationStarting"));
   expect(
@@ -339,7 +327,7 @@ it("releases layout observation when a banner replaces the input", async () => {
   expect(input.style.getPropertyValue("--chat-composer-popover-max-height")).toBe("72px");
 });
 
-it("replaces the composer with the archived-session notice", () => {
+it("replaces the composer with the archived-session notice", async () => {
   const onAction = vi.fn();
   const onAbort = vi.fn();
   const { query } = renderComposer({
@@ -365,8 +353,12 @@ it("replaces the composer with the archived-session notice", () => {
     },
   });
 
+  await waitForSolid(() =>
+    expect(query(".agent-chat__disabled-banner")?.textContent).toContain(
+      "This session is archived.",
+    ),
+  );
   const banner = query(".agent-chat__disabled-banner");
-  expect(banner?.textContent).toContain("This session is archived.");
   expect(
     query(
       ".agent-chat__input, textarea, openclaw-chat-question-panel, .agent-chat__typing-indicator--outside",
@@ -393,6 +385,7 @@ it.each([
       : { offline: true }),
   });
   expect(query("textarea")).toMatchObject({ disabled: true });
+  expect(query(`button[aria-label="${t("chat.composer.dismissVoiceInputError")}"]`)).toBeNull();
   if (busy) {
     expect(query(".agent-chat__input")?.getAttribute("aria-busy")).toBe("true");
     const status = query('.agent-chat__composer-status[data-tone="info"]');
@@ -406,97 +399,353 @@ it.each([
 });
 
 it("keeps send and dictation distinct for attachment-only drafts", () => {
-  const onSend = vi.fn();
   const onToggleRealtimeTalk = vi.fn();
-  const { container } = renderComposer({
+  const { container, props: initial } = renderComposer({
     attachments: [{ id: "image-1", mimeType: "image/png", fileName: "proof.png" }],
-    onSend,
     onToggleRealtimeTalk,
   });
 
   button(container, t("chat.runControls.sendMessage")).click();
-  expect(onSend).toHaveBeenCalledOnce();
+  expect(initial.onSend).toHaveBeenCalledOnce();
   expect(onToggleRealtimeTalk).not.toHaveBeenCalled();
   expect(voiceButton(container)).not.toBeNull();
 });
 
-it("keeps the dictation button stable through hold progress and latch", async () => {
-  openMicrophoneMock.mockResolvedValue({ getTracks: () => [{ stop: vi.fn() }] });
+it.each(["insert", "dismiss"])(
+  "offers recovered dictation without typing or sending (%s)",
+  async (action) => {
+    const recording = { recordingId: "recording", text: "Recovered notes" };
+    let pending = true;
+    const request = vi.fn(async (_method: string) => ({ status: "ready", text: recording.text }));
+    const commits: [string, string | undefined][] = [];
+    const discard = vi.fn(async () => {
+      pending = false;
+      return true;
+    });
+    const onTypingChange = vi.fn();
+    const view = renderComposer(
+      {
+        draft: "A typed draft",
+        gatewayClient: {
+          request,
+          connected: true,
+          connectionGeneration: 1,
+        } as unknown as GatewayBrowserClient,
+        dictationRecovery: {
+          sessionId: "session-id",
+          scopeIdentity: "scope",
+          list: async () => (pending ? [recording.recordingId] : []),
+          track: async () => true,
+          async commit(id, prepare) {
+            const next = prepare("A typed draft");
+            commits.push([id, next]);
+            if (next) {
+              pending = false;
+              return "saved";
+            }
+            return undefined;
+          },
+          discard,
+        },
+        onTypingChange,
+      },
+      true,
+    );
+    getChatComposerState(view.props.paneId).updatePresentation((current) => {
+      current.dictationError = t("chat.composer.dictationDisconnected");
+    });
+    const insertButton = () =>
+      Array.from(view.container.querySelectorAll("button")).find(
+        (candidate) =>
+          candidate.textContent?.trim() === t("chat.composer.dictationInsertRecovered"),
+      );
+    await vi.waitFor(() => expect(insertButton()).toBeDefined());
+    expect(request).toHaveBeenCalledWith("talk.dictation.recovery", {
+      sessionKey: "main",
+      recordingId: recording.recordingId,
+    });
+    expect(view.textarea.value).toBe("A typed draft");
+    expect(view.props.onDraftChange).not.toHaveBeenCalled();
+    expect(view.container.textContent).toContain(t("chat.composer.dictationRecovered"));
+    expect(view.container.textContent).not.toContain(t("chat.composer.dictationDisconnected"));
+
+    view.textarea.focus();
+    onTypingChange.mockClear();
+    if (action === "insert") {
+      const pointerFocus = new MouseEvent("mousedown", {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+      });
+      insertButton()?.dispatchEvent(pointerFocus);
+      expect(pointerFocus.defaultPrevented).toBe(true);
+      insertButton()?.click();
+    } else {
+      const dismiss = Array.from(view.container.querySelectorAll("button")).find(
+        (candidate) => candidate.textContent?.trim() === t("common.dismiss"),
+      );
+      expect(dismiss).toBeDefined();
+      dismiss?.click();
+    }
+    await vi.waitFor(() => expect(insertButton()).toBeUndefined());
+    expect(view.container.textContent).not.toContain(t("chat.composer.dictationRecovered"));
+    expect(commits).toEqual(
+      action === "insert"
+        ? [
+            [recording.recordingId, undefined],
+            [recording.recordingId, "A typed draft\n\nRecovered notes"],
+          ]
+        : [[recording.recordingId, undefined]],
+    );
+    if (action === "dismiss") {
+      expect(discard).toHaveBeenCalledExactlyOnceWith(recording.recordingId);
+    } else {
+      expect(discard).not.toHaveBeenCalled();
+      expect(view.container.textContent).not.toContain(t("chat.composer.dictationDisconnected"));
+    }
+    expect(
+      request.mock.calls.filter(([method]) => method === "talk.dictation.recovery"),
+    ).toHaveLength(1);
+    expect(view.props.onSend).not.toHaveBeenCalled();
+    expect(onTypingChange).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps the dictation button stable when tapped and blocks Talk while recording", async () => {
+  const processor = vi.spyOn(MockDictationAudioContext.prototype, "createScriptProcessor");
+  mockMicrophone().mockResolvedValue(audioFixture().stream);
   vi.stubGlobal("AudioContext", MockDictationAudioContext);
-  const { query, request } = await mountTalk(
-    { transcription: { ready: true } },
-    { draft: "Keep this text" },
+  const { container, query, request } = await mountTalk(
+    { realtime: { ready: true }, transcription: { ready: true } },
+    {},
     true,
   );
-  await vi.waitFor(() => expect(query('[data-chat-talk-capability="dictation"]')).toBeNull());
-
-  const capturedButton = query<HTMLButtonElement>(".chat-talk-control > openclaw-tooltip > button");
-  expect(capturedButton).not.toBeNull();
-  const captures = new Set<number>();
-  Object.defineProperties(capturedButton!, {
-    setPointerCapture: { value: (pointerId: number) => captures.add(pointerId) },
-    hasPointerCapture: { value: (pointerId: number) => captures.has(pointerId) },
-    releasePointerCapture: { value: (pointerId: number) => captures.delete(pointerId) },
+  const talk = () => query(`button[aria-label="${t("chat.composer.realtimeTalkCapability")}"]`);
+  expect(talk()).not.toBeNull();
+  const mic = voiceButton(container);
+  mic.click();
+  await vi.waitFor(() =>
+    expect(request).toHaveBeenCalledWith("talk.session.create", expect.anything()),
+  );
+  expect(button(container, t("chat.composer.dictationStopAndKeep"))).toBe(mic);
+  expect(talk()).toBeNull();
+  await vi.waitFor(() => expect(processor).toHaveBeenCalledOnce());
+  expect(query(".agent-chat__dictation-phase--listening")).toBeNull();
+  processor.mock.results[0]?.value.onaudioprocess?.({
+    inputBuffer: { getChannelData: () => new Float32Array(4096) },
   });
-
-  capturedButton!.dispatchEvent(dictationPointer("pointerdown", 9));
-  expect(capturedButton!.hasPointerCapture(9)).toBe(true);
-  await vi.advanceTimersByTimeAsync(300);
-  expect(capturedButton?.matches(".chat-send-btn--dictation-arming")).toBe(true);
-  const holdingControl = capturedButton?.closest(".chat-talk-control");
-  expect(holdingControl?.matches(".chat-talk-control--holding")).toBe(true);
-  expect(holdingControl?.querySelector(".chat-talk-input-picker")).not.toBeNull();
-  expect(capturedButton!.hasPointerCapture(9)).toBe(true);
-  await vi.advanceTimersByTimeAsync(500);
-
-  const rerenderedButton = query<HTMLButtonElement>(
-    ".chat-talk-control > openclaw-tooltip > button",
-  );
-  expect(request).toHaveBeenCalledWith("talk.session.create", expect.anything());
-  expect(rerenderedButton).toBe(capturedButton);
-  expect(rerenderedButton?.matches(".chat-send-btn--dictating")).toBe(true);
-  expect(query(".agent-chat__dictation-phase--listening")?.textContent?.trim()).toBe(
-    t("chat.composer.dictationListening"),
-  );
-  expect(rerenderedButton?.hasPointerCapture(9)).toBe(false);
+  await vi.waitFor(() => expect(query(".agent-chat__dictation-phase--listening")).not.toBeNull());
 });
 
-it("keeps the microphone picker open without leaking an unavailable hold into Talk", async () => {
-  discoverRealtimeTalkInputsMock.mockResolvedValue({ devices: [], issue: "none-found" });
+it.each([
+  {
+    partial: "new words",
+    expectedDraft: "Before new words after",
+    recovery: "Text kept in your draft.",
+  },
+  {
+    partial: "",
+    expectedDraft: "Before after",
+    recovery: "Check microphone access and transcription settings, then try again.",
+  },
+])(
+  "reports what happened to the draft when dictation fails after partial %j",
+  async ({ partial, expectedDraft, recovery }) => {
+    const processor = vi.spyOn(MockDictationAudioContext.prototype, "createScriptProcessor");
+    mockMicrophone().mockResolvedValue(audioFixture().stream);
+    vi.stubGlobal("AudioContext", MockDictationAudioContext);
+    const {
+      container,
+      query,
+      textarea,
+      addEventListener,
+      props: owner,
+    } = await mountTalk({ transcription: { ready: true } }, { draft: "Before after" }, true);
+    textarea.setSelectionRange(6, 6);
+    voiceButton(container).click();
+    await vi.waitFor(() => expect(processor).toHaveBeenCalledOnce());
+    processor.mock.results[0]?.value.onaudioprocess?.({
+      inputBuffer: { getChannelData: () => new Float32Array(4096) },
+    });
+    await vi.waitFor(() => expect(query(".agent-chat__dictation-phase--listening")).not.toBeNull());
+    const event = (payload: Record<string, unknown>) => {
+      for (const [listener] of addEventListener.mock.calls) {
+        listener(
+          gatewayEventFrame("talk.event", { transcriptionSessionId: "dictation-1", ...payload }),
+        );
+      }
+    };
+    if (partial) {
+      event({ type: "partial", text: partial });
+      await vi.waitFor(() => expect(textarea.value).toBe(expectedDraft));
+    }
+    expect(owner.draft).toBe("Before after");
+    event({ type: "error", message: "Local transcription failed." });
+    await vi.waitFor(() => expect(owner.draft).toBe(expectedDraft));
+    expect(textarea.value).toBe(expectedDraft);
+    expect(textarea.readOnly).toBe(false);
+    expect(owner.onSend).not.toHaveBeenCalled();
+    expect(query('.agent-chat__composer-status-band[role="alert"]')?.textContent).toBe(
+      "Local transcription failed. " + recovery,
+    );
+  },
+);
+
+it.each(["ArrowUp", "ArrowDown"])(
+  "restores the selected draft after %s and dictation cancellation",
+  async (key) => {
+    mockMicrophone().mockResolvedValue(audioFixture().stream);
+    vi.stubGlobal("AudioContext", MockDictationAudioContext);
+    const draft = "Before original words after";
+    const {
+      container,
+      textarea,
+      request,
+      addEventListener,
+      props: owner,
+    } = await mountTalk(
+      { transcription: { ready: true } },
+      { draft, onHistoryKeydown: () => false },
+      true,
+    );
+    textarea.setSelectionRange(7, 21);
+    voiceButton(container).click();
+    await vi.waitFor(() =>
+      expect(request).toHaveBeenCalledWith("talk.session.create", expect.anything()),
+    );
+    for (const [listener] of addEventListener.mock.calls) {
+      listener(
+        gatewayEventFrame("talk.event", {
+          transcriptionSessionId: "dictation-1",
+          type: "partial",
+          text: "new words",
+        }),
+      );
+    }
+    await vi.waitFor(() => expect(textarea.value).toBe("Before new words after"));
+    expect(textarea.readOnly).toBe(true);
+    textarea.focus();
+    textarea.setSelectionRange(10, 10);
+    for (const pressed of [key, "Escape"]) {
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: pressed, bubbles: true }));
+    }
+    await vi.waitFor(() => expect(textarea.readOnly).toBe(false));
+    expect(textarea.value).toBe(draft);
+    expect(owner.draft).toBe(draft);
+    expect(owner.onSend).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["starting", "recording", "transcribing"])(
+  "keeps the goal edit when Escape cancels %s dictation",
+  async (phase) => {
+    const processor = vi.spyOn(MockDictationAudioContext.prototype, "createScriptProcessor");
+    mockMicrophone().mockResolvedValue(audioFixture().stream);
+    vi.stubGlobal("AudioContext", MockDictationAudioContext);
+    const draft = "Write a picnic checklist and include sunscreen.";
+    const {
+      container,
+      query,
+      textarea,
+      request,
+      addEventListener,
+      props: owner,
+    } = await mountTalk(
+      { transcription: { ready: true } },
+      {
+        draft,
+        goalDraftMode: {
+          action: "edit",
+          goalId: "picnic",
+          previousDraft: { chatMessage: "" },
+        },
+        onGoalSubmit: vi.fn(async () => true),
+      },
+      true,
+    );
+    voiceButton(container).click();
+    await vi.waitFor(() => expect(processor).toHaveBeenCalledOnce());
+    if (phase !== "starting") {
+      processor.mock.results[0]?.value.onaudioprocess?.({
+        inputBuffer: { getChannelData: () => new Float32Array(4096) },
+      });
+      await vi.waitFor(() =>
+        expect(query(".agent-chat__dictation-phase--listening")).not.toBeNull(),
+      );
+    } else {
+      expect(query(".agent-chat__dictation-status")?.textContent).toContain(
+        t("chat.composer.dictationStarting"),
+      );
+    }
+    if (phase === "transcribing") {
+      button(container, t("chat.composer.dictationStopAndKeep")).click();
+      await vi.waitFor(() =>
+        expect(query(".agent-chat__dictation-status[data-transcribing]")).not.toBeNull(),
+      );
+      await vi.waitFor(() =>
+        expect(request).toHaveBeenCalledWith(
+          "talk.session.close",
+          { sessionId: "dictation-1" },
+          { timeoutMs: null },
+        ),
+      );
+    }
+    textarea.focus();
+    textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    if (phase === "transcribing") {
+      for (const [listener] of addEventListener.mock.calls) {
+        for (const payload of [
+          { type: "transcript", text: "Late discarded words", final: true },
+          { type: "close", reason: "completed" },
+        ]) {
+          listener(
+            gatewayEventFrame("talk.event", { transcriptionSessionId: "dictation-1", ...payload }),
+          );
+        }
+      }
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    await vi.waitFor(() => expect(textarea.readOnly).toBe(false));
+    expect(query(".agent-chat__goal-mode")).not.toBeNull();
+    expect(owner.goalDraftMode?.action).toBe("edit");
+    expect(textarea.value).toBe(draft);
+    expect(owner.draft).toBe(draft);
+    expect(owner.onSend).not.toHaveBeenCalled();
+
+    textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await vi.waitFor(() => expect(query(".agent-chat__goal-mode")).toBeNull());
+  },
+);
+
+it("does not discover microphones or start Talk when dictation is unavailable", async () => {
+  const discover = vi
+    .spyOn(realtimeTalkInput, "discoverRealtimeTalkInputs")
+    .mockResolvedValue({ devices: [], permissionRequired: false, issue: null });
   const onToggleRealtimeTalk = vi.fn();
   const { container, query } = await mountTalk(
     { realtime: { ready: true }, transcription: { ready: false } },
     { onToggleRealtimeTalk },
   );
   const microphone = voiceButton(container);
-  microphone.dispatchEvent(dictationPointer("pointerdown", 10));
-  await vi.advanceTimersByTimeAsync(801);
+  microphone.click();
+  await vi.advanceTimersByTimeAsync(0);
   const dropdown = query(".chat-talk-input-picker");
-  expect(dropdown?.hasAttribute("open")).toBe(true);
-  await vi.waitFor(() =>
-    expect(
-      query('[data-chat-talk-capability="dictation"][data-status="unavailable"]'),
-    ).not.toBeNull(),
-  );
+  expect(dropdown?.hasAttribute("open")).toBe(false);
+  expect(discover).not.toHaveBeenCalled();
 
-  document.dispatchEvent(dictationPointer("pointerup", 10));
-  microphone.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-  expect(dropdown?.hasAttribute("open")).toBe(true);
   expect(onToggleRealtimeTalk).not.toHaveBeenCalled();
-
-  microphone.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-  expect(onToggleRealtimeTalk).toHaveBeenCalledOnce();
 });
 
 it("shows an actionable error status and returns the microphone to idle on startup failure", async () => {
-  openMicrophoneMock.mockRejectedValue(new DOMException("blocked", "NotAllowedError"));
-  const { container, query } = await mountTalk({
-    realtime: { ready: true },
-    transcription: { ready: true },
-  });
+  mockMicrophone().mockRejectedValue(new DOMException("blocked", "NotAllowedError"));
+  const { container, query } = await mountTalk(
+    { realtime: { ready: true }, transcription: { ready: true } },
+    {},
+    true,
+  );
 
   const microphone = voiceButton(container);
-  microphone.dispatchEvent(dictationPointer("pointerdown", 12));
+  microphone.click();
   await vi.advanceTimersByTimeAsync(800);
   await vi.waitFor(() =>
     expect(query('.agent-chat__composer-status[data-tone="danger"]')).not.toBeNull(),
@@ -510,6 +759,71 @@ it("shows an actionable error status and returns the microphone to idle on start
   expect(status?.textContent).toContain(t("chat.composer.dictationStartRecovery"));
   expect(query(".chat-send-btn--dictating")).toBeNull();
   expect(query(".chat-send-btn--voice")).not.toBeNull();
+});
+
+it("dismisses only the current dictation failure without changing the draft", async () => {
+  const open = mockMicrophone().mockRejectedValue(new DOMException("blocked", "NotAllowedError"));
+  const draft = "Keep this draft";
+  const {
+    container,
+    query,
+    textarea,
+    props: currentProps,
+  } = await mountTalk({ transcription: { ready: true } }, { draft }, true);
+  const alert = () => query('.agent-chat__composer-status [role="alert"]');
+  const failDictation = async () => {
+    voiceButton(container).click();
+    await vi.advanceTimersByTimeAsync(800);
+    await vi.waitFor(() =>
+      expect(alert()?.textContent).toContain(t("chat.composer.dictationStartRecovery")),
+    );
+  };
+
+  await failDictation();
+  const dismiss = button(alert()!, t("chat.composer.dismissVoiceInputError"));
+  dismiss.focus();
+  renderComposerInto(container, {
+    ...currentProps,
+    runStatus: {
+      phase: "done",
+      runId: "run-1",
+      sessionKey: currentProps.sessionKey,
+      occurredAt: 1,
+    },
+  });
+  expect(document.activeElement).toBe(dismiss);
+  dismiss.click();
+  await vi.waitFor(() => expect(alert()).toBeNull());
+  expect(textarea.value).toBe(draft);
+
+  await failDictation();
+  expect(open).toHaveBeenCalledTimes(2);
+  const status = alert();
+  const pending = t("chat.queue.connectionPending");
+  renderComposerInto(container, {
+    ...currentProps,
+    disabledReason: pending,
+    disabledReasonExpandable: true,
+  });
+  expect(alert()).toBe(status);
+  expect(status?.textContent).toBe(pending);
+  expect(status?.classList.contains("agent-chat__composer-status-band--wrap")).toBe(false);
+  expect(status?.querySelector("button")).toBeNull();
+
+  renderComposerInto(container, { ...currentProps, disabledReason: "Preparing workspace…" });
+  expect(alert()).toBe(status);
+  expect(status?.textContent).toBe("Preparing workspace…");
+  expect(status?.classList.contains("agent-chat__composer-status-band--wrap")).toBe(false);
+
+  renderComposerInto(container, currentProps);
+  expect(alert()).toBe(status);
+  expect(status?.textContent).toContain(t("chat.composer.dictationStartRecovery"));
+  const restoredDismiss = button(status!, t("chat.composer.dismissVoiceInputError"));
+  restoredDismiss.focus();
+  expect(document.activeElement).toBe(restoredDismiss);
+  restoredDismiss.click();
+  await vi.waitFor(() => expect(alert()).toBeNull());
+  expect(textarea.value).toBe(draft);
 });
 
 it("keeps every concurrent gateway question reachable", async () => {
@@ -533,7 +847,7 @@ it("keeps every concurrent gateway question reachable", async () => {
   });
 });
 
-it("keeps fallback status in the composer without a compaction overlay", () => {
+it("keeps active fallback out of the composer and compaction overlay", () => {
   vi.spyOn(Date, "now").mockReturnValue(1_000);
   const { query } = renderComposer({
     fallbackStatus: {
@@ -543,7 +857,5 @@ it("keeps fallback status in the composer without a compaction overlay", () => {
       occurredAt: 900,
     },
   });
-  expect(query(".compaction-indicator--active, .chat-compaction")).toBeNull();
-  // Localized text and accessible details belong to chat-composer-status.test.tsx.
-  expect(query(".compaction-indicator--fallback")).not.toBeNull();
+  expect(query(".compaction-indicator, .chat-compaction")).toBeNull();
 });

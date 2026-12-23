@@ -1,13 +1,11 @@
 import { PROCESS_NODE_VERSION_CHECK } from "../../../node-version.mjs";
 
-// Development/CI pin; digests: https://nodejs.org/dist/v24.22.1/SHASUMS256.txt
-const DEFAULT_NODE_VERSION = "24.22.1";
+const DEFAULT_NODE_VERSION = "24.24.0";
 const DEFAULT_NODE_SHA256 = {
-  x64: "eb6728e77c576a35162c122c45ccadf224d89ff00abc8dae46cc2897c6002d7c",
-  arm64: "33c37be234ba8bee041961047b19160f4d7d0f164e8e246f78bdd10feff148b3",
+  x64: "dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937",
+  arm64: "b6f6681e3560e4d61ffbcd6686e25640624276f4b6b28015647bbeee0fb9a5a8",
 };
 
-/** Shared installer body for bootstrap and repository releases; stdout is the bin path. */
 export const NODE_TOOLCHAIN_INSTALL_SH = `set -eu
 openclaw_install_node() (
   umask 077
@@ -49,7 +47,6 @@ openclaw_install_node() (
 )
 `;
 
-/** Linux bootstrap only. Other platforms retain their image-provided Node contract. */
 function createNodeToolchainSetup(requirePackageManagers: boolean) {
   return `${NODE_TOOLCHAIN_INSTALL_SH}
 if [ "$(uname -s)" = Linux ]; then
@@ -67,6 +64,5 @@ fi
 `;
 }
 
-// Repository preparation resolves Node versions through npm and creates Corepack shims.
 export const DEFAULT_NODE_TOOLCHAIN_SETUP_SH = createNodeToolchainSetup(true);
 export const BUNDLE_NODE_TOOLCHAIN_SETUP_SH = createNodeToolchainSetup(false);

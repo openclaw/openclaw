@@ -1,12 +1,10 @@
-/** Auth updater surface and its native maintenance/runtime dispatch. */
 import { isSqliteLockError } from "../../infra/sqlite-error-diagnostics.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../../state/openclaw-state-db-async-lifecycle.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { AUTH_STORE_VERSION, authProfilesLog } from "./constants.js";
 import { observeCanonicalAuthProfileCredentials } from "./credential-observation.js";
 import type { createExternalAuthRuntime } from "./external-auth.js";
-import { assertAuthProfileMigrationCandidates } from "./legacy-source-diagnostic.js";
-import { resolveLegacyAuthProfileSourceCandidates } from "./legacy-source-files.js";
+import { assertAuthProfileMigrationStateAtDatabasePath } from "./legacy-source-diagnostic.js";
 import {
   buildPersistedAuthProfileSecretsStore,
   loadPersistedAuthProfileStoreAtDatabasePath,
@@ -53,7 +51,6 @@ export function createAuthProfileStoreUpdater(
   },
 ) {
   const { applyScopedAuthReadThrough } = host;
-  /** Update under the write lock; null on contention or changed inherited read facts. */
   return async function updateAuthProfileStoreWithLock(params: {
     agentDir?: string;
     profileId?: string;
@@ -94,7 +91,6 @@ export function createAuthProfileStoreUpdater(
         env: params.stateDir ? undefined : (getScopedAuthProfileEnv() ?? workerWrites?.env),
         assertEnvironment: workerWrites?.assertOwner,
       };
-      // Doctor keeps maintenance custody; catalog writes stay in their admitted worker request.
       if (workerWrites || getOpenClawDatabaseMaintenanceScope()?.ownsSchemaMaintenance) {
         const updateNative = () =>
           runAuthProfileWriteTransaction(
@@ -136,11 +132,7 @@ export function createAuthProfileStoreUpdater(
         options: writeOptions,
         update(prepared, owner) {
           if (!envOnly) {
-            assertAuthProfileMigrationCandidates({
-              databasePath: owner.databasePath,
-              candidates: resolveLegacyAuthProfileSourceCandidates({ agentDir, env: owner.env }),
-              hasCredentials: () => Object.keys(prepared.store.profiles).length > 0,
-            });
+            assertAuthProfileMigrationStateAtDatabasePath(owner.databasePath);
             observeCanonicalAuthProfileCredentials(owner.databasePath, prepared.store.profiles);
           }
           loadedStore = applyScopedAuthReadThrough(prepared.store);

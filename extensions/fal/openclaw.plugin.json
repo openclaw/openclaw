@@ -1,11 +1,17 @@
 {
   "id": "fal",
   "categories": ["media"],
+  "homepage": "https://fal.ai/",
+  "privacyPolicyUrl": "https://fal.ai/legal/privacy-policy",
+  "termsOfServiceUrl": "https://fal.ai/legal/api-services",
   "activation": {
     "onStartup": false
   },
   "enabledByDefault": true,
   "providers": ["fal"],
+  "providerNames": {
+    "fal": "fal.ai"
+  },
   "setup": {
     "providers": [
       {

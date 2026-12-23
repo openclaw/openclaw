@@ -35,7 +35,6 @@ afterEach(() => {
   vi.resetModules();
 });
 
-// An independent socket distinguishes helper exit from physical updater cleanup.
 it.runIf(process.platform === "linux").each(["SIGTERM", "success", "failed"] as const)(
   "requires physical helper settlement at the public replacement join (%s)",
   async (outcome) => {
@@ -88,7 +87,6 @@ socket.end(); process.disconnect?.(); process.stdin.destroy();
         meta: {},
       });
       assert(started.status === "started" && started.pid, "expected owned helper");
-      // Capture before transfer retires the owner.
       helperClosed = activeManagedServiceUpdateHandoffs.get(started.installRoot)?.closed;
       assert(helperClosed, "expected owned helper close observer");
       helperStart = getFileLockProcessStartTime(started.pid);
@@ -124,7 +122,6 @@ socket.end(); process.disconnect?.(); process.stdin.destroy();
       expect(isPidAlive(updaterPid)).toBe(false);
       expect(handoff.waitForSystemServiceUpdateHandoffs()).toBeUndefined();
     } finally {
-      // Captured start identities prevent test cleanup from signalling reused PIDs.
       if (updaterPid && sameProcess(updaterPid, updaterStart)) {
         updater?.write("finish");
         await waitForDead(updaterPid, AbortSignal.timeout(5_000));

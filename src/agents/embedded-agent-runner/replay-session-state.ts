@@ -14,12 +14,6 @@ import {
   type ModelSnapshotState,
 } from "./replay-model-snapshot.js";
 
-export {
-  isSameModelSnapshot,
-  MODEL_SNAPSHOT_CUSTOM_TYPE,
-  type ModelSnapshotEntry,
-} from "./replay-model-snapshot.js";
-
 export function createProviderReplaySessionState(sessionManager: SessionManager): {
   state: ProviderReplaySessionStateV2;
   close(): void;
@@ -51,7 +45,6 @@ export function createProviderReplaySessionState(sessionManager: SessionManager)
           return [];
         }
       },
-      // Retained third-party adapter preserves the legacy synchronous error behavior.
       appendCustomEntry(customType: string, data: unknown) {
         assertCurrent();
         warnSessionPersistenceDeprecation(
@@ -62,7 +55,6 @@ export function createProviderReplaySessionState(sessionManager: SessionManager)
           sessionManager.appendCustomEntry(customType, data);
         } catch (error) {
           rethrowIncognitoSessionError(error);
-          // Legacy providers ignored persistence failures; V2 propagates them.
         }
       },
       async appendCustomEntryAsync(customType: string, data: unknown) {

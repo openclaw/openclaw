@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assertSessionEntryCurrentAdmission } from "../../../config/sessions/session-entry-current-admission.js";
+import { throwCollectedErrors } from "../../../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import {
   SqliteWorkerError,
@@ -16,6 +17,7 @@ import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-cont
 import type { SessionStateNotice } from "../../../sessions/session-state-events.kernel.js";
 import { enqueueSessionStateNotice } from "../../../sessions/session-state-notices.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
+import { notifyListeners } from "../../../shared/listeners.js";
 import {
   captureOpenClawStateReadContext,
   captureOpenClawStateWorkerContext,
@@ -23,6 +25,7 @@ import {
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import { runOpenClawStateWorkerOperation } from "../../../state/openclaw-state-worker-store.js";
 import {
+  bindImmutableSubagentRun,
   compactSubagentRunForMemory,
   immutableSubagentRun,
   restoreSubagentRunPayload,
@@ -37,16 +40,17 @@ import type {
   SubagentRegistryWorkerWrite,
   SubagentRunMutationOptions,
 } from "./subagent-registry-persistence.types.js";
+import {
+  prepareSubagentRegistryReadback,
+  requestSubagentRegistryReadback,
+} from "./subagent-registry-publication.js";
 import { readFullSubagentRuns } from "./subagent-registry-read-cache.js";
 import {
   consumeFreshSubagentRegistryRows,
   publishSubagentRunsAfterAtomicStore,
   rememberRestoredSubagentRunNotification,
 } from "./subagent-registry-state.js";
-import {
-  bindSubagentRunRecord,
-  parseSubagentRegistryWriteReceipt,
-} from "./subagent-registry.store.codec.js";
+import { parseSubagentRegistryWriteReceipt } from "./subagent-registry.store.codec.js";
 import type { SubagentRegistryWrite } from "./subagent-registry.store.types.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import {
@@ -67,15 +71,21 @@ const sourceQueues = new Set<RegistrySourceQueue>();
 
 function matchesSource(owner: { admission: Admission }, admission: Admission): boolean {
   return (
+    owner.admission.identity.key === admission.identity.key &&
+    owner.admission.identity.birthtime === admission.identity.birthtime
+  );
+}
+
+function sharesSourceQueue(owner: { admission: Admission }, admission: Admission): boolean {
+  return (
     owner.admission.databasePath === admission.databasePath ||
     owner.admission.identity.canonicalPath === admission.identity.canonicalPath ||
-    (owner.admission.identity.key === admission.identity.key &&
-      owner.admission.identity.birthtime === admission.identity.birthtime)
+    matchesSource(owner, admission)
   );
 }
 
 function sourceQueue(admission: Admission): RegistrySourceQueue {
-  const existing = [...sourceQueues].find((queue) => matchesSource(queue, admission));
+  const existing = [...sourceQueues].find((queue) => sharesSourceQueue(queue, admission));
   if (existing) {
     return existing;
   }
@@ -90,7 +100,6 @@ function releaseSourceQueue(queue: RegistrySourceQueue): void {
   }
 }
 
-/** Source custody is independent of the caller that authorized the mutation. */
 export function assertSubagentRegistryWriteSourceCurrent(
   context: OpenClawStateWorkerContext,
 ): void {
@@ -158,7 +167,6 @@ export class SubagentRegistryWriteError extends Error {
   }
 }
 
-/** Known native commit whose unreadable receipt still requires canonical restoration. */
 export class SubagentRegistryCommitReceiptError extends SubagentRegistryWriteError {
   constructor(cause: unknown) {
     const unreadable = new SqliteWorkerError(
@@ -169,6 +177,17 @@ export class SubagentRegistryCommitReceiptError extends SubagentRegistryWriteErr
     super("committed", unreadable);
     this.name = "SubagentRegistryCommitReceiptError";
   }
+}
+
+export function isSubagentRegistryReadbackPending(
+  error: unknown,
+): error is SubagentRegistryWriteError {
+  return (
+    error instanceof SubagentRegistryWriteError &&
+    (error.outcome === "unknown" ||
+      error instanceof SubagentRegistryCommitReceiptError ||
+      (error.outcome === "committed" && error.publication === "superseded"))
+  );
 }
 
 function publishRows(
@@ -217,7 +236,6 @@ type SubagentRunMutationReceipt<T> = SubagentRunMutation<T> & {
   notices?: readonly SessionStateNotice[];
 };
 
-/** Both native writers retain admission and known receipts through worker settlement. */
 export async function runSubagentRegistryWorkerWrite<T>(
   context: OpenClawStateWorkerContext,
   prepare: () => SubagentRegistryWorkerWrite<T>,
@@ -234,7 +252,6 @@ export async function runSubagentRegistryWorkerWrite<T>(
           return write.execute(scope);
         }
         await write.execute(scope);
-        // The broker drains native receipts before acknowledging the command.
         if (!admission?.committed) {
           throw new SqliteWorkerError(
             "Registry committed receipt is unavailable",
@@ -303,7 +320,6 @@ export async function runSubagentRegistryWorkerWrite<T>(
       },
     );
   } catch (error) {
-    // Broker failure joins native settlement; a lost reply cannot revoke committed work.
     if (admission?.committed) {
       try {
         return write.kind === "registry"
@@ -334,22 +350,32 @@ async function commitRows<T>(
   runs: ReadonlyMap<string, SubagentRunRecord>,
 ): Promise<SubagentRunMutationReceipt<T>> {
   const postimages = new Map(
-    [...(planned.postimages ?? [])].map(
-      ([runId, row]) =>
-        [runId, row ? copySubagentRunRuntimeOwner(row, structuredClone(row)) : null] as const,
-    ),
+    [...(planned.postimages ?? [])].map(([runId, row]) => {
+      const captured = row && { ...row };
+      const previous = runs.get(runId);
+      if (captured) {
+        for (const [key, value] of Object.entries(captured)) {
+          if (
+            value &&
+            typeof value === "object" &&
+            (!previous || value !== Reflect.get(previous, key))
+          ) {
+            Reflect.set(captured, key, structuredClone(value));
+          }
+        }
+      }
+      return [runId, row && captured ? copySubagentRunRuntimeOwner(row, captured) : null] as const;
+    }),
   );
   const values = [...postimages.values()].flatMap((row) => {
     if (!row) {
       return [];
     }
-    const value = bindSubagentRunRecord(row);
+    const value = bindImmutableSubagentRun(row);
     const previous = runs.get(row.runId);
-    // Runtime-only reservations still publish, but need no identical durable write.
-    // Prepared-only and compacted rows cannot prove equality with stored payloads.
     return previous &&
       !isSubagentRunPayloadEvicted(previous) &&
-      isDeepStrictEqual(value, bindSubagentRunRecord(previous))
+      isDeepStrictEqual(value, bindImmutableSubagentRun(previous))
       ? []
       : [value];
   });
@@ -368,7 +394,6 @@ async function commitRows<T>(
   return runSubagentRegistryWorkerWrite(context, () => {
     const decode = (value: unknown): SubagentRunMutationReceipt<T> => {
       const receipt = parseSubagentRegistryWriteReceipt(value, write);
-      // Runtime reservations are not encoded state; keep the admitted postimage intact.
       return {
         value: planned.value,
         postimages,
@@ -386,7 +411,6 @@ async function commitRows<T>(
   });
 }
 
-/** Reserve all rows before waiting; overlapping operations plan in FIFO publication order. */
 export async function mutateSubagentRuns<P extends SubagentRunMutation<unknown>>(
   selectedRunIds: readonly string[],
   plan: (rows: ReadonlyMap<string, SubagentRunRecord>) => P,
@@ -406,6 +430,7 @@ export async function mutateSubagentRuns<P extends SubagentRunMutation<unknown>>
     admission: context.admission,
     settled: createDeferredCore(),
     killClaim: options.pendingKillClaim,
+    onReconciled: options.onReconciled,
   };
   const predecessors = new Set<Promise<void>>(queue.restore ? [queue.restore] : []);
   for (const runId of runIds) {
@@ -439,7 +464,7 @@ export async function mutateSubagentRuns<P extends SubagentRunMutation<unknown>>
     const evictedIds = [...rows.values()]
       .filter(isSubagentRunPayloadEvicted)
       .map((row) => row.runId);
-    if (evictedIds.length) {
+    if (evictedIds.length && !options.deleteOnly) {
       const payloads = await readFullSubagentRuns(
         context,
         { kind: "ids", runIds: evictedIds },
@@ -461,16 +486,34 @@ export async function mutateSubagentRuns<P extends SubagentRunMutation<unknown>>
       void Promise.resolve(planned).catch(() => {});
       throw new Error("Subagent mutation plans must remain synchronous");
     }
-    for (const [id, row] of planned.postimages ?? []) {
-      if (!pending.runIds.has(id) || (row && row.runId !== id)) {
-        throw new SubagentRegistryMutationRejectedError(
-          "Subagent mutation writes an unadmitted row",
-        );
+    const bindPostimages = (
+      postimages: SubagentRunMutation<unknown>["postimages"],
+      receipt = false,
+    ) => {
+      for (const [id, row] of postimages ?? []) {
+        if (!receipt && options.deleteOnly && row !== null) {
+          throw new SubagentRegistryMutationRejectedError(
+            "Deletion-only subagent mutations cannot write retained payloads",
+          );
+        }
+        if (!pending.runIds.has(id) || (row && row.runId !== id)) {
+          const InvalidRow = receipt
+            ? SubagentRegistryCommitReceiptError
+            : SubagentRegistryMutationRejectedError;
+          throw new InvalidRow(
+            `${receipt ? "Registry receipt" : "Subagent mutation"} writes an unadmitted row`,
+          );
+        }
+        if (row) {
+          const plannedRow = receipt ? planned.postimages?.get(id) : undefined;
+          bindSubagentRunRuntimeKey(
+            row,
+            plannedRow ? getSubagentRunRuntimeKey(plannedRow) : runtimeKeyFor(rows.get(id), row),
+          );
+        }
       }
-      if (row) {
-        bindSubagentRunRuntimeKey(row, runtimeKeyFor(rows.get(id), row));
-      }
-    }
+    };
+    bindPostimages(planned.postimages);
     pending.rekeys = [...(planned.rekeys ?? [])].map(([from, to]) => {
       const source = rows.get(from);
       const destination = planned.postimages?.get(to);
@@ -498,34 +541,33 @@ export async function mutateSubagentRuns<P extends SubagentRunMutation<unknown>>
     if (!options.commit && !planned.postimages?.size && !planned.terminalEvents?.length) {
       return planned.value;
     }
-    // The Gateway owns runtime writes; predecessor receipts supply current rows.
-    // Outside writes require exclusive ownership while the Gateway is stopped.
     const committed: SubagentRunMutationReceipt<P["value"]> = options.commit
       ? await options.commit(planned, authority)
       : await commitRows(planned, context, authority, runs);
     try {
       authority.assertDatabase();
       const postimages = committed.postimages ?? new Map<string, SubagentRunRecord | null>();
-      for (const [id, row] of postimages) {
-        if (!pending.runIds.has(id) || (row && row.runId !== id)) {
-          throw new SubagentRegistryCommitReceiptError("Registry receipt writes an unadmitted row");
-        }
-        if (row) {
-          // Planned rows were bound before commit; receipt-only rows bind here.
-          const plannedRow = planned.postimages?.get(id);
-          const key = plannedRow
-            ? getSubagentRunRuntimeKey(plannedRow)
-            : runtimeKeyFor(rows.get(id), row);
-          bindSubagentRunRuntimeKey(row, key);
-        }
+      bindPostimages(postimages, true);
+      const failures: unknown[] = [];
+      try {
+        options.onCommitted?.(committed.value);
+      } catch (error) {
+        failures.push(error);
       }
-      publishRows(runs, postimages, context, () => {
-        published = true;
-        for (const notice of committed.notices ?? []) {
-          enqueueSessionStateNotice(notice);
-        }
-        options.onPublished?.(postimages, committed.value);
-      });
+      // A failed cancellation callback does not undo the durable registry write.
+      try {
+        authority.assertDatabase();
+        publishRows(runs, postimages, context, () => {
+          published = true;
+          for (const notice of committed.notices ?? []) {
+            enqueueSessionStateNotice(notice);
+          }
+          options.onPublished?.(postimages, committed.value);
+        });
+      } catch (error) {
+        failures.push(error);
+      }
+      throwCollectedErrors(failures, "Subagent registry commit publication failed");
       return committed.value;
     } catch (error) {
       if (error instanceof SubagentRegistryCommitReceiptError) {
@@ -538,17 +580,21 @@ export async function mutateSubagentRuns<P extends SubagentRunMutation<unknown>>
       );
     }
   } catch (error) {
-    if (
-      error instanceof SubagentRegistryCommitReceiptError ||
-      (hasSqliteWorkerOutcomeUnknown(error) &&
-        !(error instanceof SubagentRegistryWriteError && error.outcome === "committed"))
-    ) {
-      pending.uncertain =
-        error instanceof SubagentRegistryWriteError
-          ? error
-          : new SubagentRegistryWriteError("unknown", error);
+    const failure =
+      !(error instanceof SubagentRegistryWriteError) && hasSqliteWorkerOutcomeUnknown(error)
+        ? new SubagentRegistryWriteError("unknown", error)
+        : error;
+    if (isSubagentRegistryReadbackPending(failure)) {
+      pending.uncertain = failure;
+      try {
+        options.onUncertain?.();
+      } finally {
+        if (runs === subagentRuns) {
+          requestSubagentRegistryReadback();
+        }
+      }
     }
-    throw error;
+    throw failure;
   } finally {
     pending.settled.resolve();
     for (const runId of runIds) {
@@ -563,6 +609,49 @@ export async function mutateSubagentRuns<P extends SubagentRunMutation<unknown>>
   }
 }
 
+export function restoreUncertainSubagentWrites(
+  runs: Map<string, SubagentRunRecord>,
+  runReadback?: (readback: () => Promise<number>) => Promise<number>,
+) {
+  for (const pending of pendingWrites) {
+    if (pending.uncertain) {
+      const context = captureOpenClawStateWorkerContext();
+      if (matchesSource(pending, context.admission)) {
+        const selected = [...pendingWrites].filter(
+          (write) => write.uncertain && matchesSource(write, context.admission),
+        );
+        const runIds = [...new Set(selected.flatMap((write) => [...write.runIds]))];
+        // Unlike startup restore, readback must preserve live completion custody outside the write.
+        const readback = () =>
+          withSubagentRegistryRestore(
+            context,
+            async () => {
+              const outstanding = selected.filter((write) => pendingWrites.has(write));
+              if (outstanding.length === 0) {
+                return 0;
+              }
+              const restored = await readFullSubagentRuns(
+                context,
+                { kind: "ids", runIds },
+                { current: true },
+              );
+              assertSubagentRegistryWriteSourceCurrent(context);
+              const { publish } = installRestoredSubagentRegistryRows(runs, restored, context, {
+                runIds,
+                pending: outstanding,
+              });
+              publish();
+              return restored.size;
+            },
+            runIds,
+          );
+        return runReadback ? runReadback(readback) : readback();
+      }
+    }
+  }
+  return undefined;
+}
+
 export async function restoreSubagentRunsFromDisk(params: {
   runs: Map<string, SubagentRunRecord>;
   mergeOnly?: boolean;
@@ -570,53 +659,56 @@ export async function restoreSubagentRunsFromDisk(params: {
   assertCurrent?: () => void;
 }) {
   const context = params.context ?? captureOpenClawStateWorkerContext();
+  const mode = params.mergeOnly ? "resident" : "full";
   return withSubagentRegistryRestore(context, () =>
-    consumeFreshSubagentRegistryRows(context, (restored) => {
+    consumeFreshSubagentRegistryRows(context, mode, (restored) => {
       params.assertCurrent?.();
-      if (!params.mergeOnly) {
-        reconcileRetiredSubagentRegistryWrites(params.runs, restored);
-        for (const runId of params.runs.keys()) {
-          if (!restored.has(runId)) {
-            params.runs.delete(runId);
-          }
-        }
-      }
-      let added = 0;
-      for (const [runId, entry] of restored) {
-        if (params.mergeOnly && params.runs.has(runId)) {
-          continue;
-        }
-        retainSubagentRunRuntimeOwner(params.runs.get(runId), entry);
-        const retained = compactSubagentRunForMemory(entry);
-        params.runs.set(runId, retained);
-        if (params.runs === subagentRuns && !getGatewayContextResolver(retained)?.()) {
-          // Retained rows are history. Only a newly admitted live task may own completion.
-          subagentRuns.retireCompletionAuthority(retained);
-        }
-        rememberRestoredSubagentRunNotification(entry);
-        added += 1;
-      }
-      publishSubagentRunsAfterAtomicStore(params.runs, undefined, context.admission.databasePath)();
+      const { added, publish } = installRestoredSubagentRegistryRows(
+        params.runs,
+        restored,
+        context,
+        { mergeOnly: params.mergeOnly },
+      );
+      publish();
       return added;
     }),
   );
 }
 
-/** Canonical restore is exclusive with both accepted mutations and subsequent admissions. */
 async function withSubagentRegistryRestore<T>(
   context: OpenClawStateWorkerContext,
   restore: () => Promise<T>,
+  runIds?: readonly string[],
 ): Promise<T> {
   const queue = sourceQueue(context.admission);
   const done = createDeferredCore();
-  const previous = [...queue.tails.values(), ...(queue.restore ? [queue.restore] : [])];
-  queue.restore = done.promise;
+  const previous = new Set(queue.restore ? [queue.restore] : []);
+  if (runIds) {
+    for (const id of runIds) {
+      const predecessor = queue.tails.get(id);
+      if (predecessor) {
+        previous.add(predecessor);
+      }
+      queue.tails.set(id, done.promise);
+    }
+  } else {
+    for (const predecessor of queue.tails.values()) {
+      previous.add(predecessor);
+    }
+    queue.restore = done.promise;
+  }
   try {
     await Promise.all(previous);
     assertSubagentRegistryWriteSourceCurrent(context);
     return await restore();
   } finally {
-    if (queue.restore === done.promise) {
+    if (runIds) {
+      for (const id of runIds) {
+        if (queue.tails.get(id) === done.promise) {
+          queue.tails.delete(id);
+        }
+      }
+    } else if (queue.restore === done.promise) {
       queue.restore = undefined;
     }
     done.resolve();
@@ -624,45 +716,112 @@ async function withSubagentRegistryRestore<T>(
   }
 }
 
-/** A source close alone cannot clear an unknown commit; only a canonical read can. */
-function reconcileRetiredSubagentRegistryWrites(
+function installRestoredSubagentRegistryRows(
   runs: Map<string, SubagentRunRecord>,
   restored: ReadonlyMap<string, SubagentRunRecord>,
-): void {
-  const { admission } = captureOpenClawStateWorkerContext();
-  for (const pending of pendingWrites) {
-    if (!pending.uncertain || !matchesSource(pending, admission)) {
-      continue;
-    }
-    const rekeys = (pending.rekeys ?? []).flatMap((attempted) => {
-      const previous = runs.get(attempted.from);
+  context: OpenClawStateWorkerContext,
+  options: {
+    runIds?: readonly string[];
+    mergeOnly?: boolean;
+    pending?: Iterable<PendingRegistryWrite>;
+  } = {},
+): { added: number; publish: () => void } {
+  const full = options.runIds === undefined;
+  const runIds = [...new Set(options.runIds ?? [...runs.keys(), ...restored.keys()])].filter(
+    (runId) => !options.mergeOnly || !runs.has(runId),
+  );
+  const selectedIds = new Set(runIds);
+  const pending = options.mergeOnly
+    ? []
+    : [...(options.pending ?? pendingWrites)].filter(
+        (write) =>
+          write.uncertain &&
+          matchesSource(write, context.admission) &&
+          (full || [...write.runIds].some((id) => selectedIds.has(id))),
+      );
+  const previous = new Map(
+    runIds.flatMap((id) => {
+      const entry = runs.get(id);
+      return entry ? [[id, entry] as const] : [];
+    }),
+  );
+  const rekeys = pending.flatMap((write) =>
+    (write.rekeys ?? []).flatMap((attempted) => {
+      const source = previous.get(attempted.from);
       const accepted = restored.get(attempted.to);
       if (
-        !previous ||
+        !source ||
         !accepted ||
         restored.has(attempted.from) ||
-        getSubagentRunRuntimeKey(previous) !== attempted.owner ||
-        getSubagentRunIdentity(previous) !== attempted.sourceIdentity ||
+        getSubagentRunRuntimeKey(source) !== attempted.owner ||
+        getSubagentRunIdentity(source) !== attempted.sourceIdentity ||
         getSubagentRunIdentity(accepted) !== attempted.destinationIdentity ||
-        !isQueuedSubagentRunRekey(previous, accepted)
+        !isQueuedSubagentRunRekey(source, accepted)
       ) {
         return [];
       }
       bindSubagentRunRuntimeKey(accepted, attempted.owner);
-      return [{ previous, accepted }];
-    });
-    for (const id of pending.runIds) {
-      const row = restored.get(id);
-      if (row) {
-        retainSubagentRunRuntimeOwner(runs.get(id), row);
-        runs.set(id, compactSubagentRunForMemory(row));
-      } else {
-        runs.delete(id);
-      }
+      return [{ previous: source, accepted }];
+    }),
+  );
+  const repairs = runs === subagentRuns ? prepareSubagentRegistryReadback(runIds) : [];
+  let added = 0;
+  for (const id of runIds) {
+    const row = restored.get(id);
+    if (row) {
+      retainSubagentRunRuntimeOwner(previous.get(id), row);
+      runs.set(id, compactSubagentRunForMemory(row));
+      added += 1;
+    } else {
+      runs.delete(id);
     }
-    for (const { previous, accepted } of rekeys) {
-      subagentRuns.publishQueuedSubagentRunRekey(previous, accepted);
-    }
-    pendingWrites.delete(pending);
   }
+  // Transfer a verified execution before applying cold recovery to the installed rows.
+  for (const { previous: source, accepted } of rekeys) {
+    subagentRuns.publishQueuedSubagentRunRekey(source, accepted);
+  }
+  for (const id of runIds) {
+    const entry = runs.get(id);
+    if (!entry) {
+      continue;
+    }
+    const retainedOwner =
+      isSameSubagentRunOwner(previous.get(id), entry) ||
+      rekeys.some(({ accepted }) => isSameSubagentRunOwner(accepted, entry));
+    if (
+      runs === subagentRuns &&
+      (full || !retainedOwner) &&
+      !getGatewayContextResolver(entry)?.()
+    ) {
+      subagentRuns.retireCompletionAuthority(entry);
+    }
+    if (full) {
+      rememberRestoredSubagentRunNotification(entry);
+    }
+  }
+  return {
+    added,
+    publish: () => {
+      const callbacks = [...repairs];
+      for (const write of pending) {
+        const onReconciled = write.onReconciled;
+        write.onReconciled = undefined;
+        if (onReconciled) {
+          callbacks.push(() => onReconciled(restored, context));
+        }
+      }
+      const failures: unknown[] = [];
+      notifyListeners(callbacks, undefined, (error) => failures.push(error));
+      throwCollectedErrors(failures, "Subagent registry readback publication failed");
+      const notify = publishSubagentRunsAfterAtomicStore(
+        runs,
+        full ? undefined : runIds,
+        context.admission.databasePath,
+      );
+      for (const write of pending) {
+        pendingWrites.delete(write);
+      }
+      notify();
+    },
+  };
 }

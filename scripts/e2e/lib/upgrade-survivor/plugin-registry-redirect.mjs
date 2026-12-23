@@ -1,4 +1,5 @@
 const registryValue = process.env.OPENCLAW_UPGRADE_SURVIVOR_NPM_REGISTRY?.trim();
+const redirectCore = process.env.OPENCLAW_UPGRADE_SURVIVOR_NPM_REGISTRY_CORE === "1";
 
 if (registryValue) {
   const registry = new URL(registryValue);
@@ -27,7 +28,10 @@ if (registryValue) {
     }
     if (
       requestUrl.origin !== "https://registry.npmjs.org" ||
-      !decodedPath.startsWith("/@openclaw/")
+      !(
+        decodedPath.startsWith("/@openclaw/") ||
+        (redirectCore && (decodedPath === "/openclaw" || decodedPath.startsWith("/openclaw/")))
+      )
     ) {
       return originalFetch(input, init);
     }

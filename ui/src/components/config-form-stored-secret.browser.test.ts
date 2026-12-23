@@ -1,4 +1,3 @@
-// Control UI tests cover replacing stored secrets, and the values that stay read-only.
 import { describe, expect, it, vi } from "vitest";
 import type { ConfigSecretFields } from "../lib/config/config-secret-fields.ts";
 import type { StoredSecretSource } from "../lib/config/stored-secret-source.ts";
@@ -126,7 +125,7 @@ describe("stored secrets", () => {
       replace: true,
     });
     expect(input.readOnly).toBe(true);
-    expect(input.placeholder).toContain("SecretRef");
+    expect(input.placeholder).toContain("Edit reference in");
     type(input, "new-token");
     expect(secretFields.hold).not.toHaveBeenCalled();
   });
