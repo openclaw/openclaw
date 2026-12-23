@@ -96,6 +96,23 @@ export function registerGatewayLockFailureTests(f: {
     },
   );
 
+  it("keeps an explicitly selected default profile in port recovery commands", async () => {
+    f.runGatewayLoop.mockRejectedValueOnce(
+      new GatewayLockError(
+        "another gateway instance is already listening on ws://127.0.0.1:18789",
+        Object.assign(new Error("listen EADDRINUSE"), { code: "EADDRINUSE" }),
+      ),
+    );
+
+    await withEnvAsync({ ...f.withoutSupervisorEnv, OPENCLAW_PROFILE: "default" }, () =>
+      f.expectExit(1),
+    );
+
+    const output = f.runtimeErrors.join("\n");
+    expect(output).toContain("stop it with: openclaw --profile default gateway stop");
+    expect(output).toContain("port: openclaw --profile default gateway run --port <port>");
+  });
+
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     "hardens a real user-owned read-only state database before acquiring it",
     () =>
