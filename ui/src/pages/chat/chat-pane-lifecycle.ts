@@ -88,6 +88,7 @@ import { closeSlot } from "./sidebar-layout.ts";
 const adoptedWorkContextAttachments = new WeakSet<object>();
 
 export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
+  abstract focusComposerInput(): boolean;
   protected abstract forkConversation(title?: string): Promise<ChatCommandDispatchResult>;
   private panelActions: { syncLaunch: () => void; flush: () => void } | undefined;
 
@@ -261,6 +262,9 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
           ...state.chatAttachments.filter((attachment) => !attachment.workContext),
           createChatWorkContextAttachment(context),
         ]);
+      if (this.presented) {
+        this.focusComposerInput();
+      }
     })();
   }
 

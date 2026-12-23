@@ -242,6 +242,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
   const capturedWorkspaceOptions = requiredWorkspace?.apply();
   const media = bindHarnessMedia({
     attempt,
+    inputAudio: params.inputAudio,
     config,
     assertActive,
     signal: lifetime.signal,
