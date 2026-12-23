@@ -1,4 +1,4 @@
-import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
+import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { runSessionMutation } from "../../sessions/session-controller.lifecycle.js";
 import {
   SessionMutationPreemptTimeoutError,
@@ -31,7 +31,8 @@ export async function runReplySessionRolloverMutation<T>(params: {
       preempt: {
         activeRun: "abort",
         waitingInputs: "cancel",
-        reason: createAgentRunDirectAbortError("reset"),
+        reason: createAgentRunRestartAbortError(),
+        cause: "reset",
         shouldPreempt: params.shouldPreempt,
         stopChildren: params.stopChildren,
       },
