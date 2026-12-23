@@ -1,0 +1,81 @@
+import { isDeepStrictEqual } from "node:util";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { parseSecretRef } from "../../config/types.secrets.js";
+import { secretRefKey } from "../../secrets/ref-contract.js";
+import { resolveAuthProfileSecretOwnerId } from "../../secrets/runtime-auth-profile-owner.js";
+import { findActiveDegradedSecretOwner } from "../../secrets/runtime-degraded-state.js";
+import {
+  getRuntimeAuthProfileStoreSnapshotCore,
+  readRuntimeAuthProfileCredential,
+} from "./runtime-snapshots.js";
+import { getSetupCredentialRuntimeProfile } from "./setup-access.js";
+import type { AuthProfileCredential } from "./types.js";
+
+type SecretDefaults = NonNullable<OpenClawConfig["secrets"]>["defaults"];
+
+function authProfileSecretRefKey(
+  profile: AuthProfileCredential,
+  defaults: SecretDefaults | undefined,
+): string | undefined {
+  const ref =
+    profile.type === "api_key"
+      ? (parseSecretRef(profile.keyRef, defaults) ?? parseSecretRef(profile.key, defaults))
+      : profile.type === "token"
+        ? (parseSecretRef(profile.tokenRef, defaults) ?? parseSecretRef(profile.token, defaults))
+        : null;
+  return ref ? secretRefKey(ref) : undefined;
+}
+
+export function resolvePublishedProfileCredential(
+  storedProfile: AuthProfileCredential,
+  profileId: string,
+  agentDir: string | undefined,
+  refDefaults: SecretDefaults,
+) {
+  const setupProfile = getSetupCredentialRuntimeProfile({
+    agentDir,
+    profileId,
+    profile: storedProfile,
+  });
+  const runtimeProfile =
+    setupProfile === undefined
+      ? agentDir && storedProfile.type === "token"
+        ? readRuntimeAuthProfileCredential(agentDir, profileId)
+        : getRuntimeAuthProfileStoreSnapshotCore(agentDir)?.profiles[profileId]
+      : setupProfile;
+  const inputRefKey = authProfileSecretRefKey(storedProfile, refDefaults);
+  const runtimeRefKey = runtimeProfile
+    ? authProfileSecretRefKey(runtimeProfile, refDefaults)
+    : undefined;
+  const published = Boolean(
+    runtimeProfile &&
+    (isDeepStrictEqual(runtimeProfile, storedProfile) ||
+      (inputRefKey &&
+        runtimeRefKey === inputRefKey &&
+        runtimeProfile.type === storedProfile.type &&
+        runtimeProfile.provider === storedProfile.provider)),
+  );
+  let cred = storedProfile;
+  if (published && runtimeProfile?.type === "api_key" && storedProfile.type === "api_key") {
+    const value = runtimeProfile.key;
+    cred = { ...storedProfile, key: value };
+  } else if (published && runtimeProfile?.type === "token" && storedProfile.type === "token") {
+    const value = runtimeProfile.token;
+    cred = { ...storedProfile, token: value };
+  }
+  const degraded =
+    published && cred.type !== "oauth"
+      ? findActiveDegradedSecretOwner(
+          "account",
+          resolveAuthProfileSecretOwnerId({ agentDir, profileId }),
+        )
+      : undefined;
+  return {
+    cred,
+    runtimeProfile,
+    setupProfile,
+    published,
+    refKey: authProfileSecretRefKey(cred, refDefaults),
+    degraded,
+  };
+}

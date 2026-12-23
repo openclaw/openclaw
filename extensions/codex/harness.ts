@@ -179,6 +179,21 @@ export function createCodexAppServerAgentHarness(
           reason:
             "no native Codex app-server binary is available; install Codex or configure appServer.command for a native build",
         };
+  const resolveAttemptPluginConfig = (config: OpenClawConfig | undefined) =>
+    resolvePluginConfigObject(config, "codex") ??
+    options.resolvePluginConfig?.() ??
+    options.pluginConfig;
+  const recordingAccount = Symbol.for("openclaw.internal.recording-account.v1");
+  const recordingAccountFor = (config?: OpenClawConfig) => {
+    const { appServer } = readWorkerPluginConfig(resolveAttemptPluginConfig(config));
+    return appServer?.homeScope !== "user" &&
+      !ownsCodexAppServerProcess({
+        transport: appServer?.transport ?? "stdio",
+        args: resolveArgs(appServer?.args, process.env.OPENCLAW_CODEX_APP_SERVER_ARGS),
+      })
+      ? "chatgpt"
+      : undefined;
+  };
   const routeSupport = {
     runtimeId: normalizedHarnessRuntimeId,
     runtimeName: "Codex",
@@ -187,14 +202,10 @@ export function createCodexAppServerAgentHarness(
     unobservedModelProvider: normalizedHarnessRuntimeId === "codex" ? "openai" : undefined,
     acceptsNativeCommand: options.providerIds === undefined,
     availability,
-    [Symbol.for("openclaw.internal.recording-account.v1")]:
-      registrationAppServer?.homeScope !== "user" &&
-      !ownsCodexAppServerProcess({
-        transport: registrationAppServer?.transport ?? "stdio",
-        args: resolveArgs(registrationAppServer?.args, process.env.OPENCLAW_CODEX_APP_SERVER_ARGS),
-      })
-        ? "chatgpt"
-        : undefined,
+    get [recordingAccount]() {
+      return recordingAccountFor();
+    },
+    [Symbol.for("openclaw.internal.recording-account-for.v1")]: recordingAccountFor,
   };
   const sessionCatalogControlFactory = options.sessionCatalogControlFactory;
   const sessionRuntime = options.runtime;
@@ -204,10 +215,6 @@ export function createCodexAppServerAgentHarness(
       >
     | undefined;
   let disposed = false;
-  const resolveAttemptPluginConfig = (config: OpenClawConfig | undefined) =>
-    resolvePluginConfigObject(config, "codex") ??
-    options.resolvePluginConfig?.() ??
-    options.pluginConfig;
   const resolveIsolatedCompletionRuntime: NonNullable<
     AgentHarnessV3["resolveIsolatedCompletionRuntime"]
   > = () => "self";

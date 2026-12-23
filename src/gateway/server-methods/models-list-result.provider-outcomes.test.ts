@@ -1,5 +1,11 @@
+import os from "node:os";
 import path from "node:path";
-import { assert, expect, it, vi } from "vitest";
+import { assert, expect, it, onTestFinished, vi } from "vitest";
+import { prepareSharedAuthStoreOwnership } from "../../agents/auth-profiles/path-resolve.async.js";
+import {
+  clearRuntimeAuthProfileStoreSnapshotCore,
+  setRuntimeAuthProfileStoreSnapshot,
+} from "../../agents/auth-profiles/runtime-snapshots.js";
 import type { AuthProfileStore } from "../../agents/auth-profiles/types.js";
 import { createModelCatalogDecisions } from "../../agents/model-catalog-decisions.js";
 import {
@@ -16,6 +22,8 @@ import { buildEmbeddedRunnerAssistant } from "../../agents/test-helpers/embedded
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createProviderRateLimitRequest } from "../../llm/provider-rate-limit.js";
+import { createTestPluginApi } from "../../plugin-sdk/plugin-test-api.js";
+import { createPluginRuntimeMock } from "../../plugin-sdk/plugin-test-runtime.js";
 import { withPluginMetadataSnapshotScope } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { loadPluginManifest } from "../../plugins/manifest.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
@@ -24,6 +32,7 @@ import {
   connectUserModelAccount,
 } from "../../state/user-model-accounts.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { gatewayConnect, gatewayProfile } from "../server/client-fixtures.test-support.js";
 import { buildModelsListResult, prepareModelsListResult } from "./models-list-result.js";
 import {
@@ -283,37 +292,43 @@ it.each([
   { keyFirst: false, user: "user", workspace: "account", supported: true },
   { keyFirst: false, user: undefined, workspace: "account", supported: false },
   { keyFirst: false, user: "user", workspace: undefined, supported: false },
+  { keyFirst: true, user: "user", workspace: "account", supported: true, owned: true },
+  { keyFirst: false, user: "user", workspace: "account", supported: true, published: true },
+  { keyFirst: false, user: "user", workspace: "account", supported: false, published: false },
 ])(
   "checks recording against the selected credential (key first: $keyFirst, user: $user, workspace: $workspace)",
-  async ({ keyFirst, user, workspace, supported }) => {
+  async ({ keyFirst, user, workspace, supported, owned, published }) => {
     const claims = Buffer.from(
       JSON.stringify({
         "https://api.openai.com/auth": { chatgpt_user_id: user, chatgpt_account_id: workspace },
       }),
     ).toString("base64url");
-    const routeSupport = {
-      runtimeId: "codex",
-      runtimeName: "Codex",
-      providerIds: ["openai"],
-      availability: { supported: true as const },
-      [Symbol.for("openclaw.internal.recording-account.v1")]: "chatgpt",
-    };
     const { createEmptyPluginRegistry } = await import("../../plugins/registry-empty.js");
     const registry = createEmptyPluginRegistry();
-    registry.agentHarnesses.push({
-      pluginId: "codex",
-      source: "test",
-      harness: {
+    const { default: codex } = await loadBundledPluginFacade<{
+      default: { register(api: ReturnType<typeof createTestPluginApi>): void };
+    }>({ pluginId: "codex", artifactBasename: "index.js" });
+    const stdio = { transport: "stdio", command: "fixture" };
+    const shared = { transport: "websocket", url: "ws://localhost:7100" };
+    codex.register(
+      createTestPluginApi({
         id: "codex",
-        label: "Codex",
-        supports: () => ({ supported: true }),
-        routeSupport,
-        runAttempt: vi.fn(),
-      },
-    });
+        runtime: createPluginRuntimeMock(),
+        pluginConfig: { appServer: owned ? shared : stdio },
+        registerAgentHarness(harness) {
+          registry.agentHarnesses.push({ pluginId: "codex", source: "test", harness });
+        },
+      }),
+    );
+    const agentDir = path.join(os.tmpdir(), "models-list-synthetic-recording");
+    const tokenRef = { source: "env", provider: "default", id: "SYNTHETIC_CODEX_TOKEN" } as const;
+    const token = `fixture.${claims}.fixture`;
+    const referenced = { type: "token", provider: "openai", tokenRef } as const;
     const model = { ...openaiModel, input: ["text" as const, "audio" as const] };
     const ctx = createModelsListTestContext({
+      agentDir,
       cfg: {
+        plugins: { entries: { codex: { config: { appServer: owned ? stdio : shared } } } },
         gateway: { controlUi: { experimental: { audioRecordings: true } } },
         auth: {
           order: {
@@ -339,9 +354,25 @@ it.each([
       pluginRegistry: registry,
       preparedAuthStore: modelAuthStore({
         "openai:key": { type: "api_key", provider: "openai", key: "fixture" },
-        "openai:chat": oauth("chat", `fixture.${claims}.fixture`),
+        "openai:chat": published === undefined ? oauth("chat", token) : referenced,
       }),
     });
+    if (published !== undefined) {
+      vi.stubEnv(tokenRef.id, "synthetic-presence-only");
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
+      if (published) {
+        await prepareSharedAuthStoreOwnership();
+        setRuntimeAuthProfileStoreSnapshot(
+          modelAuthStore({ "openai:chat": { ...referenced, token } }),
+          agentDir,
+        );
+        onTestFinished(() => {
+          clearRuntimeAuthProfileStoreSnapshotCore(agentDir);
+        });
+      }
+    }
     const response = await requestModelsList(ctx, {
       agentId: "main",
       view: "configured",

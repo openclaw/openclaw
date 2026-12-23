@@ -43,7 +43,7 @@ import { assertCodexTurnStartResponse } from "./protocol-validators.js";
 import type { CodexGetAccountResponse, CodexTurnStartResponse } from "./protocol.js";
 import { prepareCodexProviderReviewContinuation } from "./provider-review-continuation.js";
 import { readCodexRateLimitsRevision } from "./rate-limit-cache.js";
-import { verifyCodexRecordingAccount } from "./recording-account.js";
+import { codexRecordingRefusal, verifyCodexRecordingAccount } from "./recording-account.js";
 import type { CodexAppServerScopedRequest } from "./request.js";
 import {
   emitCodexAppServerEvent,
@@ -365,7 +365,7 @@ export async function prepareCodexAttemptTurnRequest(
           excludesAudio(turnClient, selectedModel),
         ))
     ) {
-      throw new Error(
+      throw codexRecordingRefusal(
         "The selected Codex model does not support audio input. Choose a model that accepts audio and try again.",
       );
     }

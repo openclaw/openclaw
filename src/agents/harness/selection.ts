@@ -352,6 +352,9 @@ export async function runAgentHarnessAttempt(
           harness.routeSupport,
           resolveAgentHarnessPreparedAuthSupport({ plan: params.runtimePlan?.auth }),
           credential,
+          profileId,
+          params.config,
+          params.agentDir,
         )
       ) {
         inputAudio = false;

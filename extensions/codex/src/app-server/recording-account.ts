@@ -1,8 +1,13 @@
+import { AgentHarnessPreflightError } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { resolveCodexChatgptLoginIdentity } from "./auth-bridge.js";
 import type { CodexAppServerPreparedAuth } from "./auth-types.js";
 import { readCodexAppServerAuthHandoff } from "./client-runtime.js";
 import type { CodexAppServerClient } from "./client.js";
 import type { CodexGetAccountResponse } from "./protocol.js";
+
+export function codexRecordingRefusal(message: string) {
+  return new AgentHarnessPreflightError(message, { userMessage: message });
+}
 
 export async function verifyCodexRecordingAccount(params: {
   client: CodexAppServerClient;
@@ -17,7 +22,7 @@ export async function verifyCodexRecordingAccount(params: {
       ? resolveCodexChatgptLoginIdentity(login)
       : undefined;
   if (!expected?.chatgptUserId || !expected.chatgptAccountId) {
-    throw new Error(
+    throw codexRecordingRefusal(
       "The recording destination cannot be verified on this shared Codex server. Use a local Codex process or select a verifiable ChatGPT account.",
     );
   }
@@ -35,7 +40,7 @@ export async function verifyCodexRecordingAccount(params: {
       account.workspaceRouting?.chatgptAccountId !== expected.chatgptAccountId ||
       client.getModelCatalogRevision() !== revision
     ) {
-      throw new Error(
+      throw codexRecordingRefusal(
         "The recording destination changed or could not be verified. Check your Codex account and send the recording again.",
       );
     }

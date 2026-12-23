@@ -465,6 +465,22 @@ describe("Codex app-server model catalog", () => {
     expect(row?.compat?.supportedServiceTiers).toBeUndefined();
   });
 
+  it("publishes the native user-home catalog when config/read returns an empty result", async () => {
+    rpc.request.mockImplementation(async ({ method }) =>
+      method === "config/read" ? {} : { account: { type: "apiKey" }, requiresOpenaiAuth: true },
+    );
+    listModelsMock.mockResolvedValue({
+      models: [{ ...opaqueCatalog().models[0]!, serviceTiers: [] }],
+    });
+    const [row] = await loadCodexAppServerModelCatalog(catalogParams, {
+      appServer: { transport: "unix", url: "unix:///tmp/catalog.sock", homeScope: "user" },
+    });
+    expect(row?.input).toEqual(["text"]);
+    expect(row?.compat?.supportedServiceTiers).toBeUndefined();
+    expect(Object.getOwnPropertySymbols(row ?? {})).not.toContain(catalogProfile);
+    expect(listModelsMock).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps model/list available without profile exemptions when config/read fails", async () => {
     profiles.store.profiles["openai:work"] = {
       type: "api_key",

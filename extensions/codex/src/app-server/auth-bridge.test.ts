@@ -1317,6 +1317,51 @@ describe("Codex auth bridge", () => {
     expect(f.read()).toMatchObject({ access: replacement, refresh: "account-b-refresh" });
   });
 
+  it("refuses a different user in a selected persisted workspace before startup", async ({
+    agentDir,
+  }) => {
+    const selected = createCodexTestOAuthProfile("account-a", "selected");
+    const f = authFixture(agentDir, selected, true);
+    const replacement = createCodexTestOAuthProfile("account-a", "other");
+    f.save(replacement);
+    await expect(f.apply()).rejects.toThrow(/user changed/i);
+    expect(f.request).not.toHaveBeenCalled();
+    expect(f.read()).toEqual(replacement);
+    expect(f.store.profiles["openai:work"]).toEqual(selected);
+    f.save(selected);
+    await expect(f.apply()).resolves.toMatchObject({ chatgptUserId: "selected" });
+    expect(f.request).toHaveBeenCalledTimes(1);
+  });
+
+  it("validates a scoped rotation separately when the incompatible callback starts first", async ({
+    agentDir,
+  }) => {
+    const pending = createDeferred<AccountRotation>();
+    const started = createDeferred<void>();
+    oauth.refresh.mockImplementationOnce(() => {
+      started.resolve();
+      return pending.promise;
+    });
+    const expired = oauthProfile("expired", { expires: Date.now() - 60_000 });
+    const f = authFixture(agentDir, expired);
+    const incompatible = f.refresh({ authHandoff: authHandoff(expired.access, "account-b") });
+    await started.promise;
+    const startup = f.apply();
+    const settled = Promise.allSettled([incompatible, startup]);
+    pending.resolve(rotation("refreshed", { accountId: "account-a" }));
+    const [rejected, accepted] = await settled;
+    expect(rejected).toMatchObject({
+      status: "rejected",
+      reason: expect.objectContaining({ message: expect.stringContaining("workspace changed") }),
+    });
+    expect(accepted).toEqual({
+      status: "fulfilled",
+      value: authHandoff("refreshed-access", "account-a"),
+    });
+    expect(oauth.refresh).toHaveBeenCalledTimes(1);
+    expectTokenLogin(f.request, "refreshed-access", "account-a", null);
+  });
+
   it("reuses the scoped startup rotation and validates each refresh callback", async ({
     agentDir,
   }) => {

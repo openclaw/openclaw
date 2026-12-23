@@ -4,21 +4,21 @@ import {
   type ProviderModel,
   transportMedia,
 } from "@openclaw/ai/provider-types";
-import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   createConfiguredProviderModelResolver,
   resolveMergedModelProviderConfig,
 } from "../config/model-provider-config.js";
 import { hasDefaultedInput } from "../config/model-provider-rows.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { decodeOpenAICodexJwtPayload } from "../plugin-sdk/provider-openai-chatgpt-auth.js";
+import { hasOpenAICodexRecordingIdentity } from "../plugin-sdk/provider-openai-chatgpt-auth.js";
 import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
 import { createProviderModelCatalogIdNormalizer } from "../plugins/provider-model-routes.js";
 import { resolveBundledProviderPolicySurface } from "../plugins/provider-public-artifacts.js";
 import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
 import type { readUnsentRecording } from "../sessions/user-turn-transcript-admission.js";
 import { isDefaultAgentRuntimeId, OPENCLAW_AGENT_RUNTIME_ID } from "./agent-runtime-id.js";
+import { resolvePublishedProfileCredential } from "./auth-profiles/published-credential.js";
+import { resolveRuntimeAuthProfileAgentDir } from "./auth-profiles/runtime-scope.js";
 import type { AuthProfileCredential } from "./auth-profiles/types.js";
 import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types.js";
 import type { AgentHarnessPreparedAuthSupport, AgentHarnessRouteSupport } from "./harness/types.js";
@@ -122,39 +122,48 @@ export function supportsRecordingRuntime(runtime: string): boolean {
 }
 
 const recordingAccount = Symbol.for("openclaw.internal.recording-account.v1");
+const recordingAccountFor = Symbol.for("openclaw.internal.recording-account-for.v1");
+type RecordingRouteSupport = AgentHarnessRouteSupport & {
+  [recordingAccount]?: string;
+  [recordingAccountFor]?: (config: OpenClawConfig) => string | undefined;
+};
 
 export function runtimeRejectsRecording(
-  route: AgentHarnessRouteSupport | undefined,
+  route: RecordingRouteSupport | undefined,
   selected: Pick<AgentHarnessPreparedAuthSupport, "source" | "requirement"> | undefined,
   profile: AuthProfileCredential | undefined,
+  profileId: string | undefined,
+  config: OpenClawConfig | undefined,
+  agentDir: string | undefined,
 ): boolean {
-  if (
-    !route ||
-    !(recordingAccount in route) ||
-    route[recordingAccount] !== "chatgpt" ||
-    !selected ||
-    selected.source === "harness" ||
-    selected.source === "none"
-  ) {
+  if (!route || !selected || selected.source === "harness" || selected.source === "none") {
+    return false;
+  }
+  const requirement =
+    config && route[recordingAccountFor]
+      ? route[recordingAccountFor](config)
+      : route[recordingAccount];
+  if (requirement !== "chatgpt") {
     return false;
   }
   if (
     selected.requirement === "api-key" ||
-    !profile ||
-    profile.type === "api_key" ||
-    (profile.type === "oauth" &&
-      (profile.authFlow === "chatgpt-token-sharing" || profile.authFlow === "chatgpt-identity"))
+    selected.source !== "profile" ||
+    !profileId ||
+    !profile
   ) {
     return true;
   }
-  const access = profile.type === "oauth" ? profile.access : profile.token;
-  const claims = asNonArrayRecord(
-    access && decodeOpenAICodexJwtPayload(access)?.["https://api.openai.com/auth"],
+  if (profile.type !== "token") {
+    return !hasOpenAICodexRecordingIdentity(profile);
+  }
+  const { cred, published, refKey, degraded } = resolvePublishedProfileCredential(
+    profile,
+    profileId,
+    resolveRuntimeAuthProfileAgentDir(agentDir),
+    config?.secrets?.defaults,
   );
-  const user = normalizeOptionalString(claims.chatgpt_user_id ?? claims.user_id);
-  const workspace = normalizeOptionalString(claims.chatgpt_account_id);
-  const stored = "accountId" in profile ? normalizeOptionalString(profile.accountId) : undefined;
-  return !user || !(stored ?? workspace) || Boolean(stored && workspace && stored !== workspace);
+  return Boolean(degraded || (refKey && !published)) || !hasOpenAICodexRecordingIdentity(cred);
 }
 
 export function selectedRuntimeRejectsRecording(
@@ -162,15 +171,20 @@ export function selectedRuntimeRejectsRecording(
   runtimeId: string,
   credential: SelectedModelCredential | undefined,
 ): boolean {
+  if (!supportsRecordingRuntime(runtimeId)) {
+    return false;
+  }
   const harness = decisions.pluginRegistry?.agentHarnesses.find(
-    (registration) => registration.harness.id === runtimeId,
+    (registration) => registration.pluginId === runtimeId && registration.harness.id === runtimeId,
   )?.harness;
+  const profileId = credential?.source === "profile" ? credential.profileId : undefined;
   return runtimeRejectsRecording(
     harness?.routeSupport,
     credential,
-    credential?.source === "profile"
-      ? decisions.authStore.profiles[credential.profileId]
-      : undefined,
+    profileId ? decisions.authStore.profiles[profileId] : undefined,
+    profileId,
+    decisions.cfg,
+    decisions.agentDir,
   );
 }
 

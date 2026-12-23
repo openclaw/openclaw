@@ -5,8 +5,8 @@ import {
   type AuthProfileStore,
 } from "openclaw/plugin-sdk/provider-auth";
 import type { ProviderCatalogOutcome } from "openclaw/plugin-sdk/provider-catalog-shared";
+import { resolveCodexChatgptUserId } from "openclaw/plugin-sdk/provider-oauth-runtime";
 import { rememberCodexAccessProgramCatalog } from "./access-program.js";
-import { resolveCodexChatgptUserId } from "./auth-bridge.js";
 import {
   resolveCodexAppServerAuthProfileId,
   resolveCodexAppServerAuthProfileStore,
@@ -26,7 +26,11 @@ import {
   type CodexAppServerModel,
 } from "./models.js";
 import { probeCodexNativeAuth } from "./native-auth.js";
-import type { CodexConfigReadResponse, CodexGetAccountResponse } from "./protocol.js";
+import {
+  isJsonObject,
+  type CodexConfigReadResponse,
+  type CodexGetAccountResponse,
+} from "./protocol.js";
 import { withCodexAppServerJsonClient, type CodexAppServerScopedRequest } from "./request.js";
 import { isCodexResponsesOAuthCredential } from "./responses-oauth.js";
 import { CodexAppServerRpcError } from "./rpc-error.js";
@@ -76,24 +80,25 @@ async function readCatalogScope(
   localArgs?: readonly string[],
 ): Promise<CatalogScope> {
   try {
-    const { config } = await request<CodexConfigReadResponse>({
+    const response = await request<CodexConfigReadResponse>({
       method: "config/read",
       requestParams: { includeLayers: false, cwd: "." },
     });
-    return typeof config.model_catalog_json === "string" ? "pinned" : "account";
-  } catch (error) {
-    if (error instanceof CodexAppServerRpcError && error.method === "config/read") {
-      const pinned =
-        localArgs &&
-        readCodexAppServerConfigOptions(localArgs).some(
-          ({ name, value }) =>
-            (name === "-c" || name === "--config") &&
-            /^\s*model_catalog_json\s*=/u.test(value ?? ""),
-        );
-      return pinned ? "pinned" : "unknown";
+    if (isJsonObject(response?.config)) {
+      return typeof response.config.model_catalog_json === "string" ? "pinned" : "account";
     }
-    throw error;
+  } catch (error) {
+    if (!(error instanceof CodexAppServerRpcError && error.method === "config/read")) {
+      throw error;
+    }
   }
+  const pinned =
+    localArgs &&
+    readCodexAppServerConfigOptions(localArgs).some(
+      ({ name, value }) =>
+        (name === "-c" || name === "--config") && /^\s*model_catalog_json\s*=/u.test(value ?? ""),
+    );
+  return pinned ? "pinned" : "unknown";
 }
 
 function codexAppServerModelsToCatalogEntries(
