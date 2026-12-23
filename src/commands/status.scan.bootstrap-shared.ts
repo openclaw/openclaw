@@ -1,7 +1,9 @@
 import path from "node:path";
 import { listAgentIds, tryResolveDefaultAgentId } from "../agents/agent-roster.js";
-import { resolveAgentDir } from "../agents/agent-scope-config.js";
-import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
+import {
+  resolveAgentWorkspaceDir,
+  resolveEffectiveAgentDir,
+} from "../agents/agent-scope-config.js";
 import { measureCliCommandStartup } from "../cli/command-startup-timing.js";
 import type { OpenClawConfig } from "../config/types.js";
 import type { UpdateCheckResult } from "../infra/update-check.js";
@@ -25,26 +27,29 @@ function resolveColdStartPaths(cfg: OpenClawConfig, id: string) {
   try {
     return {
       workspaceDir: resolveAgentWorkspaceDir(cfg, id),
-      sessionsPath: path.join(resolveAgentDir(cfg, id), "openclaw-agent.sqlite"),
+      sessionsPath: path.join(resolveEffectiveAgentDir(cfg, id), "openclaw-agent.sqlite"),
     };
   } catch {
     return { workspaceDir: null, sessionsPath: "" };
   }
 }
 
-/** First-run status skips the session stores; the roster is still a config fact. */
 export function buildColdStartAgentLocalStatuses(cfg: OpenClawConfig) {
   const agentIds = listAgentIds(cfg);
   return {
     defaultId: tryResolveDefaultAgentId(cfg) ?? agentIds[0] ?? null,
-    agents: agentIds.map((id) => ({
-      id,
-      ...resolveColdStartPaths(cfg, id),
-      bootstrapPending: null,
-      sessionsCount: 0,
-      lastUpdatedAt: null,
-      lastActiveAgeMs: null,
-    })),
+    agents: agentIds.map((id) => {
+      const { workspaceDir, sessionsPath } = resolveColdStartPaths(cfg, id);
+      return {
+        id,
+        workspaceDir,
+        sessionsPath,
+        bootstrapPending: null,
+        sessionsCount: 0,
+        lastUpdatedAt: null,
+        lastActiveAgeMs: null,
+      };
+    }),
     totalSessions: 0,
     bootstrapPendingCount: 0,
   };
