@@ -632,7 +632,7 @@ export function buildLegacyScheduledCodexAppRecoveryPrompt(
   ) {
     return undefined;
   }
-  return "Scheduled Codex app access is unavailable because this automation predates runtime-specific app authority capture. Tell the operator to recreate or reauthorize it from a fresh authenticated Codex owner turn; do not claim an app action succeeded.";
+  return "Scheduled Codex app access is unavailable because this automation has no saved app authorization. Tell the operator to recreate or reauthorize it from a fresh authenticated Codex owner turn; do not claim an app action succeeded.";
 }
 
 export function buildScheduledCodexAppAuthorityInputFingerprint(

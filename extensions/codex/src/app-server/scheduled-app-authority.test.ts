@@ -625,13 +625,14 @@ describe("scheduled Codex app authority", () => {
     );
   });
 
-  it("gives legacy scheduled caps a bounded operator recovery instruction", () => {
+  it("gives missing scheduled app authority a bounded operator recovery instruction", () => {
     const prompt = buildLegacyScheduledCodexAppRecoveryPrompt({
       trigger: "cron",
       scheduledRuntimeAuthorityRecoveryRequired: true,
     });
 
     expect(prompt).toContain("recreate or reauthorize");
+    expect(prompt).toContain("has no saved app authorization");
     expect(prompt).toContain("authenticated Codex owner turn");
     expect(prompt).not.toContain("account-1");
     expect(
