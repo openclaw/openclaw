@@ -5,7 +5,6 @@ import {
 import type { QueuedSteeringContext } from "../../auto-reply/reply/queue/types.js";
 import { formatErrorMessage, toErrorObject } from "../../infra/errors.js";
 import { labelRuntimeContextText } from "../../llm/types.js";
-import { isMeaningfulMediaFact, readPersistedMediaFacts } from "../../media/media-facts.js";
 import { hasPromptImageInput } from "../../media/prompt-image-input.js";
 import type {
   CliBackendMessageInjection,
@@ -17,10 +16,11 @@ import type {
   ReplyBackendQueueMessageResult,
 } from "../../sessions/session-controller.contracts.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
+import { createDeferredCore } from "../../shared/deferred.js";
 import { projectRuntimeContextFragments } from "../internal-runtime-context.js";
 import { loadCliPromptImages } from "./helpers.js";
 import { cliBackendLog } from "./log.js";
-import { captureLoopbackToolWaits } from "./loopback-tool-interruption.js";
+import { endLoopbackToolWaitsUntilRead } from "./loopback-tool-interruption.js";
 import { readCliPromptContext, toCliModelRequestPayload } from "./model-request-hook.js";
 import type { PreparedCliRunContext } from "./types.js";
 
@@ -39,6 +39,7 @@ export function createSteeredCliMessageInjection(params: {
   onInputSubmitted?: (recorder: UserTurnTranscriptRecorder | undefined) => void;
 }): ReplyBackendMessageInjectionV2 {
   const gate = params.context.beforeModelRequest;
+  let lastUserInput: Promise<void> = Promise.resolve();
   const queueMessage = async (
     originalText: string,
     options: Parameters<ReplyBackendMessageInjectionV2["queueMessage"]>[1],
@@ -52,6 +53,9 @@ export function createSteeredCliMessageInjection(params: {
     const cwd = params.context.params.cwd ?? params.context.params.workspaceDir;
     let accepted = false;
     let failure: Error | undefined;
+    let markInputRead: (() => void) | undefined;
+    let earlierUserInput: Promise<void> | undefined;
+    const settled = createDeferredCore();
     let result: ReplyBackendQueueMessageResult | undefined;
     const recorder = options?.userTurnTranscriptRecorder;
     try {
@@ -105,7 +109,6 @@ export function createSteeredCliMessageInjection(params: {
       const readPromptContext = () =>
         deferred && !gate ? (promptContext ??= buildPromptContext()) : promptContext;
       const fromUser = options?.isInboundUserMessage || options?.isInboundUserReply;
-      let endRunningWaits: (() => void) | undefined;
       const nativeInput = await injection.queueMessage(
         steeredText,
         async (submit) => {
@@ -114,9 +117,12 @@ export function createSteeredCliMessageInjection(params: {
             await withMessageInjectionAdmission(prepareCurrent, () => {
               assertInjectionCurrent();
               readPromptContext();
-              endRunningWaits = captureLoopbackToolWaits(params.context.params.runId);
               submit();
               submitted = true;
+              if (fromUser) {
+                earlierUserInput = lastUserInput;
+                lastUserInput = settled.promise;
+              }
               if (recorder) {
                 params.context.submittedUserTurns?.push(recorder);
               }
@@ -137,9 +143,17 @@ export function createSteeredCliMessageInjection(params: {
             return readPromptContext();
           },
           ...(images.length > 0 ? { images } : {}),
-          ...(fromUser ? { onInputWritten: () => endRunningWaits?.() } : {}),
+          ...(fromUser
+            ? {
+                onInputWritten: () => {
+                  markInputRead ??= endLoopbackToolWaitsUntilRead(params.context.params.runId);
+                },
+              }
+            : {}),
         },
       );
+      markInputRead?.();
+      await earlierUserInput;
       accepted = true;
       options?.onQueueAccepted?.(true);
       if (recorder && !recorder.hasPersisted() && !recorder.isBlocked()) {
@@ -152,12 +166,7 @@ export function createSteeredCliMessageInjection(params: {
           };
         }
       }
-      if (
-        nativeInput &&
-        recorder?.hasPersisted() &&
-        message &&
-        readPersistedMediaFacts(message)?.some(isMeaningfulMediaFact)
-      ) {
+      if (nativeInput && recorder?.hasPersisted()) {
         options?.onNativeInputCommitted?.({
           importedFrom: params.context.backendResolved.id,
           cliSessionId: nativeInput.cliSessionId,
@@ -166,6 +175,9 @@ export function createSteeredCliMessageInjection(params: {
       }
     } catch (error) {
       failure = toErrorObject(error, "CLI steering failed.");
+    } finally {
+      markInputRead?.();
+      settled.resolve();
     }
     try {
       options?.onQueueSettled?.();

@@ -2,7 +2,24 @@ import { interruptedResult } from "../../../packages/agent-core/src/agent-loop-t
 import { ToolInterruptions } from "../../../packages/agent-core/src/tool-interruption.js";
 import type { AnyAgentTool } from "../tools/common.js";
 
-const waits = new Map<string, Set<ToolInterruptions>>();
+type LoopbackRun = { waits: Set<ToolInterruptions>; unreadMessages: number };
+
+const runs = new Map<string, LoopbackRun>();
+
+function openRun(runId: string): LoopbackRun {
+  let run = runs.get(runId);
+  if (!run) {
+    run = { waits: new Set(), unreadMessages: 0 };
+    runs.set(runId, run);
+  }
+  return run;
+}
+
+function closeRunIfIdle(runId: string, run: LoopbackRun): void {
+  if (run.waits.size === 0 && run.unreadMessages === 0 && runs.get(runId) === run) {
+    runs.delete(runId);
+  }
+}
 
 export async function runLoopbackTool(
   tool: AnyAgentTool,
@@ -13,19 +30,17 @@ export async function runLoopbackTool(
   if (!runId || !(typeof interruptible === "function" ? interruptible(args) : interruptible)) {
     return { result: await tool.execute(toolCallId, args, signal), interrupted: false };
   }
-  let running = waits.get(runId);
-  if (!running) {
-    running = new Set();
-    waits.set(runId, running);
-  }
+  const run = openRun(runId);
   const wait = new ToolInterruptions();
   const interruption = wait.register({ id: toolCallId, name: tool.name }, true, signal);
   interruption.ready(true, args);
-  running.add(wait);
+  run.waits.add(wait);
   try {
-    const result = await interruption.run(() =>
-      tool.execute(toolCallId, args, interruption.signal),
-    );
+    const execution = interruption.run(() => tool.execute(toolCallId, args, interruption.signal));
+    if (run.unreadMessages > 0) {
+      wait.interrupt();
+    }
+    const result = await execution;
     return interruption.interrupted
       ? { result: interruptedResult(result), interrupted: true }
       : { result, interrupted: false };
@@ -35,21 +50,25 @@ export async function runLoopbackTool(
     }
     throw error;
   } finally {
-    running.delete(wait);
-    if (running.size === 0) {
-      waits.delete(runId);
-    }
+    run.waits.delete(wait);
+    closeRunIfIdle(runId, run);
   }
 }
 
-export function captureLoopbackToolWaits(runId: string): () => void {
-  const waitsAtSubmission = waits.get(runId);
-  const running = [...(waitsAtSubmission ?? [])];
+/** Ends the run's tool waits, and any that start before the returned callback reports the message read. */
+export function endLoopbackToolWaitsUntilRead(runId: string): () => void {
+  const run = openRun(runId);
+  run.unreadMessages += 1;
+  for (const wait of run.waits) {
+    wait.interrupt();
+  }
+  let read = false;
   return () => {
-    for (const wait of running) {
-      if (waitsAtSubmission?.has(wait)) {
-        wait.interrupt();
-      }
+    if (read) {
+      return;
     }
+    read = true;
+    run.unreadMessages -= 1;
+    closeRunIfIdle(runId, run);
   };
 }

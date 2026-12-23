@@ -105,9 +105,17 @@ it("only a user message ends the current tool waits of a CLI run", async () => {
 
   const user = steer({ isInboundUserReply: true });
   await new Promise(setImmediate);
-  untouched.push(call("poll"));
+  const beforeWrite = call("poll");
   await expect.poll(() => waits.length).toBe(6);
   written.resolve();
+  await expect(beforeWrite).resolves.toMatchObject({
+    content: [{ text: "Process still running." }, { text: "Interrupted by a new message." }],
+  });
+  await expect(call("poll")).resolves.toMatchObject({
+    content: [{ text: "Process still running." }, { text: "Interrupted by a new message." }],
+  });
+  untouched.push(call("write"));
+  await expect.poll(() => waits.length).toBe(8);
   await expect(poll).resolves.toEqual({
     content: [
       { type: "text", text: "Process still running." },
@@ -133,6 +141,8 @@ it("only a user message ends the current tool waits of a CLI run", async () => {
 
   acknowledged.resolve();
   await Promise.all([internal, unreported, user]);
+  untouched.push(call("poll"));
+  await expect.poll(() => waits.length).toBe(9);
   for (const { finish } of waits) {
     finish();
   }
@@ -145,7 +155,7 @@ it("only a user message ends the current tool waits of a CLI run", async () => {
 
   write = "succeeds at once";
   const next = call("sleep");
-  await expect.poll(() => waits.length).toBe(7);
+  await expect.poll(() => waits.length).toBe(10);
   await steer({ isInboundUserMessage: true });
   await expect(next).resolves.toMatchObject({
     content: [{ text: "Interrupted by a new message." }],
