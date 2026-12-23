@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { prepareThinkingAttemptFixture } from "../model-profile-thinking.test-support.js";
 import { resolveExtraParams } from "./extra-params.js";
 import { createRunEntryCandidatePlanner } from "./run-entry-runtime.js";
 
@@ -16,7 +17,7 @@ describe("central candidate planner profile selection", () => {
   it.each(["glm-5.2", "GLM-5.2"])(
     "preserves named thinking through the admitted wire row for %s",
     async (modelId) => {
-      const { resolveInitialThinkLevel } = await import("./run/runtime-resolution.js");
+      const { resolveAttemptThinkLevel } = await import("./run/runtime-resolution.js");
       const provider = "zai";
       const cfg = { agents: { defaults: { modelProfile: "openclaw/zai-glm-5-3" } } };
       const row = { provider, id: "glm-5.2", reasoning: true };
@@ -38,9 +39,12 @@ describe("central candidate planner profile selection", () => {
         model: row,
         agentRuntime: "openclaw",
         preparedModelProfile: result.preparedModelProfile,
+        admittedLevel: result.thinkLevel,
       };
-      expect(resolveInitialThinkLevel(input)).toBe("max");
-      expect(resolveInitialThinkLevel({ ...input, requested: "low" })).toBe("low");
+      expect(resolveAttemptThinkLevel(prepareThinkingAttemptFixture(input))).toBe("max");
+      expect(
+        resolveAttemptThinkLevel(prepareThinkingAttemptFixture({ ...input, requested: "low" })),
+      ).toBe("low");
       expect(result.thinkLevel).toBe("max");
     },
   );
