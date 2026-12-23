@@ -700,6 +700,62 @@ test.each<{
   },
 );
 
+test("sessions.create keeps explicit fork settings and inherits unchosen settings", async () => {
+  const { storePath } = await createSessionStoreDir();
+  testState.agentConfig = { model: { primary: "anthropic/claude-opus-5-6" } };
+  agentDiscoveryMock.enabled = true;
+  agentDiscoveryMock.models = [
+    {
+      id: "claude-opus-5-6",
+      name: "Selectable model",
+      provider: "anthropic",
+      reasoning: true,
+      contextWindows: [
+        { id: "200k", label: "200K", contextWindow: 200_000 },
+        { id: "1m", label: "1M", contextWindow: 1_000_000 },
+      ],
+      contextWindowDefault: "1m",
+    },
+  ];
+  const parentKey = "agent:main:main";
+  await writeSessionStore({
+    entries: {
+      [parentKey]: sessionStoreEntry("sess-parent", {
+        contextWindow: "200k",
+        thinkingLevel: "low",
+      }),
+    },
+  });
+  await seedSessionTranscript({
+    sessionId: "sess-parent",
+    sessionKey: parentKey,
+    storePath,
+    messages: [
+      { role: "assistant", content: [{ type: "text", text: "saved reply" }], stopReason: "stop" },
+    ],
+  });
+
+  for (const [patch, expected] of [
+    [{ contextWindow: "1m" }, { contextWindow: "1m", thinkingLevel: "low" }],
+    [{ thinkingLevel: "high" }, { contextWindow: "200k", thinkingLevel: "high" }],
+    [{}, { contextWindow: "200k", thinkingLevel: "low" }],
+  ] as const) {
+    const created = await directSessionReq<CreatedSession>("sessions.create", {
+      parentSessionKey: parentKey,
+      fork: true,
+      ...patch,
+    });
+    expect(created.ok, JSON.stringify(created.error)).toBe(true);
+    const key = requireNonEmptyString(created.payload?.key, "created session key");
+    expect(created.payload?.entry).toMatchObject(expected);
+    expect(loadSessionEntry({ sessionKey: key, storePath })).toMatchObject(expected);
+  }
+  expect(loadSessionEntry({ sessionKey: parentKey, storePath })).toMatchObject({
+    contextWindow: "200k",
+    thinkingLevel: "low",
+  });
+});
+
 test("sessions.create preserves write-scoped fresh selection but gates adopted rows", async () => {
   const { storePath } = await createSessionStoreDir();
   agentDiscoveryMock.enabled = true;
