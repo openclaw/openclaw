@@ -701,6 +701,16 @@ function isAnthropicClaudeModel(model: Model<"bedrock-converse-stream">): boolea
   );
 }
 
+// First-generation Nova rejects reasoning in message history, AWS's DeepSeek-R1 multi-turn
+// example removes it, and gpt-oss writes replayed reasoning into its visible answer:
+// https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-deepseek.html
+function omitsReasoningReplay(model: Model<"bedrock-converse-stream">): boolean {
+  const canonicalId = model.params?.canonicalModelId;
+  return /amazon\.nova-(?:micro|lite|pro|premier)|deepseek\.r1|openai\.gpt-oss/iu.test(
+    typeof canonicalId === "string" ? canonicalId : model.id,
+  );
+}
+
 function normalizeToolCallId(id: string): string {
   return id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64);
 }
@@ -833,28 +843,27 @@ function convertMessages(
                 });
                 break;
               }
-              const thinkingSignature = c.thinkingSignature;
-              const normalizedThinkingSignature = thinkingSignature?.trim();
-              const supportsSignature = isAnthropicClaudeModel(model);
-              const hasNativeThinkingSignature =
-                supportsSignature &&
-                Boolean(normalizedThinkingSignature) &&
-                normalizedThinkingSignature !== "reasoning_content";
-              if (c.thinking.trim().length === 0 && !hasNativeThinkingSignature) {
+              const isClaude = isAnthropicClaudeModel(model);
+              const signature = c.thinkingSignature?.trim();
+              const isCompatibilityMarker = signature === "reasoning_content";
+              const isSigned = Boolean(signature) && !isCompatibilityMarker;
+              if (omitsReasoningReplay(model) || (isClaude && isCompatibilityMarker)) {
                 continue;
               }
-              if (supportsSignature && normalizedThinkingSignature === "reasoning_content") {
+              if (c.thinking.trim().length === 0 && !isSigned) {
                 continue;
               }
-              if (hasNativeThinkingSignature) {
-                contentBlocks.push({
-                  reasoningContent: {
-                    reasoningText: { text: c.thinking, signature: thinkingSignature },
-                  },
-                });
-              } else {
+              if (isClaude && !isSigned) {
                 contentBlocks.push({ text: sanitizeSurrogates(c.thinking) });
+                break;
               }
+              contentBlocks.push({
+                reasoningContent: {
+                  reasoningText: isSigned
+                    ? { text: c.thinking, signature: c.thinkingSignature }
+                    : { text: sanitizeSurrogates(c.thinking) },
+                },
+              });
               break;
             }
             default:

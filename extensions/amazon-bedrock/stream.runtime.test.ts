@@ -511,13 +511,30 @@ describe("Bedrock reasoning replay", () => {
     ]);
   });
 
-  const nova = "amazon.nova-micro-v1:0";
   const fable = "anthropic.claude-fable-5";
   const signatureOnly = {
     reasoningContent: { reasoningText: { text: "", signature: " sig-fable " } },
   };
+  const kimi = "global.moonshotai.kimi-k3.1";
+  const grok = "global.xai.grok-4.7";
+  const reasoning = (text: string, signature?: string) => ({
+    reasoningContent: { reasoningText: { text, ...(signature && { signature }) } },
+  });
   it.each<[string, string | undefined, string | undefined, unknown[] | undefined]>([
-    [nova, undefined, undefined, [{ text: "privatereasoning" }]],
+    [kimi, undefined, "", [reasoning("privatereasoning")]],
+    [
+      grok,
+      undefined,
+      "sig-grok",
+      [reasoning(`private${String.fromCharCode(0xd83d)}reasoning`, "sig-grok")],
+    ],
+    [grok, "", "sig-grok", [reasoning("", "sig-grok")]],
+    [kimi, "carried over", "reasoning_content", [reasoning("carried over")]],
+    ["us.amazon.nova-2-lite-v1:0", "[REDACTED].", "", [reasoning("[REDACTED].")]],
+    ["amazon.nova-micro-v1:0", "private reasoning", "", undefined],
+    ["us.deepseek.r1-v1:0", "private reasoning", "", undefined],
+    ["openai.gpt-oss-120b-1:0", "private reasoning", "", undefined],
+    [fable, "unsigned after an abort", "", [{ text: "unsigned after an abort" }]],
     [fable, "", " sig-fable ", [signatureOnly]],
     [fable, "hidden compatibility reasoning", "reasoning_content", undefined],
   ])("replays %s reasoning (%s)", async (id, thinking, signature, expected) => {
