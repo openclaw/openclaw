@@ -1,14 +1,6 @@
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
-import {
-  enablePluginInConfig,
-  type WebFetchProviderPlugin,
-} from "openclaw/plugin-sdk/provider-web-fetch-contract";
-import {
-  getScopedCredentialValue,
-  resolveProviderWebSearchPluginConfig,
-  setProviderWebSearchPluginConfigValue,
-  setScopedCredentialValue,
-} from "openclaw/plugin-sdk/provider-web-search-contract";
+import type { WebFetchProviderPlugin } from "openclaw/plugin-sdk/provider-web-fetch-contract";
+import { createWebSearchProviderContractFields } from "openclaw/plugin-sdk/provider-web-search-contract";
 
 const TAVILY_CREDENTIAL_PATH = "plugins.entries.tavily.config.webSearch.apiKey";
 
@@ -26,16 +18,12 @@ export function createTavilyWebFetchProvider(): WebFetchProviderPlugin {
     docsUrl: "https://docs.openclaw.ai/tools/tavily",
     autoDetectOrder: 70,
     credentialPath: TAVILY_CREDENTIAL_PATH,
-    getCredentialValue: (fetchConfig) => getScopedCredentialValue(fetchConfig, "tavily"),
-    setCredentialValue: (fetchConfigTarget, value) =>
-      setScopedCredentialValue(fetchConfigTarget, "tavily", value),
-    getConfiguredCredentialFallback: (config) => {
-      const value = resolveProviderWebSearchPluginConfig(config, "tavily")?.apiKey;
-      return value === undefined ? undefined : { path: TAVILY_CREDENTIAL_PATH, value };
-    },
-    setConfiguredCredentialValue: (configTarget, value) =>
-      setProviderWebSearchPluginConfigValue(configTarget, "tavily", "apiKey", value),
-    applySelectionConfig: (config) => enablePluginInConfig(config, "tavily").config,
+    ...createWebSearchProviderContractFields({
+      credentialPath: TAVILY_CREDENTIAL_PATH,
+      searchCredential: { type: "scoped", scopeId: "tavily" },
+      configuredCredential: { pluginId: "tavily" },
+      selectionPluginId: "tavily",
+    }),
     createTool: ({ config }) => ({
       description: "Fetch a page using Tavily Extract.",
       parameters: {},

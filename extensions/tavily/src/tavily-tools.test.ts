@@ -81,14 +81,12 @@ it.each(Object.keys(abortCases) as Array<keyof typeof abortCases>)(
   },
 );
 
-it("serves web_fetch with the Tavily search key and the caller's limits", async () => {
+it("serves web_fetch with the configured Tavily key and the caller's limits", async () => {
   const provider = createTavilyWebFetchProvider();
   const config = configWithWebSearch({ apiKey: "tvly-key" });
-  expect(provider.getConfiguredCredentialFallback?.(config)).toEqual({
-    path: "plugins.entries.tavily.config.webSearch.apiKey",
-    value: "tvly-key",
-  });
-  expect(provider.getConfiguredCredentialFallback?.({})).toBeUndefined();
+  expect(provider.credentialPath).toBe("plugins.entries.tavily.config.webSearch.apiKey");
+  expect(provider.getConfiguredCredentialValue?.(config)).toBe("tvly-key");
+  expect(provider.getConfiguredCredentialFallback).toBeUndefined();
   expect(provider.applySelectionConfig?.({})).toMatchObject({
     plugins: { entries: { tavily: { enabled: true } } },
   });
