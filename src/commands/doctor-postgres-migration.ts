@@ -51,6 +51,7 @@ async function retireExpiredServerCaptures(params: {
     ) {
       throw new Error("The protected original recovery capture changed.");
     }
+    await verifyPostgresCaptureRows(params.config, original);
   }
   const protectedNames = new Set([path.basename(first.directory), path.basename(newest)]);
   const folder = path.dirname(sourcePath);
@@ -103,13 +104,12 @@ async function retireExpiredServerCaptures(params: {
   let slots = (limits.maxEntries ?? Infinity) - protectedNames.size;
   for (const [index, { directory, schema, createdAt, manifest }] of captures.entries()) {
     try {
-      if (
-        slots > 0 &&
-        (limits.maxAgeDays === undefined || now - createdAt <= limits.maxAgeDays * DAY_MS)
-      ) {
-        if (captures.length - index > slots) {
-          await verifyPostgresCaptureRows(params.config, manifest);
-        }
+      const expired =
+        limits.maxAgeDays !== undefined && now - createdAt > limits.maxAgeDays * DAY_MS;
+      if (expired || captures.length - index > slots) {
+        await verifyPostgresCaptureRows(params.config, manifest);
+      }
+      if (!expired && slots > 0) {
         slots--;
         continue;
       }
@@ -184,6 +184,7 @@ export async function backupDoctorPostgresMigration(
       dropped: pruned,
       retained: inventory,
       protectedSchema: retention?.originals.get(anchor.storeId)?.schema,
+      warn,
     }).catch((error: unknown) => {
       inventory?.clear();
       warn(sourcePath, error);

@@ -304,6 +304,7 @@ export async function pruneOrphanedPostgresCaptures(
     dropped?: string[];
     retained?: Map<string, string>;
     protectedSchema?: string;
+    warn?: (directory: string, error: unknown) => void;
   },
 ) {
   const marked = await client.query<{ schema: string; note: string }>(
@@ -331,39 +332,46 @@ export async function pruneOrphanedPostgresCaptures(
       continue;
     }
     const directory = `${params.directoryPrefix}${capture.captureId}.postgres.bak`;
-    const existing = await fs.lstat(directory).catch(ignoreMissingPath);
-    if ((existing && !params.retained) || (!existing && schema === params.protectedSchema)) {
-      continue;
-    }
-    const meta = await client
-      .query<{ store_id: string }>(`SELECT store_id FROM "${schema}".openclaw_schema_meta`)
-      .catch((error: unknown) => {
-        if (existing) {
-          return undefined;
-        }
-        throw error;
-      });
-    if (meta?.rows.length === 1 && meta.rows[0]!.store_id === params.storeId) {
-      if (existing) {
-        params.retained?.set(directory, schema);
+    try {
+      const existing = await fs.lstat(directory).catch(ignoreMissingPath);
+      if ((existing && !params.retained) || (!existing && schema === params.protectedSchema)) {
         continue;
       }
-      const retired = retiringPostgresCapturePath(directory, schema);
-      const pending = await fs.lstat(retired).catch(ignoreMissingPath);
-      if (pending) {
-        if (!pending.isDirectory()) {
-          throw new Error(`Unexpected PostgreSQL retirement path: ${retired}`);
+      const meta = await client
+        .query<{ store_id: string }>(`SELECT store_id FROM "${schema}".openclaw_schema_meta`)
+        .catch((error: unknown) => {
+          if (existing) {
+            return undefined;
+          }
+          throw error;
+        });
+      if (meta?.rows.length === 1 && meta.rows[0]!.store_id === params.storeId) {
+        if (existing) {
+          params.retained?.set(directory, schema);
+          continue;
         }
-        for (const file of ["manifest.json", "anchor.sqlite"]) {
+        const retired = retiringPostgresCapturePath(directory, schema);
+        const pending = await fs.lstat(retired).catch(ignoreMissingPath);
+        if (pending) {
+          if (!pending.isDirectory()) {
+            throw new Error(`Unexpected PostgreSQL retirement path: ${retired}`);
+          }
+          for (const file of ["manifest.json", "anchor.sqlite"]) {
+            await params.assertCurrent();
+            await fs.unlink(path.join(retired, file)).catch(ignoreMissingPath);
+          }
           await params.assertCurrent();
-          await fs.unlink(path.join(retired, file)).catch(ignoreMissingPath);
+          await fs.rmdir(retired);
         }
         await params.assertCurrent();
-        await fs.rmdir(retired);
+        await discardPostgresNamespace(client, schema);
+        dropped.push(schema);
       }
-      await params.assertCurrent();
-      await discardPostgresNamespace(client, schema);
-      dropped.push(schema);
+    } catch (error) {
+      if (!params.warn) {
+        throw error;
+      }
+      params.warn(directory, error);
     }
   }
   return dropped;

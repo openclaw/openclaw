@@ -753,6 +753,7 @@ it
     "missing schema",
     "wrong marker",
     "changed rows",
+    "expired changed rows",
     "missing metadata",
   ])("does not count or retire an unverifiable %s capture", (failure) =>
   withSeededWorkboard(async (seeded) => {
@@ -771,8 +772,11 @@ it
       await seeded.client.query(`DROP SCHEMA "${bad.schema}" CASCADE`);
     } else if (failure === "wrong marker") {
       await seeded.client.query(`COMMENT ON SCHEMA "${bad.schema}" IS NULL`);
-    } else if (failure === "changed rows") {
+    } else if (failure === "changed rows" || failure === "expired changed rows") {
       await seeded.client.query(`UPDATE "${bad.schema}".workboard_cards SET title = 'Changed'`);
+      if (failure === "expired changed rows") {
+        await dateCapture(bad.directory, "1999-01-01T00:00:00.000Z");
+      }
     } else if (failure === "missing metadata") {
       await seeded.client.query(`DROP TABLE "${bad.schema}".openclaw_schema_meta`);
     } else {
@@ -780,7 +784,9 @@ it
       await fs.rename(manifest, path.join(bad.directory, "unavailable.json"));
       await fs.mkdir(manifest);
     }
-    const newest = await withDoctorRetention({ maxEntries: 2 }, () => captureDoctorServer(seeded));
+    const newest = await withDoctorRetention({ maxEntries: 2, maxAgeDays: 30 }, () =>
+      captureDoctorServer(seeded),
+    );
     expect(newest.cleanupWarnings).toEqual([expect.stringContaining(bad.directory)]);
     expect(await present(expired.directory)).toBe(false);
     expect(await schemaExists(seeded.client, expired.schema)).toBe(false);
@@ -790,6 +796,40 @@ it
         copy !== bad || failure !== "missing schema",
       );
     }
+  }),
+);
+
+it.skipIf(!connection)("preserves the fallback when the protected original's rows changed", () =>
+  withSeededWorkboard(async (seeded) => {
+    await withDoctorRetention({ maxEntries: 2 }, async () => {
+      const first = await captureDoctorServer(seeded);
+      const fallback = await captureDoctorServer(seeded);
+      await seeded.client.query(`UPDATE "${first.schema}".workboard_cards SET title = 'Changed'`);
+      const latest = await captureDoctorServer(seeded);
+      expect(latest.cleanupWarnings).toEqual([
+        expect.stringContaining("differs from its manifest"),
+      ]);
+      for (const copy of [first, fallback, latest]) {
+        expect(await present(copy.directory)).toBe(true);
+        expect(await schemaExists(seeded.client, copy.schema)).toBe(true);
+      }
+    });
+  }),
+);
+
+it.skipIf(!connection)("retires healthy expired copies despite a broken orphan", () =>
+  withSeededWorkboard(async (seeded) => {
+    const expired = await captureDoctorServer(seeded);
+    const broken = await captureDoctorServer(seeded);
+    await dateCapture(expired.directory, "2000-01-01T00:00:00.000Z");
+    await fs.rm(broken.directory, { recursive: true });
+    await seeded.client.query(`DROP TABLE "${broken.schema}".openclaw_schema_meta`);
+    const latest = await withDoctorRetention({ maxAgeDays: 1 }, () => captureDoctorServer(seeded));
+    expect(latest.cleanupWarnings).toContainEqual(expect.stringContaining(broken.directory));
+    expect(await schemaExists(seeded.client, broken.schema)).toBe(true);
+    expect(await present(expired.directory)).toBe(false);
+    expect(await schemaExists(seeded.client, expired.schema)).toBe(false);
+    expect(await schemaExists(seeded.client, latest.schema)).toBe(true);
   }),
 );
 
