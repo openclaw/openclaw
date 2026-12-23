@@ -470,7 +470,7 @@ function wakeWhenQueueHasRoom(
   const keepOwed = (cause: unknown) => keepForNextStart(owed, cause);
   // Waiting for a place has no limit. Refused attempts do; then the next start delivers the row.
   if (refused && !canRetry((owed.retryLimit ??= {}))) {
-    keepOwed(new Error(QUEUES_FULL_TOO_LONG));
+    keepOwed(new QueuesFullTooLongError());
     return Promise.resolve();
   }
   return new Promise<void>((resolve) => {
@@ -663,7 +663,9 @@ export function watchNotifyOnExitWithdrawal(
   return withdrawn.signal;
 }
 
-const QUEUES_FULL_TOO_LONG = "the database queues stayed full too long";
+export class QueuesFullTooLongError extends Error {
+  override message = "the database queues stayed full too long";
+}
 
 // The first refusal starts the clock, so waiting behind a long turn does not use it up.
 function canRetry(limit: RetryLimit): boolean {
@@ -792,7 +794,7 @@ export function settleBeforeShutdown<T>(
       wait: async (ms, refusal) => {
         if (!canRetry(limit)) {
           // A new error, so this counts as failed and not as still to be tried at the next start.
-          throw new Error(QUEUES_FULL_TOO_LONG);
+          throw new QueuesFullTooLongError();
         }
         const ended = AbortSignal.any(withdrawn ? [stop.signal, withdrawn] : [stop.signal]);
         if (!closing.signal.aborted) {

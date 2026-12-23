@@ -16,6 +16,7 @@ import {
 } from "./bash-process-registry.js";
 import {
   isUnfinishedLookup,
+  QueuesFullTooLongError,
   settleBeforeShutdown,
   watchNotifyOnExitWithdrawal,
 } from "./bash-tools.exec-notify.js";
@@ -133,9 +134,15 @@ export async function prepareAdoptedDurableProcessNotification(
       !isNotifyOnExitWithdrawn(session) &&
       areNotificationsEnabled()
     ) {
-      if (isUnfinishedLookup(error)) {
+      const tooLong = error instanceof QueuesFullTooLongError;
+      if (tooLong || isUnfinishedLookup(error)) {
         session.notifyOnNextStart = true;
-      } else {
+      }
+      if (tooLong) {
+        logWarn(
+          `exec: completion ${session.id} is kept for the next start (${formatErrorMessage(error)}).`,
+        );
+      } else if (!session.notifyOnNextStart) {
         logWarn(`exec: completion ${session.id} was not delivered (${formatErrorMessage(error)}).`);
       }
     }
