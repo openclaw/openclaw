@@ -9,14 +9,19 @@ import SwiftUI
 @Observable
 final class ChatBlockReader {
     /// Where a block sits in a reply. It stays the same when the live reply becomes the finished one.
-    struct Source: Equatable {
-        let run: String
+    struct Source {
+        /// Nil where the transcript doesn't name the reply's run.
+        let run: String?
         let path: [Int]
+
+        func matches(_ other: Self) -> Bool {
+            self.path == other.path && (self.run == nil || other.run == nil || self.run == other.run)
+        }
     }
 
     struct Item: Identifiable {
         let id = UUID()
-        let source: Source?
+        let source: Source
         var block: ChatCodeBlock
         var svg: String?
         let isShort: Bool
@@ -24,15 +29,15 @@ final class ChatBlockReader {
 
     var item: Item?
 
-    func open(_ block: ChatCodeBlock, from source: Source?, svg: String? = nil, isShort: Bool) {
+    func open(_ block: ChatCodeBlock, from source: Source, svg: String? = nil, isShort: Bool) {
         self.item = Item(source: source, block: block, svg: svg, isShort: isShort)
     }
 
     /// Keeps an open sheet on the block it shows while the reply streams or the diagram is drawn again.
-    func follow(_ block: ChatCodeBlock, from source: Source?, svg: @autoclosure () -> String? = nil) {
+    func follow(_ block: ChatCodeBlock, from source: Source, svg: @autoclosure () -> String? = nil) {
         guard let item else { return }
         if item.block != block {
-            guard let source, source == item.source, !item.block.isComplete,
+            guard source.matches(item.source), !item.block.isComplete,
                   item.block.language == block.language, block.code.hasPrefix(item.block.code)
             else { return }
             self.item?.block = block

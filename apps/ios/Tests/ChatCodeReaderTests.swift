@@ -51,10 +51,10 @@ struct ChatBlockReaderTests {
         let other = self.block("{\n  \"a\": 1\n}", isComplete: true)
         reader.follow(other, from: .init(run: "run", path: [1]))
         reader.follow(other, from: .init(run: "earlier", path: [3]))
-        reader.follow(other, from: nil)
+        reader.follow(other, from: .init(run: nil, path: [1]))
         #expect(reader.item?.block.isComplete == false)
         let finished = self.block("{\n  \"a\": 2\n}", isComplete: true)
-        reader.follow(finished, from: opened)
+        reader.follow(finished, from: .init(run: nil, path: [3]))
         #expect(reader.item?.block == finished)
     }
 

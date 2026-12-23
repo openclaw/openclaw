@@ -182,8 +182,8 @@ struct ChatMermaidBlockView: View {
         }
     }
 
-    private var readerSource: ChatBlockReader.Source? {
-        self.answerRun.map { ChatBlockReader.Source(run: $0, path: self.path) }
+    private var readerSource: ChatBlockReader.Source {
+        ChatBlockReader.Source(run: self.answerRun, path: self.path)
     }
 
     private var codeBlock: ChatCodeBlock {

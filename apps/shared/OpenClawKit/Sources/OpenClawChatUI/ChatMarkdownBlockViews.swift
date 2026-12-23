@@ -62,8 +62,8 @@ struct ChatCodeBlockView: View {
         .onChange(of: self.block, initial: true) { _, block in self.reader?.follow(block, from: self.source) }
     }
 
-    private var source: ChatBlockReader.Source? {
-        self.answerRun.map { ChatBlockReader.Source(run: $0, path: self.path) }
+    private var source: ChatBlockReader.Source {
+        ChatBlockReader.Source(run: self.answerRun, path: self.path)
     }
 
     private var preview: ChatCodeBlock.Preview? {
@@ -146,7 +146,7 @@ struct ChatBlockFooterLabel: View {
 /// still opens the whole source.
 struct ChatClippedSourceTap: ViewModifier {
     let block: ChatCodeBlock?
-    let source: ChatBlockReader.Source?
+    let source: ChatBlockReader.Source
     @Environment(\.openClawChatBlockReader) private var reader
 
     func body(content: Content) -> some View {
