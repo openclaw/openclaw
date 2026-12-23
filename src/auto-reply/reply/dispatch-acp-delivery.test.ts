@@ -416,6 +416,16 @@ describe("createAcpDispatchDeliveryCoordinator", () => {
     );
   });
 
+  it("does not take a separator from inside a block dropped as a duplicate", async () => {
+    const coordinator = await createCoordinator();
+    coordinator.appendSourceText("Repeat. Extra. Repeat. Extra. Repeat.");
+
+    await coordinator.deliver("block", { text: "Repeat. Extra. " }, { skipTts: true });
+    await coordinator.deliver("block", { text: "Repeat." }, { skipTts: true });
+
+    expect(coordinator.getAccumulatedTranscriptText()).toBe("Repeat. Extra.\nRepeat.");
+  });
+
   it("stops capturing the runtime stream at the ACP output limit", async () => {
     const coordinator = await createCoordinator();
     coordinator.appendSourceText("x".repeat(23_999));

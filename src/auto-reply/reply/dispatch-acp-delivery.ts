@@ -109,6 +109,7 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
     sourceText: "",
     sourceCursor: 0,
     sourceBoundaries: 0,
+    claimedSourceContents: new Set(),
     accumulatedFinalText: "",
     accumulatedDeliveredFinalText: "",
     pendingTranscriptOutcomes: [],
@@ -231,7 +232,11 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
       return undefined;
     }
     state.sourceCursor = start + content.length;
-    return start;
+    const opensRepeatedBlock = [...state.claimedSourceContents].some((claimed) =>
+      state.sourceText.startsWith(claimed, start),
+    );
+    state.claimedSourceContents.add(content);
+    return opensRepeatedBlock ? undefined : start;
   };
 
   const deliver = async (
