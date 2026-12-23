@@ -90,7 +90,7 @@ export function buildSystemPromptToolingSection(params: {
   promptSurface: AgentPromptSurfaceKind;
   availableTools: ReadonlySet<string>;
   webSearchUnconfigured?: boolean;
-  controlUiLinkBase?: string;
+  controlUiLinkBase?: string | null;
   mcpServerInstructions?: readonly McpServerInstruction[];
 }): string[] {
   const {
@@ -135,7 +135,9 @@ export function buildSystemPromptToolingSection(params: {
       : []),
     ...(params.webSearchUnconfigured && !availableTools.has("web_search")
       ? [
-          `\`web_search\` is unavailable until web search is configured. If the user needs search, direct them to the Control UI Plugins page (${params.controlUiLinkBase ?? ""}/plugins?category=web&capabilities=web-search) to choose a web search plugin. Do not recommend a specific plugin or show an install card. Terminal alternative: \`openclaw configure --section web\`.`,
+          params.controlUiLinkBase === null
+            ? "`web_search` is unavailable until web search is configured. If the user needs search, direct them to run `openclaw configure --section web`."
+            : `\`web_search\` is unavailable until web search is configured. If the user needs search, direct them to the Control UI Plugins page${params.controlUiLinkBase ? ` (${params.controlUiLinkBase}/plugins?category=web&capabilities=web-search)` : ""} to choose a web search plugin. Do not recommend a specific plugin or show an install card. Terminal alternative: \`openclaw configure --section web\`.`,
         ]
       : []),
   ];

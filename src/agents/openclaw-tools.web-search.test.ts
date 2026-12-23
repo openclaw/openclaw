@@ -225,9 +225,10 @@ it("gives missing-setup context in minimal prompts without a callable", async ()
     webSearchUnconfigured: boolean,
     capabilityToolNames: string[] = [],
     publicOrigin?: string,
+    enabled = true,
   ) =>
     buildConfiguredAgentSystemPrompt({
-      config: { gateway: { publicOrigin, controlUi: { basePath: "/control/" } } },
+      config: { gateway: { publicOrigin, controlUi: { basePath: "/control/", enabled } } },
       workspaceDir: "/workspace",
       tools: [],
       capabilityToolNames,
@@ -237,9 +238,12 @@ it("gives missing-setup context in minimal prompts without a callable", async ()
   const prompt = await render(true);
   expect(prompt).toContain(unconfigured);
   expect(prompt).toContain("openclaw configure --section web");
-  expect(prompt).toContain(
-    "Control UI Plugins page (/control/plugins?category=web&capabilities=web-search)",
-  );
+  const disabled = await render(true, [], "https://gateway.example", false);
+  expect(disabled).toContain("openclaw configure --section web");
+  expect(disabled).not.toContain("Control UI Plugins page");
+  expect(disabled).not.toContain("/plugins?");
+  expect(prompt).toContain("Control UI Plugins page");
+  expect(prompt).not.toContain("/plugins?");
   expect(await render(true, [], "https://gateway.example")).toContain(
     "https://gateway.example/control/plugins?category=web&capabilities=web-search",
   );

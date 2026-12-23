@@ -174,7 +174,7 @@ export type AgentSystemPromptParams = {
   toolNames?: string[];
   capabilityToolNames?: string[];
   webSearchUnconfigured?: boolean;
-  controlUiLinkBase?: string;
+  controlUiLinkBase?: string | null;
   modelAliasLines?: string[];
   contextFiles?: EmbeddedContextFile[];
   bootstrapMode?: BootstrapMode;
