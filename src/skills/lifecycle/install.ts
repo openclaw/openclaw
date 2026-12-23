@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import type { SkillLibraryFile } from "../../../packages/gateway-protocol/src/schema/skill-library.js";
 import {
   getAgentWorkspaceAccess,
   WorkspaceAccessUnavailableError,
@@ -29,7 +30,7 @@ import { prepareWorkspaceSkills } from "../loading/workspace-skill-loader.js";
 import { materializeSkillResources } from "../runtime/resources.js";
 import { resolveSkillFileHost } from "../skill-file-host.js";
 import { resolveSkillKey } from "../skill-key.js";
-import type { SkillInstallSpec, SkillsInstallPreferences } from "../types.js";
+import type { SkillEntry, SkillInstallSpec, SkillsInstallPreferences } from "../types.js";
 import { resolveClawHubSkillStatusLinkSync } from "./clawhub-status.js";
 import { installDownloadSpec } from "./install-download.js";
 import { formatInstallFailureMessage } from "./install-output.js";
@@ -51,6 +52,14 @@ async function withSkillInstallPolicySource<T>(
   if (!files) {
     throw new WorkspaceAccessUnavailableError("Remote skill policy source disappeared");
   }
+  return withSkillInstallBundle(skill, files, inspect);
+}
+
+export async function withSkillInstallBundle<T>(
+  skill: Pick<Skill, "name" | "description">,
+  files: SkillLibraryFile[],
+  inspect: (sourceDir: string) => Promise<T>,
+): Promise<T> {
   const bundle = prepareSkillBundle(files);
   const source = await materializeSkillResources(
     {
@@ -406,7 +415,6 @@ export async function resolveInstallerKindReadiness(kind: string): Promise<Skill
 }
 
 export async function installSkill(params: SkillInstallRequest): Promise<SkillInstallResult> {
-  const timeoutMs = Math.min(Math.max(params.timeoutMs ?? 300_000, 1_000), 900_000);
   const workspaceDir = resolveUserPath(params.workspaceDir);
   const entries = await prepareWorkspaceSkills(workspaceDir, {
     config: params.config,
@@ -417,6 +425,19 @@ export async function installSkill(params: SkillInstallRequest): Promise<SkillIn
   if (!entry) {
     return createInstallFailure({ message: `Skill not found: ${params.skillName}` });
   }
+  return installSkillEntry({ ...params, entry });
+}
+
+export async function installSkillEntry(
+  params: SkillInstallRequest & {
+    entry: SkillEntry;
+    gatewayHost?: true;
+    beforePersistentApply?: () => void;
+  },
+): Promise<SkillInstallResult> {
+  const timeoutMs = Math.min(Math.max(params.timeoutMs ?? 300_000, 1_000), 900_000);
+  const workspaceDir = resolveUserPath(params.workspaceDir);
+  const { entry } = params;
 
   const installId = params.installId;
   const spec = entry.metadata?.install?.find(
@@ -443,7 +464,9 @@ export async function installSkill(params: SkillInstallRequest): Promise<SkillIn
         ...(spec.targetDir ? { targetDir: spec.targetDir } : {}),
       }
     : undefined;
-  const workspaceAccess = getAgentWorkspaceAccess(workspaceDir, "loadSkills");
+  const workspaceAccess = params.gatewayHost
+    ? undefined
+    : getAgentWorkspaceAccess(workspaceDir, "loadSkills");
   const access = workspaceAccess?.loadSkills ? workspaceAccess : undefined;
   if (access && !access.installSkillDependencies) {
     throw new WorkspaceAccessUnavailableError(
@@ -512,13 +535,17 @@ export async function installSkill(params: SkillInstallRequest): Promise<SkillIn
     preferences: resolveSkillsInstallPreferences(params.config),
     timeoutMs,
   };
+  params.beforePersistentApply?.();
   const result = access
     ? await access.installSkillDependencies!(request)
     : await installSkillDependencies(request);
   if (result.ok) {
     try {
       const { refreshSkillsDiscovery } = await import("../runtime/refresh.js");
-      await refreshSkillsDiscovery({ workspaceDir, config: params.config });
+      await refreshSkillsDiscovery({
+        ...(params.gatewayHost ? {} : { workspaceDir }),
+        config: params.config,
+      });
     } catch (error) {
       warnings.push(
         `Dependencies installed, but discovery refresh failed: ${formatErrorMessage(error)}`,

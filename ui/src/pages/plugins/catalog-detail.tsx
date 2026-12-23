@@ -2,6 +2,7 @@ import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
 import { handleMarkdownCodeBlockClick } from "../../components/markdown-code-blocks.ts";
 import { toSanitizedMarkdownHtml } from "../../components/markdown.ts";
+import { PluginDependencyGroup } from "../../components/plugin-dependency-group.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { SanitizedHtml } from "../../components/solid/sanitized-html.tsx";
 import {
@@ -13,6 +14,7 @@ import {
 } from "../../components/solid/settings-ui.tsx";
 import { formatUiExternalText } from "../../lib/format-error.ts";
 import type { PluginDiscoveryDetailResult, PluginInstallRequest } from "../../lib/plugins/index.ts";
+import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { PluginDetailLoadingHero } from "./detail-loading-hero.tsx";
 import { renderPluginDetailShell as PluginDetailShell } from "./detail-shell.tsx";
@@ -88,6 +90,20 @@ function CatalogDetailContent(props: {
   state: PluginCatalogDetailProps;
 }) {
   let installButton: HTMLButtonElement | undefined;
+  const application = useOptionalApplication();
+  const dependencyReferences = () => {
+    const current = props.state.result;
+    const version = current?.detail.selectedRelease?.version;
+    const packageName = current?.detail.packageName;
+    return application &&
+      current &&
+      !current.plugin.local.installed &&
+      current.detail.origin === "clawhub" &&
+      packageName &&
+      version
+      ? [{ packageName, version }]
+      : undefined;
+  };
   const catalog = () => props.identity.catalog;
   const failed = () => props.state.error !== undefined;
   const result = () => (failed() ? null : props.state.result);
@@ -151,7 +167,8 @@ function CatalogDetailContent(props: {
                 props.state.onAskPlugin,
                 loaded().plugin.local.action !== "install" && !installing(),
               )}
-              {loaded().plugin.local.action === "install" || installing() ? (
+              {!dependencyReferences() &&
+              (loaded().plugin.local.action === "install" || installing()) ? (
                 <ReasonedDisabledControl
                   reason={props.state.installBlockedReason}
                   descriptionTarget={() => installButton ?? null}
@@ -214,7 +231,28 @@ function CatalogDetailContent(props: {
           </>
         ) : undefined
       }
-      panel={panel()}
+      panel={
+        <>
+          <Show when={dependencyReferences()}>
+            {(references) => (
+              <PluginDependencyGroup
+                group
+                references={references()}
+                name={catalog().name}
+                disabled={!props.state.canInstall}
+                onComplete={() => props.state.onRetry()}
+                onInstallOnly={() => {
+                  const current = result();
+                  if (current) {
+                    props.state.onInstall(current);
+                  }
+                }}
+              />
+            )}
+          </Show>
+          {panel()}
+        </>
+      }
       readme={result()?.detail.readme ? renderPluginReadme(result()?.detail.readme) : undefined}
     />
   );

@@ -58,7 +58,7 @@ function reportPackageEntryDiagnostic(
   return null;
 }
 
-function resolvePackageRuntimeExtensionEntries(params: {
+export function resolvePackageRuntimeExtensionEntries(params: {
   manifest: PackageManifest | null | undefined;
   extensions: readonly string[];
 }): RuntimeExtensionsResolution {
@@ -457,7 +457,7 @@ export function resolvePackageRuntimeExtensions(params: {
 
 export type PackEntryIdHints = { idHint: string; runtimeIdHint?: string };
 
-export function preparePackEntryIds(
+function preparePackEntryIds(
   packageId: string,
   extensions: readonly string[],
   runtimeIds: Iterable<string>,
@@ -476,4 +476,27 @@ export function preparePackEntryIds(
       ? { idHint, runtimeIdHint: runtimeId }
       : { idHint: runtimeId };
   };
+}
+
+export function resolvePluginPackageEntryIds(
+  packageId: string,
+  extensions: readonly string[],
+  sources: readonly { entryPath: string; source: string }[],
+) {
+  const groups = groupPluginRecords(sources, ({ source }) =>
+    extensions.length > 1 ? packageId + "/" + path.parse(source).name : packageId,
+  );
+  const entryIds = preparePackEntryIds(packageId, extensions, groups.keys());
+  const entries: Array<PackEntryIdHints & { entryPath: string; source: string }> = [];
+  const collisions: Array<{ id: string; sources: string[] }> = [];
+  for (const [idHint, group] of groups) {
+    if (extensions.length > 1 && group.length > 1) {
+      collisions.push({ id: idHint, sources: group.map((entry) => entry.source) });
+      continue;
+    }
+    for (const entry of group) {
+      entries.push({ ...entry, ...entryIds(entry.entryPath, idHint) });
+    }
+  }
+  return { entries, collisions };
 }

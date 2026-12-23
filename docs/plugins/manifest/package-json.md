@@ -17,6 +17,40 @@ Which metadata belongs in `package.json`, and which copy loads when two plugins 
 | `openclaw.plugin.json` | Discovery, config validation, auth-choice metadata, and UI hints that must exist before plugin code runs                         |
 | `package.json`         | npm metadata, dependency installation, and the `openclaw` block used for entrypoints, install gating, setup, or catalog metadata |
 
+Required OpenClaw plugins belong in the manifest’s
+[`pluginDependencies`](#plugin-requirements), not npm
+`dependencies`. The Control UI reviews those exact ClawHub releases together; npm
+dependencies remain JavaScript package dependencies.
+
+### Plugin requirements
+
+Use `pluginDependencies` in `openclaw.plugin.json` to make required plugins
+installable together in the Control UI:
+
+```json
+{
+  "pluginDependencies": {
+    "storage": { "ref": "@publisher/storage", "version": "1.2.3" }
+  }
+}
+```
+
+Keys are canonical runtime plugin ids, including multi-entry ids such as
+`pack/storage`. Each `ref` must be publisher-qualified and each `version` an
+exact semantic version, not a range or tag. Skills use the same map under
+`metadata.openclaw.pluginDependencies`.
+
+The review card includes transitive plugin and declared CLI requirements,
+deduplicates shared requirements, and reuses matching installed packages.
+Installation starts only after consent. Disabled plugins, conflicting versions,
+cycles, and security warnings need individual attention; they are not
+automatically enabled, upgraded, or acknowledged. Plans allow up to 32 plugins
+including the selected plugin and 16 dependency levels.
+
+`requiresPlugins` remains supported for runtime diagnostics. Bare ids alone
+cannot identify packages to download; add exact references for grouped installation.
+This metadata does not change update or removal behavior.
+
 ### package.json fields that affect discovery
 
 These fields live in the `openclaw` block. `openclaw.bundle` and `openclaw.bundle.json` are not plugin contracts.

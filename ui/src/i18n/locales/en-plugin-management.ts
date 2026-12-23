@@ -42,9 +42,35 @@ const enPluginManagement = {
   },
   chat: {
     clawhub: {
+      installWithDependencies: "Install {name}?",
+      installRequirements: "Install requirements for {name}?",
+      currentAgent: "Add to your current agent. No new agent is created.",
+      plugin: "Plugin",
+      skill: "Skill",
+      requiredNamed: "Required: {name}",
+      installHostNotice: "Software installs on your OpenClaw host. Account sign-in is separate.",
+      installItems: "Install {count} items",
+      installItem: "Install 1 item",
+      installPluginOnly: "Install plugin only",
+      dependencyVersionConflict:
+        "Requirements select conflicting versions or identities for {name}. Nothing was installed.",
+      dependenciesUnavailable:
+        "Couldn’t verify this plugin’s dependencies. Open details or try again.",
+      installerMissing: "Required installer is unavailable: {name}",
+      noInstaller:
+        "No supported installer is declared. Install this binary on the OpenClaw host first.",
+      dependencyStatus: {
+        ready: "Required CLI",
+        plugin: "Required plugin",
+        installed: "Already installed",
+        installing: "Installing",
+        blocked: "Needs setup",
+      },
+      dependencyDetails: "View {name} details",
       details: "Details",
       manage: "Manage",
       signIn: "Sign in",
+      checkingDependencies: "Checking requirements…",
       checking: "Checking installation",
       readyToInstall: "Ready to install",
       installing: "Installing",

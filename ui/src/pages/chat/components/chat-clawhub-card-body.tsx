@@ -8,8 +8,12 @@ import {
   Show,
   useContext,
 } from "solid-js";
-import { pathForPluginSettings } from "../../../app-route-paths.ts";
+import { pathForPluginCatalogEntry, pathForPluginSettings } from "../../../app-route-paths.ts";
 import { hasOperatorAdminAccess, hasOperatorReadAccess } from "../../../app/operator-access.ts";
+import {
+  DependencyInstallCard,
+  presentPluginDependencies,
+} from "../../../components/dependency-install-card.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { WizardLogin } from "../../../components/wizard-login-controller.tsx";
 import { registerPluginManagementEnglish } from "../../../i18n/locales/en-plugin-management.ts";
@@ -17,14 +21,20 @@ import { createGatewayConnectionLifecycle } from "../../../lib/gateway-connectio
 import { canCallGatewayMethod } from "../../../lib/gateway-methods.ts";
 import { resolveSafeExternalUrl } from "../../../lib/open-external-url.ts";
 import {
+  pluginDependencyOperations,
+  readPluginDependencies,
+} from "../../../lib/plugins/dependencies.ts";
+import {
   loadPluginDiscoveryDetail,
   type PluginInstallRequest,
   type PluginsInspectResult,
 } from "../../../lib/plugins/index.ts";
 import { useApplication } from "../../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { projectOwner } from "../../../lib/reactive/projection.ts";
 import type { ClawHubSkillDetail } from "../../../lib/skills/index.ts";
 import { loadSkillStatusReport } from "../../../lib/skills/status-report.ts";
+import { installDependencyPlugin } from "../../plugins/dependency-install.ts";
 import { pluginInstallOperations } from "../../plugins/install-progress.ts";
 import { PluginIconOwner, pluginIconFetchContext } from "../../plugins/plugin-icon-owner.ts";
 import { createPluginMcpLogin } from "../../plugins/plugin-mcp-login.ts";
@@ -89,6 +99,11 @@ export function ChatClawHubCardBody(
     | undefined;
   const connection = createGatewayConnectionLifecycle({ client: null, phase: "stopped" });
   const installations = pluginInstallOperations(context.gateway);
+  const dependencyOperations = pluginDependencyOperations(context.gateway);
+  const dependencyProgress = projectOwner(dependencyOperations, (owner) => owner.progress);
+  const dependencyKey = () =>
+    JSON.stringify([props.sessionKey, props.agentId, props.recommendation?.id]);
+  const dependencyState = () => dependencyProgress.read().get(dependencyKey());
   const mcpLogin = createPluginMcpLogin(
     {
       get client() {
@@ -266,11 +281,26 @@ export function ChatClawHubCardBody(
                   disabled: false,
                 };
               }
-              const detail = await loadPluginDiscoveryDetail(client, card.id, signal);
+              const admin = hasOperatorAdminAccess(snapshot.hello?.auth ?? null);
+              let detail = await loadPluginDiscoveryDetail(client, card.id, signal);
+              const reviewedVersion = detail.detail?.selectedRelease?.version;
+              if (
+                !detail.plugin.local.installed &&
+                admin &&
+                detail.plugin.catalog.official &&
+                reviewedVersion
+              ) {
+                detail = await loadPluginDiscoveryDetail(
+                  client,
+                  card.id,
+                  signal,
+                  reviewedVersion,
+                  true,
+                );
+              }
               const { plugin } = detail;
               signal.throwIfAborted();
               const pluginId = plugin.local.installed ? plugin.local.pluginId : undefined;
-              const admin = hasOperatorAdminAccess(snapshot.hello?.auth ?? null);
               const inspection =
                 pluginId && canCallGatewayMethod(snapshot, "mcp.authLogin", "operator.admin")
                   ? await client.request<PluginsInspectResult>(
@@ -279,6 +309,31 @@ export function ChatClawHubCardBody(
                       { signal },
                     )
                   : undefined;
+              const declaredSkills = detail.detail?.skills ?? [];
+              const selectedVersion = detail.detail?.selectedRelease?.version;
+              const needsDependencies =
+                !plugin.local.installed &&
+                admin &&
+                plugin.catalog.official &&
+                (declaredSkills.length > 0 ||
+                  Boolean(detail.detail?.dependencyPlan?.plugins.length) ||
+                  Boolean(detail.detail?.dependencyPlan?.blockers.length));
+              if (needsDependencies && !selectedVersion) {
+                throw new Error(t("chat.clawhub.dependenciesUnavailable"));
+              }
+              const dependencies =
+                needsDependencies && selectedVersion
+                  ? await readPluginDependencies(
+                      client,
+                      card.id,
+                      selectedVersion,
+                      declaredSkills,
+                      signal,
+                      detail.detail?.dependencyPlan,
+                    )
+                  : undefined;
+              const installRequest =
+                admin && plugin.catalog.official && installRequestForDiscoveryDetail(detail);
               signal.throwIfAborted();
               return {
                 ...card,
@@ -291,9 +346,14 @@ export function ChatClawHubCardBody(
                 inspection,
                 installed: plugin.local.installed,
                 canInstall: plugin.local.action === "install" && admin,
-                install:
-                  (admin && plugin.catalog.official && installRequestForDiscoveryDetail(detail)) ||
-                  undefined,
+                install: installRequest
+                  ? installRequest.source === "clawhub" && dependencies?.length && selectedVersion
+                    ? { ...installRequest, version: selectedVersion }
+                    : installRequest
+                  : undefined,
+                dependencies,
+                packageName: detail.detail?.packageName,
+                selectedVersion,
                 restricted: !admin,
                 disabled: plugin.local.installed && plugin.local.state === "disabled",
                 connection: inspection?.mcpAuth?.length
@@ -356,7 +416,9 @@ export function ChatClawHubCardBody(
           if (selection && intent) {
             selection.intent = undefined;
             if (
-              (intent === "install" && result.canInstall) ||
+              (intent === "install" &&
+                result.canInstall &&
+                !result.dependencies?.some((dependency) => !dependency.installed)) ||
               (intent === "manage" && result.installed)
             ) {
               runPrimary(result);
@@ -473,16 +535,27 @@ export function ChatClawHubCardBody(
   async function install(request: PluginInstallRequest) {
     const scope = connection.capture();
     const id = props.recommendation?.id;
+    const agentId = props.agentId;
+    const sessionKey = props.sessionKey;
+    const key = dependencyKey();
     if (!scope || !id || installAdmission) {
       return;
     }
     installAdmission = true;
+    const dependencies = readyStatus()?.dependencies ?? [];
+    if (dependencies.length) {
+      const complete = await dependencyOperations.run(key, dependencies, agentId, (dependency) =>
+        installDependencyPlugin(context, scope.client, dependency, { sessionKey, agentId }),
+      );
+      if (!complete || !connection.isCurrent(scope)) {
+        installAdmission = false;
+        return;
+      }
+    }
     const review = await installPluginFromChatCard(
       context,
       scope.client,
-      props.sessionKey
-        ? { ...request, sessionKey: props.sessionKey, agentId: props.agentId }
-        : request,
+      sessionKey ? { ...request, sessionKey, agentId } : request,
       id,
     );
     installAdmission = false;
@@ -650,7 +723,7 @@ export function ChatClawHubCardBody(
           return null;
         }}
       </Show>
-      <Show when={props.recommendation && card()}>
+      <Show when={readyStatus()?.dependencies?.length ? undefined : props.recommendation && card()}>
         {(current) => (
           <ChatClawHubCardRow
             id={current().id}
@@ -826,6 +899,32 @@ export function ChatClawHubCardBody(
               </Show>
             </div>
           </ChatClawHubCardRow>
+        )}
+      </Show>
+      <Show when={readyStatus()?.dependencies?.length ? props.recommendation && card() : undefined}>
+        {(current) => (
+          <DependencyInstallCard
+            name={current().name}
+            packageName={
+              (readyStatus()?.packageName ?? current().id) +
+              (readyStatus()?.selectedVersion ? "@" + readyStatus()?.selectedVersion : "")
+            }
+            rows={presentPluginDependencies(
+              readyStatus()?.dependencies ?? [],
+              dependencyState(),
+              (catalogId) =>
+                context.navigate("plugins", {
+                  pathname: pathForPluginCatalogEntry(catalogId, context.basePath),
+                  search: "",
+                }),
+            )}
+            busy={dependencyState()?.running === true || installing()}
+            disabled={!online() || !readyStatus()?.canInstall}
+            error={dependencyState()?.error ?? installProgress()?.failure?.detail}
+            warnings={dependencyState()?.warnings}
+            onInstall={() => runPrimary()}
+            onDetails={() => props.onOpenListing()}
+          />
         )}
       </Show>
       <Show when={authorizing() && !interactiveAuth()}>

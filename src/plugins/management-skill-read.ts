@@ -10,6 +10,7 @@ export const readManagedPluginSkill = withManagedPluginCache(
     pluginId: string;
     skillName: string;
     path?: string;
+    includeBinary?: boolean;
     version?: string;
     env?: NodeJS.ProcessEnv;
   }) => {

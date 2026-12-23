@@ -92,9 +92,11 @@ content, so review it yourself.
 Template that ClawHub flagged shows a warning and **Add anyway** first.
 
 The first conversation greets you and lists what still needs attention:
-automations (created **paused**), MCP sign-ins under **Settings → MCP**, missing
-plugins, and anything that failed. Plugins from ClawHub are never installed or
-enabled for you.
+automations (created **paused**), MCP sign-ins under **Settings → MCP**, and
+anything that failed. One **Required plugins** card reviews exact-version
+ClawHub plugins, their transitive requirements, and CLI tools together. Matching
+installed requirements are reused. Nothing installs until you choose **Install**;
+conflicts and trust warnings need individual review.
 
 - **Retry setup** repeats the first conversation. It does not create the agent
   again or reinstall anything.

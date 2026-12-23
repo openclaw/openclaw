@@ -1,0 +1,121 @@
+.dependency-install-card {
+  padding: 20px;
+  max-width: 680px;
+  border-radius: var(--radius-lg);
+  container-type: inline-size;
+}
+
+.dependency-install-card__header {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  margin-bottom: 16px;
+}
+
+.dependency-install-card__icon {
+  display: grid;
+  flex: 0 0 32px;
+  height: 32px;
+  padding: 6px;
+  place-items: center;
+  border-radius: 9px;
+  background: var(--brand-logo-chip-bg);
+}
+
+.dependency-install-card__icon > svg {
+  width: 100%;
+  height: 100%;
+}
+
+.dependency-install-card__header h3 {
+  margin: 0 0 4px;
+  font-size: 17px;
+}
+
+.dependency-install-card__header p,
+.dependency-install-card__footer p {
+  margin: 0;
+  font-size: 12px;
+}
+
+.dependency-install-card__row {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 14px 0;
+  border-top: 1px solid var(--border);
+}
+
+.dependency-install-card__row > input,
+.dependency-install-card__row > svg {
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.dependency-install-card__row > span:first-of-type {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.dependency-install-card__row strong,
+.dependency-install-card__row small {
+  display: block;
+}
+
+.dependency-install-card__row strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.dependency-install-card__row small,
+.dependency-install-card__status {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.dependency-install-card__status {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.dependency-install-card__status--ok {
+  color: var(--ok);
+}
+
+.dependency-install-card__footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.dependency-install-card__footer .row {
+  margin-inline-start: auto;
+  flex-wrap: wrap;
+}
+
+.dependency-install-card__footer .btn {
+  border-radius: var(--radius-full);
+}
+
+.dependency-install-card__details {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.dependency-install-card__details:hover {
+  text-decoration: underline;
+}

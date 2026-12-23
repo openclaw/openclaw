@@ -14,6 +14,7 @@ import type {
   PLUGIN_MANIFEST_CONTRACT_KEYS,
   TRANSCRIPT_SOURCE_LOCATOR_FIELDS,
 } from "./manifest-contract-keys.js";
+import type { PluginDependencyReferences } from "./plugin-dependencies-contract.js";
 import type { PluginKind } from "./plugin-kind.types.js";
 
 export type PluginConfigUiHint = Pick<
@@ -349,6 +350,7 @@ export type PluginManifest = {
   termsOfServiceUrl?: string;
   backupResources?: PluginManifestBackupResource[];
   requiresPlugins?: string[];
+  pluginDependencies?: PluginDependencyReferences;
   enabledByDefault?: boolean;
   enabledByDefaultOnPlatforms?: PluginManifestDefaultPlatform[];
   generationOverlap?: boolean;

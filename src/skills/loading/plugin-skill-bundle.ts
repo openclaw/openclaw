@@ -29,7 +29,11 @@ export function validatePluginSkillPath(value: string): void {
   }
 }
 
-export function pluginSkillFileFromBytes(filePath: string, buffer: Uint8Array): PluginSkillFile {
+export function pluginSkillFileFromBytes(
+  filePath: string,
+  buffer: Uint8Array,
+  includeBinary = false,
+): PluginSkillFile {
   try {
     const content = new TextDecoder("utf-8", { fatal: true }).decode(buffer);
     if (buffer.some((byte) => byte < 0x20 && byte !== 0x09 && byte !== 0x0a && byte !== 0x0d)) {
@@ -37,7 +41,14 @@ export function pluginSkillFileFromBytes(filePath: string, buffer: Uint8Array): 
     }
     return { path: filePath, sizeBytes: buffer.length, status: "ready", content };
   } catch {
-    return { path: filePath, sizeBytes: buffer.length, status: "binary" };
+    return {
+      path: filePath,
+      sizeBytes: buffer.length,
+      status: "binary",
+      ...(includeBinary
+        ? { content: Buffer.from(buffer).toString("base64"), encoding: "base64" as const }
+        : {}),
+    };
   }
 }
 
@@ -46,6 +57,7 @@ export async function readPluginSkillBundle(params: {
   rootPath: string;
   name: string;
   rejectHardlinks: boolean;
+  includeBinary?: boolean;
   path?: string;
 }): Promise<PluginsSkillsReadResult> {
   if (params.rootPath !== ".") {
@@ -121,7 +133,10 @@ export async function readPluginSkillBundle(params: {
         hardlinks: params.rejectHardlinks ? "reject" : "allow",
         maxBytes: selected.sizeBytes,
       });
-      Object.assign(selected, pluginSkillFileFromBytes(selectedPath, read.buffer));
+      Object.assign(
+        selected,
+        pluginSkillFileFromBytes(selectedPath, read.buffer, params.includeBinary),
+      );
     } catch (error) {
       if (error instanceof FsSafeError && error.code === "too-large") {
         selected.status = "too-large";

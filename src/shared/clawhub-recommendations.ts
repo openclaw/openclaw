@@ -1,10 +1,17 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 
 export const CLAWHUB_RECOMMENDATION_LIMIT = 3;
+export const CLAWHUB_PLUGIN_INSTALLATION_LIMIT = 32;
 export const CLAWHUB_RECOMMENDATIONS_CHANNEL_DATA_KEY = "openclawClawHubRecommendations";
 
 type ClawHubRecommendationKind =
-  | { kind: "plugin"; official: boolean; pluginId?: string; loadOn?: "interaction" }
+  | {
+      kind: "plugin";
+      official: boolean;
+      pluginId?: string;
+      loadOn?: "interaction";
+      installations?: Array<{ packageName: string; version: string }>;
+    }
   | { kind: "skill"; official: true; registry: string; skillRef: string };
 
 export type ClawHubRecommendation = {
@@ -26,7 +33,7 @@ const sharedKeys = [
   "official",
   "kind",
 ];
-const pluginKeys = new Set([...sharedKeys, "pluginId", "loadOn"]);
+const pluginKeys = new Set([...sharedKeys, "pluginId", "loadOn", "installations"]);
 const skillKeys = new Set([...sharedKeys, "registry", "skillRef"]);
 const skillReference =
   /^@[a-z0-9](?:[a-z0-9._-]{0,38}[a-z0-9])?\/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i;
@@ -82,11 +89,34 @@ export function readClawHubRecommendation(value: unknown): ClawHubRecommendation
     ) {
       return undefined;
     }
+    let installations: Array<{ packageName: string; version: string }> | undefined;
+    if ("installations" in value) {
+      if (
+        !Array.isArray(value.installations) ||
+        value.installations.length === 0 ||
+        value.installations.length > CLAWHUB_PLUGIN_INSTALLATION_LIMIT
+      ) {
+        return undefined;
+      }
+      installations = [];
+      for (const entry of value.installations) {
+        if (
+          !isRecord(entry) ||
+          Object.keys(entry).some((key) => key !== "packageName" && key !== "version") ||
+          !boundedText(entry.packageName, 214, 1) ||
+          !boundedText(entry.version, 256, 1)
+        ) {
+          return undefined;
+        }
+        installations.push({ packageName: entry.packageName, version: entry.version });
+      }
+    }
     variant = {
       official: value.official,
       kind: "plugin",
       ...("pluginId" in value ? { pluginId: value.pluginId } : {}),
       ...(value.loadOn === "interaction" ? { loadOn: value.loadOn } : {}),
+      ...(installations ? { installations } : {}),
     };
   } else {
     if (

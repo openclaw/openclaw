@@ -1,7 +1,10 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { z } from "zod";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { joinClawHubPluginCatalog } from "../../plugins/catalog-discovery.js";
+import {
+  joinClawHubPluginCatalog,
+  resolvePluginDiscoveryIdentity,
+} from "../../plugins/catalog-discovery.js";
 import {
   registerClawHubCatalogIconUrls,
   resolveClawHubCatalogIconUrl,
@@ -9,10 +12,15 @@ import {
 import { listManagedPlugins } from "../../plugins/management-service.js";
 import {
   CLAWHUB_RECOMMENDATION_LIMIT,
+  CLAWHUB_PLUGIN_INSTALLATION_LIMIT,
   type ClawHubRecommendation,
 } from "../../shared/clawhub-recommendations.js";
 import { escapeRegExp } from "../../shared/regexp.js";
 import { prepareWorkspaceSkillStatus } from "../../skills/discovery/status.js";
+import {
+  isCanonicalClawHubPackageName,
+  isExactSemVer,
+} from "../../templates/schema-portability.js";
 import {
   ClawHubRequestError,
   resolveClawHubBaseUrl,
@@ -34,10 +42,45 @@ const requestSchema = z.union(
       })
       .strict(),
     z.object({ plugin: z.string().trim().min(1).max(214) }).strict(),
+    z
+      .object({
+        plugins: z
+          .array(
+            z
+              .object({
+                ref: z
+                  .string()
+                  .trim()
+                  .min(1)
+                  .max(214)
+                  .refine((ref) => ref.startsWith("@") && isCanonicalClawHubPackageName(ref), {
+                    error: "Plugin batches require publisher-qualified package refs.",
+                  }),
+                version: z.string().min(1).max(256).refine(isExactSemVer, {
+                  error: "Plugin batches require exact versions.",
+                }),
+              })
+              .strict(),
+          )
+          .min(1)
+          .max(CLAWHUB_PLUGIN_INSTALLATION_LIMIT),
+        name: z.string().trim().min(1).max(120).optional(),
+      })
+      .strict()
+      .superRefine((request, ctx) => {
+        const versions = new Map<string, string>();
+        for (const plugin of request.plugins) {
+          const version = versions.get(plugin.ref);
+          if (version !== undefined && version !== plugin.version) {
+            ctx.addIssue({ code: "custom", message: "Conflicting versions for one plugin ref." });
+          }
+          versions.set(plugin.ref, plugin.version);
+        }
+      }),
   ],
   {
     error:
-      "ClawHub cards take either query (with optional kind) to search, or plugin alone to name one exact plugin package.",
+      "ClawHub cards take either query (with optional kind) to search, plugin alone to name one exact plugin package, or plugins (with optional name) for an exact-version batch.",
   },
 );
 
@@ -80,7 +123,54 @@ export async function resolveClawHubRecommendations(params: {
   };
   let cards: ClawHubRecommendation[] = [];
   let appReplyText: string | undefined;
-  if ("plugin" in request) {
+  if ("plugins" in request) {
+    const installations = [
+      ...new Map(
+        request.plugins.map(({ ref, version }) => [ref, { packageName: ref, version }]),
+      ).values(),
+    ];
+    const found = await Promise.all([
+      Promise.all(installations.map((plugin) => fetchClawHubPluginDetail(plugin))),
+      listManagedPlugins({ config: params.config }),
+    ]).catch(() => undefined);
+    if (!found) {
+      return unavailable;
+    }
+    const [remote, local] = found;
+    const resolved = pluginCards(remote, local);
+    const first = resolved.find(
+      (card) => resolvePluginDiscoveryIdentity(card.id)?.identity === installations[0]?.packageName,
+    );
+    if (!first || first.kind !== "plugin") {
+      return unavailable;
+    }
+    cards = [
+      {
+        type: "clawhub",
+        kind: "plugin",
+        id: first.id,
+        name: request.name ?? "Required plugins",
+        installed: installations.every((installation) => {
+          const card = resolved.find(
+            (candidate) =>
+              resolvePluginDiscoveryIdentity(candidate.id)?.identity === installation.packageName,
+          );
+          return (
+            card?.kind === "plugin" &&
+            card.installed &&
+            local.plugins.some(
+              (plugin) =>
+                plugin.id === card.pluginId &&
+                plugin.installed &&
+                plugin.version === installation.version,
+            )
+          );
+        }),
+        official: resolved.every((card) => card.official),
+        installations,
+      },
+    ];
+  } else if ("plugin" in request) {
     const found = await Promise.all([
       fetchClawHubPluginDetail({ packageName: request.plugin }),
       listManagedPlugins({ config: params.config }),
@@ -139,6 +229,7 @@ export async function resolveClawHubRecommendations(params: {
   }
   if (
     !("plugin" in request) &&
+    !("plugins" in request) &&
     (request.kind === undefined || request.kind === "skill") &&
     cards.length === 0
   ) {
@@ -198,8 +289,10 @@ export async function resolveClawHubRecommendations(params: {
           ]
             .filter(Boolean)
             .join("\n")
-        : "plugin" in request
-          ? `No ClawHub plugin named “${request.plugin}” was found, so no card is shown. Check the exact package name, or search by capability instead.`
-          : `No official ClawHub ${request.kind ?? "plugin or skill"} match was returned for “${request.query}”. Try a more specific capability name.`,
+        : "plugins" in request
+          ? "ClawHub plugin recommendations are unavailable."
+          : "plugin" in request
+            ? `No ClawHub plugin named “${request.plugin}” was found, so no card is shown. Check the exact package name, or search by capability instead.`
+            : `No official ClawHub ${request.kind ?? "plugin or skill"} match was returned for “${request.query}”. Try a more specific capability name.`,
   };
 }

@@ -63,7 +63,7 @@ describe("message schema variants", () => {
     expect(buildMessageToolSchemaFromActions(["send"], { ...options, [flag]: true })).toBe(changed);
   });
 
-  it("admits a ClawHub search or one exact plugin package name", () => {
+  it("admits mutually exclusive ClawHub search, exact plugin, and bounded batch requests", () => {
     const schema = buildMessageToolSchemaFromActions(["send"], {
       ...options,
       includeClawHub: true,
@@ -73,6 +73,30 @@ describe("message schema variants", () => {
     expect(check({ query: "whatsapp", kind: "plugin" })).toBe(true);
     expect(check({ plugin: "@scope/name" })).toBe(true);
     expect(check({ plugin: "@scope/name", official: true })).toBe(false);
+    const plugins = [{ ref: "@example/calendar", version: "1.2.3" }];
+    expect(check({ plugins })).toBe(true);
+    expect(check({ plugins, name: "Required plugins" })).toBe(true);
+    expect(check({ plugins: Array.from({ length: 32 }, () => plugins[0]) })).toBe(true);
+    for (const invalid of [
+      {},
+      { kind: "plugin" },
+      { name: "Required plugins" },
+      { query: "calendar", plugin: "@example/calendar" },
+      { plugin: "@example/calendar", kind: "plugin" },
+      { plugins, query: "calendar" },
+      { plugins, kind: "plugin" },
+      { plugins, plugin: "@example/calendar" },
+      { query: "calendar", name: "Required plugins" },
+      { plugins: [] },
+      { plugins: Array.from({ length: 33 }, () => plugins[0]) },
+      { plugins: [{ ref: "calendar", version: "1.2.3" }] },
+      { plugins: [{ ref: "@example/calendar" }] },
+      { plugins: [{ ...plugins[0], installed: true }] },
+      { plugins, name: "" },
+      { plugins, install: true },
+    ]) {
+      expect(check(invalid), JSON.stringify(invalid)).toBe(false);
+    }
   });
 
   it("exposes file output only when a capture-capable action is available", () => {

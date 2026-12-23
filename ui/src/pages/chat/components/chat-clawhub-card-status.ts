@@ -1,4 +1,5 @@
 import type { ClawHubRecommendation } from "../../../../../src/shared/clawhub-recommendations.js";
+import type { PluginDependency } from "../../../lib/plugins/dependencies.ts";
 import type { PluginInstallRequest, PluginsInspectResult } from "../../../lib/plugins/index.ts";
 
 export type CardPresentation = Pick<
@@ -19,4 +20,7 @@ export type CardStatus = CardPresentation & {
   restricted: boolean;
   disabled: boolean;
   connection?: "connected" | "sign-in";
+  dependencies?: PluginDependency[];
+  packageName?: string;
+  selectedVersion?: string;
 };

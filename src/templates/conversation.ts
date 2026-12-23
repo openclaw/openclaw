@@ -27,6 +27,7 @@ export type TemplateSetupOpening = {
 export type TemplateSetupDeclarations = {
   automations: { id: string; name: string; cron: string; timezone: string; message: string }[];
   plugins: string[];
+  pluginRefs?: { ref: string; version: string }[];
 };
 
 const MAX_DECLARED_AUTOMATIONS = 24;
@@ -42,6 +43,22 @@ export function readTemplateSetupDeclarations(manifest: {
   }[];
   plugins?: readonly unknown[];
 }): TemplateSetupDeclarations | undefined {
+  const plugins: string[] = [];
+  const pluginRefs: NonNullable<TemplateSetupDeclarations["pluginRefs"]> = [];
+  for (const plugin of manifest.plugins ?? []) {
+    if (
+      typeof plugin !== "object" ||
+      plugin === null ||
+      !("ref" in plugin) ||
+      typeof plugin.ref !== "string"
+    ) {
+      continue;
+    }
+    plugins.push(plugin.ref);
+    if ("version" in plugin && typeof plugin.version === "string") {
+      pluginRefs.push({ ref: plugin.ref, version: plugin.version });
+    }
+  }
   const declared: TemplateSetupDeclarations = {
     automations: (manifest.automations ?? []).map((job) => ({
       id: job.id,
@@ -50,11 +67,8 @@ export function readTemplateSetupDeclarations(manifest: {
       timezone: job.schedule.timezone,
       message: job.message,
     })),
-    plugins: (manifest.plugins ?? []).flatMap((plugin) => {
-      const ref =
-        typeof plugin === "object" && plugin !== null && "ref" in plugin ? plugin.ref : undefined;
-      return typeof ref === "string" ? [ref] : [];
-    }),
+    plugins,
+    ...(pluginRefs.length ? { pluginRefs } : {}),
   };
   return declared.automations.length <= MAX_DECLARED_AUTOMATIONS &&
     declared.plugins.length <= MAX_DECLARED_PLUGINS &&

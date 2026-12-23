@@ -13,6 +13,7 @@ import {
 } from "solid-js";
 import type { SkillStatusEntry } from "../../api/types.ts";
 import { handleMarkdownCodeBlockClick } from "../../components/markdown-code-blocks.ts";
+import { PluginDependencyGroup } from "../../components/plugin-dependency-group.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { SettingsStatus } from "../../components/solid/settings-ui.tsx";
@@ -29,6 +30,7 @@ import {
   skillApiKeyReplaceable,
   storedSkillApiKeySource,
 } from "../../lib/skills/api-key-source.ts";
+import { registeredSkillDependencies } from "../../lib/skills/dependency-plan.ts";
 import type { ClawHubSkillSecurityVerdict } from "../../lib/skills/index.ts";
 import { showToast } from "../../lib/toast.ts";
 import { PluginReadmeWell } from "../plugins/detail-shell.tsx";
@@ -45,7 +47,7 @@ import { SkillPageShell } from "./skill-page-shell.tsx";
 import { SkillTile, verdictForSkill, verdictStatus } from "./skill-status.tsx";
 import type { SkillsProps } from "./view-types.ts";
 
-type BinRow = { kind: "bin"; names: string[]; missing: boolean; install: boolean };
+type BinRow = { kind: "bin"; names: string[]; missing: boolean };
 type FactRow = { kind: "env" | "config" | "os"; name: string; missing: boolean };
 type RequirementRow = BinRow | { kind: "key" } | FactRow;
 
@@ -56,25 +58,19 @@ const REQUIREMENT_LABELS = {
   os: "skillsPage.operatingSystem",
 } as const;
 
-function requirementRows(skill: SkillStatusEntry, installBins: readonly string[]) {
+function requirementRows(skill: SkillStatusEntry) {
   const rows: RequirementRow[] = [];
   const declared = (key: keyof SkillStatusEntry["requirements"]) => [
     ...new Set([...skill.requirements[key], ...skill.missing[key]]),
   ];
-  let installPlaced = false;
-  const placeInstall = (names: string[], missing: boolean) => {
-    const install = !installPlaced && missing && names.some((name) => installBins.includes(name));
-    installPlaced ||= install;
-    return install;
-  };
   for (const bin of declared("bins")) {
     const missing = skill.missing.bins.includes(bin);
-    rows.push({ kind: "bin", names: [bin], missing, install: placeInstall([bin], missing) });
+    rows.push({ kind: "bin", names: [bin], missing });
   }
   if (declared("anyBins").length > 0) {
     const names = declared("anyBins");
     const missing = skill.missing.anyBins.length > 0;
-    rows.push({ kind: "bin", names, missing, install: placeInstall(names, missing) });
+    rows.push({ kind: "bin", names, missing });
   }
   if (skill.primaryEnv) {
     rows.push({ kind: "key" });
@@ -174,9 +170,6 @@ export function InstalledSkillPage(props: {
       setOpening(false);
     }
   };
-  const active = () =>
-    props.view.state.skillOperation?.kind === "skill" &&
-    props.view.state.skillOperation.skillKey === props.skill.skillKey;
   const homepageHref = createMemo(() =>
     resolveSafeExternalUrl(props.skill.homepage ?? "", window.location.href),
   );
@@ -198,11 +191,29 @@ export function InstalledSkillPage(props: {
         : props.skill.primaryEnv;
   });
   const message = () => props.view.state.skillMessages[props.skill.skillKey] ?? null;
-  const installOption = createMemo(() => {
-    const missingBins = new Set([...props.skill.missing.bins, ...props.skill.missing.anyBins]);
-    return props.skill.install.find((option) => option.bins.some((bin) => missingBins.has(bin)));
-  });
-  const rows = createMemo(() => requirementRows(props.skill, installOption()?.bins ?? []));
+  const dependencyOptions = () =>
+    props.skill.install.filter((option) =>
+      option.bins.some(
+        (bin) =>
+          props.skill.missing.bins.includes(bin) || props.skill.missing.anyBins.includes(bin),
+      ),
+    );
+  const grouped = () =>
+    Boolean(
+      context &&
+      (registeredSkillDependencies(props.skill).length > 1 ||
+        Object.keys(props.skill.pluginDependencies ?? {}).length > 0),
+    );
+  const individualInstaller = () => dependencyOptions()[0];
+  const individualBin = () =>
+    individualInstaller()?.bins.find(
+      (bin) => props.skill.missing.bins.includes(bin) || props.skill.missing.anyBins.includes(bin),
+    );
+  const installing = () => {
+    const operation = props.view.state.skillOperation;
+    return operation?.kind === "skill" && operation.skillKey === props.skill.skillKey;
+  };
+  const rows = createMemo(() => requirementRows(props.skill));
   const reasons = createMemo(() => computeSkillReasons(props.skill));
   const verdict = createMemo(() => verdictForSkill(props.skill, props.view.state.clawhubVerdicts));
   const linkedOwner = () => {
@@ -323,7 +334,9 @@ export function InstalledSkillPage(props: {
       summary={props.skill.description || undefined}
       panel={
         <>
-          <Show when={rows().length > 0}>
+          <Show
+            when={rows().length > 0 || Object.keys(props.skill.pluginDependencies ?? {}).length > 0}
+          >
             <SkillPageSection title={t("skillsPage.requirements")}>
               <div class="skill-requirements">
                 <For each={rows()}>
@@ -338,7 +351,11 @@ export function InstalledSkillPage(props: {
                             detail={t("skillsPage.binary")}
                             control={
                               <Show
-                                when={bin().install ? installOption() : null}
+                                when={
+                                  !grouped() && bin().names.includes(individualBin() ?? "")
+                                    ? individualInstaller()
+                                    : null
+                                }
                                 fallback={<RequirementState missing={bin().missing} />}
                               >
                                 {(option) => (
@@ -354,7 +371,7 @@ export function InstalledSkillPage(props: {
                                       )
                                     }
                                   >
-                                    {active() ? t("skillsPage.installing") : option().label}
+                                    {installing() ? t("skillsPage.installing") : option().label}
                                   </button>
                                 )}
                               </Show>
@@ -431,6 +448,26 @@ export function InstalledSkillPage(props: {
                   )}
                 </For>
               </div>
+              <Show when={grouped()}>
+                <PluginDependencyGroup
+                  kind="skill"
+                  installed
+                  name={props.skill.name}
+                  identity={props.skill.skillKey}
+                  packageName={props.skill.source}
+                  references={Object.entries(props.skill.pluginDependencies ?? {}).map(
+                    ([id, reference]) => ({
+                      packageName: reference.ref,
+                      version: reference.version,
+                      expectedPluginId: id,
+                    }),
+                  )}
+                  additionalRows={registeredSkillDependencies(props.skill)}
+                  agentId={props.view.state.skillsAgentId ?? undefined}
+                  disabled={props.installLocked}
+                  onComplete={() => props.view.onRefresh()}
+                />
+              </Show>
               <Show when={keyLoadError()}>
                 {(error) => (
                   <InlineAlert

@@ -12,6 +12,7 @@ import {
   GatewayAgentRuntimeSchema,
   GatewayThinkingLevelOptionSchema,
 } from "./model-runtime-options.js";
+import { PluginsSkillsReadParamsSchema } from "./plugin-skills-schemas.js";
 import { NonEmptyString, Sha256String } from "./primitives.js";
 import { RecommendedPromptsSchema } from "./recommended-prompts.js";
 import { GitHubSetupHandleSchema } from "./secrets.js";
@@ -234,6 +235,14 @@ const CLAWHUB_SKILL_REF_DESCRIPTION =
   "ClawHub skill reference: `@owner/slug`, `skills-sh:owner/repo/slug`, or a bare `slug` when no publisher is known.";
 
 export const SkillsInstallParamsSchema = Type.Union([
+  closedObject({
+    agentId: Type.Optional(NonEmptyString),
+    source: Type.Literal("plugin"),
+    plugin: PluginsSkillsReadParamsSchema,
+    installId: NonEmptyString,
+    digest: Sha256String,
+    timeoutMs: Type.Optional(Type.Integer({ minimum: 1000 })),
+  }),
   closedObject({
     agentId: Type.Optional(NonEmptyString),
     name: NonEmptyString,

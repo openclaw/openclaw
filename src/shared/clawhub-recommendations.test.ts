@@ -7,6 +7,56 @@ import {
 } from "./clawhub-recommendations.js";
 
 describe("readClawHubRecommendations", () => {
+  it("round-trips exact installations only on plugin cards with bounded strict entries", () => {
+    const card = {
+      type: "clawhub",
+      kind: "plugin",
+      id: "ch_example",
+      name: "Required plugins",
+      installed: false,
+      official: false,
+      installations: [
+        { packageName: "@example/calendar", version: "1.2.3" },
+        { packageName: "@another/calendar", version: "2.0.0-beta.1+build" },
+      ],
+    } satisfies ClawHubRecommendation;
+    const serialized = JSON.stringify({ [CLAWHUB_RECOMMENDATIONS_CHANNEL_DATA_KEY]: [card] });
+    expect(readClawHubRecommendations(JSON.parse(serialized))).toEqual([card]);
+    const entry = card.installations[0];
+    for (const installations of [
+      undefined,
+      null,
+      {},
+      [],
+      [null],
+      [{ ...entry, unexpected: true }],
+      [{ packageName: "", version: "1.2.3" }],
+      [{ packageName: "p".repeat(215), version: "1.2.3" }],
+      [{ packageName: "@example/calendar", version: "" }],
+      [{ packageName: "@example/calendar", version: "v".repeat(257) }],
+      [{ packageName: "@example/calendar" }],
+      Array.from({ length: 33 }, () => entry),
+    ]) {
+      expect(readClawHubRecommendation({ ...card, installations })).toBeUndefined();
+    }
+    expect(
+      readClawHubRecommendation({
+        ...card,
+        installations: Array.from({ length: 32 }, () => entry),
+      }),
+    ).toBeDefined();
+    expect(
+      readClawHubRecommendation({
+        ...card,
+        kind: "skill",
+        id: "@example/calendar",
+        skillRef: "@example/calendar",
+        official: true,
+        registry: "https://example.test",
+      }),
+    ).toBeUndefined();
+  });
+
   it("keeps Unicode limits and normalized URLs when reading a card", () => {
     const card = {
       type: "clawhub",

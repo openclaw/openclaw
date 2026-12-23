@@ -2,6 +2,7 @@ import { Type, type TSchema } from "typebox";
 import { CHANNEL_MESSAGE_ACTION_NAMES } from "../../channels/plugins/message-action-names.js";
 import type { ChannelMessageActionName } from "../../channels/plugins/types.public.js";
 import { POLL_CREATION_PARAM_DEFS, SHARED_POLL_CREATION_PARAM_NAMES } from "../../poll-params.js";
+import { CLAWHUB_PLUGIN_INSTALLATION_LIMIT } from "../../shared/clawhub-recommendations.js";
 import { createCachedToolSchema } from "../schema/cached-schema.js";
 import {
   channelTargetSchema,
@@ -179,30 +180,60 @@ function buildSendSchema(options: MessageToolSchemaOptions) {
   };
   if (options.includeClawHub) {
     props.clawhub = Type.Optional(
-      Type.Object(
-        {
-          query: Type.Optional(
-            Type.String({
-              minLength: 1,
-              maxLength: 160,
-              description:
-                "App name for kind:app; otherwise a capability. Omit kind: plugins, then skills.",
-            }),
+      Type.Union(
+        [
+          Type.Object(
+            {
+              query: Type.String({
+                minLength: 1,
+                maxLength: 160,
+                description:
+                  "App name for kind:app; otherwise a capability. Omit kind: plugins, then skills.",
+              }),
+              kind: Type.Optional(stringEnum(["app", "plugin", "skill"])),
+            },
+            { additionalProperties: false },
           ),
-          kind: Type.Optional(stringEnum(["app", "plugin", "skill"])),
-          plugin: Type.Optional(
-            Type.String({
-              minLength: 1,
-              maxLength: 214,
-              description:
-                "Exact plugin package name, e.g. @scope/name, when already known: shows only that plugin; no search. Excludes query/kind.",
-            }),
+          Type.Object(
+            {
+              plugin: Type.String({
+                minLength: 1,
+                maxLength: 214,
+                description:
+                  "Exact plugin package name, e.g. @scope/name, when already known: shows only that plugin; no search. Excludes query/kind.",
+              }),
+            },
+            { additionalProperties: false },
           ),
-        },
+          Type.Object(
+            {
+              plugins: Type.Array(
+                Type.Object(
+                  {
+                    ref: Type.String({
+                      minLength: 1,
+                      maxLength: 214,
+                      pattern: "^@[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*$",
+                      description: "Exact publisher-qualified plugin package ref.",
+                    }),
+                    version: Type.String({
+                      minLength: 1,
+                      maxLength: 256,
+                      description: "Exact release version; no ranges or tags.",
+                    }),
+                  },
+                  { additionalProperties: false },
+                ),
+                { minItems: 1, maxItems: CLAWHUB_PLUGIN_INSTALLATION_LIMIT },
+              ),
+              name: Type.Optional(Type.String({ minLength: 1, maxLength: 120 })),
+            },
+            { additionalProperties: false },
+          ),
+        ],
         {
-          additionalProperties: false,
           description:
-            "ClawHub plugin/skill cards in current chat; user chooses install. Give query or plugin, not both.",
+            "Display-only ClawHub cards in current chat; never installs automatically. The user chooses whether to install. Give query, plugin, or plugins, not a combination. plugins groups exact releases into one consent card.",
         },
       ),
     );

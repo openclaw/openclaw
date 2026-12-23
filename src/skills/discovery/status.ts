@@ -326,6 +326,9 @@ export function buildWorkspaceSkillStatus(
       commandVisible: availableToAgent && userInvocable,
       requirements: required,
       install: installOptions,
+      ...(entry.metadata?.pluginDependencies
+        ? { pluginDependencies: entry.metadata.pluginDependencies }
+        : {}),
       ...(clawhub ? { clawhub } : {}),
       ...(skillCard ? { skillCard } : {}),
       ...(fileFacts?.missingFiles ? { missingFiles: fileFacts.missingFiles } : {}),

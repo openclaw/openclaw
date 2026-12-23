@@ -1,3 +1,4 @@
+import type { PluginDependencyReferences } from "../../plugins/plugin-dependencies-contract.js";
 import type { RequirementConfigCheck, Requirements } from "../../shared/requirements.js";
 import type { ClawHubSkillStatusLink, LocalSkillCardStatus } from "../lifecycle/workspace-types.js";
 import type { SkillInstallSpec } from "../types.js";
@@ -33,6 +34,7 @@ export type SkillStatusEntry = {
   missing: Requirements;
   configChecks: RequirementConfigCheck[];
   install: SkillInstallOption[];
+  pluginDependencies?: PluginDependencyReferences;
   clawhub?: ClawHubSkillStatusLink;
   skillCard?: LocalSkillCardStatus;
   missingFiles?: { count: number; first: { target: string; line: number } };
