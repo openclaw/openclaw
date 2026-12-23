@@ -168,7 +168,7 @@ No service URL has a production default yet. The Gateway reports `unconfigured` 
 
 You can do this on the computer that runs the claw (direct loopback), or as an **admin** through a personal sign-in such as Tailscale Serve, Cloudflare Access, another trusted proxy, or an enterprise principal. It is refused for shared token or password connections over the network, members, non-administrators, and connections over the OpenClaw ID tunnel.
 
-Through a personal sign-in, setup also tries to [link OpenClaw ID to your profile](#link-openclaw-id-to-your-profile). If it cannot, [invite yourself to your existing profile](#invite-someone-who-already-has-a-profile) from an approved owner browser, with your current role.
+Through a personal sign-in, setup also tries to [link OpenClaw ID to your profile](#link-openclaw-id-to-your-profile). If it cannot, on v1 [invite yourself to your existing profile](#invite-someone-who-already-has-a-profile) from an approved owner browser, with your current role. On v2, your devices appear as the shared owner.
 
 The Gateway log records who ran each step (`openclaw-id: remote access …`).
 

@@ -1114,7 +1114,8 @@ it("makes an unmatched OpenClaw ID the owner only after the admin confirms it", 
     .spyOn(confirm, "showConfirmDialog")
     .mockResolvedValueOnce(false)
     .mockResolvedValueOnce(true);
-  open(remote, remote);
+  vi.spyOn(downloads, "downloadTextFile").mockImplementation(() => {});
+  const { request } = open(remote, remote);
   await click("Continue");
   for (const attempt of [1, 2]) {
     await click("Sign in with OpenClaw ID");
@@ -1127,6 +1128,24 @@ it("makes an unmatched OpenClaw ID the owner only after the admin confirms it", 
   await shows("Save your recovery kit");
   expect(prepare.mock.calls.map((call) => call[4]?.())).toHaveLength(3);
   expect(prepare.mock.lastCall?.[4]?.()).toEqual({ idToken: "held", ownerAccountId: "owner" });
+  const respond = request.getMockImplementation()!;
+  request.mockImplementation(async (method, params) =>
+    params.action === "setup_commit"
+      ? { published: true, clawId: "next", profileLink: "link_approval_required" }
+      : method === "openclawId.status"
+        ? { ...remote, protocol: active.protocol, link: active.link }
+        : respond(method, params),
+  );
+  await click("Download as text file");
+  document.querySelector<HTMLInputElement>("input[type=checkbox]")?.click();
+  flush();
+  await click("Continue");
+  await shows("Confirm");
+  document.querySelector<HTMLInputElement>("input[type=checkbox]")?.click();
+  flush();
+  document.querySelector<HTMLButtonElement>("button.primary")?.click();
+  await shows("Your devices will appear as the shared owner here");
+  expect(document.body.textContent).not.toContain("Create invite link");
 });
 
 it("says a profile changed when the Gateway refuses to save setup", async () => {
@@ -1138,6 +1157,20 @@ it("says a profile changed when the Gateway refuses to save setup", async () => 
   });
   await click("Switch remote access");
   await shows("A profile on this Gateway changed during setup, so nothing was saved.");
+});
+
+it("keeps the saved kit when a profile changes while setup resumes", async () => {
+  const { request } = open(pendingSetup, pendingSetup);
+  const respond = request.getMockImplementation()!;
+  request.mockImplementation(async (method, params) => {
+    if (params.action === "setup_resume") {
+      throw { code: "INVALID_REQUEST", details: { code: "profile_links_changed" } };
+    }
+    return respond(method, params);
+  });
+  await click("Sign in with OpenClaw ID");
+  await shows("Your kit is saved. Sign in again to finish setting up this address.");
+  expect(document.body.textContent).not.toContain("nothing was saved");
 });
 
 it("names a Discovery without v2 when it refuses the setup confirmation", async () => {

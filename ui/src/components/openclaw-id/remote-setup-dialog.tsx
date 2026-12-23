@@ -349,7 +349,13 @@ export function showRemoteSetupDialog(options: Options) {
         }
         if (next.pendingSetup) {
           if (switching) {
-            setMessage(t(refusal ?? "openclawId.remotePending"));
+            setMessage(
+              t(
+                refusal && refusal !== "openclawId.remoteProfilesChanged"
+                  ? refusal
+                  : "openclawId.remotePending",
+              ),
+            );
           }
           switching = false;
           attempt = false;
@@ -558,7 +564,11 @@ export function showRemoteSetupDialog(options: Options) {
           });
           attempt = false;
           if (usesDeviceCode) {
-            setProfile(profileNotice(result.profileLink ?? null));
+            setProfile(
+              result.profileLink === "link_approval_required"
+                ? { message: t("openclawId.remoteOwnerNotLinked"), canLink: false }
+                : profileNotice(result.profileLink ?? null),
+            );
           }
         } catch (error) {
           if (!current()) {
