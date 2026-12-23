@@ -165,13 +165,15 @@ async function imageFixture(
   inlineUrls = pngUrls("aW5saW5l"),
   origin: "canonical" | "queued" | "submitted" | "initial receipt" = "canonical",
 ) {
+  const thumbnail: { body?: ReadableStream<Uint8Array>; signal?: AbortSignal | null } = {};
   const requests: Array<{ resolve: (response: Response) => void; signal?: AbortSignal | null }> =
     [];
   vi.stubGlobal(
     "fetch",
     vi.fn((url: string, init?: RequestInit) => {
       if (url.includes("variant=thumbnail")) {
-        return Promise.resolve(new Response(url, { headers: { "Content-Type": "image/png" } }));
+        thumbnail.signal = init?.signal;
+        return Promise.resolve(new Response(thumbnail.body ?? url));
       }
       return new Promise<Response>((resolve) => {
         requests.push({ resolve, signal: init?.signal });
@@ -292,6 +294,7 @@ async function imageFixture(
     previewUrls,
     media,
     requests,
+    thumbnail,
     images,
     publish,
     renderPane,
@@ -529,6 +532,7 @@ it.each([
     withMediaTimers(async () => {
       const view = await publishedImage(metadataResponse(true, "before-refresh"));
       const displayed = expectDefined(view.displayed[0], "displayed image");
+      const preview = displayed.getAttribute("src");
       imageEvent(displayed);
       await vi.advanceTimersByTimeAsync(1_000);
       await view.receive(response(), 1);
@@ -539,7 +543,7 @@ it.each([
         view.expectEmpty();
       } else {
         view.expectImages();
-        expect(displayed.getAttribute("src")).toContain("mediaTicket=after-refresh");
+        expect(displayed.getAttribute("src")).toBe(preview);
         imageEvent(displayed);
       }
     }),
@@ -582,7 +586,7 @@ it.each(["decode error", "stalled download"] as const)(
     withMediaTimers(async () => {
       const view = await publishedImage();
       if (failure === "stalled download") {
-        vi.mocked(fetch).mockResolvedValueOnce(new Response(new ReadableStream()));
+        view.thumbnail.body = new ReadableStream();
       }
       await view.receive();
       const displayed = expectDefined(view.displayed[0], "pending image");
@@ -593,7 +597,7 @@ it.each(["decode error", "stalled download"] as const)(
         await vi.advanceTimersByTimeAsync(29_999);
         view.expectImages();
         await vi.advanceTimersByTimeAsync(1);
-        expect(vi.mocked(fetch).mock.calls.at(-1)?.[1]?.signal?.aborted).toBe(true);
+        expect(view.thumbnail.signal?.aborted).toBe(true);
       }
       view.expectEmpty();
       const card = expectDefined(
@@ -629,15 +633,16 @@ it("shows a saved thumbnail that continues downloading past 30 seconds", () =>
   withMediaTimers(async () => {
     const view = await publishedImage();
     let stream!: ReadableStreamDefaultController<Uint8Array>;
-    const body = new ReadableStream<Uint8Array>({
+    view.thumbnail.body = new ReadableStream<Uint8Array>({
       start(controller) {
         stream = controller;
       },
     });
-    vi.mocked(fetch).mockResolvedValueOnce(new Response(body));
-    await view.receive();
+    await view.receive(metadataResponse(true, "before-refresh"));
     const displayed = expectDefined(view.displayed[0], "local preview");
-    await vi.advanceTimersByTimeAsync(20_000);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await view.receive(metadataResponse(), 1);
+    await vi.advanceTimersByTimeAsync(19_000);
     stream.enqueue(new Uint8Array([1]));
     await vi.advanceTimersByTimeAsync(20_000);
     view.expectImages();

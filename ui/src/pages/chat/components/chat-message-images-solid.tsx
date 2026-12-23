@@ -80,7 +80,7 @@ export function createMessageImagePresentation(props: MessageImageProps) {
   let frameSize: ReturnType<typeof resolveChatImagePreviewSize> | undefined;
   let retainedImage:
     | RetainedInlineImage
-    | { status: "downloaded"; source: string; url: string }
+    | { status: "downloaded"; previewUrl: string }
     | { status: "unavailable" }
     | undefined;
   let admitted = false;
@@ -256,6 +256,7 @@ export function createMessageImagePresentation(props: MessageImageProps) {
           scope: row.scope,
         };
       }
+      releaseRetainedImage();
       releaseChatMediaResourceOwner(refreshImage);
       return { previewUrl: thumbnail.url };
     }
@@ -297,7 +298,8 @@ export function createMessageImagePresentation(props: MessageImageProps) {
       return renderManagedImage(image, subscriptionOptions);
     }
     const availability = resolveAssistantAttachmentAvailability(source, subscriptionOptions);
-    const decodeFailed = retainedImage?.status === "unavailable";
+    const retained = retainedImage;
+    const decodeFailed = retained?.status === "unavailable";
     const failure = availability.status === "unavailable" ? availability : undefined;
     const displayUrl =
       availability.status === "available"
@@ -352,20 +354,14 @@ export function createMessageImagePresentation(props: MessageImageProps) {
     }
 
     if (!managed) {
-      const retained = retainedImage;
-      if (retained?.status === "retaining" && availability.status === "available") {
-        if (!retained.controller) {
-          void downloadThumbnail(retained, displayUrl);
-        }
-        return { previewUrl: retained.previewUrl };
+      if (
+        retained?.status === "retaining" &&
+        availability.status === "available" &&
+        !retained.controller
+      ) {
+        void downloadThumbnail(retained, displayUrl);
       }
-      if (retained?.status === "downloaded" && availability.status === "available") {
-        if (retained.source === displayUrl) {
-          return { previewUrl: retained.url };
-        }
-        releaseRetainedImage();
-      }
-      return { previewUrl: displayUrl };
+      return { previewUrl: retained?.previewUrl ?? displayUrl };
     }
     return renderManagedImage(image, subscriptionOptions, displayUrl);
   }
@@ -483,7 +479,7 @@ export function createMessageImagePresentation(props: MessageImageProps) {
         if (done) {
           clearTimeout(retained.timeout);
           loadedBlob = new Blob(chunks, { type: response.headers.get("content-type") ?? "" });
-          retainedImage = { status: "downloaded", source, url: URL.createObjectURL(loadedBlob) };
+          retainedImage = { status: "downloaded", previewUrl: URL.createObjectURL(loadedBlob) };
           refreshImage();
           return;
         }
@@ -506,7 +502,7 @@ export function createMessageImagePresentation(props: MessageImageProps) {
       clearTimeout(retained.timeout);
       retained.controller?.abort();
     } else if (retained?.status === "downloaded") {
-      URL.revokeObjectURL(retained.url);
+      URL.revokeObjectURL(retained.previewUrl);
       loadedBlob = undefined;
     }
   }
