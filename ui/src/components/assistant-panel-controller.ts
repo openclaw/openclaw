@@ -31,6 +31,7 @@ import {
   CHAT_ROUTE_READY_EVENT,
   CHAT_TRANSCRIPT_LOADING_CHANGED_EVENT,
 } from "../pages/chat/chat-history-events.ts";
+import { ownedChatPaneSessionKey } from "../pages/chat/chat-page-navigation.ts";
 import type { ChatPaneElement } from "../pages/chat/chat-pane-elements.ts";
 import { buildHomeWorkContext } from "../pages/chat/chat-work-context.ts";
 import type { CustodianSessionStore } from "../pages/custodian/custodian-session-store.ts";
@@ -46,7 +47,7 @@ type PluginSession = Parameters<AssistantDockOwner["openSession"]>[0];
 type PluginDestination = {
   params: PluginSession;
   activation: object;
-  returnToPage?: () => void;
+  page?: { paneKey?: string; close: () => void };
 };
 type AssistantDestination = "home" | "custodian" | PluginDestination;
 
@@ -156,7 +157,7 @@ export function createAssistantPanel(
       if (props.firstUse && firstUseHold === "none") {
         firstUseHold = "held";
       }
-      if (typeof destination !== "string" && destination.returnToPage && !openSessionKey()) {
+      if (typeof destination !== "string" && destination.page?.paneKey && !openSessionKey()) {
         destination = builtInDestination;
       }
       dockLayout.setSuppressed(restoreSuppressed());
@@ -427,11 +428,11 @@ export function createAssistantPanel(
     if (activation && (typeof destination === "string" || destination.activation !== activation)) {
       return;
     }
-    if (typeof destination !== "string" && destination.returnToPage) {
-      const close = mounted && openSessionKey() && destination.returnToPage;
+    if (typeof destination !== "string" && destination.page) {
+      const { close } = destination.page;
       destination = builtInDestination;
       publishDockState();
-      if (close) {
+      if (mounted) {
         close();
       }
       return;
@@ -443,8 +444,10 @@ export function createAssistantPanel(
     if (typeof destination === "string") {
       return null;
     }
-    const visible = destination.returnToPage
-      ? props.pageRouteId === "chat" && primaryPane(destination.params.sessionKey)
+    const visible = destination.page
+      ? destination.page.paneKey &&
+        props.pageRouteId === "chat" &&
+        primaryPane(destination.page.paneKey)
       : dockLayout.open && !suppressed();
     return visible ? destination.params.sessionKey : null;
   }
@@ -556,8 +559,10 @@ export function createAssistantPanel(
       return;
     }
     const { sessionKey, agentId } = target;
+    const paneKey = plugin ? ownedChatPaneSessionKey(context, sessionKey, agentId) : sessionKey;
+    const { pageRouteId, pageSessionKey, pageAgentId } = props;
     if (plugin) {
-      const pane = primaryPane(sessionKey);
+      const pane = primaryPane(paneKey);
       if (pane) {
         if (plugin.params.context) {
           pane.workContext = undefined;
@@ -565,9 +570,16 @@ export function createAssistantPanel(
         }
         return;
       }
+      const origin = context.router.getState().location;
+      plugin.page = {
+        close: () => {
+          if (context.router.getState().location.pathname === target.options.pathname) {
+            context.replace(pageRouteId, origin);
+          }
+        },
+      };
+      destination = plugin;
     }
-    const { pageRouteId, pageSessionKey, pageAgentId } = props;
-    const origin = context.router.getState().location;
     const pageReference =
       plugin && !plugin.params.context
         ? buildHomeWorkContext(context, pageRouteId, pageSessionKey, pageAgentId)
@@ -580,6 +592,7 @@ export function createAssistantPanel(
       commit: () => {
         const current = plugin?.params ?? homeTarget();
         if (
+          (plugin && destination !== plugin) ||
           getContext() !== context ||
           props.pageRouteId !== pageRouteId ||
           props.pageSessionKey !== pageSessionKey ||
@@ -596,34 +609,37 @@ export function createAssistantPanel(
             .navigateAndWait("chat", target.options)
             .then(async () => {
               await context.routeOutlet?.settlePresentation();
-              const pane = primaryPane(sessionKey);
+              const pane = primaryPane(paneKey);
               await pane?.updateComplete;
               await pane?.composerRestored;
               const currentPane =
-                context.gateway.snapshot.client === client && primaryPane(sessionKey) === pane;
-              if (plugin) {
-                if (!pane || !currentPane) {
+                context.gateway.snapshot.client === client && primaryPane(paneKey) === pane;
+              if (plugin?.page) {
+                if (destination !== plugin) {
                   return;
                 }
-                destination = {
-                  ...plugin,
-                  returnToPage: () => context.replace(pageRouteId, origin),
-                };
-                publishDockState();
+                if (!pane || !currentPane) {
+                  destination = builtInDestination;
+                  return;
+                }
+                plugin.page.paneKey = paneKey;
                 if (pane.composerElement?.disabled === false) {
                   pane.workContext = pageReference;
                   pane.workContextAttachment = plugin.params.context;
                 }
-              } else if (selection && !(
-                currentPane &&
-                pane?.composerElement?.disabled === false &&
-                pane.stageSelectionComment?.({
-                  ...selection,
-                  sessionKey: pageSessionKey,
-                  comment: "",
-                })
-              )) {
-                throw new UserFacingError(t("chat.messages.homeQuoteFailed"));
+                publishDockState();
+              } else if (selection) {
+                const attached =
+                  currentPane &&
+                  pane?.composerElement?.disabled === false &&
+                  pane.stageSelectionComment?.({
+                    ...selection,
+                    sessionKey: pageSessionKey,
+                    comment: "",
+                  });
+                if (!attached) {
+                  throw new UserFacingError(t("chat.messages.homeQuoteFailed"));
+                }
               }
             })
             .catch((error: unknown) =>

@@ -17,6 +17,7 @@ import {
   type ControlUiMockGatewayScenario,
 } from "../test-helpers/control-ui-e2e.ts";
 import { resolveRenderedColors } from "../test-helpers/rendered-colors.ts";
+import { agentRoster } from "./agent-roster.test-support.ts";
 import { openDetailsPullRequests } from "./chat-details.test-support.ts";
 import { requireRecord, requireString } from "./chat-flow.test-support.ts";
 import { waitForWatchedSessionKey } from "./chat-github-publication.test-support.ts";
@@ -342,6 +343,38 @@ suite.define(() => {
     },
   );
 
+  it("attaches a tablet plugin card to the requested agent in global scope", async () => {
+    await suite.withPage(tablet, async ({ page }) => {
+      await installMockGateway(page, {
+        sessionKey: "global",
+        sessionScope: "global",
+        methodResponses: {
+          "agents.list": agentRoster({ main: "Main", research: "Research" }, "main", "global"),
+        },
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, "global"));
+      await page.getByRole("textbox", { name: "Chat composer", exact: true }).fill("Keep in Main");
+      await evaluateControlUiContext(page, (app) => {
+        app.assistantDock.openSession(
+          {
+            sessionKey: "global",
+            agentId: "research",
+            label: "Roster",
+            context: { page: "board" },
+          },
+          {},
+        );
+      });
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/research" });
+      await expect
+        .poll(() => page.getByRole("button", { name: "Remove Roster", exact: true }).isVisible())
+        .toBe(true);
+      expect(await evaluateControlUiContext(page, (app) => app.assistantDock.openSessionKey)).toBe(
+        "global",
+      );
+    });
+  });
+
   it("keeps the source chat on repeated tablet plugin sends until removed", async () => {
     await suite.withPage(tablet, async ({ page }) => {
       const secondKey = "agent:main:plans";
@@ -384,6 +417,26 @@ suite.define(() => {
       const key = () => evaluateControlUiContext(page, (app) => app.assistantDock.openSessionKey);
       expect(await key()).toBe(CARD_SESSION_KEY);
       await evaluateControlUiContext(page, (app) => app.assistantDock.close());
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/plans" });
+      expect(await key()).toBeNull();
+
+      await evaluateControlUiContext(
+        page,
+        (app, sessionKey) =>
+          new Promise<void>((resolve) => {
+            const stop = app.router.subscribe(({ location }) => {
+              if (location.pathname === "/chat/main/card") {
+                stop();
+                queueMicrotask(() => {
+                  app.assistantDock.close();
+                  resolve();
+                });
+              }
+            });
+            app.assistantDock.openSession({ sessionKey, agentId: "main", label: "Card" }, {});
+          }),
+        CARD_SESSION_KEY,
+      );
       await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/plans" });
       expect(await key()).toBeNull();
     });
