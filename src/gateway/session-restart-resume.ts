@@ -237,6 +237,7 @@ async function persistRunningSessions(
                       session.interruptedOperation)));
             const recoverRetainedRequester = retainedRequesterRunId && !ownsCurrentRequester;
             const marker = createLiveRestartResumeMarker(entry, {
+              stagedWriter: Boolean(session.interruptedOperation && !recoverRetainedRequester),
               sourceRunId: recoverRetainedRequester
                 ? entry.resumeAfterRestart?.sourceRunId
                 : session.sourceRunId,
@@ -245,16 +246,6 @@ async function persistRunningSessions(
                 ? { kind: "unavailable", reason: "no-source" }
                 : session.operatorSource,
             });
-            if (
-              session.interruptedOperation &&
-              session.sourceRunId &&
-              entry.activeWriterRunId === session.sourceRunId &&
-              !entry.lifecycleRunId &&
-              !entry.resumeAfterRestart &&
-              !recoverRetainedRequester
-            ) {
-              marker.sourceRunId = session.sourceRunId;
-            }
             replacements.push({ sessionKey, entry: { ...entry, resumeAfterRestart: marker } });
             const notice =
               params.collectNotice &&

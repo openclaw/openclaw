@@ -622,6 +622,8 @@ it.each([
   "during",
   "independent",
   "independent-during",
+  "child",
+  "retired-child",
   "new-arrival",
   "retired",
   "replaced",
@@ -629,18 +631,26 @@ it.each([
 ] as const)("does not resume a reset backend while preserving other work (%s)", (timing) =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     setRuntimeConfigSnapshot({});
+    const child = timing === "child" || timing === "retired-child";
     const target = {
       agentId: "main",
-      sessionKey: "agent:main:dashboard:reset-at-shutdown",
+      sessionKey: child
+        ? "agent:main:subagent:reset-at-shutdown"
+        : "agent:main:dashboard:reset-at-shutdown",
       sessionId: "reset-at-shutdown",
     };
     const runId = "reset-backend";
     const otherId = "independent-backend";
-    const independent = timing === "independent" || timing === "independent-during";
+    const independent = child || timing === "independent" || timing === "independent-during";
+    const requester = {
+      kind: "channel-owner",
+      sender: { channelId: "discord", accountId: "default", senderId: "111" },
+    } as const;
     const late = timing === "new-arrival";
     const retired = timing === "retired" || timing === "replaced";
     const writer = independent || retired ? otherId : runId;
     replaceSessionEntrySync(target, {
+      lifecycleRevision: "current",
       sessionId: target.sessionId,
       updatedAt: 1,
       lifecycleRunId: writer,
@@ -658,6 +668,18 @@ it.each([
         : undefined;
     let queued: Awaited<ReturnType<typeof stageSessionPendingInput>> | undefined;
     try {
+      if (child) {
+        subagentRuns.set(
+          otherId,
+          createSubagentRunRecord({
+            runId: otherId,
+            childSessionKey: target.sessionKey,
+            childAgentId: target.agentId,
+            childSessionIdentity: { sessionId: target.sessionId, lifecycleRevision: "current" },
+            requesterOperatorSource: requester,
+          }),
+        );
+      }
       const reset = () => {
         expect(
           operation.abort(
@@ -667,7 +689,7 @@ it.each([
       };
       const select = restartSelection.selectLiveRestartResumeSessions;
       using selection = vi.spyOn(restartSelection, "selectLiveRestartResumeSessions");
-      if (timing === "during" || timing === "independent-during" || late || retired) {
+      if (child || timing === "during" || timing === "independent-during" || late || retired) {
         selection.mockImplementationOnce(async (...args) => {
           const selected = await select(...args);
           expect([...selected.values()]).toContainEqual(
@@ -678,6 +700,9 @@ it.each([
             }),
           );
           reset();
+          if (timing === "retired-child") {
+            subagentRuns.retireCompletionAuthority(subagentRuns.get(otherId)!);
+          }
           if (late) {
             other = claimAgentRunContext(otherId, target, { trackOwner: true, ownsContext: true });
             replaceSessionEntrySync(target, {
@@ -714,7 +739,11 @@ it.each([
       assert(queued);
       await persistRunningSessionsForRestart({ cfg: {} });
       expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual(
-        independent ? { sourceRunId: otherId } : undefined,
+        timing === "child"
+          ? { sourceRunId: otherId, operatorSource: requester }
+          : independent && !child
+            ? { sourceRunId: otherId }
+            : undefined,
       );
       queued.finish("interrupted", "failed");
       await queued.settled?.();
@@ -724,6 +753,9 @@ it.each([
     } finally {
       queued?.finish("interrupted", "failed");
       await queued?.settled?.();
+      if (child) {
+        subagentRuns.delete(otherId);
+      }
       if (other) {
         releaseAgentRunContext(otherId, other);
       }

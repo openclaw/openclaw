@@ -3,16 +3,24 @@ import {
   isAgentRunResetAbortReason,
   isAgentRunRestartAbortReason,
 } from "../agents/run-termination.js";
+import {
+  matchesSubagentChildSessionIdentity,
+  matchesSubagentChildSessionOwner,
+} from "../agents/subagents/registry/subagent-child-owner-match.js";
 import { isSubagentCompletionSourceId } from "../agents/subagents/registry/subagent-controller-inputs.js";
 import { subagentRegistryLog } from "../agents/subagents/registry/subagent-registry-lifecycle-log.js";
+import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import {
+  isSubagentRunLive,
   listLiveSubagentSessions,
   listYieldWaitingSessions,
   resolveRootSubagentRequester,
   restartSessionOwnerKey,
 } from "../agents/subagents/registry/subagent-registry-read.js";
+import { resolveRestartResumeWriter } from "../config/sessions/session-restart-resume-scope.js";
 import { restartResumeSkipReason } from "../config/sessions/session-run-lifecycle-projection.js";
 import { preparePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
+import { matchesSessionTranscriptRef } from "../config/sessions/transcript-store-identity.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -42,6 +50,7 @@ type IndependentExecution = {
   runId: string;
   context: NonNullable<ReturnType<typeof getAgentRunContext>>;
   ownership: ReturnType<typeof getAgentRunContextOwnership>;
+  child: ReturnType<typeof subagentRuns.get>;
 };
 
 export type SessionIdentity = {
@@ -69,20 +78,28 @@ export function resolveRestartSelectionForWrite(
   if (!operation || !isAgentRunResetAbortReason(operation.abortSignal.reason)) {
     return session;
   }
-  const writer = entry.lifecycleRunId;
+  const writer = resolveRestartResumeWriter(entry);
   const selected = writer ? session.independentRuns?.get(writer) : undefined;
   if (
     !writer ||
-    writer !== entry.activeWriterRunId ||
     !selected ||
     getAgentRunContext(writer) !== selected.context ||
     getAgentRunContextOwnership(writer) !== selected.ownership ||
-    selected.context.sessionKey !== session.sessionKey ||
-    selected.context.sessionId !== entry.sessionId ||
+    !matchesSessionTranscriptRef(selected.context, session.sessionKey, entry.sessionId) ||
     selected.context.agentId !== session.agentId ||
     isCronOwnedRestartRun(selected.context) ||
     !hasAgentRunContextExecutionOwner(writer) ||
     getOperationBackendRunIds(operation)?.has(writer)
+  ) {
+    return { ...session, needsResume: false };
+  }
+  const child = selected.child;
+  if (
+    child &&
+    (!isSubagentRunLive(child) ||
+      subagentRuns.isCompletionAuthorityRetired(child) ||
+      !matchesSubagentChildSessionOwner(child, session.sessionKey, session.agentId) ||
+      !matchesSubagentChildSessionIdentity(child, entry))
   ) {
     return { ...session, needsResume: false };
   }
@@ -93,6 +110,8 @@ export function resolveRestartSelectionForWrite(
     storePath: session.storePath,
     needsResume: session.needsResume,
     sourceRunId: writer,
+    liveChild: Boolean(child),
+    operatorSource: child?.requesterOperatorSource,
   };
 }
 
@@ -180,7 +199,12 @@ export async function selectLiveRestartResumeSessions(
       }
     }
     const selected = sessions.get(key)!;
-    if (root === start && input.independentRun && input.sessionId === selected.sessionId) {
+    if (
+      root === start &&
+      input.independentRun &&
+      selected.sessionId &&
+      matchesSessionTranscriptRef(input, selected.sessionKey, selected.sessionId)
+    ) {
       (selected.independentRuns ??= new Map()).set(
         input.independentRun.runId,
         input.independentRun,
@@ -289,7 +313,12 @@ export async function selectLiveRestartResumeSessions(
         sessionKey: run.sessionKey,
         agentId: run.agentId,
         sessionId: run.sessionId,
-        independentRun: { runId, context: run, ownership: getAgentRunContextOwnership(runId) },
+        independentRun: {
+          runId,
+          context: run,
+          ownership: getAgentRunContextOwnership(runId),
+          child: subagentRuns.get(runId),
+        },
       });
     }
   }
