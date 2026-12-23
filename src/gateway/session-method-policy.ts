@@ -1,6 +1,14 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewayClient } from "./server-methods/shared-types.js";
 
+export function isAuthenticatedBrowserOperator(client: GatewayClient | null) {
+  return (
+    client?.internal?.authenticatedControlUi === true &&
+    !client.internal.agentRuntimeIdentity &&
+    !client.internal.syntheticClient
+  );
+}
+
 export function isBrowserSessionStop(
   method: string,
   params: unknown,
@@ -9,9 +17,7 @@ export function isBrowserSessionStop(
   if (
     (method !== "sessions.abort" && method !== "chat.abort") ||
     !isRecord(params) ||
-    client?.internal?.authenticatedControlUi !== true ||
-    client.internal.agentRuntimeIdentity ||
-    client.internal.syntheticClient
+    !isAuthenticatedBrowserOperator(client)
   ) {
     return false;
   }

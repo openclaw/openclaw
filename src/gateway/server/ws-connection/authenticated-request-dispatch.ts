@@ -49,6 +49,7 @@ import { isPublicationTransportCurrent } from "../../publication-reader.js";
 import type { GatewayRequestEntry } from "../../server-request-entry.js";
 import { SharedGatewaySessionGenerationState } from "../../server-shared-auth-generation.js";
 import {
+  isAuthenticatedBrowserOperator,
   isBrowserSessionStop,
   isGitHubPublicationReadMethod,
 } from "../../session-method-policy.js";
@@ -370,9 +371,14 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
       });
       deviceCredentialMutationBarrier = barrier;
     }
-    const browserStop = isBrowserSessionStop(req.method, req.params, client)
-      ? (orderBrowserStop ??= createBrowserStopOrder())(frameBytes, req)
-      : undefined;
+    const browserStart =
+      client.connect.role === "operator" && isAuthenticatedBrowserOperator(client)
+        ? (orderBrowserStop ??= createBrowserStopOrder())(
+            frameBytes,
+            req,
+            isBrowserSessionStop(req.method, req.params, client),
+          )
+        : undefined;
     let handlerStarted = false;
     const responseOutcome = (failure: ErrorShape) => {
       if (
@@ -565,7 +571,7 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
               connId,
               settled.promise,
               context.requestEntryLifetime?.signal,
-              browserStop,
+              browserStart,
             );
             if (!start) {
               respond(
@@ -607,7 +613,8 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
                 context,
                 ...(admission ? { admission } : {}),
                 requestEntry: entry,
-                onSessionQueueClearApplied: browserStop?.applied,
+                onSessionQueueClearApplied:
+                  browserStart?.releaseAt === "clear" ? browserStart.release : undefined,
                 preparationSignal: req.method === "chat.send" ? client.connectionSignal : undefined,
                 prepareDispatchCurrent:
                   req.method === "gateway.suspend.prepare" && waitForConnectWork
@@ -701,7 +708,7 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
         try {
           clientAuthority.release();
         } finally {
-          browserStop?.applied?.();
+          browserStart?.release?.();
           mutationCompletion?.resolve();
         }
       }

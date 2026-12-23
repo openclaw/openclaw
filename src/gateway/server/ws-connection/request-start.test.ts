@@ -2,7 +2,11 @@ import { performance } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferredCore } from "../../../shared/deferred.js";
-import { GatewayRequestStartTimeoutError, scheduleGatewayRequestStart } from "./request-start.js";
+import {
+  createBrowserStopOrder,
+  GatewayRequestStartTimeoutError,
+  scheduleGatewayRequestStart,
+} from "./request-start.js";
 
 const permissions: Promise<void>[] = [];
 const releases: (() => void)[] = [];
@@ -392,6 +396,23 @@ describe("Gateway request start fairness", () => {
       await expect(requestStart(bytes, overflow)).resolves.toBeUndefined();
     },
   );
+
+  it("bounds browser ordering receipts before profile preparation reaches the start queue", () => {
+    const receive = createBrowserStopOrder();
+    const send = () => receive(100, workRequest, false);
+    const clear = () =>
+      receive(100, { method: "sessions.abort", params: { key: "main", clearQueued: true } }, true);
+    const work = Array.from({ length: 256 }, send);
+    expect(work.every(Boolean)).toBe(true);
+    expect(send()).toBeNull();
+    const controls = Array.from({ length: 16 }, clear);
+    expect(controls.every(Boolean)).toBe(true);
+    expect(clear()).toBeNull();
+    work[0]?.release?.();
+    controls[0]?.release?.();
+    expect(send()).not.toBeNull();
+    expect(clear()).not.toBeNull();
+  });
 
   it("reserves subscription capacity while preserving FIFO order and work limits", async () => {
     vi.spyOn(performance, "now").mockReturnValue(0);

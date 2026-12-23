@@ -7,50 +7,6 @@ import { runWithMainThreadTask } from "../../../infra/main-thread-stall.js";
 import { runOutsideGatewayRootWorkAdmission } from "../../../process/gateway-work-admission.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 
-type BrowserStopStart = { waiting?: () => boolean; applied?: () => void };
-
-export function createBrowserStopOrder() {
-  const pending = new Map<string, Set<number>>();
-  let sequence = 0;
-  return (
-    frameBytes: number,
-    request: Pick<RequestFrame, "method" | "params">,
-  ): BrowserStopStart | undefined => {
-    if (frameBytes > MAX_CONTROL_FRAME_BYTES) {
-      return undefined;
-    }
-    const params = asOptionalRecord(request.params);
-    if (
-      request.method !== "sessions.abort" ||
-      params?.runId !== undefined ||
-      typeof params?.key !== "string"
-    ) {
-      return {};
-    }
-    const key = JSON.stringify([params.agentId, params.key]);
-    const earlier = pending.get(key);
-    const position = ++sequence;
-    const waiting = earlier && (() => (earlier.values().next().value ?? Infinity) < position);
-    if (params.clearQueued !== true) {
-      return { waiting };
-    }
-    const clears = earlier ?? new Set<number>();
-    clears.add(position);
-    pending.set(key, clears);
-    return {
-      waiting,
-      applied: () => {
-        if (clears.delete(position)) {
-          if (!clears.size) {
-            pending.delete(key);
-          }
-          notifyQueueChanged?.();
-        }
-      },
-    };
-  };
-}
-
 type StartBudget = {
   count: number;
   bytes: number;
@@ -68,7 +24,7 @@ type RequestStart = {
   independentRead: boolean;
   priority: boolean;
   interrupt: boolean;
-  browserStop?: BrowserStopStart;
+  browserStart?: BrowserRequestStart;
   settled: Promise<void>;
   signal?: AbortSignal;
   budget: StartBudget;
@@ -118,7 +74,7 @@ async function grantStarts(): Promise<void> {
       if (work.signal?.aborted || now >= work.expiresAt) {
         return true;
       }
-      if (work.browserStop?.waiting?.()) {
+      if (work.browserStart?.waiting?.()) {
         return false;
       }
       const blockedBy = blockedConnections.get(work.connection.id);
@@ -173,10 +129,142 @@ async function grantStarts(): Promise<void> {
         notifyQueueChanged?.();
       });
     }
+    if (current.browserStart?.releaseAt === "start") {
+      current.browserStart.release?.();
+    }
     current.grant();
     await new Promise<void>(queueMicrotask);
   }
   active = false;
+}
+
+function classifyRequestStart(
+  frameBytes: number,
+  request: Pick<RequestFrame, "method" | "params">,
+  browserStop: boolean,
+) {
+  const params = asOptionalRecord(request.params);
+  const preparation =
+    (request.method === "sessions.subscribe" &&
+      Object.keys(params ?? {}).some((key) => key !== "includeMessageBodies")) ||
+    request.method === "models.list" ||
+    (request.method === "sessions.messages.subscribe" &&
+      (params?.includeApprovals === true || params?.initialHistory !== undefined));
+  const interrupt =
+    frameBytes <= MAX_CONTROL_FRAME_BYTES && (request.method === "sessions.abort" || browserStop);
+  const priority =
+    interrupt ||
+    (frameBytes <= MAX_CONTROL_FRAME_BYTES &&
+      (request.method === "gateway.suspend.prepare" ||
+        request.method === "gateway.suspend.status" ||
+        request.method === "gateway.suspend.resume" ||
+        request.method === "gateway.suspend.handoff" ||
+        request.method === "gateway.restart.request" ||
+        request.method === "update.status" ||
+        request.method === "update.run"));
+  const independentRead =
+    (request.method === "health" && params?.probe !== true) ||
+    request.method === "models.list" ||
+    request.method === "chat.history" ||
+    request.method === "board.get" ||
+    request.method === "sessions.resolve" ||
+    request.method === "sessions.describe" ||
+    request.method === "sessions.list" ||
+    request.method === "sessions.catalog.list" ||
+    request.method === "users.list" ||
+    request.method === "agents.list" ||
+    request.method === "agent.identity.get" ||
+    request.method === "plugins.controlUi.list" ||
+    request.method === "cron.list" ||
+    request.method === "push.web.vapidPublicKey" ||
+    request.method === "sessions.github.options" ||
+    request.method === "progressCard.get" ||
+    request.method === "controlUi.sessionPullRequests.subscribe" ||
+    request.method === "workboard.cards.list" ||
+    request.method === "workboard.boards.list" ||
+    request.method === "github.preview" ||
+    request.method === "gateway.suspend.status" ||
+    request.method === "update.status";
+  const control =
+    priority ||
+    (frameBytes <= MAX_CONTROL_FRAME_BYTES &&
+      (request.method === "sessions.messages.unsubscribe" ||
+        (request.method === "sessions.messages.subscribe" &&
+          params?.includeApprovals !== true &&
+          params?.initialHistory === undefined)));
+  return { preparation, interrupt, priority, independentRead, control };
+}
+
+type BrowserRequestStart = {
+  policy: ReturnType<typeof classifyRequestStart>;
+  waiting?: () => boolean;
+  release?: () => void;
+  releaseAt?: "start" | "clear";
+};
+
+export function createBrowserStopOrder() {
+  const pendingStarts = new Set<number>();
+  const mutations = new Set<number>();
+  const stops = new Set<number>();
+  let position = 0;
+  let pendingControls = 0;
+  return (
+    frameBytes: number,
+    request: Pick<RequestFrame, "method" | "params">,
+    browserStop: boolean,
+  ): BrowserRequestStart | null => {
+    const policy = classifyRequestStart(frameBytes, request, browserStop);
+    if (policy.independentRead) {
+      return { policy };
+    }
+    if (
+      policy.control
+        ? pendingControls >= controlBudget.maxConnectionCount
+        : pendingStarts.size - pendingControls >= workBudget.maxConnectionCount
+    ) {
+      return null;
+    }
+    const params = asOptionalRecord(request.params);
+    const stop = request.method === "sessions.abort" || request.method === "chat.abort";
+    const clearsQueue =
+      params?.runId === undefined &&
+      ((request.method === "sessions.abort" &&
+        typeof params?.key === "string" &&
+        params.clearQueued === true) ||
+        (request.method === "chat.abort" && typeof params?.sessionKey === "string"));
+    const before = !stop ? stops : policy.interrupt ? mutations : pendingStarts;
+    const receipt = ++position;
+    const waiting = before.size
+      ? () => (before.values().next().value ?? Infinity) < receipt
+      : undefined;
+    pendingStarts.add(receipt);
+    if (policy.control) {
+      pendingControls++;
+    }
+    if (!policy.preparation) {
+      mutations.add(receipt);
+    }
+    if (stop) {
+      stops.add(receipt);
+    }
+    return {
+      policy,
+      waiting,
+      releaseAt: clearsQueue ? "clear" : "start",
+      release: () => {
+        if (pendingStarts.delete(receipt)) {
+          if (policy.control) {
+            pendingControls--;
+          }
+          mutations.delete(receipt);
+          if (stops.size) {
+            stops.delete(receipt);
+            notifyQueueChanged?.();
+          }
+        }
+      },
+    };
+  };
 }
 
 export function scheduleGatewayRequestStart(
@@ -185,59 +273,14 @@ export function scheduleGatewayRequestStart(
   connId: string,
   settled: Promise<void>,
   signal?: AbortSignal,
-  browserStop?: BrowserStopStart,
+  browserStart?: BrowserRequestStart | null,
 ): Promise<void> | null {
+  if (browserStart === null) {
+    return null;
+  }
   return runOutsideGatewayRootWorkAdmission(() => {
-    const params = asOptionalRecord(request.params);
-    const preparation =
-      (request.method === "sessions.subscribe" &&
-        Object.keys(params ?? {}).some((key) => key !== "includeMessageBodies")) ||
-      request.method === "models.list" ||
-      (request.method === "sessions.messages.subscribe" &&
-        (params?.includeApprovals === true || params?.initialHistory !== undefined));
-    const interrupt =
-      frameBytes <= MAX_CONTROL_FRAME_BYTES &&
-      (request.method === "sessions.abort" || browserStop !== undefined);
-    const priority =
-      interrupt ||
-      (frameBytes <= MAX_CONTROL_FRAME_BYTES &&
-        (request.method === "gateway.suspend.prepare" ||
-          request.method === "gateway.suspend.status" ||
-          request.method === "gateway.suspend.resume" ||
-          request.method === "gateway.suspend.handoff" ||
-          request.method === "gateway.restart.request" ||
-          request.method === "update.status" ||
-          request.method === "update.run"));
-    const independentRead =
-      (request.method === "health" && params?.probe !== true) ||
-      request.method === "models.list" ||
-      request.method === "chat.history" ||
-      request.method === "board.get" ||
-      request.method === "sessions.resolve" ||
-      request.method === "sessions.describe" ||
-      request.method === "sessions.list" ||
-      request.method === "sessions.catalog.list" ||
-      request.method === "users.list" ||
-      request.method === "agents.list" ||
-      request.method === "agent.identity.get" ||
-      request.method === "plugins.controlUi.list" ||
-      request.method === "cron.list" ||
-      request.method === "push.web.vapidPublicKey" ||
-      request.method === "sessions.github.options" ||
-      request.method === "progressCard.get" ||
-      request.method === "controlUi.sessionPullRequests.subscribe" ||
-      request.method === "workboard.cards.list" ||
-      request.method === "workboard.boards.list" ||
-      request.method === "github.preview" ||
-      request.method === "gateway.suspend.status" ||
-      request.method === "update.status";
-    const control =
-      priority ||
-      (frameBytes <= MAX_CONTROL_FRAME_BYTES &&
-        (request.method === "sessions.messages.unsubscribe" ||
-          (request.method === "sessions.messages.subscribe" &&
-            params?.includeApprovals !== true &&
-            params?.initialHistory === undefined)));
+    const { preparation, interrupt, priority, independentRead, control } =
+      browserStart?.policy ?? classifyRequestStart(frameBytes, request, false);
     const budget = control ? controlBudget : workBudget;
     const connection = budget.connections.get(connId);
     if (
@@ -270,7 +313,7 @@ export function scheduleGatewayRequestStart(
       independentRead,
       priority,
       interrupt,
-      browserStop,
+      browserStart,
       settled,
       signal,
       budget,

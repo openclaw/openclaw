@@ -1,0 +1,182 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { createEnteredGate } from "../../../agents/entered-gate.test-support.js";
+import * as expectedProfile from "../../expected-profile.js";
+import type { GatewayRequestOptions } from "../../server-methods/types.js";
+import { GatewayRequestEntryLifetime } from "../../server-request-entry.js";
+import {
+  createDispatchTestHarness,
+  createOperatorWsClient,
+  requestFrame,
+} from "./authenticated-request-dispatch.test-support.js";
+
+const { handle } = vi.hoisted(() => ({
+  handle: vi.fn<(opts: GatewayRequestOptions) => void | Promise<void>>(),
+}));
+// mock-isolation: Observe dispatch starts and queue effects without loading real RPC handlers.
+vi.mock("./authenticated-request-dispatch.server-methods.runtime.js", () => ({
+  handleGatewayRequest: handle,
+}));
+
+afterEach(() => vi.restoreAllMocks());
+
+function browser(connId: string, options: Parameters<typeof createDispatchTestHarness>[0] = {}) {
+  const client = createOperatorWsClient({ connId });
+  client.internal = { authenticatedControlUi: true };
+  const { dispatcher } = createDispatchTestHarness({ connId, ...options });
+  return (id: string, method: string, params = {}, expectedProfileId?: string) =>
+    dispatcher.dispatch({ ...requestFrame(id, method, params), expectedProfileId }, client);
+}
+
+const key = "agent:main:main";
+const clear = { key, clearQueued: true };
+const send = { sessionKey: key, message: "after", idempotencyKey: "new" };
+
+it.each([
+  ["same-key keep-queued", "sessions.abort", { key, userInitiated: true }],
+  ["equivalent key", "sessions.abort", { key: "main", userInitiated: true }],
+  ["explicit default agent", "sessions.abort", { key, agentId: "main", userInitiated: true }],
+  ["omitted intent", "sessions.abort", { key }],
+  ["exact session run", "sessions.abort", { key, runId: "run" }],
+  ["inferred session", "sessions.abort", { runId: "run" }],
+  ["exact chat run", "chat.abort", { sessionKey: key, runId: "run" }],
+  ["whole chat", "chat.abort", { sessionKey: key }],
+  ["input withdrawal", "chat.abort", { sessionKey: key, runId: "run", discardPendingInput: true }],
+  ["oversized valid frame", "sessions.abort", { key, runId: "r".repeat(4096) }],
+] as const)("orders a browser clear, %s Stop and a new send", async (_kind, method, params) => {
+  const dispatch = browser("viewer");
+  const other = browser("other");
+  const apply = createEnteredGate();
+  const persist = createEnteredGate();
+  const starts: string[] = [];
+  const queue = ["old"];
+  handle.mockImplementation(async ({ req, onSessionQueueClearApplied }) => {
+    starts.push(req.id);
+    if (req.id === "clear") {
+      await apply.wait();
+      queue.length = 0;
+      onSessionQueueClearApplied?.();
+      await persist.wait();
+    } else if (req.id === "send") {
+      queue.push("new");
+    }
+  });
+  const requests = [dispatch("clear", "sessions.abort", clear)];
+  try {
+    await apply.entered;
+    requests.push(dispatch("stop", method, params), dispatch("send", "chat.send", send));
+    await dispatch("read", "health");
+    await other("unrelated", "chat.send", send);
+    expect.soft(starts).toEqual(["clear", "read", "unrelated"]);
+    apply.release();
+    await Promise.all(requests.slice(1));
+    expect(starts.slice(-2)).toEqual(["stop", "send"]);
+    expect(queue).toEqual(["new"]);
+  } finally {
+    apply.release();
+    persist.release();
+    await Promise.all(requests);
+  }
+});
+
+it.each(["applied", "failed", "cancelled"] as const)(
+  "starts a later Stop when an earlier clear finishes profile preparation last (%s)",
+  async (outcome) => {
+    const lifetime = new GatewayRequestEntryLifetime();
+    let firstRequest = true;
+    const dispatch = browser("viewer", {
+      buildRequestContext: () => ({
+        getRuntimeConfig: () => ({}),
+        requestEntryLifetime: firstRequest ? lifetime : undefined,
+      }),
+    });
+    const prepare = createEnteredGate();
+    const starts: string[] = [];
+    vi.spyOn(expectedProfile, "createExpectedProfileBinding").mockImplementationOnce(async () => {
+      await prepare.wait();
+      if (outcome === "failed") {
+        throw new Error("fixture profile unavailable");
+      }
+      return undefined;
+    });
+    handle.mockImplementation(({ req, onSessionQueueClearApplied }) => {
+      starts.push(req.id);
+      onSessionQueueClearApplied?.();
+    });
+    const first = dispatch("clear", "sessions.abort", clear, "selected");
+    const checked = outcome === "failed" ? expect(first).rejects.toThrow("fixture profile") : first;
+    await prepare.entered;
+    firstRequest = false;
+    const earlier = dispatch("before-stop", "chat.send", { ...send, idempotencyKey: "earlier" });
+    const stop = dispatch("stop", "sessions.abort", { key, userInitiated: true });
+    const newer = dispatch("newer", "chat.send", send);
+    try {
+      await dispatch("marker", "health");
+      expect.soft(starts).toEqual(["marker"]);
+    } finally {
+      if (outcome === "cancelled") {
+        lifetime.beginClose();
+      }
+      prepare.release();
+    }
+    await Promise.all([checked, earlier, stop, newer]);
+    expect(starts).toEqual([
+      "marker",
+      ...(outcome === "applied" ? ["clear"] : []),
+      "before-stop",
+      "stop",
+      "newer",
+    ]);
+  },
+);
+
+it("lets only the bounded interrupt pass a parked roster and never an earlier mutation", async () => {
+  const dispatch = browser("viewer");
+  const held = createEnteredGate();
+  const apply = createEnteredGate();
+  const starts: string[] = [];
+  handle.mockImplementation(async ({ req, respond, onSessionQueueClearApplied }) => {
+    starts.push(req.id);
+    respond(true);
+    if (req.id.startsWith("hold-")) {
+      await held.wait();
+    }
+    if (req.id === "clear") {
+      await apply.wait();
+      onSessionQueueClearApplied?.();
+    }
+  });
+  const owner = createDispatchTestHarness({ connId: "preparing" });
+  const client = createOperatorWsClient({ connId: "preparing" });
+  const requests: Promise<void>[] = [];
+  try {
+    for (let i = 0; i < 4; i++) {
+      const id = `hold-${i}`;
+      requests.push(
+        owner.dispatcher.dispatch(requestFrame(id, "sessions.subscribe", { limit: 1 }), client),
+      );
+      await owner.awaitResponseFrame(id);
+    }
+    starts.length = 0;
+    requests.push(
+      dispatch("roster", "sessions.subscribe", { limit: 1 }),
+      dispatch("clear", "sessions.abort", clear),
+      dispatch("exact", "chat.abort", { sessionKey: key, runId: "run" }),
+      dispatch("withdraw", "chat.abort", {
+        sessionKey: key,
+        runId: "queued",
+        discardPendingInput: true,
+      }),
+      dispatch("next-stop", "sessions.abort", { key }),
+    );
+    await dispatch("held-marker", "health");
+    expect.soft(starts).toEqual(["clear", "held-marker"]);
+    apply.release();
+    await dispatch("released-marker", "health");
+    expect.soft(starts).toEqual(["clear", "held-marker", "exact", "released-marker"]);
+  } finally {
+    held.release();
+    apply.release();
+    await Promise.all(requests);
+  }
+  expect(starts.slice(-3)).toEqual(["roster", "withdraw", "next-stop"]);
+});
