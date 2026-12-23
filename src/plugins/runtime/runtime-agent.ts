@@ -90,6 +90,22 @@ const loadAgentCommandRuntime = createLazyRuntimeModule(async () => {
   return { command, identity, admission };
 });
 
+function memoryImportSessionId(agentId: string | undefined, requestId: string | undefined) {
+  if (!requestId) {
+    return randomUUID();
+  }
+  const hex = createHash("sha256")
+    .update(JSON.stringify(["knowledge-memory-import", normalizeAgentId(agentId), requestId]))
+    .digest("hex");
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    `4${hex.slice(13, 16)}`,
+    `a${hex.slice(17, 20)}`,
+    hex.slice(20, 32),
+  ].join("-");
+}
+
 function getSessionEntry(params: RuntimeSessionStoreReadParams): SessionEntry | undefined {
   warnPluginSdkDeprecation({
     family: "session-store",
@@ -399,17 +415,7 @@ export function createRuntimeAgent(
                         : opts.senderIsOwner === true,
                     ...(memoryImport
                       ? {
-                          sessionId: memoryImport.requestId
-                            ? createHash("sha256")
-                                .update(
-                                  JSON.stringify([
-                                    "knowledge-memory-import",
-                                    normalizeAgentId(opts.agentId),
-                                    memoryImport.requestId,
-                                  ]),
-                                )
-                                .digest("hex")
-                            : randomUUID(),
+                          sessionId: memoryImportSessionId(opts.agentId, memoryImport.requestId),
                           runId: randomUUID(),
                           operatorDirectRoot: true,
                           inputProvenance: {

@@ -10,6 +10,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import * as sessionAccessor from "../../config/sessions/session-accessor.js";
+import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { resolveMessageActionTurnAuthorization } from "../../gateway/message-action-turn-capability.js";
 import { enqueueCommandInLane } from "../../process/command-queue.js";
 import {
@@ -19,6 +20,7 @@ import {
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createRuntimeEnv } from "../../test-utils/plugin-runtime-env.js";
+import { resolveMemoryAudienceFromEntry } from "../memory-audience.js";
 import { withPluginRuntimePluginScope } from "./gateway-request-scope.js";
 import { createRuntimeAgent } from "./runtime-agent.js";
 
@@ -92,10 +94,33 @@ describe("plugin runtime ingress admission", () => {
       const cfg = { agents: { entries: { main: {}, ops: {} } }, session: { store: storePath } };
       const mainId = attempts[0]![0].sessionId!;
       const opsId = attempts[2]![0].sessionId!;
+      const mainKey = `agent:main:explicit:${mainId}`;
       await sessionAccessor.replaceSessionEntry(
-        { agentId: "main", sessionKey: `agent:main:explicit:${mainId}`, storePath },
-        { sessionId: mainId, updatedAt: Date.now() },
+        { agentId: "main", sessionKey: mainKey, storePath },
+        { sessionId: mainId, updatedAt: Date.now(), chatType: "direct" },
       );
+      const entry = await readSessionEntryReadOnlyInWorker({
+        agentId: "main",
+        sessionKey: mainKey,
+        storePath,
+      });
+      assert(entry);
+      const memory = await resolveMemoryAudienceFromEntry(
+        { agentId: "main", sessionKey: mainKey, sessionId: mainId, senderIsOwner: true, storePath },
+        entry,
+      );
+      using audience = {
+        [Symbol.dispose]: () => {
+          if (memory.status === "granted") {
+            memory.release();
+          }
+        },
+      };
+      void audience;
+      expect(memory, memory.status === "denied" ? memory.reason : undefined).toMatchObject({
+        status: "granted",
+        audience: { kind: "owner-private", agentId: "main" },
+      });
       await expect(
         resolveSessionKeyForRequestCore({ cfg, agentId: "ops", sessionId: opsId }),
       ).resolves.toMatchObject({
