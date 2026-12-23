@@ -155,6 +155,7 @@ const {
   formatEnvelope,
   dispatchReply,
   resolveBotName,
+  addReaction,
 } = vi.hoisted(() => ({
   createReplyDispatcher: vi.fn(
     (_params: Parameters<typeof import("./reply-dispatcher.js").createFeishuReplyDispatcher>[0]) =>
@@ -183,6 +184,7 @@ const {
   formatEnvelope: vi.fn(({ body }: { body: string }) => body),
   dispatchReply: vi.fn().mockResolvedValue({ queuedFinal: false, counts: { final: 1 } }),
   resolveBotName: vi.fn().mockResolvedValue("Peer Bot"),
+  addReaction: vi.fn<typeof import("./reactions.js").addReactionFeishu>(),
 }));
 
 function inboundContext(): BuiltChannelInboundEventContext {
@@ -260,6 +262,12 @@ vi.mock("./client.js", () => ({
 // mock-isolation: Exercise routing without creating persistent dynamic agents.
 vi.mock("./dynamic-agent.js", () => ({
   maybeCreateDynamicAgent: maybeCreateAgent,
+}));
+
+// mock-isolation: Observe acknowledgment reactions without Feishu network requests.
+vi.mock(import("./reactions.js"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  addReactionFeishu: addReaction,
 }));
 
 // mock-isolation: Pin bot identity without fetching live account metadata.
@@ -1857,6 +1865,54 @@ describe("handleFeishuMessage command authorization", () => {
       to: "chat:oc-group",
       threadId: "om_quote_reply",
     });
+  });
+
+  it("still replies without reacting when only a global Slack reaction is configured", async () => {
+    await receiveGroup(
+      {
+        messageId: "om_global_ack",
+        senderOpenId: "ou-group-user",
+        text: "@_openclaw summarize",
+        message: {
+          mentions: [{ key: "@_openclaw", id: { open_id: "ou-openclaw" }, name: "OpenClaw" }],
+        },
+      },
+      {},
+      {},
+      { messages: { ackReaction: "eyes" }, channels: { slack: { enabled: true } } },
+      { botOpenId: "ou-openclaw" },
+    );
+
+    expect(dispatchReply).toHaveBeenCalledTimes(1);
+    expect(addReaction).not.toHaveBeenCalled();
+  });
+
+  it("acknowledges the triggering topic message without waiting for the reaction", async () => {
+    addReaction.mockRejectedValueOnce(new Error("reaction failed"));
+    await receiveGroup(
+      {
+        messageId: "om_topic_trigger",
+        senderOpenId: "ou-topic-user",
+        text: "@_openclaw summarize",
+        message: {
+          root_id: "om_topic_root",
+          mentions: [{ key: "@_openclaw", id: { open_id: "ou-openclaw" }, name: "OpenClaw" }],
+        },
+      },
+      { groupSessionScope: "group_topic" },
+      { ackReaction: "OK" },
+      undefined,
+      { botOpenId: "ou-openclaw" },
+    );
+
+    expect(addReaction).toHaveBeenCalledTimes(1);
+    expect(addReaction.mock.calls[0]![0]).toMatchObject({
+      messageId: "om_topic_trigger",
+      emojiType: "OK",
+      accountId: "default",
+    });
+    expectDispatcher({ replyToMessageId: "om_topic_root" });
+    expect(dispatchReply).toHaveBeenCalledTimes(1);
   });
 
   it("uses explicit synthetic typing targets without changing reply routing", async () => {
