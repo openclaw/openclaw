@@ -9,7 +9,7 @@ import type {
 } from "openclaw/plugin-sdk/llm";
 import type { ProviderModelProfileClassesContext } from "openclaw/plugin-sdk/plugin-entry";
 import { AMAZON_BEDROCK_CLAUDE_CACHE_RETENTION } from "./model-profiles/claude.generated.js";
-import { matchesAmazonErgoProfile } from "./thinking-policy.js";
+import { matchesAmazonErgoProfile, type BedrockReasoningReplay } from "./thinking-policy.js";
 
 export type BedrockPromptCachePolicy = "nova" | "claude" | "claude-short";
 
@@ -120,7 +120,7 @@ export interface BedrockOptions extends StreamOptions {
   thinkingDisplay?: BedrockThinkingDisplay;
   requestMetadata?: Record<string, string>;
   bearerToken?: string;
-  profileReplaysReasoning?: boolean;
+  reasoningReplay?: BedrockReasoningReplay;
 }
 
 function resolveBedrockClaudeCachePolicy(

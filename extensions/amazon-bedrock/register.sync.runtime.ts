@@ -34,11 +34,12 @@ import { bedrockMemoryEmbeddingProviderAdapter } from "./memory-embedding-adapte
 import { resolveBedrockOptions, streamSimpleBedrock } from "./stream.runtime.js";
 import {
   isAmazonErgoModel,
-  isOpaqueBedrockId,
-  rejectsReasoningReplay,
+  resolveBackingReasoningReplay,
   resolveBedrockNativeThinkingLevelMap,
   resolveBedrockThinkingProfile,
+  resolveReasoningReplay,
   supportsBedrockNativeMaxEffort,
+  type BedrockReasoningReplay,
 } from "./thinking-policy.js";
 
 type GuardrailConfig = {
@@ -97,7 +98,7 @@ function isBedrockAppInferenceProfile(modelId: string): boolean {
 type BedrockAppProfileTraits = {
   cachePolicy: BedrockPromptCachePolicy | undefined;
   omitTemperature: boolean;
-  replaysReasoning?: boolean;
+  reasoningReplay?: BedrockReasoningReplay;
   canonicalModelId?: string;
 };
 
@@ -139,9 +140,7 @@ async function resolveAppProfileTraits(
             : "claude"
           : undefined,
       omitTemperature: modelArns.some((id) => requiresClaudeDefaultSampling({ id })),
-      replaysReasoning:
-        modelArns.length > 0 &&
-        modelArns.every((id) => !isOpaqueBedrockId(id) && !rejectsReasoningReplay(id)),
+      reasoningReplay: resolveBackingReasoningReplay(modelArns),
     };
     const canonicalModelIds = new Set(
       modelArns.map((arn) => resolveClaudeModelIdentity({ id: arn.split("/").pop() ?? arn })),
@@ -476,7 +475,10 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
               }
               const profileOptions = {
                 ...merged,
-                profileReplaysReasoning: traits.replaysReasoning,
+                reasoningReplay:
+                  traits.reasoningReplay && traits.reasoningReplay !== "unknown"
+                    ? traits.reasoningReplay
+                    : resolveReasoningReplay(streamModel),
               };
               return underlying(
                 traits.canonicalModelId

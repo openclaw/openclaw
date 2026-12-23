@@ -590,56 +590,76 @@ describe("amazon-bedrock provider plugin", () => {
     expect(streamed?.params).toEqual({ canonicalModelId: "claude-fable-5-1" });
   });
 
-  const denied = { error: new Error("AccessDeniedException") };
-  const unsigned = { reasoningContent: { reasoningText: { text: "private notes" } } };
+  const kimi = "moonshotai.kimi-k3.1";
+  const gptOss = "openai.gpt-oss-120b-1:0";
+  const claude = "anthropic.claude-sonnet-4-6";
+  const denied = null;
+  const marker = "reasoning_content";
+  const native = { reasoningContent: { reasoningText: { text: "private notes" } } };
   const signed = {
     reasoningContent: { reasoningText: { text: "private notes", signature: "sig" } },
   };
-  it.each<[string, InferenceProfileResult, string, unknown[]]>([
-    ["gpt-oss", profileTargets("openai.gpt-oss-120b-1:0"), "", []],
-    ["first-generation Nova", profileTargets("amazon.nova-pro-v1:0"), "", []],
-    ["DeepSeek-R1", profileTargets("deepseek.r1-v1:0"), "", []],
-    ["mixed", profileTargets("moonshotai.kimi-k3.1", "openai.gpt-oss-120b-1:0"), "", []],
-    ["denied", denied, "", []],
-    ["denied signed", denied, "sig", [signed]],
-    ["Kimi", profileTargets("moonshotai.kimi-k3.1"), "", [unsigned]],
-    ["Claude", profileTargets("anthropic.claude-sonnet-4-6"), "sig", [signed]],
+  let replayProfileCount = 0;
+  const names = ["Production deployment", "Claude migration backup", "US Claude Fable 5.1"];
+  it.each<[string[] | null, string, string | undefined, unknown[]]>([
+    [[gptOss], "", undefined, []],
+    [["amazon.nova-pro-v1:0"], "", undefined, []],
+    [["deepseek.r1-v1:0"], "", undefined, []],
+    [[kimi, gptOss], "", undefined, []],
+    [[kimi, claude], "", undefined, []],
+    [[kimi], "", undefined, [native]],
+    [[kimi], marker, undefined, [native]],
+    [[claude], "sig", undefined, [signed]],
+    [[claude], "", undefined, [wireText("private notes")]],
+    [[claude], marker, undefined, []],
+    [denied, "", undefined, []],
+    [denied, marker, undefined, []],
+    [denied, "sig", undefined, [signed]],
+    [denied, "", kimi, [native]],
+    [[gptOss], "", kimi, []],
+    [denied, "", "claude-opus-4-8", []],
+    [denied, "sig", "claude-opus-4-8", [signed]],
   ])(
-    "replays reasoning through a %s profile",
-    async (name, result, thinkingSignature, expected) => {
-      inferenceProfileGetResults.push(result);
+    "replays reasoning for backing %j, signature %j, configured %s under any name",
+    async (backing, thinkingSignature, canonicalModelId, expected) => {
       const provider = await registerWithConfig();
-      const modelId = profileArn(`replay-${name.replaceAll(" ", "-")}`);
-      const model = bedrockModel({ id: modelId, name: "Production deployment" });
-      let messages: { content?: unknown }[] | undefined;
-      const stream = await provider.wrapStreamFn?.({
-        provider: "amazon-bedrock",
-        modelId,
-        model,
-        streamFn: provider.createStreamFn?.({ model } as never),
-      } as never)?.(
-        model,
-        {
-          messages: [
-            {
-              ...replayAssistant(modelId, [
-                { type: "thinking", thinking: "private notes", thinkingSignature },
-                { type: "text", text: "visible" },
-              ]),
-              stopReason: "stop",
-              timestamp: 0,
+      for (const name of names) {
+        inferenceProfileGetResults.length = 0;
+        inferenceProfileGetResults.push(
+          backing ? profileTargets(...backing) : { error: new Error("AccessDeniedException") },
+        );
+        const modelId = profileArn(`replay-${replayProfileCount++}`);
+        const model = bedrockModel({ id: modelId, name, params: { canonicalModelId } });
+        let messages: { content?: unknown }[] | undefined;
+        const stream = await provider.wrapStreamFn?.({
+          provider: "amazon-bedrock",
+          modelId,
+          model,
+          streamFn: provider.createStreamFn?.({ model } as never),
+        } as never)?.(
+          model,
+          {
+            messages: [
+              {
+                ...replayAssistant(modelId, [
+                  { type: "thinking", thinking: "private notes", thinkingSignature },
+                  { type: "text", text: "visible" },
+                ]),
+                stopReason: "stop",
+                timestamp: 0,
+              },
+            ],
+          } as never,
+          {
+            onPayload: (payload) => {
+              messages = (payload as { messages: typeof messages }).messages;
+              throw new Error("captured");
             },
-          ],
-        } as never,
-        {
-          onPayload: (payload) => {
-            messages = (payload as { messages: typeof messages }).messages;
-            throw new Error("captured");
           },
-        },
-      );
-      await stream?.result();
-      expect(messages?.[0]?.content).toEqual([...expected, wireText("visible")]);
+        );
+        await stream?.result();
+        expect(messages?.[0]?.content, name).toEqual([...expected, wireText("visible")]);
+      }
     },
   );
 
