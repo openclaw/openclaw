@@ -205,6 +205,11 @@ function preparePluginStateOperation<Operations extends PluginStateOperationDefi
       const missing = Object.hasOwn(options, "missingValue")
         ? { value: options.missingValue, validUntil: undefined }
         : undefined;
+      const prior = capturePluginStateMutationSettlement(context.admission.coordinationKey, [
+        ...watches,
+        ...writes,
+        ...emptyStores,
+      ]);
       const mutation = writes.length
         ? beginPluginStateMutation(
             context.admission.coordinationKey,
@@ -212,11 +217,6 @@ function preparePluginStateOperation<Operations extends PluginStateOperationDefi
             "module" in handler ? "receipt" : "command",
           )
         : undefined;
-      const prior = capturePluginStateMutationSettlement(
-        context.admission.coordinationKey,
-        [...watches, ...writes, ...emptyStores],
-        mutation?.token,
-      );
       let validUntil: number | undefined;
       let committed = writes.length === 0;
       const publication = writes.length
