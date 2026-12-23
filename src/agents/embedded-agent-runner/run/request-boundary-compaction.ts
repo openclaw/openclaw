@@ -3,6 +3,7 @@ import { isToolChoiceCacheNeutral, resolveCompactionThreshold } from "@openclaw/
 import { resolveCompletionTokenReservation } from "@openclaw/ai/transports";
 import { hasRuntimeContextMarker, type Context, type Model } from "@openclaw/llm-core";
 import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-chars";
+import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import { captureSessionModelContextView } from "../../../config/sessions/session-model-context-view.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context-store.js";
@@ -284,8 +285,9 @@ export function createRequestBoundaryCompaction(params: {
     };
     const compact = async (
       summary: WarmCheckpointSummary | undefined,
-      idle?: PromptCacheIdleCompaction,
+      source: { precomputed?: PromptCacheIdleCompaction; summaryContextWindow?: number },
     ): Promise<Error | undefined> => {
+      const idle = source.precomputed;
       let compactionError: Error | undefined;
       if (params.hookContext) {
         const { runCompactionHooks } = await import("../compaction-hooks.js");
@@ -317,7 +319,7 @@ export function createRequestBoundaryCompaction(params: {
         onError: (error) => {
           compactionError = error instanceof Error ? error : new Error(formatErrorMessage(error));
         },
-        ...(idle ? { precomputed: idle } : {}),
+        ...source,
       });
       assertActive();
       if (!compacted) {
@@ -432,7 +434,7 @@ export function createRequestBoundaryCompaction(params: {
         }
       } else if (promptCacheKeepWarmState.held.get(idleKey, manager.getSessionTarget()) === idle) {
         idle.applicationAttempted = true;
-        await compact(undefined, idle);
+        await compact(undefined, { precomputed: idle });
         await reconcile();
       }
     }
@@ -446,6 +448,7 @@ export function createRequestBoundaryCompaction(params: {
     assertActive();
     const { maxTokens, contextWindow, omitsResponseFormat, additionalInput } =
       limit !== null && typeof limit === "object" ? limit : { maxTokens: limit };
+    const transportOutputTokens = asPositiveFiniteNumber(maxTokens);
     const window = Math.min(
       model.contextWindow ?? params.contextTokenBudget,
       contextWindow ?? Number.POSITIVE_INFINITY,
@@ -461,9 +464,7 @@ export function createRequestBoundaryCompaction(params: {
       !historyGuard.shouldCompact &&
       !afterToolResult &&
       !requestAnchor &&
-      typeof maxTokens === "number" &&
-      Number.isFinite(maxTokens) &&
-      maxTokens > 0 &&
+      transportOutputTokens !== undefined &&
       (!options?.responseFormat || omitsResponseFormat) &&
       !hasMutableModelPayloadHook(options?.onPayload) &&
       !getGlobalHookRunner()?.hasHooks("before_model_request") &&
@@ -477,7 +478,7 @@ export function createRequestBoundaryCompaction(params: {
           ? 0
           : Math.ceil(estimateJsonPayloadTokenPressure(additionalInput) * SAFETY_MARGIN);
       if (
-        outgoing.estimatedPromptTokens + extraTokens + maxTokens <=
+        outgoing.estimatedPromptTokens + extraTokens + transportOutputTokens <=
         Math.min(contextTokens, window)
       ) {
         return undefined;
@@ -543,6 +544,7 @@ export function createRequestBoundaryCompaction(params: {
     const summaryOptions = isToolChoiceCacheNeutral(model.api)
       ? { ...requestOptions, toolChoice: "none" as const }
       : requestOptions;
+    const summaryOutputTokens = Math.max(maxOutputTokens, transportOutputTokens ?? 0);
     const compactionError = await compact(
       historyGuard.shouldCompact || overWindow || params.projectedHistory
         ? undefined
@@ -550,8 +552,8 @@ export function createRequestBoundaryCompaction(params: {
             if (
               outgoing.estimatedPromptTokens +
                 Math.ceil(estimateStringTokenPressure(instructions) * SAFETY_MARGIN) +
-                maxOutputTokens >
-              (model.contextWindow ?? params.contextTokenBudget)
+                summaryOutputTokens >
+              window
             ) {
               throw new Error("the request, instruction and output exceed the context window");
             }
@@ -584,6 +586,7 @@ export function createRequestBoundaryCompaction(params: {
             recordSessionModelUsage(params.session.sessionManager, response.usage);
             return response;
           },
+      { summaryContextWindow: contextWindow },
     );
     failed = true;
     log.warn(
