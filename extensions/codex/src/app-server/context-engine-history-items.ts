@@ -96,8 +96,6 @@ function appendHistoryItems(items: JsonValue[], text: string, images?: ImageCont
   }
 }
 
-// The Responses transport can record a text block's phase only in its textSignature, as
-// {"v":1,"id":...,"phase":"commentary"}; core reads it the same way.
 function readTextSignaturePhase(part: object): unknown {
   const signature = Reflect.get(part, "textSignature");
   if (typeof signature !== "string" || !signature.startsWith("{")) {
@@ -113,33 +111,36 @@ function readTextSignaturePhase(part: object): unknown {
   }
 }
 
-// A terminal answer the user saw: not an unfinished response (endTurn false), progress commentary
-// (top-level or signature phase), a streamed segment, an async delivery, or a failed attempt (the
-// same marks the recent-conversation reader treats as unfinished).
 function isTerminalAssistantAnswer(message: AgentMessage) {
-  return (
-    message.role === "assistant" &&
-    message.stopReason === "stop" &&
-    // The agent loop continues a stop with endTurn false: the response is unfinished.
-    Reflect.get(message, "endTurn") !== false &&
-    !message.errorMessage &&
-    Reflect.get(message, "phase") !== "commentary" &&
-    Reflect.get(message, "openclawStreamFallback") === undefined &&
-    Reflect.get(message, "openclawAsyncDelivery") === undefined &&
-    message.content.every(
-      (part) => part.type !== "toolCall" && readTextSignaturePhase(part) !== "commentary",
-    ) &&
-    message.content.some((part) => part.type === "text" && part.text.trim())
-  );
+  if (
+    message.role !== "assistant" ||
+    message.stopReason !== "stop" ||
+    Reflect.get(message, "endTurn") === false ||
+    message.errorMessage ||
+    Reflect.get(message, "phase") === "commentary" ||
+    Reflect.get(message, "openclawStreamFallback") !== undefined ||
+    Reflect.get(message, "openclawAsyncDelivery") !== undefined ||
+    message.content.some((part) => part.type === "toolCall")
+  ) {
+    return false;
+  }
+  let hasExplicitPhase = false;
+  let hasText = false;
+  for (const part of message.content) {
+    if (part.type !== "text") {
+      continue;
+    }
+    const phase = readTextSignaturePhase(part);
+    const visible = Boolean(part.text.trim());
+    if (phase === "final_answer" && visible) {
+      return true;
+    }
+    hasExplicitPhase ||= phase === "commentary" || phase === "final_answer";
+    hasText ||= visible;
+  }
+  return !hasExplicitPhase && hasText;
 }
 
-/**
- * Drops the tool calls and results of completed exchanges, keeping user messages and visible
- * assistant text. An exchange is complete when every call has exactly one result and a terminal
- * answer follows the last one. Anything else (a call without its result, a result without its
- * call, a call id used twice, a user row inside an exchange, only commentary after the results)
- * keeps the rows unchanged: undefined.
- */
 export function omitCompletedCodexToolExchanges(
   messages: AgentMessage[],
 ): { messages: AgentMessage[]; exchanges: number } | undefined {
@@ -196,7 +197,6 @@ export async function buildCodexSelectedHistoryItems(params: {
   messages: AgentMessage[];
   tokenBudget: number | undefined;
   prepareFileContext?: ProjectionParams["prepareFileContext"];
-  /** Rendered first and charged to the same allowance. */
   notice?: string;
 }): Promise<JsonValue[]> {
   const maxChars = Math.floor((params.tokenBudget ?? 0) * 4);

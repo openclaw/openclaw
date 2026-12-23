@@ -635,7 +635,6 @@ async function appendLargeToolExchange(
     answerFields?: Record<string, unknown>;
   } = {},
 ) {
-  // Another native thread answered on the thread's own route, so no switch view applies.
   const previous = (text: string, timestamp: number) => ({
     ...assistantMessage(text, timestamp),
     provider: params.provider,
@@ -702,14 +701,13 @@ it("resumes with completed oversized tool exchanges as visible text and an omiss
   expect(delivered).toContain("Tool calls and results from 1 completed tool exchange");
   expect(delivered).not.toContain("LARGE_RESULT");
   expect(delivered).not.toContain("tool call: read");
-  // Coverage advances only because the turn was delivered; the saved transcript keeps the payload.
   const after = await readCodexAppServerBinding(params.sessionFile);
   expect(after?.historyCoveredThrough).not.toEqual(before?.historyCoveredThrough);
   const saved = JSON.stringify(await fs.readFile(params.sessionFile, "utf8"));
   expect(saved).toContain("LARGE_RESULT");
 });
 
-it("resumes when the answer after the result is explicitly finished", async () => {
+it("resumes when a finished answer contains both commentary and final text", async () => {
   const seed = hostSeedParams();
   const { params } = seed;
   const harness = selectedHarness();
@@ -720,6 +718,11 @@ it("resumes when the answer after the result is explicitly finished", async () =
       content: [
         {
           type: "text",
+          text: "STILL_ANALYZING",
+          textSignature: JSON.stringify({ v: 1, id: "msg_progress", phase: "commentary" }),
+        },
+        {
+          type: "text",
           text: "TOOL_HEAVY_ANSWER",
           textSignature: JSON.stringify({ v: 1, id: "msg_answer", phase: "final_answer" }),
         },
@@ -728,6 +731,7 @@ it("resumes when the answer after the result is explicitly finished", async () =
   });
   params.contextTokenBudget = 32_000;
   const delivered = JSON.stringify(selectedItems(await runTurn(params, harness, "codex-resume")));
+  expect(delivered).toContain("STILL_ANALYZING");
   expect(delivered).toContain("TOOL_HEAVY_ANSWER");
   expect(delivered).toContain("completed tool exchange");
   expect(delivered).not.toContain("LARGE_RESULT");
@@ -762,6 +766,21 @@ it.each([
           {
             type: "text",
             text: "TOOL_HEAVY_ANSWER",
+            textSignature: JSON.stringify({ v: 1, id: "msg_answer", phase: "final_answer" }),
+          },
+        ],
+      },
+    },
+  ],
+  [
+    "unsigned progress alongside an empty final block",
+    {
+      answerFields: {
+        content: [
+          { type: "text", text: "STILL_ANALYZING" },
+          {
+            type: "text",
+            text: "  ",
             textSignature: JSON.stringify({ v: 1, id: "msg_answer", phase: "final_answer" }),
           },
         ],

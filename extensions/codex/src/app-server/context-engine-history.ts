@@ -161,8 +161,6 @@ export async function prepareCodexContextEngineHistory(params: {
         options.attachments === false ? undefined : projectionParams.prepareFileContext,
       notice: options.notice,
     });
-  // Last resort for missed rows: the same text without the payloads of completed tool exchanges,
-  // with a notice charged to the allowance. Incomplete exchanges keep the original failure.
   const buildToolOmittedSeed = async (seedMessages: AgentMessage[]) => {
     try {
       return await buildSeed(seedMessages, { attachments: false });
