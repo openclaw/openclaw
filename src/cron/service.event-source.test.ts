@@ -456,6 +456,7 @@ describe("event automation durable admission", () => {
       input: {
         storeKey: cronStoreKey(f.storePath),
         nowMs: Date.now(),
+        monotonicMs: performance.now(),
         requests: getCronRunQueueRequests(f.state),
       },
     });

@@ -163,3 +163,118 @@ it("keeps a later valid duplicate when an earlier entry is malformed", async () 
     cost: { input: expect.closeTo(0.325) },
   });
 });
+
+it("preserves audio input modalities advertised by the gateway catalog and honors denials and non-chat rows", async () => {
+  const models = await discoverModels([
+    {
+      ...chatModel,
+      id: "vendor/omni-audio",
+      architecture: { input_modalities: ["text", "image", "audio"] },
+    },
+    {
+      ...chatModel,
+      id: "vendor/denied-audio",
+      architecture: { input_modalities: ["text", "image", "audio"] },
+      capabilities: { audio_input: { supported: false } },
+    },
+    {
+      ...chatModel,
+      id: "vendor/transcribe-only",
+      architecture: { input_modalities: ["text", "audio"] },
+      capabilities: { completion_chat: false },
+    },
+  ]);
+  expect(modelById(models, "vendor/omni-audio")?.input).toEqual(["text", "image", "audio"]);
+  expect(modelById(models, "vendor/denied-audio")).toMatchObject({
+    input: ["text", "image"],
+    inference: { chat: true, audioInput: false },
+  });
+  expect(modelById(models, "vendor/transcribe-only")).toMatchObject({
+    input: ["text"],
+    inference: { chat: false },
+  });
+
+  const audioRow = {
+    ...chatModel,
+    id: "vendor/dup-omni",
+    architecture: { input_modalities: ["text", "image", "audio"] },
+  };
+  const deniedRow = {
+    ...chatModel,
+    id: "vendor/dup-omni",
+    capabilities: { audio_input: { supported: false } },
+  };
+  const chat = {
+    ...chatModel,
+    id: "vendor/chat-metadata",
+    context_length: 32000,
+    supported_parameters: ["tools"],
+    capabilities: { completion_chat: true },
+    architecture: { input_modalities: ["text", "image", "audio"] },
+  };
+  const embedding = {
+    ...chat,
+    context_length: 512,
+    supported_parameters: [],
+    capabilities: { completion_chat: false },
+    architecture: { input_modalities: ["text"] },
+  };
+  for (const pair of [
+    [audioRow, deniedRow],
+    [deniedRow, audioRow],
+  ]) {
+    const dupModels = await discoverModels([
+      ...pair,
+      ...(pair[0] === audioRow ? [embedding, chat] : [chat, embedding]),
+      {
+        ...chatModel,
+        id: "vendor/dup-ignored",
+        capabilities: { completion_chat: true },
+        architecture: { input_modalities: ["text", "audio"] },
+      },
+      {
+        ...chatModel,
+        id: "vendor/dup-ignored",
+        active: false,
+        capabilities: { audio_input: { supported: false } },
+      },
+      {
+        ...chatModel,
+        id: "vendor/dup-ignored",
+        capabilities: { completion_chat: false, audio_input: { supported: false } },
+      },
+      {
+        ...chatModel,
+        id: "vendor/inactive-first",
+        active: false,
+        context_length: 999999,
+        supported_parameters: ["tools"],
+        architecture: { input_modalities: ["text", "image"] },
+        capabilities: { completion_chat: false, audio_input: { supported: false } },
+      },
+      {
+        ...chatModel,
+        id: "vendor/inactive-first",
+        context_length: 32000,
+        supported_parameters: [],
+        architecture: { input_modalities: ["text", "audio"] },
+      },
+    ]);
+    expect(dupModels.find((row) => row.id === chat.id)).toMatchObject({
+      contextWindow: 32000,
+      input: ["text", "image", "audio"],
+      compat: { supportsTools: true },
+    });
+    expect(modelById(dupModels, "vendor/dup-omni")).toMatchObject({
+      input: ["text", "image"],
+      inference: { chat: true, audioInput: false },
+    });
+    expect(modelById(dupModels, "vendor/dup-ignored")?.input).toEqual(["text", "audio"]);
+    expect(modelById(dupModels, "vendor/inactive-first")).toMatchObject({
+      input: ["text", "audio"],
+      contextWindow: 32000,
+      compat: { supportsTools: false },
+    });
+    expect(modelById(dupModels, "vendor/inactive-first")?.inference).toBeUndefined();
+  }
+});

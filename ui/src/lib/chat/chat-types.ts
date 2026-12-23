@@ -9,6 +9,7 @@ import type {
   QueueMode,
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { extractCanvasFromText } from "../../../../src/chat/canvas-render.js";
+import type { ExternalReplyReference } from "../../../../src/chat/external-reply.js";
 import type { MessageClientSource } from "../../../../src/chat/message-client-source.js";
 import type { ClawHubRecommendation } from "../../../../src/shared/clawhub-recommendations.js";
 import type { RunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
@@ -168,6 +169,7 @@ export type { ToolApprovalReview } from "../../../../src/shared/tool-approval-re
 
 export type ChatQueueDisplayItem = ChatQueueItem & {
   serverQueued?: true;
+  waitingFor?: "automation" | "background";
   removing?: boolean;
   cancelled?: true;
 };
@@ -495,6 +497,7 @@ export type NormalizedMessage = {
   suggestedBy?: SenderIdentity;
   sourceClients?: MessageClientSource[];
   audioAsVoice?: boolean;
+  externalReply?: ExternalReplyReference;
   replyPreview?: { text: string; senderLabel?: string | null };
   replyTarget?:
     | {

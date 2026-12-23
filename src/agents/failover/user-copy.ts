@@ -6,14 +6,17 @@ import {
   CONTEXT_OVERFLOW_ERROR_MESSAGE,
   extractErrorHttpStatus,
   extractLeadingHttpStatus,
+  formatGatewayCredentialError,
   formatRawAssistantErrorForUi,
   formatRoleOrderingError,
   formatTransportErrorCopy,
+  GATEWAY_CREDENTIAL_COPY,
   isCloudflareOrHtmlErrorPage,
   isGenericProviderInternalError,
   MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE,
   parseApiErrorInfo,
   parseApiErrorPayload,
+  readGatewayCredentialFailure,
 } from "../../shared/assistant-error-format.js";
 import { formatExecDeniedUserMessage } from "../exec-approval-result.js";
 import { resolveProviderDisplayName } from "../provider-display-name.js";
@@ -306,6 +309,10 @@ export function renderSanitizedUserFacingText(
       ? formatRawAssistantErrorForUi(trimmed)
       : sanitized;
   }
+  const credentialCopy = formatGatewayCredentialError(trimmed);
+  if (credentialCopy) {
+    return credentialCopy;
+  }
   if (renderBillingErrorDetail(trimmed) === trimmed) {
     return trimmed;
   }
@@ -432,11 +439,18 @@ function resolveProviderRequestFailureCode(params: {
 }
 
 export function resolveProviderRequestFailureCopy(params: {
+  rawError?: string;
+  body?: string;
   classification: FailoverClassification | null;
   facet: ProviderRequestFacet | null;
   status?: number;
   code?: string;
 }) {
+  const { rawError, code: providerCode, status, body } = params;
+  const gateway = readGatewayCredentialFailure(rawError, providerCode, status, body);
+  if (gateway) {
+    return { code: gateway, userMessage: GATEWAY_CREDENTIAL_COPY[gateway] };
+  }
   const code = resolveProviderRequestFailureCode(params);
   if (!code) {
     return undefined;

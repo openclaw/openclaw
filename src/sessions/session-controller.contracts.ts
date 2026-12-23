@@ -108,7 +108,6 @@ type ReplyMessageInjectionOwner = {
     allowPendingUserInputAnswer?: false;
     assertCurrent?: () => void;
   }): ReplyMessageInjectionResolution;
-  recordSteerSource?(orchestratorProfileId?: string): void;
   recordAccepted(options?: { inboundAudio?: boolean }): void;
   recordUserInput(recorder: UserTurnTranscriptRecorder): void;
   acceptUserReply(expectation: "required" | "result-required"): void;
@@ -533,9 +532,11 @@ export type SessionControllerInput = {
   steerOutcome?: Extract<ChatSteerResult, { status: "queued" }>;
   /** Queued behind an operation whose cleanup is exhausted; shown on its pending input. */
   queuedBehindStuckRun?: true;
+  scheduledAtAdmission?: true;
   steer?: {
     timing?: ReplyBackendQueueMessageOptions["steeringTiming"];
     requestedAtSequence?: number;
+    waitsForAutomation?: () => boolean;
     retry: (
       target: ReplyMessageInjectionTarget,
       assertCurrent: () => void,

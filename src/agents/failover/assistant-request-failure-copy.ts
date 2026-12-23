@@ -11,6 +11,7 @@ import { redactSensitiveText } from "../../logging/redact.js";
 import {
   CONTEXT_OVERFLOW_ERROR_MESSAGE,
   extractErrorHttpStatus,
+  formatGatewayCredentialError,
   formatTransportErrorCopy,
   parseApiErrorInfo,
 } from "../../shared/assistant-error-format.js";
@@ -120,7 +121,14 @@ export function renderContextOverflowReplyCopy(params: {
 }
 
 export function renderSharedProviderFailureCopy(params: {
-  reason: FailoverReason | "missing_auth" | "expired_key" | "login_refresh" | undefined;
+  reason:
+    | FailoverReason
+    | "missing_auth"
+    | "expired_key"
+    | "login_refresh"
+    | "gateway_credential_missing"
+    | "gateway_provider_not_in_session"
+    | undefined;
   owner: boolean;
   retryAt?: string;
   checkWork?: boolean;
@@ -137,6 +145,18 @@ export function renderSharedProviderFailureCopy(params: {
   let cause: string;
   let action: string | undefined;
   switch (reason) {
+    case "gateway_provider_not_in_session":
+      cause = "This assistant couldn’t sign in to the AI service.";
+      action = owner
+        ? "The Gateway owner can add the existing provider to this credential gateway session."
+        : undefined;
+      break;
+    case "gateway_credential_missing":
+      cause = "This assistant couldn’t sign in to the AI service.";
+      action = owner
+        ? "The Gateway owner can add or reconnect the provider in the credential gateway or vault."
+        : undefined;
+      break;
     case "missing_auth":
       cause = "This assistant can’t reply because its AI service connection isn’t set up.";
       action = owner ? models : undefined;
@@ -220,6 +240,10 @@ export function renderAssistantRequestFailureCopy(
 ): string | undefined {
   if (facts.storageFailure) {
     return `⚠️ ${STORAGE_FAILURE_COPY[facts.storageFailure]} ${ERROR_DETAILS_HINT}`;
+  }
+  const credentialCopy = formatGatewayCredentialError(undefined, facts.code);
+  if (credentialCopy) {
+    return credentialCopy;
   }
   if (facts.code === "incomplete_tool_call") {
     return "⚠️ The task couldn't finish. Some actions may have completed; check their results before continuing.";
@@ -611,6 +635,15 @@ export function renderRecordedAssistantFailureCopy(
     details: extractFailoverSignalDetails(message.errorBody),
   });
   const storageFailure = classifyGatewayStorageFailure(message);
+  const credentialCopy = formatGatewayCredentialError(
+    raw,
+    code,
+    status,
+    typeof message.errorBody === "string" ? message.errorBody : undefined,
+  );
+  if (!storageFailure && credentialCopy) {
+    return credentialCopy;
+  }
   const modelLoadCopy = renderModelLoadFailureCopy(
     message,
     !storageFailure && classification?.kind === "reason" ? classification.reason : undefined,
