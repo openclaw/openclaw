@@ -141,6 +141,17 @@ describe("setupCommand", () => {
       expect(JSON.parse(await readConfig())).toMatchObject({
         agents: { defaults: { workspace }, entries: { main: { workspace } } },
       });
+
+      await withUserPathBaseDirectory(home, () =>
+        setupCommand({ workspace: "~/notes", json: true }, runtime),
+      );
+      expect(JSON.parse(await readConfig())).toMatchObject({
+        agents: { defaults: { workspace: "~/notes" }, entries: { main: { workspace: "~/notes" } } },
+      });
+      expect(JSON.parse(String(runtime.log.mock.calls.at(-1)?.[0]))).toMatchObject({
+        configStatus: "updated",
+        workspaceDir: workspace,
+      });
     });
   });
 

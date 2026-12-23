@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
+import { isAbsolute } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
   listAgentEntries,
@@ -91,7 +92,14 @@ async function readSetupConfig(
 }
 
 async function planSetupConfig(snapshot: ConfigFileSnapshot, opts: SetupOptions | undefined) {
-  const desiredWorkspace = opts?.workspace?.trim() ? resolveUserPath(opts.workspace) : undefined;
+  const rawWorkspace =
+    typeof opts?.workspace === "string" && opts.workspace.trim()
+      ? opts.workspace.trim()
+      : undefined;
+  const desiredWorkspace =
+    rawWorkspace && !/^~(?=$|[\\/])/.test(rawWorkspace) && !isAbsolute(rawWorkspace)
+      ? resolveUserPath(rawWorkspace)
+      : rawWorkspace;
   const resolvedConfig = snapshot.config;
   const shouldPersistRoster =
     !snapshot.exists ||
