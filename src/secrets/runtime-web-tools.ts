@@ -333,7 +333,7 @@ async function resolveBundledWebProviders(params: {
       : params.kind === "fetch"
         ? "bundled-or-official"
         : undefined;
-  if (onlyPluginIds) {
+  if (onlyPluginIds && !params.inspectionMode) {
     const resolve =
       params.kind === "search"
         ? resolveBundledExplicitWebSearchProvidersFromPublicArtifacts

@@ -1094,6 +1094,19 @@ describe("web-provider-runtime-shared", () => {
     expect(mocks.loadOpenClawPlugins).not.toHaveBeenCalled();
   });
 
+  it("returns an empty bundled artifact result without activating or loading plugins", () => {
+    const resolveBundledPublicArtifactProviders = vi.fn(() => []);
+    const mapRegistryProviders = vi.fn(() => []);
+    const deps = resolution({ mapRegistryProviders, resolveBundledPublicArtifactProviders });
+    const resolveActivation = vi.spyOn(deps, "resolveBundledResolutionConfig");
+
+    const providers = resolvePluginWebProviders({ config: {}, mode: "setup" }, deps);
+
+    expect(providers).toEqual([]);
+    expect(resolveActivation).not.toHaveBeenCalled();
+    expect(mocks.loadOpenClawPlugins).not.toHaveBeenCalled();
+  });
+
   it("loads restart inspection reads in an independent plugin scope", () => {
     const mapRegistryProviders = vi.fn(() => ["provider"]);
     const loadedRegistry = createEmptyPluginRegistry();
@@ -1112,6 +1125,21 @@ describe("web-provider-runtime-shared", () => {
       registry: loadedRegistry,
       onlyPluginIds: ["brave"],
     });
+  });
+
+  it("skips public artifacts during restart inspection", () => {
+    const resolveBundledPublicArtifactProviders = vi.fn(() => ["artifact"]);
+    const mapRegistryProviders = vi.fn(() => ["provider"]);
+    const loadedRegistry = createEmptyPluginRegistry();
+    mocks.loadOpenClawPlugins.mockReturnValue(loadedRegistry);
+
+    const providers = resolvePluginWebProviders(
+      { config: {}, mode: "inspection", onlyPluginIds: ["brave"] },
+      resolution({ mapRegistryProviders, resolveBundledPublicArtifactProviders }),
+    );
+
+    expect(providers).toEqual(["provider"]);
+    expect(resolveBundledPublicArtifactProviders).not.toHaveBeenCalled();
   });
 
   it("does not synthesize trust for an unapproved workspace provider during restart inspection", () => {

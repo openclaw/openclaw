@@ -145,16 +145,24 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
         onlyPluginIds: setupCandidatePluginIds,
         ...(params.manifestRecords ? { manifestRecords: params.manifestRecords } : {}),
       });
-      if (bundledArtifactProviders && bundledArtifactProviders.length > 0) {
+      if (bundledArtifactProviders) {
         return bundledArtifactProviders;
       }
     }
-    const activation = deps.resolveBundledResolutionConfig({
-      config: params.config,
-      workspaceDir,
-      env,
-      ...(params.manifestRecords ? { manifestRecords: params.manifestRecords } : {}),
-    });
+    const activation =
+      params.mode === "setup"
+        ? {
+            config: params.config,
+            activationSourceConfig: params.config,
+            autoEnabledReasons: {},
+            manifestRecords: params.manifestRecords,
+          }
+        : deps.resolveBundledResolutionConfig({
+            config: params.config,
+            workspaceDir,
+            env,
+            ...(params.manifestRecords ? { manifestRecords: params.manifestRecords } : {}),
+          });
     const config = activation.config ?? params.config;
     const activationSourceConfig = activation.activationSourceConfig ?? params.config;
     const candidateConfig = params.mode === "setup" ? params.config : config;
