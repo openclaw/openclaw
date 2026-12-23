@@ -1,14 +1,4 @@
-import {
-  createMemo,
-  createSignal,
-  Errored,
-  For,
-  lazy,
-  Loading,
-  onSettled,
-  Show,
-  type Accessor,
-} from "solid-js";
+import { createMemo, Errored, For, lazy, Loading, onSettled, Show, type Accessor } from "solid-js";
 import { beginNativeWindowDrag } from "../app/native-window-drag.ts";
 import {
   cancelStaleChunkRecovery,
@@ -19,7 +9,7 @@ import { resolveAgentIdentity } from "../lib/agents/display.ts";
 import { handleNavigationClick } from "../lib/navigation-click.ts";
 import { projectAgentRowContext } from "../lib/reactive/agent-row-context.ts";
 import { t } from "../lib/reactive/i18n.ts";
-import { listen } from "../lib/reactive/listener.ts";
+import { createMediaQuery } from "../lib/reactive/platform.ts";
 import type { JSX } from "../types/solid-elements.d.ts";
 import type { AssistantPanelOwner } from "./assistant-panel-controller.ts";
 import { AssistantPanelLoading } from "./assistant-panel-loading.tsx";
@@ -40,9 +30,7 @@ export function AssistantPanelView(props: {
   const visible = () => state().available() && state().dockLayout.open;
   const frame = () => state().dockLayout.frame;
   const dock = () => (state().dockLayout.sheet ? "sheet" : frame().dock);
-  const media = matchMedia("(max-width: 640px)");
-  const [phone, setPhone] = createSignal(media.matches);
-  onSettled(() => listen(media, "change", () => setPhone(media.matches)));
+  const phone = createMediaQuery("(max-width: 640px)", window.innerWidth <= 640);
   const waitingForHome = () => state().destination() === "home" && !state().homeStarted();
   const homePage = createMemo(() =>
     visible() && state().destination() === "home" ? state().homePage() : undefined,
