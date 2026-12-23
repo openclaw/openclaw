@@ -23,6 +23,7 @@ import {
   readFirstMediaPath,
 } from "./mock-openai-directives.js";
 import {
+  extractLastMatchingUserTurn,
   extractLastUserText,
   extractMockSubagentContext,
   splitMockConversationContext,
@@ -112,6 +113,31 @@ export function isCanonicalCompactionRetryWriteResult(toolOutput: string): boole
 }
 
 export function readForkedContextTurn(input: ResponsesInputItem[], prompt: string) {
+  // A hidden plan check follows the native parent final. Preserve that final only
+  // when the immediately preceding settlement independently proves its text.
+  if (
+    prompt ===
+    "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status."
+  ) {
+    const check = extractLastMatchingUserTurn(input);
+    const final = check && input[check.index - 1];
+    if (check && final?.role === "assistant" && final.phase !== "commentary") {
+      const prior = input.slice(0, check.index - 1);
+      const previous = splitMockConversationContext(extractLastUserText(prior)).current;
+      const completion = readForkedContextCompletion(prior);
+      const content = final.content;
+      if (
+        previous.includes("[Subagent Context] Child completion delivery is internal;") &&
+        completion?.startsWith("FORKED-CONTEXT-CHILD:") &&
+        Array.isArray(content) &&
+        content.length === 1 &&
+        content[0]?.type === "output_text" &&
+        content[0].text === completion
+      ) {
+        return { kickoff: false, internal: true, completion };
+      }
+    }
+  }
   const current = splitMockConversationContext(prompt).current;
   return {
     kickoff: /forked subagent context qa check/i.test(current),

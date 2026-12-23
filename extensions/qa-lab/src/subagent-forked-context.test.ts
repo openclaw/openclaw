@@ -294,6 +294,9 @@ async function runForkEvidence(
                   userInput(
                     "OpenClaw runtime context:\nSystem prompt update. The sections below replace earlier sections.\nEnd OpenClaw runtime context.",
                   ),
+                  userInput(
+                    "System prompt update. The sections below replace their earlier versions; everything else in the system prompt is unchanged.\n\n## Subagent Context\nComplete the current `[Subagent Task]`.",
+                  ),
                 ]
               : projectedHistory !== undefined
                 ? [projectedInput(projectedHistory)]
@@ -517,6 +520,31 @@ describe("subagent forked-context evidence", () => {
       }
     },
   );
+
+  it("preserves only the matching internal fork final during the plan completion check", () => {
+    const check = userInput(
+      "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status.",
+    );
+    const settlement = (status = "ok") =>
+      userInput(
+        settledInput(childResult, status).content[0].text.replace(
+          "Child completion results:",
+          "[Subagent Context] Child completion delivery is internal; return a visible final answer.\nChild completion results:",
+        ),
+      );
+    const final = { role: "assistant", content: [{ type: "output_text", text: childResult }] };
+    expect(buildAssistantText([settlement(), final, check], {})).toBe(childResult);
+    for (const history of [
+      [userInput(prompt), final],
+      [settlement("failed"), final],
+      [settledInput(childResult), final],
+      [settlement(), { ...final, phase: "commentary" }],
+      [settlement(), { ...final, content: [{ type: "output_text", text: "different" }] }],
+      [settlement(), userInput("A different request."), final],
+    ]) {
+      expect(buildAssistantText([...history, check], {})).not.toContain(childResult);
+    }
+  });
 
   it("does not manufacture a child result from the parent prompt and spawn acceptance", () => {
     const input = [

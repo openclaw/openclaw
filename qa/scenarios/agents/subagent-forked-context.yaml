@@ -103,6 +103,7 @@ flow:
                 const textOf = (item) => Array.isArray(item.content) ? item.content.filter((part) => part.type === 'input_text').map((part) => String(part.text ?? '')).join('\n').trim() : '';
                 const userTexts = items.filter((item) => item.role === 'user').map(textOf);
                 const isInternal = (text) =>
+                  text.startsWith('System prompt update. The sections below replace their earlier versions; everything else in the system prompt is unchanged.\n\n') ||
                   (text.startsWith('OpenClaw runtime context:\n') && text.endsWith('\nEnd OpenClaw runtime context.')) ||
                   (text.includes('<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>') && text.endsWith('<<<END_OPENCLAW_INTERNAL_CONTEXT>>>'));
                 const latest = userTexts.findLast((text) => !isInternal(text) || text.includes('[Subagent Task]\n\n<<<END_OPENCLAW_INTERNAL_CONTEXT>>>')) ?? '';
