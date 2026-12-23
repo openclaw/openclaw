@@ -43,7 +43,8 @@ vi.mock("../../wizard/clack-prompter.js", () => ({
   createClackPrompter: mocks.createClackPrompter,
 }));
 
-vi.mock("../../cli/terminal-interactivity.js", () => ({
+vi.mock("../../cli/terminal-interactivity.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../cli/terminal-interactivity.js")>()),
   isTerminalInteractive: mocks.isTerminalInteractive,
 }));
 
