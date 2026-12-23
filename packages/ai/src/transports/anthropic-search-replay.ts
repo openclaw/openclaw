@@ -183,9 +183,8 @@ function scope(model: Model, options?: ReplayOptions) {
       },
       options,
     ),
-    ...(typeof model.params?.canonicalModelId === "string" &&
-    model.params.canonicalModelId !== model.id
-      ? { resolvedModel: model.params.canonicalModelId }
+    ...(model.wireModelId && model.wireModelId !== model.id
+      ? { resolvedModel: model.wireModelId }
       : {}),
     ...(options?.authProfileId ? { authProfileHash: shortHash(options.authProfileId) } : {}),
   };

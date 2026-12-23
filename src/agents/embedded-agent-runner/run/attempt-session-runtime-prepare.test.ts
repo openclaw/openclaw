@@ -465,6 +465,38 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     expect(systemPrompts).toEqual(Array<string>(4).fill(systemPrompts[0]!));
   });
 
+  it("rebuilds a saved prefix once when the same Messages alias changes wire targets", async () => {
+    const fixture = createHistoryFixture();
+    const attempt = fixture.input.attempt;
+    attempt.modelId = "anthropic/team-sonnet";
+    const turn = async (wireModelId: string, current: string) => {
+      attempt.model = {
+        ...attempt.model,
+        id: attempt.modelId,
+        api: "anthropic-messages",
+        wireModelId,
+      };
+      const runtime = await fixture.prepare();
+      const prompt = await runtime.prepareSystemPromptUpdate!(current);
+      prompt.commit?.();
+      await fixture.persist(runtime);
+      return [runtime.state.systemPromptSeries, prompt.systemPrompt];
+    };
+    await turn("target-a", "Target A instructions.");
+    expect(await turn("target-a", "Changed A instructions.")).toEqual([
+      "pinned",
+      "Target A instructions.",
+    ]);
+    expect(await turn("target-b", "Target B instructions.")).toEqual([
+      "restarted:route:wireModel",
+      "Target B instructions.",
+    ]);
+    expect(await turn("target-b", "Changed B instructions.")).toEqual([
+      "pinned",
+      "Target B instructions.",
+    ]);
+  });
+
   it("keeps direct tools after a tool-free turn until the model loses support", async () => {
     const fixture = createHistoryFixture();
     const { input } = fixture;

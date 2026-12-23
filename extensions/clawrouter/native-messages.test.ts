@@ -716,7 +716,11 @@ it("binds hosted Messages policy and replay to the resolved target of an opaque 
         thinking: { type: "between_tools" },
       });
       expect(seen.at(-1)?.body).not.toHaveProperty("temperature");
-      expect(first).toMatchObject({ model: modelId, providerReplay: { model: modelId } });
+      expect(model.wireModelId).toBe(upstreamId);
+      expect(first).toMatchObject({
+        model: modelId,
+        providerReplay: { model: modelId, resolvedModel: upstreamId },
+      });
       await (
         await wrapped(
           model,

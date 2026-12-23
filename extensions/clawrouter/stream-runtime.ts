@@ -221,6 +221,7 @@ export function wrapClawRouterStream(
         {
           ...preparedModel,
           id: model.id,
+          wireModelId: preparedModel.id,
           params: { ...preparedModel.params, canonicalModelId: preparedModel.id },
           headers,
         },

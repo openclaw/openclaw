@@ -215,14 +215,14 @@ export type SessionForkRequest = {
 /** Invalidate saved instructions and wire replay together before the fork builds its tools. */
 export function selectCompatibleSessionFork(
   fork: SessionForkRequest,
-  model: Partial<ForkModelTarget> & { compat?: unknown },
+  model: Partial<ForkModelTarget> & { wireModelId?: string; compat?: unknown },
 ): SessionForkRequest {
   const enabled = supportsModelTools(model);
   // Both a settled checkpoint and a live request may predate retargeting
   // of the same alias. Neither can supply instructions for a different model.
   const changed = (target?: ForkModelTarget) =>
     target !== undefined &&
-    (target.id !== model.id ||
+    (target.id !== (model.wireModelId ?? model.id) ||
       (target.api !== undefined && target.api !== model.api) ||
       (target.baseUrl !== undefined && target.baseUrl !== (model.baseUrl ?? null)));
   const modelChanged = changed(fork.pin?.target) || changed(fork.liveTarget);
@@ -458,11 +458,15 @@ export function readLiveSessionForkRequest(params: {
   const prepared = live.preparedRequest;
   return {
     // The key can already exist before the first request body. Admit both against the wire ID.
-    liveTarget: { id: live.model.id, api: live.model.api, baseUrl: live.model.baseUrl ?? null },
+    liveTarget: {
+      id: live.model.wireModelId ?? live.model.id,
+      api: live.model.api,
+      baseUrl: live.model.baseUrl ?? null,
+    },
     livePromptCacheKey: live.promptCacheKey,
     ...(prepared &&
     prepared.model.provider === live.model.provider &&
-    prepared.model.id === live.model.id
+    (prepared.model.wireModelId ?? prepared.model.id) === (live.model.wireModelId ?? live.model.id)
       ? {
           preparedRequest: prepared.body,
           preparedModelToolsEnabled: supportsModelTools(prepared.model),

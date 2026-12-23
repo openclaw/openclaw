@@ -737,6 +737,12 @@ export function normalizeClawRouterResolvedModel(
     ...model,
     api: route.api,
     baseUrl: route.baseUrl,
+    ...(route.api === "anthropic-messages" &&
+    model.id.startsWith("anthropic/") &&
+    route.upstreamModel &&
+    route.upstreamModel !== model.id
+      ? { wireModelId: route.upstreamModel }
+      : {}),
   };
 }
 

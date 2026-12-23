@@ -357,6 +357,11 @@ it.each(["pinned", "live"] as const)("binds a %s fork to the original model rout
       : { liveTarget: target, livePromptCacheKey: "parent" }),
   };
   expect(selectCompatibleSessionFork(fork, target)).toBe(fork);
+  const alias = { ...target, id: "public-alias", wireModelId: target.id };
+  expect(selectCompatibleSessionFork(fork, alias)).toBe(fork);
+  expect(selectCompatibleSessionFork(fork, { ...alias, wireModelId: "wire-b" })).toEqual({
+    ownOutputLimit: true,
+  });
   for (const next of [
     { ...target, baseUrl: "https://second.example/v1" },
     { ...target, api: "openai-completions" },
