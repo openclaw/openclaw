@@ -475,8 +475,17 @@ struct ChatMarkdownRenderer: View {
         TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
             prose.revealedText(
                 frame: revealedOpacities(state: state, now: timeline.date.timeIntervalSinceReferenceDate),
-                textColor: self.textColor)
+                textColor: self.textColor,
+                linkColor: self.revealLinkColor)
         }
+    }
+
+    private var revealLinkColor: Color {
+        #if os(iOS)
+        self.linkColor
+        #else
+        self.textColor
+        #endif
     }
 
     /// File chips only in message bodies' response text (web `fileLinks`); the outermost renderer
@@ -590,8 +599,13 @@ struct ChatMarkdownInlineFonts {
     private lazy var strongCode = self.isHeading ? self.code : OpenClawChatTypography.inlineCode(
         inTextOfSize: self.size, weight: .semibold, relativeTo: self.relativeTo)
 
-    mutating func font(isCode: Bool, isStrong: Bool) -> Font {
-        isCode ? (isStrong ? self.strongCode : self.code) : self.strong
+    private lazy var link = self.isHeading ? self.base.weight(.regular) : self.base
+    private lazy var linkCode = OpenClawChatTypography.inlineCode(
+        inTextOfSize: self.size, weight: .regular, relativeTo: self.relativeTo)
+
+    mutating func font(isCode: Bool, isStrong: Bool, isLink: Bool) -> Font {
+        if isLink { return isCode ? self.linkCode : self.link }
+        return isCode ? (isStrong ? self.strongCode : self.code) : self.strong
     }
     #endif
 }
@@ -1093,13 +1107,16 @@ struct ChatMarkdownProse {
     }
     #endif
 
-    func revealedText(frame: ChatStreamingRevealFrame, textColor: Color) -> SwiftUI.Text {
+    func revealedText(frame: ChatStreamingRevealFrame, textColor: Color, linkColor: Color) -> SwiftUI.Text {
         self.tail.reduce(SwiftUI.Text(self.prefix)) { text, piece in
             var attributed = piece.attributed
             if let wordRange = piece.wordRange,
                let fading = frame.fading.first(where: { $0.characterRange == wordRange })
             {
-                attributed.foregroundColor = textColor.opacity(fading.opacity)
+                for run in piece.attributed.runs {
+                    attributed[run.range].foregroundColor =
+                        (run.link == nil ? textColor : linkColor).opacity(fading.opacity)
+                }
             }
             return text + SwiftUI.Text(attributed)
         }
@@ -1307,10 +1324,8 @@ struct ChatInlineCodeRenderer: TextRenderer {
     func draw(layout: SwiftUI.Text.Layout, in context: inout GraphicsContext) {
         Self.fillCode(in: layout, context: &context)
         let environment = context.environment
-        lazy var surface = OpenClawChatTheme.resourceSurface(
-            in: environment.colorScheme,
-            link: OpenClawChatTheme.messageLink(
-                in: environment.colorScheme, accent: environment.openClawChatUserAccent))
+        let surface = OpenClawChatTheme.resourceSurface(
+            in: environment.colorScheme, accent: environment.openClawChatUserAccent)
         for line in layout {
             var mark: ChatInlineResourceMark?
             var bounds = CGRect.null

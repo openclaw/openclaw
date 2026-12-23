@@ -164,7 +164,6 @@ export function resolveEventNotificationIntent(
     );
     const questionText = questions.join("\n").trim();
     const sessionKey = normalizeOptionalString(value.sessionKey);
-    const detail = sanitizeNotificationDetail(questions[0], QUESTION_DETAIL_MAX_LENGTH);
     return {
       category: "agent-question",
       title: "Agent question",
@@ -178,7 +177,6 @@ export function resolveEventNotificationIntent(
       sessionScoped: true,
       ...routing,
       ...(opts?.questionPending ? { questionPending: opts.questionPending } : {}),
-      ...(detail ? { detail } : {}),
       ...(sessionKey &&
       questionText &&
       (questions.length > 1 || questionText.length > QUESTION_DETAIL_MAX_LENGTH)
@@ -190,7 +188,7 @@ export function resolveEventNotificationIntent(
               question: questionText.slice(0, NOTIFICATION_SUMMARY_INPUT_MAX_LENGTH),
             },
           }
-        : {}),
+        : { detail: sanitizeNotificationDetail(questions[0], QUESTION_DETAIL_MAX_LENGTH) }),
     };
   }
   if (

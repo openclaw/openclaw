@@ -565,20 +565,20 @@ enum ChatMarkdownInlineChips {
             .scaledValue(for: size * ChatInlineCodeSwatch.scale)
         var output = source
         for run in source.runs {
-            if run.link != nil, run[ChatInlineChipAttribute.self] == nil {
+            let isLink = run.link != nil
+            if isLink, run[ChatInlineChipAttribute.self] == nil {
                 output[run.range].underlineStyle = .single
             }
-            guard var intent = run.inlinePresentationIntent else { continue }
-            if run.link != nil, intent.contains(.stronglyEmphasized) {
-                intent.remove(.stronglyEmphasized)
-                output[run.range].inlinePresentationIntent = intent
-            }
-            if let ink, intent.contains(.strikethrough) {
+            guard isLink || run.inlinePresentationIntent != nil else { continue }
+            let intent = run.inlinePresentationIntent ?? []
+            if let ink, !isLink, intent.contains(.strikethrough) {
                 output[run.range].foregroundColor = ink.opacity(reading.quietInkOpacity)
             }
             let isCode = intent.contains(.code)
             let isStrong = intent.contains(.stronglyEmphasized)
-            guard isCode || isStrong, var font = fonts?.font(isCode: isCode, isStrong: isStrong) else { continue }
+            guard isCode || isStrong || isLink,
+                  var font = fonts?.font(isCode: isCode, isStrong: isStrong, isLink: isLink)
+            else { continue }
             if intent.contains(.emphasized) { font = font.italic() }
             output[run.range].font = font
             // The face now carries these; left in place the system would apply its own on top.
@@ -715,22 +715,9 @@ enum ChatMarkdownInlineChips {
             var slice = self.codeMarkedText(AttributedString(attributed[range]))
             var prefix = SwiftUI.Text(verbatim: "")
             if let link {
-                let kind = attributed[range].runs.first?[ChatInlineChipAttribute.self]
+                let chip = attributed[range].runs.first?[ChatInlineChipAttribute.self]
                 #if os(iOS)
-                let profileID: String? = if case let .person(id) = kind {
-                    id
-                } else { nil }
-                if let profileID {
-                    hasChip = true
-                    let name = String(attributed[range].characters)
-                        .trimmingCharacters(in: CharacterSet(charactersIn: "@"))
-                    prefix = ChatInlineGlyph.initials(
-                        name,
-                        hue: OpenClawChatParticipantColors.hue(for: profileID),
-                        font: font,
-                        environment: environment)
-                        + SwiftUI.Text(verbatim: "\u{00A0}")
-                }
+                let kind = chip ?? (fileLabels == nil ? nil : self.githubItem(link)?.kind)
                 let session = fileLabels != nil && kind == nil
                     ? environment.openClawChatSessionLinkAvailable?(link) : nil
                 let asset: String? = switch kind {
@@ -768,17 +755,25 @@ enum ChatMarkdownInlineChips {
                         favicon: asset == "link" ? favicon(link) : nil)
                         + SwiftUI.Text(verbatim: "\u{00A0}")
                 }
-                if profileID != nil || (fileLabels != nil && (kind != nil || session == true)) {
-                    var label = self.resourceLabel(in: attributed, range: range, kind: kind)
-                    if profileID != nil { label.link = nil }
-                    slice = (Text(verbatim: "\u{202F}") + prefix + Text(label).foregroundStyle(.tint))
+                if case let .person(profileID) = kind {
+                    hasChip = true
+                    let label = attributed[range].characters
+                    let name = String(label.dropFirst(label.first == "@" ? 1 : 0))
+                    slice = ChatInlineGlyph.personText(
+                        name,
+                        profileID: profileID,
+                        font: font,
+                        environment: environment)
+                } else if fileLabels != nil, kind != nil || session == true {
+                    let label = self.resourceLabel(in: attributed, range: range, chip: chip)
+                    slice = (Text(verbatim: "\u{202F}") + prefix + Text(label))
                         .customAttribute(ChatInlineResourceMark(link: link))
                     prefix = Text(verbatim: "")
                 }
                 #else
-                if let kind {
+                if let chip {
                     hasChip = true
-                    prefix = SwiftUI.Text(Image(systemName: kind.systemImage)).foregroundStyle(.tint)
+                    prefix = SwiftUI.Text(Image(systemName: chip.systemImage)).foregroundStyle(.tint)
                         + SwiftUI.Text(verbatim: "\u{2009}")
                 }
                 #endif
@@ -802,10 +797,10 @@ enum ChatMarkdownInlineChips {
     private static func resourceLabel(
         in attributed: AttributedString,
         range: Range<AttributedString.Index>,
-        kind: ChatInlineChipKind?) -> AttributedString
+        chip: ChatInlineChipKind?) -> AttributedString
     {
         var label = AttributedString(attributed[range])
-        if kind == .pullRequest || kind == .issue, let slash = label.characters.firstIndex(of: "/") {
+        if chip == .pullRequest || chip == .issue, let slash = label.characters.firstIndex(of: "/") {
             label = AttributedString(label[label.characters.index(after: slash)...])
         }
         label.underlineStyle = nil

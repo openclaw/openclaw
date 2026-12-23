@@ -1133,3 +1133,25 @@ test("exports a plugin reload as its own root and links calls it interrupted", a
   expect(interrupted.attributes).not.toHaveProperty("openclaw.phase.detail.linkSpanId");
   expect(interrupted.links.map((link) => link.context.spanId)).toEqual([root.spanContext().spanId]);
 });
+
+test("puts the chat.history reply type and size on the handler span", async () => {
+  await startOtelService({ traces: true });
+  const rpc = { type: "gateway.rpc", method: "chat.history", phase: "handler" } as const;
+  const timing = { outcome: "returned", durationMs: 20, admissionMs: 5 } as const;
+  emit({ ...rpc, ...timing, reply: { type: "delta", bytes: 1_234 } });
+  emit({ ...rpc, ...timing, reply: { type: "reset" } });
+  emit({ ...rpc, ...timing });
+  await waitForDiagnosticEventsDrained();
+  const attributes = sdk.exporter
+    .getFinishedSpans()
+    .filter((span) => span.name === "openclaw.gateway.rpc.handler")
+    .map((span) => [
+      span.attributes["openclaw.gateway.rpc.reply_type"],
+      span.attributes["openclaw.gateway.rpc.reply_bytes"],
+    ]);
+  expect(attributes).toEqual([
+    ["delta", 1_234],
+    ["reset", undefined],
+    [undefined, undefined],
+  ]);
+});

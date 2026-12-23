@@ -44,6 +44,9 @@ public final class OpenClawChatViewModel {
     public var input: String = "" {
         didSet {
             guard !self.input.utf8.elementsEqual(oldValue.utf8) else { return }
+            if !self.sessionPresence.mentionPicks.isEmpty, !self.input.utf8.starts(with: oldValue.utf8) {
+                self.sessionPresence.mentionPicks = []
+            }
             self.noteComposerInputChanged()
         }
     }
@@ -106,6 +109,16 @@ public final class OpenClawChatViewModel {
     @ObservationIgnored
     var presentationModelCatalogRequest: (session: SessionSnapshot, requestID: UInt64, task: Task<Void, Never>)?
     var modelPickerFavorites: [String]
+    @ObservationIgnored
+    var modelFavoritesAgentID: String??
+    @ObservationIgnored
+    var modelFavoritesAreShared = false
+    @ObservationIgnored
+    var modelFavoritesRevision: UInt64 = 0
+    @ObservationIgnored
+    var modelFavoriteWrites = 0
+    @ObservationIgnored
+    var modelFavoriteWrite: Task<Void, Never>?
     var modelPickerRecents: [String]
     public internal(set) var slashCommands: [OpenClawChatCommandChoice] = []
     public internal(set) var isLoadingSlashCommands = false

@@ -71,6 +71,7 @@ export type ChatModelSettingsHost = ChatSessionRefreshHost & {
   lastError?: string | null;
   chatError?: string | null;
   chatModelCatalog: Parameters<typeof resolveChatModelOverrideValue>[0]["chatModelCatalog"];
+  autoRetryRunId?: string;
   chatModelSwitchPromises?: Record<string, Promise<boolean>>;
   chatMessages?: unknown[];
   chatModelSelectionPolicy?: ModelCatalogResult["modelSelectionPolicy"];
@@ -463,7 +464,17 @@ export async function switchChatModel(
     return false;
   }
   setChatError(host, null);
+  if (areUiSessionKeysEquivalent(host.sessionKey, targetSessionKey)) {
+    host.autoRetryRunId = undefined;
+  }
   const switchPromiseRef: { current?: Promise<boolean> } = {};
+  const releasePicker = () => {
+    if (host.chatModelSwitchPromises?.[targetSessionKey] === switchPromiseRef.current) {
+      const nextSwitches = { ...host.chatModelSwitchPromises };
+      delete nextSwitches[targetSessionKey];
+      host.chatModelSwitchPromises = nextSwitches;
+    }
+  };
   const switchPromise: Promise<boolean> = (async () => {
     try {
       const hasHistory = host.chatMessages?.some((message) => {
@@ -504,6 +515,7 @@ export async function switchChatModel(
         expectedSessionId: selection.expectedSessionId,
         ownsModelOverride,
         canDispatch,
+        onAccepted: releasePicker,
       });
       return patched !== null;
     } catch (err) {
@@ -522,11 +534,7 @@ export async function switchChatModel(
         return false;
       }
     } finally {
-      if (host.chatModelSwitchPromises?.[targetSessionKey] === switchPromiseRef.current) {
-        const nextSwitches = { ...host.chatModelSwitchPromises };
-        delete nextSwitches[targetSessionKey];
-        host.chatModelSwitchPromises = nextSwitches;
-      }
+      releasePicker();
     }
   })();
   switchPromiseRef.current = switchPromise;

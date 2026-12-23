@@ -51,6 +51,7 @@ import {
 import {
   detectOpenAICompletionsCompat,
   isKnownOpenAIEndpoint,
+  isNativeOpenAIEndpoint,
   type ResolvedOpenAICompletionsCompat,
 } from "./openai-completions-compat.js";
 import {
@@ -71,7 +72,7 @@ import {
 import { supportsModelTools } from "./transport-utils.js";
 
 const OPENAI_COMPLETIONS_INPUT_TOKEN_SAFETY_MARGIN = 1.25;
-const OPENAI_COMPLETIONS_IMAGE_CHAR_ESTIMATE = 8_000;
+const OPENAI_COMPLETIONS_IMAGE_OR_AUDIO_CHAR_ESTIMATE = 8_000;
 const OPENAI_COMPLETIONS_VIDEO_CHAR_ESTIMATE = 96_000;
 const MIN_USEFUL_OUTPUT_TOKENS = 16;
 
@@ -131,8 +132,12 @@ function estimateOpenAICompletionsContentChars(value: unknown): number {
       continue;
     }
     const record = block as Record<string, unknown>;
-    if (record.type === "image_url" || record.type === "input_image") {
-      adjustedChars += OPENAI_COMPLETIONS_IMAGE_CHAR_ESTIMATE;
+    if (
+      record.type === "image_url" ||
+      record.type === "input_image" ||
+      record.type === "input_audio"
+    ) {
+      adjustedChars += OPENAI_COMPLETIONS_IMAGE_OR_AUDIO_CHAR_ESTIMATE;
       continue;
     }
     if (record.type === "video_url" || record.type === "input_video") {
@@ -308,6 +313,12 @@ function resolveRequestFormat(
   return resolveOpenAICompletionsResponseFormat(format, supportsSchema);
 }
 
+function minimumCompletionsOutput(modelMaxTokens: number | undefined, hasTools: boolean) {
+  return hasTools
+    ? Math.max(MIN_USEFUL_OUTPUT_TOKENS, Math.min(2_048, Math.ceil((modelMaxTokens ?? 0) / 8)))
+    : MIN_USEFUL_OUTPUT_TOKENS;
+}
+
 export function resolveManagedCompletionsOutput(
   model: OpenAIModeModel,
   requested?: number,
@@ -315,10 +326,37 @@ export function resolveManagedCompletionsOutput(
   hasTools = false,
   responseFormat?: OpenAICompletionsOptions["responseFormat"],
 ) {
-  const { maxTokens } = resolveCompletionsMaxTokens(model, requested, "managed");
+  const { maxTokens, modelMaxTokens } = resolveCompletionsMaxTokens(model, requested, "managed");
   const budget = resolveProxyContextBudget(model, detectOpenAICompletionsCompat(model));
-  const override = budget ? undefined : extraBody?.[getCompat(model).maxTokensField];
-  const limit = typeof override === "number" ? override : maxTokens;
+  const override = extraBody?.[getCompat(model).maxTokensField];
+  const limit = !budget && typeof override === "number" ? override : maxTokens;
+  // The encoder checks its own floor before a fixed override reaches the wire.
+  // A lower value on the active field needs room for both constraints.
+  const lowerOverride =
+    typeof override === "number" &&
+    override > 0 &&
+    limit !== undefined &&
+    override < limit &&
+    !(extraBody?.max_tokens !== undefined && extraBody.max_completion_tokens !== undefined);
+  const reservation = {
+    maxTokens: limit,
+    contextWindow: budget?.usable,
+    ...(budget &&
+    limit !== undefined &&
+    (lowerOverride ||
+      (extraBody?.max_tokens === undefined && extraBody?.max_completion_tokens === undefined))
+      ? {
+          outputClamp: {
+            contextWindow: budget.usable,
+            minimumTokens: minimumCompletionsOutput(
+              modelMaxTokens,
+              hasTools && supportsModelTools(model),
+            ),
+            ...(lowerOverride ? { fixedTokens: override } : {}),
+          },
+        }
+      : {}),
+  };
   if (
     responseFormat &&
     !resolveRequestFormat(
@@ -328,9 +366,9 @@ export function resolveManagedCompletionsOutput(
       () => hasTools,
     )
   ) {
-    return { maxTokens: limit, contextWindow: budget?.usable, omitsResponseFormat: true };
+    return { ...reservation, omitsResponseFormat: true };
   }
-  return budget && limit !== undefined ? { maxTokens: limit, contextWindow: budget.usable } : limit;
+  return budget && limit !== undefined ? reservation : limit;
 }
 
 function resolveCompletionsMaxTokens(
@@ -374,7 +412,10 @@ export function buildOpenAICompletionsRequest(
   const managedCompat = resolvedPolicy.mode === "managed" ? resolvedPolicy.compat : undefined;
   const endpointDetection = detectOpenAICompletionsCompat(model);
   const compatDetection = policy.mode === "managed" ? endpointDetection : undefined;
-  const { endpointClass } = endpointDetection.capabilities;
+  const {
+    capabilities: { endpointClass },
+    route,
+  } = endpointDetection;
   const cacheRetention =
     policy.mode === "direct"
       ? policy.cacheRetention
@@ -382,12 +423,9 @@ export function buildOpenAICompletionsRequest(
   const cacheControl = resolveCompletionsCacheControl(
     compat,
     cacheRetention,
-    endpointClass === "openrouter" ||
-      (endpointClass === "default" && model.provider === "openrouter"),
+    route.openRouterCache,
   );
-  const markTools =
-    endpointClass !== "modelstudio-native" &&
-    !(endpointClass === "default" && ["modelstudio", "dashscope", "qwen"].includes(model.provider));
+  const { markTools } = route;
   const cacheOptOutIndexes = new Set<number>();
   const supportsTools = policy.mode === "direct" ? !policy.noTools : supportsModelTools(model);
   const converted =
@@ -401,7 +439,7 @@ export function buildOpenAICompletionsRequest(
   };
   const convertedMessages = convertMessages(providerModel, context, compat, {
     cacheOptOutIndexes,
-    replayMistralThinking: endpointClass === "mistral-public",
+    replayMistralThinking: route.replayMistralThinking,
     googleEndpoint: endpointClass === "google-generative-ai" || endpointClass === "google-vertex",
     supportsTools,
     strictMessageKeys: managedCompat?.strictMessageKeys,
@@ -570,13 +608,10 @@ export function buildOpenAICompletionsRequest(
         measuredInputTokens ?? estimateOpenAICompletionsInputTokens(params);
       const remainingBudget = Math.max(0, budget.usable - estimatedInputTokens);
       if (clampedMaxTokens > remainingBudget) {
-        const minimumOutputTokens =
-          params.tools?.length && params.tool_choice !== "none"
-            ? Math.max(
-                MIN_USEFUL_OUTPUT_TOKENS,
-                Math.min(2_048, Math.ceil((modelMaxTokens ?? 0) / 8)),
-              )
-            : MIN_USEFUL_OUTPUT_TOKENS;
+        const minimumOutputTokens = minimumCompletionsOutput(
+          modelMaxTokens,
+          Boolean(params.tools?.length && params.tool_choice !== "none"),
+        );
         if (remainingBudget < minimumOutputTokens) {
           throw Object.assign(
             new Error(
@@ -657,6 +692,16 @@ export function buildOpenAICompletionsRequest(
     ) {
       params.reasoning_effort = nativeEffort;
     }
+  }
+  // Native GPT-6.2 Chat Completions rejects max, including catalog-backed requests.
+  // Keep the model's max capability for requests routed to Responses.
+  // https://github.com/QwenLM/qwen-code/issues/18200
+  if (
+    params.reasoning_effort === "max" &&
+    isNativeOpenAIEndpoint(model) &&
+    /^(?:openai\/)?gpt-6\.2-(?:astra|sol)(?:-\d{4}-\d{2}-\d{2})?$/iu.test(model.id.trim())
+  ) {
+    params.reasoning_effort = "xhigh";
   }
   if (direct) {
     if (compat.openRouterRouting) {

@@ -61,6 +61,7 @@ import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { setOpenClawIdTunnelPrincipalLookup } from "./openclaw-id/tunnel-principal.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import { recoveryFixture } from "./operator-run-recovery.test-support.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
@@ -915,19 +916,12 @@ it.each(["current", "revoked", "replaced"] as const)(
       stageActivePluginRegistry(registry, null, "default");
       try {
         const cfg: OpenClawConfig = {
-          gateway: {
-            roles: {
-              default: "writer",
-              definitions: {
-                writer: {
-                  scopes: ["operator.read", "operator.write"],
-                  agents: "*",
-                  sessions: { others: "write" },
-                  accessPolicyPlugin: original.pluginId,
-                },
-              },
-            },
-          },
+          gateway: gatewayWithRole("writer", {
+            scopes: ["operator.read", "operator.write"],
+            agents: "*",
+            sessions: { others: "write" },
+            accessPolicyPlugin: original.pluginId,
+          }),
         };
         setRuntimeConfigSnapshot(cfg);
         const person = ensureProfileForEmail("restart-grant@example.test");
@@ -980,14 +974,11 @@ it.each(["current", "revoked", "replaced"] as const)(
 it("recovers a current owner certificate independently of the linked profile's reader role", () =>
   withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
     const cfg: OpenClawConfig = {
-      gateway: {
-        roles: {
-          default: "reader",
-          definitions: {
-            reader: { scopes: ["operator.read"], agents: "*", sessions: { others: "view" } },
-          },
-        },
-      },
+      gateway: gatewayWithRole("reader", {
+        scopes: ["operator.read"],
+        agents: "*",
+        sessions: { others: "view" },
+      }),
     };
     setRuntimeConfigSnapshot(cfg);
     const principal = {

@@ -72,13 +72,8 @@ export type MSTeamsApp = {
 };
 
 type AzureTokenCredential = Pick<import("@azure/identity").ClientCertificateCredential, "getToken">;
-type AzureIdentityModule = Pick<typeof import("@azure/identity"), "ClientCertificateCredential">;
 
-const AZURE_IDENTITY_MODULE = "@azure/identity";
-
-const loadAzureIdentity = createLazyRuntimeModule(
-  () => import(AZURE_IDENTITY_MODULE) as Promise<AzureIdentityModule>,
-);
+const loadAzureIdentity = createLazyRuntimeModule(() => import("@azure/identity"));
 
 const loadSdkModules = createLazyRuntimeModule(() =>
   Promise.all([import("@microsoft/teams.apps"), import("@microsoft/teams.api")]).then(

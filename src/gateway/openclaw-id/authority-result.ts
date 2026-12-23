@@ -31,3 +31,52 @@ export class OpenClawIdSetupError extends Error {
     super(setupFailures[code]);
   }
 }
+
+export const DISCOVERY_V2_UNSUPPORTED =
+  "Discovery doesn't support OpenClaw ID v2 yet. Ask the Discovery operator to turn on v2, then try again.";
+
+const setupSteps = {
+  account_session: "Discovery didn't accept the OpenClaw ID sign-in. Sign in again and retry.",
+  discovery_confirm: "Discovery refused the setup confirmation. Sign in again and retry.",
+  local_commit: "This Gateway couldn't save the approved setup. Start setup again.",
+  switch: "Remote access hasn't switched to the new setup yet. Check the remote access status.",
+  publish: "Discovery didn't publish the new setup. Check the OpenClaw ID status and retry.",
+};
+
+/** A setup commit step that failed after sign-in; carries no tokens, enrollment codes or response text. */
+export class OpenClawIdSetupRefusal extends Error {
+  readonly httpStatus?: number;
+  readonly discoveryCode?: string;
+  readonly diagnostic: string;
+  constructor(
+    readonly step: keyof typeof setupSteps,
+    response?: { status: number; code?: unknown },
+  ) {
+    const httpStatus = response?.status;
+    const discoveryCode =
+      typeof response?.code === "string" && /^[a-z0-9_]{1,64}$/.test(response.code)
+        ? response.code
+        : undefined;
+    const unsupported = step === "discovery_confirm" && httpStatus === 404;
+    const status = httpStatus
+      ? ` (HTTP ${httpStatus}${discoveryCode ? `, ${discoveryCode}` : ""})`
+      : "";
+    super(`${unsupported ? DISCOVERY_V2_UNSUPPORTED : setupSteps[step]}${status}`);
+    this.httpStatus = httpStatus;
+    this.discoveryCode = discoveryCode;
+    this.diagnostic = `${step}${status}`;
+  }
+}
+
+/** Reads the contract error code from a Discovery error body, if any. */
+export async function discoveryErrorCode(response: Response): Promise<unknown> {
+  const body: unknown = await response.json().catch(() => undefined);
+  return body &&
+    typeof body === "object" &&
+    "error" in body &&
+    body.error &&
+    typeof body.error === "object" &&
+    "code" in body.error
+    ? body.error.code
+    : undefined;
+}

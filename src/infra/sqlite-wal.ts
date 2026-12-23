@@ -8,6 +8,7 @@ import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { GatewayScheduler, type GatewayScheduledJob } from "./gateway-scheduler.js";
 import { readProcessMemoryLimitBytes } from "./host-memory.js";
 import { registerNodeSqliteDisposeGuard } from "./kysely-sync-cache-state.js";
+import { readProcessTimeMs } from "./process-clock.js";
 import {
   normalizeSqliteNonNegativeInteger,
   runWithSqliteBusyTimeout,
@@ -483,7 +484,7 @@ function configureSqliteWalMaintenanceInternal(
       (checkpointOwner.health?.walBytes ?? 0) >= EMERGENCY_SQLITE_WAL_BYTES;
     const scheduledState = isScheduled ? sharedState : undefined;
     if (scheduledPassive && !isEmergency && (checkpointOnly || request.continuation === true)) {
-      if (deadline(scheduledState) > performance.now()) {
+      if (deadline(scheduledState) > readProcessTimeMs()) {
         return { reclaimedPages: 0, deferred: true };
       }
       // A passive checkpoint can still block this worker on I/O during a sibling commit.
@@ -510,10 +511,10 @@ function configureSqliteWalMaintenanceInternal(
       let checkpointed: boolean;
       let startedAt: number | undefined;
       const admitMaintenance = (stage: "transaction" | "commit") => {
-        const waitingAt = startedAt === undefined ? undefined : performance.now();
+        const waitingAt = startedAt === undefined ? undefined : readProcessTimeMs();
         admit?.(stage);
         if (isScheduled) {
-          const grantedAt = performance.now();
+          const grantedAt = readProcessTimeMs();
           startedAt =
             startedAt === undefined || waitingAt === undefined
               ? grantedAt
@@ -548,7 +549,7 @@ function configureSqliteWalMaintenanceInternal(
       }
       const walBytes = checkpointOwner.health?.walBytes ?? 0;
       const slowBeforeTruncate =
-        startedAt !== undefined && performance.now() - startedAt >= SLOW_SQLITE_WAL_CHECKPOINT_MS;
+        startedAt !== undefined && readProcessTimeMs() - startedAt >= SLOW_SQLITE_WAL_CHECKPOINT_MS;
       if (
         checkpointed &&
         request.checkpointMode === "PASSIVE" &&
@@ -569,7 +570,7 @@ function configureSqliteWalMaintenanceInternal(
         }
       }
       if (startedAt !== undefined) {
-        const finishedAt = performance.now();
+        const finishedAt = readProcessTimeMs();
         const elapsedMs = finishedAt - startedAt;
         if (elapsedMs >= SLOW_SQLITE_WAL_CHECKPOINT_MS) {
           deferred = true;
@@ -702,7 +703,7 @@ function configureSqliteWalMaintenanceInternal(
       if (!stopped && !tick && !scope.signal.aborted && !invalidated) {
         delayedUntil = until;
         const delayMs = until
-          ? Math.max(1, Math.ceil(until - performance.now()))
+          ? Math.max(1, Math.ceil(until - readProcessTimeMs()))
           : checkpointTickMs;
         tick = runInDetachedAsyncContext(() =>
           scope.schedule({
@@ -724,7 +725,7 @@ function configureSqliteWalMaintenanceInternal(
         }
         cancelTick();
       }
-      armTick(until > performance.now() + checkpointTickMs ? until : 0);
+      armTick(until > readProcessTimeMs() + checkpointTickMs ? until : 0);
     };
     const parkOrDelayTick = (state: BigInt64Array | undefined, revision: number | undefined) => {
       if (
@@ -736,7 +737,7 @@ function configureSqliteWalMaintenanceInternal(
         return true;
       }
       const until = deadline(state);
-      if (until <= performance.now()) {
+      if (until <= readProcessTimeMs()) {
         return false;
       }
       cancelTick();

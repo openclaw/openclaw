@@ -15,6 +15,7 @@ import {
   vi,
   type MockInstance,
 } from "vitest";
+import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { prepareReplyToolAuthority } from "../../auto-reply/reply/reply-tool-authority.js";
@@ -39,8 +40,10 @@ import {
 } from "../../context-engine/registry.js";
 import type { ContextEngine } from "../../context-engine/types.js";
 import type { resolveMcpLoopbackScopedTools as resolveLoopbackTools } from "../../gateway/mcp-http.runtime.js";
+import { appendInjectedAssistantMessageToTranscript } from "../../gateway/server-methods/chat-transcript-inject.js";
 import { setActiveNodeContexts } from "../../infra/active-node-context.js";
 import { labelRuntimeContextText } from "../../llm/types.js";
+import { saveMediaBuffer } from "../../media/store.js";
 import { CliBackendAuthProfilePreparationError } from "../../plugins/cli-backend-errors.js";
 import type {
   CliBackendExecuteV2,
@@ -1247,6 +1250,7 @@ describe("prepareCliRunContext", () => {
     expect(context.preparedBackend.backend.sessionMode).toBe("none");
     expect(context.preparedBackend.backend.liveSession).toBeUndefined();
     expect(context.systemPromptReport.injectedWorkspaceFiles).toEqual([]);
+    expect(context.systemPromptReport.modelProfile).toBeUndefined();
     expect(context.systemPromptReport.tools.entries).toEqual([]);
   });
 
@@ -2069,6 +2073,7 @@ describe("prepareCliRunContext", () => {
       },
       config: createCliBackendConfig({ systemPromptWhen: "never" }),
     });
+    expect(context.systemPromptReport.modelProfile).toBeUndefined();
 
     expect(context.reusableCliSession).toEqual({
       mode: "invalidate",
@@ -2211,6 +2216,7 @@ describe("prepareCliRunContext", () => {
     const second = await prepareTurn();
 
     expect(second.systemPrompt).toBe(first.systemPrompt);
+    expect(second.systemPromptReport.modelProfile).toBeUndefined();
     expect(second.systemPrompt).toBe(
       `${wrappedPluginSystemContext("hook prepend system")}\n\nhook system${SYSTEM_PROMPT_CACHE_BOUNDARY}\nCurrent model identity: test-cli/test-model. If asked what model you are, answer with this value for the current run.`,
     );
@@ -2914,7 +2920,7 @@ describe("prepareCliRunContext", () => {
       config: createArgBackendConfig("gemini", ["--prompt", "{prompt}"], "jsonl"),
     });
 
-    await fixture.prepare({
+    const context = await fixture.prepare({
       provider: "google-gemini-cli",
       executionMode: "side-question",
       isolatedCompletion: true,
@@ -2922,6 +2928,7 @@ describe("prepareCliRunContext", () => {
       cliToolAvailability: { native: [], openClaw: [] },
     });
 
+    expect(context.systemPromptReport.modelProfile).toBeUndefined();
     expect(prepareExecution).toHaveBeenCalledWith(
       expect.objectContaining({
         isolatedCompletionCwd: dir,
@@ -3600,16 +3607,40 @@ describe("prepareCliRunContext", () => {
     expect(inputs.at(-1)).not.toContain("account A private history");
   });
 
-  it("carries uncompacted fork history into a fresh CLI without replaying native resumes", async () => {
+  it.each(["direct", "spawned"])("keeps a stopped first turn's PNG in a %s fork", async (kind) => {
     const { dir, sessionTarget } = fixture.session;
     const parent = SessionManager.open(sessionTarget, dir);
-    await parent.appendMessageAsync(makeUserMessage("Remember the code AMBER-HERON-731.", 1));
+    const png = createSolidPngBuffer(1, 1, { r: 15, g: 125, b: 255 });
+    const saved = await saveMediaBuffer(png, "image/png");
+    const screenshot = {
+      ...makeUserMessage("Remember the code AMBER-HERON-731.", 1),
+      idempotencyKey: "first:user",
+      __openclaw: {
+        media: [{ kind: "image", url: `media://inbound/${saved.id}` }],
+        mediaImageLayout: { slots: [{ kind: "inline", factIndex: 0 }] },
+      },
+    };
+    await parent.appendMessageAsync(screenshot);
+    const partial = await appendInjectedAssistantMessageToTranscript({
+      ...sessionTarget,
+      message: "The card shows",
+      abortMeta: { aborted: true, origin: "rpc", runId: "first" },
+    });
+    expect(partial.ok).toBe(true);
     const prompt = "What code did I give you earlier?";
     const ordinary = await fixture.prepare({ sessionKey: sessionTarget.sessionKey, prompt });
     expect(ordinary.openClawHistoryPrompt).toBeUndefined();
 
     const sessionKey = "agent:main:subagent:fork-history";
+    const forkRequesterUserEntryId =
+      kind === "spawned"
+        ? await SessionManager.appendMessageToTranscriptAsync(
+            sessionTarget,
+            makeUserMessage("Spawn a fork to read the code.", 2),
+          )
+        : undefined;
     const fork = await forkSessionEntryFromParent({
+      entryPatch: { forked: { forkRequesterUserEntryId } },
       agentId: sessionTarget.agentId,
       fallbackEntry: { sessionId: "", updatedAt: 2 },
       storePath: sessionTarget.storePath,
@@ -3638,6 +3669,17 @@ describe("prepareCliRunContext", () => {
 
     const resumed = await fixture.prepare({ ...child, cliSessionId: "child-native-session" });
     expect(resumed.openClawHistoryPrompt).toBeUndefined();
+
+    setCliBackendForPrepareTest({
+      prepareExecution: async () => ({ executeV2: vi.fn<CliBackendExecuteV2>() }),
+    });
+    const claude = await fixture.prepare({
+      ...child,
+      provider: "claude-cli",
+      model: "opus",
+      userTurnTranscriptRecorder: recorder,
+    });
+    expect(claude.forkImages?.map((image) => image.data)).toEqual([png.toString("base64")]);
   });
 
   it("does not replay the already-admitted current user turn during fresh CLI recovery", async () => {

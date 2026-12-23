@@ -44,6 +44,7 @@ the scrape output for each series. Plugin metric families
 - `openclaw_agent_run_registry_removals_total` (counter, 2): Agent run contexts removed by clear or stale sweep.
 - `openclaw_agent_run_registry_replacements_total` (counter, 1): Agent run contexts displaced by a new installation.
 - `openclaw_chat_history_requests_total` (counter, 128): Successful chat history requests by request shape and response outcome.
+- `openclaw_chat_history_resets_total` (counter, 128): Successful chat history replies that made the client reload, by request shape and reason.
 - `openclaw_chat_history_response_bytes_total` (counter, 128): Encoded successful chat history response bytes by request shape and response outcome.
 - `openclaw_chat_send_phase_seconds` (histogram, 128): Elapsed chat.send owner phases before acknowledgement, during startup, or awaiting steering and queued follow-up delivery.
 - `openclaw_child_process_spawn_total` (counter, 128): Successful child launches through the shared spawn and exec owners.

@@ -146,8 +146,21 @@ export function registerGatewayStartupAdmissionTests(params: {
     });
     const unlockStartupMethods = vi.fn();
     const onChannelsStarted = vi.fn();
+    const failedSpans: string[] = [];
     const startup = params.createParams({
       sidecarStartup: "defer",
+      startupTrace: {
+        mark: vi.fn(),
+        detail: vi.fn(),
+        measure: async (name, run) => {
+          try {
+            return await run();
+          } catch (error) {
+            failedSpans.push(name);
+            throw error;
+          }
+        },
+      },
       trackStartupWork: (run) => {
         const work = run(lifetime.signal);
         tracked.push(work);
@@ -163,6 +176,7 @@ export function registerGatewayStartupAdmissionTests(params: {
       await Promise.allSettled(tracked);
       expect(unlockStartupMethods).toHaveBeenCalledOnce();
       expect(onChannelsStarted).toHaveBeenCalledOnce();
+      expect(failedSpans).toEqual(["post-attach.restart-discovery"]);
       expect(startup.log.warn).toHaveBeenCalledWith(
         expect.stringMatching(
           new RegExp(

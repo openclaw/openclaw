@@ -3,6 +3,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionEntry } from "../../config/sessions.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { SkillCommandSpec } from "../../skills/types.js";
+import { expectCallCount, expectNoCalls } from "../../test-utils/mock-call-assertions.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { getReplyPayloadMetadata } from "../reply-payload.js";
 import { markCommandSessionMetadataChanged } from "./command-session-metadata.js";
@@ -313,8 +314,7 @@ describe("handleInlineActions", () => {
       directives: clearInlineDirectives("<@123> what's next?"),
       abortedLastRun: false,
     });
-    expect(buildStatusReplyMock).toHaveBeenCalledTimes(1);
-    expect(handleCommandsMock).toHaveBeenCalledTimes(1);
+    expectCallCount(1, buildStatusReplyMock, handleCommandsMock);
   });
 
   it.each(["stale queued message", "empty channel config"])(
@@ -351,8 +351,7 @@ describe("handleInlineActions", () => {
       });
       expect(result).toEqual({ kind: "reply", reply: undefined });
       expect(typing.cleanup).toHaveBeenCalledOnce();
-      expect(handleCommandsMock).not.toHaveBeenCalled();
-      expect(prepareSkillCommandsForWorkspaceMock).not.toHaveBeenCalled();
+      expectNoCalls(handleCommandsMock, prepareSkillCommandsForWorkspaceMock);
       expect(createOpenClawToolsMock).not.toHaveBeenCalled();
       expect(toolExecute).not.toHaveBeenCalled();
     },
@@ -411,6 +410,30 @@ describe("handleInlineActions", () => {
     expect(commandArgs?.skillCommands).toEqual(skillCommands);
     expect(prepareSkillCommandsForWorkspaceMock).toHaveBeenCalledTimes(lazy ? 1 : 0);
   });
+
+  it.each(["claude", "cursor"] as const)(
+    "preserves the %s bundle format when rewriting inline commands",
+    async (bundleFormat) => {
+      const skillCommands: SkillCommandSpec[] = [
+        {
+          name: "charge",
+          skillName: "charge",
+          description: "Charge",
+          promptTemplate: "Charge $1.00",
+          bundleFormat,
+        },
+      ];
+      const expected =
+        bundleFormat === "claude"
+          ? "Charge new.md.00"
+          : "Charge $1.00\n\nUser input:\nold.md new.md";
+      for (const body of ["/charge old.md new.md", "/skill charge old.md new.md"]) {
+        const ctx = commandCtx(body);
+        await runTestInlineActions({ ctx, overrides: { skillCommands } });
+        expect(ctx.Body).toBe(expected);
+      }
+    },
+  );
 
   it("keeps unauthorized explicit skill references as plain text", async () => {
     const body = "Please use $office_hours to build me a deployment plan";
@@ -700,8 +723,7 @@ describe("handleInlineActions", () => {
     const { result, routing, onBlockReply } = await routeSender(ctx, false);
     expect(result.kind).toBe("continue");
     expect(routing.cleanedBody).toBe(agentText);
-    expect(onBlockReply).not.toHaveBeenCalled();
-    expect(handleCommandsMock).not.toHaveBeenCalled();
+    expectNoCalls(onBlockReply, handleCommandsMock);
   });
   it.each([
     {
@@ -956,8 +978,7 @@ describe("sender command dispatch ownership", () => {
         expect(result.kind).toBe("continue");
         expect(sessionCtx.agentText).toBe(commandText);
         expect(dispatched).toEqual([]);
-        expect(onBlockReply).not.toHaveBeenCalled();
-        expect(buildStatusReplyMock).not.toHaveBeenCalled();
+        expectNoCalls(onBlockReply, buildStatusReplyMock);
       } else if (shape === "skill") {
         const expected = expandedOfficeHoursRequest(commandText);
         expect(result.kind).toBe("continue");

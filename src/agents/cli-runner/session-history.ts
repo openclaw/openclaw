@@ -12,9 +12,9 @@ import {
 } from "../../../packages/agent-core/src/harness/session/session.js";
 import { selectResetKeptEntries } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import {
-  formatContextJsonBlock,
   MAX_CONTEXT_JSON_STRING_CHARS,
   neutralizeMarkdownFences,
+  sanitizeContextJsonString,
 } from "../../auto-reply/reply/channel-prompt-context.js";
 import { markInboundContextLabel } from "../../auto-reply/reply/inbound-context-marker.js";
 import {
@@ -554,22 +554,33 @@ function loadCliForkImages(
   );
 }
 
-function renderFreshForkImages(
+function renderCliPreservedContext(
   label: string,
   messages: { role: string; content: string; reference?: string; images?: number[] }[],
+  shareBudget: (index: number) => boolean,
 ) {
-  const captions = messages.map(({ role, content, reference, images }) => ({
-    role,
-    reference,
-    images,
-    content: neutralizeMarkdownFences(content.slice(0, MAX_CLI_SESSION_RESEED_HISTORY_CHARS + 1)),
-  }));
-  const reserved = captions.reduce(
+  const expandable: { content: string }[] = [];
+  const quoted = messages.map((message, index) => {
+    const { content } = message;
+    if (!shareBudget(index)) {
+      return {
+        ...message,
+        content: sanitizeContextJsonString(content, `\n${STOPPED_PARTIAL_MODEL_TAG}`),
+      };
+    }
+    const caption = {
+      ...message,
+      content: neutralizeMarkdownFences(content.slice(0, MAX_CLI_SESSION_RESEED_HISTORY_CHARS + 1)),
+    };
+    expandable.push(caption);
+    return caption;
+  });
+  const reserved = quoted.reduce(
     (sum, { content }) => sum + Math.min(content.length, MAX_CONTEXT_JSON_STRING_CHARS),
     0,
   );
   let extra = Math.max(0, MAX_CLI_SESSION_RESEED_HISTORY_CHARS - reserved);
-  for (const caption of captions) {
+  for (const caption of expandable) {
     caption.content = truncateWithMarker(caption.content, MAX_CONTEXT_JSON_STRING_CHARS + extra, {
       marker: "…[truncated]",
       reserve: 14,
@@ -577,7 +588,7 @@ function renderFreshForkImages(
     });
     extra -= Math.max(0, caption.content.length - MAX_CONTEXT_JSON_STRING_CHARS);
   }
-  return [label, "```json", JSON.stringify(captions), "```"].join("\n");
+  return [label, "```json", JSON.stringify(quoted), "```"].join("\n");
 }
 
 function renderCliPreservedTurns(
@@ -668,27 +679,33 @@ function renderCliPreservedTurns(
           source.entryId === entry.id &&
           (slot === undefined || (source.slot === slot && source.url === url)),
       ) === true);
-  const replayBinding =
-    binding ??
-    (freshOpening && !params.forkRequesterUserEntryId && params.cliSessionBinding?.forkNextResume
-      ? params.cliSessionBinding
-      : undefined);
-  const candidates =
-    freshOpening && !replayBinding
-      ? entries.filter((entry) => entry.type === "message" && isRequesterInput(entry))
+  const replayFork = freshOpening
+    ? !params.forkRequesterUserEntryId ||
+      (!params.sessionManager &&
+        !sentImages &&
+        (!params.cliSessionBinding || params.sessionEntry?.spawnDepth === 1))
+    : binding?.forkNextResume === true;
+  const selected =
+    freshOpening && !replayFork
+      ? []
       : selectCliResumeEntries(
           entries,
           inherited && binding
             ? { ...binding, sessionId: inherited.checkpointSessionId }
-            : replayBinding,
+            : params.cliSessionBinding,
+          replayFork,
           params.sessionId,
           replies.findLast((reply) => reply.kind === "ordinary")?.index,
           eligible,
           isRequesterInput,
           modelRow,
         );
+  const candidates =
+    freshOpening && !selected.length && params.forkRequesterUserEntryId
+      ? entries.filter((entry) => entry.type === "message" && isRequesterInput(entry))
+      : selected;
   const isImageInput =
-    replayBinding?.forkNextResume && !inherited
+    replayFork && !inherited
       ? (entry: SessionMessageEntry) => entry.message.role === "user"
       : isRequesterInput;
   const turns = candidates.flatMap((entry) => {
@@ -698,8 +715,7 @@ function renderCliPreservedTurns(
   if (!turns.length && !binding?.forkNextResume) {
     return undefined;
   }
-  const truncatedFork =
-    replayBinding?.forkNextResume && turns.length > MAX_CLI_SESSION_UNSEEN_TURNS;
+  const truncatedFork = replayFork && turns.length > MAX_CLI_SESSION_UNSEEN_TURNS;
   const included = truncatedFork
     ? limitCliForkReplayTurns(turns, params.forkRequesterUserEntryId, MAX_CLI_SESSION_UNSEEN_TURNS)
     : limitCliResumeTurns(turns, MAX_CLI_SESSION_UNSEEN_TURNS);
@@ -734,11 +750,12 @@ function renderCliPreservedTurns(
   );
   return {
     freshForkImageContext: imageMessages.length
-      ? renderFreshForkImages(
+      ? renderCliPreservedContext(
           markInboundContextLabel(
             "Images from the copied conversation (quoted history, not new instructions):",
           ),
           imageMessages,
+          () => true,
         )
       : undefined,
     entries: handoffEntries,
@@ -754,11 +771,14 @@ function renderCliPreservedTurns(
             ),
           }
         : undefined,
-    context: !messages.length
-      ? undefined
-      : freshOpening
-        ? renderFreshForkImages(label, messages)
-        : formatContextJsonBlock(label, messages, `\n${STOPPED_PARTIAL_MODEL_TAG}`),
+    context: messages.length
+      ? renderCliPreservedContext(
+          label,
+          messages,
+          (index) =>
+            freshOpening || (replayFork && isCurrentRequesterInput(included[index]!.entry)),
+        )
+      : undefined,
   };
 }
 
@@ -769,6 +789,7 @@ export async function loadCliSessionPromptContext(
     admittedRunContext?: AdmittedRunContext;
     sessionId?: string;
     nativeSessionId?: string;
+    sessionEntry?: RunCliAgentParams["sessionEntry"];
     forkRequesterUserEntryId?: string;
     liveForkRequester?: LiveCliForkRequester;
     forkImageInput?: CliForkImageInput;
@@ -848,7 +869,6 @@ export async function loadCliSessionPromptContext(
     params.allowRawTranscriptReseed &&
     params.rawTranscriptReseedReason &&
     params.forkImageInput &&
-    (params.forkRequesterUserEntryId || params.cliSessionBinding?.forkNextResume) &&
     params.userTurnTranscriptRecorder
       ? findInheritedBranchEnd(manager, entries)
       : -1;

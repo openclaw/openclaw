@@ -502,6 +502,20 @@ async function prepareGatewayServerBootstrapSelected(input: {
     minimalTestGateway || opts.updateCanary
       ? Promise.resolve(undefined)
       : startupTrace.measure("worker-environments.store-import", async () => {
+          try {
+            const { migrateWorkerPlacementExecutionMode } =
+              await import("../commands/doctor-worker-placement-execution-mode.js");
+            const migrated = await migrateWorkerPlacementExecutionMode(process.env, {
+              config: cfgAtStart,
+              refusedOnly: true,
+            });
+            migrated.changes.forEach((change) => log.info(change));
+            migrated.warnings.forEach((warning) => log.warn(warning));
+          } catch (error) {
+            log.warn(
+              `Could not update chats from an older OpenClaw version: ${formatErrorMessage(error)}. Run openclaw doctor --fix.`,
+            );
+          }
           const workerModule = await loadWorkerEnvironmentStartupModule();
           return await workerModule.loadGatewayWorkerEnvironmentStartupState();
         }),
@@ -536,6 +550,14 @@ async function prepareGatewayServerBootstrapSelected(input: {
     startupTrace.measure("cron.store-path", () =>
       resolveCronJobsStorePathFromConfigAsync(cfgAtStart),
     ),
+    // Reads the whole registry in its own worker, so it overlaps the session databases' cold reads.
+    opts.updateCanary
+      ? Promise.resolve()
+      : startupTrace.measure("gateway.subagent-registry", async () => {
+          const { initSubagentRegistry } =
+            await import("../agents/subagents/registry/subagent-registry.js");
+          await initSubagentRegistry();
+        }),
   ] as const;
   await Promise.allSettled(preparations);
   const [
@@ -549,13 +571,6 @@ async function prepareGatewayServerBootstrapSelected(input: {
   } = { current: undefined };
   const resolvePluginGatewayContext = () => pluginGatewayContext.current;
   publishSystemEventStoreConfig(cfgAtStart);
-  if (!opts.updateCanary) {
-    await startupTrace.measure("gateway.subagent-registry", async () => {
-      const { initSubagentRegistry } =
-        await import("../agents/subagents/registry/subagent-registry.js");
-      await initSubagentRegistry();
-    });
-  }
   const pluginBootstrap = await startupTrace.measure("plugins.bootstrap", () =>
     prepareGatewayPluginBootstrap({
       cfgAtStart,

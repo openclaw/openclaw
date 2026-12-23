@@ -126,21 +126,26 @@ struct ChatTranscriptTypographyTests {
         let context = CIContext()
         let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
         let blue = Color(.sRGB, red: 91 / 255, green: 156 / 255, blue: 246 / 255)
-        let samples = [
+        let pills = [
             "[Review](/chat?session=agent%3Amain%3Amain)",
             "[Review](docs/guide.md)",
             "[#42](https://github.com/openclaw/openclaw/pull/42)",
-            "[Review](https://example.org)",
-            "**[Review](https://example.org)**",
+            "[Review a/b](https://github.com/openclaw/openclaw/issues/31)",
             "[@Alex](openclaw-mention:alex)",
+        ]
+        let links = [
+            "[Review](https://example.org)",
+            "**~~[Review](https://example.org)~~**",
+            "[Review](https://github.com/openclaw/openclaw/commit/5413a6a58b65)",
+            "## Read the [Review](https://example.org)",
             "| [Review](https://example.org) |\n| --- |",
         ]
         for (scheme, accent) in [(ColorScheme.light, nil), (.dark, nil), (.light, blue), (.dark, blue)] {
-            let link = OpenClawChatTheme.messageLink(in: scheme, accent: accent)
-            var (red, green, blue, alpha): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
-            #expect(UIColor(link).getRed(&red, green: &green, blue: &blue, alpha: &alpha))
-            let expected = [red, green, blue].map { Int(($0 * 255).rounded()) }
-            for (sample, role) in samples.flatMap({ [($0, ChatMarkdownRenderer.Context.user), ($0, .assistant)] }) {
+            let (link, surface) = try (
+                #require(self.rgb(OpenClawChatTheme.messageLink(in: scheme, accent: accent))),
+                #require(self.rgb(OpenClawChatTheme.resourceSurface(in: scheme, accent: accent))))
+            let roles: [ChatMarkdownRenderer.Context] = [.user, .assistant]
+            for (sample, role) in (pills + links).flatMap({ sample in roles.map { (sample, $0) } }) {
                 let view = ChatMarkdownRenderer(
                     text: sample,
                     context: role,
@@ -166,11 +171,34 @@ struct ChatTranscriptTypographyTests {
                     bounds: bounds,
                     format: .RGBA8,
                     colorSpace: space)
-                let matches = stride(from: 0, to: pixels.count, by: 4).count { offset in
-                    (0..<3).allSatisfy { abs(Int(pixels[offset + $0]) - expected[$0]) <= 3 }
+                func count(_ color: [Int]) -> Int {
+                    stride(from: 0, to: pixels.count, by: 4).count { offset in
+                        (0..<3).allSatisfy { abs(Int(pixels[offset + $0]) - color[$0]) <= 3 }
+                    }
                 }
-                #expect(matches > 60, "\(sample) for \(role) in \(scheme)")
+                #expect(count(link) > 60, "\(sample) for \(role) in \(scheme)")
+                #expect((count(surface) > 1000) == pills.contains(sample), "\(sample) for \(role) in \(scheme)")
             }
+        }
+    }
+
+    private func rgb(_ color: Color) -> [Int]? {
+        var (red, green, blue, alpha): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
+        guard UIColor(color).getRed(&red, green: &green, blue: &blue, alpha: &alpha) else { return nil }
+        return [red, green, blue].map { Int(($0 * 255).rounded()) }
+    }
+
+    @Test func `links are never bold, even inside a heading`() throws {
+        let typography = ChatMarkdownRenderer.Typography.response
+        let source = try AttributedString(markdown: "Read **the [guide](https://example.org)**")
+        for level in [nil, 2] {
+            let base = level.map(typography.headingFont) ?? typography.proseFont
+            var fonts = typography.inlineFonts(base: base, headingLevel: level)
+            let styled = ChatMarkdownInlineChips.restyled(source, fonts: &fonts)
+            let link = try #require(styled.runs.first { $0.link != nil })
+            let context = EnvironmentValues().fontResolutionContext
+            #expect(try #require(link.font).resolve(in: context) == base.weight(.regular).resolve(in: context))
+            #expect(link.inlinePresentationIntent?.contains(.stronglyEmphasized) != true)
         }
     }
 
@@ -197,7 +225,7 @@ struct ChatTranscriptTypographyTests {
                 let link = OpenClawChatTheme.messageLink(in: scheme, accent: accent)
                 for surface in [
                     OpenClawChatTheme.userBubbleSurface(in: scheme, accent: accent),
-                    OpenClawChatTheme.resourceSurface(in: scheme, link: link),
+                    OpenClawChatTheme.resourceSurface(in: scheme, accent: accent),
                 ] {
                     let light = [link, surface].map(OpenClawChatTheme.relativeLuminance).sorted()
                     #expect((light[1] + 0.05) / (light[0] + 0.05) >= 4.5)
