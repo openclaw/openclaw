@@ -2328,16 +2328,16 @@ EOF
   );
 
   it("installs Git through Homebrew when the macOS Git stub fails", () => {
-    const result = runSuccessfulInstall(`${strictInstaller}
+    runSuccessfulInstall(`${strictInstaller}
       OS=macos
-      git() { return 1; }
-      install_homebrew() { echo "install_homebrew"; }
-      run_quiet_step() { echo "run_quiet_step:$*"; return 0; }
+      real_git="$(type -P git)"
+      ln -s "$(type -P false)" "$HOME/git"
+      PATH="$HOME/bin:$HOME:$PATH"
+      install_homebrew() { mkdir "$HOME/bin"; }
+      brew() { [[ "$*" == "install git" ]] && ln -s "$real_git" "$HOME/bin/git"; }
       check_git || install_git
+      git --version
     `);
-    expect(result.stdout).toMatch(
-      /install_homebrew\s+run_quiet_step:Installing Git brew install git/,
-    );
   });
 
   it("stops when npm is missing even if Node.js is compatible", () => {
