@@ -1,5 +1,4 @@
 import { performance } from "node:perf_hooks";
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import type { ChatEvent } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
@@ -78,7 +77,6 @@ import { createAgentToolEventDelivery } from "./server-chat-tool-delivery.js";
 import type { ToolEventRecipientRegistry } from "./server-chat-tool-recipients.js";
 import { createChatTranscriptPublication } from "./server-chat-transcript-publication.js";
 import { roundedChatSendTimingMs } from "./server-methods/chat-server-timing.js";
-import { takeSteeredConsultVoiceFinal } from "./server-methods/chat-steered-consult-voice-final.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
 import {
   tryResolveRunLookupAgentId,
@@ -806,26 +804,8 @@ export function createAgentEventHandler({
       broadcastToConnIds(event, payload, opts.targetConnIds, broadcastOpts);
       return;
     }
-    const voiceFinal =
-      state === "final" && "message" in payload
-        ? takeSteeredConsultVoiceFinal(payload.runId, asOptionalRecord(payload.message))
-        : undefined;
-    const voiceConn = voiceFinal ? new Set([voiceFinal.connId]) : undefined;
-    const sendVoiceFinal = (verified?: true) => {
-      if (voiceFinal && voiceConn) {
-        broadcastToConnIds(event, { ...payload, message: voiceFinal.message }, voiceConn, {
-          ...broadcastOpts,
-          ...(verified ? { sessionSubscriptionVerified: true } : {}),
-        });
-      }
-    };
     if (visible) {
-      broadcast(
-        event,
-        payload,
-        voiceConn ? { ...broadcastOpts, excludeConnIds: voiceConn } : broadcastOpts,
-      );
-      sendVoiceFinal();
+      broadcast(event, payload, broadcastOpts);
       if (deliverySessionKeys?.[0]) {
         nodeSendToSession(deliverySessionKeys[0], event, payload, broadcastOpts);
       }
@@ -836,9 +816,6 @@ export function createAgentEventHandler({
       for (const connId of sessionMessageSubscribers.get(deliveryKey)) {
         recipients.add(connId);
       }
-    }
-    if (voiceFinal && recipients.delete(voiceFinal.connId)) {
-      sendVoiceFinal(true);
     }
     if (recipients.size > 0) {
       broadcastToConnIds(event, payload, recipients, {

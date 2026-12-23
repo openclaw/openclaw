@@ -689,13 +689,20 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
           !context.chatRunState.hasAbortMarker(clientRunId)
         ) {
           await persistGatewayUserTurnTranscriptBestEffort();
-          handOffSteeredConsultReply(handle, {
+          admission.sourceRef.adapter.cancelPendingReply = () => {
+            handle.cancel();
+            return true;
+          };
+          await handOffSteeredConsultReply(handle, {
             context,
             session,
             jobSession: captureAgentJobSession({
               ...getRpcSourceIdentity(admission.sourceRef),
               lifecycleGeneration: admission.lifecycleGeneration,
             }),
+            abortSignal: activeRunAbort.controller.signal,
+          }).finally(() => {
+            delete admission.sourceRef.adapter.cancelPendingReply;
           });
           return;
         }

@@ -31,13 +31,13 @@ export function projectLifecycleChatErrorDetail(
 export function projectPublicLifecycleChatError(
   data: NonNullable<Parameters<typeof resolvePublicLifecycleErrorNotice>[0]>,
   terminalError: unknown,
+  audience: "direct" | "speech" = "direct",
 ) {
   const publicNotice = resolvePublicLifecycleErrorNotice(data);
   const errorDetail = projectLifecycleChatErrorDetail(data, publicNotice);
-  const showProviderDetails = isProviderErrorDetailsEnabled(
-    getRuntimeConfigSnapshot() ?? undefined,
-    "direct",
-  );
+  const showProviderDetails =
+    audience === "direct" &&
+    isProviderErrorDetailsEnabled(getRuntimeConfigSnapshot() ?? undefined, "direct");
   if (!showProviderDetails && errorDetail) {
     delete errorDetail.providerErrorMessagePreview;
   }

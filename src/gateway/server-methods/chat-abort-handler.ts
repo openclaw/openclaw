@@ -38,7 +38,7 @@ import {
   waitForChatAbortTerminalPersistence,
 } from "../chat-abort-lifecycle-internal.js";
 import { captureWorkerInferenceForSession, createChatAbortOps } from "../chat-abort-ops.js";
-import { createChatAbortSignalReason } from "../chat-abort.js";
+import { abortChatRunById, createChatAbortSignalReason } from "../chat-abort.js";
 import { formatStopRequest } from "../control-plane-audit.js";
 import {
   resolveRequestedSessionAgentId,
@@ -619,6 +619,19 @@ export async function handleChatAbortRequestWithLifecycle(
     return;
   }
   if (!authorizeRunTarget(getChatRunAbortAuthority(active))) {
+    return;
+  }
+  const cancelPendingReply = active.adapter.cancelPendingReply;
+  if (cancelPendingReply) {
+    const { aborted } = abortChatRunById(ops, {
+      runId,
+      expectedEntry: active,
+      cancel: cancelPendingReply,
+      assertCurrent,
+      stopReason: "rpc",
+      diagnosticReason: params.userInitiated ? "user-stop" : "rpc",
+    });
+    respond(true, { ok: true, aborted, runIds: aborted ? [runId] : [] });
     return;
   }
   const { sessionKey, sessionId, agentId } = getRpcSourceIdentity(active);

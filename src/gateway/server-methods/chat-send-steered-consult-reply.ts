@@ -6,12 +6,12 @@ import type { InputProvenance } from "../../sessions/input-provenance.js";
 import { TALK_CONSULT_VOICE_REPLY_FIELD } from "../../shared/talk-consult-voice-reply.js";
 import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../talk/agent-consult-tool.js";
 import { resolveClientVoiceRunBinding } from "../../talk/client-voice-session.js";
+import { rememberSteeredConsultReply } from "../../talk/steered-consult-speech.js";
 import { captureAgentJobSession, setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
 import { projectPublicLifecycleChatError } from "../server-chat-error-kind.js";
 import { buildAbortedChatSendPayload } from "./chat-abort-authorization.js";
 import { broadcastChatError, broadcastChatFinal, broadcastChatTerminal } from "./chat-broadcast.js";
 import type { PreparedChatSendSession } from "./chat-send-session.js";
-import { rememberSteeredConsultSpokenText } from "./chat-steered-consult-voice-final.js";
 import type { GatewayRequestContext } from "./types.js";
 
 export const STEERED_CONSULT_REPLY_TIMEOUT_MS = 90_000;
@@ -24,7 +24,7 @@ export type SteeredConsultReply =
 
 type Waiter = {
   registeredAt: number;
-  voiceConnId: string | undefined;
+  activeRunSpeaksFinal: boolean;
   settle: (reply: SteeredConsultReply) => void;
 };
 
@@ -49,7 +49,7 @@ export function isRealtimeVoiceConsultProvenance(provenance: InputProvenance | u
 
 export function awaitSteeredConsultReply(
   activeRunId: string,
-  options: { timeoutMs?: number; voiceConnId?: string } = {},
+  options: { timeoutMs?: number; activeRunSpeaksFinal?: boolean } = {},
 ): { reply: Promise<SteeredConsultReply>; cancel: () => void } {
   let watch = watches.get(activeRunId);
   if (!watch) {
@@ -82,7 +82,7 @@ export function awaitSteeredConsultReply(
     let settled = false;
     waiter = {
       registeredAt: ++tick,
-      voiceConnId: options.voiceConnId,
+      activeRunSpeaksFinal: options.activeRunSpeaksFinal === true,
       settle: (result) => {
         if (!settled) {
           settled = true;
@@ -144,7 +144,8 @@ function observe(runId: string, watch: ActiveRunWatch, evt: AgentEventPayload): 
       ? {
           kind: "error",
           errorMessage:
-            projectPublicLifecycleChatError(data, data.error).errorMessage ?? "OpenClaw run failed",
+            projectPublicLifecycleChatError(data, data.error, "speech").errorMessage ??
+            "OpenClaw run failed",
         }
       : { kind: "ended" };
   for (const waiter of watch.waiters) {
@@ -210,10 +211,7 @@ function deliver(
   }
   watch.lastCompleted = text;
   const eligible = watch.waiters.filter((waiter) => waiter.registeredAt < openedAt);
-  const newest = eligible.findLast((waiter) => !(runEnded && waiter.voiceConnId));
-  if (newest?.voiceConnId) {
-    rememberSteeredConsultSpokenText(runId, newest.voiceConnId, text);
-  }
+  const newest = eligible.findLast((waiter) => !(runEnded && waiter.activeRunSpeaksFinal));
   for (const waiter of eligible) {
     waiter.settle(waiter === newest ? { kind: "text", text } : { kind: "ended" });
   }
@@ -221,6 +219,8 @@ function deliver(
 
 export type SteeredConsultReplyHandle = {
   connId: string;
+  activeRunId: string;
+  activeRunSpeaksFinal: boolean;
   reply: Promise<SteeredConsultReply>;
   cancel: () => void;
 };
@@ -238,12 +238,12 @@ export function beginSteeredConsultReply(params: {
   ) {
     return undefined;
   }
+  const activeRunSpeaksFinal = resolveClientVoiceRunBinding(steeredRunId) !== undefined;
   return {
     connId: requesterConnId,
-    ...awaitSteeredConsultReply(
-      steeredRunId,
-      resolveClientVoiceRunBinding(steeredRunId) ? { voiceConnId: requesterConnId } : {},
-    ),
+    activeRunId: steeredRunId,
+    activeRunSpeaksFinal,
+    ...awaitSteeredConsultReply(steeredRunId, { activeRunSpeaksFinal }),
   };
 }
 
@@ -253,8 +253,9 @@ export function handOffSteeredConsultReply(
     context: GatewayRequestContext;
     session: Pick<PreparedChatSendSession, "agentId" | "clientRunId" | "sessionKey">;
     jobSession: ReturnType<typeof captureAgentJobSession>;
+    abortSignal: AbortSignal;
   },
-): void {
+): Promise<void> {
   const runId = params.session.clientRunId;
   setGatewayDedupeEntry({
     dedupe: params.context.dedupe,
@@ -262,21 +263,29 @@ export function handOffSteeredConsultReply(
     session: params.jobSession,
     entry: { ts: Date.now(), ok: true, payload: { runId, status: "accepted" } },
   });
-  void finishSteeredConsultWithReply({ ...params, handle });
+  const cancel = () => handle.cancel();
+  params.abortSignal.addEventListener("abort", cancel, { once: true });
+  return finishSteeredConsultWithReply({ ...params, handle }).finally(() =>
+    params.abortSignal.removeEventListener("abort", cancel),
+  );
 }
 
 async function finishSteeredConsultWithReply(params: {
   context: GatewayRequestContext;
   session: Pick<PreparedChatSendSession, "agentId" | "clientRunId" | "sessionKey">;
   jobSession: ReturnType<typeof captureAgentJobSession>;
+  abortSignal: AbortSignal;
   handle: SteeredConsultReplyHandle;
 }): Promise<void> {
   const { context } = params;
   const { connId } = params.handle;
   const { agentId, clientRunId: runId, sessionKey } = params.session;
   const reply = await params.handle.reply;
-  if (context.chatRunState.hasAbortMarker(runId)) {
+  if (params.abortSignal.aborted || context.chatRunState.hasAbortMarker(runId)) {
     return;
+  }
+  if (reply.kind === "text" && params.handle.activeRunSpeaksFinal) {
+    rememberSteeredConsultReply(runId, params.handle.activeRunId, reply.text);
   }
   const endedAt = Date.now();
   const failed = reply.kind === "error";

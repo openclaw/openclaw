@@ -15,6 +15,10 @@ import type {
   RealtimeVoiceToolResultOptions,
 } from "../../../talk/provider-types.js";
 import { resolveRealtimeVoiceBargeIn } from "../../../talk/realtime-session-policy.js";
+import {
+  acceptSteeredConsultReply,
+  removeSpokenSteeredReplies,
+} from "../../../talk/steered-consult-speech.js";
 import { abortChatRunById } from "../../chat-abort.js";
 import { createTalkRunCancel } from "../realtime-run-control.js";
 import { decodeTalkRelayAudioBase64 } from "../relay-audio-base64.js";
@@ -32,6 +36,7 @@ import {
 import { createRelayAgentRunRegistration } from "./agent-consult.js";
 import { scheduleRelayCancellationDeadline } from "./cancellation-deadline.js";
 import {
+  buildAlreadyDeliveredToolResult,
   submitForcedTalkRealtimeRelayToolResult,
   submitRelayAgentControlProviderResults,
 } from "./forced-consults.js";
@@ -303,13 +308,47 @@ export function acknowledgeTalkRealtimeRelayMark(params: {
   getRelaySession(params.relaySessionId, params.connId).bridge.acknowledgeMark(params.markName);
 }
 
-export function submitTalkRealtimeRelayToolResult(params: {
+type RelayToolResultParams = {
   relaySessionId: string;
   connId: string;
   callId: string;
   result: unknown;
   options?: RealtimeVoiceToolResultOptions;
-}): void | Promise<void> {
+};
+
+export function submitTalkRealtimeRelayToolResult(
+  params: RelayToolResultParams,
+): void | Promise<void> {
+  const session = getAgentRelaySession(params.relaySessionId, params.connId);
+  const runId = session.activeAgentToolCalls.get(params.callId)?.run.runId;
+  if (!runId || params.options?.willContinue === true) {
+    return submitRelayToolResult(params);
+  }
+  const spoken = removeSpokenSteeredReplies(session.id, runId, params.result);
+  const forced = session.harness.forcedConsults.handles().some(({ id }) => id === params.callId);
+  const completion = submitRelayToolResult(
+    spoken?.allSpoken
+      ? {
+          ...params,
+          result: buildAlreadyDeliveredToolResult(),
+          options: forced
+            ? { ...params.options, suppressResponse: true }
+            : { ...params.options, ...suppressedToolResultOptions(session) },
+        }
+      : { ...params, result: spoken?.result ?? params.result },
+  );
+  void Promise.resolve(completion).then(
+    () => {
+      if (session.toolCalls.isAgentCompleted(params.callId)) {
+        acceptSteeredConsultReply(session.id, runId);
+      }
+    },
+    () => {},
+  );
+  return completion;
+}
+
+function submitRelayToolResult(params: RelayToolResultParams): void | Promise<void> {
   const session = getAgentRelaySession(params.relaySessionId, params.connId);
   if (session.toolCalls.isAgentCompleted(params.callId)) {
     return;

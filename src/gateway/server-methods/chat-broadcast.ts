@@ -14,7 +14,6 @@ import { capLiveAssistantText } from "../live-chat-projector.js";
 import { captureNotificationRunFacts } from "../notification-run-facts.js";
 import type { GatewayBroadcastOpts } from "../server-broadcast-types.js";
 import { tryResolveSessionCompatibilityOwnerAgentId } from "../session-request-agent.js";
-import { takeSteeredConsultVoiceFinal } from "./chat-steered-consult-voice-final.js";
 import type { NotificationRunFacts } from "./shared-types.js";
 import type { GatewayRequestContext } from "./types.js";
 
@@ -101,12 +100,7 @@ type ChatBroadcastParams = {
   sessionKey: string;
   agentId?: string;
   notificationRun?: NotificationRunFacts;
-  privateDisplay?: {
-    connId: string;
-    message: Record<string, unknown>;
-    deltaText?: string;
-    projected?: true;
-  };
+  privateDisplay?: { connId: string; message: Record<string, unknown>; deltaText?: string };
 };
 
 function broadcastChatPayload(
@@ -218,9 +212,7 @@ function broadcastChatFrame(
       "chat",
       {
         ...payload,
-        message: privateDisplay.projected
-          ? privateDisplay.message
-          : projectChatDisplayMessage(privateDisplay.message),
+        message: projectChatDisplayMessage(privateDisplay.message),
         ...(params.state === "delta" ? { deltaText: privateDisplay.deltaText ?? "" } : {}),
       },
       privateRecipients,
@@ -274,14 +266,7 @@ export function broadcastChatTerminal(params: ChatTerminalBroadcastParams & Chat
   }
   params.context.chatRunState?.flushPendingText(params.runId);
   markChatAbortTerminalOutcome(params.terminalEntry);
-  const voiceFinal =
-    params.state === "final" && !params.privateDisplay
-      ? takeSteeredConsultVoiceFinal(
-          params.runId,
-          projectTerminalMessage(params.state, params.message),
-        )
-      : undefined;
-  broadcastChatFrame(voiceFinal ? { ...params, privateDisplay: voiceFinal } : params);
+  broadcastChatFrame(params);
   params.context.agentRunSeq.delete(params.runId);
 }
 
