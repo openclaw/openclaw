@@ -5,6 +5,10 @@ import {
   prepareAgentRunTerminalReply,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { ImageContent } from "openclaw/plugin-sdk/llm";
+import {
+  sanitizeAssistantVisibleText,
+  stripInlineDirectiveTagsForDelivery,
+} from "openclaw/plugin-sdk/text-chunking";
 import { projectCodexModelHistory } from "./codex-model-history.js";
 import {
   CodexContextAttachmentError,
@@ -144,7 +148,9 @@ function isTerminalAssistantAnswer(message: AgentMessage) {
     }
   }
   const rawText = (hasExplicitPhase ? finals : unphased).join("");
-  return prepareAgentRunTerminalReply({ rawText }).terminalReply.disposition === "visible";
+  const { text } = prepareAgentRunTerminalReply({ rawText });
+  const visible = stripInlineDirectiveTagsForDelivery(sanitizeAssistantVisibleText(text)).text;
+  return prepareAgentRunTerminalReply({ rawText: visible }).terminalReply.disposition === "visible";
 }
 
 export function omitCompletedCodexToolExchanges(

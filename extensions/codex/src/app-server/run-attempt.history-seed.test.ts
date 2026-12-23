@@ -742,7 +742,7 @@ it("resumes when a finished answer contains both commentary and final text", asy
   const harness = selectedHarness();
   await runTurn(params, harness, "codex-first");
   await appendLargeToolExchange(seed, {
-    answerFields: mixedAnswer("TOOL_HEAVY_ANSWER"),
+    answerFields: mixedAnswer("[[reply_to_current]] TOOL_HEAVY_ANSWER"),
   });
   params.contextTokenBudget = 32_000;
   const delivered = JSON.stringify(selectedItems(await runTurn(params, harness, "codex-resume")));
@@ -760,6 +760,7 @@ it.each([
   ],
   ["commentary followed by a silent final answer", { answerFields: mixedAnswer("NO_REPLY") }],
   ["a silent reply split across final blocks", { answerFields: mixedAnswer("NO_RE", "PLY") }],
+  ["a split reply target", { answerFields: mixedAnswer("[[reply_", "to:123]]") }],
   ["a tagged silent final", { answerFields: mixedAnswer("<final>NO_REPLY</final>") }],
   ["a split tagged silent final", { answerFields: mixedAnswer("<final>NO_", "REPLY</final>") }],
   ["silence after reasoning", { answerFields: mixedAnswer("<think>checking</think>NO_REPLY") }],
@@ -900,6 +901,7 @@ it("omits tool details only from exchanges that completed with a visible answer"
       ],
     },
     { isError: true, details: { openclawSyntheticMissingToolResult: true } },
+    { openclawUnsettledToolResult: true },
     { __openclaw: { toolOutput: { outcome: "unknown" } } },
     { details: { status: "interrupted", reason: "sessions_yield" } },
     { details: { status: "inProgress" } },
@@ -916,6 +918,12 @@ it("omits tool details only from exchanges that completed with a visible answer"
     ).toBeUndefined();
   }
   for (const rows of [
+    ...[
+      "[[reply_to_current]]",
+      "[[audio_as_voice]]",
+      "[[reply_to_current]] NO_REPLY",
+      "<think>working</think>",
+    ].map((text) => [question, call("a", 2), result("a", 3), assistantMessage(text, 9)]),
     [question, answer],
     [question, call("a", 2), call("a", 3), result("a", 4), result("a", 5), answer],
     [question, call("a", 2), userMessage("STEER", 3), result("a", 4), answer],

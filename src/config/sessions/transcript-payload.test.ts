@@ -21,6 +21,7 @@ import {
 } from "./session-accessor.sqlite-projection-read.js";
 import {
   projectModelContextEventSql,
+  projectModelContextJson,
   projectModelContextNavigationSql,
   projectResetBoundaryNavigationSql,
 } from "./session-model-context-projection.js";
@@ -446,6 +447,38 @@ describe("transcript payload storage boundary", () => {
         inputs.map((input) => [Buffer.byteLength(input), Buffer.byteLength(plain)]),
       );
       expect(measured).toBe(5);
+    } finally {
+      database.close();
+    }
+  });
+
+  it("keeps only the unsettled fact when projecting tool receipts", () => {
+    const database = openNodeSqliteDatabase(":memory:");
+    try {
+      const db = getNodeSqliteKysely<PayloadDatabase>(database);
+      for (const status of ["running", "approval-pending", "failed", "completed"]) {
+        const message = {
+          role: "toolResult",
+          toolCallId: "exec",
+          content: [{ type: "text", text: "receipt" }],
+          isError: status === "failed",
+        };
+        const raw = JSON.stringify({
+          type: "message",
+          message: { ...message, details: { status, sessionId: "private" } },
+        });
+        const projected = executeSqliteQueryTakeFirstSync(
+          database,
+          db.selectNoFrom(
+            projectModelContextEventSql(database, sql.val(raw), sql.lit(0)).as("event"),
+          ),
+        );
+        const expected = ["running", "approval-pending"].includes(status)
+          ? { ...message, openclawUnsettledToolResult: true }
+          : message;
+        expect(JSON.parse(projected!.event).message).toEqual(expected);
+        expect(JSON.parse(projectModelContextJson(raw, false)).message).toEqual(expected);
+      }
     } finally {
       database.close();
     }

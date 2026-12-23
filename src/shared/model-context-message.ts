@@ -9,6 +9,14 @@ import {
 
 export const MODEL_CONTEXT_PRIVATE_METADATA_KEYS = ["upstreamUserText"] as const;
 
+export const SETTLED_TOOL_RESULT_STATUSES: readonly string[] = [
+  "completed",
+  "success",
+  "ok",
+  "failed",
+  "error",
+];
+
 const stripDetails = memoizeFrozenPlainDataProjection((record: Record<string, unknown>) => {
   const details = asOptionalRecord(record.details);
   if (
@@ -24,6 +32,14 @@ const stripDetails = memoizeFrozenPlainDataProjection((record: Record<string, un
     sanitized.details = owned ? Object.freeze(marker) : marker;
   } else {
     delete sanitized.details;
+  }
+  const status = details?.status;
+  if (
+    details?.reason === "missing_tool_result" ||
+    (status != null &&
+      (typeof status !== "string" || !SETTLED_TOOL_RESULT_STATUSES.includes(status)))
+  ) {
+    sanitized.openclawUnsettledToolResult = true;
   }
   if (owned) {
     markOwnedTranscriptPayload(Object.freeze(sanitized));

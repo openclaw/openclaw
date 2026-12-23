@@ -12,13 +12,13 @@ export function isSettledToolResult(message: Extract<AgentMessage, { role: "tool
   const details = asOptionalRecord(message.details);
   const metadata = asOptionalRecord(Reflect.get(message, "__openclaw"));
   if (
+    Reflect.get(message, "openclawUnsettledToolResult") === true ||
     details?.openclawSyntheticMissingToolResult === true ||
     details?.reason === "missing_tool_result" ||
     asOptionalRecord(metadata?.toolOutput)?.outcome === "unknown"
   ) {
     return false;
   }
-  // Bounded history removes details. Older Codex placeholders still carry the native diagnostic.
   if (
     message.isError &&
     message.content.some(
@@ -27,7 +27,6 @@ export function isSettledToolResult(message: Extract<AgentMessage, { role: "tool
   ) {
     return false;
   }
-  // Plain results have no status. A process handle or other interim receipt is not a final result.
   const status = details?.status;
   return (
     status === undefined ||

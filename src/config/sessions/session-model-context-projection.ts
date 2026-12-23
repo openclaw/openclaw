@@ -21,7 +21,10 @@ import { getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { supportsNodeSqliteJsonb } from "../../infra/node-sqlite.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
-import { MODEL_CONTEXT_PRIVATE_METADATA_KEYS } from "../../shared/model-context-message.js";
+import {
+  MODEL_CONTEXT_PRIVATE_METADATA_KEYS,
+  SETTLED_TOOL_RESULT_STATUSES,
+} from "../../shared/model-context-message.js";
 import { projectSessionModelContextEntry } from "./session-model-context-entry.js";
 import {
   MODEL_CONTEXT_NAVIGATION_KEYS,
@@ -101,8 +104,13 @@ export function projectModelContextEventSql(
     event,
     paths.map((path) => sql.val(path)),
   );
-  const modelEvent = /* kysely-allow-raw: tool result details are not model input; other details can be runtime context. */ sql<string>`CASE WHEN ${role} = 'toolResult'
-    THEN ${jsonRemovePaths(db, projected, [sql.lit("$.message.details")])} ELSE ${projected} END`;
+  const modelEvent = /* kysely-allow-raw: Project a bounded receipt flag and decode compressed tool events only once. */ sql<string>`CASE WHEN ${role} = 'toolResult' THEN (
+    SELECT json_remove(CASE WHEN json_extract(receipt, '$.message.details.status') NOT IN (${sql.join(SETTLED_TOOL_RESULT_STATUSES)})
+      OR json_extract(receipt, '$.message.details.reason') = 'missing_tool_result'
+      THEN json_set(receipt, '$.message.openclawUnsettledToolResult', json('true'))
+      ELSE receipt END, '$.message.details')
+    FROM (SELECT ${projected} AS receipt LIMIT 1)
+  ) ELSE ${projected} END`;
   const boundedEvent = toolResultOmission
     ? /* kysely-allow-raw: omit only selected result bodies before hydration; durable rows remain unchanged. */ sql<string>`CASE WHEN ${toolResultOmission} IS NOT NULL AND ${role} = 'toolResult'
       THEN ${jsonSetPath(
@@ -370,7 +378,10 @@ function postgresModelEventSql(event: Expression<unknown>, role: Expression<unkn
     projected = /* kysely-allow-raw: Closed private metadata paths retain the existing model projection. */ sql`(${projected}::jsonb #- ${sql.lit(`{message,__openclaw,${key}}`)}::text[])`;
   }
   return /* kysely-allow-raw: Keep the model payload binary until byte accounting or hydration. */ sql`CASE WHEN ${role} = 'toolResult'
-    THEN ${projected} #- '{message,details}' ELSE ${projected} END`;
+    THEN (CASE WHEN ${projected} #>> '{message,details,status}' NOT IN (${sql.join(SETTLED_TOOL_RESULT_STATUSES)})
+      OR ${projected} #>> '{message,details,reason}' = 'missing_tool_result'
+      THEN jsonb_set(${projected}, '{message,openclawUnsettledToolResult}', 'true'::jsonb)
+      ELSE ${projected} END) #- '{message,details}' ELSE ${projected} END`;
 }
 
 function postgresNavigationObjectSql(event: Expression<unknown>, keys: readonly string[]) {
