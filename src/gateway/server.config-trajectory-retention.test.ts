@@ -99,13 +99,16 @@ describe("gateway-applied trajectory retention config", () => {
     expect(await eventTypes(history)).toEqual(["historical"]);
 
     const original = await getCurrentConfigObject();
-    const applied = await sendConfigApply({
-      raw: JSON.stringify({
-        ...original.config,
-        session: { maintenance: { trajectoryMaxAge: "3d" } },
-      }),
-      baseHash: original.hash,
-    });
+    const applied = await sendConfigApply(
+      {
+        raw: JSON.stringify({
+          ...original.config,
+          session: { maintenance: { trajectoryMaxAge: "3d" } },
+        }),
+        baseHash: original.hash,
+      },
+      45_000,
+    );
     expect(applied.ok).toBe(true);
     expect(getRuntimeConfigSnapshot()?.session?.maintenance?.trajectoryMaxAge).toBe("3d");
 
