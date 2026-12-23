@@ -38,7 +38,10 @@ import {
 import { resolveManagedPluginInstallRequest } from "./install-source-plan.js";
 import { PLUGIN_INSTALL_ERROR_CODE } from "./install-types.js";
 import { hashStableJson } from "./installed-plugin-index-hash.js";
-import { readPersistedInstalledPluginIndexInstallRecordsAsync } from "./installed-plugin-index-records.js";
+import {
+  loadInstalledPluginIndexInstallRecords,
+  readPersistedInstalledPluginIndexInstallRecordsAsync,
+} from "./installed-plugin-index-records.js";
 import { createInstalledPluginOwnershipResolver } from "./installed-plugin-package-ownership.js";
 import {
   capturePluginRuntimeApplications,
@@ -63,6 +66,7 @@ import { withPluginLifecycleLeaseAsync } from "./plugin-lifecycle-lease.js";
 import { refreshPluginRegistryAfterConfigMutation } from "./registry-refresh.js";
 import { applySlotSelectionForPlugin } from "./slot-selection.js";
 import { setPluginEnabledInConfig } from "./toggle-config.js";
+import { resolveRecordedClawHubPackage } from "./update-template-lifecycle.js";
 
 type ManagedPluginMutationOptions = {
   env?: NodeJS.ProcessEnv;
@@ -132,17 +136,26 @@ export async function installManagedPlugin(
     throw new ManagedPluginLifecycleError(formatErrorMessage(error), { cause: error });
   }
   const env = params.env ?? process.env;
-  const clawhubUrl = resolveClawHubBaseUrl(undefined, env);
   const { installManagedPluginSource } = await import("./management-install.js");
   return await withManagedPluginMutation(params, async (beforePersistentApply, prepareEffect) => {
     const performInstall = async () => {
+      const input = params.request;
+      let recordedUrl: string | undefined;
+      if (input.source === "clawhub" && input.mode === "update" && input.expectedPluginId) {
+        const records = await loadInstalledPluginIndexInstallRecords({ env });
+        const installed = records[input.expectedPluginId];
+        if (installed && resolveRecordedClawHubPackage(installed) === input.packageName.trim()) {
+          recordedUrl = installed.clawhubUrl;
+        }
+      }
+      const clawhubUrl = resolveClawHubBaseUrl(recordedUrl, env);
       const useHostedCatalog =
-        params.request.source === "official" ||
-        (params.request.source === "clawhub" && isDefaultClawHubBaseUrl(clawhubUrl));
+        input.source === "official" ||
+        (input.source === "clawhub" && isDefaultClawHubBaseUrl(clawhubUrl));
       const officialCatalog = useHostedCatalog ? await loadOfficialCatalog() : { entries: [] };
       const warnings: string[] = [];
       const request = resolveManagedPluginInstallRequest(
-        params.request,
+        input,
         officialCatalog.entries,
         clawhubUrl,
       );

@@ -266,6 +266,34 @@ it.each([
 );
 
 it.each([
+  ["matching update", "update", "demo", mirrorUrl, mirrorUrl],
+  ["older record without a URL", "update", "demo", undefined, publicUrl],
+  ["different package", "update", "other", mirrorUrl, publicUrl],
+  ["ordinary install", "install", "demo", mirrorUrl, publicUrl],
+] as const)(
+  "selects the managed ClawHub registry for %s",
+  async (_, mode, name, saved, expected) => {
+    mocks.installRecords.mockResolvedValue({
+      runtime: { source: "clawhub", spec: `clawhub:${name}@1.0.0`, clawhubUrl: saved },
+    });
+    mockInstalledPlugin("runtime", "demo", expected);
+    await installPlugin(
+      { ...reviewedClawHub("demo"), mode, expectedPluginId: "runtime", version: "1.0.1" },
+      { env: explicitPublicEnv },
+    );
+    expectCall(mocks.clawhubInstall, {
+      baseUrl: expected,
+      spec: "clawhub:demo@1.0.1",
+      expectedPluginId: "runtime",
+      mode,
+    });
+    if (expected === mirrorUrl) {
+      expect(mocks.officialCatalog).not.toHaveBeenCalled();
+    }
+  },
+);
+
+it.each([
   ["primary URL before alias", ` ${mirrorUrl}/ `, publicUrl, "beta", false],
   ["legacy alias", undefined, mirrorUrl, "extended-stable", false],
   ["blank primary with constraints", " ", mirrorUrl, "beta", true],
