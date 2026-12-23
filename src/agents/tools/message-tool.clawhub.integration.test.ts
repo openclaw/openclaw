@@ -398,6 +398,13 @@ it("matches an official skill to its exact linked publisher instead of its displ
   );
   expect(registry.skills).not.toHaveBeenCalled();
   expectNotice(result, "Calendar: Available to install.");
+  registry.skillStatus.mockReturnValue({
+    skills: [{ clawhub: { ...link, ownerHandle: "verified" } }],
+  });
+  const installed = await search({ query: "calendar", kind: "skill" }, undefined, "/workspace");
+  expect(installed.recommendations).toMatchObject([{ installed: true, id: "@verified/calendar" }]);
+  expect(installed.reply?.text).toContain("@verified/calendar is already installed");
+  expect(installed.reply?.text).not.toContain("Install from the Control UI");
 });
 it("preserves a media caption alongside intentional recommendation cards", async () => {
   const caption = "Screenshot evidence for the recommended capability.";

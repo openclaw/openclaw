@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { prepareResolvedToolCall } from "../../../packages/agent-core/src/agent-loop-tool-execution.js";
 import { GatewayClientRequestError } from "../../../packages/gateway-client/src/request-error.js";
 import * as catalog from "../../plugins/management-catalog.js";
+import { installableEntry } from "../../plugins/official-external-plugin-catalog.test-support.js";
 import * as refreshes from "../plugin-runtime-refresh.js";
 import { callAgentToolGatewayRequest } from "./in-process-gateway.js";
 import { createPluginsTool } from "./plugins-tool.js";
@@ -79,12 +80,15 @@ it.each([
 );
 
 it.each([
-  ["diffs", "@openclaw/diffs"],
-  ["hosted-only", "@maker/hosted"],
-])("resolves saved official ID %s without an install", async (pluginId, name) => {
-  const read = vi
-    .spyOn(catalog, "loadOfficialCatalog")
-    .mockResolvedValue({ entries: [{ id: "hosted-only", name: "@maker/hosted" }] });
+  ["diffs", "npm", "@openclaw/diffs"],
+  ["openclaw-weixin", "npm", "@tencent-weixin/openclaw-weixin@2.4.8"],
+  ["hosted-only", "clawhub", "clawhub:@maker/hosted@1.2.3"],
+])("resolves saved official ID %s without an install", async (pluginId, source, spec) => {
+  const read = vi.spyOn(catalog, "loadOfficialCatalog").mockResolvedValue({
+    entries: [
+      { ...installableEntry("hosted-only", { package: "@maker/hosted" }), name: "@maker/hosted" },
+    ],
+  });
   try {
     const tool = createPluginsTool();
     const args = { action: "install", source: "official", pluginId };
@@ -96,9 +100,13 @@ it.each([
     });
     expect(prepared.kind).toBe("prepared");
     if (prepared.kind === "prepared") {
-      await expect(tool.execute("saved", prepared.args)).rejects.toThrow(
-        `Only the user can install ${name}`,
-      );
+      const failed = tool.execute("saved", prepared.args);
+      await expect(failed).rejects.toThrow(`Only the user can install ${spec}`);
+      await expect(failed).rejects.toThrow(`official catalog ID ${pluginId} (${source})`);
+      await expect(failed).rejects.not.toThrow("message(action=");
+      if (pluginId === "openclaw-weixin") {
+        await expect(failed).rejects.toThrow("integrity");
+      }
     }
     expect(callGateway).not.toHaveBeenCalled();
   } finally {

@@ -11,6 +11,7 @@ import {
   loadFreshManagedPluginMetadata,
   type listManagedPlugins,
 } from "../../plugins/management-service.js";
+import { resolveOfficialInstallSources } from "../../plugins/official-external-install-trust.js";
 import { getOfficialExternalPluginCatalogEntry } from "../../plugins/official-external-plugin-catalog.js";
 import { formatSelectedEntry } from "../../plugins/reload-entry-guidance.js";
 import { resolveReplyRunForCurrentSessionId } from "../../sessions/session-controller.identity.js";
@@ -220,12 +221,18 @@ export function createPluginsTool(options?: {
             const entry =
               resolveOfficialEntryById(catalog.entries, id) ??
               getOfficialExternalPluginCatalogEntry(id);
-            if (!entry?.name) {
+            const selected = entry && resolveOfficialInstallSources(entry)[0];
+            if (!selected) {
               throw new ToolInputError(
                 `Only the user can install official plugin ${id}. Find that catalog ID on the Plugins page and review the source before installing. Do not guess a package name.`,
               );
             }
-            return refuseInstall(entry.name);
+            throw new ToolInputError(
+              `Only the user can install ${selected.spec} via official catalog ID ${id} (${selected.source}). ` +
+                `Ask them to review that official entry on the Control UI Plugins page and install it there. ` +
+                (selected.expectedIntegrity ? "The catalog requires an integrity check. " : "") +
+                "Do not substitute a package card or a direct install command. If the source or release differs, stop for fresh review.",
+            );
           }
           method = "plugins.search";
           request = { query: required("query"), limit: 10 };

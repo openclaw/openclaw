@@ -325,7 +325,12 @@ export async function resolveClawHubRecommendations(
     return { cards: [], text, notice: text };
   }
   if (cards[0]?.kind === "skill") {
-    notice = linkClawHubRecommendations(cards, params, notice);
+    const installed = cards
+      .filter((card) => card.installed)
+      .map((card) => `${card.id} is already installed for ${params.agentId}.`);
+    const available = cards.filter((card) => !card.installed);
+    const summary = [notice, ...installed].filter(Boolean).join("\n");
+    notice = available.length ? linkClawHubRecommendations(available, params, summary) : summary;
   }
   return {
     cards,
