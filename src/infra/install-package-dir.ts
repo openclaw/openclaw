@@ -10,7 +10,12 @@ import { resolvePathViaExistingAncestorSync } from "./boundary-path.js";
 import { hasErrnoCode } from "./errno.js";
 import { isRemovalIoError, removePathWithinRoot } from "./fs-safe-remove.js";
 import { FsSafeError, pathExists } from "./fs-safe.js";
-import { readGitMetadataDirectories, readGitMetadataFile } from "./git-root.js";
+import {
+  readGitMetadataDirectories,
+  readGitMetadataFile,
+  readGitMetadataPrefix,
+  readGitObjectStorageDependencies,
+} from "./git-root.js";
 import { resolveInstallWorkTimeoutMs } from "./install-mode-options.js";
 import { sanitizeManifestForNpmInstall } from "./install-package-manifest.js";
 import { withInstallActivity, type InstallActivityObserver } from "./install-progress.js";
@@ -123,12 +128,22 @@ function gitSourceOverlapsTarget(origin: string | Buffer, targetDir: string): bo
   if (inside(source)) {
     return true;
   }
-  // Keep the intermediate links collected for ordinary worktrees. A direct
-  // gitfile or a pointer with non-UTF-8 contents needs the byte-aware lookup.
+  // A shared clone can depend on objects under the target even when its
+  // checkout and Git directory are both elsewhere.
+  const inTarget = (entry: string) => isPathInside(targetDir, entry);
+  const usesTargetObjects = (dir: string) =>
+    readGitObjectStorageDependencies(dir, () => {}).paths.some(inTarget);
   if (typeof origin === "string") {
+    // A bundle is the entire input. Never read its pack data as a gitfile.
+    if (
+      fsSync.statSync(origin).isFile() &&
+      /^# v[23] git bundle\n/.test(readGitMetadataPrefix(origin, 16))
+    ) {
+      return false;
+    }
     const metadata = readGitMetadataDirectories(origin);
-    if (metadata?.paths.some((entry) => isPathInside(targetDir, entry))) {
-      return true;
+    if (metadata) {
+      return metadata.paths.some(inTarget) || usesTargetObjects(metadata.commonDir);
     }
   }
   // Git accepts a worktree, a bare directory, or the gitfile itself.
@@ -138,11 +153,20 @@ function gitSourceOverlapsTarget(origin: string | Buffer, targetDir: string): bo
     return true;
   }
   const gitDir = fsSync.statSync(native(entry)).isFile() ? pointer(entry, "gitdir: ") : entry;
+  if (inside(gitDir)) {
+    return true;
+  }
   const common = `${gitDir}${path.sep}commondir`;
-  return (
-    inside(gitDir) ||
-    (fsSync.existsSync(native(common)) && (inside(common) || inside(pointer(common, ""))))
-  );
+  const hasCommon = fsSync.existsSync(native(common));
+  const commonDir = hasCommon ? pointer(common, "") : gitDir;
+  if (hasCommon && (inside(common) || inside(commonDir))) {
+    return true;
+  }
+  const physical = real(commonDir);
+  const text = native(physical).toString();
+  return project(text) === physical
+    ? usesTargetObjects(text)
+    : inside(`${physical}${path.sep}objects`);
 }
 
 // A source nested inside the target would be deleted with the backup after publish.

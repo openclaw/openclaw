@@ -166,6 +166,8 @@ describe("installSkillFromSource", () => {
           "symlink before ..",
           "insteadOf",
           "repository suffix",
+          "regular file before suffix",
+          "implicit bundle",
           ...(process.platform === "linux" ? ["non-UTF-8 alias", "non-UTF-8 suffix"] : []),
         ]),
   ])("preserves a %s Git checkout that a forced install would replace", async (kind) => {
@@ -198,6 +200,13 @@ describe("installSkillFromSource", () => {
       const alias = Buffer.concat([Buffer.from(sourceDir), Buffer.from([0xff])]);
       await fs.symlink(repo, alias);
       input = `${pathToFileURL(sourceDir).href}%FF`;
+    } else if (kind === "implicit bundle") {
+      await runGitOk(repo, ["bundle", "create", "release.bundle", "--all"]);
+      input = "./skills/demo/release";
+    } else if (kind === "regular file before suffix") {
+      await fs.writeFile(sourceDir, "ordinary text");
+      await fs.symlink(repo, `${sourceDir}.git`);
+      input = "../source";
     } else if (kind === "repository suffix") {
       await fs.symlink(repo, `${sourceDir}.git`);
       input = pathToFileURL(sourceDir).href;
@@ -219,6 +228,9 @@ describe("installSkillFromSource", () => {
         install({ spec, force: true, slug: nested ? "demo" : undefined }),
       ),
     ).rejects.toThrow("overlaps the install directory");
+    if (kind === "implicit bundle") {
+      await runGitOk(repo, ["bundle", "verify", "release.bundle"]);
+    }
     expect(await runGitOk(repo, ["rev-parse", "HEAD"])).toBe(commit);
     expect(await fs.readFile(path.join(repo, "SKILL.md"), "utf8")).toContain("local edits");
     expect(await fs.readFile(path.join(repo, "notes.txt"), "utf8")).toBe("untracked");
@@ -266,6 +278,32 @@ describe("installSkillFromSource", () => {
       expect(await fs.readFile(path.join(target, "SKILL.md"), "utf8")).toContain("name: existing");
     },
   );
+
+  it("keeps the object store used by an external shared clone", async () => {
+    const target = path.join(workspaceDir, "skills", "demo");
+    await initGitSkillRepo(target, "demo");
+    await runGitOk(root, ["clone", "--shared", target, sourceDir]);
+    const head = await runGitOk(sourceDir, ["rev-parse", "HEAD"]);
+    await expect(
+      install({ spec: `git:${pathToFileURL(sourceDir).href}`, force: true }),
+    ).rejects.toThrow("overlaps the install directory");
+    expect(await runGitOk(sourceDir, ["cat-file", "-t", head])).toBe("commit");
+    expect(await runGitOk(target, ["rev-parse", "HEAD"])).toBe(head);
+  });
+
+  it.each(["demo.bundle", "demo"])("installs an external Git bundle via %s", async (input) => {
+    await initGitSkillRepo(sourceDir, "demo");
+    const bundle = path.join(root, "demo.bundle");
+    await runGitOk(sourceDir, ["bundle", "create", bundle, "--all"]);
+    const target = path.join(workspaceDir, "skills", "demo");
+    await writeSkill(target, { name: "existing" });
+    const result = await withUserPathBaseDirectory(root, () =>
+      install({ spec: `git:./${input}`, force: true }),
+    );
+    expect(result.targetDir).toBe(target);
+    expect(await fs.readFile(path.join(target, "SKILL.md"), "utf8")).toContain("name: demo");
+    await runGitOk(sourceDir, ["bundle", "verify", bundle]);
+  });
 
   it("installs a Git export when the checkout contains the workspace skills directory", async () => {
     await initGitSkillRepo(workspaceDir, "demo");

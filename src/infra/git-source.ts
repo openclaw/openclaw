@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { safeStatSync } from "@openclaw/fs-safe/path";
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
@@ -7,18 +8,31 @@ import { runCommandWithTimeout } from "../process/exec.js";
 import { resolveInstallWorkTimeoutMs } from "./install-mode-options.js";
 import { withInstallWorkspace } from "./install-source-utils.js";
 
-// Git's local transport tries <path>/.git and <path> before <path>.git.
-// Ask Git to validate the exact repository only when both names exist.
+// A local clone tries repositories before bundles. Consult Git when more
+// than one name could match, without normalizing symlink/.. components.
 async function selectLocalGitCheckout(
   origin: string | Buffer,
   isGitDir: (candidate: string) => Promise<boolean>,
 ): Promise<string | Buffer> {
-  const base =
-    typeof origin === "string"
-      ? origin.replace(process.platform === "win32" ? /[\\/]+$/ : /\/+$/, "")
-      : Buffer.from(origin.toString("latin1").replace(/\/+$/, ""), "latin1");
-  const sibling =
-    typeof base === "string" ? `${base}.git` : Buffer.concat([base, Buffer.from(".git")]);
+  const exact = async (name: string) => (await isGitDir(`${name}/.git`)) || (await isGitDir(name));
+  if (typeof origin === "string") {
+    const base = origin.replace(process.platform === "win32" ? /[\\/]+$/ : /\/+$/, "");
+    const sibling = `${base}.git`;
+    const bundle = `${base}.bundle`;
+    const hasSibling = fs.existsSync(sibling);
+    const hasBundle = safeStatSync(bundle)?.isFile();
+    if (!base || (!hasSibling && !hasBundle) || (await exact(base))) {
+      return origin;
+    }
+    if (hasSibling && (await exact(sibling))) {
+      return sibling;
+    }
+    return hasBundle ? bundle : origin;
+  }
+
+  // Byte paths come from file:// transport, which cannot clone a bundle.
+  const base = Buffer.from(origin.toString("latin1").replace(/\/+$/, ""), "latin1");
+  const sibling = Buffer.concat([base, Buffer.from(".git")]);
   if (!base.length || !fs.existsSync(sibling)) {
     return origin;
   }
@@ -27,11 +41,7 @@ async function selectLocalGitCheckout(
     return sibling;
   }
   if (stat.isFile()) {
-    return origin; // Git accepted a gitfile directly.
-  }
-  const exact = async (name: string) => (await isGitDir(`${name}/.git`)) || (await isGitDir(name));
-  if (typeof base === "string") {
-    return (await exact(base)) ? origin : sibling;
+    return origin; // Git accepted the gitfile directly.
   }
   // Node argv cannot carry arbitrary POSIX bytes. A temporary directory
   // alias lets Git inspect the real repository without recoding its name.
