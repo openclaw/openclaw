@@ -120,10 +120,17 @@ export function createAcpReplyProjector(params: {
     const preceding = projectedSource.slice(0, start);
     const separator = preceding.slice(preceding.trimEnd().length);
     const separatorStart = start - separator.length;
-    const crossesTool = toolBoundaries.some(
-      (boundary) => boundary >= separatorStart && boundary <= start,
-    );
+    while ((toolBoundaries[0] ?? separatorStart) < separatorStart) {
+      toolBoundaries.shift();
+    }
+    const crossesTool = (toolBoundaries[0] ?? Infinity) <= start;
     return { content, start, ...(crossesTool ? {} : { separator }) };
+  };
+
+  const markTranscriptToolBoundary = () => {
+    if (isLive && toolBoundaries.at(-1) !== projectedSource.length) {
+      toolBoundaries.push(projectedSource.length);
+    }
   };
 
   const drainChunker = () => {
@@ -222,7 +229,10 @@ export function createAcpReplyProjector(params: {
       return;
     }
     const isTerminal = resolveAcpToolTerminalOutcome(event.status) !== undefined;
-    pendingHiddenBoundary = pendingHiddenBoundary || event.tag === "tool_call" || isTerminal;
+    if (event.tag === "tool_call" || isTerminal) {
+      pendingHiddenBoundary = true;
+      markTranscriptToolBoundary();
+    }
   };
 
   const emitToolSummary = async (event: Extract<AcpRuntimeEvent, { type: "tool_call" }>) => {
@@ -277,6 +287,7 @@ export function createAcpReplyProjector(params: {
       ...(toolCallId ? { toolCallId } : {}),
       allowEdit: Boolean(toolCallId && event.tag === "tool_call_update"),
     };
+    markTranscriptToolBoundary();
     await deliverTool(toolSummary, deliveryMeta);
     if (!isLive) {
       markHiddenToolBoundary(event);
@@ -368,7 +379,6 @@ export function createAcpReplyProjector(params: {
     }
 
     if (event.type === "tool_call") {
-      toolBoundaries.push(projectedSource.length);
       if (!isAcpTagVisible(settings, event.tag)) {
         markHiddenToolBoundary(event);
         return;

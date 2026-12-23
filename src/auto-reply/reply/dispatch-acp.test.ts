@@ -1608,6 +1608,15 @@ describe("tryDispatchAcpReplyCore", () => {
       events: ["Working", { toolCallId: "call-1" }, "already. ", "Done."],
       expected: "Working already. Done.",
     },
+    {
+      name: "a hidden tool progress update",
+      events: [
+        "First paragraph.\n\n",
+        { tag: "tool_call_update", status: "in_progress", toolCallId: "call-1" },
+        "Second paragraph.",
+      ],
+      expected: "First paragraph.\n\nSecond paragraph.",
+    },
   ])("places live ACP transcript blocks around $name", async ({ events, expected }) => {
     managerMocks.runTurn.mockImplementation(
       async ({ onEvent }: { onEvent: (event: unknown) => Promise<void> }) => {
