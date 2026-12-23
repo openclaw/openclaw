@@ -39,6 +39,7 @@ import {
 } from "./server-methods/sessions-read-cache.test-support.js";
 import { profileActor, writeListEntry } from "./session-list-entry.test-support.js";
 import * as listFilters from "./session-list-filters.js";
+import * as listOrder from "./session-list-order.js";
 import { withCurrentSessionListRows } from "./session-list-read-result.js";
 import { beginSessionPermissionChange } from "./session-permission-change.js";
 import { retainSessionListForegroundWork } from "./session-projection-work.js";
@@ -594,6 +595,7 @@ it("visits only the requested archive population and preserves viewer isolation 
     await read(undefined, [2], 2, bob);
     await read(true, [0], 2, bob);
     await read("all", [2, 0], 4, bob);
+    const merge = vi.spyOn(listOrder, "mergeSessionEntryPages");
     const scan = {};
     const page = async (offset: number, accept = true) => {
       const request = { offset, limit: 1, archived: false };
@@ -606,8 +608,10 @@ it("visits only the requested archive population and preserves viewer isolation 
       return result.hasMore || staged.verify?.();
     };
     await page(0);
+    expect(merge.mock.results.reduce((sum, result) => sum + result.value.length, 0)).toBe(1);
     entries[1]!.archivedAt = 1;
     put(1);
+    expect(await page(1)).toBe(true);
     expect(await page(1)).toBe(true);
     entries[1]!.archivedAt = undefined;
     put(1);

@@ -691,7 +691,8 @@ function* createOpenClawToolsSteps(
       return refusal ? gateAgentToolExecution(tool, refusal) : tool;
     }),
     createSessionsListTool({
-      inventoryScan: typeof inventoryScan === "function" ? () => inventoryScan() : undefined,
+      inventoryScan:
+        typeof inventoryScan === "function" ? (...args) => inventoryScan(...args) : undefined,
       compact: typeof compactList === "function" ? (page) => compactList(page) === true : undefined,
       ...sessionLookupToolOptions,
       requesterAgentIdOverride: sessionAgentId,

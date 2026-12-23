@@ -45,7 +45,7 @@ export class ConversationScribeWork {
   explicitPages = false;
   private visibility?: "self" | "tree";
   private unavailable = 0;
-  private deferred = 0;
+  private readonly deferred = new Set<string>();
   private lastHint?: string;
   private stalls = 0;
   failure?: string;
@@ -105,6 +105,17 @@ export class ConversationScribeWork {
     );
   }
 
+  validatePage(offset: unknown, fullInventory: unknown, archived: unknown) {
+    if (offset !== this.listOffset) {
+      throw new Error(`Continue the conversation inventory from offset ${this.listOffset}.`);
+    }
+    if (!fullInventory || archived !== (this.activeOnly ? false : "all")) {
+      throw new Error(
+        `Use the same sessions_list filters for every page: this agent, archived: ${this.activeOnly ? "false" : '"all"'}, excludeSubagents: true and no other filters.`,
+      );
+    }
+  }
+
   observe(name: string, result: unknown, error: boolean) {
     const data = asOptionalRecord(asOptionalRecord(result)?.details);
     if (!data) {
@@ -120,14 +131,7 @@ export class ConversationScribeWork {
       }
       const inventoryPage = this.batch && typeof data.listOffset === "number";
       if (inventoryPage) {
-        if (data.listOffset !== this.listOffset) {
-          throw new Error(`Continue the conversation inventory from offset ${this.listOffset}.`);
-        }
-        if (!data.fullInventory || data.archived !== (this.activeOnly ? false : "all")) {
-          throw new Error(
-            `Use the same sessions_list filters for every page: this agent, archived: ${this.activeOnly ? "false" : '"all"'}, excludeSubagents: true and no other filters.`,
-          );
-        }
+        this.validatePage(data.listOffset, data.fullInventory, data.archived);
         if (data.listOffset === 0) {
           this.seen.clear();
           this.uncertain = false;
@@ -293,6 +297,13 @@ export class ConversationScribeWork {
         window.state = "incomplete";
         return;
       }
+      if (
+        data.offset === 0 &&
+        typeof data.sessionKey === "string" &&
+        this.deferred.delete(data.sessionKey)
+      ) {
+        window.updatedAt = this.listed.get(data.sessionKey);
+      }
       window.state = "pending";
       if (
         data.hasMore === true &&
@@ -405,7 +416,7 @@ export class ConversationScribeWork {
     if (!this.snapshot) {
       const sources = [];
       let unavailable = 0;
-      let deferred = 0;
+      this.deferred.clear();
       for (const [sessionKey, updatedAt] of this.listed) {
         const window = this.windows.get(sessionKey);
         if (!validActivity(updatedAt)) {
@@ -417,7 +428,7 @@ export class ConversationScribeWork {
             continue;
           }
           if (outstanding(window) || window.visits >= 2) {
-            deferred++;
+            this.deferred.add(sessionKey);
             continue;
           }
         }
@@ -433,7 +444,6 @@ export class ConversationScribeWork {
         }
       }
       this.unavailable = unavailable;
-      this.deferred = deferred;
       this.snapshot = { sources, unavailable, offset: 0 };
     }
     const pending = [];
@@ -503,13 +513,11 @@ export class ConversationScribeWork {
     let skipped = 0;
     let incomplete = this.unavailable;
     for (const [key, window] of this.windows) {
-      if (!this.listed.has(key)) {
+      if (!validActivity(this.listed.get(key))) {
         continue;
       }
       if (window.released) {
-        if (validActivity(this.listed.get(key))) {
-          released++;
-        }
+        released++;
         continue;
       }
       if (window.state === "empty" || window.state === "missing") {
@@ -531,7 +539,7 @@ export class ConversationScribeWork {
       ? ", remaining unknown — the list changed during paging; retry next run"
       : this.remaining === undefined
         ? ""
-        : `, ${this.remaining + unfinished + this.deferred + released} remaining`;
+        : `, ${this.remaining + unfinished + this.deferred.size + released} remaining`;
     const scope = this.visibility ? ` (visibility: ${this.visibility})` : "";
     return `Scribe status: ${state} — ${this.learned} learned, ${skipped} skipped, ${incomplete} incomplete${deferred}${scope}`;
   };
@@ -634,9 +642,17 @@ export function createConversationScribeToolBindings(
     knowledge_conversation_history_after: (key: string) => getWork()?.historyAfter(key),
     knowledge_conversation_exhausted: (key: string, offset: number) =>
       getWork()?.recoveryExhausted(key, offset),
-    knowledge_conversation_scan: () => {
+    knowledge_conversation_scan: (
+      offset: number,
+      fullInventory: boolean,
+      archived: boolean | "all",
+    ) => {
       const work = getWork();
-      return work?.batch ? work.inventoryScan : undefined;
+      if (!work?.batch) {
+        return undefined;
+      }
+      work.validatePage(offset, fullInventory, archived);
+      return work.inventoryScan;
     },
     knowledge_conversation_inventory: () => getWork()?.inventory(),
     knowledge_conversation_compact: (details: unknown) => {

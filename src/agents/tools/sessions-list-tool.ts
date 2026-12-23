@@ -132,7 +132,7 @@ function projectInventoryActor(actor: NonNullable<SessionListRow["createdActor"]
 
 export function createSessionsListTool(opts?: {
   compact?: (page: unknown) => boolean;
-  inventoryScan?: () => unknown;
+  inventoryScan?: (offset: number, fullInventory: boolean, archived: boolean | "all") => unknown;
   agentSessionKey?: string;
   sessionReadAgentOnly?: boolean;
   excludeSessionKey?: string;
@@ -274,7 +274,23 @@ export function createSessionsListTool(opts?: {
         kind: ReturnType<typeof classifySessionListKind>;
       }> = [];
       const seenSessions = new Set<string>();
-      const scan = opts?.inventoryScan?.();
+      const fullInventory =
+        agentId === requesterAgentId &&
+        params.excludeSubagents === true &&
+        !allowedKinds &&
+        !activeMinutes &&
+        params.activeOnly !== true &&
+        !search &&
+        !label &&
+        !relationship &&
+        !ownerId &&
+        !creatorId &&
+        !projectId &&
+        !workspaceDir &&
+        typeof params.group !== "string" &&
+        typeof params.pinned !== "boolean" &&
+        typeof params.hasBoard !== "boolean";
+      const scan = opts?.inventoryScan?.(initialOffset, fullInventory, archived);
       const inventory: SessionToolInventoryPage | undefined =
         scan && typeof scan === "object" ? { scan, pending: [] } : undefined;
       let unstable = false;
@@ -283,8 +299,9 @@ export function createSessionsListTool(opts?: {
       let offset = initialOffset;
       let nextOffset: number | undefined;
       for (let pageIndex = 0; sessions.length < outputLimit; pageIndex += 1) {
-        const pageSize =
-          splitFirstPage && pageIndex < 2
+        const pageSize = inventory
+          ? outputLimit - sessions.length
+          : splitFirstPage && pageIndex < 2
             ? pageIndex === 0
               ? outputLimit
               : 200 - outputLimit
@@ -318,6 +335,7 @@ export function createSessionsListTool(opts?: {
         }
         if (inventory) {
           inventory.verify = undefined;
+          inventory.accept = undefined;
           sessionToolInventoryPages.set(pageParams, inventory);
         }
         const page = await gatewayCall<{
@@ -329,7 +347,7 @@ export function createSessionsListTool(opts?: {
           ...(signal ? { signal } : {}),
           params: pageParams,
         });
-        if (inventory && !inventory.verify) {
+        if (inventory && !inventory.accept) {
           unstable = true;
         }
         const pageSessions = Array.isArray(page?.sessions) ? page.sessions : [];
@@ -718,22 +736,7 @@ export function createSessionsListTool(opts?: {
               retainedRows.length !== rows.length ||
               (inventory !== undefined && nextOffset === undefined && !inventory.verify?.()),
             archived,
-            fullInventory:
-              agentId === requesterAgentId &&
-              params.excludeSubagents === true &&
-              !allowedKinds &&
-              !activeMinutes &&
-              params.activeOnly !== true &&
-              !search &&
-              !label &&
-              !relationship &&
-              !ownerId &&
-              !creatorId &&
-              !projectId &&
-              !workspaceDir &&
-              typeof params.group !== "string" &&
-              typeof params.pinned !== "boolean" &&
-              typeof params.hasBoard !== "boolean",
+            fullInventory,
           })
         ) {
           if (nextOffset !== undefined) {

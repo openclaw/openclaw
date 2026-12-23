@@ -140,6 +140,7 @@ export function selectSessionEntries(
     offset === 0
       ? Math.min(limit ?? SESSIONS_LIST_OWNER_LIMIT, SESSIONS_LIST_OWNER_LIMIT)
       : 0;
+  const inventory = sessionToolInventoryPages.get(params.opts);
   const pageEnd =
     limit === undefined ? undefined : Math.min(offset + limit, Number.MAX_SAFE_INTEGER);
   const profile =
@@ -325,7 +326,11 @@ export function selectSessionEntries(
   } else {
     filteredResult = filterSessionEntries(
       facetParams,
-      params.entriesSorted ? { offset, limit, ownerLimit } : undefined,
+      params.entriesSorted
+        ? inventory
+          ? { offset: 0, limit: pageEnd, ownerLimit }
+          : { offset, limit, ownerLimit }
+        : undefined,
     );
     if (profile) {
       mergePeople(filteredResult);
@@ -365,13 +370,12 @@ export function selectSessionEntries(
   const { ownerEntries, entries: filtered, ...facets } = filteredResult;
   const sorted = !profile && params.entriesSorted;
   const incrementalRows = !profile && incremental;
-  const sharedEntries = incrementalRows
-    ? offset === 0
+  const ordered =
+    incrementalRows || sorted
       ? filtered
-      : filtered.slice(offset)
-    : sorted
-      ? filtered
-      : sortAndLimitSessionEntries(filtered, pageEnd, params.opts.sortBy, rank).slice(offset);
+      : sortAndLimitSessionEntries(filtered, pageEnd, params.opts.sortBy, rank);
+  const sharedEntries =
+    offset && (incrementalRows || !sorted || inventory) ? ordered.slice(offset) : ordered;
   let entries = sharedEntries;
   let ownerCount = 0;
   if (ownerLimit > 0) {
@@ -385,6 +389,24 @@ export function selectSessionEntries(
   }
   const nextOffset = offset + sharedEntries.length;
   const hasMore = nextOffset < facets.totalCount;
+  if (inventory && offset && !hasMore) {
+    const start = offset - inventory.pending.length;
+    const accepted = start === 0 ? [] : inventoryPrefixes.get(inventory.scan);
+    inventory.verify = () => {
+      if (!accepted || accepted.length !== start) {
+        return false;
+      }
+      const seen = new Set(accepted);
+      for (const stamp of inventory.pending) {
+        seen.add(stamp);
+      }
+      return (
+        seen.size === facets.totalCount &&
+        ordered.length === facets.totalCount &&
+        ordered.every((pair) => seen.delete(inventoryStamp(pair)))
+      );
+    };
+  }
   return {
     ...facets,
     entries,
@@ -668,50 +690,13 @@ function inventoryStamp([key, entry]: SessionEntryPair) {
   return JSON.stringify([key, entry.sessionId, entry.updatedAt]);
 }
 
-function inventoryPage(
-  selection: SessionEntrySelection,
-  opts: SessionsListParams,
-): SessionEntrySelection {
-  const offset = opts.offset ?? 0;
-  const limit = opts.limit ?? 100;
-  const entries = selection.entries.slice(offset, offset + limit);
-  const next = offset + entries.length;
-  const hasMore = next < selection.totalCount;
-  return {
-    ...selection,
-    entries,
-    offset,
-    limitApplied: limit,
-    hasMore,
-    nextOffset: hasMore ? next : null,
-  };
-}
-
-function stageInventoryPage(
-  page: SessionToolInventoryPage,
-  selection: SessionEntrySelection,
-  roster: SessionEntryPair[],
-) {
+function stageInventoryPage(page: SessionToolInventoryPage, selection: SessionEntrySelection) {
   const start = selection.offset - page.pending.length;
   const accepted = start === 0 ? [] : inventoryPrefixes.get(page.scan);
   page.pending.push(...selection.entries.map(inventoryStamp));
-  page.verify = () => {
-    if (
-      !accepted ||
-      accepted.length !== start ||
-      start + page.pending.length !== selection.totalCount
-    ) {
-      return false;
-    }
-    const seen = new Set(accepted);
-    for (const stamp of page.pending) {
-      seen.add(stamp);
-    }
-    return (
-      seen.size === selection.totalCount &&
-      roster.every((pair) => seen.delete(inventoryStamp(pair)))
-    );
-  };
+  if (selection.offset === 0 && !selection.hasMore) {
+    page.verify = () => selection.entries.length === selection.totalCount;
+  }
   page.accept = (end) => {
     if (accepted && accepted.length === start) {
       for (let i = 0; i < end - start; i++) {
@@ -1026,14 +1011,10 @@ export async function listProjectedSessions(params: {
         const { presentation, prepared, filters, ownerRunningCounts } = list;
         diagnostics?.mark("filterSetup");
         const inventory = sessionToolInventoryPages.get(opts);
-        const selectionOpts = inventory
-          ? { ...opts, offset: 0, limit: Number.MAX_SAFE_INTEGER }
-          : opts;
         const select = (retained?: SessionListPartitionStore, invited?: boolean) =>
           withAgentRosterFactsBatch(prepared.cfg, () =>
             selectSessionEntries({
               ...filters,
-              opts: selectionOpts,
               defaultLimit: 100,
               partitions: retained ? prepared.readPartitions?.() : undefined,
               retained,
@@ -1045,7 +1026,7 @@ export async function listProjectedSessions(params: {
         const selection =
           exactKey === undefined && !pageOnly && !deviceFilter
             ? presentation.select(
-                selectionOpts,
+                opts,
                 select,
                 params.personalPins,
                 opts.involvingProfileId && hasStableActivityFacets(filters)
@@ -1071,12 +1052,8 @@ export async function listProjectedSessions(params: {
           now,
           presentation,
           prepared,
-          inventory: inventory && { page: inventory, roster: selection.entries },
-          selection: withRunningAgents(
-            ownerRunningCounts(inventory ? inventoryPage(selection, opts) : selection),
-            projection,
-            list,
-          ),
+          inventory,
+          selection: withRunningAgents(ownerRunningCounts(selection), projection, list),
         };
       } finally {
         diagnostics?.finishSyncCpu("prepareThreadCpuMs", syncCpu);
@@ -1198,7 +1175,7 @@ export async function listProjectedSessions(params: {
           );
           if (!params.acceptsSerializedJson) {
             if (page.inventory && sessions.length === selection.entries.length) {
-              stageInventoryPage(page.inventory.page, selection, page.inventory.roster);
+              stageInventoryPage(page.inventory, selection);
             }
             result.owners = result.owners?.slice();
             if (result.ownerSessionCounts) {
