@@ -605,9 +605,22 @@ export class EmbeddedTuiBackend implements TuiBackend {
           return projected;
         }
         const selected = resolveSessionModelRef(cfg, projected.entry, target.agentId);
+        if (!selected) {
+          return projected;
+        }
+        const alias = resolveManifestModelCatalogProviderAliasMetadata({
+          provider: selected.provider,
+          modelId: selected.model,
+          cfg,
+          workspaceDir: resolveAgentWorkspaceDir(cfg, target.agentId),
+        });
+        const knownProvider =
+          !alias.ambiguous &&
+          (alias.transport !== undefined ||
+            alias.provider !== selected.provider ||
+            isKnownModelSelectionProvider({ cfg, provider: selected.provider, catalog }));
         if (
-          selected &&
-          !isKnownModelSelectionProvider({ cfg, provider: selected.provider, catalog }) &&
+          !knownProvider &&
           !resolveRunEntryCliRuntime({
             config: cfg,
             agentId: target.agentId,
@@ -618,15 +631,6 @@ export class EmbeddedTuiBackend implements TuiBackend {
             pinnedHarnessId: projected.entry.agentHarnessId,
           }).useCliExecution
         ) {
-          const alias = resolveManifestModelCatalogProviderAliasMetadata({
-            provider: selected.provider,
-            modelId: selected.model,
-            cfg,
-            workspaceDir: resolveAgentWorkspaceDir(cfg, target.agentId),
-          });
-          if (!alias.ambiguous && (alias.transport || alias.provider !== selected.provider)) {
-            return projected;
-          }
           return {
             ok: false,
             error: errorShape(

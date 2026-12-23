@@ -829,6 +829,18 @@ describe("EmbeddedTuiBackend", () => {
     { provider: "nosuch", source: "nowhere", accepted: false },
     { provider: "fixture-alias", source: "a manifest alias", accepted: true },
     { provider: "conflict", source: "conflicting manifest aliases", accepted: false },
+    {
+      provider: "conflict",
+      source: "a configured conflicting alias",
+      accepted: false,
+      configured: true,
+    },
+    {
+      provider: "conflict",
+      source: "a cataloged conflicting alias",
+      accepted: false,
+      cataloged: true,
+    },
     { provider: "acme", source: "an embedded runtime pin", accepted: false, runtime: "openclaw" },
     { provider: "configured", source: "the config", accepted: true },
     { provider: "cataloged", source: "the model catalog", accepted: true },
@@ -839,10 +851,22 @@ describe("EmbeddedTuiBackend", () => {
     const { provider, accepted, model = "x" } = testCase;
     getRuntimeConfigMock.mockReturnValue({
       agents: { defaults: { models: { "acme/x": { agentRuntime: { id: "acme-cli" } } } } },
-      models: { providers: { configured: { baseUrl: "http://127.0.0.1:1", models: [] } } },
+      models: {
+        providers: {
+          configured: { baseUrl: "http://127.0.0.1:1", models: [] },
+          ...(testCase.configured
+            ? { conflict: { baseUrl: "http://127.0.0.1:2", models: [] } }
+            : {}),
+        },
+      },
     });
     loadPreparedModelCatalogMock.mockReturnValue([
-      { id: "x", name: "X", provider: "cataloged", api: "openai-completions" },
+      {
+        id: "x",
+        name: "X",
+        provider: testCase.cataloged ? "conflict" : "cataloged",
+        api: "openai-completions",
+      },
     ]);
     const entry = {
       sessionId: "local-model",
