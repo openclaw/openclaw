@@ -53,12 +53,7 @@ async function selectInstalled(
   if (selected && !installed) {
     throw new Error("The updated OpenClaw package was not found.");
   }
-  if (
-    !selected ||
-    !installedRoot ||
-    !installed ||
-    (compare(selected.version, installed.version) ?? 0) <= 0
-  ) {
+  if (!selected || !installed || (compare(selected.version, installed.version) ?? 0) <= 0) {
     return;
   }
   let message = `The node on this machine keeps running ${selected.version}, because ${installed.version} uses a different state database version. To use one version for both, run ${formatCliCommand(`openclaw update --tag ${selected.version}`, env)}.`;
@@ -79,7 +74,7 @@ async function selectInstalled(
         if (!packageRootReal) {
           throw new Error("The package of the node service could not be determined.");
         }
-        if (packageRootReal !== (await fs.realpath(installedRoot))) {
+        if (packageRootReal !== (installedRoot && (await find(installedRoot)))) {
           const update = formatCliCommand("openclaw node install --force", env);
           return defaultRuntime.error(
             `The node service on this machine has its own copy of OpenClaw, which this update did not change. To update it, run ${update.replace("openclaw", "npx -y openclaw@latest")}.`,
