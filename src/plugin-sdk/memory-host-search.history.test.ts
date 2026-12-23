@@ -74,7 +74,9 @@ it("reads selected raw history without embedding secrets while honoring source s
     void profileCatalog;
     write(AUDIENCE_ROOT_KEY, { ...root, updatedAt: Date.now() });
     const sourcePath = sessionPathForSessionIdentity("main", root.sessionId);
+    const earlierKey = "agent:main:direct:retained-history";
     const earlier = { ...root, sessionId: randomUUID(), lifecycleRevision: randomUUID() };
+    const latest = { ...earlier, sessionId: randomUUID(), lifecycleRevision: randomUUID() };
     const earlierPath = sessionPathForSessionIdentity("main", earlier.sessionId);
     const groupKey = "agent:main:discord:group:history-proof";
     const group = {
@@ -93,10 +95,14 @@ it("reads selected raw history without embedding secrets while honoring source s
         updateMode: "none",
       },
     );
-    for (const entry of [earlier, root]) {
-      write(AUDIENCE_ROOT_KEY, { ...entry, updatedAt: Date.now() });
+    for (const [sessionKey, entry] of [
+      [earlierKey, earlier],
+      [earlierKey, latest],
+      [AUDIENCE_ROOT_KEY, root],
+    ] as const) {
+      write(sessionKey, { ...entry, updatedAt: Date.now() });
       await persistSessionTranscriptTurn(
-        { agentId: "main", sessionId: entry.sessionId, sessionKey: AUDIENCE_ROOT_KEY, storePath },
+        { agentId: "main", sessionId: entry.sessionId, sessionKey, storePath },
         {
           messages: [{ message: { role: "user", content: "Keep the blue notebook." } }],
           touchSessionEntry: true,
