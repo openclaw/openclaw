@@ -236,6 +236,8 @@ wait_for_gateway_health() {
     exec -T openclaw-gateway node dist/docker-healthcheck.js </dev/null >/dev/null 2>&1; do
     if ((SECONDS >= deadline)); then
       GATEWAY_HEALTH_WARNING="WARNING: Gateway did not report healthy within ${timeout_seconds}s; config writes may fail."
+      echo "$GATEWAY_HEALTH_WARNING" >&2
+      echo "  Inspect it with: ${COMPOSE_HINT} logs openclaw-gateway" >&2
       return 0
     fi
     sleep 1
