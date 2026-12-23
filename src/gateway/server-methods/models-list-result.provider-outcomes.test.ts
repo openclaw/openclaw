@@ -276,6 +276,94 @@ it.each([false, true])(
 );
 
 it.each([true, false])(
+  "requires Codex audio input even on an audio-capable subscription (%s)",
+  async (advertised) => {
+    const { createEmptyPluginRegistry } = await import("../../plugins/registry-empty.js");
+    const registry = createEmptyPluginRegistry();
+    registry.agentHarnesses.push({
+      pluginId: "codex",
+      source: "test",
+      harness: {
+        id: "codex",
+        label: "Codex",
+        supports: () => ({ supported: true }),
+        runAttempt: vi.fn(),
+      },
+    });
+    const route = {
+      api: "openai-chatgpt-responses" as const,
+      baseUrl: "https://chatgpt.com/backend-api/codex",
+    };
+    const model = { ...openaiModel, ...route, input: ["text" as const, "audio" as const] };
+    const native = {
+      id: model.id,
+      name: model.name,
+      provider: model.provider,
+      nativeRuntime: "codex",
+      input: advertised ? model.input : ["text" as const, "image" as const],
+    };
+    const providerOutcomes = [
+      {
+        provider: model.provider,
+        profileId: "openai:chat",
+        status: "ready" as const,
+        listedModelIds: [model.id],
+        modelAudioInput: { ...route, byModel: { [model.id]: true } },
+      },
+    ];
+    const ctx = createModelsListTestContext({
+      cfg: {
+        gateway: { controlUi: { experimental: { audioRecordings: true } } },
+        agents: {
+          defaults: {
+            model: `openai/${model.id}`,
+            models: { [`openai/${model.id}`]: { agentRuntime: { id: "codex" } } },
+          },
+        },
+      },
+      catalog: [model, native],
+      catalogDiagnostics: { providerOutcomes },
+      catalogComplete: true,
+      pluginRegistry: registry,
+      preparedAuthStore: modelAuthStore({ "openai:chat": oauth("chat") }),
+    });
+    const response = await requestModelsList(ctx, {
+      agentId: "main",
+      view: "configured",
+      includeDetails: true,
+      recordingTarget: { provider: "openai", model: model.id, agentRuntime: "codex" },
+    });
+    const result = response.mock.calls[0]?.[1];
+    expect(result).toMatchObject({
+      models: expect.arrayContaining([
+        expect.objectContaining({
+          id: model.id,
+          available: true,
+          agentRuntime: expect.objectContaining({ id: "codex" }),
+          input: advertised
+            ? expect.arrayContaining(["audio"])
+            : expect.not.arrayContaining(["audio"]),
+        }),
+      ]),
+    });
+    expect(result).toMatchObject({ recording: { supported: advertised } });
+    const { resolveAttemptProviderInput } = await import("../../agents/model-input.js");
+    const attemptInput = (runtime: string) =>
+      resolveAttemptProviderInput(
+        { ...model, input: ["text"] },
+        ctx.getRuntimeConfig(),
+        { entries: [model], routeVariants: [native, model], providerOutcomes },
+        undefined,
+        "openai:chat",
+        undefined,
+        runtime,
+      );
+    expect(attemptInput("codex")?.includes("audio") ?? false).toBe(advertised);
+    expect(attemptInput("openclaw")).toContain("audio");
+  },
+);
+
+it.each([true, false])(
   "binds recording input to the selected subscription (advertised=%s)",
   async (advertised) => {
     const { resolveAttemptProviderInput } = await import("../../agents/model-input.js");

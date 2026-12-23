@@ -18,7 +18,8 @@ export function deduplicateBlockSentMedia<
     return payload;
   }
   if (remainingMedia.length === 0 && !payload.text) {
-    return undefined;
+    const controls = { ...payload, mediaUrl: "", mediaUrls: [], spokenText: "" };
+    return hasOutboundReplyContent(controls) ? payload : undefined;
   }
   const mediaUrl = sentBlockMediaUrls.has(payload.mediaUrl?.trim() ?? "")
     ? undefined
