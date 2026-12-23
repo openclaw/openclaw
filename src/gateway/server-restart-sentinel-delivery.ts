@@ -270,7 +270,12 @@ export async function deliverQueuedSessionDeliveryCore(params: {
   // The worker's entry can't tell an ownerless row from one whose owner didn't decode.
   const requesterEntry = expectedRequesterOccurrence?.ownerAbsent
     ? await readRequesterOccurrenceEntryInWorker(
-        { agentId, sessionKey: canonicalKey, storePath },
+        {
+          agentId,
+          env: { ...process.env, ...params.queueContext.environment },
+          sessionKey: canonicalKey,
+          storePath,
+        },
         () => params.queueContext.admission.assertCurrent(),
       )
     : entry;

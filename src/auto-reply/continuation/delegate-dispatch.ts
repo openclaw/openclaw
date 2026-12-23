@@ -147,6 +147,7 @@ export async function dispatchToolDelegates(
           lifecycleRevision: params.freshSpawnRequesterOccurrence.lifecycleRevision,
         }
       : undefined;
+  let requesterUnreadable = false;
   const toolDelegates = await consumePendingDelegates(sessionKey, {
     queuedCreatedAtOrBefore: params.queuedCreatedAtOrBefore,
     queuedOriginRunIds: params.queuedOriginRunIds,
@@ -156,6 +157,9 @@ export async function dispatchToolDelegates(
     ...(params.freshSpawnRequesterOccurrence?.sessionId
       ? { requesterSessionId: params.freshSpawnRequesterOccurrence.sessionId }
       : {}),
+    onRequesterUnreadable: () => {
+      requesterUnreadable = true;
+    },
   });
 
   // Arm (or re-arm) a hedge timer for any remaining queued delegates so a
@@ -175,7 +179,9 @@ export async function dispatchToolDelegates(
     );
     armDelegateDispatchHedge(
       sessionKey,
-      earliestQueuedDueAt,
+      requesterUnreadable
+        ? Math.max(earliestQueuedDueAt, Date.now() + DELEGATE_DISPATCH_RETRY_MS)
+        : earliestQueuedDueAt,
       {
         ...hedgeParamsFor(params),
         ...(params.recoverRunningDelegates ? { recoverRunningDelegates: true } : {}),

@@ -21,6 +21,7 @@ import {
 } from "../continuation/delegate-store-post-compaction.js";
 import { captureContinuationQueueContext } from "../continuation/queue-context.js";
 import type { ContinuationRuntimeConfig } from "../continuation/types.js";
+import { enqueueQueueEntryInterruptedNotice } from "./post-compaction-delegate-acceptance.js";
 import {
   dispatchPostCompactionDelegates,
   type PostCompactionDelegateDispatchDeps,
@@ -28,6 +29,27 @@ import {
 import type { FollowupRun } from "./queue/types.js";
 
 const mainThreadOwnerRead = vi.hoisted(() => ({ refuse: false }));
+const workerOwnerRead = vi.hoisted(() => ({
+  refuse: false,
+  during: undefined as (() => void) | undefined,
+}));
+
+vi.mock("../../config/sessions/session-entry-read-runtime.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../config/sessions/session-entry-read-runtime.js")>();
+  return {
+    ...actual,
+    readSessionEntryWithOwnerAbsenceInWorker: async (
+      ...args: Parameters<typeof actual.readSessionEntryWithOwnerAbsenceInWorker>
+    ) => {
+      workerOwnerRead.during?.();
+      if (workerOwnerRead.refuse) {
+        throw new Error("session worker is unavailable");
+      }
+      return await actual.readSessionEntryWithOwnerAbsenceInWorker(...args);
+    },
+  };
+});
 
 vi.mock("../../config/sessions/session-accessor.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../config/sessions/session-accessor.js")>();
@@ -59,6 +81,8 @@ useContinuationCustodyTestState();
 
 afterEach(() => {
   mainThreadOwnerRead.refuse = false;
+  workerOwnerRead.refuse = false;
+  workerOwnerRead.during = undefined;
 });
 
 function delegate(task: string): SessionPostCompactionDelegate {
@@ -199,6 +223,115 @@ describe("post-compaction delegate cancellation ownership", () => {
       expect(queued).not.toHaveProperty("sourceLifecycleRevision");
     },
   );
+
+  it("re-stages an ownerless source's delegate while its owner is unreadable, then queues the owner fact", async () => {
+    const sessionKey = "agent:main:unreadable-source";
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey },
+      { sessionId: "session", updatedAt: 1 },
+    );
+    await stagePostCompactionDelegate(sessionKey, delegate("wait for the owner fact"));
+    const dispatch = async () =>
+      await dispatchPostCompactionDelegates(
+        {
+          cfg,
+          compactionCount: 1,
+          followupRun: followupRun(),
+          postCompactionDelegatesToPreserve: [],
+          sessionEntry: { sessionId: "session", updatedAt: 1 },
+          sessionKey,
+        },
+        createOwnerDeps(),
+      );
+
+    workerOwnerRead.refuse = true;
+    await expect(dispatch()).resolves.toEqual({ queuedDelegates: 0, droppedDelegates: 1 });
+    await expect(loadPendingSessionDeliveries(captureContinuationQueueContext())).resolves.toEqual(
+      [],
+    );
+
+    workerOwnerRead.refuse = false;
+    await expect(dispatch()).resolves.toEqual({ queuedDelegates: 1, droppedDelegates: 0 });
+    const queued = await loadPendingSessionDeliveries(captureContinuationQueueContext());
+    expect(queued).toHaveLength(1);
+    expect(queued[0]).toMatchObject({ sourceSessionId: "session", sourceOwnerAbsent: true });
+
+    const entry = expectDefined(queued[0], "queued post-compaction delegate");
+    if (entry.kind !== "postCompactionDelegate") {
+      throw new Error(`unexpected queue entry kind: ${entry.kind}`);
+    }
+    workerOwnerRead.refuse = true;
+    await expect(enqueueQueueEntryInterruptedNotice({ entry })).rejects.toMatchObject({
+      name: "SessionDeliveryDeferredError",
+    });
+    workerOwnerRead.refuse = false;
+    await enqueueQueueEntryInterruptedNotice({ entry });
+    const notices = (await loadPendingSessionDeliveries(captureContinuationQueueContext())).filter(
+      (pending) => pending.kind === "systemEvent",
+    );
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatchObject({
+      expectedRequesterOccurrence: { sessionId: "session", ownerAbsent: true },
+    });
+  });
+
+  it("queues a delegate by its lifecycle revision when the owner is unreadable", async () => {
+    const sessionKey = "agent:main:revisioned-source";
+    const sessionEntry = { sessionId: "session", lifecycleRevision: "revision-1", updatedAt: 1 };
+    await upsertSessionEntryCore({ agentId: "main", sessionKey }, sessionEntry);
+    await stagePostCompactionDelegate(sessionKey, delegate("the revision is enough"));
+    workerOwnerRead.refuse = true;
+
+    await expect(
+      dispatchPostCompactionDelegates(
+        {
+          cfg,
+          compactionCount: 1,
+          followupRun: followupRun(),
+          postCompactionDelegatesToPreserve: [],
+          sessionEntry,
+          sessionKey,
+        },
+        createOwnerDeps(),
+      ),
+    ).resolves.toEqual({ queuedDelegates: 1, droppedDelegates: 0 });
+    const queued = await loadPendingSessionDeliveries(captureContinuationQueueContext());
+    expect(queued[0]).toMatchObject({ sourceLifecycleRevision: "revision-1" });
+    expect(queued[0]).not.toHaveProperty("sourceOwnerAbsent");
+  });
+
+  it("re-stages a delegate when the run is cancelled during the owner read", async () => {
+    const sessionKey = "agent:main:cancelled-source";
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey },
+      { sessionId: "session", updatedAt: 1 },
+    );
+    const staged = await stagePostCompactionDelegate(sessionKey, delegate("survive the abort"));
+    const stagedStatus = (await readCustodyRecordForTest(staged.recordId))?.status;
+    expect(stagedStatus).toBe("queued");
+    const abort = new AbortController();
+    workerOwnerRead.during = () => abort.abort();
+    const deps = createOwnerDeps();
+
+    await dispatchPostCompactionDelegates(
+      {
+        cfg,
+        compactionCount: 1,
+        followupRun: followupRun(abort.signal),
+        postCompactionDelegatesToPreserve: [],
+        sessionEntry: { sessionId: "session", updatedAt: 1 },
+        sessionKey,
+      },
+      deps,
+    );
+
+    expect(abort.signal.aborted).toBe(true);
+    expect(deps.releasePostCompactionDelegateToQueue).not.toHaveBeenCalled();
+    await expect(loadPendingSessionDeliveries(captureContinuationQueueContext())).resolves.toEqual(
+      [],
+    );
+    expect(await readCustodyRecordForTest(staged.recordId)).toMatchObject({ status: stagedStatus });
+  });
 
   it("keeps a delegate exclusively custody-owned after a revision advance", async () => {
     const sessionKey = "agent:main:revision-advance";

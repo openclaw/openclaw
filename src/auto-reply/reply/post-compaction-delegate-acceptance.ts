@@ -54,8 +54,11 @@ export async function enqueueQueueEntryInterruptedNotice(params: {
   const queueContext = params.queueContext ?? captureContinuationQueueContext();
   const occurrenceMatches = async (): Promise<boolean> =>
     matchesRequesterOccurrence(
-      await loadRequesterSessionEntryInWorker(params.entry.sessionKey, undefined, () =>
-        queueContext.admission.assertCurrent(),
+      await loadRequesterSessionEntryInWorker(
+        params.entry.sessionKey,
+        undefined,
+        () => queueContext.admission.assertCurrent(),
+        { ...process.env, ...queueContext.environment },
       ),
       occurrence,
     );

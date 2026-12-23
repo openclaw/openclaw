@@ -357,6 +357,8 @@ export async function consumePendingDelegates(
     ownerAgentId?: string;
     /** The session that asked; a different current occupant is not captured. */
     requesterSessionId?: string;
+    /** Called when the requester could not be read and nothing was claimed. */
+    onRequesterUnreadable?: () => void;
   } = {},
 ): Promise<PendingContinuationDelegate[]> {
   const delegates: PendingContinuationDelegate[] = [];
@@ -387,8 +389,15 @@ export async function consumePendingDelegates(
     ) {
       requesterOccurrence = captureRequesterOccurrence(currentEntry);
     }
-  } catch {
-    // Best-effort authoritative capture; if unavailable, claim remains unproven and held at recovery.
+  } catch (error) {
+    // Claiming with no occurrence would leave an interrupted spawn unprovable, so stay queued.
+    if (!options.requesterOccurrence) {
+      log.warn(
+        `[continuation:delegate-claim-held] requester unreadable session=${sessionKey} error=${String(error)}`,
+      );
+      options.onRequesterUnreadable?.();
+      return delegates;
+    }
   }
   for (const record of queuedRecords) {
     if (!isQueuedDelegateWithinCutoff(record, options)) {

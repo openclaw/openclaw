@@ -48,7 +48,10 @@ vi.mock("../config/sessions/session-accessor.js", async (importOriginal) => {
   };
 });
 
-const workerOwnerRead = vi.hoisted(() => ({ refuse: false }));
+const workerOwnerRead = vi.hoisted(() => ({
+  refuse: false,
+  stateDir: undefined as string | undefined,
+}));
 
 vi.mock("../config/sessions/session-entry-read-runtime.js", async (importOriginal) => {
   const actual =
@@ -58,6 +61,7 @@ vi.mock("../config/sessions/session-entry-read-runtime.js", async (importOrigina
     readSessionEntryWithOwnerAbsenceInWorker: async (
       ...args: Parameters<typeof actual.readSessionEntryWithOwnerAbsenceInWorker>
     ) => {
+      workerOwnerRead.stateDir = args[0].env?.OPENCLAW_STATE_DIR;
       if (workerOwnerRead.refuse) {
         throw new Error("session worker is unavailable");
       }
@@ -794,6 +798,40 @@ describe("restart recovery of queued continuation deliveries", () => {
     }
     expect(await loadRaceNoticeRow()).toBeDefined();
     expect(mocks.enqueueSystemEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads an ownerless requester from the notice queue's own state directory", async () => {
+    const { buildContinuationSpawnInterruptedNotice } =
+      await import("../auto-reply/continuation/custody/spawn-interrupted-notice.js");
+    const payload = buildContinuationSpawnInterruptedNotice({
+      sessionKey: "agent:main:main",
+      source: {
+        kind: "record",
+        recordId: "queue-state-record",
+        childRunIds: ["continuation:queue-state-record:1"],
+      },
+      task: "ownerless delegate task",
+      expectedRequesterOccurrence: { sessionId: "ownerless-s1", ownerAbsent: true },
+    });
+    const storedEntry = JSON.stringify({
+      ...payload,
+      id: "queue-state-notice",
+      enqueuedAt: Date.now(),
+      retryCount: 0,
+    });
+    await storeRequester({ sessionId: "ownerless-s1" });
+    workerOwnerRead.stateDir = undefined;
+    vi.stubEnv("OPENCLAW_STATE_DIR", `${testState.stateDir}-ambient`);
+    try {
+      await deliverQueuedSessionDelivery({
+        deps: {} as never,
+        stateDir: testState.stateDir,
+        entry: JSON.parse(storedEntry),
+      }).catch(() => undefined);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(workerOwnerRead.stateDir).toBe(testState.stateDir);
   });
 
   const ownerColumnNames = [

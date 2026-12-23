@@ -470,6 +470,7 @@ export async function dispatchPostCompactionDelegates(
     throw new Error("Post-compaction delegate source session owner is unavailable.");
   }
   let sourceOwnerAbsent = false;
+  let sourceOwnerReadError: unknown;
   if (sourceEntry && !sourceEntry.owner) {
     try {
       const queueContext = captureContinuationQueueContext();
@@ -478,12 +479,26 @@ export async function dispatchPostCompactionDelegates(
       );
       sourceOwnerAbsent =
         stored?.sessionId === sourceEntry.sessionId && stored?.ownerAbsent === true;
-    } catch {
-      // An unreadable row leaves the owner unproven, which holds any interrupted notice.
+    } catch (error) {
+      sourceOwnerReadError = error;
+    }
+    if (isFollowupRunAborted(params.followupRun)) {
+      return preserveCancelledPostCompactionDelegates({
+        delegates: releasedCompactionDelegates,
+        deps,
+        dispatch: params,
+        phase: "enqueue",
+      });
     }
   }
   const enqueueResults = await Promise.allSettled(
     releasedCompactionDelegates.map(async (delegate, sequence) => {
+      // Without a revision or a readable owner nothing could prove this source later: re-stage.
+      if (sourceOwnerReadError !== undefined && !sourceEntry?.lifecycleRevision) {
+        throw new Error(
+          `post-compaction source owner is unreadable: ${formatErrorMessage(sourceOwnerReadError)}`,
+        );
+      }
       const enqueueParams: PostCompactionDelegateEnqueueParams = {
         sessionKey: params.sessionKey,
         sourceSessionId: sourceEntry?.sessionId,

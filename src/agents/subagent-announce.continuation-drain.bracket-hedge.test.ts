@@ -77,7 +77,12 @@ type ConsumedToolDelegate = {
   flowId?: string;
   expectedRevision?: number;
 };
-const consumePendingDelegatesMock = vi.fn((_sessionKey: string): ConsumedToolDelegate[] => []);
+const consumePendingDelegatesMock = vi.fn(
+  (
+    _sessionKey: string,
+    _options?: { onRequesterUnreadable?: () => void },
+  ): ConsumedToolDelegate[] => [],
+);
 const markPendingDelegateFailedMock = vi.fn();
 const markPendingDelegateSpawnAcceptedMock = vi.fn(
   (_delegate: ConsumedToolDelegate, _childSessionKey: string) => true,
@@ -264,7 +269,8 @@ vi.mock("../auto-reply/continuation/delegate-dispatch.js", () => ({
 // queries exercise the same owner as production.
 vi.mock("../auto-reply/continuation/delegate-store.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../auto-reply/continuation/delegate-store.js")>()),
-  consumePendingDelegates: (sessionKey: string) => consumePendingDelegatesMock(sessionKey),
+  consumePendingDelegates: (sessionKey: string, options?: { onRequesterUnreadable?: () => void }) =>
+    consumePendingDelegatesMock(sessionKey, options),
   markPendingDelegateFailed: (...args: unknown[]) => markPendingDelegateFailedMock(...args),
   markPendingDelegateSpawnAccepted: (delegate: ConsumedToolDelegate, childSessionKey: string) =>
     markPendingDelegateSpawnAcceptedMock(delegate, childSessionKey),
@@ -558,6 +564,60 @@ describe("subagent-announce continuation drain (F7)", () => {
         entry.text.includes("durable continuation custody admission failed"),
       ),
     ).toBe(true);
+  });
+
+  it("drains held tool delegates when the bracket's own admission failed", async () => {
+    const childSessionKey = "agent:main:subagent:tool-claim-held";
+    resolveContinuationRuntimeConfigMock.mockImplementation((_cfg?: unknown) => ({
+      enabled: true,
+      defaultDelayMs: 15_000,
+      minDelayMs: 5_000,
+      maxDelayMs: 300_000,
+      maxChainLength: 5,
+      costCapTokens: 500_000,
+      maxDelegatesPerTurn: 5,
+      contextPressureThreshold: undefined,
+    }));
+    loadSessionStoreMock.mockImplementation(
+      () =>
+        ({
+          [childSessionKey]: {
+            sessionId: "session-child",
+            updatedAt: Date.now(),
+            continuationChainCount: 1,
+            continuationChainStartedAt: 1_700_000_000_000,
+            continuationChainTokens: 7_000,
+          },
+          "agent:main:main": { sessionId: "session-main", updatedAt: Date.now() },
+        }) as Record<string, unknown>,
+    );
+    enqueuePendingDelegateMock.mockReturnValueOnce(null);
+    consumePendingDelegatesMock.mockImplementation((_sessionKey, options) => {
+      options?.onRequesterUnreadable?.();
+      return [];
+    });
+
+    await runSubagentAnnounceFlow({
+      childSessionKey,
+      childRunId: "run-tool-claim-held",
+      requesterSessionKey: "agent:main:main",
+      requesterDisplayKey: "main",
+      task: "[continuation:chain-hop:1] Delegated from sub-agent: prior hop",
+      timeoutMs: 100,
+      cleanup: "delete",
+      waitForCompletion: false,
+      startedAt: 10,
+      endedAt: 20,
+      outcome: { status: "ok" },
+      roundOneReply: "done\n[[CONTINUE_DELEGATE: later bracket hop +10s]]",
+    });
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50);
+    });
+
+    expect(dispatchToolDelegatesMock).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionKey: childSessionKey }),
+    );
   });
 
   it("does not reserve a current-chain hop for a post-compaction bracket delegate before tool delegates drain", async () => {

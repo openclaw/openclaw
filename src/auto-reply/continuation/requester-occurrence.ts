@@ -23,6 +23,7 @@ export async function loadRequesterSessionEntryInWorker(
   sessionKey: string,
   ownerAgentId: string | undefined,
   assertCurrent: () => void,
+  env?: NodeJS.ProcessEnv,
 ): Promise<RequesterOccurrenceEntry | undefined> {
   const config = getRuntimeConfig();
   const agentId = resolveSessionAgentId({
@@ -33,14 +34,23 @@ export async function loadRequesterSessionEntryInWorker(
   return await readRequesterOccurrenceEntryInWorker(
     {
       agentId,
+      ...(env ? { env } : {}),
       sessionKey,
-      storePath: resolveSessionStorePathCore(config.session?.store, { agentId }),
+      storePath: resolveSessionStorePathCore(config.session?.store, {
+        agentId,
+        ...(env ? { env } : {}),
+      }),
     },
     assertCurrent,
   );
 }
 
-type RequesterEntryScope = { agentId?: string; sessionKey: string; storePath: string };
+type RequesterEntryScope = {
+  agentId?: string;
+  env?: NodeJS.ProcessEnv;
+  sessionKey: string;
+  storePath: string;
+};
 
 /** The Gateway's main thread may not open a PostgreSQL store, so every requester read runs in the worker. */
 export async function readRequesterOccurrenceEntryInWorker(
