@@ -519,7 +519,10 @@ export async function setupWizardCommand(
     return;
   }
 
-  if (normalizedOpts.resetScope && !VALID_RESET_SCOPES.has(normalizedOpts.resetScope)) {
+  if (
+    normalizedOpts.resetScope !== undefined &&
+    !VALID_RESET_SCOPES.has(normalizedOpts.resetScope)
+  ) {
     reject(
       `Invalid --reset-scope. Use "config", "config+creds+sessions", or "full". Run ${formatCliCommand("openclaw onboard --reset --reset-scope config")} for a config-only reset.`,
     );
