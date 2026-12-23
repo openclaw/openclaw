@@ -18,23 +18,20 @@ const receive = (message) => {
     pending = message;
   }
 };
-const elapsedMs = Math.max(0, Date.now() - armedAtMs);
-const timer = setTimeout(
-  () => {
-    for (let next = receiveMessageOnPort(port); next; next = receiveMessageOnPort(port)) {
-      receive(next.message);
+const remainingMs = Math.max(0, delayMs - Math.max(0, Date.now() - armedAtMs));
+const timer = setTimeout(() => {
+  for (let next = receiveMessageOnPort(port); next; next = receiveMessageOnPort(port)) {
+    receive(next.message);
+  }
+  if (!cancelled) {
+    try {
+      writeSync(
+        2,
+        `hard-exit watchdog deadline reached; pending close steps: ${pending}; forcing SIGKILL\n`,
+      );
+    } finally {
+      process.kill(process.pid, "SIGKILL");
     }
-    if (!cancelled) {
-      try {
-        writeSync(
-          2,
-          `hard-exit watchdog deadline reached; pending close steps: ${pending}; forcing SIGKILL\n`,
-        );
-      } finally {
-        process.kill(process.pid, "SIGKILL");
-      }
-    }
-  },
-  Math.max(0, delayMs - elapsedMs),
-);
+  }
+}, remainingMs);
 port.on("message", receive);
