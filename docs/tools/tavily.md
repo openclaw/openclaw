@@ -1,16 +1,18 @@
 ---
-summary: "Tavily search and extract tools"
+summary: "Tavily search and extract tools, and web_fetch fallback"
 read_when:
   - You want Tavily-backed web search
   - You need a Tavily API key
   - You want Tavily as a web_search provider
+  - You want Tavily to read pages web_fetch cannot
   - You want content extraction from URLs
 title: "Tavily"
 ---
 
-[Tavily](https://tavily.com) is a search API for AI applications. OpenClaw uses it in two ways:
+[Tavily](https://tavily.com) is a search API for AI applications. OpenClaw uses it in three ways:
 
 - as the `web_search` provider for the generic search tool
+- as a fallback for [`web_fetch`](/tools/web-fetch) when it cannot read a page itself
 - as explicit plugin tools: `tavily_search` and `tavily_extract`
 
 | Property  | Value                                                                                         |
@@ -68,6 +70,23 @@ title: "Tavily"
 Choosing Tavily in onboarding or `openclaw configure --section web` installs and enables the official Tavily plugin when needed.
 </Tip>
 
+## Use Tavily for web_fetch
+
+`web_fetch` reads a page itself first. When that fails, for example because the site
+blocks it or the page needs JavaScript, it can ask Tavily to read the page instead.
+This uses the same API key as search and Tavily's `advanced` extraction, which
+Tavily bills at a higher rate than `basic`.
+
+If you have a Tavily API key and no other fetch provider is ready, OpenClaw uses
+Tavily automatically. To choose it explicitly:
+
+```bash
+openclaw config set tools.web.fetch.provider tavily
+```
+
+To keep `web_fetch` from using Tavily, select another provider. Run
+`openclaw infer web providers` to see which fetch providers are ready.
+
 ## Tool reference
 
 ### `tavily_search`
@@ -110,6 +129,7 @@ Batch larger URL lists into multiple `tavily_extract` calls (max 20 per request)
 | ------------------------------------ | ---------------- |
 | Quick web search, no special options | `web_search`     |
 | Search with depth, topic, AI answers | `tavily_search`  |
+| Read one page                        | `web_fetch`      |
 | Extract content from specific URLs   | `tavily_extract` |
 
 <Note>
@@ -130,6 +150,7 @@ affect `tavily_extract`.
     2. `TAVILY_API_KEY` from the gateway environment.
 
     `tavily_search` and `tavily_extract` both raise a setup error if neither is present.
+    The `web_fetch` fallback uses the same key.
 
   </Accordion>
 

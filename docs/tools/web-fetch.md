@@ -53,7 +53,7 @@ Hooks and Code Mode do. `text`, `title`, and `warning` share the `maxChars` limi
 
 1. OpenClaw sends an HTTP GET with a Chrome-like User-Agent. It blocks private and internal hosts, and checks every redirect.
 2. It extracts the main content with Readability.
-3. If that fails, or the page needs JavaScript, it tries a fetch provider such as Firecrawl when one is available.
+3. If that fails, or the page needs JavaScript, it tries a fetch provider such as Firecrawl or [Tavily](/tools/tavily) when one is available.
 4. It caches the result for 15 minutes. Set `tools.web.fetch.cacheTtlMinutes: 0` to turn the cache off. A provider can have its own cache, such as Firecrawl's `maxAgeMs`.
 
 If a fetch takes more than five seconds, the channel shows
@@ -261,3 +261,4 @@ If you use tool profiles or allowlists, add `web_fetch` or `group:web`:
 - [Web Search](/tools/web) -- search the web with multiple providers
 - [Web Browser](/tools/browser) -- full browser automation for JS-heavy sites
 - [Firecrawl](/tools/firecrawl) -- Firecrawl search and scrape tools
+- [Tavily](/tools/tavily) -- Tavily search, extract, and web_fetch fallback
