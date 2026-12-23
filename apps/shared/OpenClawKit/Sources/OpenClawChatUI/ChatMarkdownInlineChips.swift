@@ -429,9 +429,19 @@ enum ChatMarkdownInlineChips {
             }
         }
         let processed = ChatMarkdownPreprocessor.preprocess(markdown: excerpt, preserveImagePositions: true)
-        collect(Document(parsing: processed.cleaned))
+        func collectText(_ markdown: String) {
+            collect(Document(parsing: markdown))
+            guard markdown.localizedCaseInsensitiveContains("<details") else { return }
+            for case let .disclosure(details) in ChatMarkdownBlockSegmenter.segments(
+                markdown: markdown,
+                isComplete: true)
+            {
+                if let summary = details.summary { collect(Document(parsing: summary)) }
+            }
+        }
+        collectText(processed.cleaned)
         for part in processed.parts {
-            if case let .text(markdown) = part { collect(Document(parsing: markdown)) }
+            if case let .text(markdown) = part { collectText(markdown) }
         }
         return hosts
     }

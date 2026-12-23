@@ -121,7 +121,8 @@ struct ChatUserMessageDisclosurePolicyTests {
         let preview = try #require(ChatUserMessageDisclosurePolicy.collapsedPreview(link))
         #expect(preview.utf16.count <= 1400)
         let leadingBreak = try #require(ChatUserMessageDisclosurePolicy.collapsedPreview("\n" + link))
-        #expect(!leadingBreak.isEmpty)
+        #expect(leadingBreak == "Trail map")
+        #expect(preview == "Trail map")
         let start = String(repeating: "x", count: 700)
         #expect(ChatUserMessageDisclosurePolicy.collapsedPreview(start + " " + link) == start)
     }
@@ -140,6 +141,20 @@ struct ChatUserMessageDisclosurePolicyTests {
         #expect(preview.utf16.count == 1400)
         #expect(!ChatUserMessageDisclosurePolicy.hasPartialTail(preview, in: text))
         #expect(ChatUserMessageDisclosurePolicy.hasPartialTail(preview, in: preview + "ecasting"))
+    }
+
+    @Test func `a complete link at the exact cutoff keeps its rendered line`() throws {
+        let start = "Intro\n\n[Trail](https://example.org/"
+        let link = start + String(repeating: "a", count: 1399 - start.utf16.count) + ")"
+        let text = link + String(repeating: "forecast", count: 7000)
+        let preview = try #require(ChatUserMessageDisclosurePolicy.collapsedPreview(text))
+        #expect(preview == link)
+        #expect(!ChatUserMessageDisclosurePolicy.hasPartialTail(preview, in: text))
+    }
+
+    @Test func `disclosure summaries keep the visible link host`() {
+        let text = "<details>\n<summary>[Trail](https://example.org/)</summary>\nHidden\n</details>"
+        #expect(ChatMarkdownInlineChips.faviconHosts(in: text) == ["example.org"])
     }
 
     @Test func `remote images rendered as links keep their favicon`() {

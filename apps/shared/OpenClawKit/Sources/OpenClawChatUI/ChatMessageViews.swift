@@ -794,7 +794,8 @@ enum ChatUserMessageDisclosurePolicy {
     static func hasPartialTail(_ preview: String, in text: String) -> Bool {
         guard preview.utf16.count == self.collapsedCharacterLimit * 2,
               let next = text.dropFirst(preview.count).first else { return false }
-        return !next.isWhitespace
+        guard !next.isWhitespace else { return false }
+        return ChatMarkdownPreprocessor.lastPreviewLink(in: preview)?.range.upperBound != preview.endIndex
     }
 
     static func prefix(
@@ -821,11 +822,14 @@ enum ChatUserMessageDisclosurePolicy {
         if finishWord {
             let excerpt = text[..<end]
             let space = excerpt.lastIndex(where: \.isWhitespace) ?? text.startIndex
-            let link = ChatMarkdownPreprocessor.lastPreviewLink(in: text, before: end)
-            if let link, link.upperBound > end {
-                if text[..<link.lowerBound].contains(where: { !$0.isWhitespace }) { end = link.lowerBound }
+            let link = ChatMarkdownPreprocessor.lastPreviewLink(in: String(excerpt))
+            if let link, link.range.upperBound > end {
+                if !text[..<link.range.lowerBound].contains(where: { !$0.isWhitespace }) {
+                    return link.label.isEmpty ? String(excerpt) : link.label
+                }
+                end = link.range.lowerBound
             } else if !text[end].isWhitespace {
-                let boundary = max(space, link?.upperBound ?? text.startIndex)
+                let boundary = max(space, link?.range.upperBound ?? text.startIndex)
                 if units.distance(from: units.startIndex, to: boundary) >= self.collapsedCharacterLimit {
                     end = boundary
                 }
@@ -1201,7 +1205,9 @@ extension ChatMessageBubble {
                     ChatUserMessageDisclosurePolicy.hasPartialTail(shown, in: text),
                 fits: Binding(get: { fits }, set: { self.previewFits = $0 })))
         if collapsed, !self.isForwardedRun, let prefix = ChatUserMessageDisclosurePolicy.prefix(text) {
-            let accessible = fits ? text : ChatMarkdownPreprocessor.accessibleExcerpt(prefix, from: shown)
+            let accessible = fits || !shown.hasPrefix(prefix) ? shown : ChatMarkdownPreprocessor.accessibleExcerpt(
+                prefix,
+                from: shown)
             let excerpt = self.messageMarkdown(prefix, textColor: textColor, includeMentions: false)
             rendered
                 .background {

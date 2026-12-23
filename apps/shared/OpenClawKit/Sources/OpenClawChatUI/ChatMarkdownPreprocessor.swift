@@ -103,22 +103,32 @@ enum ChatMarkdownPreprocessor {
         }
     }
 
-    static func lastPreviewLink(in text: String, before end: String.Index) -> Range<String.Index>? {
-        guard text[..<end].contains("[") else { return nil }
-        let excerpt = text
-        let source = MarkdownSourceMap(excerpt)
-        func lastRange(_ node: any Markup) -> Range<String.Index>? {
-            if node is Markdown.Link || node is Markdown.Image,
-               let positions = node.range, let range = source.range(for: positions), range.lowerBound < end
-            {
-                return range
+    static func lastPreviewLink(in excerpt: String) -> (range: Range<String.Index>, label: String)? {
+        guard excerpt.contains("[") else { return nil }
+        func parsed(_ input: String) -> (range: Range<String.Index>, label: String)? {
+            let source = MarkdownSourceMap(input)
+            func last(_ node: any Markup) -> (Range<String.Index>, String)? {
+                if node is Markdown.Link || node is Markdown.Image,
+                   let positions = node.range, let range = source.range(for: positions),
+                   let inline = node as? any InlineMarkup
+                {
+                    return (range, inline.plainText)
+                }
+                for child in node.children.reversed() {
+                    if let link = last(child) { return link }
+                }
+                return nil
             }
-            for child in node.children.reversed() {
-                if let range = lastRange(child) { return range }
-            }
-            return nil
+            return last(Document(parsing: input))
         }
-        return lastRange(Document(parsing: excerpt))
+        let complete = parsed(excerpt)
+        let tail = excerpt[(complete?.range.upperBound ?? excerpt.startIndex)...]
+        if tail.contains("](") {
+            for suffix in [")", "\")", "')", ">)"] {
+                if let link = parsed(excerpt + suffix), link.range.upperBound > excerpt.endIndex { return link }
+            }
+        }
+        return complete
     }
 
     static func accessibleExcerpt(_ prefix: String, from candidate: String) -> String {
