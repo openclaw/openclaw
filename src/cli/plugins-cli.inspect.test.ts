@@ -143,6 +143,7 @@ describe("plugins cli inspect", () => {
     const output = stripVTControlCharacters(logs.at(-1) ?? "");
     expect(output).toContain("Version: 0.13.0");
     expect(output).toContain("Gateway version: 0.14.0");
+    expect(output).toContain("Update not active");
   });
 
   it("preserves the runtime inspection in the file and JSON, and masks the complete console report", async () => {

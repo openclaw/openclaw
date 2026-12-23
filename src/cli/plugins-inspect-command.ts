@@ -292,6 +292,9 @@ export async function runPluginsInspectCommand(
       const gatewayVersion = gatewayRuntime.get(inspect.plugin.id)?.version;
       if (gatewayVersion && gatewayVersion !== inspect.plugin.version) {
         lines.push(`${theme.muted("Gateway version:")} ${terminalText`${gatewayVersion}`}`);
+        if (inspect.plugin.version) {
+          lines.push(theme.warn("Update not active"));
+        }
       }
       lines.push(`${theme.muted("Shape:")} ${terminalText`${inspect.shape}`}`);
       lines.push(`${theme.muted("Capability mode:")} ${terminalText`${inspect.capabilityMode}`}`);
