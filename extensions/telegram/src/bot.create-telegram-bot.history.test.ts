@@ -1,15 +1,22 @@
 import type { Bot } from "grammy";
 import type { Message } from "grammy/types";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { getSessionBindingService } from "openclaw/plugin-sdk/conversation-runtime";
 import {
   normalizeSessionDeliveryState,
   resolveStorePath,
+  updateAmbientTranscriptWatermark,
   upsertSessionEntry,
 } from "openclaw/plugin-sdk/session-store-runtime";
 import { appendSessionTranscriptMessageByIdentity } from "openclaw/plugin-sdk/session-transcript-runtime";
-import { assert, beforeEach, expect, it } from "vitest";
+import { assert, beforeEach, expect, it, vi } from "vitest";
+import {
+  holdTelegramMediaTimeouts,
+  resolveFlushTimerForDelay,
+} from "./bot-media-timers.test-support.js";
 import {
   apiCalls,
+  apiResponses,
   chat,
   commandMessage,
   createBot,
@@ -114,6 +121,30 @@ function mention(reply_to_message?: ReturnType<typeof reply>) {
   });
 }
 
+async function recordGivenMessages(ctx: ReturnType<typeof lastInput>) {
+  if (ctx.SessionKey && ctx.AmbientTranscriptWatermarkKey && ctx.AmbientTranscriptMessageId) {
+    await updateAmbientTranscriptWatermark({
+      storePath,
+      sessionKey: ctx.SessionKey,
+      key: ctx.AmbientTranscriptWatermarkKey,
+      messageId: ctx.AmbientTranscriptMessageId,
+      timestampMs: ctx.AmbientTranscriptTimestampMs,
+    });
+  }
+}
+
+async function receiveMerged(send: () => Promise<void>, turns: number) {
+  cfg.messages!.inbound = { debounceMs: 987 };
+  const timers = holdTelegramMediaTimeouts(987);
+  await send();
+  const flush = resolveFlushTimerForDelay(timers, 987);
+  timers.mockRestore();
+  assert(flush, "Expected the merged messages to wait for more");
+  cfg.messages!.inbound = { debounceMs: 0 };
+  flush();
+  await vi.waitFor(() => expect(harness.replySpy).toHaveBeenCalledTimes(turns), 10_000);
+}
+
 it("bounds the automatic window without deleting quiet history after reopen", async () => {
   cfg.channels!.telegram!.historyLimit = 2;
   const bot = await createBot(false, true, cfg);
@@ -129,6 +160,119 @@ it("bounds the automatic window without deleting quiet history after reopen", as
   expect(JSON.stringify(lastInput().ChannelStructuredContext)).not.toContain("cobalt");
   const retained = await readHistory(group.id, 1, String(quiet[1]!.message_id));
   expect(retained.messages.map(({ body }) => body)).toEqual(["Retain the launch code cobalt"]);
+});
+
+it.each([
+  { trigger: "a message", second: [], last: ["The bridge opens on Friday", "Friday works for me"] },
+  {
+    trigger: "a button press",
+    second: [["The bridge opens on Friday", "Friday works for me"]],
+    last: ["Bring a coat"],
+  },
+  {
+    trigger: "merged messages",
+    second: [["The bridge opens on Friday", "Friday works for me", "Is it still raining?"]],
+    last: ["Bring a coat"],
+  },
+])(
+  "gives each group message to one turn while the bot answers $trigger",
+  async ({ trigger, second, last }) => {
+    cfg.messages!.groupChat = { visibleReplies: "automatic" };
+    const sessionKey = `agent:main:telegram:group:${group.id}`;
+    await upsertSessionEntry({
+      storePath,
+      sessionKey,
+      entry: { sessionId: "group-discussion", updatedAt: Date.now() },
+    });
+    const bot = await createBot(false, true, cfg);
+    const say = (text: string, sender: Message["from"] = from) =>
+      receive(bot, { message: message(text, { chat: group, from: sender }) });
+    const discussed: Promise<void>[] = [];
+    const answerWhile = (discussion: string[]) =>
+      harness.replySpy.mockImplementationOnce(async (ctx) => {
+        await recordGivenMessages(ctx);
+        discussed.push(...discussion.map((text) => say(text)));
+        const answer = message("Answer", { chat: group, from: bot.botInfo });
+        apiResponses.set("sendMessage", { ok: true, result: answer });
+        return { text: "Answer" };
+      });
+
+    await say("Before the first mention");
+    answerWhile(["The bridge opens on Friday", "Friday works for me"]);
+    await receive(bot, { message: mention() });
+    await Promise.all(discussed);
+    if (trigger === "a button press") {
+      answerWhile(["Bring a coat"]);
+      await receive(bot, {
+        callback_query: {
+          id: "4382640587425087301",
+          from,
+          chat_instance: "ops",
+          data: "summarize",
+          message: message("Pick one", { chat: group, from: bot.botInfo }),
+        },
+      });
+    } else if (trigger === "merged messages") {
+      answerWhile(["Bring a coat"]);
+      await receiveMerged(async () => {
+        await say("One more thing");
+        await say("Is it still raining?", { ...from, id: 42002, first_name: "Bob" });
+        await receive(bot, { message: mention() });
+      }, 2);
+      await vi.waitFor(() => expect(discussed).toHaveLength(3), 10_000);
+    }
+    await Promise.all(discussed);
+    await say("See you there");
+    await receive(bot, { message: mention() });
+
+    expect(
+      harness.replySpy.mock.calls.map(([ctx]) => ctx.InboundHistory?.map(({ body }) => body)),
+    ).toEqual([["Before the first mention"], ...second, [...last, "See you there"]]);
+  },
+);
+
+it("gives a topic's discussion once when General shares its session", async () => {
+  const forum = { ...group, type: "supergroup", is_forum: true } as const;
+  const sessionKey = `agent:main:telegram:group:${forum.id}:topic:77`;
+  await upsertSessionEntry({
+    storePath,
+    sessionKey,
+    entry: { sessionId: "topic-discussion", updatedAt: Date.now() },
+  });
+  cfg.channels!.telegram!.threadBindings = { enabled: true };
+  const bot = await createBot(false, true, cfg);
+  await getSessionBindingService().bind({
+    conversation: {
+      channel: "telegram",
+      accountId: "default",
+      conversationId: `${forum.id}:topic:1`,
+    },
+    targetKind: "session",
+    targetSessionKey: sessionKey,
+  });
+  harness.replySpy.mockImplementation(async (ctx) => {
+    await recordGivenMessages(ctx);
+    return { text: "NO_REPLY" };
+  });
+  const inTopic = { chat: forum, message_thread_id: 77, is_topic_message: true } as const;
+  const say = (text: string, overrides: Partial<Message.TextMessage>) =>
+    receive(bot, { message: message(text, overrides) });
+
+  await say("Before the first mention", inTopic);
+  await receiveMerged(async () => {
+    await say("One more thing", { chat: forum });
+    await say("Is it still raining?", {
+      ...inTopic,
+      from: { ...from, id: 42002, first_name: "Bob" },
+    });
+    await receive(bot, { message: { ...mention(), chat: forum } });
+  }, 1);
+  await say("Bring a coat", inTopic);
+  await receive(bot, { message: { ...mention(), ...inTopic } });
+
+  expect(
+    harness.replySpy.mock.calls.map(([ctx]) => ctx.InboundHistory?.map(({ body }) => body)),
+  ).toEqual([["Before the first mention", "Is it still raining?"], ["Bring a coat"]]);
 });
 
 it("attaches photos the sender posted just before a separate mention", async () => {

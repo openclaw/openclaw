@@ -2112,6 +2112,29 @@ describe("runPreparedReply media-only handling", () => {
     expect(currentInboundContext?.text).not.toContain("Current event:");
   });
 
+  it("records which group message a persisted user request reached", async () => {
+    await runPrepared({
+      ...turn(
+        "@bot summarize",
+        { ...createProviderSurface("telegram"), ChatType: "group" },
+        {
+          InboundEventKind: "user_request",
+          MessageSid: "35676",
+          AmbientTranscriptWatermarkKey: "group",
+          AmbientTranscriptMessageId: "35676",
+          AmbientTranscriptTimestampMs: 1_710_000_000_000,
+        },
+      ),
+      storePath: "/tmp/openclaw-session-store.json",
+    });
+    const { userTurnTranscriptRecorder } = requireRunReplyAgentCall(-1).followupRun;
+    expect(updateAmbientTranscriptWatermarkMock).not.toHaveBeenCalled();
+    userTurnTranscriptRecorder?.markRuntimePersisted(userTurnTranscriptRecorder.message);
+    expect(updateAmbientTranscriptWatermarkMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ key: "group", messageId: "35676" }),
+    );
+  });
+
   it.each([
     { kind: "room_event", mode: "steer" },
     { kind: "user_request", mode: "collect" },

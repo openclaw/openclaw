@@ -4,12 +4,7 @@ import { formatMediaPlaceholderText } from "openclaw/plugin-sdk/channel-inbound"
 import { resolveStoredModelOverrideAsync } from "openclaw/plugin-sdk/command-auth-native";
 import type { OpenClawConfig, TelegramAccountConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
-import {
-  getSessionEntryAsync,
-  readAmbientTranscriptWatermarkAsync,
-  resolveAmbientTranscriptWatermarkKey,
-  resolveStorePath,
-} from "openclaw/plugin-sdk/session-store-runtime";
+import { getSessionEntryAsync, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { asFiniteNumber } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { RegisterTelegramHandlerParams } from "./bot-handlers.types.js";
 import type { TelegramMediaRef } from "./bot-message-context.js";
@@ -35,6 +30,7 @@ import {
   buildTelegramSelfSenderName,
   isTelegramHistoryEntryAfterAmbientWatermark,
   isTelegramSelfSenderName,
+  readTelegramAmbientWatermark,
 } from "./group-history-window.js";
 import { isTelegramHistoryNodeAllowed, readTelegramHistoryWindow } from "./history-policy.js";
 import {
@@ -215,17 +211,14 @@ export function createTelegramMessageSessionRuntime({
     if (!params.isGroup) {
       return undefined;
     }
-    const key = resolveAmbientTranscriptWatermarkKey({
-      channel: "telegram",
+    const { watermark } = await readTelegramAmbientWatermark({
       accountId,
-      conversationId: String(params.chatId),
-      ...(params.resolvedThreadId !== undefined ? { threadId: params.resolvedThreadId } : {}),
-    });
-    return await readAmbientTranscriptWatermarkAsync({
-      storePath: params.storePath,
+      chatId: params.chatId,
+      threadId: params.resolvedThreadId,
       sessionKey: params.sessionKey,
-      key,
+      storePath: params.storePath,
     });
+    return watermark;
   };
 
   return { resolveTelegramSessionState, resolvePromptContextAmbientWatermark };
@@ -433,13 +426,17 @@ export function createTelegramMessageContextRuntime({
       ),
     );
     if (isGroup && groupHistoryLimit > 0) {
+      const turnMessageIds = [msg, ...(options?.bufferedMessages ?? [])].map(
+        (message) => message.message_id,
+      );
       const history = await readTelegramHistoryWindow({
         ...historyScope,
-        before: messageId,
+        before: String(Math.max(...turnMessageIds)),
         limit: groupHistoryLimit,
       });
       for (const node of history) {
         if (
+          turnMessageIds.includes(Number(node.messageId)) ||
           (options?.promptContextMinTimestampMs !== undefined &&
             node.timestamp !== undefined &&
             node.timestamp < options.promptContextMinTimestampMs) ||

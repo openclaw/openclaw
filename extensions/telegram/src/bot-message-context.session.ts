@@ -38,7 +38,8 @@ import { resolveTelegramDirectPeerId } from "./dm-session-key.js";
 import { resolveTelegramGroupPromptSettings } from "./group-config-helpers.js";
 import {
   isTelegramChatWindowPromptContext,
-  selectTelegramGroupPromptContext,
+  readTelegramAmbientWatermark,
+  selectTelegramGroupTurn,
   telegramPromptContextHistory,
 } from "./group-history-window.js";
 import type { TelegramReplyChainEntry } from "./message-cache-codec.js";
@@ -377,22 +378,19 @@ export async function buildTelegramInboundContextPayload(
     storePath,
     sessionKey: route.sessionKey,
   });
-  const ambientTranscriptWatermarkKey =
+  const ambient =
     isGroup && historyKey
-      ? sessionRuntime.resolveAmbientTranscriptWatermarkKey({
-          channel: "telegram",
-          accountId: route.accountId,
-          conversationId: String(chatId),
-          ...(resolvedThreadId !== undefined ? { threadId: resolvedThreadId } : {}),
-        })
+      ? await readTelegramAmbientWatermark(
+          {
+            accountId: route.accountId,
+            chatId,
+            threadId: resolvedThreadId,
+            sessionKey: route.sessionKey,
+            storePath,
+          },
+          sessionRuntime,
+        )
       : undefined;
-  const ambientTranscriptWatermark = ambientTranscriptWatermarkKey
-    ? await sessionRuntime.readAmbientTranscriptWatermarkAsync({
-        storePath,
-        sessionKey: route.sessionKey,
-        key: ambientTranscriptWatermarkKey,
-      })
-    : undefined;
   const replaysPersistedSessionTurns =
     previousTimestamp !== undefined && visibleReplyChain.length === 0 && !visibleReplyTarget;
   const shouldSuppressPersistedDmChatWindowContext =
@@ -427,14 +425,24 @@ export async function buildTelegramInboundContextPayload(
   );
 
   const conversationKind = isGroup ? "group" : "direct";
-  const visiblePromptContext = isGroup
-    ? selectTelegramGroupPromptContext({
+  const telegramUpdate = primaryCtx.update;
+  const providerUpdateKind = telegramUpdate
+    ? (["edited_message", "message", "edited_channel_post", "channel_post"] as const).find(
+        (kind) => kind in telegramUpdate,
+      )
+    : undefined;
+  const groupTurn = isGroup
+    ? selectTelegramGroupTurn({
         promptContext: baseVisiblePromptContext,
         historyLimit,
-        ambientWatermark: ambientTranscriptWatermark,
+        ambient,
         includeBeforeSelf: inboundEventKind === "room_event",
+        msg,
+        bufferedMessages,
+        providerUpdateKind,
       })
-    : baseVisiblePromptContext;
+    : undefined;
+  const visiblePromptContext = groupTurn?.promptContext ?? baseVisiblePromptContext;
   const groupHistoryPromptEntries = telegramPromptContextHistory(visiblePromptContext);
 
   const { skillFilter, groupSystemPrompt } = resolveTelegramGroupPromptSettings({
@@ -487,12 +495,6 @@ export async function buildTelegramInboundContextPayload(
     (replyTargetMedia ? formatMediaPlaceholderText([replyTargetMedia]) : undefined);
   const telegramFrom = isGroup ? buildTelegramGroupFrom(chatId, threadSpec) : `telegram:${chatId}`;
   const locationContext = locationData ? toLocationContext(locationData) : undefined;
-  const telegramUpdate = primaryCtx.update;
-  const providerUpdateKind = telegramUpdate
-    ? (["edited_message", "message", "edited_channel_post", "channel_post"] as const).find(
-        (kind) => kind in telegramUpdate,
-      )
-    : undefined;
   const inboundHistory =
     isGroup && historyKey && historyLimit > 0 && groupHistoryPromptEntries.length > 0
       ? groupHistoryPromptEntries
@@ -625,14 +627,8 @@ export async function buildTelegramInboundContextPayload(
       CommandInterpretationSuppressed: commandInterpretationSuppressed || undefined,
       GroupThread: groupThread,
       BotUsername: primaryCtx.me?.username ?? undefined,
-      AmbientTranscriptWatermarkKey: ambientTranscriptWatermarkKey,
+      ...groupTurn?.ambientTranscript,
       AmbientTranscriptBody: options?.ambientTranscriptBody,
-      AmbientTranscriptMessageId: ambientTranscriptWatermarkKey
-        ? (options?.messageIdOverride ?? String(msg.message_id))
-        : undefined,
-      AmbientTranscriptTimestampMs: ambientTranscriptWatermarkKey ? messageTimestamp : undefined,
-      AmbientTranscriptPreviousMessageId: ambientTranscriptWatermark?.messageId,
-      AmbientTranscriptPreviousTimestampMs: ambientTranscriptWatermark?.timestampMs,
       GroupSubject: isGroup ? (msg.chat.title ?? undefined) : undefined,
       GroupRequireMention: isGroup ? groupRequireMention : undefined,
       ReplyChain: visibleReplyChain.length > 0 ? visibleReplyChain : undefined,

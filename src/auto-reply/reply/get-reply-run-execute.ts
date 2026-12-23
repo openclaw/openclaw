@@ -53,10 +53,10 @@ import { resolveCurrentTurnImages } from "./current-turn-images.js";
 import { resolveEffectiveReplyRoute } from "./effective-reply-route.js";
 import type { PreparedReplyRunAdmission } from "./get-reply-run-admission.js";
 import {
+  advanceAmbientTranscriptWatermark,
   buildPersistedMediaImageLayout,
   resolveProviderFailureAudience,
   suppressUnresolvedPromptMedia,
-  updateRoomEventAmbientTranscriptWatermark,
 } from "./get-reply-run-helpers.js";
 import { prepareQueuedOriginDelivery } from "./get-reply-run-queue.js";
 import {
@@ -420,15 +420,13 @@ export async function executePreparedReplyRun(
           }),
           errorContext: "reply user turn transcript",
           beforeMessageWrite: runAgentHarnessBeforeMessageWriteHook,
-          onMessagePersisted: isRoomEvent
-            ? async () =>
-                await updateRoomEventAmbientTranscriptWatermark({
-                  expectedSessionId: preparedSessionState.sessionId,
-                  sessionCtx,
-                  storePath,
-                  sessionKey: sessionKey ?? preparedSessionState.sessionId,
-                })
-            : undefined,
+          onMessagePersisted: async () =>
+            await advanceAmbientTranscriptWatermark({
+              expectedSessionId: preparedSessionState.sessionId,
+              sessionCtx,
+              storePath,
+              sessionKey: sessionKey ?? preparedSessionState.sessionId,
+            }),
         })
       : undefined);
   if (userTurnTranscriptRecorder) {

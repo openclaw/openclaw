@@ -1,7 +1,13 @@
+import type { Message } from "grammy/types";
 import type { HistoryEntry } from "openclaw/plugin-sdk/reply-history";
+import {
+  readAmbientTranscriptWatermarkAsync,
+  resolveAmbientTranscriptWatermarkKey,
+} from "openclaw/plugin-sdk/session-store-runtime";
 import { asOptionalRecord, isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type {
   TelegramAmbientTranscriptWatermark,
+  TelegramMessageContextSessionRuntime,
   TelegramPromptContextEntry,
 } from "./bot-message-context.types.js";
 
@@ -56,6 +62,16 @@ function telegramPromptMessages(payload: Record<string, unknown> | undefined) {
   return Array.isArray(payload?.["messages"]) ? payload["messages"].filter(isRecord) : [];
 }
 
+function promptMessagePosition(
+  message: Record<string, unknown>,
+): Pick<HistoryEntry, "messageId" | "timestamp"> {
+  const { message_id: messageId, timestamp_ms: timestamp } = message;
+  return {
+    messageId: typeof messageId === "string" ? messageId : undefined,
+    timestamp: typeof timestamp === "number" ? timestamp : undefined,
+  };
+}
+
 export function isTelegramChatWindowPromptContext(entry: TelegramPromptContextEntry): boolean {
   return entry.source === "telegram" && entry.type === "chat_window";
 }
@@ -107,7 +123,33 @@ export function telegramPromptContextHistory(
   );
 }
 
-export function selectTelegramGroupPromptContext(params: {
+function resolveNextTelegramAmbientWatermark(
+  promptContext: readonly TelegramPromptContextEntry[],
+  receivedMessages: readonly Pick<Message, "message_id" | "date">[],
+): TelegramAmbientTranscriptWatermark | undefined {
+  const given = [
+    ...promptContext
+      .filter(isTelegramChatWindowPromptContext)
+      .flatMap((entry) => telegramPromptMessages(asOptionalRecord(entry.payload)))
+      .map(promptMessagePosition),
+    ...receivedMessages.map((message) => ({
+      messageId: String(message.message_id),
+      timestamp: message.date ? message.date * 1000 : undefined,
+    })),
+  ];
+  let newest: TelegramAmbientTranscriptWatermark | undefined;
+  for (const { messageId, timestamp } of given) {
+    if (
+      messageId &&
+      isTelegramHistoryEntryAfterAmbientWatermark({ messageId, timestamp }, newest)
+    ) {
+      newest = { messageId, timestampMs: timestamp };
+    }
+  }
+  return newest;
+}
+
+function selectTelegramGroupPromptContext(params: {
   promptContext: readonly TelegramPromptContextEntry[];
   historyLimit: number;
   ambientWatermark?: TelegramAmbientTranscriptWatermark;
@@ -124,26 +166,21 @@ export function selectTelegramGroupPromptContext(params: {
         ? sourceMessages
             .filter((message) =>
               isTelegramHistoryEntryAfterAmbientWatermark(
-                {
-                  messageId:
-                    typeof message["message_id"] === "string" ? message["message_id"] : undefined,
-                  timestamp:
-                    typeof message["timestamp_ms"] === "number"
-                      ? message["timestamp_ms"]
-                      : undefined,
-                },
+                promptMessagePosition(message),
                 params.ambientWatermark,
               ),
             )
             .slice(-params.historyLimit)
         : [];
-    const lastSelfIndex = params.includeBeforeSelf
-      ? -1
-      : recentMessages.findLastIndex(
-          (message) =>
-            typeof message["sender"] === "string" && isTelegramSelfSenderName(message["sender"]),
-        );
-    const selected = new Set(recentMessages.slice(lastSelfIndex + 1));
+    const isSelf = (message: Record<string, unknown>) =>
+      typeof message["sender"] === "string" && isTelegramSelfSenderName(message["sender"]);
+    const selected = new Set(
+      params.includeBeforeSelf
+        ? recentMessages
+        : params.ambientWatermark
+          ? recentMessages.filter((message) => !isSelf(message))
+          : recentMessages.slice(recentMessages.findLastIndex(isSelf) + 1),
+    );
     const messages = sourceMessages.filter(
       (message) => message["is_reply_target"] === true || selected.has(message),
     );
@@ -160,4 +197,65 @@ export function selectTelegramGroupPromptContext(params: {
     } = entry;
     return [{ ...selectedEntry, payload: { ...payload, messages } }];
   });
+}
+
+export async function readTelegramAmbientWatermark(
+  params: {
+    accountId: string;
+    chatId: number | string;
+    threadId?: number;
+    sessionKey: string;
+    storePath: string;
+  },
+  runtime: Pick<
+    TelegramMessageContextSessionRuntime,
+    "readAmbientTranscriptWatermarkAsync" | "resolveAmbientTranscriptWatermarkKey"
+  > = { readAmbientTranscriptWatermarkAsync, resolveAmbientTranscriptWatermarkKey },
+): Promise<{ key: string; watermark?: TelegramAmbientTranscriptWatermark }> {
+  const { accountId, chatId, threadId, sessionKey, storePath } = params;
+  const key = runtime.resolveAmbientTranscriptWatermarkKey({
+    channel: "telegram",
+    accountId,
+    conversationId: String(chatId),
+    ...(threadId !== undefined ? { threadId } : {}),
+  });
+  return {
+    key,
+    watermark: await runtime.readAmbientTranscriptWatermarkAsync({ storePath, sessionKey, key }),
+  };
+}
+
+export function selectTelegramGroupTurn(params: {
+  promptContext: readonly TelegramPromptContextEntry[];
+  historyLimit: number;
+  ambient?: Awaited<ReturnType<typeof readTelegramAmbientWatermark>>;
+  includeBeforeSelf: boolean;
+  msg: Message;
+  bufferedMessages?: readonly Message[];
+  providerUpdateKind?: string;
+}) {
+  const { historyLimit, ambient, includeBeforeSelf, msg, bufferedMessages = [] } = params;
+  const promptContext = selectTelegramGroupPromptContext({
+    promptContext: params.promptContext,
+    historyLimit,
+    ambientWatermark: ambient?.watermark,
+    includeBeforeSelf,
+  });
+  const receivedMessages = bufferedMessages.length > 0 ? bufferedMessages : [msg];
+  const next = ambient
+    ? resolveNextTelegramAmbientWatermark(
+        promptContext,
+        params.providerUpdateKind ? receivedMessages : [],
+      )
+    : undefined;
+  return {
+    promptContext,
+    ambientTranscript: {
+      AmbientTranscriptWatermarkKey: ambient?.key,
+      AmbientTranscriptMessageId: next?.messageId,
+      AmbientTranscriptTimestampMs: next?.timestampMs,
+      AmbientTranscriptPreviousMessageId: ambient?.watermark?.messageId,
+      AmbientTranscriptPreviousTimestampMs: ambient?.watermark?.timestampMs,
+    },
+  };
 }

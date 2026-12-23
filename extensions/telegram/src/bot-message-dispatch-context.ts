@@ -14,7 +14,8 @@ import {
 } from "./bot/helpers.js";
 import {
   isTelegramChatWindowPromptContext,
-  selectTelegramGroupPromptContext,
+  readTelegramAmbientWatermark,
+  selectTelegramGroupTurn,
   telegramPromptContextHistory,
 } from "./group-history-window.js";
 import { buildTelegramConversationId } from "./topic-conversation.js";
@@ -125,14 +126,20 @@ export async function resolveDispatchTelegramContext(params: {
     ? buildTelegramGroupPeerId(params.context.chatId, threadSpec)
     : params.context.historyKey;
   const promptContext = params.context.ctxPayload.ChannelStructuredContext ?? [];
-  let recoveredPromptContext =
+  const recoveredPromptContext =
     params.context.historyLimit > 0
       ? promptContext.filter((entry) => !isTelegramChatWindowPromptContext(entry))
-      : selectTelegramGroupPromptContext({
-          promptContext,
-          historyLimit: 0,
-          includeBeforeSelf: false,
-        });
+      : promptContext;
+  const ambient =
+    params.context.isGroup && params.context.ctxPayload.SessionKey
+      ? await readTelegramAmbientWatermark({
+          accountId: params.context.accountId,
+          chatId: params.context.chatId,
+          threadId: threadSpec.id,
+          sessionKey: params.context.ctxPayload.SessionKey,
+          storePath: params.context.turn.storePath,
+        })
+      : undefined;
   if (params.context.isGroup && params.context.historyLimit > 0) {
     const telegramCfg = resolveTelegramAccount({
       cfg: params.context.cfg,
@@ -148,36 +155,34 @@ export async function resolveDispatchTelegramContext(params: {
       telegramCfg,
       opts: { botInfo: params.context.primaryCtx.me },
     });
-    const ambientWatermark = params.context.ctxPayload.AmbientTranscriptPreviousMessageId
-      ? {
-          messageId: params.context.ctxPayload.AmbientTranscriptPreviousMessageId,
-          timestampMs: params.context.ctxPayload.AmbientTranscriptPreviousTimestampMs,
-        }
-      : undefined;
     const replyChain = await runtime.buildReplyChainForMessage(params.context.msg);
-    recoveredPromptContext = selectTelegramGroupPromptContext({
-      promptContext: [
-        ...recoveredPromptContext,
-        ...(await runtime.buildPromptContextForMessage(
-          params.context.primaryCtx,
-          params.context.msg,
-          replyChain,
-          params.context.cfg,
-          { ...telegramCfg, historyLimit: params.context.historyLimit },
-          {
-            threadSpec,
-            promptContextMinTimestampMs:
-              params.context.ctxPayload.SessionTranscriptContext?.minTimestampMs,
-            promptContextAmbientWatermark: ambientWatermark,
-          },
-        )),
-      ],
-      historyLimit: params.context.historyLimit,
-      ambientWatermark,
-      includeBeforeSelf: params.context.ctxPayload.InboundEventKind === "room_event",
-    });
+    recoveredPromptContext.push(
+      ...(await runtime.buildPromptContextForMessage(
+        params.context.primaryCtx,
+        params.context.msg,
+        replyChain,
+        params.context.cfg,
+        { ...telegramCfg, historyLimit: params.context.historyLimit },
+        {
+          threadSpec,
+          bufferedMessages: params.context.bufferedMessages,
+          promptContextMinTimestampMs:
+            params.context.ctxPayload.SessionTranscriptContext?.minTimestampMs,
+          promptContextAmbientWatermark: ambient?.watermark,
+        },
+      )),
+    );
   }
-  const recoveredHistory = telegramPromptContextHistory(recoveredPromptContext);
+  const recoveredTurn = selectTelegramGroupTurn({
+    promptContext: recoveredPromptContext,
+    historyLimit: params.context.historyLimit,
+    ambient,
+    includeBeforeSelf: params.context.ctxPayload.InboundEventKind === "room_event",
+    msg: params.context.msg,
+    bufferedMessages: params.context.bufferedMessages,
+    providerUpdateKind: params.context.ctxPayload.ProviderUpdateKind,
+  });
+  const recoveredHistory = telegramPromptContextHistory(recoveredTurn.promptContext);
   const recoveredInboundHistory = recoveredHistory.length > 0 ? recoveredHistory : undefined;
   const recoveredSendTyping = buildRecoveredTelegramChatActionSender({
     context: params.context,
@@ -198,7 +203,8 @@ export async function resolveDispatchTelegramContext(params: {
       To: recoveredRoutingTarget,
       TransportThreadId: threadSpec.id,
       ChannelStructuredContext:
-        recoveredPromptContext.length > 0 ? recoveredPromptContext : undefined,
+        recoveredTurn.promptContext.length > 0 ? recoveredTurn.promptContext : undefined,
+      ...recoveredTurn.ambientTranscript,
     });
   }
   return {

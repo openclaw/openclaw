@@ -942,6 +942,38 @@ describe("Telegram durable ingress coalescing", () => {
     }
   });
 
+  it("marks group history as read up to the album's last photo", async () => {
+    const { monitor } = await createMonitor({
+      config: {
+        messages: { inbound: { debounceMs: 0 } },
+        channels: { telegram: { groupPolicy: "open", groups: { "*": { requireMention: true } } } },
+      },
+    });
+    useIngressTimers();
+    monitor.start();
+    try {
+      for (const id of [1_311, 1_312]) {
+        const update = photoUpdate({
+          updateId: id,
+          messageId: id,
+          ...(id === 1_311 ? { caption: "@openclaw_bot which one?" } : {}),
+        });
+        const chat = { id: -10042, type: "group" as const, title: "Ops" };
+        await monitor.admit({ ...update, message: { ...update.message, chat } });
+        await monitor.waitForIdle();
+      }
+      await vi.advanceTimersByTimeAsync(40);
+      await monitor.waitForDeferredClaims();
+      expect(downstreamTurns).toHaveBeenCalledOnce();
+      expect(downstreamTurns.mock.calls[0]?.[0]).toMatchObject({
+        AmbientTranscriptMessageId: "1312",
+        AmbientTranscriptTimestampMs: 1_736_382_112_000,
+      });
+    } finally {
+      await monitor.stop();
+    }
+  });
+
   it("dispatches interleaved albums in first-member arrival order", async () => {
     const { monitor } = await createMonitor();
     useIngressTimers();
