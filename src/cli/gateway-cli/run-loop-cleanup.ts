@@ -14,6 +14,7 @@ import type { SubsystemLogger } from "../../logging/subsystem.js";
 import { GRACEFUL_CANCEL_TIMEOUT_MS } from "../../process/supervisor/cancellation-policy.js";
 import { shutdownProcessSupervisor } from "../../process/supervisor/index.js";
 import { settlesWithin } from "../../shared/settle-within.js";
+import type { followForegroundUpdateLauncher } from "../../update/foreground-launcher-terminal.js";
 import { requestSettledExitWatchdog } from "../one-shot-exit.js";
 import { armGatewayShutdownHardExitWatchdog, flushGatewayLogsBeforeExit } from "./run-loop-exit.js";
 import type { GatewayShutdownFailure } from "./run-loop-terminal.js";
@@ -176,7 +177,12 @@ export function createGatewayRunCleanup(
       }
       return failure;
     },
-    finish(code: number, errors: unknown[], loopFailure?: { error: unknown }) {
+    async finish(
+      code: number,
+      errors: unknown[],
+      loopFailure?: { error: unknown },
+      foregroundTerminal?: ReturnType<typeof followForegroundUpdateLauncher>,
+    ) {
       if (loopFailure) {
         errors.unshift(loopFailure.error);
       } else {
@@ -184,7 +190,16 @@ export function createGatewayRunCleanup(
           this.classifyShutdownFailure(error, "final-resource-cleanup");
         }
       }
-      const exitCode = cleanupFailed && code === 0 ? 1 : code;
+      let exitCode = cleanupFailed && code === 0 ? 1 : code;
+      if (foregroundTerminal) {
+        if (exitCode === 0 && !resourcesRetained && errors.length === 0) {
+          await custodyWatchdog?.cancel();
+          exitCode = await foregroundTerminal.wait();
+        } else {
+          foregroundTerminal.stop();
+          exitCode ||= 1;
+        }
+      }
       if (ownsProcessLifecycle && canClearRequestWatchdogs()) {
         requestSettledExitWatchdog(
           SETTLED_EXIT_WATCHDOG_MS,
