@@ -112,7 +112,7 @@ it("reads selected raw history without embedding secrets while honoring source s
     }
     await expect(
       memoryCore.filterMemorySearchHitsBySessionVisibility({
-        cfg,
+        cfg: { ...cfg, tools: { sessions: { visibility: "self" } } },
         agentId: "main",
         requesterSessionKey: undefined,
         sandboxed: false,
