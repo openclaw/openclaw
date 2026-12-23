@@ -3,7 +3,9 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  Errored,
   lazy,
+  Loading,
   onSettled,
   Show,
   useContext,
@@ -37,6 +39,7 @@ import {
 import type { ImageLightboxProps } from "./image-lightbox.types.ts";
 import "./modal-dialog.tsx";
 import { Icon } from "./solid/icon.tsx";
+import { LazyViewError } from "./solid/lazy-view-error.tsx";
 import imageLightboxStyles from "./image-lightbox.css?inline";
 
 registerEnglishCatalog(registerChatMediaEnglish);
@@ -675,13 +678,26 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
                     {(file) => (
                       <section class="preview-document sidebar-markdown" tabindex="0">
                         <strong>{title()}</strong>
-                        <FilePreviewDocument
-                          path={title()}
-                          content={file.contents}
-                          message={file.message}
-                          markdown
-                          relativeLinks={false}
-                        />
+                        <Errored
+                          fallback={(error, reset) => (
+                            <LazyViewError
+                              error={error()}
+                              onRetry={() => reset()}
+                              hideDetail
+                              inline
+                            />
+                          )}
+                        >
+                          <Loading fallback={t("common.loading")}>
+                            <FilePreviewDocument
+                              path={title()}
+                              content={file.contents}
+                              message={file.message}
+                              markdown
+                              relativeLinks={false}
+                            />
+                          </Loading>
+                        </Errored>
                       </section>
                     )}
                   </Show>
