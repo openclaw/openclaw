@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { withEnvAsync } from "../test-utils/env.js";
+import { withEnv } from "../test-utils/env.js";
 import {
   configAuditScrubToHealthFinding,
   configAuditScrubToRepairEffect,
@@ -85,11 +85,11 @@ describe("detectConfigAuditScrubIssue", () => {
     [undefined, "demo", "openclaw --container demo doctor --fix"],
   ])(
     "keeps the selected profile or container in the fix hint (profile=%s, container=%s)",
-    async (profile, container, expected) => {
+    (profile, container, expected) => {
       const auditPath = path.join(os.tmpdir(), ".openclaw", "logs", "config-audit.jsonl");
       const result = { scanned: 1, rewritten: 1, skipped: 0, aborted: false, auditPath };
 
-      await withEnvAsync({ OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: container }, () => {
+      withEnv({ OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: container }, () => {
         const finding = configAuditScrubToHealthFinding(result);
         expect(finding.fixHint).toContain(`\`${expected}\``);
       });
