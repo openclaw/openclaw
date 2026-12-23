@@ -599,6 +599,15 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
                 stageElement = element;
               },
               nativeListener("pointerdown", handleStagePointerDown, true),
+              nativeListener(
+                "touchmove",
+                (event) => {
+                  if (activeSwipe?.horizontal && event.cancelable) {
+                    event.preventDefault();
+                  }
+                },
+                { passive: false },
+              ),
               nativeListener("wheel", handleWheel, { passive: false }),
             ]}
             onPointerMove={handleStagePointerMove}
