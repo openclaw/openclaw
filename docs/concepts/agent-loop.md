@@ -109,7 +109,7 @@ block replies. See [Streaming](/concepts/streaming).
 - Tool start, update, and end events go to the `tool` stream.
 - Large tool results and image payloads are trimmed before they are logged or streamed.
 - A confirmed final send, reply, thread reply, or poll to the current source conversation ends the run. So does an added reaction with explicit `final: true` on the source message. Progress actions (`final: false`) do not.
-- A message that steers a running turn gets its own answer. The earlier message still gets its final reply.
+- Several [steers](/concepts/queue-steering) can share one answer. A later answer does not replace one the agent already finished.
 
 ## Reply shaping
 
