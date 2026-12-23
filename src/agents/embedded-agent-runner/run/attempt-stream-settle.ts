@@ -16,7 +16,7 @@ import { promptAudioInput } from "../../../media/prompt-image-input.js";
 import { sessionMediaLocalRoots } from "../../../media/session-media-local-roots.js";
 import type { ProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
 import { resolveProviderTextTransforms } from "../../../plugins/provider-runtime.js";
-import { readUnsentTurnRecordings } from "../../../sessions/reply-operation-steered-input.js";
+import { turnInputRecorders } from "../../../sessions/reply-operation-steered-input.js";
 import { readRecordingDestination } from "../../../sessions/user-turn-transcript-admission.js";
 import {
   toolGrantNames,
@@ -501,30 +501,22 @@ export async function prepareEmbeddedAttemptTransport(input: {
     input.assertCronRootCurrent?.();
     assertAccessCurrent?.();
   };
-  const recorder = attempt.userTurnTranscriptRecorder;
-  const recordings = readUnsentTurnRecordings(attempt.replyOperation, recorder);
-  const confirmed =
-    !attempt.skipPreparedUserTurnMessage &&
-    recorder &&
-    !recordings.some((recording) => recording.recorder === recorder)
-      ? readRecordingDestination(recorder)
-      : undefined;
-  if (confirmed) {
-    recordings.unshift(confirmed);
-  }
-  for (const recording of recordings) {
-    if (await recordingMatchesAttempt(recording, attempt, input.sessionAgentId)) {
+  for (const recorder of turnInputRecorders(
+    attempt.replyOperation,
+    attempt.userTurnTranscriptRecorder,
+  )) {
+    const recording = readRecordingDestination(recorder);
+    if (!recording || (await recordingMatchesAttempt(recording, attempt, input.sessionAgentId))) {
       continue;
     }
-    if (recording !== confirmed) {
+    if (!recording.submitted) {
       const { excludeUnsentRecording } =
         await import("../../../sessions/user-turn-transcript-updates.js");
-      await excludeUnsentRecording(recording.recorder, recording.revision, assertRunCurrent);
+      await excludeUnsentRecording(recorder, recording.revision, assertRunCurrent);
     }
-    const message =
-      recording === confirmed
-        ? "The recording destination changed. Your clip was not resent. Restore the original selection or record again."
-        : "The recording destination changed. Your clip was not sent. Restore the original selection or record again.";
+    const message = recording.submitted
+      ? "The recording destination changed. Your clip was not resent. Restore the original selection or record again."
+      : "The recording destination changed. Your clip was not sent. Restore the original selection or record again.";
     const error = new AgentHarnessPreflightError(message, { userMessage: message });
     recordModelFallbackStop(error);
     throw error;

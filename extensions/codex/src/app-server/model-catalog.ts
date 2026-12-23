@@ -50,9 +50,10 @@ function codexAppServerModelsToCatalogEntries(
       name: model.displayName ?? model.id,
       providerOrder,
       nativeRuntime: runtime,
-      ...(authProfileId && {
-        [Symbol.for("openclaw.internal.native-catalog-profile.v1")]: authProfileId,
-      }),
+      ...(!pinnedCatalog &&
+        authProfileId && {
+          [Symbol.for("openclaw.internal.native-catalog-profile.v1")]: authProfileId,
+        }),
       reasoning: model.supportedReasoningEfforts.length > 0,
       ...(input.length > 0 ? { input } : {}),
       ...(runtimeParams ? { params: runtimeParams } : {}),

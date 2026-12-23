@@ -239,6 +239,25 @@ describe("Codex app-server model catalog", () => {
     expect(catalog[0]?.compat?.supportedServiceTiers).toEqual(expected);
   });
 
+  it("keeps a pinned text-only catalog independent of the account used to read it", async () => {
+    profiles.store = {
+      version: 1,
+      profiles: {
+        "openai:work": { type: "api_key", provider: "openai", key: "synthetic-work-key" },
+      },
+    };
+    listModelsMock.mockResolvedValue(opaqueCatalog());
+    const params = { ...catalogParams, config: { auth: { order: { openai: ["openai:work"] } } } };
+    const scope = Symbol.for("openclaw.internal.native-catalog-profile.v1");
+    const live = await loadCodexAppServerModelCatalog(params, undefined);
+    expect(live[0]).toMatchObject({ [scope]: "openai:work" });
+    const pinned = await loadCodexAppServerModelCatalog(params, {
+      appServer: { args: ["app-server", "-c", 'model_catalog_json="/fixture/models.json"'] },
+    });
+    expect(pinned[0]?.input).toEqual(["text"]);
+    expect(Object.getOwnPropertySymbols(pinned[0] ?? {})).not.toContain(scope);
+  });
+
   it("uses the SIWC provider catalog after switching from a native API-key profile", async () => {
     const authOrder = ["openai:work", "openai:sharing"];
     profiles.store = {

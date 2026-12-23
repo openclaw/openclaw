@@ -119,13 +119,17 @@ export function readRecordingDestination(recorder: UserTurnTranscriptRecorder | 
     return undefined;
   }
   const owner = admissionOwners.get(recorder);
-  return { recorder, revision, queuedRevision: owner?.queuedRecordingRevision };
+  return {
+    recorder,
+    revision,
+    queuedRevision: owner?.queuedRecordingRevision,
+    submitted: owner?.sentToProvider() === true,
+  };
 }
 
 export function readUnsentRecording(recorder: UserTurnTranscriptRecorder | undefined) {
-  return recorder && !admissionOwners.get(recorder)?.sentToProvider()
-    ? readRecordingDestination(recorder)
-    : undefined;
+  const recording = readRecordingDestination(recorder);
+  return recording?.submitted ? undefined : recording;
 }
 
 export function isDispatchedUserTurnFallback(attempt: {
