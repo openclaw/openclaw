@@ -101,6 +101,7 @@ Ask the agent to list, inspect, update, run, or remove automations. What it can 
 - An agent-turn job needs `operator.write` authority to run. If it is missing, save or enable the job while signed in as its owner with that scope.
 - Owner status is checked again before each change. If access is denied or expires, ask again as an owner or administrator, or use the **Automations** page.
 - Pausing, resuming, or rescheduling a job with a saved operator grant keeps the account that authorized it. To change what it runs, use the original signed-in account or complete an ownership transfer first. Channel-only jobs follow the channel requester rules: changing their schedule without a fresh channel request retires the saved requester, and the next run resolves the job's stored profile.
+- A `declarationKey` updates an existing automation only when you can manage that job. Using the same key from another personal scope creates a separate automation.
 
 ### CLI management
 
