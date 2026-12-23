@@ -507,6 +507,9 @@ public final class OpenClawChatViewModel {
     // answer in the same session does not adopt or suppress the wrong row.
     var runMessageScopesByRunID: [String: RunMessageScope] = [:]
     var provisionalFinalMessagesByID: [UUID: ProvisionalFinalMessage] = [:]
+    /// `/btw` replies and the question each answers. The Gateway saves neither, so both live in the open chat only
+    /// and never count as part of the main conversation's turns.
+    var sideQuestionIDsByReplyID: [UUID: UUID] = [:]
     var sessionGeneration: UInt64 = 0
     @ObservationIgnored private var branchRecoverySource: SessionSnapshot?
     private var bootstrapGeneration: UInt64 = 0
@@ -1521,6 +1524,7 @@ extension OpenClawChatViewModel {
         self.pendingLocalUserEchoMessageIDsByRunID.removeAll()
         self.runMessageScopesByRunID.removeAll()
         self.provisionalFinalMessagesByID.removeAll()
+        self.sideQuestionIDsByReplyID.removeAll()
         resetOutboxPresentationForSessionSwitch()
         self.sessionId = nil
         self.clearStreamingActivity()
@@ -1555,6 +1559,7 @@ extension OpenClawChatViewModel {
         self.replyTarget = nil
         self.runMessageScopesByRunID.removeAll()
         self.provisionalFinalMessagesByID.removeAll()
+        self.sideQuestionIDsByReplyID.removeAll()
         self.narration = ChatNarration()
         self.invalidateHistoryCursor(replacingCanonicalHistory: true)
         self.startBootstrap()

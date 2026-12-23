@@ -743,7 +743,7 @@ extension TalkModeRuntime {
                 guard self.isCurrent(generation), !Task.isCancelled else { return nil }
                 if await self.gatewayBootChanged(from: bootID) { return nil }
                 switch try OpenClawChatGatewayPayloadCodec.decodeAgentWaitObservation(data) {
-                case .terminal(.completed):
+                case .terminal(.completed), .sideReply:
                     completed = true
                 case .terminal, .unavailable:
                     return nil

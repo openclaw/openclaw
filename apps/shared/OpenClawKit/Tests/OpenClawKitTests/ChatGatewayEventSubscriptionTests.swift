@@ -185,6 +185,10 @@ struct ChatGatewayEventSubscriptionTests {
                 }
                 """#,
                 "question:ask-1"),
+            (
+                "chat.side_result",
+                #"{"kind":"btw","runId":"run-2","sessionKey":"global","question":"why?","text":"Because.","ts":1}"#,
+                "side:run-2:Because."),
             ("question.resolved", #"{"id":"ask-1","status":"answered","answers":{"answers":{}}}"#, "resolved:ask-1"),
         ]
         let gateway = GatewayNodeSession()
@@ -248,6 +252,7 @@ struct ChatGatewayEventSubscriptionTests {
         case .seqGap: "seqGap"
         case let .health(ok): "health:\(ok)"
         case let .chat(chat): "chat:\(chat.runId ?? ""):\(chat.state ?? "")"
+        case let .sideResult(result): "side:\(result.runId):\(result.text)"
         case let .sessionMessage(message):
             "message:\(message.agentId ?? ""):\(message.message?.transcriptMessageID ?? "")"
         case let .agent(agent): "agent:\(agent.runId):\(agent.stream)"
