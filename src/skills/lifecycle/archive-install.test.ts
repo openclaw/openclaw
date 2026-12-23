@@ -512,6 +512,8 @@ describe("skill archive install", () => {
         request,
       ) => {
         expect(request).not.toHaveProperty("policy");
+        expect(request).not.toHaveProperty("sourceOriginPath");
+        expect(request).not.toHaveProperty("sourceArchivePath");
         return await applyExtractedSkillRoot({ ...request, workspaceDir: hostWorkspace });
       };
       const unavailable = async (): Promise<never> => {
@@ -527,6 +529,9 @@ describe("skill archive install", () => {
           workspaceDir,
           slug: "host-skill",
           extractedRoot,
+          ...(blocked
+            ? { sourceArchivePath: path.join(hostWorkspace, "skills/host-skill/input.tgz") }
+            : { sourceOriginPath: hostWorkspace }),
           mode: "update",
           policy: {
             config: {},

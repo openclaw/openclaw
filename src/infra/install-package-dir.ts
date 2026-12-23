@@ -102,11 +102,19 @@ function describeInstallSourceOverlap(params: {
   stageParentDir: string;
 }): string | undefined {
   const targetDir = resolvePathViaExistingAncestorSync(params.targetDir);
-  const inputs = [params.sourceDir, params.sourceArchivePath].filter(
-    (input) => input !== undefined,
-  );
-  for (const input of inputs) {
-    if (isPathStrictlyInside(targetDir, resolvePathViaExistingAncestorSync(input))) {
+  // Preserve both a link entry (even through an aliased parent) and its referent.
+  function overlaps(input: string, contains: typeof isPathInside): boolean {
+    return (
+      contains(params.targetDir, input) ||
+      contains(targetDir, resolvePathViaExistingAncestorSync(input)) ||
+      contains(
+        targetDir,
+        path.join(resolvePathViaExistingAncestorSync(path.dirname(input)), path.basename(input)),
+      )
+    );
+  }
+  for (const input of [params.sourceDir, params.sourceArchivePath]) {
+    if (input !== undefined && overlaps(input, isPathStrictlyInside)) {
       return `source ${input} is inside the install directory ${params.targetDir}`;
     }
   }
@@ -121,11 +129,10 @@ function describeInstallSourceOverlap(params: {
     return `source ${params.sourceDir} contains ${params.stageParentDir}, where the install is staged`;
   }
   if (params.sourceOriginPath !== undefined) {
-    const origin = resolvePathViaExistingAncestorSync(params.sourceOriginPath);
-    if (isPathInside(targetDir, origin)) {
+    if (overlaps(params.sourceOriginPath, isPathInside)) {
       return `source ${params.sourceOriginPath} overlaps the install directory ${params.targetDir}`;
     }
-    if (isPathInside(origin, stageParent)) {
+    if (isPathInside(resolvePathViaExistingAncestorSync(params.sourceOriginPath), stageParent)) {
       return `source ${params.sourceOriginPath} contains ${params.stageParentDir}, where the install is staged`;
     }
   }

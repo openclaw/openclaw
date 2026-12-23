@@ -658,28 +658,6 @@ describe("workspace Skill lifecycle", () => {
     registerNodeWorkspaces(f.api);
   });
 
-  it.each(["Git", "archive"])(
-    "installs on a paired node when a Gateway %s path overlaps only by name",
-    async (source) => {
-      const access = await startStream();
-      const { directory, instructions } = await writeSkill(local("download"), slug);
-      const targetDir = remote("skills", slug);
-      const result = await access.applySkillRoot!({
-        workspaceDir: f.local,
-        extractedRoot: directory,
-        slug,
-        mode: "install",
-        ...(source === "Git"
-          ? { sourceOriginPath: f.remote }
-          : { sourceArchivePath: path.join(targetDir, "input.tgz") }),
-      });
-
-      expect(result).toEqual({ ok: true, mode: "install", targetDir });
-      expect(await textFile(path.join(targetDir, "SKILL.md"))).toBe(instructions);
-      expect(await fs.readdir(remote(".openclaw/skill-installs"))).toEqual([]);
-    },
-  );
-
   it("installs, tracks, updates and removes paired-host Skills", async () => {
     f.nodePolicy.allowWritePaths.push(`${f.remote}/.clawhub/**`, `${f.remote}/.clawdhub/**`);
     let publicationsBeforeRevocation = 0;

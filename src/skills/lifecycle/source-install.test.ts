@@ -154,11 +154,13 @@ describe("installSkillFromSource", () => {
     expect(await fs.readdir(workspaceDir)).toEqual(["SKILL.md"]);
   });
 
-  it.each(["relative", "file URL", "nested"])(
+  it.each(["relative", "file URL", "nested", ...(process.platform === "win32" ? [] : ["colon"])])(
     "preserves a %s Git checkout that a forced install would replace",
     async (kind) => {
-      const nested = kind === "nested";
-      const relative = nested ? "./skills/demo/repo" : "./skills/demo";
+      const nested = kind === "nested" || kind === "colon";
+      const relative = nested
+        ? `./skills/demo/${kind === "colon" ? "@team:repo" : "repo"}`
+        : "./skills/demo";
       const repo = path.join(workspaceDir, relative);
       await initGitSkillRepo(repo, nested ? "other" : "demo");
       const commit = await runGitOk(repo, ["rev-parse", "HEAD"]);

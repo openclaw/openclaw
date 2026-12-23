@@ -74,7 +74,8 @@ export function resolveLocalGitSourcePath(url: string): string | undefined {
       return undefined;
     }
   }
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(url) || looksLikeScpGitUrl(url)) {
+  // Git treats a colon before the first slash as a remote, except for drive paths.
+  if (!path.isAbsolute(url) && /^[^/]*:/.test(url)) {
     return undefined;
   }
   return path.resolve(url);

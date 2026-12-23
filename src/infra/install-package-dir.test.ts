@@ -246,6 +246,33 @@ describe("installPackageDir", () => {
     await expect(fs.readdir(installBaseDir)).resolves.toEqual(["demo"]);
   });
 
+  it.runIf(process.platform !== "win32").each(["inside", "outside"])(
+    "preserves an archive link %s the target and its referent",
+    async (location) => {
+      const { fixtureRoot, sourceDir, targetDir } = await createFixture("archive-link");
+      const alias = path.join(fixtureRoot, "alias");
+      await fs.symlink(targetDir, alias);
+      const inside = path.join(alias, "input.tgz");
+      const outside = path.join(fixtureRoot, "archive.tgz");
+      const [link, archive] = location === "inside" ? [inside, outside] : [outside, inside];
+      await fs.writeFile(archive, "archive");
+      await fs.symlink(archive, link);
+
+      const result = await installPackageDir({
+        ...updateOptions(sourceDir, targetDir),
+        sourceArchivePath: link,
+      });
+
+      expect(result).toMatchObject({
+        ok: false,
+        error: expect.stringContaining("inside the install directory"),
+      });
+      expect(await fs.readlink(link)).toBe(archive);
+      expect(await fs.readFile(archive, "utf8")).toBe("archive");
+      await expectText(targetDir, "old");
+    },
+  );
+
   it.each(["target", "nested"])("protects a Git origin at the %s directory", async (location) => {
     const { installBaseDir, sourceDir, targetDir } = await createFixture("case");
     const sourceOriginPath = location === "target" ? targetDir : path.join(targetDir, "repo");

@@ -54,7 +54,8 @@ vi.mock("./install-security-scan.js", async () => {
 vi.resetModules();
 
 const { installPluginFromGitSpec } = await import("./git-install.js");
-const { formatLocalGitSpecForDisplay, parseGitPluginSpec } = await import("./git-source-spec.js");
+const { formatLocalGitSpecForDisplay, parseGitPluginSpec, resolveLocalGitSourcePath } =
+  await import("./git-source-spec.js");
 const { onInternalDiagnosticEvent } = await import("../infra/diagnostic-events.js");
 const install = (options: Partial<Parameters<typeof installPluginFromGitSpec>[0]> = {}) =>
   installPluginFromGitSpec({ spec: demoSpec, ...options });
@@ -253,6 +254,13 @@ describe("parseGitPluginSpec", () => {
       normalizedSpec: `git:https://github.com/acme/demo.git@${ref}`,
     });
   });
+
+  it.each(["host:/team/demo.git", "git@host:team/demo.git"])(
+    "does not resolve SSH source %s under the install directory",
+    (url) => {
+      expect(resolveLocalGitSourcePath(expectParsedGitSpec(`git:${url}`).url)).toBeUndefined();
+    },
+  );
 
   it("keeps scp-style clone URLs without treating git@ as a ref", () => {
     expect(expectParsedGitSpec("git:git@github.com:acme/demo.git@feature/foo")).toMatchObject({
