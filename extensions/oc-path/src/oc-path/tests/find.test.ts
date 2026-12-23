@@ -506,6 +506,15 @@ describe("findOcPaths — Markdown", () => {
     expect(leafValues(find(ast, "oc://notes.md/*/*/name"))).toEqual(["Anna", "Cy"]);
   });
 
+  it("uses the shorter NFC section when another heading owns the ASCII alias", () => {
+    const raw = "## 客服\n- name: Anna\n## " + "α\u0301".repeat(1100) + "\n- name: Ben\n";
+    const ast = parseMd(raw);
+    const out = find(ast, "oc://notes.md/*/*/name");
+    const address = "oc://notes.md/" + "ά".repeat(1100) + "/name/name";
+    expect(formattedPaths(out)).toEqual(["oc://notes.md/客服/name/name", address]);
+    expect(setOcPath(ast, parseOcPath(address), "Carl").raw).toBe(raw.replace("Ben", "Carl"));
+  });
+
   it("falls back to an ordinal when repeating an item key exceeds the byte limit", () => {
     const key = "会".repeat(700);
     const ast = parseMd("## Tools\n- " + key + ": Ben\n");

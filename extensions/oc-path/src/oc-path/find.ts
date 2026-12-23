@@ -606,9 +606,12 @@ function reusableMdPath(
   if (fitsPath(path)) {
     return path;
   }
-  const legacy = asciiSlug(block.slug);
-  const compact =
-    findBySlug(ast.blocks, legacy) === block ? { ...path, section: quoteSeg(legacy) } : path;
+  const shorter = [asciiSlug(block.slug), block.slug.normalize("NFC")].find(
+    (slug) =>
+      Buffer.byteLength(quoteSeg(slug)) < Buffer.byteLength(path.section ?? "") &&
+      findBySlug(ast.blocks, slug) === block,
+  );
+  const compact = shorter === undefined ? path : { ...path, section: quoteSeg(shorter) };
   if (compact !== path && fitsPath(compact)) {
     return compact;
   }
