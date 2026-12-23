@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { resolveRuntimeWorkerThreadExecArgv } from "../../infra/runtime-worker-url.js";
 import { DOCKER_SANDBOX_ENGINE as engine, execContainer } from "./container-engine.js";
@@ -317,6 +317,34 @@ describe("managed mount plan", () => {
     expect(plan.binds).toContain("/custom/data:/workspace/data/:ro");
     expect(plan.binds.some((mount) => mount.startsWith("/host/hidden:"))).toBe(false);
   });
+});
+
+it.each(["inspect", "exec"])("allows 30 seconds for mount %s", async (slowCommand) => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  using timeout = vi.spyOn(AbortSignal, "timeout");
+  timeout.mockImplementation((ms) => {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), ms);
+    return controller.signal;
+  });
+  let delayMs = 12_000;
+  vi.mocked(execContainer).mockImplementation(async (_engine, [command], opts) => {
+    if (command === slowCommand) {
+      vi.advanceTimersByTime(delayMs);
+      opts?.signal?.throwIfAborted();
+    }
+    const stdout = command === "inspect" ? '{"Mounts":[]}' : "1 1 0:1 / / rw - overlay overlay rw";
+    return { stdout, stderr: "", code: 0 };
+  });
+  const run = () => resolveSandboxContainerOnlyMounts({ engine, containerName: "fixture" });
+  await expect(run()).resolves.toEqual(["/"]);
+  delayMs = 29_999;
+  await expect(run()).resolves.toEqual(["/"]);
+  delayMs = 30_000;
+  await expect(run()).rejects.toThrow("Sandbox container mount inspection timed out.");
 });
 
 it("distinguishes a mount-table timeout from an unrelated command abort", async () => {
