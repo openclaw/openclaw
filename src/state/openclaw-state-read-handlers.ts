@@ -130,6 +130,7 @@ export async function prepareOpenClawStateRead(
   }
   if (
     command.type === "cron.currentReceipt" ||
+    command.type === "cron.runWindows" ||
     command.type === "cron.scratch" ||
     command.type === "cron.jobNames" ||
     command.type === "cron.quarantine"

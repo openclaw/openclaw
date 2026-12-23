@@ -5,7 +5,10 @@ import { readCronScratchSnapshotInDatabase } from "../scratch-read.kernel.js";
 import { readCronJobNamesInDatabase } from "./job-name.kernel.js";
 import { resolveCronStoreKeyInDatabase } from "./paths.js";
 import { readCronQuarantinedJobsInDatabase } from "./quarantine.kernel.js";
-import { readCronRunReceiptCurrentFactsInDatabase } from "./run-receipt-read.js";
+import {
+  readCronRunReceiptCurrentFactsInDatabase,
+  readCronRunWindowsInDatabase,
+} from "./run-receipt-read.js";
 
 type CronStateReadCommand = Extract<OpenClawStateReadCommand, { type: `cron.${string}` }>;
 
@@ -18,6 +21,11 @@ export function readCronStateCommandInDatabase(
       return {
         type: command.type,
         facts: readCronRunReceiptCurrentFactsInDatabase(db, command),
+      };
+    case "cron.runWindows":
+      return {
+        type: command.type,
+        windows: readCronRunWindowsInDatabase(db, command.jobIds),
       };
     case "cron.scratch":
       return {
