@@ -407,8 +407,10 @@ src/agents/worktrees/checkout-git-config.ts
 src/agents/worktrees/checkout-inputs.ts
 src/agents/worktrees/checkout-materialize.ts
 src/agents/worktrees/checkout-policy-key.ts
+src/agents/worktrees/checkout-options.ts
 src/agents/worktrees/checkout-pool.ts
 src/agents/worktrees/checkout.ts
+src/agents/worktrees/clone-registration.ts
 src/agents/worktrees/errors.ts
 src/agents/worktrees/eviction.runtime.ts
 src/agents/worktrees/filesystem-apfs.native.ts
@@ -1590,6 +1592,7 @@ src/logging/logger.ts
 src/logging/parse-log-line.ts
 src/logging/redact-bounded.ts
 src/logging/redact-edit-composition.ts
+src/logging/redact-form-keys.ts
 src/logging/redact-json-tokens.ts
 src/logging/redact-json.ts
 src/logging/redact-linear-matchers.ts
@@ -2116,6 +2119,7 @@ src/state/agent-database-admission.ts
 src/state/agent-database-preparation-context.ts
 src/state/agent-database-startup-integrity.ts
 src/state/agent-database-startup-observation.ts
+src/state/agent-database-startup-state-preparation.ts
 src/state/agent-database-startup.ts
 src/state/agent-deletion-cleanup-admission.ts
 src/state/agent-deletion-cleanup.ts
@@ -3016,6 +3020,7 @@ src/commands/doctor-update-rehearsal-paths.ts
 src/commands/doctor/shared/update-phase.ts
 src/infra/session-sqlite-migration-artifact.ts
 src/infra/session-sqlite-migration-issues.ts
+src/infra/session-sqlite-migration-json.ts
 src/infra/session-sqlite-migration-manifest.ts
 src/infra/sqlite-integrity-operation.ts
 src/infra/sqlite-migration-scoped-snapshot.ts
@@ -3050,6 +3055,7 @@ src/infra/sqlite-snapshot-staging-runtime.ts
 src/infra/sqlite-snapshot-staging.worker.ts
 src/process/spawn-broker/execa-worker.ts
 src/process/spawn-broker/resource-server.ts
+src/process/spawn-broker/worker-child-shutdown.ts
 src/process/spawn-broker/worker-sender.ts
 src/process/spawn-broker/worker.ts
 src/state/openclaw-agent-schema-inspection.worker.ts
