@@ -417,13 +417,39 @@ describe("findOcPaths — Markdown", () => {
     expect(formattedPaths(out)).toEqual([
       "oc://AGENTS.md/客服/name/name",
       "oc://AGENTS.md/会计/name/name",
-      "oc://AGENTS.md/r\u00e9sum\u00e9/name/name",
+      "oc://AGENTS.md/re\u0301sume\u0301/name/name",
     ]);
     expect(leafValues(out)).toEqual(["Anna", "Ben", "Cy"]);
     expect(leafValues(find(ast, "oc://AGENTS.md/会计/时间/时间"))).toEqual(["10-12"]);
     expect(setOcPath(ast, parseOcPath("oc://AGENTS.md/会计/name/name"), "Dan").raw).toBe(
       raw.replace("Ben", "Dan"),
     );
+  });
+
+  it.each([
+    ["r\u00e9sum\u00e9", "R\u00e9sum\u00e9", "r-sum", "R Sum"],
+    ["re\u0301sume\u0301", "Re\u0301sume\u0301", "re-sume", "Re Sume"],
+    ["客服", "客服", '""', "???"],
+  ])("keeps the released target of an address next to %s", (address, heading, released, other) => {
+    const raw = `## ${heading}\n- name: Anna\n\n## ${other}\n- name: Ben\n`;
+    const ast = parseMd(raw);
+    for (const section of [released, address, address.normalize("NFC"), address.normalize("NFD")]) {
+      const uri = `oc://notes.md/${section}/name/name`;
+      expect(leafValues(find(ast, uri))).toEqual(["Anna"]);
+      expect(setOcPath(ast, parseOcPath(uri), "Carl").raw).toBe(raw.replace("Anna", "Carl"));
+    }
+    expect(formattedPaths(find(ast, "oc://notes.md/*/*/name"))).toEqual([
+      `oc://notes.md/${address}/name/name`,
+    ]);
+  });
+
+  it("keeps the released target of an item address and lists the other item by position", () => {
+    const raw = "## Tools\n- r\u00e9sum\u00e9: a\n- R Sum: b\n- 部署: c\n";
+    const ast = parseMd(raw);
+    expect(leafValues(find(ast, "oc://AGENTS.md/tools/r-sum/r\u00e9sum\u00e9"))).toEqual(["a"]);
+    const out = find(ast, "oc://AGENTS.md/tools/*/*");
+    expect(out.map(({ path }) => path.item)).toEqual(["r\u00e9sum\u00e9", "#1", "部署"]);
+    expect(leafValues(out)).toEqual(["a", "b", "c"]);
   });
 
   it("uses ordinals to distinguish duplicate slugs", () => {

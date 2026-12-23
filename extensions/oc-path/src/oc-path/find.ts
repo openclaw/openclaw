@@ -29,6 +29,7 @@ import {
   splitRespectingBrackets,
   unquoteSeg,
 } from "./oc-path.js";
+import { findBySlug } from "./slug.js";
 import type { OcAst, OcMatch } from "./universal.js";
 import { resolveOcPath } from "./universal.js";
 import { derefYamlNode, resolveYamlPositionalSegment } from "./yaml/resolve.js";
@@ -588,6 +589,9 @@ const mdOps: WalkOps<MdLevel> = {
     if (level.kind === "root") {
       for (const block of level.ast.blocks) {
         const child = { kind: "block" as const, block };
+        if (findBySlug(level.ast.blocks, block.slug) !== block) {
+          continue;
+        }
         if (!matches || matches(child)) {
           yield { keySub: quoteSeg(block.slug), child };
         }
@@ -599,7 +603,10 @@ const mdOps: WalkOps<MdLevel> = {
       for (const [idx, item] of level.block.items.entries()) {
         const child = { kind: "item" as const, item };
         if (!matches || matches(child)) {
-          const seg = (counts.get(item.slug) ?? 0) > 1 ? `#${idx}` : quoteSeg(item.slug);
+          const seg =
+            (counts.get(item.slug) ?? 0) > 1 || findBySlug(level.block.items, item.slug) !== item
+              ? `#${idx}`
+              : quoteSeg(item.slug);
           yield { keySub: seg, child };
         }
       }
@@ -608,10 +615,10 @@ const mdOps: WalkOps<MdLevel> = {
   lookup(level, key) {
     if (level.kind === "root") {
       const target = unquoteSeg(key).toLowerCase();
-      const block = level.ast.blocks.find((b) => b.slug === target);
+      const block = findBySlug(level.ast.blocks, target);
       return block === undefined
         ? null
-        : { keySub: quoteSeg(block.slug), child: { kind: "block", block } };
+        : { keySub: quoteSeg(target), child: { kind: "block", block } };
     }
     if (level.kind === "block") {
       if (isOrdinalSeg(key)) {
@@ -628,10 +635,10 @@ const mdOps: WalkOps<MdLevel> = {
         };
       }
       const target = unquoteSeg(key).toLowerCase();
-      const item = level.block.items.find((it) => it.slug === target);
+      const item = findBySlug(level.block.items, target);
       return item === undefined
         ? null
-        : { keySub: quoteSeg(item.slug), child: { kind: "item", item } };
+        : { keySub: quoteSeg(target), child: { kind: "item", item } };
     }
     return null;
   },

@@ -7,6 +7,7 @@ import {
   resolvePositionalSeg,
   unquoteSeg,
 } from "./oc-path.js";
+import { findBySlug } from "./slug.js";
 
 export function resolveMdOcPath(ast: MdAst, path: OcPath) {
   if (path.section === "[frontmatter]") {
@@ -28,7 +29,7 @@ export function resolveMdOcPath(ast: MdAst, path: OcPath) {
     return { kind: "root", node: ast } as const;
   }
 
-  const block = ast.blocks.find((b) => b.slug === unquoteSeg(path.section!).toLowerCase());
+  const block = findBySlug(ast.blocks, unquoteSeg(path.section));
   if (block === undefined) {
     return null;
   }
@@ -53,7 +54,7 @@ export function resolveMdOcPath(ast: MdAst, path: OcPath) {
     }
     item = block.items[Number(concrete)];
   } else {
-    item = block.items.find((i) => i.slug === unquoteSeg(path.item!).toLowerCase());
+    item = findBySlug(block.items, unquoteSeg(path.item));
   }
   if (item === undefined) {
     return null;
