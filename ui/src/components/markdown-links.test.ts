@@ -91,6 +91,9 @@ describe("toSanitizedMarkdownHtml links", () => {
     it.each([
       ["https://github.com/openclaw", "了解更多"],
       [repoUrl, "了解更多."],
+      ["https://www.github.com/openclaw/openclaw", "了解更多"],
+      ["http://github.com:80/openclaw/openclaw", "詳細はこちら"],
+      ["https://github.com:443/openclaw/openclaw/pull/3434", "了解更多"],
       [`${repoUrl}/issues/3434`, "詳細はこちら"],
       [pullUrl, "了解更多"],
       [`${repoUrl}/commit/abcdef1234567`, "詳細はこちら"],
