@@ -41,7 +41,7 @@ export const updateDoctorMigrationContext = new AsyncLocalStorage<{
   postgresRetention?: DoctorPostgresRetention;
 }>();
 
-export function setDoctorPostgresRetention(limits: DoctorPostgresRetention["limits"]) {
+export function ensureDoctorPostgresRetention(limits: DoctorPostgresRetention["limits"] = {}) {
   const context = updateDoctorMigrationContext.getStore();
   if (context?.backup) {
     context.postgresRetention ??= {
@@ -49,6 +49,7 @@ export function setDoctorPostgresRetention(limits: DoctorPostgresRetention["limi
       protectedCopies: new Map(),
     };
   }
+  return context?.postgresRetention;
 }
 
 export function hasUpdateDoctorMigrationCapture(): boolean {

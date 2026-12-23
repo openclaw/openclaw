@@ -42,7 +42,7 @@ import { formatUpdateDatabaseSnapshotReceipt } from "../update-database-snapshot
 import { runWithDoctorMigrationBackup } from "../update-doctor-migration-attribution.js";
 import {
   type DoctorPostgresRetention,
-  setDoctorPostgresRetention,
+  ensureDoctorPostgresRetention,
 } from "../update-doctor-migration-context.js";
 import {
   createUpdateRun,
@@ -62,7 +62,7 @@ const connection = typeof configured === "string" ? configured : undefined;
 
 function withDoctorRetention<T>(limits: DoctorPostgresRetention["limits"], run: () => Promise<T>) {
   return runWithDoctorMigrationBackup(captureFreshDoctorMigrationTables, () => {
-    setDoctorPostgresRetention(limits);
+    ensureDoctorPostgresRetention(limits);
     return run();
   });
 }
@@ -755,6 +755,7 @@ it
     "changed rows",
     "expired changed rows",
     "missing metadata",
+    "regular file",
   ])("does not count or retire an unverifiable %s capture", (failure) =>
   withSeededWorkboard(async (seeded) => {
     const expired = await captureDoctorServer(seeded);
@@ -779,6 +780,9 @@ it
       }
     } else if (failure === "missing metadata") {
       await seeded.client.query(`DROP TABLE "${bad.schema}".openclaw_schema_meta`);
+    } else if (failure === "regular file") {
+      await fs.rename(bad.directory, seeded.state.path("held-capture"));
+      await fs.writeFile(bad.directory, "not a capture directory");
     } else {
       const manifest = path.join(bad.directory, "manifest.json");
       await fs.rename(manifest, path.join(bad.directory, "unavailable.json"));
@@ -855,28 +859,33 @@ it.skipIf(!connection)("reports changed rows even when no copy is due for retire
   }),
 );
 
-it.skipIf(!connection)("keeps the latest schema until a replacement succeeds", () =>
-  withSeededWorkboard(async (seeded) => {
-    await withDoctorRetention({ maxEntries: 2 }, async () => {
-      const original = await captureDoctorServer(seeded);
-      const latest = await captureDoctorServer(seeded);
-      const moved = seeded.state.path("moved-latest");
-      await fs.rename(latest.directory, moved);
-      const failure = vi
-        .spyOn(databaseBackup, "capturePostgresBackup")
-        .mockRejectedValueOnce(new Error("replacement failed"));
-      try {
-        await expect(captureDoctorServer(seeded)).rejects.toThrow("replacement failed");
-      } finally {
-        failure.mockRestore();
-        await fs.rename(moved, latest.directory);
-      }
-      expect(await schemaExists(seeded.client, original.schema)).toBe(true);
-      expect(await schemaExists(seeded.client, latest.schema)).toBe(true);
-      expect((await captureDoctorServer(seeded)).cleanupWarnings).toEqual([]);
-      expect(await schemaExists(seeded.client, latest.schema)).toBe(false);
-    });
-  }),
+it.skipIf(!connection).each([true, false])(
+  "keeps the latest schema until a replacement succeeds (limits: %s)",
+  (limits) =>
+    withSeededWorkboard(async (seeded) => {
+      await runWithDoctorMigrationBackup(captureFreshDoctorMigrationTables, async () => {
+        if (limits) {
+          ensureDoctorPostgresRetention({ maxEntries: 2 });
+        }
+        const original = await captureDoctorServer(seeded);
+        const latest = await captureDoctorServer(seeded);
+        const moved = seeded.state.path("moved-latest");
+        await fs.rename(latest.directory, moved);
+        const failure = vi
+          .spyOn(databaseBackup, "capturePostgresBackup")
+          .mockRejectedValueOnce(new Error("replacement failed"));
+        try {
+          await expect(captureDoctorServer(seeded)).rejects.toThrow("replacement failed");
+        } finally {
+          failure.mockRestore();
+          await fs.rename(moved, latest.directory);
+        }
+        expect(await schemaExists(seeded.client, original.schema)).toBe(true);
+        expect(await schemaExists(seeded.client, latest.schema)).toBe(true);
+        expect((await captureDoctorServer(seeded)).cleanupWarnings).toEqual([]);
+        expect(await schemaExists(seeded.client, latest.schema)).toBe(!limits);
+      });
+    }),
 );
 
 it.skipIf(!connection)("retires healthy expired copies despite a broken orphan", () =>

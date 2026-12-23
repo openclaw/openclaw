@@ -298,9 +298,9 @@ async function runDoctorHealthFlowWithResult(
               prepareDoctorDatabasePreflight(preflightOptions),
             );
       if (maintenance && schemas.recoveryCaptureRetention) {
-        const { setDoctorPostgresRetention } =
+        const { ensureDoctorPostgresRetention } =
           await import("../infra/update-doctor-migration-context.js");
-        setDoctorPostgresRetention(schemas.recoveryCaptureRetention);
+        ensureDoctorPostgresRetention(schemas.recoveryCaptureRetention);
       }
       const { recordAgentDatabaseAdmissions } =
         await import("../state/agent-database-admission.js");

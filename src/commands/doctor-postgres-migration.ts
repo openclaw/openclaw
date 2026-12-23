@@ -6,8 +6,8 @@ import type { DatabaseEngineInput } from "../infra/database-engine/types.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import {
   type DoctorPostgresRetention,
+  ensureDoctorPostgresRetention,
   hasUpdateDoctorMigrationCapture,
-  updateDoctorMigrationContext,
 } from "../infra/update-doctor-migration-context.js";
 import {
   capturePostgresBackup,
@@ -59,10 +59,15 @@ async function retireExpiredServerCaptures(params: {
   for (const entry of await fs.readdir(folder, { withFileTypes: true })) {
     const directory = path.join(folder, entry.name);
     if (
-      !entry.isDirectory() ||
       protectedNames.has(entry.name) ||
       classifyDoctorMigrationBackupPath(sourcePath, directory) !== "postgres"
     ) {
+      continue;
+    }
+    if (!entry.isDirectory()) {
+      if (params.retained.has(directory)) {
+        warn(directory, new Error("Expected a PostgreSQL recovery capture directory."));
+      }
       continue;
     }
     try {
@@ -164,10 +169,12 @@ export async function backupDoctorPostgresMigration(
       `Could not clean up PostgreSQL recovery captures for ${target}: ${formatErrorMessage(error)}. The next Doctor capture of this store retries it.`,
     );
   };
-  const retention = input.serverRecoveryCaptures
-    ? updateDoctorMigrationContext.getStore()?.postgresRetention
-    : undefined;
-  const retained = retention ? new Map<string, string>() : undefined;
+  const retention = input.serverRecoveryCaptures ? ensureDoctorPostgresRetention() : undefined;
+  const retained =
+    retention &&
+    (retention.limits.maxEntries !== undefined || retention.limits.maxAgeDays !== undefined)
+      ? new Map<string, string>()
+      : undefined;
   const prune = async (inventory?: Map<string, string>) => {
     const protectedCopies = retention?.protectedCopies.get(anchor.storeId);
     await prunePostgresSchemaCaptures(config, {
@@ -208,7 +215,7 @@ export async function backupDoctorPostgresMigration(
   ) {
     throw new Error(`PostgreSQL changed during its pre-migration backup: ${sourcePath}`);
   }
-  if (manifest.carrier === "postgres-schema" && retention && retained) {
+  if (manifest.carrier === "postgres-schema" && retention) {
     const verified = await verifyMatchedPostgresBackup(directory, "exact", anchor);
     if (!verified.schema || verified.schema !== manifest.schema) {
       throw new Error("PostgreSQL recovery capture changed after backup.");
@@ -220,6 +227,8 @@ export async function backupDoctorPostgresMigration(
       schema: original?.schema ?? verified.schema,
       latestSchema: verified.schema,
     });
+  }
+  if (manifest.carrier === "postgres-schema" && retention && retained) {
     await retireExpiredServerCaptures({
       sourcePath,
       newest: directory,
