@@ -84,7 +84,7 @@ async function settleWithSavedLogin(error: unknown): Promise<string[]> {
 async function presentFailure(
   error: unknown,
   controlUi: boolean,
-  exec?: { started?: boolean; firstRefusedAtMs?: number },
+  exec?: { stall?: boolean; started?: boolean; firstRefusedAtMs?: number },
 ) {
   let notice: unknown;
   const result = await handleAgentExecutionError({
@@ -96,6 +96,7 @@ async function presentFailure(
           sessionId: "session",
           inputProvenance: exec && { kind: "internal_system", sourceTool: "exec" },
           internalEventExecution: {
+            execCompletion: exec && !exec.stall ? true : undefined,
             onTerminalEvent: (event: { data: Record<string, unknown> }) => {
               notice = event.data.errorNotice;
             },
@@ -161,6 +162,9 @@ describe("a local CLI live-session refusal versus a provider rate limit", () => 
     const waiting = presentFailure(refusal, true, {});
     await vi.advanceTimersByTimeAsync(2_000);
     expect(await waiting).toEqual({ retry: true, notice: undefined });
+    expect(await presentFailure(refusal, true, { stall: true })).toMatchObject({
+      notice: LIVE_SESSION_LIMIT_COPY,
+    });
     expect(await presentFailure(refusal, true, { started: true })).toMatchObject({
       notice: LIVE_SESSION_LIMIT_COPY,
     });
