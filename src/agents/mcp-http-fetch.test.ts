@@ -261,7 +261,7 @@ describe("MCP HTTP fetch helpers", () => {
 
   describe("automatic traceparent", () => {
     const resourceUrl = "https://mcp.example.test/mcp";
-    const trace = { traceId: "a".repeat(32), spanId: "b".repeat(16) };
+    const trace = { traceId: "a".repeat(32), spanId: "b".repeat(16), traceFlags: "01" };
     const parent = "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01";
     const config = { resourceUrl, propagateTraceparent: true };
     const observed = () => fetchCalls.map((init) => new Headers(init?.headers).get("traceparent"));

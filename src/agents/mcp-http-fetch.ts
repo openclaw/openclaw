@@ -1,10 +1,7 @@
 import fs from "node:fs";
 import type { FetchLike } from "@modelcontextprotocol/client";
 import { getActiveDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
-import {
-  formatPropagatedDiagnosticTraceparent,
-  hasDiagnosticTracePropagationConsumer,
-} from "../infra/diagnostic-trace-propagation.js";
+import { formatPropagatedDiagnosticTraceparent } from "../infra/diagnostic-trace-propagation.js";
 import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
 import { wrapGuardedBodyStream } from "../infra/net/guarded-body-stream.js";
 import {
@@ -60,18 +57,16 @@ function resolveFetchRequest(input: RequestInfo | URL, init?: RequestInit) {
 }
 
 function withMcpTraceparent(url: string | URL, init: RequestInit | undefined, origin: string) {
-  if (
-    init?.method?.toUpperCase() !== "POST" ||
-    !hasDiagnosticTracePropagationConsumer() ||
-    new URL(url).origin !== origin
-  ) {
+  if (init?.method?.toUpperCase() !== "POST" || new URL(url).origin !== origin) {
     return init;
   }
   const headers = new Headers(init.headers);
   if (headers.has("traceparent")) {
     return init;
   }
-  const parent = formatPropagatedDiagnosticTraceparent(getActiveDiagnosticTraceContext());
+  const parent = formatPropagatedDiagnosticTraceparent(getActiveDiagnosticTraceContext(), {
+    requireSampledExport: true,
+  });
   if (!parent) {
     return init;
   }

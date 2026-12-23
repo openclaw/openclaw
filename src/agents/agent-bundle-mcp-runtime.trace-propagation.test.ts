@@ -85,7 +85,11 @@ async function openProbe(transport: "sse" | "streamable-http", headers?: Record<
   onTestFinished(
     registerDiagnosticTracePropagationBridge({
       prepareEvent() {},
-      resolveTraceContext: (ctx) => ({ ...ctx, spanId: "5".repeat(16), traceFlags: "00" }),
+      resolveTraceContext: (ctx) => ({
+        ...ctx,
+        spanId: "5".repeat(16),
+        traceFlags: ctx.traceId === "6".repeat(32) ? "02" : "03",
+      }),
     }),
   );
   await runtime.getCatalog();
@@ -100,9 +104,14 @@ it.each(["streamable-http", "sse"] as const)(
     await runWithDiagnosticTraceContext(first, call);
     await runWithDiagnosticTraceContext(second, call);
     await runWithDiagnosticTraceContext(undefined, call);
+    await runWithDiagnosticTraceContext(
+      { ...first, traceId: "6".repeat(32), traceFlags: "01" },
+      call,
+    );
     expect(seen).toEqual([
-      "00-11111111111111111111111111111111-5555555555555555-00",
-      "00-33333333333333333333333333333333-5555555555555555-00",
+      "00-11111111111111111111111111111111-5555555555555555-03",
+      "00-33333333333333333333333333333333-5555555555555555-03",
+      undefined,
       undefined,
     ]);
     expect(states.every((value) => value === undefined)).toBe(true);

@@ -1,6 +1,7 @@
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import {
   formatDiagnosticTraceparent,
+  isValidDiagnosticTraceFlags,
   type DiagnosticTraceContext,
 } from "./diagnostic-trace-context.js";
 
@@ -93,13 +94,14 @@ export function prepareDiagnosticTracePropagation(
 
 export function formatPropagatedDiagnosticTraceparent(
   traceContext: DiagnosticTraceContext | undefined,
+  options?: { requireSampledExport: boolean },
 ): string | undefined {
   if (!traceContext) {
     return undefined;
   }
   const bridge = tracePropagationState.activeBridge;
   if (!bridge) {
-    return formatDiagnosticTraceparent(traceContext);
+    return options?.requireSampledExport ? undefined : formatDiagnosticTraceparent(traceContext);
   }
   let propagated: DiagnosticTraceContext | undefined;
   try {
@@ -107,6 +109,12 @@ export function formatPropagatedDiagnosticTraceparent(
   } catch (error) {
     console.error(`[diagnostic-trace-propagation] resolve error: ${String(error)}`);
     return undefined;
+  }
+  if (options?.requireSampledExport) {
+    const flags = propagated?.traceFlags;
+    if (!isValidDiagnosticTraceFlags(flags) || (Number.parseInt(flags, 16) & 1) === 0) {
+      return undefined;
+    }
   }
   return formatDiagnosticTraceparent(propagated);
 }
