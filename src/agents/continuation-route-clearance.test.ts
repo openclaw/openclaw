@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -223,4 +224,21 @@ it("stops waiting for a stalled worker read at its deadline", async () => {
   await expect(tool(execute).execute("call", {})).rejects.toThrow(ContinuationEffectBlockedError);
   expect(performance.now() - startedAt).toBeLessThan(5_000);
   expect(execute).not.toHaveBeenCalled();
+});
+
+it("leaves a replaced database file to the claim's own read", async () => {
+  const { path } = openOpenClawAgentDatabase({ agentId: "main" });
+  openOpenClawAgentDatabase({ agentId: "main", path: `${path}.foreign` });
+  adopt("e1", "T9");
+  const worker = vi.spyOn(historyWorker, "withSessionHistoryWorkerDatabase");
+  fs.renameSync(path, `${path}.original`);
+  fs.renameSync(`${path}.foreign`, path);
+  try {
+    expect(await prepareContinuationRouteClearance(route)).toBeUndefined();
+    expect(worker).not.toHaveBeenCalled();
+    expect(() => claim()).toThrow(ContinuationEffectBlockedError);
+  } finally {
+    fs.renameSync(path, `${path}.foreign`);
+    fs.renameSync(`${path}.original`, path);
+  }
 });
