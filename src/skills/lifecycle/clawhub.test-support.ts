@@ -26,7 +26,6 @@ export const fetchClawHubSkillSecurityVerdictsMock = vi.fn();
 export const downloadClawHubSkillArchiveMock = vi.fn();
 export const downloadClawHubSkillArchiveUrlMock = vi.fn();
 export const downloadClawHubGitHubSkillArchiveMock = vi.fn();
-export const reportClawHubSkillInstallTelemetryMock = vi.fn();
 export const resolveClawHubBaseUrlMock = vi.fn(() => "https://clawhub.ai");
 export const isDefaultClawHubBaseUrlMock = vi.fn((baseUrl?: string) => !baseUrl);
 export const searchClawHubSkillsMock = vi.fn();
@@ -44,7 +43,6 @@ vi.mock("../../infra/clawhub-skills.js", async (importOriginal) => ({
   fetchClawHubSkillInstallResolution: fetchClawHubSkillInstallResolutionMock,
   fetchClawHubSkillVerification: fetchClawHubSkillVerificationMock,
   fetchClawHubSkillSecurityVerdicts: fetchClawHubSkillSecurityVerdictsMock,
-  reportClawHubSkillInstallTelemetry: reportClawHubSkillInstallTelemetryMock,
   searchClawHubSkills: searchClawHubSkillsMock,
 }));
 

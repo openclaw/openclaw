@@ -26,8 +26,6 @@ type UnknownMock = Mock<(...args: unknown[]) => unknown>;
 type AsyncUnknownMock = Mock<(...args: unknown[]) => Promise<unknown>>;
 type LoadConfigFn = (typeof import("../config/config.js"))["loadConfig"];
 type ReplaceConfigFileFn = (typeof import("../config/config.js"))["replaceConfigFile"];
-type ReportClawHubPluginInstallTelemetryFn =
-  (typeof import("../infra/clawhub-packages.js"))["reportClawHubPluginInstallTelemetry"];
 type InstallPluginFromMarketplaceFn =
   (typeof import("../plugins/marketplace.js"))["installPluginFromMarketplace"];
 type InstallPluginFromGitSpecFn =
@@ -196,8 +194,6 @@ export const installPluginFromNpmSpecMock: AsyncUnknownMock = vi.fn();
 export const installPluginFromNpmPackArchiveMock: AsyncUnknownMock = vi.fn();
 export const installPluginFromPathMock: AsyncUnknownMock = vi.fn();
 export const installPluginFromClawHubMock: AsyncUnknownMock = vi.fn();
-export const reportClawHubPluginInstallTelemetryMock: Mock<ReportClawHubPluginInstallTelemetryFn> =
-  vi.fn(async () => undefined);
 export const findBundledPluginSourceMock: UnknownMock = vi.fn();
 export const installHooksFromNpmSpecMock: AsyncUnknownMock = vi.fn();
 export const installHooksFromPathMock: AsyncUnknownMock = vi.fn();
@@ -780,25 +776,6 @@ vi.mock("../plugins/clawhub.js", () => ({
     )) as (typeof import("../plugins/clawhub.js"))["installPluginFromClawHub"],
 }));
 
-vi.mock("../infra/clawhub-packages.js", () => ({
-  reportClawHubPluginInstallTelemetry: ((
-    ...args: Parameters<
-      (typeof import("../infra/clawhub-packages.js"))["reportClawHubPluginInstallTelemetry"]
-    >
-  ) =>
-    invokeMock<
-      Parameters<
-        (typeof import("../infra/clawhub-packages.js"))["reportClawHubPluginInstallTelemetry"]
-      >,
-      ReturnType<
-        (typeof import("../infra/clawhub-packages.js"))["reportClawHubPluginInstallTelemetry"]
-      >
-    >(
-      reportClawHubPluginInstallTelemetryMock,
-      ...args,
-    )) as (typeof import("../infra/clawhub-packages.js"))["reportClawHubPluginInstallTelemetry"],
-}));
-
 const { registerPluginsCli } = await import("./plugins-cli.js");
 
 export async function runPluginsCommand(argv: string[]) {
@@ -869,8 +846,6 @@ export function resetPluginsCliTestState() {
   installPluginFromNpmPackArchiveMock.mockReset();
   installPluginFromPathMock.mockReset();
   installPluginFromClawHubMock.mockReset();
-  reportClawHubPluginInstallTelemetryMock.mockReset();
-  reportClawHubPluginInstallTelemetryMock.mockResolvedValue(undefined);
   findBundledPluginSourceMock.mockReset();
   installHooksFromNpmSpecMock.mockReset();
   installHooksFromPathMock.mockReset();

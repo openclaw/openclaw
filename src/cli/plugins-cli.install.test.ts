@@ -29,7 +29,6 @@ import {
   readConfigFileSnapshotMock,
   readConfigFileSnapshotForWriteMock as readWriteSnapshot,
   promptYesNoMock,
-  reportClawHubPluginInstallTelemetryMock,
   recordHookInstallMock,
   recordPluginInstallMock,
   pluginLifecycleGatewayMock,
@@ -507,7 +506,7 @@ describe("plugins cli install", () => {
 
     await expect(install("clawhub:demo")).rejects.toThrow("--accept-capabilities");
 
-    expectNoCalls(configWriteMock, writeInstallRecords, reportClawHubPluginInstallTelemetryMock);
+    expectNoCalls(configWriteMock, writeInstallRecords);
   });
 
   it.each([
@@ -602,13 +601,11 @@ describe("plugins cli install", () => {
     }
   });
 
-  it("does not report a ClawHub install when durable persistence fails", async () => {
+  it("surfaces a ClawHub install persistence failure", async () => {
     primeSuccessfulClawHubPluginInstall();
     configWriteMock.mockRejectedValueOnce(new Error("persistence failed"));
 
     await expect(installAccepted("clawhub:demo")).rejects.toThrow("persistence failed");
-
-    expect(reportClawHubPluginInstallTelemetryMock).not.toHaveBeenCalled();
   });
 
   it("does not change source or retry latest when the selected explicit npm beta is unavailable", async () => {

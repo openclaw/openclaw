@@ -11,8 +11,8 @@ scenario:
   successCriteria:
     - Incompatible package-level plugin API metadata fails visibly before trust checks or download.
     - Incompatible version-level minimum Gateway metadata fails visibly before trust checks or download.
-    - Rejected installs leave no install record or telemetry.
-    - Compatible metadata downloads and installs the plugin, persists its install record, and reports telemetry.
+    - Rejected installs leave the existing install record unchanged.
+    - A signed-in install downloads the compatible plugin and persists its install record without sending a completion report.
   docsRefs:
     - docs/cli/plugins.md
     - docs/plugins/manifest.md

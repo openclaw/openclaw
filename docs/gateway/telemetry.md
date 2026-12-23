@@ -23,13 +23,13 @@ The hosted service publishes a [collection disclosure](https://telemetry.opencla
 
 ## Telemetry controls
 
-| To stop                                                                        | Use                                                                                                           | What stays on                                                          |
-| ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| Everything the Gateway sends                                                   | `update.checkOnStart: false`, `OPENCLAW_NO_AUTO_UPDATE=1`, or [Nix mode](/install/nix#telemetry)              | Manual updates. Automatic update checks and installs stop too.         |
-| Feature statistics and installation counts                                     | `openclaw telemetry off`, `telemetry.enabled: false`, or `DO_NOT_TRACK=1`                                     | The daily update check, its approximate location, and update outcomes. |
-| ClawHub install reporting, download source labels, and plugin search analytics | `CLAWHUB_DISABLE_TELEMETRY=1` in each process that uses ClawHub. See [ClawHub telemetry](/clawhub/telemetry). | Searches and downloads still contact ClawHub.                          |
-| OpenTelemetry exports that you set up                                          | See [Disable OpenTelemetry export](/gateway/opentelemetry/setup#disable)                                      | Everything above.                                                      |
-| OpenClaw website analytics                                                     | See the [website privacy policy](https://openclaw.ai/privacy)                                                 | Everything above.                                                      |
+| To stop                                          | Use                                                                                                                                      | What stays on                                                          |
+| ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| Everything the Gateway sends                     | `update.checkOnStart: false`, `OPENCLAW_NO_AUTO_UPDATE=1`, or [Nix mode](/install/nix#telemetry)                                         | Manual updates. Automatic update checks and installs stop too.         |
+| Feature statistics and installation counts       | `openclaw telemetry off`, `telemetry.enabled: false`, or `DO_NOT_TRACK=1`                                                                | The daily update check, its approximate location, and update outcomes. |
+| ClawHub plugin search and download source labels | `CLAWHUB_DISABLE_TELEMETRY=1` in each process that uses ClawHub. See [ClawHub request labels](/help/environment#clawhub-request-labels). | Searches and downloads still contact ClawHub.                          |
+| OpenTelemetry exports that you set up            | See [Disable OpenTelemetry export](/gateway/opentelemetry/setup#disable)                                                                 | Everything above.                                                      |
+| OpenClaw website analytics                       | See the [website privacy policy](https://openclaw.ai/privacy)                                                                            | Everything above.                                                      |
 
 You cannot keep the hosted update check and turn off only its analytics record. Opting out does not delete past records. To set these controls in a container or in Nix, see [Docker Compose](/install/docker/environment-variables#telemetry) and [Nix](/install/nix#telemetry).
 

@@ -83,7 +83,7 @@ update outcomes. Without Nix mode, set `update.checkOnStart = false` in your
 declarative config or `OPENCLAW_NO_AUTO_UPDATE=1` in the service environment to
 stop the same requests.
 
-ClawHub reporting is separate. For `nix-openclaw`, set
+ClawHub request source labels are separate. For `nix-openclaw`, set
 `programs.openclaw.environment.CLAWHUB_DISABLE_TELEMETRY = "1";` in Home Manager
 and apply it with `home-manager switch`. Set `CLAWHUB_DISABLE_TELEMETRY=1` in the
 environment of any standalone CLI you use with ClawHub, too. See

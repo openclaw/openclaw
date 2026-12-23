@@ -109,15 +109,12 @@ describe("ClawHub response deadlines", () => {
 
   beforeEach(() => {
     vi.useFakeTimers();
-    vi.stubEnv("CLAWHUB_DISABLE_TELEMETRY", "0");
-    vi.stubEnv("CLAWDHUB_DISABLE_TELEMETRY", "0");
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
     vi.clearAllTimers();
     vi.useRealTimers();
-    vi.unstubAllEnvs();
   });
 
   it.each([
@@ -204,16 +201,6 @@ describe("ClawHub response deadlines", () => {
       );
     }
     expect(fixture.source.cancelled).not.toHaveBeenCalled();
-    fixture.expectSettled();
-  });
-
-  it("disposes the unread successful telemetry response", async () => {
-    await using fixture = await pendingResponse({ status: 200 }, () =>
-      packages.reportClawHubPluginInstallTelemetry({ ...request, packageName: request.name }),
-    );
-    await expect(fixture.pending.result).resolves.toEqual({ value: undefined });
-    expect(fixture.source.cancelled).toHaveBeenCalledOnce();
-    expect(fixture.source.aborted).not.toHaveBeenCalled();
     fixture.expectSettled();
   });
 

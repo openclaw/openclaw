@@ -141,15 +141,17 @@ OpenClaw watches files for config reload, Memory indexing, and skills. If change
 
 Memory cannot watch very large trees, or trees beyond the system's file-watch limit. It then refreshes when you search instead.
 
-## ClawHub install telemetry
+<a id="clawhub-install-telemetry"></a>
 
-When you are signed in to ClawHub, OpenClaw reports the skills and plugins that you install from it. See [ClawHub telemetry](/clawhub/telemetry) for what is sent and what is never included.
+## ClawHub request labels
 
-| Variable                    | Purpose                                                             |
-| --------------------------- | ------------------------------------------------------------------- |
-| `CLAWHUB_DISABLE_TELEMETRY` | Disable ClawHub install reporting with `1`, `true`, `yes`, or `on`. |
+OpenClaw does not send a separate report to ClawHub when a skill or plugin install completes, even when you are signed in. Searches and downloads still contact the registry. Plugin searches in the Control UI and plugin downloads can include a fixed label indicating where the request started. These labels do not require sign-in.
 
-This also removes the analytics label from plugin searches in the Control UI and the label that says where a plugin install started. That label is sent even when you are not signed in. See [Telemetry controls](/gateway/telemetry#telemetry-controls). The older name `CLAWDHUB_DISABLE_TELEMETRY` still works.
+| Variable                    | Purpose                                                              |
+| --------------------------- | -------------------------------------------------------------------- |
+| `CLAWHUB_DISABLE_TELEMETRY` | Omit ClawHub request source labels with `1`, `true`, `yes`, or `on`. |
+
+The older name `CLAWDHUB_DISABLE_TELEMETRY` still works. See [Telemetry controls](/gateway/telemetry#telemetry-controls).
 
 ## Yarn registry settings
 

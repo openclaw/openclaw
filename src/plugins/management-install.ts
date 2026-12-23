@@ -22,10 +22,7 @@ import {
   type PluginCapabilityConsentHandler,
 } from "./capability-consent.js";
 import { isUnavailableClawHubTarget } from "./clawhub-error-codes.js";
-import {
-  buildClawHubPluginInstallRecordFields,
-  type ClawHubPluginInstallRecordFields,
-} from "./clawhub-install-records.js";
+import { buildClawHubPluginInstallRecordFields } from "./clawhub-install-records.js";
 import { installPluginFromClawHub } from "./clawhub.js";
 import { installPluginFromGitSpec } from "./git-install.js";
 import {
@@ -136,7 +133,6 @@ type ManagedPluginSourceInstallResult =
       targetDir?: string;
       version?: string;
       npmResolution?: NpmSpecResolution;
-      clawhub?: ClawHubPluginInstallRecordFields;
     }
   | {
       ok: false;

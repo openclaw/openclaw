@@ -22,7 +22,6 @@ const mocks = {
   archive: hub.downloadClawHubSkillArchiveMock,
   archiveUrl: hub.downloadClawHubSkillArchiveUrlMock,
   github: hub.downloadClawHubGitHubSkillArchiveMock,
-  telemetry: hub.reportClawHubSkillInstallTelemetryMock,
   baseUrl: hub.resolveClawHubBaseUrlMock,
   cleanup: hub.archiveCleanupMock,
   extract: hub.withExtractedArchiveRootMock,
@@ -468,12 +467,6 @@ describe("skills-clawhub", () => {
     });
     expect(lock.skills.weather?.sourceUrl).toBeUndefined();
     expect(origin.sourceUrl).toBeUndefined();
-    expect(mocks.telemetry).toHaveBeenCalledWith({
-      baseUrl: "https://clawhub.internal.example",
-      slug: "weather",
-      ownerHandle: "demo-owner",
-      version: "1.0.0",
-    });
   });
 
   it("does not let owner-qualified fallback mask missing exact versions", async () => {

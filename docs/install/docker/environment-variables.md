@@ -54,7 +54,7 @@ With less than the recommended memory, the build can stall or fail.
 
 ## Telemetry
 
-To opt out of Gateway update telemetry and ClawHub reporting, add these lines to
+To disable Gateway update checks and omit ClawHub request source labels, add these lines to
 the official Compose project's `.env`. Both the Gateway and CLI services read it.
 
 ```dotenv

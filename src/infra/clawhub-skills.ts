@@ -23,7 +23,6 @@ import {
   type ClawHubFetchOptions,
 } from "./clawhub-client.js";
 import { fetchClawHubSkillCategories } from "./clawhub-skill-categories.js";
-import { reportClawHubInstallTelemetry } from "./clawhub-telemetry.js";
 
 const SKILL_CARD_MAX_BYTES = 256 * 1024;
 const SKILL_VERIFICATION_MAX_BYTES = 64 * 1024 * 1024;
@@ -698,28 +697,4 @@ export async function fetchClawHubSkillCard(
       return decodeClawHubResponseBody(bytes);
     },
   );
-}
-
-export async function reportClawHubSkillInstallTelemetry(
-  params: ClawHubFetchOptions & {
-    slug: string;
-    ownerHandle?: string;
-    requestedReference?: string;
-    trustState?: ClawHubSkillsShTrustState;
-    version?: string | null;
-  },
-): Promise<void> {
-  return await reportClawHubInstallTelemetry(params, () => {
-    const slug = params.slug.trim();
-    return slug
-      ? {
-          event: "install",
-          slug,
-          ...(params.ownerHandle ? { ownerHandle: params.ownerHandle } : {}),
-          ...(params.requestedReference ? { reference: params.requestedReference } : {}),
-          ...(params.trustState ? { trustState: params.trustState } : {}),
-          version: params.version ?? undefined,
-        }
-      : undefined;
-  });
 }
