@@ -3,6 +3,7 @@ import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import { isPlainObject } from "../utils.js";
 import { attachAgentListProjection } from "./agent-list-projection.js";
 import { parseConfigPath, setConfigValueAtPath, unsetConfigValueAtPath } from "./config-paths.js";
+import { normalizeConfigModelSelectionParent } from "./model-input-normalization.js";
 import type { OpenClawConfig } from "./types.js";
 
 type OverrideTree = Record<string, unknown>;
@@ -31,7 +32,20 @@ function sanitizeOverrideValue(value: unknown, seen = new WeakSet<object>()): un
   return sanitized;
 }
 
-function mergeOverrides(base: unknown, override: unknown): unknown {
+function mergeOverrides(input: unknown, override: unknown, path: readonly string[] = []): unknown {
+  let base = input;
+  if (typeof base === "string" && isPlainObject(override)) {
+    for (const [key, value] of Object.entries(override)) {
+      if (value === undefined || isBlockedObjectKey(key)) {
+        continue;
+      }
+      const model = normalizeConfigModelSelectionParent(base, [...path, key], path.length - 1);
+      if (model) {
+        base = model;
+        break;
+      }
+    }
+  }
   if (!isPlainObject(base) || !isPlainObject(override)) {
     return override;
   }
@@ -40,7 +54,7 @@ function mergeOverrides(base: unknown, override: unknown): unknown {
     if (value === undefined || isBlockedObjectKey(key)) {
       continue;
     }
-    next[key] = mergeOverrides(base[key], value);
+    next[key] = mergeOverrides(base[key], value, [...path, key]);
   }
   return next;
 }

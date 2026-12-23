@@ -35,6 +35,16 @@ it("captures an immutable override applier", () => {
   expect(applyConfigOverrides({}).gateway?.auth?.token).toBe("later-token");
 });
 
+it("preserves a shorthand primary when overriding model fallbacks", () => {
+  const primary = "openai/gpt-4o";
+  const fallbacks = ["anthropic/claude-sonnet-4-5"];
+  const cfg = { agents: { defaults: { model: primary } } };
+  setConfigOverride("agents.defaults.model.fallbacks", fallbacks);
+  for (const apply of [applyConfigOverrides, captureConfigOverrideApplier()]) {
+    expect(apply(cfg).agents?.defaults?.model).toEqual({ primary, fallbacks });
+  }
+});
+
 it("preserves the validated agent projection when an override copies agents", () => {
   const validated = validateConfigObject({
     agents: {
