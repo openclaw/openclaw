@@ -4908,6 +4908,72 @@ describe("install.sh Windows-side OpenClaw on WSL", () => {
   });
 });
 
+describe("install.sh with another openclaw earlier on PATH", () => {
+  it.each([
+    { name: "another install", linked: false, nvm: false, staged: false },
+    { name: "another install ahead of nvm", linked: false, nvm: true, staged: false },
+    { name: "another install, Gateway stopped", linked: false, nvm: false, staged: true },
+    { name: "a link to the new install", linked: true, nvm: false, staged: false },
+  ])("names the openclaw that comes first: $name", ({ linked, nvm, staged }) => {
+    const home = tempDirs.make("openclaw-install-path-order-");
+    const newBin = join(home, nvm ? ".nvm/versions/node/v24.19.0/bin" : ".npm-global/bin");
+    const firstBin = join(home, "first-bin");
+    for (const [bin, label] of [
+      [newBin, "new"],
+      [firstBin, "other"],
+    ] as const) {
+      mkdirSync(bin, { recursive: true });
+      if (linked && bin === firstBin) {
+        symlinkSync(join(newBin, "openclaw"), join(bin, "openclaw"));
+      } else {
+        writeFileSync(join(bin, "openclaw"), `#!/bin/sh\necho ${label}-openclaw\n`, {
+          mode: 0o755,
+        });
+      }
+    }
+    const env = {
+      HOME: home,
+      PATH: `${firstBin}:${newBin}:/usr/bin:/bin`,
+      SHELL: "/bin/bash",
+      NVM_DIR: nvm ? join(home, ".nvm") : "",
+      NEW_BIN: newBin,
+    };
+    const { stdout } = runSuccessfulInstall(
+      `${strictInstaller}
+      PATH="$NEW_BIN:$PATH"
+      INSTALL_METHOD=npm NO_ONBOARD=1 OPENCLAW_BIN="$NEW_BIN/openclaw"
+      npm_global_bin_dir() { printf '%s\\n' "$NEW_BIN"; }
+      if ${staged}; then
+        verify_mode=stopped NPM_GATEWAY_RELEASE='{"version":"2026.12.18"}'
+        node() { printf '2026.12.18'; }
+      fi
+      finish_install true true "" false`,
+      env,
+    );
+
+    if (staged) {
+      expect(stdout).toContain("OpenClaw 2026.12.18 is prepared for the next Gateway start.");
+      expect(stdout).toContain("The Gateway is still stopped.");
+    } else {
+      expect(stdout.includes("Upgrade complete")).toBe(linked);
+      expect(stdout.includes("Installed; one shell setup step remains")).toBe(!linked);
+    }
+    if (linked) {
+      expect(stdout).not.toContain("Another openclaw");
+      return;
+    }
+    expect(stdout).toContain("Another openclaw comes before the new install on PATH");
+    expect(stdout).toContain(`First on PATH: ${join(firstBin, "openclaw")}\n`);
+    expect(stdout).toContain(`New install: ${join(newBin, "openclaw")}\n`);
+    expect(stdout).toContain(`after any line that adds ${firstBin}.`);
+    expect(stdout).not.toMatch(/not on PATH|nvm use/);
+    const command = stdout.match(/For this shell, run:\n {4}(.+)/)?.[1];
+    expect(runSuccessfulInstall(`openclaw; ${command}; openclaw`, env).stdout).toBe(
+      "other-openclaw\nnew-openclaw\n",
+    );
+  });
+});
+
 describe("install.sh final Gateway readiness", () => {
   it.runIf(process.platform === "linux").each(["ready", "timeout"])(
     "leaves the systemd Gateway verification deadline to the CLI (%s)",
