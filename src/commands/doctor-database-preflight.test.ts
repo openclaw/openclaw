@@ -72,7 +72,7 @@ it.skipIf(process.platform === "win32").each(["shared", "separate"] as const)(
       const original = fs.readFileSync(source);
       const unsafe = layout === "shared" ? state.root : path.join(state.root, "shared-tmp");
       const updateTmp = path.join(unsafe, "update-tmp");
-      fs.mkdirSync(updateTmp, { recursive: true });
+      fs.mkdirSync(updateTmp, { recursive: true, mode: 0o700 });
       fs.chmodSync(unsafe, 0o775);
       if (layout === "separate") {
         fs.rmSync(path.join(state.stateDir, "tmp"), { recursive: true, force: true });

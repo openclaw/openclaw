@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
-import { assertNpxSetupReady } from "./install-completeness.js";
+import { assertNpxSetupReady, npxSetupHint } from "./install-completeness.js";
 
 const probe = vi.hoisted(() => vi.fn());
 vi.mock("@openclaw/fs-safe/config", async (original) => ({
@@ -27,6 +27,21 @@ it("names the missing macOS helper and targets only this npx entry", async () =>
     });
   });
   expect(probe).toHaveBeenCalledWith({ probe: true });
+});
+
+it("reuses Doctor's probe to explain the same npx recovery without throwing", async () => {
+  await withMockedPlatform("darwin", async () => {
+    const hint = await npxSetupHint(location, {
+      mode: "auto",
+      modeSource: "default",
+      reason: "package-missing",
+      packageName,
+      loaded: false,
+      target: "darwin-arm64",
+    });
+    expect(hint).toContain(`npm cache npx rm ${key}`);
+  });
+  expect(probe).not.toHaveBeenCalled();
 });
 
 it.each(["loaded", "disabled", "load-failed", "unsupported-target"])(

@@ -1,4 +1,5 @@
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
+import { assertNpxSetupReady } from "../cli/install-completeness.js";
 import type { BackupSqliteSnapshotFact } from "../commands/backup-resource-inventory.js";
 import type { DoctorDatabasePreflight } from "../commands/doctor-database-preflight.js";
 import {
@@ -215,6 +216,8 @@ async function runDoctorHealthFlowWithResult(
     const automaticHeartbeatRepair = await prepareAutomaticHeartbeatRepair(options);
     const maintenanceOptions = automaticHeartbeatRepair ? { ...options, repair: true } : options;
     if (!repairMode.updateInProgress && (repairMode.shouldRepair || interactiveRepair)) {
+      // Lint and declined repairs can still diagnose a partial npx install.
+      await assertNpxSetupReady(import.meta.url);
       preparedArchiveDiscovery = await measure("doctor.archive-preparation", () =>
         startup.prepareDoctorMaintenanceArchives(
           databasePreflight,

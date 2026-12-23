@@ -4,6 +4,7 @@ import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { readWorkspaceStateSnapshot } from "../agents/workspace-state-store.js";
 import { runCommandWithRuntime } from "../cli/cli-utils.js";
+import * as installation from "../cli/install-completeness.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveGatewayStateOwnerPath } from "../infra/gateway-state-owner.js";
 import { migrateLegacyMediaPersistence } from "../infra/state-migrations.media-persistence.js";
@@ -23,6 +24,7 @@ import {
 } from "../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import * as startup from "./doctor-health-startup.js";
 import { useDoctorHealthFixture } from "./doctor-health.fixture.test-support.js";
 import { runDoctorHealthFlow } from "./doctor-health.js";
 import * as support from "./doctor-health.test-support.js";
@@ -42,6 +44,21 @@ vi.mock("../commands/doctor-update-refusal.js", async (importOriginal) => ({
 }));
 
 const { openHistoricalAgentDatabase } = useDoctorHealthFixture();
+
+it("stops Doctor repair before maintenance for an incomplete npx install", async () => {
+  await support.withDoctorState(async (state) => {
+    await state.writeConfig(support.createDoctorConfig(state));
+    using archives = vi.spyOn(startup, "prepareDoctorMaintenanceArchives");
+    using check = vi
+      .spyOn(installation, "assertNpxSetupReady")
+      .mockRejectedValue(new Error("missing helper"));
+    await expect(runDoctorHealthFlow(support.createDoctorRuntime(), repairOptions)).rejects.toThrow(
+      "missing helper",
+    );
+    expect(check).toHaveBeenCalledOnce();
+    expect(archives).not.toHaveBeenCalled();
+  });
+});
 
 it.each(["unresolved-unknown", "windows-queued", "windows-startup-unknown", "split-root-bun"])(
   "repairs only with settled service authority: %s",
