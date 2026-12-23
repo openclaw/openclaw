@@ -223,6 +223,10 @@ what is never included.
 
 `CLAWDHUB_DISABLE_TELEMETRY` is accepted when `CLAWHUB_DISABLE_TELEMETRY` is unset or blank.
 
+## uv package links
+
+OpenClaw ignores `UV_FIND_LINKS` in the workspace `.env`. If you rely on a local wheel directory or another package source, set `UV_FIND_LINKS` in the shell that starts OpenClaw or in the trusted global `.env` before restarting. Otherwise, uv may use a different source or fail to find a package.
+
 ## Provider credentials and workspace `.env`
 
 Do not keep provider API keys only in a workspace `.env`. OpenClaw blocks a large set of provider credential and endpoint-redirect keys from workspace `.env` files, including every known provider auth env var (for example `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `XAI_API_KEY`, `MISTRAL_API_KEY`, `GROQ_API_KEY`, `DEEPSEEK_API_KEY`, `PERPLEXITY_API_KEY`, `BRAVE_API_KEY`, `TAVILY_API_KEY`, `EXA_API_KEY`, `FIRECRAWL_API_KEY`), `AZURE_OPENAI_RESOURCE_NAME`, any key ending in `_API_HOST`, `_BASE_URL`, `_ENDPOINT`, or `_HOMESERVER`, and the entire `OPENCLAW_*`, `CLAWHUB_*`, `ANTHROPIC_API_KEY_*`, and `OPENAI_API_KEY_*` namespaces.
