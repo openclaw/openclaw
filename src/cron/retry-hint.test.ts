@@ -49,6 +49,16 @@ describe("resolveCronExecutionRetryHint", () => {
     }
   });
 
+  it("classifies versioned HTTP status lines as server errors (#197710)", () => {
+    for (const error of ["HTTP/1.1 503", "HTTP/2 502", "HTTP/3 504"]) {
+      expect(resolveCronExecutionRetryHint({ error })).toEqual({
+        retryable: true,
+        category: "server_error",
+      });
+    }
+    expect(resolveCronExecutionRetryHint({ error: "HTTP/2 5030" })).toEqual({ retryable: false });
+  });
+
   it("classifies session lifecycle claim conflicts as transient regardless of retryOn (#106875)", () => {
     for (const message of [
       'CronSessionLifecycleClaimError: Session "agent:main:cron:job-1" changed while starting work. Retry.',
