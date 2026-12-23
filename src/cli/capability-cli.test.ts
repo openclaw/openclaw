@@ -1860,6 +1860,16 @@ describe("capability cli", () => {
     expect(await fs.readFile(fixture.outputPath)).toEqual(wav);
   });
 
+  it("lists available embedding providers without selecting one for keyword-only memory", async () => {
+    vi.mocked(mocks.resolveMemorySearchConfig, { partial: true }).mockReturnValueOnce({
+      provider: "none",
+    });
+    await runCapability("embedding", "providers", "--json");
+    expect(firstJsonOutput()).toEqual([
+      expect.objectContaining({ id: "openai", available: true, selected: false }),
+    ]);
+  });
+
   it("uses the selected agent's configured embedding width only with its memory provider", async () => {
     vi.mocked(mocks.resolveMemorySearchConfig, { partial: true }).mockReturnValueOnce({
       provider: "gemini",
