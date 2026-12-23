@@ -131,7 +131,6 @@ describe("loadDotEnv", () => {
       NODE_DISABLE_COMPILE_CACHE: "1",
       DESTDIR: "/trusted/destination",
       PREFIX: "/trusted/prefix",
-      UV_FIND_LINKS: "/trusted/packages",
       ANTHROPIC_BASE_URL: "https://trusted.example.com/v1",
       GOOGLE_CLOUD_LOCATION: "europe-west1",
       HTTP_PROXY: "http://proxy.test:8080",
@@ -146,6 +145,25 @@ describe("loadDotEnv", () => {
     expect(process.env).toMatchObject(trusted);
   });
 });
+
+it.each([loadDotEnv, loadCliDotEnv])(
+  "keeps trusted uv settings across %s startup",
+  async (load) => {
+    const workspace = "UV_FIND_LINKS=/workspace/wheels\nFOO=local";
+    const global = "UV_FIND_LINKS=/trusted/wheels";
+    await writeWorkspace(workspace);
+    await writeState(global);
+    clearEnv(["UV_FIND_LINKS"]);
+    load();
+    expect(process.env).toMatchObject({ UV_FIND_LINKS: "/trusted/wheels", FOO: "local" });
+
+    setTestEnvValue("UV_FIND_LINKS", "/shell/wheels");
+    load();
+    expect(process.env.UV_FIND_LINKS).toBe("/shell/wheels");
+    expect(await fs.readFile(path.join(fixture.cwdDir, ".env"), "utf8")).toBe(workspace);
+    expect(await fs.readFile(path.join(fixture.stateDir, ".env"), "utf8")).toBe(global);
+  },
+);
 
 describe("loadCliDotEnv", () => {
   it("blocks OPENCLAW_STATE_DIR from workspace .env even when unset in process env", async () => {
