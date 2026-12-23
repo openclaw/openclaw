@@ -85,7 +85,6 @@ import {
 } from "./target.js";
 
 export const PREPARE_DEADLINE_MS = 45 * 60_000;
-
 export function writeUpdateChannel(channel: UpdateChannel | undefined) {
   return mutateConfigFileWithRetry({
     base: "source",
@@ -100,7 +99,6 @@ export type UpdateRunOutcome =
   | { status: "pending"; record?: UpdateRunRecord }
   | { status: "current"; version: string; pluginsChanged: boolean }
   | { status: "failed"; reason: string; message: string; record: UpdateRunRecord };
-
 export async function prepareUpdate(params: {
   runId: string;
   runningRoot: string;
@@ -538,7 +536,9 @@ export async function prepareUpdate(params: {
         ) {
           return await fail(
             "release-updates-unsupported",
-            `This version predates release updates. To install it manually, run: npm i -g ${JSON.stringify(`openclaw@${target.version}`)}. The current version is still running.`,
+            target.schemaVersions
+              ? `This version predates release updates. To install it manually, run: npm i -g ${JSON.stringify(`openclaw@${target.version}`)}. The current version is still running.`
+              : "This version predates release updates and does not say which databases it can read, so it may not start with your current data. The current version is still running. Before installing it manually, back up your data and read https://docs.openclaw.ai/cli/update/repair-and-recovery#downgrade.",
           );
         }
       }
