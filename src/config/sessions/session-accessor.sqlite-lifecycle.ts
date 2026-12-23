@@ -1,6 +1,7 @@
 import { isMainThread } from "node:worker_threads";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { removeSpillFiles } from "../../agents/sessions/tools/private-temp-file.js";
+import { getSqliteDatabaseAdmissionSourceForPath } from "../../infra/sqlite-database-admission.js";
 import { assertExistingDatabaseIdentity } from "../../infra/sqlite-worker-identity.js";
 import type { RetainedWorkerTransactionAdmission } from "../../infra/sqlite-worker-operation-settlement.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -30,6 +31,7 @@ import {
   captureOpenClawAgentDatabaseExecution,
   supportsOpenClawAgentDatabaseExecution,
 } from "../../state/openclaw-agent-execution.js";
+import { trajectoryLogQueue } from "../../trajectory/runtime-log.js";
 import type { ResetSessionEntryLifecycleMutation } from "./session-accessor.lifecycle-types.js";
 import {
   deleteMemorySessionEntryLifecycle,
@@ -269,15 +271,22 @@ async function deleteSqliteSessionEntryLifecycleInternal(
     const resolved = captureLifecycleDatabaseScope(prepared);
     return withCommittedHistoryMaintenance(
       { ...params, env: resolved.env },
-      async (recordCommit, markCommitted) =>
-        deleteSqliteSessionEntryLifecycleLocked(
-          resolved,
-          params,
-          allowLockedEntryRemoval,
-          expectedPluginOwnerId,
-          recordCommit,
-          markCommitted,
-        ),
+      (recordCommit, markCommitted) => {
+        const remove = () =>
+          deleteSqliteSessionEntryLifecycleLocked(
+            resolved,
+            params,
+            allowLockedEntryRemoval,
+            expectedPluginOwnerId,
+            recordCommit,
+            markCommitted,
+          );
+        if (!params.archiveTranscript) {
+          return remove();
+        }
+        const source = getSqliteDatabaseAdmissionSourceForPath(resolved.path);
+        return trajectoryLogQueue.enqueue(source?.canonicalPath ?? resolved.path, remove);
+      },
     );
   });
 }
