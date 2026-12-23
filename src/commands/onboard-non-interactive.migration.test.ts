@@ -17,7 +17,8 @@ function withSummary<T extends Pick<MigrationPlan, "items">>(plan: T) {
   return { ...plan, summary: summarizeMigrationItems(plan.items) };
 }
 
-vi.mock("../plugins/migration-provider-runtime.js", () => ({
+vi.mock("../plugins/migration-provider-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plugins/migration-provider-runtime.js")>()),
   withPluginMigrationProviders: async (
     _params: unknown,
     run: Parameters<

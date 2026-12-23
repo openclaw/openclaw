@@ -43,11 +43,13 @@ import { WizardNavigationError, type WizardPrompter, type WizardSelectParams } f
 const mocks = vi.hoisted(() => ({
   canonicalMutateConfigFile: vi.fn(),
   provider: undefined as MigrationProviderPlugin | undefined,
+  origin: "global" as "global" | "bundled",
   verify: vi.fn(),
   runEmbedded: vi.fn<typeof import("../agents/embedded-agent.js").runEmbeddedAgent>(),
 }));
 
-vi.mock("../plugins/migration-provider-runtime.js", () => ({
+vi.mock("../plugins/migration-provider-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plugins/migration-provider-runtime.js")>()),
   withPluginMigrationProviders: async (
     _params: unknown,
     run: Parameters<
@@ -57,7 +59,7 @@ vi.mock("../plugins/migration-provider-runtime.js", () => ({
     await run(
       mocks.provider ? [mocks.provider] : [],
       mocks.provider
-        ? [{ pluginId: "external-migration", origin: "global", provider: mocks.provider }]
+        ? [{ pluginId: "migrate-claude", origin: mocks.origin, provider: mocks.provider }]
         : [],
     ),
 }));
@@ -247,6 +249,7 @@ async function readImportReport(root: string): Promise<{
 
 beforeEach(async () => {
   environment = captureEnv(["OPENCLAW_STATE_DIR"]);
+  mocks.origin = "global";
   fixture = await createImportFixture();
   mocks.canonicalMutateConfigFile.mockReset();
   const configFiles = createTestConfigFileStore();
@@ -296,21 +299,23 @@ it("rejects deferred activation from providers without a retry-safe contract", a
   await fixture.unpromoted();
 });
 
-it.each(["custom-source", "claude"])(
-  "imports the detected source selected by installed provider %s",
-  async (id) => {
-    const detectedSource = path.join(fixture.root, "detected-memory.md");
-    await fs.writeFile(detectedSource, "memory from the detected source\n", "utf8");
-    const installed = fixture.install({ id });
-    installed.detect = async () => ({ found: true, source: detectedSource });
+it.each([
+  { id: "custom-source", origin: "global" as const },
+  { id: "claude", origin: "global" as const },
+  { id: "claude", origin: "bundled" as const },
+])("imports the detected source selected by $origin provider $id", async ({ id, origin }) => {
+  mocks.origin = origin;
+  const detectedSource = path.join(fixture.root, "claude-config");
+  await fs.writeFile(detectedSource, "memory from the detected source\n", "utf8");
+  const installed = fixture.install({ id });
+  installed.detect = async () => ({ found: true, source: detectedSource });
 
-    await fixture.run(undefined, { importFrom: id, importSource: undefined });
+  await fixture.run(undefined, { importFrom: id, importSource: undefined });
 
-    expect(await fixture.memory()).toBe("memory from the detected source\n");
-    expect(await fs.readFile(fixture.source, "utf8")).toBe("remember this\n");
-    await fixture.cleaned();
-  },
-);
+  expect(await fixture.memory()).toBe("memory from the detected source\n");
+  expect(await fs.readFile(fixture.source, "utf8")).toBe("remember this\n");
+  await fixture.cleaned();
+});
 
 it.each([true, false])(
   "verifies a pre-roster import without durable session admission (provider succeeds: %s)",

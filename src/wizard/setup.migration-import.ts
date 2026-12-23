@@ -1,3 +1,4 @@
+import path from "node:path";
 import { formatCliCommand } from "../cli/command-format.js";
 import type { OnboardOptions } from "../commands/onboard-types.js";
 import { resolveAgentModelPrimaryValue } from "../config/model-input.js";
@@ -389,7 +390,10 @@ export async function runSetupMigrationImport(params: {
         config: targetConfig,
         stateDir,
         source:
-          isClaude && detection?.source && !params.opts.importSource?.trim()
+          isClaude &&
+          detection?.source &&
+          path.basename(detection.source) === ".claude" &&
+          !params.opts.importSource?.trim()
             ? undefined
             : sourceDir,
         overwrite: false,
