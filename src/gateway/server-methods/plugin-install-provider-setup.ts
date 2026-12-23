@@ -1,5 +1,5 @@
 import type { WebSearchStatusResult } from "../../../packages/gateway-protocol/src/index.js";
-import { listAgentIds } from "../../agents/agent-scope.js";
+import { listAgentIds, resolveAgentDir } from "../../agents/agent-scope.js";
 import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
 import { mutateConfigFile } from "../../config/config.js";
 import {
@@ -10,7 +10,6 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { captureGatewayRootWorkAdmissionContinuationScope } from "../../process/gateway-work-admission.js";
 import { withGatewaySessionEntryReadOnly } from "../session-utils-read-lifetime.js";
-import { resolveModelAuthAgentScope } from "./model-auth-agent-scope.js";
 import {
   assertProviderSlotUnchanged,
   planInstalledProviderSlots,
@@ -76,7 +75,7 @@ export async function setupInstalledProviderSlots(
 ): Promise<{ hints: string[]; notices: string[] }> {
   const { context, client } = invocation;
   const config = context.getRuntimeConfig();
-  const scope = resolveModelAuthAgentScope(config, target?.agentId);
+  const agentIds = target ? [target.agentId] : listAgentIds(config);
   const searches = (pluginId: string) =>
     Boolean(metadata.byPluginId.get(pluginId)?.contracts?.webSearchProviders?.length);
   const statuses: (WebSearchStatusResult | undefined)[] = [];
@@ -87,12 +86,6 @@ export async function setupInstalledProviderSlots(
         { cfg: config, key: target.sessionKey, agentId: target.agentId },
         async ({ entry }) => resolveSessionModelRef(config, entry, target.agentId),
       ));
-    const all = listAgentIds(config);
-    const agentIds = target
-      ? [target.agentId]
-      : all.length > 1 || !scope.ok
-        ? all
-        : [scope.agentId];
     for (const agentId of agentIds) {
       const prepared = await prepareWebSearchStatus(
         context,
@@ -102,28 +95,21 @@ export async function setupInstalledProviderSlots(
       statuses.push(prepared.config === config ? prepared.status : undefined);
     }
   }
-  const taken = new Set<string>();
-  const plans: ProviderSlotPlan[] = [];
+  const agentDirs = agentIds.map((agentId) => resolveAgentDir(config, agentId));
+  const bySlot = new Map<string, ProviderSlotPlan>();
   for (const pluginId of pluginIds) {
     const planned = [
       ...(searches(pluginId) ? [planInstalledSearch(statuses, pluginId)] : []),
-      ...(await planInstalledProviderSlots({
-        config,
-        pluginId,
-        metadata,
-        agentDir: scope.ok ? scope.agentDir : undefined,
-      })),
+      ...(await planInstalledProviderSlots({ config, pluginId, metadata, agentDirs })),
     ];
     for (const plan of planned) {
-      if (!plan || (plan.apply && taken.has(plan.slot))) {
-        continue;
+      const settled = plan && bySlot.get(plan.slot);
+      if (plan && (!settled || (plan.apply && !settled.apply))) {
+        bySlot.set(plan.slot, plan);
       }
-      if (plan.apply) {
-        taken.add(plan.slot);
-      }
-      plans.push(plan);
     }
   }
+  const plans = [...bySlot.values()];
   const hints = plans.map((plan) => plan.guidance);
   const notices = plans.flatMap((plan) => plan.notice ?? (plan.apply ? plan.guidance : []));
   if (!plans.some((plan) => plan.apply)) {

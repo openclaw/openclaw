@@ -3,9 +3,10 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { planInstalledProviderSlots } from "./plugin-install-provider-slots.js";
 
-const ready = vi.hoisted(() => ({ value: true }));
+const ready = vi.hoisted(() => ({ value: true, missingFor: "" }));
 vi.mock("../../plugins/capability-provider-runtime.js", async (original) => {
-  const isConfiguredAsync = async () => ready.value;
+  const isConfiguredAsync = async ({ agentDir }: { agentDir?: string }) =>
+    ready.value && agentDir !== ready.missingFor;
   const providers: Record<string, object[]> = {
     imageGenerationProviders: [{ id: "canvas", defaultModel: "v1", isConfiguredAsync }],
     videoGenerationProviders: [{ id: "film", defaultModel: "v3", isConfiguredAsync }],
@@ -64,6 +65,7 @@ const existing: OpenClawConfig = {
 
 beforeEach(() => {
   ready.value = true;
+  ready.missingFor = "";
 });
 
 it("points every ready slot at the installed plugin and names what each replaced", async () => {
@@ -99,6 +101,26 @@ it("points every ready slot at the installed plugin and names what each replaced
     tools: { web: { fetch: { provider: "reader" } } },
   });
   expect(() => plans[0]?.apply?.(draft)).toThrow("Provider settings changed");
+});
+
+it("keeps a shared media default when the provider is not ready for every agent", async () => {
+  ready.missingFor = "/agents/research";
+  const plans = await planInstalledProviderSlots({
+    metadata,
+    pluginId,
+    config: existing,
+    agentDirs: ["/agents/main", "/agents/research"],
+  });
+  expect(plans.map((plan) => [plan.slot, Boolean(plan.apply)])).toEqual([
+    ["image", false],
+    ["video", false],
+    ["music", false],
+    ["speech", true],
+    ["fetch", true],
+  ]);
+  expect(plans[0]?.notice).toBe(
+    "image_generate was not changed because canvas is not ready for every agent. To use it, set agents.defaults.mediaModels.image.",
+  );
 });
 
 it("keeps a slot that is already selected, disabled or not ready", async () => {

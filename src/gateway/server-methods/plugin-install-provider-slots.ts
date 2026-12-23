@@ -49,9 +49,9 @@ export async function planInstalledProviderSlots(params: {
   config: OpenClawConfig;
   pluginId: string;
   metadata: PluginMetadataSnapshot;
-  agentDir?: string;
+  agentDirs?: readonly (string | undefined)[];
 }): Promise<ProviderSlotPlan[]> {
-  const { config, pluginId, agentDir } = params;
+  const { config, pluginId, agentDirs = [undefined] } = params;
   const contracts = params.metadata.byPluginId.get(pluginId)?.contracts;
   if (!contracts || !isInstalledPluginEnabled(params.metadata.index, pluginId, config)) {
     return [];
@@ -70,13 +70,29 @@ export async function planInstalledProviderSlots(params: {
       continue;
     }
     const providers = listPluginProviders(key, config, ids);
-    const [ready] = await resolveCapabilityModelCandidatesAsync({
-      cfg: config,
-      modelConfig: undefined,
-      parseModelRef: parseGenerationModelRef,
-      agentDir,
-      listProviders: () => providers,
-    });
+    const [ready, ...others] = await Promise.all(
+      agentDirs.map(async (agentDir) => {
+        const [candidate] = await resolveCapabilityModelCandidatesAsync({
+          cfg: config,
+          modelConfig: undefined,
+          parseModelRef: parseGenerationModelRef,
+          agentDir,
+          listProviders: () => providers,
+        });
+        return candidate;
+      }),
+    );
+    if (
+      ready &&
+      others.some((other) => other?.provider !== ready.provider || other.model !== ready.model)
+    ) {
+      plans.push({
+        slot: kind,
+        guidance: `${tool} provider ${displayList(ids)} is not ready for every agent. ${path} is unchanged.`,
+        notice: `${tool} was not changed because ${displayList(ids)} is not ready for every agent. To use it, set ${path}.`,
+      });
+      continue;
+    }
     if (!ready) {
       plans.push({
         slot: kind,

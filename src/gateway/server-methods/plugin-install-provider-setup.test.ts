@@ -124,6 +124,18 @@ it("changes a slot once when two plugins in the package can serve it", async () 
   });
 });
 
+it("reports one outcome for a tool when only the package's second plugin is ready for every agent", async () => {
+  await withInstall({ agents: twoAgents, notReady: "main" }, async ({ setup, provider }) => {
+    const change =
+      "Web search now uses Exa (exa) instead of brave. To switch back, choose brave in Settings → Search or set tools.web.search.provider to brave.";
+    expect(await setup(undefined, ["example", "sibling"])).toEqual({
+      hints: [change],
+      notices: [change],
+    });
+    expect(await provider()).toBe("exa");
+  });
+});
+
 it.each([
   [
     "the plugin's search is not ready for every agent",
