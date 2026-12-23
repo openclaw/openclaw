@@ -19,7 +19,7 @@ const ImageLightbox = defineSolidBridge<ImageLightboxProps>(
     <ImageLightboxHost value={host}>
       <Errored
         fallback={(error, reset) => (
-          <Portal>
+          <Portal mount={host.closest("dialog[open]") ?? host.ownerDocument.body}>
             <div
               style={{
                 position: "fixed",
@@ -31,13 +31,14 @@ const ImageLightbox = defineSolidBridge<ImageLightboxProps>(
             >
               <LazyViewError
                 error={error()}
-                subtitle={props.imageTitle}
+                subtitle={props.gallery?.filePreview?.initial.title ?? props.imageTitle}
                 onRetry={() => reset()}
-                onClose={() =>
+                onClose={() => {
+                  props.gallery?.filePreview?.returnFocusTarget.focus({ preventScroll: true });
                   host.dispatchEvent(
                     new CustomEvent("image-lightbox-close", { bubbles: true, composed: true }),
-                  )
-                }
+                  );
+                }}
                 inline
               />
             </div>
