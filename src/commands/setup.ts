@@ -91,10 +91,7 @@ async function readSetupConfig(
 }
 
 async function planSetupConfig(snapshot: ConfigFileSnapshot, opts: SetupOptions | undefined) {
-  const desiredWorkspace =
-    typeof opts?.workspace === "string" && opts.workspace.trim()
-      ? opts.workspace.trim()
-      : undefined;
+  const desiredWorkspace = opts?.workspace?.trim() ? resolveUserPath(opts.workspace) : undefined;
   const resolvedConfig = snapshot.config;
   const shouldPersistRoster =
     !snapshot.exists ||

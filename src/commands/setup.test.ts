@@ -7,6 +7,7 @@ import * as stateOwner from "../cli/local-state-owner.js";
 import { readConfigFileSnapshot } from "../config/config.js";
 import { replaceConfigFile } from "../config/mutate.js";
 import type { OpenClawConfig } from "../config/types.js";
+import { withUserPathBaseDirectory } from "../infra/home-dir.js";
 import { setupCommand } from "./setup.js";
 import { createTestRuntime } from "./test-runtime-config-helpers.js";
 
@@ -126,6 +127,20 @@ describe("setupCommand", () => {
       }
       expect(owner).not.toHaveBeenCalled();
       expect(await readConfig()).toBe(original);
+    });
+  });
+
+  it("keeps a relative workspace anchored to the directory where setup ran", async () => {
+    await withSetupHome(async (home, { runtime, writeConfig, readConfig }) => {
+      const prior = { workspace: path.join(home, "old") };
+      await writeConfig({ agents: { defaults: prior, entries: { main: prior } } });
+
+      await withUserPathBaseDirectory(home, () => setupCommand({ workspace: "./notes" }, runtime));
+
+      const workspace = path.join(home, "notes");
+      expect(JSON.parse(await readConfig())).toMatchObject({
+        agents: { defaults: { workspace }, entries: { main: { workspace } } },
+      });
     });
   });
 
