@@ -224,7 +224,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
   // CLI backends run their own tools, so every sender ceiling holds to the read-only allowlist.
   const runtimeToolsAllow =
     isCliExecutionProvider && readRunExecutionGrant(params)?.permissionCeiling
-      ? narrowToolsAllowToSenderCeiling(completionToolsAllow, params.sessionAgentId)
+      ? narrowToolsAllowToSenderCeiling(completionToolsAllow)
       : completionToolsAllow;
   const cliRuntimeToolsAllow = isExactToolGrant(runtimeToolsAllow)
     ? runtimeToolsAllow

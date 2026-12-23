@@ -3,9 +3,6 @@ import {
   configureExecutionIdentityAdmissionSink,
   type ExecutionIdentityAdmissionWork,
 } from "../audit/execution-identity-admission.js";
-import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
-import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
-import { toolGrantNames } from "../shared/tool-grant.js";
 import { attachAgentCommandAdmissionFacts } from "./agent-command-admission-facts.js";
 import {
   type AgentCommandExecutionIdentitySpawnFacts,
@@ -13,7 +10,6 @@ import {
   withAgentCommandExecutionIdentitySpawnFacts,
 } from "./agent-command-execution-identity-spawn.js";
 import {
-  narrowToolsAllowToSenderCeiling,
   prepareAgentCommandExecutionIdentity,
   sanitizePublicAgentCommandIngressOpts,
 } from "./agent-command-execution-identity.js";
@@ -178,30 +174,6 @@ describe("Gateway agent command execution identity", () => {
         expect(work).toMatchObject({ kind: "capture", envelope });
       } else {
         expect(work).toBeUndefined();
-      }
-    },
-  );
-});
-
-it("lets only the trusted coordinator direct workers under a sender ceiling", async () => {
-  const context = {
-    isSessionOrchestrator: (agentId: string) => agentId === "research",
-  } as unknown as GatewayRequestContext;
-  await withPluginRuntimeGatewayRequestScope(
-    { context, isWebchatConnect: () => false },
-    async () => {
-      const allowed = (agentId?: string, allow?: string[]) =>
-        toolGrantNames(narrowToolsAllowToSenderCeiling(allow, agentId)!);
-      expect(allowed("research")).toEqual(
-        expect.arrayContaining(["read", "sessions_create", "sessions_send"]),
-      );
-      for (const name of ["write", "edit", "exec", "sessions_spawn"]) {
-        expect(allowed("research")).not.toContain(name);
-      }
-      expect(allowed("research", ["read"])).not.toContain("sessions_send");
-      for (const agentId of ["main", undefined]) {
-        expect(allowed(agentId)).not.toContain("sessions_create");
-        expect(allowed(agentId)).not.toContain("sessions_send");
       }
     },
   );

@@ -421,10 +421,7 @@ async function agentCommandInternalOwned(
         });
         if (preparedRunAdmission.executionGrant?.permissionCeiling) {
           // ACP agents run their own tools, so every ceiling holds to the read-only allowlist.
-          opts = {
-            ...opts,
-            toolsAllow: narrowToolsAllowToSenderCeiling(opts.toolsAllow, sessionAgentId),
-          };
+          opts = { ...opts, toolsAllow: narrowToolsAllowToSenderCeiling(opts.toolsAllow) };
         }
         return await runAcpAgentCommand({
           ...preparedContext,

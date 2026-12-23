@@ -485,10 +485,7 @@ export async function runAgentHarnessAttempt(
   // A plugin harness runs native tools under the session's own mode, so every sender ceiling
   // holds to the read-only allowlist there.
   if (!selection.builtIn && readRunExecutionGrant(attemptParams)?.permissionCeiling) {
-    const grant = narrowToolsAllowToSenderCeiling(
-      readToolGrant(attemptParams),
-      attemptParams.agentId,
-    );
+    const grant = narrowToolsAllowToSenderCeiling(readToolGrant(attemptParams));
     Object.assign(attemptParams, projectToolGrant(grant));
   }
   const pluginAttempt = await withoutInternalHarnessAuthority(

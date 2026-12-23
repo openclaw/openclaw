@@ -4,7 +4,6 @@ import { withPostAdmissionExecutionOwnerBinding } from "../audit/execution-owner
 import type { InternalSessionEntry } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { drainAgentRunTerminalWrites } from "../infra/agent-run-terminal-writes.js";
-import { getInProcessGatewayRequestContext } from "../plugins/runtime/gateway-request-scope.js";
 import type { ToolGrant } from "../shared/tool-grant.js";
 import {
   createOperationalRunInstanceRef,
@@ -28,7 +27,7 @@ import {
   type AgentCommandIngressOpts,
   type AgentCommandOpts,
 } from "./command/types.js";
-import { ORCHESTRATOR_CEILING_TOOLS, SENDER_CEILING_TOOLS } from "./session-permission-mode.js";
+import { SENDER_CEILING_TOOLS } from "./session-permission-mode.js";
 import { intersectRuntimeToolGrants } from "./tool-policy-match.js";
 
 export type AgentCommandAdmissionIngress = ExecutionIdentityAdmissionFacts["ingress"];
@@ -150,20 +149,10 @@ export function prepareAgentCommandExecutionIdentity(params: {
 /**
  * A run allowlist held to the fixed read-only tools: a Read only ceiling, or any ceiling on a
  * runtime whose native tools do not follow the call-time permission policy. Tools stay listed
- * and refuse their calls, so the provider request keeps the session's tool definitions. The
- * agent trusted at Gateway startup to act as the owner can still create and message workers.
+ * and refuse their calls, so the provider request keeps the session's tool definitions.
  */
-export function narrowToolsAllowToSenderCeiling(
-  toolsAllow: ToolGrant | undefined,
-  agentId: string | undefined,
-) {
-  const orchestrator =
-    agentId !== undefined &&
-    getInProcessGatewayRequestContext()?.isSessionOrchestrator?.(agentId) === true;
-  return intersectRuntimeToolGrants(
-    toolsAllow,
-    orchestrator ? ORCHESTRATOR_CEILING_TOOLS : SENDER_CEILING_TOOLS,
-  );
+export function narrowToolsAllowToSenderCeiling(toolsAllow: ToolGrant | undefined) {
+  return intersectRuntimeToolGrants(toolsAllow, SENDER_CEILING_TOOLS);
 }
 
 export function sanitizePublicAgentCommandIngressOpts(
