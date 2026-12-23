@@ -1,4 +1,4 @@
-import { createServer } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { runMessageAction } from "../../infra/outbound/message-action-runner.js";
@@ -182,7 +182,7 @@ async function sendThroughCore(ctx: ChannelMessageActionContext, attested = true
 }
 
 describe("A2A task reads through real host action admission", () => {
-  it("binds a direct Gateway read to the redeemed lifecycle across a same-ID reset", async () => {
+  it("uses the supplied redeemed lifecycle for direct Gateway task reads", async () => {
     const { sendHandlers } = await import("../../gateway/server-methods/send.js");
     const { messageActionClientForTests } =
       await import("../../gateway/server-methods/send.test-helpers.js");
@@ -224,7 +224,14 @@ describe("A2A task reads through real host action admission", () => {
     expect(current.respond).toHaveBeenCalledTimes(1);
     expect(current.respond.mock.calls[0]?.slice(0, 3)).toEqual([
       true,
-      expect.anything(),
+      expect.objectContaining({
+        to: "peer",
+        taskId: readContext.params.messageId,
+        state: "working",
+        terminal: false,
+        inputRequired: false,
+        text: "",
+      }),
       undefined,
     ]);
     expect(methods).toEqual(["SendMessage", "GetTask"]);
@@ -244,7 +251,7 @@ describe("A2A task reads through real host action admission", () => {
       const requests: { method: string; version: string | undefined; historyLength?: number }[] =
         [];
       let contextId = "";
-      const peer = createServer(async (req, res) => {
+      const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const chunks: Buffer[] = [];
         for await (const chunk of req) {
           chunks.push(Buffer.from(chunk));
@@ -321,6 +328,11 @@ describe("A2A task reads through real host action admission", () => {
                 : task,
           }),
         );
+      };
+      const peer = createServer((req, res) => {
+        void handleRequest(req, res).catch((error: unknown) => {
+          res.destroy(error instanceof Error ? error : new Error(String(error)));
+        });
       });
       await new Promise<void>((resolve, reject) => {
         peer.once("error", reject);
