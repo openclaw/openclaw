@@ -555,8 +555,9 @@ suite.define(() => {
       expect(sent.params).toMatchObject({
         sessionKey: homeKey,
         message: `${quotedSelection}\n\nCheck this checklist item.\n\nReport back here.`,
+        workContext: { sessionKey: workKey, title: "Deploy review" },
       });
-      expect(sent.params.workContext ?? {}).not.toHaveProperty("selection");
+      expect(sent.params.workContext).not.toHaveProperty("selection");
       expect(sent.params.attachments ?? []).toHaveLength(0);
       expect(await sourceComposer.inputValue()).toBe(draft);
 

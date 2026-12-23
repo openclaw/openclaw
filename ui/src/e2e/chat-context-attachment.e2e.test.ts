@@ -26,7 +26,7 @@ const raw =
   JSON.stringify(snapshot);
 
 suite.define(() => {
-  it("keeps captured context inspectable across reload without attaching it to a new Home message", async () => {
+  it("keeps captured context inspectable across reload and hidden on a Home send", async () => {
     await suite.withPage(
       { ...createControlUiE2eContextOptions(), colorScheme: "dark" },
       async ({ page }) => {
@@ -92,8 +92,10 @@ suite.define(() => {
         expect(sent.params).toMatchObject({
           message: "Please review the captured file.",
           sessionKey: "agent:main:main",
+          workContext: { page: "chat", title: "Parser review", sessionKey },
         });
-        expect(sent.params).not.toHaveProperty("workContext");
+        await home.getByText("Please review the captured file.", { exact: true }).waitFor();
+        expect(await home.locator(".chat-context-attachment:visible").count()).toBe(0);
       },
     );
   });
