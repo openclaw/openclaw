@@ -4,7 +4,7 @@ import { isIntermediateAssistantTranscriptMessage } from "../agents/embedded-age
 import { stripContinuationSignal } from "../auto-reply/continuation/signal.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { defaultRuntime } from "../runtime.js";
-import { isDeliveryMirrorAssistantMessage } from "../sessions/transcript-delivery-mirror.js";
+import { isMirroredAssistantTranscriptMessage } from "../sessions/transcript-delivery-mirror.js";
 import { openOpenClawStateDatabase } from "./openclaw-state-db.js";
 
 export const SUBAGENT_CLEANUP_LATE_BRACKET_CONFLICT_MARKER =
@@ -43,7 +43,7 @@ export function extractLateSubagentBracketRunId(event: unknown): string | undefi
   const message = event.message;
   if (
     message.role !== "assistant" ||
-    isDeliveryMirrorAssistantMessage(message) ||
+    isMirroredAssistantTranscriptMessage(message) ||
     message.endTurn === false ||
     isIntermediateAssistantTranscriptMessage(message)
   ) {
