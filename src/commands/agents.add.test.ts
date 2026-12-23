@@ -303,6 +303,28 @@ describe("agents add command", () => {
     expectUnused(runtime.error, runtime.exit, writeConfig);
   }
 
+  it("rejects a workspace path that is a file before creation", async ({ state }) => {
+    const blocker = path.join(state.root, "blocker");
+    await fs.writeFile(blocker, "");
+
+    await expect(
+      add({ name: "work", workspace: blocker, nonInteractive: true }),
+    ).rejects.toMatchObject({
+      name: "ExpectedCliError",
+      message: expect.stringContaining(`Invalid --workspace: "${blocker}"`),
+    });
+
+    expectUnused(createAgent, writeConfig);
+  });
+
+  it("resolves a relative workspace against this process before forwarding it", async () => {
+    await add({ name: "work", workspace: "relative-workspace", nonInteractive: true });
+
+    expect(createAgent).toHaveBeenCalledWith(
+      expect.objectContaining({ workspace: path.resolve("relative-workspace") }),
+    );
+  });
+
   it("preserves the recovery owner's refusal for an existing held agent", async () => {
     const message =
       "Agent main has held databases. Restore its original agentDir and session.store configuration, then rerun agents add to restore the preserved store.";
