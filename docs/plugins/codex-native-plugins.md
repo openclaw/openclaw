@@ -147,10 +147,10 @@ broader limits.
 - **`toolsAllow`:** a finite list must match the creator's available tools. If an
   app tool name cannot be carried, the create or edit is rejected and names the
   entry. Remove the entry only if the job works without that tool.
-- **Edits:** to change a job's app limit, the original owner replaces `toolsAllow`
-  from a new authenticated turn with the same session and account. If that fails,
-  recreate the automation. If a manager replaces another owner's tool list, the
-  next run reports that app access requires reauthorization.
+- **Edits:** changing what an automation runs or changing its authenticated requester
+  retires saved app access unless the edit supplies fresh app authorization.
+  Subsequent runs have Codex apps disabled until the owner saves `toolsAllow`
+  from a new authenticated turn in the intended account or recreates the automation.
 - **Jobs without recorded app access:** they run without Codex apps. Recreate or
   reauthorize the job from a new authenticated owner turn.
 
