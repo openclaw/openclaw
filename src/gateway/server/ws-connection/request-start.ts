@@ -1,11 +1,21 @@
 import { performance } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { RequestFrame } from "../../../../packages/gateway-protocol/src/index.js";
+import { isConfiguredSessionStoreAgentId } from "../../../config/sessions/targets-configured-agents.js";
+import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { runWithMainThreadTask } from "../../../infra/main-thread-stall.js";
 import { runOutsideGatewayRootWorkAdmission } from "../../../process/gateway-work-admission.js";
+import { parseAgentSessionKey } from "../../../routing/session-key.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
+import { resolveScopedAbortKey } from "../../server-methods/sessions-abort-target.js";
+import {
+  resolveChatSendSessionKey,
+  selectRequestedSessionAgentId,
+} from "../../session-request-agent.js";
+import { resolveSessionStoreKey } from "../../session-store-key.js";
 
 type StartBudget = {
   count: number;
@@ -202,16 +212,64 @@ type BrowserRequestStart = {
   releaseAt?: "start" | "clear";
 };
 
+type BrowserReceipt = { config?: OpenClawConfig; key?: string };
+
+function browserQueueReceipt(
+  method: string,
+  params: Record<string, unknown> | undefined,
+  getConfig: () => OpenClawConfig,
+): BrowserReceipt {
+  if (method !== "chat.send" && method !== "chat.abort" && method !== "sessions.abort") {
+    return {};
+  }
+  const agentId = normalizeOptionalString(params?.agentId);
+  const rawKey = normalizeOptionalString(
+    method === "sessions.abort" ? params?.key : params?.sessionKey,
+  );
+  if (
+    !rawKey ||
+    (method === "sessions.abort" &&
+      params?.runId !== undefined &&
+      !agentId &&
+      !parseAgentSessionKey(rawKey))
+  ) {
+    return {};
+  }
+  try {
+    const cfg = getConfig();
+    const key =
+      method === "sessions.abort" ? resolveScopedAbortKey({ cfg, key: rawKey, agentId }) : rawKey;
+    if (!key) {
+      return {};
+    }
+    const selected = selectRequestedSessionAgentId(cfg, key, agentId);
+    if (!selected.ok || !isConfiguredSessionStoreAgentId(cfg, selected.agentId)) {
+      return {};
+    }
+    const canonicalKey = resolveSessionStoreKey({
+      cfg,
+      sessionKey:
+        method === "chat.send" ? resolveChatSendSessionKey(cfg, key, selected.agentId) : key,
+      storeAgentId: selected.agentId,
+    });
+    return canonicalKey === "global" && cfg.session?.scope !== "global"
+      ? {}
+      : { config: cfg, key: canonicalKey };
+  } catch {
+    return {};
+  }
+}
+
 export function createBrowserStopOrder() {
-  const pendingStarts = new Set<number>();
-  const mutations = new Set<number>();
-  const stops = new Set<number>();
-  let position = 0;
+  const pendingStarts = new Set<BrowserReceipt>();
+  const mutations = new Set<BrowserReceipt>();
+  const stops = new Set<BrowserReceipt>();
   let pendingControls = 0;
   return (
     frameBytes: number,
     request: Pick<RequestFrame, "method" | "params">,
     browserStop: boolean,
+    getConfig: () => OpenClawConfig,
   ): BrowserRequestStart | null => {
     const policy = classifyRequestStart(frameBytes, request, browserStop);
     if (policy.independentRead) {
@@ -233,10 +291,14 @@ export function createBrowserStopOrder() {
         params.clearQueued === true) ||
         (request.method === "chat.abort" && typeof params?.sessionKey === "string"));
     const before = !stop ? stops : policy.interrupt ? mutations : pendingStarts;
-    const receipt = ++position;
-    const waiting = before.size
-      ? () => (before.values().next().value ?? Infinity) < receipt
-      : undefined;
+    const receipt = browserQueueReceipt(request.method, params, getConfig);
+    const dependencies = Array.from(before).filter(
+      (earlier) =>
+        !earlier.key ||
+        !receipt.key ||
+        earlier.config !== receipt.config ||
+        earlier.key === receipt.key,
+    );
     pendingStarts.add(receipt);
     if (policy.control) {
       pendingControls++;
@@ -249,10 +311,13 @@ export function createBrowserStopOrder() {
     }
     return {
       policy,
-      waiting,
+      waiting: dependencies.length
+        ? () => dependencies.some((prior) => before.has(prior))
+        : undefined,
       releaseAt: clearsQueue ? "clear" : "start",
       release: () => {
         if (pendingStarts.delete(receipt)) {
+          dependencies.length = 0;
           if (policy.control) {
             pendingControls--;
           }

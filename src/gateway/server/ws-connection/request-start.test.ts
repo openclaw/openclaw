@@ -399,9 +399,15 @@ describe("Gateway request start fairness", () => {
 
   it("bounds browser ordering receipts before profile preparation reaches the start queue", () => {
     const receive = createBrowserStopOrder();
-    const send = () => receive(100, workRequest, false);
+    const getConfig = () => ({});
+    const send = () => receive(100, workRequest, false, getConfig);
     const clear = () =>
-      receive(100, { method: "sessions.abort", params: { key: "main", clearQueued: true } }, true);
+      receive(
+        100,
+        { method: "sessions.abort", params: { key: "main", clearQueued: true } },
+        true,
+        getConfig,
+      );
     const work = Array.from({ length: 256 }, send);
     expect(work.every(Boolean)).toBe(true);
     expect(send()).toBeNull();

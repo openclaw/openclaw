@@ -377,6 +377,7 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
             frameBytes,
             req,
             isBrowserSessionStop(req.method, req.params, client),
+            context.getRuntimeConfig,
           )
         : undefined;
     let handlerStarted = false;
