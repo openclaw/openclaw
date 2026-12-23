@@ -14,20 +14,20 @@ export async function settleInjectedRelayConsult(
   const source = resolveClientVoiceRunBinding(runId);
   const target = resolveClientVoiceRunBinding(targetRunId);
   if (
-    !source ||
     !target ||
-    source.voiceSessionId !== target.voiceSessionId ||
-    source.agentId !== target.agentId ||
-    source.sessionKey !== target.sessionKey
+    (source &&
+      (source.voiceSessionId !== target.voiceSessionId ||
+        source.agentId !== target.agentId ||
+        source.sessionKey !== target.sessionKey))
   ) {
     return;
   }
-  const session = relaySessions.get(source.voiceSessionId);
+  const session = relaySessions.get(target.voiceSessionId);
   if (!session?.runSpeech?.owns(targetRunId)) {
     return;
   }
   const slot = [...session.activeAgentToolCalls].find(
-    ([, registration]) => registration.run.runId === runId && registration.isCurrent(),
+    ([, registration]) => registration.run.runId === runId && registration.isCurrent("completion"),
   );
   if (!slot) {
     return;
@@ -46,7 +46,7 @@ export async function settleInjectedRelayConsult(
   if (
     relaySessions.get(session.id) !== session ||
     session.toolResultEpoch !== epoch ||
-    !registration.isCurrent()
+    !registration.isCurrent("completion")
   ) {
     return;
   }

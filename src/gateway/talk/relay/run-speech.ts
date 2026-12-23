@@ -13,7 +13,7 @@ import {
 } from "./state.js";
 
 type SpeechResponse = {
-  done: Deferred<void>;
+  done: Deferred;
   timer?: ReturnType<typeof setTimeout>;
   muted: boolean;
   mark?: string;
@@ -92,6 +92,29 @@ export class RelayRunSpeech {
       unsubscribe: () => {},
     };
     let sequence = 0;
+    let cursor: { itemId?: string; text: string; start: number } | undefined;
+    const speakSegment = (text: string) => {
+      const speakable = readSpeakableRealtimeVoiceToolResult(
+        { result: sanitizeUserFacingText(text, { streaming: true }) },
+        { maxChars: 1_800 },
+      );
+      if (speakable) {
+        this.speak(
+          "OpenClaw has an update. Speak it naturally and concisely, then wait for further results.\n\n" +
+            speakable,
+          () => !run.signal.aborted && !registration.run.detached,
+        );
+      }
+    };
+    const flush = () => {
+      if (cursor) {
+        const text = cursor.text.slice(cursor.start);
+        cursor.start = cursor.text.length;
+        if (text.trim()) {
+          speakSegment(text);
+        }
+      }
+    };
     run.unsubscribe = onAgentEventForRun(target.runId, (event) => {
       if (
         event.seq <= sequence ||
@@ -103,25 +126,42 @@ export class RelayRunSpeech {
         return;
       }
       sequence = event.seq;
-      const text =
-        event.stream === "item" && event.data.kind === "preamble" && event.data.phase === "end"
-          ? event.data.progressText
-          : event.stream === "assistant"
-            ? event.data.completedText
-            : undefined;
-      if (typeof text !== "string" || !text.trim()) {
-        return;
-      }
-      const speakable = readSpeakableRealtimeVoiceToolResult(
-        { result: sanitizeUserFacingText(text, { streaming: true }) },
-        { maxChars: 1_800 },
-      );
-      if (speakable) {
-        this.speak(
-          "OpenClaw has an update. Speak it naturally and concisely, then wait for further results.\n\n" +
-            speakable,
-          () => !run.signal.aborted && !registration.run.detached,
-        );
+      const data = event.data;
+      if (event.stream === "assistant") {
+        if (typeof data.completedText === "string" && data.completedText.trim()) {
+          speakSegment(data.completedText);
+          cursor = undefined;
+          return;
+        }
+        const delta = typeof data.delta === "string" ? data.delta : undefined;
+        if (typeof data.text !== "string" && delta === undefined) {
+          return;
+        }
+        const itemId = typeof data.itemId === "string" ? data.itemId : undefined;
+        if (cursor && cursor.itemId !== itemId) {
+          flush();
+          cursor = undefined;
+        }
+        const text = typeof data.text === "string" ? data.text : (cursor?.text ?? "") + delta;
+        const start = cursor
+          ? text.startsWith(cursor.text.slice(0, cursor.start))
+            ? cursor.start
+            : 0
+          : delta && data.replace !== true && text.endsWith(delta)
+            ? text.length - delta.length
+            : 0;
+        cursor = { itemId, text, start };
+      } else if (event.stream === "item" && data.kind === "preamble" && data.phase === "end") {
+        if (cursor?.text.slice(cursor.start).trim()) {
+          flush();
+        } else if (typeof data.progressText === "string") {
+          speakSegment(data.progressText);
+        }
+      } else if (
+        (event.stream === "tool" || (event.stream === "item" && data.kind === "tool")) &&
+        data.phase === "start"
+      ) {
+        flush();
       }
     });
     this.runs.set(target.runId, run);

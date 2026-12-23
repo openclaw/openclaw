@@ -2200,12 +2200,22 @@ describe("talk realtime gateway relay", () => {
       })?.runId,
       "fixture has a current Talk-owned source",
     ).toBe("run-1");
-    const segment = (itemId: string, progressText: string) =>
+    let text = "";
+    const segment = (itemId: string, progressText: string) => {
+      const delta = (text ? "\n\n" : "") + progressText;
+      text += delta;
+      emitAgentEvent({
+        runId: "run-1",
+        stream: "assistant",
+        data: { itemId: "assistant-1", text, delta },
+      });
       emitAgentEvent({
         runId: "run-1",
         stream: "item",
-        data: { kind: "preamble", phase: "end", itemId, progressText },
+        data: { kind: "tool", phase: "start", itemId },
       });
+    };
+    providerEvent(request, "response.created", { responseId: "checking-response" });
     consultCall(request, "checking-item", "call-1", "Start a longer task");
     segment("before-input", "An untouched progress note");
     expect(sendUserMessage).not.toHaveBeenCalled();
@@ -2215,8 +2225,10 @@ describe("talk realtime gateway relay", () => {
     segment("answer", "forty-two");
     await nextEventLoopTurn();
     expect(sendUserMessage).not.toHaveBeenCalled();
-    const finishResponse = (responseId: string) => {
-      providerEvent(request, "response.created", { responseId });
+    const finishResponse = (responseId: string, started = false) => {
+      if (!started) {
+        providerEvent(request, "response.created", { responseId });
+      }
       request?.onAudio(Buffer.from("audio"));
       request?.onResponseDone?.({ status: "completed", responseId });
     };
@@ -2228,7 +2240,7 @@ describe("talk realtime gateway relay", () => {
         markName: String(mark?.markName),
       });
     };
-    finishResponse("checking-response");
+    finishResponse("checking-response", true);
     await nextEventLoopTurn();
     expect(sendUserMessage).not.toHaveBeenCalled();
     acknowledgePlayback();

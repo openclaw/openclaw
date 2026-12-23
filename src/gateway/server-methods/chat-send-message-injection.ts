@@ -78,7 +78,7 @@ const injectedRelayConsultLoader = createLazyImportLoader(
 );
 
 export async function settleSteeredTalkConsult(runId: string, targetRunId: string): Promise<void> {
-  if (resolveClientVoiceRunBinding(runId)) {
+  if (resolveClientVoiceRunBinding(runId) || resolveClientVoiceRunBinding(targetRunId)) {
     const { settleInjectedRelayConsult } = await injectedRelayConsultLoader.load();
     await settleInjectedRelayConsult(runId, targetRunId);
   }
