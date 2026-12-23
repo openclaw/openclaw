@@ -21,7 +21,7 @@ import {
   resolveOpenAICompatibleEffortTiers,
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import { PROVIDER_LABELS } from "openclaw/plugin-sdk/provider-usage";
-import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   applyXiaomiConnectionConfig,
   applyXiaomiTokenPlanConfig,
@@ -157,14 +157,23 @@ function wrapMiMoStream({
         }
         if (!enabled) {
           delete payload.reasoning;
-          if (
-            model.compat &&
-            "thinkingFormat" in model.compat &&
-            model.compat.thinkingFormat === "qwen"
-          ) {
+          const format =
+            model.compat && "thinkingFormat" in model.compat
+              ? model.compat.thinkingFormat
+              : undefined;
+          if (format === "qwen") {
             payload.enable_thinking = false;
           } else {
             delete payload.enable_thinking;
+          }
+          // A chat-template proxy reads the nested switch even when the
+          // provider's top-level switch is off. Keep unrelated template keys.
+          if (format === "qwen-chat-template") {
+            const template = isRecord(payload.chat_template_kwargs)
+              ? { ...payload.chat_template_kwargs }
+              : {};
+            delete template.reasoning_effort;
+            payload.chat_template_kwargs = { ...template, enable_thinking: false };
           }
         }
       },

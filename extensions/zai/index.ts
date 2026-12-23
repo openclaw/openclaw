@@ -58,6 +58,8 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
     ctx.extraParams?.preserveThinking === true || ctx.extraParams?.preserve_thinking === true;
   const reasoningEffort = resolveZaiReasoningEffort(ctx.modelId, ctx.thinkingLevel);
   const disableThinking = ctx.thinkingLevel === "off" && !reasoningEffort;
+  const extraBody = ctx.extraParams?.extra_body ?? ctx.extraParams?.extraBody;
+  const configuredThinking = isRecord(extraBody) ? extraBody.thinking : undefined;
 
   if (!disableThinking && !preserveThinking && !reasoningEffort) {
     return streamFn;
@@ -90,6 +92,10 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
       context,
       options,
       (payload) => {
+        // The managed payload policy installs the operator's exact object in
+        // place. Rechecking the scalar must not undo that explicit override.
+        const keepThinking =
+          configuredThinking !== undefined && payload.thinking === configuredThinking;
         if (turnOff) {
           // An off alias can reach the encoder as an enabled request. Keep
           // a provider-specific scalar only if explicit off would send it.
@@ -101,7 +107,9 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
               scalar === resolveOpenAIRequestReasoning(model, "off").effort)
               ? scalar
               : false;
-          payload.thinking = { type: "disabled" };
+          if (!keepThinking) {
+            payload.thinking = { type: "disabled" };
+          }
           if (
             model.compat &&
             "thinkingFormat" in model.compat &&
@@ -122,17 +130,22 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
           delete payload.enable_thinking;
           if (effort) {
             payload.reasoning_effort = effort;
-            delete payload.thinking;
+            if (!keepThinking) {
+              delete payload.thinking;
+            }
           } else {
             delete payload.reasoning_effort;
             // The transport may omit the switch or encode a missing option as off.
             // Keep its replay settings when it already enabled thinking.
-            if (!isRecord(payload.thinking) || payload.thinking.type !== "enabled") {
+            if (
+              !keepThinking &&
+              (!isRecord(payload.thinking) || payload.thinking.type !== "enabled")
+            ) {
               payload.thinking = { type: "enabled" };
             }
           }
         }
-        if (preserveThinking) {
+        if (preserveThinking && !keepThinking) {
           payload.thinking = { type: "enabled", clear_thinking: false };
         }
       },

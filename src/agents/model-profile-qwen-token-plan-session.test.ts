@@ -18,6 +18,7 @@ import { prepareEmbeddedThinking } from "./embedded-agent-runner/utils.js";
 import { prepareCandidateModelProfile } from "./model-profile-selection.js";
 import { prepareThinkingProfileFixture } from "./model-profile-thinking.test-support.js";
 import { resolveThinkingSelection } from "./model-thinking-default.js";
+import { createOpenAICompletionsPayloadPolicyWrapper } from "./openai-completions-payload-policy.js";
 import {
   createTestSession,
   registerAgentSessionLoopTestLifecycle,
@@ -201,6 +202,42 @@ it.each([
       expect(body).toHaveProperty("reasoning_effort", effort);
     }
     expect(session.thinkingLevel).toBe(sessionLevel);
+  },
+);
+
+it.each(["extra_body", "extraBody"])(
+  "preserves an exact Z.AI %s thinking override",
+  async (key) => {
+    const model = makeProviderModelFixture<"openai-completions">({
+      id: "glm-5.4",
+      provider: "zai",
+      api: "openai-completions",
+      reasoning: true,
+      baseUrl: "https://api.z.ai/api/coding/paas/v4",
+    });
+    const thinking = { type: "enabled", clear_thinking: false };
+    const extraParams = { [key]: { thinking } };
+    const wrapped = zai.wrapStreamFn?.({
+      provider: model.provider,
+      modelId: model.id,
+      model,
+      thinkingLevel: "off",
+      extraParams,
+      streamFn: createOpenAICompletionsTransportStreamFn(),
+    });
+    assert(wrapped);
+    const send = createOpenAICompletionsPayloadPolicyWrapper(wrapped, [extraParams]);
+    const requests: Request[] = [];
+    const response = await runWithAiTransportHost(captureHost(requests, model.id), () =>
+      send(
+        model,
+        { messages: [{ role: "user", content: "hello", timestamp: 1 }] },
+        { apiKey: "fixture", reasoning: "off" },
+      ),
+    );
+    expect((await response.result()).stopReason).toBe("stop");
+    expect(requests).toHaveLength(1);
+    expect(await requests[0]!.json()).toMatchObject({ thinking });
   },
 );
 

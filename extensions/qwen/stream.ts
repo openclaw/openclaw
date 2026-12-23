@@ -65,14 +65,21 @@ function resolveQwenThinking(
   const raw = runtimeOptions.reasoningEffort ?? runtimeOptions.reasoning ?? thinkingLevel;
   const level = normalizeQwenThinkingLevel(raw, thinkingLevel);
   const enabled = forceThinking || isOpenAICompatibleThinkingEnabled({ thinkingLevel, options });
-  if (contract?.family === "qwen" && !format) {
+  if (
+    contract?.family === "qwen" &&
+    (!format || format === "qwen" || format === "qwen-chat-template")
+  ) {
     const { allowed, mapped, disabled } = resolveOpenAICompatibleEffortTiers(
       model,
       level,
       contract.modelGeneration === "3.8" ? ["low", "medium", "xhigh"] : ["low", "high", "xhigh"],
       thinkingLevel,
     );
-    return { level: mapped ?? level, enabled: enabled && !disabled, format, allowed, disabled };
+    // An explicit transport chooses the encoding, but an off alias still
+    // belongs to the selected level before the session narrows its choices.
+    return format
+      ? { level, enabled: enabled && !disabled, format, disabled }
+      : { level: mapped ?? level, enabled: enabled && !disabled, format, allowed, disabled };
   }
   if (!isTokenPlanEffortContract(contract)) {
     return { level, enabled, format };

@@ -712,6 +712,26 @@ describe("Qwen streams", () => {
     },
   );
 
+  it("disables a selected Qwen alias even if the chat template receives a different level", () => {
+    const model = tokenPlanModel("qwen3.8-flash", {
+      compat: {
+        thinkingFormat: "qwen-chat-template",
+        supportedReasoningEfforts: ["high"],
+        reasoningEffortMap: { xhigh: "none" },
+      },
+    });
+    expect(
+      captureProviderPayload(
+        model,
+        "xhigh",
+        { chat_template_kwargs: { enable_thinking: true, reasoning_effort: "high" } },
+        { reasoning: "max" },
+      ),
+    ).toEqual({
+      chat_template_kwargs: { enable_thinking: false, preserve_thinking: true },
+    });
+  });
+
   it("keeps DeepSeek's top-level encoding out of chat-template effort checks", async () => {
     const model = tokenPlanModel("deepseek-v4-pro", {
       thinkingLevelMap: { low: "low", high: null },

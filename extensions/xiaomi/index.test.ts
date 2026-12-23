@@ -405,6 +405,55 @@ it("uses a configured MiMo upper alias without overriding an account exclusion",
   expect(payload).not.toHaveProperty("reasoning_effort");
 });
 
+it("disables the selected MiMo alias inside the configured chat template", async () => {
+  const plugin = await getXiaomiProvider();
+  const model = {
+    ...mimoReasoningModel("mimo-v2.5"),
+    compat: {
+      thinkingFormat: "qwen-chat-template" as const,
+      supportedReasoningEfforts: ["high"],
+      reasoningEffortMap: { max: "none" },
+    },
+  };
+  const stream = expectDefined(
+    plugin.wrapStreamFn?.({
+      provider: model.provider,
+      modelId: model.id,
+      thinkingLevel: "max",
+      streamFn: async (wire, context, options) => {
+        const body = buildOpenAICompletionsParams(wire, context, options);
+        const replacement = await options?.onPayload?.(body, wire);
+        expect(body).toMatchObject({
+          thinking: { type: "disabled" },
+          chat_template_kwargs: { enable_thinking: false },
+        });
+        expect(body).not.toHaveProperty("chat_template_kwargs.reasoning_effort");
+        expect(replacement).toMatchObject({
+          thinking: { type: "disabled" },
+          chat_template_kwargs: { enable_thinking: false, preserve_thinking: false },
+        });
+        expect(replacement).not.toHaveProperty("chat_template_kwargs.reasoning_effort");
+        return createAssistantMessageEventStream();
+      },
+    }),
+    "MiMo proxy",
+  );
+  await stream(
+    model,
+    { messages: [] },
+    {
+      reasoning: "high",
+      onPayload: () => ({
+        chat_template_kwargs: {
+          enable_thinking: true,
+          preserve_thinking: false,
+          reasoning_effort: "high",
+        },
+      }),
+    },
+  );
+});
+
 it("keeps the proxy's binary off switch after a payload edit", async () => {
   const plugin = await getXiaomiProvider();
   const model = { ...mimoReasoningModel("mimo-v2.5"), compat: { thinkingFormat: "qwen" as const } };
