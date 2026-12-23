@@ -255,6 +255,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
   async function settleFailurePresentation() {
     const presentation = activeRunAbort.entry.adapter.chatFailurePresentation;
     if (!presentation?.event) {
+      delete activeRunAbort.entry.adapter.chatFailurePresentation;
       return;
     }
     let notice: string | undefined;
@@ -446,6 +447,15 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
           assertWorkspaceRunOwnership?.();
           applyChatSendManagedMedia(ctx, pluginBoundMedia, managedMediaApplyMode);
           phase?.mark("replyInitialization");
+          if (
+            activeRunAbort.entry.adapter.controlUiVisible !== false &&
+            isInternalSourceReplyChannel(ctx) &&
+            getGlobalHookRunner()?.hasHooks("reply_payload_sending")
+          ) {
+            activeRunAbort.entry.adapter.chatFailurePresentation = createDeferredCore<
+              string | null | undefined
+            >();
+          }
           const onAgentRunStart: NonNullable<GetReplyOptions["onAgentRunStart"]> = (
             runId,
             _identity,
@@ -467,16 +477,10 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
             agentRunStarted = true;
             replyDispatch.captureAgentTranscriptStart(runId, transcriptStart);
             if (
-              !options &&
-              getRpcSourceForGateway(runId, context.resolveGatewayContext) ===
-                admission.sourceRef &&
-              activeRunAbort.entry.adapter.controlUiVisible !== false &&
-              isInternalSourceReplyChannel(ctx) &&
-              getGlobalHookRunner()?.hasHooks("reply_payload_sending")
+              options ||
+              getRpcSourceForGateway(runId, context.resolveGatewayContext) !== admission.sourceRef
             ) {
-              activeRunAbort.entry.adapter.chatFailurePresentation = createDeferredCore<
-                string | null | undefined
-              >();
+              delete activeRunAbort.entry.adapter.chatFailurePresentation;
             }
             emitServerTiming(
               "agent-run-started",
