@@ -44,6 +44,7 @@ dock?: {
     sessionKey: string;
     agentId: string;
     label: string;
+    focusComposer?: boolean;
     context?: { page: string; title?: string; detail?: Readonly<Record<string, string>> };
   }) => void;
   close: () => void;
@@ -56,6 +57,10 @@ dock?: {
 - Navigation keeps the dock open, but it hides while the same session and agent are open as the Chat or Dashboard page.
 - `openSessionKey` is the session key your plugin opened, or `null`, including while hidden. `host.subscribe(...)` listeners fire when it changes.
 - Docking grants no additional session access. Read-only viewers get the read-only composer, and a session the viewer cannot open shows an error.
+
+Attaching `context` leaves the cursor in place. For actions like **Answer in chat**,
+pass `focusComposer: true` alongside `context`. If you're editing another field
+when the attachment arrives, the cursor stays there.
 
 `context` adds an untrusted reference that the composer shows as a removable chip
 labeled with `title` or the dock `label`. It goes with the next accepted send only,

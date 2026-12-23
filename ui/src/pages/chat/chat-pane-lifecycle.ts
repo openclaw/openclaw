@@ -49,7 +49,11 @@ import { resolveSidebarPanelShortcut } from "./chat-pane-panel-shortcuts.ts";
 import { openPreferredSidebarPanel, releaseAttachmentWorkspaceOwner } from "./chat-pane-rails.ts";
 import { ChatPaneSessionObservation } from "./chat-pane-session-observation.ts";
 import { createChatPaneSessionPanelToggles } from "./chat-pane-session-panel-toggle.ts";
-import { focusChatComposerFromKeydown, stopChatRunFromEscape } from "./chat-pane-shared.ts";
+import {
+  CHAT_PRINTABLE_KEY_TARGET_SELECTOR,
+  focusChatComposerFromKeydown,
+  stopChatRunFromEscape,
+} from "./chat-pane-shared.ts";
 import { resolveSidebarLayoutForBoard } from "./chat-pane-sidebar-layout.ts";
 import * as startupSubscriptions from "./chat-pane-startup-subscriptions.ts";
 import type { ChatPaneInputChanges } from "./chat-pane-state-owner.ts";
@@ -262,7 +266,11 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
           ...state.chatAttachments.filter((attachment) => !attachment.workContext),
           createChatWorkContextAttachment(context),
         ]);
-      if (this.presented) {
+      if (
+        context.focusComposer &&
+        this.presented &&
+        !this.element.ownerDocument.activeElement?.closest(CHAT_PRINTABLE_KEY_TARGET_SELECTOR)
+      ) {
         this.focusComposerInput();
       }
     })();
