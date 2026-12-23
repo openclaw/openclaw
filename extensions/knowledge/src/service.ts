@@ -357,6 +357,11 @@ export function createKnowledgeService(
         if (context.source !== "tool") {
           return Promise.reject(chatOnly());
         }
+        const inventory = context.tool.toolBindings?.knowledge_conversation_inventory;
+        const batch: unknown = typeof inventory === "function" ? inventory() : undefined;
+        if (batch !== undefined) {
+          return call("planConversations")(batch, context);
+        }
         const listed = context.tool.toolBindings?.knowledge_plan_conversations;
         const sources =
           typeof listed === "function"

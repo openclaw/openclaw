@@ -7,6 +7,7 @@ import { requestId as requestIdSchema, type Receipt } from "./mutation-contract.
 import { publicationRequestId } from "./publication-request-id.js";
 import {
   type ConversationPlan,
+  ConversationInventory,
   ConversationPlanInput,
   FinishConversationInput,
   REMEMBER_EXCERPT_MAX_BYTES,
@@ -141,8 +142,16 @@ function publishedWindow(
 }
 
 export class StorageConversations extends StorageIngestion {
-  async planConversations(input: ConversationPlanInput, access: VaultAccess) {
-    if (!Check(ConversationPlanInput, input) || access.scope.visibility !== "private") {
+  async planConversations(
+    input: ConversationPlanInput & { batchLimit?: number },
+    access: VaultAccess,
+  ) {
+    if (
+      !(input.batchLimit !== undefined
+        ? Check(ConversationInventory, input)
+        : Check(ConversationPlanInput, input)) ||
+      access.scope.visibility !== "private"
+    ) {
       throw new Error("Expected scoped conversation candidates and a private checkpoint.");
     }
     return this.run(access, async (vault) => {
@@ -155,7 +164,14 @@ export class StorageConversations extends StorageIngestion {
       const previousCursors: NonNullable<ConversationPlan["previousCursors"]> = [];
       const pending: string[] = [],
         covered: ConversationPlan["covered"] = [];
-      for (const { sessionKey, updatedAt } of input.sources) {
+      const sources =
+        input.batchLimit !== undefined
+          ? input.sources.toSorted(
+              (a, b) => a.updatedAt - b.updatedAt || a.sessionKey.localeCompare(b.sessionKey),
+            )
+          : input.sources;
+      let remaining = 0;
+      for (const { sessionKey, updatedAt } of sources) {
         if (
           sessionKey.startsWith("agent:") &&
           !sessionKey.startsWith("agent:" + access.agentId + ":")
@@ -176,6 +192,10 @@ export class StorageConversations extends StorageIngestion {
             ...(cursor.requestId ? { requestId: cursor.requestId } : {}),
           });
         } else {
+          if (input.batchLimit !== undefined && pending.length >= input.batchLimit) {
+            remaining++;
+            continue;
+          }
           pending.push(sessionKey);
           if (cursor) {
             const { requestId, through } = cursor;
@@ -197,7 +217,13 @@ export class StorageConversations extends StorageIngestion {
           }
         }
       }
-      return { pending, covered, ...(previousCursors.length ? { previousCursors } : {}) };
+      return {
+        pending,
+        ...(input.batchLimit !== undefined
+          ? { covered: [], coveredCount: covered.length, remaining }
+          : { covered }),
+        ...(previousCursors.length ? { previousCursors } : {}),
+      };
     });
   }
   async finishConversation(

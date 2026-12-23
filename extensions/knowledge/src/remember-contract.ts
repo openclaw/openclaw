@@ -118,8 +118,17 @@ export const ConversationPlanInput = Type.Object(
   { additionalProperties: false },
 );
 export type ConversationPlanInput = Static<typeof ConversationPlanInput>;
+export const ConversationInventory = Type.Object(
+  {
+    sources: Type.Array(ConversationPlanInput.properties.sources.items),
+    batchLimit: Type.Integer({ minimum: 0, maximum: 200 }),
+  },
+  { additionalProperties: false },
+);
 export const ConversationPlan = Type.Object(
   {
+    remaining: Type.Optional(Type.Integer({ minimum: 0 })),
+    coveredCount: Type.Optional(Type.Integer({ minimum: 0 })),
     pending: Type.Array(Type.String()),
     previousCursors: Type.Optional(
       Type.Array(

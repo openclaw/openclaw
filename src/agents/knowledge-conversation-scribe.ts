@@ -17,6 +17,7 @@ export class ConversationScribeWork {
   >();
   private readonly nextHistoryOffset = new Map<string, number>();
   private planned = false;
+  private batchPlanned = false;
   private more = true;
   private lastHint?: string;
   private stalls = 0;
@@ -24,6 +25,7 @@ export class ConversationScribeWork {
 
   private constructor(
     private readonly sessionKey: string,
+    readonly batch: number,
     private readonly eligible: (row: Record<string, unknown>) => boolean,
   ) {}
 
@@ -54,20 +56,24 @@ export class ConversationScribeWork {
         })
       : undefined;
     const today = day?.format(now);
-    return new ConversationScribeWork(sessionKey, (row) => {
-      if (activeOnly && row.archived === true) {
-        return false;
-      }
-      if (earliest === undefined && !day) {
-        return true;
-      }
-      if (typeof row.updatedAt !== "number" || !Number.isFinite(row.updatedAt)) {
-        return false;
-      }
-      return earliest !== undefined
-        ? row.updatedAt >= earliest
-        : day?.format(row.updatedAt) === today;
-    });
+    return new ConversationScribeWork(
+      sessionKey,
+      Number(/^- Each run: learn up to (\d+) pending conversations\.$/m.exec(prompt)?.[1] ?? 0),
+      (row) => {
+        if (activeOnly && row.archived === true) {
+          return false;
+        }
+        if (earliest === undefined && !day) {
+          return true;
+        }
+        if (typeof row.updatedAt !== "number" || !Number.isFinite(row.updatedAt)) {
+          return false;
+        }
+        return earliest !== undefined
+          ? row.updatedAt >= earliest
+          : day?.format(row.updatedAt) === today;
+      },
+    );
   }
 
   observe(name: string, result: unknown, error: boolean) {
@@ -100,6 +106,13 @@ export class ConversationScribeWork {
         return;
       }
       this.planned = true;
+      this.batchPlanned =
+        this.batch > 0 &&
+        !this.more &&
+        typeof data.remaining === "number" &&
+        typeof data.coveredCount === "number" &&
+        data.pending.length + data.remaining + data.coveredCount ===
+          this.inventory()?.sources.length;
       for (const key of data.pending) {
         if (typeof key === "string" && !this.pending.has(key)) {
           this.pending.set(key, this.listed.get(key));
@@ -224,6 +237,25 @@ export class ConversationScribeWork {
     );
   }
 
+  inventory() {
+    if (!this.batch) {
+      return undefined;
+    }
+    if (this.more) {
+      throw new Error("Finish sessions_list pagination before planning the batch.");
+    }
+    const sources = Array.from(this.listed, ([sessionKey, updatedAt]) => ({
+      sessionKey,
+      updatedAt,
+    })).filter(
+      ({ sessionKey }) =>
+        !this.missing.has(sessionKey) &&
+        !this.emptyHistory.has(sessionKey) &&
+        !this.incompleteHistory.has(sessionKey),
+    );
+    return { sources, batchLimit: Math.max(0, this.batch - this.published.size) };
+  }
+
   isListedAt(key: string, updatedAt: number): boolean {
     return (
       this.listed.has(key) &&
@@ -260,7 +292,7 @@ export class ConversationScribeWork {
       hint =
         "Call knowledge_plan_conversations for the eligible rows from your in-scope session list before ending.";
     } else {
-      for (const key of this.listed.keys()) {
+      for (const key of (this.batchPlanned ? this.pending : this.listed).keys()) {
         if (this.missing.has(key) || this.covered.has(key)) {
           continue;
         }
@@ -315,6 +347,8 @@ export function createConversationScribeToolBindings(
     knowledge_conversation_recover_boundary: (key: string, offset: number) =>
       getWork()?.recoverBoundary(key, offset),
     knowledge_conversation_history_after: (key: string) => getWork()?.historyAfter(key),
+    knowledge_conversation_inventory: () => getWork()?.inventory(),
+    knowledge_conversation_compact: () => Boolean(getWork()?.batch),
     knowledge_plan_conversations: (key: string, updatedAt: number) =>
       getWork()?.isListedAt(key, updatedAt) ?? true,
     knowledge_finish_conversation: (key: string, through: number) =>

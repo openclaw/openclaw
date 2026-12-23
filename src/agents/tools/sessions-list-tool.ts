@@ -126,6 +126,7 @@ function projectInventoryActor(actor: NonNullable<SessionListRow["createdActor"]
 }
 
 export function createSessionsListTool(opts?: {
+  compact?: () => boolean;
   agentSessionKey?: string;
   sessionReadAgentOnly?: boolean;
   excludeSessionKey?: string;
@@ -676,6 +677,9 @@ export function createSessionsListTool(opts?: {
         const fits = (count: number) => fitsText(JSON.stringify(resultFor(count)));
         let count = retainedRows.length;
         let result = resultFor(count);
+        if (opts?.compact?.()) {
+          return textResult(JSON.stringify({ ...result, sessions: undefined }), result);
+        }
         let text = JSON.stringify(result);
         if (fitsText(text)) {
           return textResult(text, result);

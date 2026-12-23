@@ -208,6 +208,31 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
   const checkpoint = (await f.record(checkpointId)).record!.body;
   expect(checkpoint).toContain(input.sessionKey);
   expect(checkpoint).toContain("agent:main:quiet");
+  const chats = Array.from({ length: 18 }, (_, i) => ({
+    sessionKey: `agent:main:batch-${i}`,
+    updatedAt: updatedAt + i,
+  }));
+  for (const [start, end] of [
+    [0, 8],
+    [8, 16],
+    [16, 18],
+  ] as const) {
+    const inventory = chats.slice(0, start === 0 ? 17 : 18).toReversed();
+    f.owner.tool.toolBindings = {
+      knowledge_conversation_inventory: () => ({ sources: inventory, batchLimit: 8 }),
+      knowledge_finish_conversation: (key: string) =>
+        inventory.find((row) => row.sessionKey === key)?.updatedAt,
+    };
+    const plan = await reopened.plan_conversations({ sources: [] }, f.owner);
+    expect(plan.pending).toEqual(chats.slice(start, end).map((row) => row.sessionKey));
+    expect(plan.remaining).toBe(inventory.length - end);
+    for (const sessionKey of plan.pending) {
+      await reopened.finish_conversation(
+        { sessionKey, through: input.through, lessons: [] },
+        f.owner,
+      );
+    }
+  }
 });
 
 it.each([

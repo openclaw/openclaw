@@ -264,7 +264,7 @@ describe("scribes catalog", () => {
       ),
     ];
     const digest = createHash("sha256").update(messages.join("\n\u0000\n")).digest("hex");
-    expect(digest).toBe("774ed26495a18bbe4017d7f382a96a20a7e2da909c3338469c22ba5f737fdcf6");
+    expect(digest).toBe("90b3b8f271cfa8bf7753a5837698de3b460c91449795b45cfccaf72eaff00ee2");
   });
 
   it("recognizes run messages earlier versions generated and keeps edited ones", () => {
@@ -643,6 +643,9 @@ describe("scribes state", () => {
     const repaired = await load([repair, assistant("Scribe status: on — repaired")]);
     expect([repaired.status, repaired.result?.summary]).toEqual(["on", "store is read-only"]);
     expect((await load([repair, { ...result("on"), timestamp: 1_600 }])).status).toBe("on");
+    replies.push({ ...assistant("Scribe status: on — 8 learned, 9 remaining"), timestamp: 1_700 });
+    const partial = await load([setup]);
+    expect([partial.status, partial.result?.summary]).toEqual(["on", "8 learned, 9 remaining"]);
     replies.push({ ...assistant("Checked."), timestamp: 1_800 });
     expect((await load([setup])).result).toBeUndefined();
   });

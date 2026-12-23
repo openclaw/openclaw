@@ -437,7 +437,7 @@ const GRANOLA_ATTENTION = {
   },
 };
 
-const RUN_WORDINGS: readonly RunWording[] = [
+const EARLIER_WORDINGS: readonly RunWording[] = [
   { access: ACCESS_UNPROVISIONED, ...CLAIMS_ONLY },
   { access: ACCESS_NEVER_WRITTEN, ...CLAIMS_ONLY },
   { access: ACCESS_NEVER_WRITTEN },
@@ -470,6 +470,21 @@ const RUN_WORDINGS: readonly RunWording[] = [
   },
 ];
 
+const RUN_WORDINGS: readonly RunWording[] = [
+  ...EARLIER_WORDINGS,
+  {
+    ...EARLIER_WORDINGS.at(-1)!,
+    work: {
+      conversations:
+        "Read references/learning.md from knowledge-ingest with skills_read. List every selected page with sessions_list (limit 200). The run collects eligible rows. After the last page call knowledge_plan_conversations with an empty sources array. Learn only the returned pending batch, oldest activity first, using sessions_history and knowledge_finish_conversation as the skill directs. A finished batch is on even when remaining is positive.",
+    },
+    counts: {
+      conversations:
+        "conversations learned, skipped, incomplete and remaining, claims and pages written",
+    },
+  },
+];
+
 const wordingParts = (id: ScribeId, wording: RunWording) => [
   wording.access,
   wording.work?.[id] ?? WORK[id],
@@ -477,7 +492,6 @@ const wordingParts = (id: ScribeId, wording: RunWording) => [
   wording.rules?.[id] ?? "",
 ];
 const CURRENT_WORDING = RUN_WORDINGS.at(-1)!;
-
 const accessStep = (fix: string, wording = CURRENT_WORDING) => `${wording.access} ${fix}`;
 
 const endStep = (state: "on" | "done", what: string) =>
@@ -491,6 +505,9 @@ const numbered = (steps: string[]) =>
 export function runPrompt(setup: ScribeSetup, wording = CURRENT_WORDING, amounts = true) {
   const scribe = scribeById(setup.scribe)!;
   const settings = workSettings(setup, wording, amounts);
+  if (setup.scribe === "conversations" && wording === CURRENT_WORDING) {
+    settings.push(`${EACH_RUN} learn up to 8 pending conversations.`);
+  }
   return [
     `Scheduled run of the Knowledge scribe "${scribe.title}". ${UNATTENDED}`,
     ...(settings.length ? ["", "Settings:", ...settings.map((line) => `- ${line}`)] : []),
@@ -530,7 +547,7 @@ export function setupPrompt(setup: ScribeSetup) {
       ...(scribe.id === "memory"
         ? []
         : [accessStep("Starting the scribe again from the Scribes page fixes it.")]),
-      CURRENT_WORDING.work?.[scribe.id] ?? WORK[scribe.id],
+      EARLIER_WORDINGS.at(-1)!.work?.[scribe.id] ?? WORK[scribe.id],
       endStep("done", `one sentence with counts: ${COUNTS[scribe.id]}`),
     ]),
     "",
@@ -637,12 +654,12 @@ export function checkRunMessage(
     if (message === generate(options)) {
       return { state: "current", options };
     }
-    if (RUN_WORDINGS.slice(0, -1).some((wording) => message === generate(options, wording))) {
+    if (EARLIER_WORDINGS.some((wording) => message === generate(options, wording))) {
       return { state: "outdated", current: generate(options), options };
     }
   }
   const current = wordingParts(id, CURRENT_WORDING);
-  const replaced = RUN_WORDINGS.slice(0, -1).some((wording) =>
+  const replaced = EARLIER_WORDINGS.some((wording) =>
     wordingParts(id, wording).some(
       (text, part) =>
         text !== "" &&
