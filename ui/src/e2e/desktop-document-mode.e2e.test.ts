@@ -15,6 +15,7 @@ import {
   installMockGateway,
   type ControlUiMockGateway,
 } from "../test-helpers/control-ui-e2e.ts";
+import { readMiddleTruncation } from "../test-helpers/middle-truncation.ts";
 import { chatSessionListResponse } from "./chat-flow.test-support.ts";
 import {
   activateChatHeaderPanelAction,
@@ -613,25 +614,13 @@ suite.define(() => {
           expect(await lines.allTextContents()).toEqual(texts);
           await expectBrowser(row.getByRole("button")).toHaveAccessibleDescription(texts.join(" "));
           const name = lines.last();
-          expect(await name.getAttribute("title")).toBe(texts.at(-1));
-          const layout = await name.evaluate((element) => {
-            const [head, tail] = [...element.children].map((part) => part.getBoundingClientRect());
-            const box = element.getBoundingClientRect();
-            const details = element.closest(".desktop-environment__details")!;
-            return {
-              clipped: element.firstElementChild!.scrollWidth > Math.ceil(head!.width),
-              oneLine: head!.width === 0 || head!.top === tail!.top,
-              headFirst: head!.left <= tail!.left,
-              endVisible:
-                tail!.right <= box.right + 1 &&
-                box.right <= details.getBoundingClientRect().right + 1,
-            };
-          });
-          expect(layout).toEqual({
+          expect(await name.evaluate((element) => getComputedStyle(element).direction)).toBe("ltr");
+          expect(await name.evaluate(readMiddleTruncation)).toMatchObject({
+            title: texts.at(-1),
             clipped: index !== 2,
             oneLine: true,
-            headFirst: true,
-            endVisible: true,
+            ending: `…${texts.at(-1)!.slice(-12)}`,
+            endingFits: true,
           });
         }
       }

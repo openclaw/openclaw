@@ -8,6 +8,7 @@ import {
   waitForControlUiGatewayReconnecting,
 } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { pauseVirtualClock } from "../test-helpers/control-ui-e2e.ts";
+import { readMiddleTruncation } from "../test-helpers/middle-truncation.ts";
 import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
 import { holdModuleResponse, tooltipTitleText } from "./control-ui-e2e-suite.test-support.ts";
 import { cliAgentCatalog } from "./new-session-page.native-terminal.test-support.ts";
@@ -347,19 +348,14 @@ suite.define(() => {
       await expect.poll(() => branches.allTextContents()).toEqual(listedBranches);
       for (const [index, name] of listedBranches.entries()) {
         const row = checkout.getByRole("option", { name, exact: true });
-        expect(await row.locator("[title]").getAttribute("title")).toBe(name);
-        expect(
-          await row.evaluate((element) => {
-            const [head, tail] = element.querySelector("[title]")!.children;
-            const start = head!.getBoundingClientRect();
-            const end = tail!.getBoundingClientRect();
-            return {
-              clipped: head!.scrollWidth > Math.ceil(start.width),
-              oneLine: start.top === end.top && start.height === end.height,
-              end: end.right <= element.getBoundingClientRect().right && tail!.textContent,
-            };
-          }),
-        ).toEqual({ clipped: true, oneLine: true, end: ["runway-amber", "unway-violet"][index] });
+        expect(await row.locator("[title]").evaluate(readMiddleTruncation)).toEqual({
+          text: name,
+          title: name,
+          clipped: true,
+          oneLine: true,
+          ending: ["…runway-amber", "…unway-violet"][index],
+          endingFits: true,
+        });
       }
       await baseRef.press("ArrowDown");
       await baseRef.press("ArrowDown");
