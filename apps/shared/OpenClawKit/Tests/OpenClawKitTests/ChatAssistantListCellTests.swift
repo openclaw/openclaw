@@ -1,5 +1,9 @@
 import Foundation
+import SwiftUI
 import Testing
+#if os(iOS)
+import UIKit
+#endif
 @testable import OpenClawChatUI
 
 struct ChatAssistantListCellTests {
@@ -186,6 +190,96 @@ struct ChatAssistantListCellTests {
             #expect(opened.allSatisfy { $0.page == nil })
             #expect(later.map(\.id) == opened.map(\.id))
         }
+    }
+
+    @MainActor
+    @Test func `a reply that names its source stays in one cell below that source`() throws {
+        let text = (1...25).map { "Paragraph \($0)" }.joined(separator: "\n\n")
+        func reply(_ source: [String: Any]) throws -> OpenClawChatMessage {
+            var object: [String: Any] = [
+                "role": "assistant",
+                "content": [["type": "text", "text": text]],
+                "phase": "final_answer",
+                "__openclaw": ["runId": "run"],
+            ]
+            object.merge(source) { $1 }
+            return try JSONDecoder().decode(
+                OpenClawChatMessage.self,
+                from: JSONSerialization.data(withJSONObject: object))
+        }
+        func cells(_ message: OpenClawChatMessage) -> [ChatAssistantListCell] {
+            let groups = ChatAssistantRunGroup.build(
+                ChatTranscriptRow.build(from: [message]),
+                liveRunID: nil,
+                hasLiveContent: false,
+                searchActive: false)
+            return ChatAssistantListCell.paginate(
+                ChatAssistantListCell.cells(groups[...]),
+                cache: ChatCompletedMarkdownCache())
+        }
+        let key = "agent:main:cron:daily:run:today"
+        let sender = ["sessionKey": key, "label": "Morning digest"]
+        let scheduled = try reply([
+            "senderSession": sender,
+            "provenance": [
+                "kind": "internal_system", "sourceTool": "cron", "jobId": "daily", "runId": "today",
+                "sourceSessionKey": key,
+            ],
+        ])
+        let direct = try reply(["openclawAutomation": ["kind": "cron", "jobId": "daily", "runId": "today"]])
+        let otherChat = try reply(["senderSession": sender])
+        for message in [scheduled, direct, otherChat] {
+            #expect(!message.isForwardedTurnBoundary)
+            #expect(cells(message).map(\.id) == [.row(message.id)])
+            #expect(cells(message).allSatisfy { $0.page == nil })
+        }
+        #expect(try cells(reply([:])).compactMap(\.page).count == 3)
+    }
+
+    @MainActor
+    @Test func `a split reply shows its time beside its first line`() throws {
+        let text = (1...25).map { "Paragraph \($0)" }.joined(separator: "\n\n")
+        let answer = testChatText(role: "assistant", text: text, at: 1, runID: "one", phase: "final_answer")
+        let pages = try #require(ChatReplyPage.pages(answer, cache: ChatCompletedMarkdownCache()))
+        try #require(pages.count == 3)
+        let sent = 1_767_225_600_000.0
+        let time = try #require(ChatMessageClock(timestamp: sent)?.time)
+        func times(_ root: some View) -> [String] {
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 2400))
+            defer { window.isHidden = true }
+            window.rootViewController = UIHostingController(rootView: root)
+            window.makeKeyAndVisible()
+            window.rootViewController?.view.layoutIfNeeded()
+            func collect(_ view: UIView) -> [String] {
+                ((view as? ChatClockAnchor.Baseline)?.clock.map { [$0.time] } ?? []) + view.subviews.flatMap(collect)
+            }
+            return collect(window)
+        }
+        func bubble(_ page: ChatReplyPage?) -> some View {
+            ChatMessageBubble(
+                message: answer,
+                metadata: ChatMessageMetadata(timestamp: sent, model: nil),
+                style: .standard,
+                markdownVariant: .standard,
+                displayOptions: [],
+                showsAssistantAvatar: false,
+                contextWindowTokens: nil,
+                userMessageExpanded: false,
+                onToggleUserMessageExpanded: {},
+                inlineWidgetScope: ChatInlineWidgetScope(
+                    modelID: ObjectIdentifier(Self.self),
+                    sessionTarget: OpenClawChatSessionTarget(sessionKey: "main", agentID: nil),
+                    sessionGeneration: 0),
+                mediaPlaybackAllowed: { false })
+                .environment(\.openClawReplyPage, page)
+        }
+        func page(_ index: Int) -> some View {
+            ChatReplyPageView(page: pages[index], message: answer, timestamp: sent, variant: .standard) { EmptyView() }
+        }
+        #expect(times(bubble(nil)) == [time])
+        #expect(times(page(0)) == [time])
+        #expect(times(page(1)).isEmpty)
+        #expect(times(bubble(pages[2])).isEmpty)
     }
     #endif
 }

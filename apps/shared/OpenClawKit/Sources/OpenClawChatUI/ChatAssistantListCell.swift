@@ -229,10 +229,7 @@ struct ChatAssistantListCell: Identifiable {
             remaining -= 1
             guard case let .row(id) = cell.id, !cell.group.includesLive, message.isCompletedReply,
                   streamedRun == nil || message.workRunID != streamedRun,
-                  replyLines[message.presentationID] == nil,
-                  ChatHistoricalTextRowInputs.accepts(message.presentingYouTubeEmbeds(restoredFromCache: false)),
-                  !message.isForwardedTurnBoundary, !message.isCatalogTruncated,
-                  message.inlinePreviewID == nil, message.createdAutomations == nil,
+                  message.rowDrawsOnlyText(replyLines: replyLines),
                   let pages = ChatReplyPage.pages(message, cache: cache)
             else {
                 expanded.append(cell)
@@ -268,6 +265,19 @@ struct ChatAssistantListCell: Identifiable {
         }
     }
 }
+
+#if os(iOS)
+extension OpenClawChatMessage {
+    /// Pages draw a reply's text, menu and time, and its last page everything below the text. A row that also
+    /// draws a line above the reply, other content or a view in its place keeps the whole reply in one cell.
+    @MainActor
+    fileprivate func rowDrawsOnlyText(replyLines: [UUID: ChatReplyLine]) -> Bool {
+        replyLines[self.presentationID] == nil && !self.hasForwardedSource &&
+            ChatHistoricalTextRowInputs.accepts(self.presentingYouTubeEmbeds(restoredFromCache: false)) &&
+            !self.isCatalogTruncated && self.inlinePreviewID == nil && self.createdAutomations == nil
+    }
+}
+#endif
 
 struct ChatReplyPage {
     let snapshot: ChatMarkdownRenderSnapshot

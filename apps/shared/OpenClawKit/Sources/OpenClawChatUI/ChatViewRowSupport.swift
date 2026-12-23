@@ -46,7 +46,10 @@ extension OpenClawChatView {
     {
         if let part = cell.part {
             if let page = cell.page, !page.last, case let .row(.message(message)) = part {
-                self.replyPage(page, message: message)
+                self.replyPage(
+                    page,
+                    message: message,
+                    timestamp: message.presentationOwnsFooter ? transcript.metadata[message.id]?.timestamp : nil)
             } else if case let .row(.message(message)) = part, message.isInterruptedReply,
                       message.presentationOwnsFooter
             {

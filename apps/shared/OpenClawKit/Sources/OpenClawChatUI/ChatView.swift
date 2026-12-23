@@ -1006,14 +1006,10 @@ extension OpenClawChatView {
         .environment(\.openClawReadingAnswerRun, cell.page == nil ? key.answerRun : cell.group.runID)
     }
 
-    func replyPage(_ page: ChatReplyPage, message: OpenClawChatMessage) -> some View {
-        ChatMarkdownRenderer(page: page, variant: self.markdownVariant, textColor: OpenClawChatTheme.assistantText)
-            .chatMarkdownFileLinks()
-            .padding(.top, page.first ? 5 : 0)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .chatAgentReplyMenu(previewText: ChatMessageVisibleText.visibleText(in: message)) {
-                ChatDeferredContent { self.messageMenuActions(for: message) }
-            }
+    func replyPage(_ page: ChatReplyPage, message: OpenClawChatMessage, timestamp: Double?) -> some View {
+        ChatReplyPageView(page: page, message: message, timestamp: timestamp, variant: self.markdownVariant) {
+            ChatDeferredContent { self.messageMenuActions(for: message) }
+        }
     }
     #endif
 
