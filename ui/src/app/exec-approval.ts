@@ -13,7 +13,6 @@ import { beginControlUiInteraction, classifyControlUiErrorOutcome } from "./inte
 
 export type ExecApprovalRequestPayload = {
   command: string;
-  acceptsNote?: boolean;
   turnActor?: ApprovalTurnActor;
   warningText?: string | null;
   streamProposal?: StreamApprovalProposal;
@@ -213,7 +212,6 @@ function parseApprovalRequested(
           request: {
             ...source,
             command,
-            ...(request.acceptsNote === true ? { acceptsNote: true } : {}),
             warningText: readStringValue(request.warningText) ?? null,
             streamProposal: parseStreamProposal(request.streamProposal),
             cwd: readStringValue(request.cwd) ?? null,
@@ -300,7 +298,6 @@ export async function resolveApprovalRequest(
   client: NonNullable<ExecApprovalPromptState["client"]>,
   approval: ExecApprovalRequest,
   decision: ExecApprovalDecision,
-  note?: string,
 ): Promise<void> {
   const approvalTiming = beginControlUiInteraction("approval_resolve");
   try {
@@ -308,7 +305,6 @@ export async function resolveApprovalRequest(
       id: approval.id,
       kind: approval.kind,
       decision,
-      ...(note ? { note } : {}),
     });
     approvalTiming?.finish("ok");
   } catch (err) {

@@ -67,7 +67,6 @@ export type ApplicationOverlays = {
     decision: ExecApprovalDecision,
     approvalId?: string,
     projectedApproval?: ExecApprovalRequest,
-    note?: string,
   ) => Promise<void>;
   openDevicePairSetup: () => Promise<boolean>;
   refreshDevicePairSetup: () => Promise<void>;

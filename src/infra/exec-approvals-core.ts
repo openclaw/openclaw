@@ -176,7 +176,6 @@ export type ExecApprovalRequestPayload = {
   host?: string | null;
   security?: string | null;
   ask?: string | null;
-  acceptsNote?: boolean;
   warningText?: string | null;
   streamProposal?: StreamApprovalProposal;
   scope?: ApprovalScope | null;

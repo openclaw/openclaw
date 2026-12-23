@@ -31,7 +31,7 @@ import {
 } from "./bash-tools.exec-approval-request.js";
 import type { ExecToolDetails } from "./bash-tools.exec-result.types.js";
 import { buildApprovalPendingMessage } from "./bash-tools.exec-runtime.js";
-import type { ExecElevatedDefaults, ExecHostCommandParams } from "./bash-tools.exec-types.js";
+import type { ExecElevatedDefaults } from "./bash-tools.exec-types.js";
 import { isExecDeniedResultText } from "./exec-approval-result.js";
 import type { ExecApprovalRegistration, ExecApprovalTransport } from "./exec-approval-transport.js";
 import type { AgentToolResult } from "./runtime/index.js";
@@ -142,10 +142,7 @@ type DefaultExecApprovalRequestParams = {
   createApprovalSlug: (approvalId: string) => string;
   turnSourceChannel?: string;
   turnSourceAccountId?: string;
-  register: (
-    approvalId: string,
-    surface: ExecApprovalInitiatingSurfaceState,
-  ) => Promise<ExecApprovalRegistration>;
+  register: (approvalId: string) => Promise<ExecApprovalRegistration>;
 };
 
 async function createAndRegisterDefaultExecApprovalRequest(
@@ -156,12 +153,12 @@ async function createAndRegisterDefaultExecApprovalRequest(
     resolveExpiresAtMsFromDurationMs(DEFAULT_EXEC_APPROVAL_TIMEOUT_MS) ?? 0;
   const warningText = params.warnings.length ? `${params.warnings.join("\n")}\n\n` : "";
   const approvalSlug = params.createApprovalSlug(approvalId);
+  const registration = await params.register(approvalId);
+  const preResolvedDecision = registration.finalDecision;
   const initiatingSurface = await resolveExecApprovalInitiatingSurfaceStateAsync({
     channel: params.turnSourceChannel,
     accountId: params.turnSourceAccountId,
   });
-  const registration = await params.register(approvalId, initiatingSurface);
-  const preResolvedDecision = registration.finalDecision;
   const unavailableReason =
     preResolvedDecision === null
       ? "no-approval-route"
@@ -278,7 +275,6 @@ function classifyExecApprovalWaitFailure(error: unknown) {
 
 export async function resolveExecApprovalWaitOutcome<TTimeoutContext = undefined>(
   params: Omit<ExecApprovalDecisionParams<TTimeoutContext>, "decision"> & {
-    approvalDetails?: ExecHostCommandParams["approvalDetails"];
     approvalTransport?: ExecApprovalTransport;
     approvalId: string;
     expiresAtMs?: number;
@@ -297,7 +293,6 @@ export async function resolveExecApprovalWaitOutcome<TTimeoutContext = undefined
   let decision: string | null;
   try {
     decision = await resolveRegisteredExecApprovalDecision({
-      approvalDetails: params.approvalDetails,
       approvalTransport: params.approvalTransport,
       approvalId: params.approvalId,
       expiresAtMs: params.expiresAtMs,

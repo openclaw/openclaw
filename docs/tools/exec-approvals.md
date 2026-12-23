@@ -544,7 +544,7 @@ A **Full** setting on the host does not allow what the Gateway config denies.
 ## Approval flow
 
 1. The Gateway sends `exec.approval.requested` to connected operators.
-2. You choose **Allow once**, **Deny**, or, if offered, an always option. In Control UI chat, **Add a note** tells the agent why.
+2. You choose **Allow once**, **Deny**, or, if offered, an always option.
 3. OpenClaw checks the policy again just before the command starts. A change or revocation in the meantime denies it.
 4. The agent gets the result, or the denial, in the same turn.
 

@@ -255,15 +255,8 @@ describe("gateway-hosted exec approvals", () => {
         id: approvedId,
         kind: "exec",
         decision: "allow-once",
-        note: "  Include the file count.  ",
       });
-      const result = await approved;
-      expect(result.content).toMatchObject([
-        { type: "text", text: expect.stringContaining("Include the file count.") },
-        { type: "text", text: expect.stringContaining("approved") },
-      ]);
-      expect(result.details).toMatchObject({
-        approvalNote: { decision: "allow-once", text: "Include the file count." },
+      expect((await approved).details).toMatchObject({
         status: "completed",
         exitCode: 0,
         aggregated: "approved\n",
@@ -274,14 +267,8 @@ describe("gateway-hosted exec approvals", () => {
         id: await pendingApprovalId(),
         kind: "exec",
         decision: "deny",
-        note: "Use a copy instead.",
       });
-      const declined = await denied;
-      expect(declined.details).toMatchObject({ code: "SYSTEM_RUN_DENIED" });
-      expect(declined.content).toContainEqual({
-        type: "text",
-        text: expect.stringContaining("Use a copy instead."),
-      });
+      expect((await denied).details).toMatchObject({ code: "SYSTEM_RUN_DENIED" });
 
       const revoked = tool.execute("dynamic-predicate-revoked", {
         command,

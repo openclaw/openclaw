@@ -288,7 +288,6 @@ export const ApprovalResolveParamsSchema = closedObject({
   id: ApprovalRecordCommonFields.id,
   kind: ApprovalKindSchema,
   decision: ApprovalDecisionSchema,
-  note: Type.Optional(Type.String({ maxLength: 500 })),
   reviewer: Type.Optional(ApprovalChannelReviewerSchema),
   grantExpiresInDays: Type.Optional(Type.Integer({ minimum: 1, maximum: 3650 })),
 });

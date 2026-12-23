@@ -100,12 +100,14 @@ describe("parseExecApprovalRequested", () => {
       id: "exec-1",
       request: {
         command: "pwd",
+        acceptsNote: true,
         allowedDecisions: ["allow-once", "bad", "deny", "allow-always"],
       },
       createdAtMs: 1000,
       expiresAtMs: 2000,
     });
 
+    expect(result?.request).not.toHaveProperty("acceptsNote");
     expect(result).toMatchObject({
       kind: "exec",
       request: { allowedDecisions: ["allow-once", "deny", "allow-always"] },

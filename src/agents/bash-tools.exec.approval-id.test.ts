@@ -363,15 +363,6 @@ it.each([
   },
 );
 
-it("does not offer notes when node approval must finish outside the initiating turn", async () => {
-  const followup = mockFollowup("deny", { "node.invoke": nodeFixture().handle });
-  const tool = approvalTool({ host: "node", ...externalRoute("discord-voice") });
-  const result = await tool.execute("node-voice", { command: "ls" });
-  expect(result.details.status).toBe("approval-unavailable");
-  expect(gatewayParams(requestApproval)[0]).not.toHaveProperty("acceptsNote");
-  await followup;
-});
-
 it("keeps ask=always prompts for gateway runs with durable trust", async () => {
   const allowlist: ExecApprovalsAgent["allowlist"] = [
     { pattern: process.execPath, source: "allow-always" },
