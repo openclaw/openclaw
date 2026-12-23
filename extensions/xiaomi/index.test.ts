@@ -454,6 +454,46 @@ it("disables the selected MiMo alias inside the configured chat template", async
   );
 });
 
+it.each(["edit", "replace"])(
+  "keeps MiMo response options on a disabled request after %s",
+  async (mode) => {
+    const plugin = await getXiaomiProvider();
+    const model = mimoReasoningModel("mimo-v2.5");
+    const reasoning = Object.freeze({ exclude: true, effort: "high" });
+    const stream = expectDefined(
+      plugin.wrapStreamFn?.({
+        provider: model.provider,
+        modelId: model.id,
+        thinkingLevel: "off",
+        extraParams: { extra_body: { reasoning } },
+        streamFn: async (wire, context, options) => {
+          const payload = buildOpenAICompletionsParams(wire, context, options);
+          const sent = (await options?.onPayload?.(payload, wire)) ?? payload;
+          expect(sent).toHaveProperty("thinking.type", "disabled");
+          expect(sent).toHaveProperty("reasoning", { exclude: true });
+          expect(sent).not.toHaveProperty("reasoning_effort");
+          return createAssistantMessageEventStream();
+        },
+      }),
+      "MiMo proxy",
+    );
+    await stream(
+      model,
+      { messages: [] },
+      {
+        reasoning: "off",
+        onPayload: (body) => {
+          if (mode === "replace") {
+            return { reasoning };
+          }
+          Object.assign(body as object, { reasoning });
+          return undefined;
+        },
+      },
+    );
+  },
+);
+
 it("keeps the proxy's binary off switch after a payload edit", async () => {
   const plugin = await getXiaomiProvider();
   const model = { ...mimoReasoningModel("mimo-v2.5"), compat: { thinkingFormat: "qwen" as const } };

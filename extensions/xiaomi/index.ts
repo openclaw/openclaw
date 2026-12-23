@@ -180,7 +180,16 @@ function wrapMiMoStream({
           delete payload.reasoning_effort;
         }
         if (!enabled && configuredSwitch === undefined) {
-          delete payload.reasoning;
+          // A proxy can ask to exclude reasoning from the response without
+          // configuring a switch. Turning thinking off must keep that option.
+          const metadata = isRecord(payload.reasoning) ? { ...payload.reasoning } : {};
+          delete metadata.enabled;
+          delete metadata.effort;
+          if (Object.keys(metadata).length) {
+            payload.reasoning = metadata;
+          } else {
+            delete payload.reasoning;
+          }
         }
         if (!enabled || configuredSwitch !== undefined) {
           applySwitch(payload, replayEnabled);
