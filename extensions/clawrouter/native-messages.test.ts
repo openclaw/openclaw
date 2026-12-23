@@ -441,14 +441,15 @@ it.each([
 );
 
 it.each([
-  ["wrapStreamFn", true, undefined, true],
-  ["wrapStreamFn", false, undefined, false],
-  ["wrapStreamFn", true, { enabled: false }, false],
-  ["wrapStreamFn", true, { provider: "brave" }, false],
-  ["wrapSimpleCompletionStreamFn", true, undefined, false],
+  ["wrapStreamFn", true, undefined, true, true],
+  ["wrapStreamFn", false, undefined, false, true],
+  ["wrapStreamFn", true, { enabled: false }, false, true],
+  ["wrapStreamFn", true, { provider: "brave" }, false, true],
+  ["wrapStreamFn", true, undefined, false, false],
+  ["wrapSimpleCompletionStreamFn", true, undefined, false, true],
 ] as const)(
-  "%s applies the Messages search decision (allowed %s, config %j)",
-  async (hook, allowed, search, inject) => {
+  "%s applies the Messages search decision (allowed %s, config %j, inject %s, supportsTools %s)",
+  async (hook, allowed, search, inject, supportsTools) => {
     const body = searchCatalog(["web_search"], "admitted");
     const row = body.providers[0];
     await fixture(
@@ -465,7 +466,9 @@ it.each([
           throw new Error("missing registered Messages stream hook");
         }
         const result = await stream(
-          model,
+          supportsTools === false
+            ? { ...model, compat: { ...model.compat, supportsTools: false } }
+            : model,
           { messages: [{ role: "user", content: "Hello", timestamp: 0 }] },
           { apiKey: "synthetic-router-key", maxTokens: 64 },
         );

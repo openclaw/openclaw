@@ -109,6 +109,14 @@ describe("anthropic stream wrappers", () => {
     ]);
   });
 
+  it("does not add or admit search on a tool-free Messages model", () => {
+    const allowed = new Set<string>();
+    const options = { apiKey: "fixture", openclawCodeModeAllowedHostedToolTypes: allowed };
+    const { payload } = captureStream({ model: { compat: { supportsTools: false } }, options });
+    expect(payload).not.toHaveProperty("tools");
+    expect(allowed.size).toBe(0);
+  });
+
   it.each([
     { nativeWebSearchAllowedByToolPolicy: false },
     { config: { tools: { web: { search: { provider: "brave" } } } } },

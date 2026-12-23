@@ -20,6 +20,7 @@ import {
   type PlainTextToolCallMessageNormalization,
   type PlainTextToolCallProtectedRangeResolver,
 } from "../../packages/tool-call-repair/src/index.js";
+import { supportsModelTools } from "../agents/model-tool-support.js";
 import type { StreamFn } from "../agents/runtime/index.js";
 import type { ThinkLevel } from "../auto-reply/thinking.js";
 import {
@@ -288,7 +289,7 @@ export function createAnthropicHostedWebSearchWrapper(
     options?: Parameters<StreamFn>[2] &
       Pick<OpenAIResponsesOptions, "openclawCodeModeAllowedHostedToolTypes">,
   ) => {
-    if (!shouldPatch({ model, context, options })) {
+    if (!supportsModelTools(model) || !shouldPatch({ model, context, options })) {
       return underlying(model, context, options);
     }
     return streamWithPayloadPatch(underlying, model, context, options, (payload) => {
