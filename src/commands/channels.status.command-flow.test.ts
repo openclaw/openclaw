@@ -1,3 +1,4 @@
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { retainGatewayResponsePayload } from "../../packages/gateway-client/src/protocol-request.js";
 import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
@@ -241,10 +242,42 @@ describe("channelsStatusCommand SecretRef fallback flow", () => {
     };
     const config = { channels: { discord: { token: "test-token" } } } satisfies OpenClawConfig;
 
+    const configPath = path.resolve("profile", "openclaw.json");
+    const request =
+      vi.fn<
+        (
+          method: string,
+          params: unknown,
+          options: { signal: AbortSignal },
+        ) => Promise<{ path?: string }>
+      >();
+
+    function respondWith(payload: Record<string, unknown>, connectionError?: Error) {
+      mocks.callGateway.mockImplementation(
+        async ({
+          onResponse,
+        }: {
+          onResponse?: (
+            rpc: typeof request,
+            signal: AbortSignal,
+            result: typeof payload,
+          ) => Promise<void>;
+        }) => {
+          await onResponse?.(request, new AbortController().signal, payload);
+          if (connectionError) {
+            throw connectionError;
+          }
+          return payload;
+        },
+      );
+    }
+
     beforeEach(() => {
+      request.mockReset().mockResolvedValue({ path: configPath });
       mocks.isImplicitLocalGatewayTarget.mockReset().mockResolvedValue(true);
       vi.spyOn(configFile, "readConfigFileSnapshot");
       vi.mocked(configFile.readConfigFileSnapshot, { partial: true }).mockResolvedValue({
+        path: configPath,
         valid: true,
         config,
       });
@@ -252,7 +285,7 @@ describe("channelsStatusCommand SecretRef fallback flow", () => {
     });
 
     it("reports a missing Discord plugin instead of empty local Gateway status", async () => {
-      mocks.callGateway.mockResolvedValueOnce({ channelAccounts: {} });
+      respondWith({ channelAccounts: {} });
       mocks.repairHints.mockReturnValueOnce([discordRepairHint]);
       const { runtime, logs } = createCapturingTestRuntime();
 
@@ -262,6 +295,11 @@ describe("channelsStatusCommand SecretRef fallback flow", () => {
       expect(output).toContain("Gateway reachable.");
       expect(output).toContain("Missing official external plugins:");
       expect(output).toContain(installCommand);
+      expect(request).toHaveBeenCalledExactlyOnceWith(
+        "config.get",
+        {},
+        { signal: expect.any(AbortSignal) },
+      );
       expect(output).not.toContain("no configured chat channels");
       expect(mocks.isImplicitLocalGatewayTarget).toHaveBeenCalledExactlyOnceWith({});
       expect(configFile.readConfigFileSnapshot).toHaveBeenCalledExactlyOnceWith({ observe: false });
@@ -276,8 +314,9 @@ describe("channelsStatusCommand SecretRef fallback flow", () => {
           MATRIX: [{ accountId: "default", configured: true, running: true }],
         },
       };
-      mocks.callGateway.mockResolvedValue(payload);
+      respondWith(payload);
       vi.mocked(configFile.readConfigFileSnapshot, { partial: true }).mockResolvedValueOnce({
+        path: configPath,
         valid: true,
         config: configured,
       });
@@ -310,13 +349,54 @@ describe("channelsStatusCommand SecretRef fallback flow", () => {
       expect(next.errors).toEqual([]);
     });
 
+    it("preserves the status reply if the connection closes during config verification", async () => {
+      respondWith({ channelAccounts: {} }, new Error("connection closed"));
+      mocks.repairHints.mockReturnValueOnce([discordRepairHint]);
+      request.mockRejectedValueOnce(new Error("connection closed"));
+      const { runtime, logs, errors } = createCapturingTestRuntime();
+      await channelsStatusCommand({}, runtime);
+      const output = logs.join("\n");
+      expect(output).toContain("Gateway reachable.");
+      expect(output).not.toContain(installCommand);
+      expect(errors).toEqual([]);
+    });
+
+    it("skips the config RPC when there is no install advice", async () => {
+      respondWith({ channelAccounts: {} });
+      mocks.repairHints.mockReturnValueOnce([]);
+      const { runtime, logs } = createCapturingTestRuntime();
+      await channelsStatusCommand({}, runtime);
+      expect(logs.join("\n")).toContain("Gateway reachable.");
+      expect(request).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { name: "a different config", reply: { path: path.resolve("other", "openclaw.json") } },
+      { name: "an unavailable path", reply: {} },
+      { name: "a failed config read", reply: undefined },
+    ])("keeps reachable status without local advice for $name", async ({ reply }) => {
+      respondWith({ channelAccounts: {} });
+      mocks.repairHints.mockReturnValueOnce([discordRepairHint]);
+      if (reply) {
+        request.mockResolvedValueOnce(reply);
+      } else {
+        request.mockRejectedValueOnce(new Error("unavailable"));
+      }
+      const { runtime, logs, errors } = createCapturingTestRuntime();
+      await channelsStatusCommand({}, runtime);
+      const output = logs.join("\n");
+      expect(output).toContain("Gateway reachable.");
+      expect(output).not.toContain(installCommand);
+      expect(errors).toEqual([]);
+    });
+
     it.each([
       { name: "a remote target", opts: {}, isLocal: false },
       { name: "JSON output", opts: { json: true }, isLocal: true },
       { name: "a single channel selection", opts: { channel: "discord" }, isLocal: true },
     ])("skips local plugin hints for $name", async ({ opts, isLocal }) => {
       const payload = { channelAccounts: {} };
-      mocks.callGateway.mockResolvedValueOnce(payload);
+      respondWith(payload);
       mocks.isImplicitLocalGatewayTarget.mockResolvedValueOnce(isLocal);
       const { runtime, logs, errors } = createCapturingTestRuntime();
 
@@ -334,6 +414,7 @@ describe("channelsStatusCommand SecretRef fallback flow", () => {
       expect(configFile.readConfigFileSnapshot).not.toHaveBeenCalled();
       expect(mocks.requireValidConfigFileSnapshot).not.toHaveBeenCalled();
       expect(mocks.repairHints).not.toHaveBeenCalled();
+      expect(request).not.toHaveBeenCalled();
     });
   });
 

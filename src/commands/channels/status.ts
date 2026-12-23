@@ -1,4 +1,5 @@
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { isGatewayProtocolResponseError } from "../../../packages/gateway-client/src/protocol-request.js";
 import { DEFAULT_RESTART_HEALTH_TIMEOUT_MS } from "../../cli/daemon-cli/restart-health.constants.js";
@@ -13,6 +14,7 @@ import { withProgress } from "../../cli/progress.js";
 import { callGateway } from "../../gateway/call.js";
 import { isGatewaySecretRefUnavailableError } from "../../gateway/credentials.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import type { OfficialExternalPluginRepairHint } from "../../plugins/official-external-plugin-repair-hints.js";
 import { defaultRuntime, type RuntimeEnv, writeRuntimeJson } from "../../runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { withLiveStateReads } from "../../state/artifact-preserving-state-reads.js";
@@ -59,6 +61,8 @@ export async function channelsStatusCommand(
     if (remainingMs === undefined) {
       return;
     }
+    let receivedStatus: Record<string, unknown> | undefined;
+    let missingHints: OfficialExternalPluginRepairHint[] = [];
     const payload = await withProgress(
       {
         label: statusLabel,
@@ -80,24 +84,38 @@ export async function channelsStatusCommand(
           signal,
           sharedStateMode: "read-only",
           beforeDeviceIdentityLoad: prepareCliGatewayStateAccess,
+          onResponse:
+            opts.json || args.channel
+              ? undefined
+              : async (request, connection, result) => {
+                  if (!isRecord(result)) {
+                    return;
+                  }
+                  receivedStatus = result;
+                  const { resolveGatewayMissingOfficialExternalPluginRepairHints } =
+                    await import("./status.runtime.js");
+                  missingHints = await withLiveStateReads(() =>
+                    resolveGatewayMissingOfficialExternalPluginRepairHints(
+                      result,
+                      request,
+                      connection,
+                    ),
+                  ).catch(() => []);
+                },
         });
       },
-    );
+    ).catch((error: unknown) => {
+      if (receivedStatus) {
+        return receivedStatus;
+      }
+      throw error;
+    });
     signal?.throwIfAborted();
     if (opts.json) {
       writeRuntimeJson(runtime, payload);
       return;
     }
-    const {
-      formatGatewayChannelsStatusLines,
-      resolveGatewayMissingOfficialExternalPluginRepairHints,
-    } = await import("./status.runtime.js");
-    signal?.throwIfAborted();
-    const missingHints = args.channel
-      ? []
-      : await withLiveStateReads(() =>
-          resolveGatewayMissingOfficialExternalPluginRepairHints(payload, signal),
-        ).catch(() => []);
+    const { formatGatewayChannelsStatusLines } = await import("./status.runtime.js");
     signal?.throwIfAborted();
     runtime.log(formatGatewayChannelsStatusLines(payload, missingHints).join("\n"));
   } catch (err) {

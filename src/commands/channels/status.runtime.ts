@@ -1,3 +1,4 @@
+import path from "node:path";
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import {
   normalizeOptionalLowercaseString,
@@ -23,6 +24,7 @@ import { formatUnknownChannelMessage } from "../../cli/error-format.js";
 import { throwExpectedCliError } from "../../cli/expected-cli-error.js";
 import { prepareCliGatewayStateAccess } from "../../cli/gateway-rpc.runtime.js";
 import { readConfigFileSnapshot } from "../../config/config.js";
+import type { GatewayRequestFunction } from "../../gateway/call-options.js";
 import { isImplicitLocalGatewayTarget } from "../../gateway/call.js";
 import { collectChannelStatusIssues } from "../../infra/channels-status-issues.js";
 import { formatDurationCompact } from "../../infra/format-time/format-duration.js";
@@ -93,17 +95,18 @@ function formatMissingOfficialExternalPluginLines(
 
 export async function resolveGatewayMissingOfficialExternalPluginRepairHints(
   payload: Record<string, unknown>,
-  signal?: AbortSignal,
+  request: GatewayRequestFunction,
+  signal: AbortSignal,
 ): Promise<OfficialExternalPluginRepairHint[]> {
   const isLocal = await isImplicitLocalGatewayTarget({});
-  signal?.throwIfAborted();
+  signal.throwIfAborted();
   if (!isLocal) {
     return [];
   }
   await prepareCliGatewayStateAccess();
-  signal?.throwIfAborted();
+  signal.throwIfAborted();
   const snapshot = await readConfigFileSnapshot({ observe: false });
-  signal?.throwIfAborted();
+  signal.throwIfAborted();
   if (!snapshot.valid) {
     return [];
   }
@@ -114,7 +117,17 @@ export async function resolveGatewayMissingOfficialExternalPluginRepairHints(
   const channelIds = listExplicitConfiguredChannelIdsForConfig(config).filter(
     (channelId) => !reportedChannelIds.has(channelId.toLowerCase()),
   );
-  return resolveMissingOfficialExternalChannelPluginRepairHints({ config, channelIds });
+  const hints = resolveMissingOfficialExternalChannelPluginRepairHints({ config, channelIds });
+  if (!hints.length) {
+    return [];
+  }
+  const gatewayConfig = await request<{ path?: string }>("config.get", {}, { signal });
+  const gatewayPath = gatewayConfig?.path;
+  return typeof gatewayPath === "string" &&
+    path.isAbsolute(gatewayPath) &&
+    path.relative(snapshot.path, gatewayPath) === ""
+    ? hints
+    : [];
 }
 
 export function formatGatewayChannelsStatusLines(
