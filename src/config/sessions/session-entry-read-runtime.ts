@@ -714,7 +714,11 @@ export async function withSessionStoreReaderInWorker<T>(
         preparedSource.path,
         { assertCurrent: preparedSource.assertCurrent },
       );
-    } else if (direct && target.agentId) {
+    } else if (
+      direct &&
+      target.agentId &&
+      (!agentId || agentId === target.agentId || !storePath.endsWith(".sqlite"))
+    ) {
       resolveSqliteAgentId({ scopedAgentId: agentId, storeAgentId: target.agentId });
       result = await readDatabase(
         { agentId: target.agentId, path: direct.physicalPath },

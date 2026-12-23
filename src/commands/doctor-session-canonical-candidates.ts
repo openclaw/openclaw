@@ -82,6 +82,7 @@ function collectCanonicalSessionCandidateFacts(
   const inventory = stores.flatMap((target) =>
     listCanonicalSessionRepairFacts({
       agentId: target.agentId,
+      env: params.env,
       storePath: target.storePath,
     }).map((inventoryFact) => {
       const { canonicalOwnerSessionKey, sessionKey } = inventoryFact;

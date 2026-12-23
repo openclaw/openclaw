@@ -2,19 +2,23 @@ import fs from "node:fs";
 import { expect, it, vi } from "vitest";
 import { withinTest } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { listExistingAgentDatabaseTargets } from "../../infra/session-sqlite-migration-readers.js";
 import * as worker from "../../infra/sqlite-worker-store.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import * as admission from "../../state/agent-database-admission.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   openOpenClawAgentDatabase,
+  runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
 import * as execution from "../../state/openclaw-agent-execution.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 import { migrateLegacyMainSessionKeys } from "./legacy-main-session-migration.js";
-import { replaceSessionEntry } from "./session-accessor.js";
+import { loadSessionEntryReadOnly, replaceSessionEntry } from "./session-accessor.js";
+import { replaceSessionEntryInDatabase } from "./session-accessor.sqlite-entry-mutation.js";
+import { withSessionStoreReaderInWorker } from "./session-entry-read-runtime.js";
 import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
 import { runSessionStartupMigration } from "./startup-migration-runtime.js";
 import {
@@ -22,6 +26,7 @@ import {
   resolveAllAgentSessionStoreTargetsAsync as allTargets,
   resolveExistingAgentSessionStoreTargetsAsync as existingTargets,
 } from "./targets-runtime.js";
+import { resolveAllAgentSessionStoreCandidateTargetsSync } from "./targets.js";
 
 type Entries = NonNullable<OpenClawConfig["agents"]>["entries"];
 const config = (entries: Entries, store?: string): OpenClawConfig => ({
@@ -66,6 +71,102 @@ it("does not discover a nested native database as another agent's session store"
       "Legacy session store requires migration",
     );
     expect(fs.readFileSync(legacy, "utf8")).toBe(history);
+  });
+});
+
+it("recovers a registered historical database without turning its directory into an agent", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const cfg = config({ scribe: {} });
+    const env = state.env;
+    const retained = state.statePath("agents", "former", "agent", "openclaw-agent.sqlite");
+    const expected = { agentId: "scribe", storePath: retained };
+    for (const path of [
+      state.statePath("agents", "scribe", "agent", "openclaw-agent.sqlite"),
+      retained,
+    ]) {
+      openOpenClawAgentDatabase({ agentId: "scribe", env, path });
+    }
+    await closeOpenClawAgentDatabasesAsync(state.stateDir);
+
+    const targets = await allTargets(cfg, { env });
+    expect(targets).toContainEqual(expected);
+    expect(targets).not.toContainEqual(expect.objectContaining({ agentId: "former" }));
+    const legacy = state.statePath("agents", "former", "sessions", "sessions.json");
+    fs.mkdirSync(state.statePath("agents", "former", "sessions"), { recursive: true });
+    fs.writeFileSync(legacy, "{}");
+    expect(resolveAllAgentSessionStoreCandidateTargetsSync(cfg, { env })).toContainEqual({
+      agentId: "former",
+      storePath: legacy,
+    });
+    expect(listExistingAgentDatabaseTargets(cfg, env)).toContainEqual({
+      ...expected,
+      sqlitePath: retained,
+    });
+    expect(() =>
+      resolveAllAgentSessionStoreCandidateTargetsSync(cfg, {
+        env,
+        recoverRegisteredDatabases: true,
+        registeredDatabases: [
+          { agentId: "scribe", path: retained },
+          { agentId: "other", path: retained },
+        ],
+      }),
+    ).toThrow("multiple core database owners");
+    const stale = [{ agentId: "other", path: retained }];
+    expect(() =>
+      listExistingAgentDatabaseTargets(cfg, env, { registeredDatabases: stale }),
+    ).toThrow("Cannot verify registered session database owner");
+    const pending = listExistingAgentDatabaseTargets(cfg, env, {
+      registeredDatabases: stale,
+      excludedDatabasePaths: new Set([retained]),
+    });
+    expect(pending.map((item) => item.sqlitePath)).not.toContain(retained);
+    const excluded = await allTargets(cfg, { env, excludeAgentIds: new Set(["scribe"]) });
+    expect(excluded).not.toContainEqual(expected);
+    const migration = await migrateLegacyMainSessionKeys({
+      cfg: { agents: { ownership: "explicit", entries: { scribe: {} } } },
+      env,
+      mode: "doctor-fix",
+    });
+    expect(migration.outcomes).toContainEqual(
+      expect.objectContaining({ kind: "legacy-json-store", paths: [legacy] }),
+    );
+    expect(fs.readFileSync(legacy, "utf8")).toBe("{}");
+  });
+});
+
+it("reads and migrates a historical main claim once under its verified owner", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const cfg: OpenClawConfig = { agents: { ownership: "explicit", entries: { scribe: {} } } };
+    const env = state.env;
+    const agentId = "scribe";
+    const path = state.statePath("agents", "former", "agent", "openclaw-agent.sqlite");
+    const active = state.statePath("agents", "scribe", "agent", "openclaw-agent.sqlite");
+    const sessionKey = "agent:main:main";
+    const entry = { sessionId: "retained", updatedAt: 1 };
+    openOpenClawAgentDatabase({ agentId, env, path: active });
+    openOpenClawAgentDatabase({ agentId, env, path });
+    runOpenClawAgentWriteTransaction((db) => replaceSessionEntryInDatabase(db, sessionKey, entry), {
+      agentId,
+      env,
+      path,
+    });
+    await closeOpenClawAgentDatabasesAsync(state.stateDir);
+
+    const scope = { agentId, env, storePath: path };
+    await withSessionStoreReaderInWorker(scope, async ({ reader }) => {
+      const read = await reader.readEntryResult({
+        scope: { ...scope, sessionKey, databaseAgentId: agentId },
+      });
+      expect(read.ok && read.value).toMatchObject({ sessionId: entry.sessionId });
+    });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await migrateLegacyMainSessionKeys({ cfg, env, mode: "doctor-fix" });
+      expect(loadSessionEntryReadOnly({ ...scope, sessionKey })).toBeUndefined();
+      expect(
+        loadSessionEntryReadOnly({ ...scope, storePath: active, sessionKey: "agent:scribe:main" }),
+      ).toMatchObject({ sessionId: entry.sessionId });
+    }
   });
 });
 

@@ -141,6 +141,7 @@ function hydrateCanonicalSessionCandidate(
 
 function hydrateCanonicalSessionCandidates(
   facts: readonly CanonicalSessionCandidateFact[],
+  env: NodeJS.ProcessEnv,
 ): CanonicalSessionCandidate[] {
   const loaded = new Map<
     CanonicalSessionCandidateFact,
@@ -150,7 +151,7 @@ function hydrateCanonicalSessionCandidates(
   for (const group of byStore.values()) {
     const first = group[0]!;
     const entries = loadCanonicalSessionRepairEntries(
-      { agentId: first.agentId, storePath: first.storePath },
+      { agentId: first.agentId, storePath: first.storePath, env },
       group.map((fact) => fact.inventoryFact),
     );
     group.forEach((fact, index) => loaded.set(fact, entries[index]!));
@@ -339,15 +340,20 @@ function applyCanonicalDestinationArtifacts(params: {
 
 async function repairCanonicalSessionGroupsInSingleDatabase(
   groups: readonly SingleDatabaseCanonicalRepairGroup[],
+  env: NodeJS.ProcessEnv,
 ): Promise<string[]> {
   const first = groups[0];
   if (!first) {
     return [];
   }
-  await ensureTranscriptGenerationsForCanonicalRepair(groups.flatMap((group) => group.candidates));
+  await ensureTranscriptGenerationsForCanonicalRepair(
+    groups.flatMap((group) => group.candidates),
+    env,
+  );
   const destination = first.selected.destination;
   const result = await applySessionEntryLifecycleMutation({
     agentId: destination.agentId,
+    env,
     allowCanonicalRepair: true,
     afterUpsertsInTransaction: (database) => {
       rehomeSessionDeliveryReferencesForCanonicalRepairBatch(
@@ -388,7 +394,7 @@ async function repairCanonicalSessionGroup(
   if (!selected) {
     return [];
   }
-  await ensureTranscriptGenerationsForCanonicalRepair(candidates);
+  await ensureTranscriptGenerationsForCanonicalRepair(candidates, params.env);
   const winner = selected.winner;
   const destination = selected.destination;
   const isSameDatabasePath = createOpenClawAgentDatabasePathMatcher();
@@ -402,6 +408,7 @@ async function repairCanonicalSessionGroup(
     const generationIds = new Set([
       ...listSessionGenerationIdsForCanonicalRepair({
         agentId: winner.agentId,
+        env: params.env,
         canonicalKey: winner.canonicalKey,
         sourceKeys: [winner.sessionKey],
         storePath: winner.storePath,
@@ -419,6 +426,7 @@ async function repairCanonicalSessionGroup(
         withSessionTranscriptHydrationCaller("doctor", () =>
           loadTranscriptEvents({
             agentId: destinationCollision?.agentId ?? destination.agentId,
+            env: params.env,
             sessionId,
             sessionKey: destinationCollision?.sessionKey ?? winner.canonicalKey,
             storePath: destinationCollision?.storePath ?? destination.storePath,
@@ -427,6 +435,7 @@ async function repairCanonicalSessionGroup(
         withSessionTranscriptHydrationCaller("doctor", () =>
           loadTranscriptEvents({
             agentId: winner.agentId,
+            env: params.env,
             sessionId,
             sessionKey: winner.sessionKey,
             storePath: winner.storePath,
@@ -459,6 +468,7 @@ async function repairCanonicalSessionGroup(
   );
   const winnerResult = await applySessionEntryLifecycleMutation({
     agentId: destination.agentId,
+    env: params.env,
     allowCanonicalRepair: true,
     afterUpsertsInTransaction: (destinationDatabase) => {
       applyCanonicalDestinationArtifacts({
@@ -471,6 +481,7 @@ async function repairCanonicalSessionGroup(
       if (!winnerInDestination) {
         copySessionOwnedStateForCanonicalRepair({
           canonicalKey: winner.canonicalKey,
+          env: params.env,
           destinationDatabase,
           preferredEntry: selected.entry,
           preferredSessionKey: winner.sessionKey,
@@ -496,6 +507,7 @@ async function repairCanonicalSessionGroup(
     const storeCandidate = storeCandidates[0]!;
     const result = await applySessionEntryLifecycleMutation({
       agentId: storeCandidate.agentId,
+      env: params.env,
       allowCanonicalRepair: true,
       removals: storeCandidates.map((candidate) =>
         createCanonicalRepairRemoval(candidate, {
@@ -577,7 +589,7 @@ export async function repairCanonicalSessionKeys(params: {
 }): Promise<CanonicalSessionKeyRepairReport> {
   const env = params.env ?? process.env;
   const stores = projectExistingAgentDatabaseTargets(
-    resolveAllAgentSessionStoreTargetsSync(params.cfg, { env }),
+    resolveAllAgentSessionStoreTargetsSync(params.cfg, { env, recoverRegisteredDatabases: true }),
     env,
     params.cfg,
   );
@@ -605,6 +617,7 @@ export async function repairCanonicalSessionKeys(params: {
       const candidateGroups = plan.groups.slice(0, CANONICAL_SESSION_REPAIR_BATCH_GROUP_LIMIT);
       const hydrated = hydrateCanonicalSessionCandidates(
         candidateGroups.flatMap((candidateGroup) => candidateGroup.candidates),
+        env,
       );
       let hydratedOffset = 0;
       const hydratedGroups = candidateGroups.map((candidateGroup) => {
@@ -643,7 +656,7 @@ export async function repairCanonicalSessionKeys(params: {
         }
       }
       const directories = singleDatabaseGroup
-        ? await repairCanonicalSessionGroupsInSingleDatabase(batch)
+        ? await repairCanonicalSessionGroupsInSingleDatabase(batch, env)
         : await repairCanonicalSessionGroup(candidates, { cfg: params.cfg, env }).catch(
             (error: unknown) => {
               if (!(error instanceof UnreadableInputCompletionError)) {

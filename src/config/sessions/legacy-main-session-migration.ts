@@ -103,8 +103,13 @@ function resolvePhysicalStores(params: {
   mode: LegacyMainSessionMigrationMode;
   ownerAgentId?: string;
 }): ResolvedPhysicalStores {
+  const legacyPaths = new Map<string, string>();
   const logicalTargets = [
-    ...resolveAllAgentSessionStoreCandidateTargetsSync(params.cfg, { env: params.env }),
+    ...resolveAllAgentSessionStoreCandidateTargetsSync(params.cfg, {
+      env: params.env,
+      recoverRegisteredDatabases: true,
+      onRetainedStore: (file, logical) => legacyPaths.set(file, logical),
+    }),
     ...resolveAgentSessionStoreTargetsSync(params.cfg, params.legacyAgentId, { env: params.env }),
     {
       agentId: params.legacyAgentId,
@@ -167,11 +172,9 @@ function resolvePhysicalStores(params: {
         : undefined,
   })) {
     try {
-      if (
-        !target.storePath.endsWith(".sqlite") &&
-        inspectSessionStorePath(target.storePath) === "present"
-      ) {
-        jsonPaths.add(path.resolve(target.storePath));
+      const logicalPath = legacyPaths.get(target.storePath) ?? target.storePath;
+      if (!logicalPath.endsWith(".sqlite") && inspectSessionStorePath(logicalPath) === "present") {
+        jsonPaths.add(path.resolve(logicalPath));
       }
       const physical: PhysicalStore = {
         databaseAgentId: normalizeAgentId(resolved.agentId ?? target.agentId),

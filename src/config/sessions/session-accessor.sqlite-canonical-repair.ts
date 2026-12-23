@@ -29,7 +29,7 @@ import {
 } from "./session-accessor.sqlite-references.js";
 import {
   getSessionKysely,
-  resolveSqliteStoreScope,
+  resolveSqliteScope,
   runExclusiveSqliteSessionWrite,
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
@@ -41,6 +41,7 @@ import type { SessionEntry } from "./types.js";
 
 export function copySqliteSessionOwnedStateForCanonicalRepair(params: {
   canonicalKey: string;
+  env?: NodeJS.ProcessEnv;
   destinationDatabase: OpenClawAgentDatabase;
   preferredEntry?: SessionEntry;
   preferredSessionKey?: string;
@@ -48,8 +49,11 @@ export function copySqliteSessionOwnedStateForCanonicalRepair(params: {
   sourceEntries: readonly SessionEntry[];
   sourceKeys: readonly string[];
 }): void {
-  const source = resolveSqliteStoreScope(params.source.storePath, {
+  const source = resolveSqliteScope({
     agentId: params.source.agentId,
+    storePath: params.source.storePath,
+    env: params.env,
+    sessionKey: "",
   });
   const sourceDatabase = openOpenClawAgentDatabase(toDatabaseOptions(source));
   runSqliteDeferredTransactionSync(
@@ -70,11 +74,17 @@ export function copySqliteSessionOwnedStateForCanonicalRepair(params: {
 
 export function listSqliteSessionGenerationIdsForCanonicalRepair(params: {
   agentId: string;
+  env?: NodeJS.ProcessEnv;
   canonicalKey: string;
   sourceKeys: readonly string[];
   storePath: string;
 }): string[] {
-  const source = resolveSqliteStoreScope(params.storePath, { agentId: params.agentId });
+  const source = resolveSqliteScope({
+    storePath: params.storePath,
+    agentId: params.agentId,
+    env: params.env,
+    sessionKey: "",
+  });
   const database = openOpenClawAgentDatabase(toDatabaseOptions(source));
   return readSessionGenerationIdsForKeys(database, uniqueStrings(params.sourceKeys), {
     exactStoredKeys: true,
@@ -88,16 +98,22 @@ export async function ensureSqliteTranscriptGenerationsForCanonicalRepair(
     sessionKey: string;
     storePath: string;
   }[],
+  env?: NodeJS.ProcessEnv,
 ): Promise<void> {
   const byDatabase = new Map<
     string,
     {
-      resolved: ReturnType<typeof resolveSqliteStoreScope>;
+      resolved: ReturnType<typeof resolveSqliteScope>;
       sources: Array<(typeof sources)[number]>;
     }
   >();
   for (const source of sources) {
-    const resolved = resolveSqliteStoreScope(source.storePath, { agentId: source.agentId });
+    const resolved = resolveSqliteScope({
+      storePath: source.storePath,
+      agentId: source.agentId,
+      env,
+      sessionKey: "",
+    });
     const key = `${resolved.path ?? source.storePath}\0${resolved.databaseAgentId ?? resolved.agentId}`;
     const grouped = byDatabase.get(key);
     if (grouped) {

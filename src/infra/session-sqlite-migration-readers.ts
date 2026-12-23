@@ -620,9 +620,18 @@ export function projectExistingAgentDatabaseTargets(
 export function listExistingAgentDatabaseTargets(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
+  options: {
+    registeredDatabases?: readonly { agentId: string; path: string }[];
+    excludedDatabasePaths?: ReadonlySet<string>;
+  } = {},
 ): ExistingAgentDatabaseTarget[] {
   return projectExistingAgentDatabaseTargets(
-    resolveAllAgentSessionStoreCandidateTargetsSync(cfg, { env }),
+    resolveAllAgentSessionStoreCandidateTargetsSync(cfg, {
+      env,
+      registeredDatabases: options.registeredDatabases,
+      includeDatabase: (file) => !options.excludedDatabasePaths?.has(file),
+      recoverRegisteredDatabases: true,
+    }),
     env,
     cfg,
   );

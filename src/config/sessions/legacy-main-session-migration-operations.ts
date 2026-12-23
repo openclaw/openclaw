@@ -157,11 +157,13 @@ function migrateClaimsInPlace(params: {
 
 async function deleteExpectedClaim(
   claim: SessionClaim,
+  env: NodeJS.ProcessEnv,
   commitGuard?: () => void,
 ): Promise<boolean> {
   const result = await deleteSessionEntryLifecycle({
     commitGuard,
     agentId: claim.store.databaseAgentId,
+    env,
     archiveTranscript: false,
     deleteTranscriptWithoutArchive: true,
     expectedEntry: claim.entry,
@@ -251,7 +253,7 @@ async function deleteCopiedClaims(params: {
     };
     assertCopied();
     for (const claim of sources) {
-      if (!(await deleteExpectedClaim(claim, assertCopied))) {
+      if (!(await deleteExpectedClaim(claim, params.env, assertCopied))) {
         return claim;
       }
     }
