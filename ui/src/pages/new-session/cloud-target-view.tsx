@@ -66,6 +66,8 @@ type CloudProfileMenuItemsOptions = {
   onSelect: (profileId: string, useDefaults?: boolean) => void;
 };
 
+const UPDATE_CARD_CLOSE_DELAY = 100;
+
 function DeviceUpdateAction(props: {
   item: Pick<NativeSessionMenuItem, "remediation" | "updateStatus" | "onUpdate">;
 }) {
@@ -106,8 +108,11 @@ function DeviceUpdateAction(props: {
         )
       : undefined;
   };
+  let statusElement!: HTMLDivElement;
   const update = nativeListener("click", () => {
     const after = status()?.requestId;
+    holdCardSize(statusElement);
+    statusElement.focus({ preventScroll: true });
     setSending(true);
     setRequestError(undefined);
     void props.item
@@ -117,13 +122,39 @@ function DeviceUpdateAction(props: {
   });
   return (
     <>
-      <div role="status">{progress() ?? result()}</div>
+      <div
+        role="status"
+        class="new-session-page__update-status"
+        tabindex="-1"
+        ref={(element) => (statusElement = element)}
+      >
+        {progress() ?? result()}
+      </div>
       <Show when={props.item.onUpdate && !progress()}>
         <button type="button" class="btn btn--sm" ref={update}>
           {t("newSession.updateDevice")}
         </button>
       </Show>
     </>
+  );
+}
+
+/** Keeps an open card from shrinking out from under the pointer until it closes. */
+function holdCardSize(content: HTMLElement) {
+  const card = content.closest<HTMLElement>(".new-session-page__environment-card");
+  if (!card) {
+    return;
+  }
+  const { width, height } = card.getBoundingClientRect();
+  card.style.minWidth = `${width}px`;
+  card.style.minHeight = `${height}px`;
+  card.closest("openclaw-tooltip")?.addEventListener(
+    "overlay-after-hide",
+    () => {
+      card.style.minWidth = "";
+      card.style.minHeight = "";
+    },
+    { once: true },
   );
 }
 
@@ -264,6 +295,9 @@ export function SessionMenuItem(props: {
           ref={props.hosted ? guidance.keydown : undefined}
           placement="right-start"
           prop:openOnClick={Boolean(accessibleBlocker() || touchDetails())}
+          prop:hoverDismissDelay={
+            props.item.onUpdate || props.item.updateStatus ? UPDATE_CARD_CLOSE_DELAY : undefined
+          }
           prop:descriptionTarget={() => rowElement ?? null}
         >
           <div class="new-session-page__environment-detail-trigger">

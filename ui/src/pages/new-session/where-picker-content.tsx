@@ -10,6 +10,7 @@ import { prettifyPlatform } from "../../lib/platform-label.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { nativeListener } from "../../lib/solid-native-listener.ts";
 import { SessionMenuItem, CloudProfileMenuItems } from "./cloud-target-view.tsx";
+import type { DevicePlacementOption } from "./device-placement.ts";
 import type { SuggestedProfileAdoption } from "./draft-suggested-cloud-profile.ts";
 import {
   environmentPlacementRuntime,
@@ -60,6 +61,10 @@ function EnvironmentHeading(props: {
     />
   );
 }
+
+/** An updating device keeps its row, so its open card survives the restart. */
+const keepsPlace = (device: DevicePlacementOption) =>
+  device.selectable || Boolean(device.updateSupported || device.updateStatus);
 
 export function WherePickerContent(props: Omit<WhereChipProps, "ref">) {
   const navigation = useContext(PickerNavigation);
@@ -127,7 +132,7 @@ export function WherePickerContent(props: Omit<WhereChipProps, "ref">) {
           ...device.facts,
         ),
       )
-      .toSorted((a, b) => Number(b.selectable) - Number(a.selectable));
+      .toSorted((a, b) => Number(keepsPlace(b)) - Number(keepsPlace(a)));
     const hosted = props.params.place.modelControl
       .hostedEnvironments()
       .filter((entry) => matches(entry.label, entry.id, t("newSession.hosted")));
