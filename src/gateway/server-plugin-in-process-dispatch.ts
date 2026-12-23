@@ -173,6 +173,7 @@ export async function withInProcessGatewayDispatch<T>(
       });
     }
     preparationComplete = true;
+    // An accepted agent turn owns its storage after the caller closes.
     return method === "agent"
       ? await runWithoutOwnedSessionTranscriptWrites(() =>
           runOutsideOperatorToolGatewayAuthority(() =>

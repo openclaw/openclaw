@@ -67,7 +67,10 @@ type SubagentCleanupAttempt = {
 
 export function runWithSubagentCleanupWorkAdmission<T>(run: () => Promise<T>): Promise<T> {
   return withoutGatewayToolCallerIdentity(() =>
-    runWithGatewayDetachedWorkContinuation(run, "subagents:lifecycle-cleanup"),
+    // Cleanup and its retries can outlive the chat that started the child.
+    runWithoutSessionActorStorage(() =>
+      runWithGatewayDetachedWorkContinuation(run, "subagents:lifecycle-cleanup"),
+    ),
   );
 }
 
@@ -167,97 +170,95 @@ export function runDetachedCleanupAttempt(
       throw new Error("Subagent cleanup generation changed before persistence.");
     }
   };
-  runWithoutOwnedSessionTranscriptWrites(() =>
-    runWithoutSessionActorStorage(() => {
-      const execute = async (releasePreparation: () => void) => {
-        try {
-          await commitSubagentLifecycleMutation(context, {
-            entry,
-            stateContext,
-            assertCurrent,
-            mutate(draft) {
-              if (isSubagentPausedByYield(draft) || draft.cleanupCompletedAt) {
-                throw new Error("Subagent cleanup is no longer pending.");
-              }
-              draft.cleanupHandled = true;
-            },
-          });
-          startCommitted = true;
-          releaseReservation();
-          await run(releasePreparation);
-          context.cleanupFailureCounts.delete(identity);
-        } catch (err) {
-          defaultRuntime.log(`[warn] subagent cleanup finalize failed (${runId}): ${String(err)}`);
-          if (hasSqliteWorkerOutcomeUnknown(err)) {
-            throw err;
-          }
-          if (err instanceof SubagentRegistryWriteError && err.outcome === "committed") {
-            if (err.publication === "superseded") {
-              assertSubagentRegistryWriteSourceCurrent(stateContext);
-              await retireSupersededCleanupIfNeeded(context, entry, cleanupGeneration);
+  runWithoutOwnedSessionTranscriptWrites(() => {
+    const execute = async (releasePreparation: () => void) => {
+      try {
+        await commitSubagentLifecycleMutation(context, {
+          entry,
+          stateContext,
+          assertCurrent,
+          mutate(draft) {
+            if (isSubagentPausedByYield(draft) || draft.cleanupCompletedAt) {
+              throw new Error("Subagent cleanup is no longer pending.");
             }
-            throw err;
-          }
-          const current = getCurrentSubagentRunOwner(params.runs, entry);
-          if (
-            !current ||
-            current.cleanupCompletedAt ||
-            !(startCommitted
-              ? context.isCleanupAttemptCurrent(entry, cleanupGeneration)
-              : context.isCleanupGenerationCurrent(entry, cleanupGeneration))
-          ) {
+            draft.cleanupHandled = true;
+          },
+        });
+        startCommitted = true;
+        releaseReservation();
+        await run(releasePreparation);
+        context.cleanupFailureCounts.delete(identity);
+      } catch (err) {
+        defaultRuntime.log(`[warn] subagent cleanup finalize failed (${runId}): ${String(err)}`);
+        if (hasSqliteWorkerOutcomeUnknown(err)) {
+          throw err;
+        }
+        if (err instanceof SubagentRegistryWriteError && err.outcome === "committed") {
+          if (err.publication === "superseded") {
             assertSubagentRegistryWriteSourceCurrent(stateContext);
             await retireSupersededCleanupIfNeeded(context, entry, cleanupGeneration);
-            return;
           }
-          if (startCommitted) {
-            await commitSubagentLifecycleMutation(context, {
-              entry: current,
-              stateContext,
-              assertCurrent,
-              mutate: (draft) => {
-                draft.cleanupHandled = false;
-              },
-              onPublished: () => params.resumedRuns.delete(identity),
-            });
-          } else {
-            releaseReservation();
-          }
-          const failureCount = context.incrementCleanupFailureCount(current);
-          const requiredDeliveryPending =
-            current.expectsCompletionMessage === true && current.delivery?.status === "pending";
-          const remainingDeliveryMs = requiredDeliveryPending
-            ? resolveAnnounceDeliveryDeadline(current, Date.now()) - Date.now()
-            : 0;
-          if (requiredDeliveryPending || failureCount <= MAX_DETACHED_CLEANUP_RETRIES) {
-            scheduleResumeSubagentRun(
-              context,
-              current,
-              remainingDeliveryMs > 0
-                ? Math.min(remainingDeliveryMs, resolveAnnounceRetryDelayMs(failureCount))
-                : resolveAnnounceRetryDelayMs(failureCount),
-              cleanupGeneration,
-              stateContext,
-            );
-          }
+          throw err;
         }
-      };
-      void runWithSubagentCleanupWorkAdmission(() => context.runBackgroundWork(entry, execute))
-        .catch((err: unknown) => {
-          defaultRuntime.log(`[warn] subagent cleanup admission failed (${runId}): ${String(err)}`);
-        })
-        .finally(() => {
+        const current = getCurrentSubagentRunOwner(params.runs, entry);
+        if (
+          !current ||
+          current.cleanupCompletedAt ||
+          !(startCommitted
+            ? context.isCleanupAttemptCurrent(entry, cleanupGeneration)
+            : context.isCleanupGenerationCurrent(entry, cleanupGeneration))
+        ) {
+          assertSubagentRegistryWriteSourceCurrent(stateContext);
+          await retireSupersededCleanupIfNeeded(context, entry, cleanupGeneration);
+          return;
+        }
+        if (startCommitted) {
+          await commitSubagentLifecycleMutation(context, {
+            entry: current,
+            stateContext,
+            assertCurrent,
+            mutate: (draft) => {
+              draft.cleanupHandled = false;
+            },
+            onPublished: () => params.resumedRuns.delete(identity),
+          });
+        } else {
           releaseReservation();
-          const active = (context.activeCleanupAttempts.get(identity) ?? 1) - 1;
-          if (active > 0) {
-            context.activeCleanupAttempts.set(identity, active);
-          } else {
-            context.activeCleanupAttempts.delete(identity);
-          }
-          context.pruneRetiredRuns([runId]);
-        });
-    }),
-  );
+        }
+        const failureCount = context.incrementCleanupFailureCount(current);
+        const requiredDeliveryPending =
+          current.expectsCompletionMessage === true && current.delivery?.status === "pending";
+        const remainingDeliveryMs = requiredDeliveryPending
+          ? resolveAnnounceDeliveryDeadline(current, Date.now()) - Date.now()
+          : 0;
+        if (requiredDeliveryPending || failureCount <= MAX_DETACHED_CLEANUP_RETRIES) {
+          scheduleResumeSubagentRun(
+            context,
+            current,
+            remainingDeliveryMs > 0
+              ? Math.min(remainingDeliveryMs, resolveAnnounceRetryDelayMs(failureCount))
+              : resolveAnnounceRetryDelayMs(failureCount),
+            cleanupGeneration,
+            stateContext,
+          );
+        }
+      }
+    };
+    void runWithSubagentCleanupWorkAdmission(() => context.runBackgroundWork(entry, execute))
+      .catch((err: unknown) => {
+        defaultRuntime.log(`[warn] subagent cleanup admission failed (${runId}): ${String(err)}`);
+      })
+      .finally(() => {
+        releaseReservation();
+        const active = (context.activeCleanupAttempts.get(identity) ?? 1) - 1;
+        if (active > 0) {
+          context.activeCleanupAttempts.set(identity, active);
+        } else {
+          context.activeCleanupAttempts.delete(identity);
+        }
+        context.pruneRetiredRuns([runId]);
+      });
+  });
 }
 
 export function beginSubagentCleanup(

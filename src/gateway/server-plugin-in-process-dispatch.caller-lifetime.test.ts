@@ -94,7 +94,7 @@ describe("in-process agent caller lifetime", () => {
       const storePath = resolveIncognitoOpenClawAgentSqlitePath({ agentId, env });
       const lifetime = { assertCurrent() {}, assertReadable() {} };
       const owner = memorySessionActorOwners.get({ agentId, path: storePath });
-      const targetKey = "agent:main:dashboard:incognito-target";
+      const targetKey = "agent:main:subagent:incognito-target";
       const requesterKey = "agent:main:dashboard:incognito-requester";
       const targetActor = await owner.acquire(
         { database: owner.identity, sessionKey: targetKey },
@@ -161,10 +161,11 @@ describe("in-process agent caller lifetime", () => {
               {
                 message: "storage probe",
                 idempotencyKey: accepted.runId,
-                sessionKey: "agent:main:target",
+                sessionKey: targetKey,
               },
               { forceSyntheticClient: true, resolveGatewayContext: () => context },
             );
+            expect(getSessionActorStorageBinding({})?.actor).toBe(requesterActor);
           });
           // The launching chat admission ends; the accepted child turn keeps running.
           admissionActive = false;
