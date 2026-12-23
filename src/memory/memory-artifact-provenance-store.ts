@@ -150,33 +150,32 @@ async function preserveMemoryArtifactResourceMappingQuarantine(
   const history = createCorePluginStateKeyedStore<StoredMemoryArtifactProvenance>({
     ownerId: MEMORY_ARTIFACT_PROVENANCE_OWNER_ID,
     namespace: `workspace-remap-history-${workspaceKey}`,
-    maxEntries: MEMORY_ARTIFACT_PROVENANCE_MAX_ENTRIES,
-    overflowPolicy: "reject-new",
+    // Historical reservations accumulate across generations, unlike the bounded live view.
+    retention: "retained",
   });
   // Imported aliases have no physical path of their own. Pin their original projection
   // before the identity CAS; retries must not move an already pinned alias.
-  if (previousHostRoot) {
-    const markers = openResourceInitializationMarkers();
-    for (const entry of await markers.entriesInKeyRange({
-      keyStartInclusive: `${workspaceKey}:`,
-      keyEndExclusive: `${workspaceKey};`,
-      limit: Number.MAX_SAFE_INTEGER,
-      order: "asc",
-    })) {
-      let marker = await markers.observe(entry.key);
-      while (marker.value?.version === 1 && !marker.value.historyHostRoot) {
-        const result = await markers.compareAndApply(entry.key, marker.comparison, {
-          operation: "update",
-          action: "set",
-          value: { ...marker.value, historyHostRoot: previousHostRoot },
-        });
-        if (result.status !== "conflict") {
-          break;
-        }
-        marker = result.current;
+  const markers = openResourceInitializationMarkers();
+  for (const entry of await markers.entriesInKeyRange({
+    keyStartInclusive: `${workspaceKey}:`,
+    keyEndExclusive: `${workspaceKey};`,
+    limit: Number.MAX_SAFE_INTEGER,
+    order: "asc",
+  })) {
+    let marker = await markers.observe(entry.key);
+    while (marker.value?.version === 1 && marker.value.historyHostRoot === undefined) {
+      const result = await markers.compareAndApply(entry.key, marker.comparison, {
+        operation: "update",
+        action: "set",
+        value: { ...marker.value, historyHostRoot: previousHostRoot ?? null },
+      });
+      if (result.status !== "conflict") {
+        break;
       }
+      marker = result.current;
     }
   }
+
   for (const entry of await store.entries()) {
     let observation = await store.observe(entry.key);
     for (;;) {
@@ -478,7 +477,7 @@ export async function prepareLegacyMemoryArtifactSnapshot(sourceKey: string) {
 }
 
 function openResourceInitializationMarkers() {
-  return createCorePluginStateKeyedStore<{ version: 1; historyHostRoot?: string }>({
+  return createCorePluginStateKeyedStore<{ version: 1; historyHostRoot?: string | null }>({
     ownerId: MEMORY_ARTIFACT_PROVENANCE_OWNER_ID,
     namespace: "workspace-resources",
     maxEntries: MEMORY_ARTIFACT_PROVENANCE_MAX_ENTRIES,

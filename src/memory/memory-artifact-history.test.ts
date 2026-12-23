@@ -21,7 +21,7 @@ import {
   hasHistoricalMemoryQuarantine,
   listHistoricalMemoryArtifactWrites,
 } from "./memory-artifact-history.js";
-import { resourceWorkspaceKey } from "./memory-artifact-identity.js";
+import { remappedHistoryKey, resourceWorkspaceKey } from "./memory-artifact-identity.js";
 import { listMemoryArtifactProvenance } from "./memory-artifact-provenance-deprecated.js";
 
 afterEach(() => resetPluginStateStoreForTests());
@@ -586,6 +586,66 @@ it.each(["replace", "retire"] as const)(
     }),
 );
 
+it("reads earlier bounded and retained remap history together without duplicating retries", () =>
+  withStateDirEnv("memory-archive-", async ({ stateDir }) => {
+    const id = randomUUID();
+    const resourceKey = resourceWorkspaceKey("", id);
+    const namespace = `workspace-remap-history-${resourceKey}`;
+    const retained = createCorePluginStateKeyedStore<unknown>({
+      ownerId: "core:memory-artifact-provenance",
+      namespace,
+      retention: "retained",
+    });
+    await store("workspace-resource-identities").register(resourceKey, { version: 1, id });
+    const pathName = "USER.md";
+    const earlier = row(resourceKey, pathName, "old");
+    const oldKey = remappedHistoryKey(resourceKey, pathName, earlier.reservationId);
+    await store(namespace).register(oldKey, earlier);
+    await retained.register(oldKey, earlier);
+    await retained.register(remappedHistoryKey(resourceKey, pathName, "new-write"), {
+      ...row(resourceKey, pathName, "new"),
+      reservationId: "new-write",
+    });
+    expect(
+      await listHistoricalMemoryArtifactWrites({ workspaceDir: stateDir, resourceId: id }),
+    ).toEqual([
+      { relativePath: pathName, provenance: observation("old") },
+      { relativePath: pathName, provenance: observation("new") },
+    ]);
+  }));
+
+it.each(["omitted", "null"])(
+  "keeps imported logical aliases off later physical roots: %s",
+  (mapping) =>
+    withStateDirEnv("memory-alias-remap-", async ({ stateDir }) => {
+      const workspaceDir = path.join(stateDir, "workspace");
+      const id = randomUUID();
+      const resourceKey = resourceWorkspaceKey("", id);
+      const aliasKey = resourceWorkspaceKey(path.join(stateDir, "previous-alias"), null);
+      await store("workspace-resource-identities").register(resourceKey, {
+        version: 1,
+        id,
+        ...(mapping === "null" ? { hostRoot: null } : {}),
+      });
+      await store("workspace-resources").register(`${resourceKey}:${aliasKey}`, { version: 1 });
+      await store(`workspace-legacy-${aliasKey}`).register(
+        key(aliasKey, "USER.md"),
+        row(aliasKey, "USER.md", "logical"),
+      );
+      const logical = path.join(stateDir, "logical");
+      for (const hostRoot of [workspaceDir, path.join(workspaceDir, "memory", "later")]) {
+        declareAgentWorkspaceAccess(logical, { version: 1, id, hostRoot });
+        await admitAgentWorkspaceMemoryResource(id);
+        expect(await listHistoricalMemoryArtifactWrites({ workspaceDir: logical })).toEqual([
+          { relativePath: "USER.md", provenance: observation("logical") },
+        ]);
+        expect(
+          await listHistoricalMemoryArtifactWrites({ workspaceDir, resourceId: null }),
+        ).toEqual([]);
+      }
+    }),
+);
+
 it.each(
   ["physical", "omitted", "null"].flatMap((mapping) =>
     ["success", "failure"].map((outcome) => ({ mapping, outcome })),
@@ -654,7 +714,12 @@ it.each(
       }
       expect(await live.lookup(entryKey)).toBeUndefined();
       expect(await history()).toEqual(expected);
-      expect(await store(`workspace-remap-history-${resourceKey}`).entries()).toHaveLength(1);
+      const archive = createCorePluginStateKeyedStore<unknown>({
+        ownerId: "core:memory-artifact-provenance",
+        namespace: `workspace-remap-history-${resourceKey}`,
+        retention: "retained",
+      });
+      expect(await archive.entries()).toHaveLength(1);
       if (mapping !== "physical") {
         expect(
           await listHistoricalMemoryArtifactWrites({ workspaceDir, resourceId: null }),

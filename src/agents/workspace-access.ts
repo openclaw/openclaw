@@ -77,7 +77,7 @@ export type AgentWorkspaceAccess = {
 type WorkspaceBinding = {
   access?: AgentWorkspaceAccess;
   active: boolean;
-  declaration?: true;
+  declaration?: boolean;
   memoryResource: AgentWorkspaceMemoryResourceV1;
 };
 type WorkspaceMemoryResource = {
@@ -383,7 +383,7 @@ export function declareAgentWorkspaceAccess(
   if (!current?.active) {
     const binding = {
       active: false,
-      declaration: true as const,
+      declaration: descriptor !== undefined,
       ...createMemoryBinding(key, resolveMemoryResource(key, descriptor)),
     };
     bindings.set(key, binding);

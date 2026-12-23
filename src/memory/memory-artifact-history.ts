@@ -75,13 +75,28 @@ function observations(value: unknown) {
   });
 }
 
+// Retained and bounded namespaces are separate. Preserve reads of earlier bounded archives.
+function retainedHistoryStore(namespace: string, env?: NodeJS.ProcessEnv) {
+  return createCorePluginStateKeyedStore<unknown>({
+    ownerId: "core:memory-artifact-provenance",
+    namespace,
+    retention: "retained",
+    env,
+  });
+}
+
 async function entries(namespace: string, workspaceKey: string, env?: NodeJS.ProcessEnv) {
-  return historyStore(namespace, env).entriesInKeyRange({
+  const range = {
     keyStartInclusive: `${workspaceKey}:`,
     keyEndExclusive: `${workspaceKey};`,
     limit: Number.MAX_SAFE_INTEGER,
-    order: "asc",
-  });
+    order: "asc" as const,
+  };
+  const rows = await historyStore(namespace, env).entriesInKeyRange(range);
+  if (namespace !== `workspace-remap-history-${workspaceKey}`) {
+    return rows;
+  }
+  return [...rows, ...(await retainedHistoryStore(namespace, env).entriesInKeyRange(range))];
 }
 
 function resourceIdentity(key: string, value: unknown) {
@@ -157,7 +172,14 @@ export async function listHistoricalMemoryArtifactWrites(params: {
       const snapshotRoot =
         physicalRoot ?? (physicalPath(originalRoot) ? originalRoot : projectionRoot);
       if (hasSnapshot || imported) {
-        sources.push({ namespace: `workspace-legacy-${key}`, key, physicalRoot: snapshotRoot });
+        // A logical-only import belongs to its resource, not a subsequently attached host.
+        if (originalRoot !== null || resource === resourceKey) {
+          sources.push({
+            namespace: `workspace-legacy-${key}`,
+            key,
+            physicalRoot: originalRoot === null ? undefined : snapshotRoot,
+          });
+        }
       }
       if (includeLive || (!hasSnapshot && !imported)) {
         sources.push({ namespace: "workspace-files", key, physicalRoot: projectionRoot });
@@ -374,7 +396,9 @@ export async function hasHistoricalMemoryQuarantine(env?: NodeJS.ProcessEnv): Pr
         typeof record.id === "string" &&
         resourceWorkspaceKey("", record.id) === key &&
         ((await containsQuarantine(`workspace-resource-${key}`)) ||
-          (await containsQuarantine(`workspace-remap-history-${key}`)))
+          (await entries(`workspace-remap-history-${key}`, key, env)).some(({ value: archived }) =>
+            observations(archived).some(({ selected }) => selected.originClass === "untrusted"),
+          ))
       ) {
         return true;
       }

@@ -110,6 +110,16 @@ function bindWorkspace(access: Partial<AgentWorkspaceAccess> = {}) {
 }
 
 describe("host-owned workspace access", () => {
+  it("lets the provider supply the identity after a descriptorless declaration", () => {
+    declareAgentWorkspaceAccess(root);
+    const resource = { version: 1 as const, id: randomUUID(), hostRoot: null };
+    const stop = bindWorkspace({ memoryResource: resource });
+    expect(workspace().memoryResource).toEqual(resource);
+    stop();
+    bindWorkspace();
+    expect(workspace().memoryResource).toEqual(resource);
+  });
+
   it("retains the declared resource across bridge-only provider restarts", () => {
     const resource = { version: 1 as const, id: randomUUID(), hostRoot: null };
     declareAgentWorkspaceAccess(root, resource);
