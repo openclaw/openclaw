@@ -12,6 +12,7 @@ type ConversationWindow = {
   nextOffset?: number;
   complete?: boolean;
   exhausted?: boolean;
+  released?: boolean;
   hasMessages?: boolean;
 };
 
@@ -127,6 +128,7 @@ export class ConversationScribeWork {
           this.seen.clear();
           this.uncertain = false;
         }
+        this.uncertain ||= data.unstable === true;
       }
       this.listOffset = typeof data.nextOffset === "number" ? data.nextOffset : 0;
       this.explicitPages = false;
@@ -173,6 +175,10 @@ export class ConversationScribeWork {
         for (const key of this.listed.keys()) {
           if (!this.seen.get(key)) {
             this.invalidatePlan();
+            const window = this.windows.get(key);
+            if (window && outstanding(window)) {
+              window.released = true;
+            }
             this.listed.delete(key);
             this.created.delete(key);
           }
@@ -316,6 +322,7 @@ export class ConversationScribeWork {
     ) {
       const window = this.windows.get(data.sessionKey);
       if (window?.state === "pending" && window.complete && data.through === window.through) {
+        delete window.released;
         window.state = "published";
         if (window.updatedAt !== this.listed.get(data.sessionKey)) {
           this.invalidatePlan();
@@ -365,6 +372,18 @@ export class ConversationScribeWork {
     if (this.more) {
       throw new Error("Finish sessions_list pagination before planning the batch.");
     }
+    let slots = this.batch - this.published;
+    for (const window of this.windows.values()) {
+      if (!window.released && outstanding(window)) {
+        slots--;
+      }
+    }
+    for (const [key, window] of this.windows) {
+      if (slots > 0 && window.released && this.listed.has(key)) {
+        delete window.released;
+        slots--;
+      }
+    }
     if (!this.snapshot) {
       const sources = [];
       let unavailable = 0;
@@ -372,7 +391,7 @@ export class ConversationScribeWork {
       for (const [sessionKey, updatedAt] of this.listed) {
         const window = this.windows.get(sessionKey);
         if (window) {
-          if (window.updatedAt === updatedAt) {
+          if (window.released || window.updatedAt === updatedAt) {
             continue;
           }
           if (outstanding(window) || window.visits >= 2) {
@@ -404,7 +423,7 @@ export class ConversationScribeWork {
     const pending = [];
     const previousCursors = [];
     for (const [sessionKey, window] of this.windows) {
-      if (this.listed.has(sessionKey) && outstanding(window)) {
+      if (this.listed.has(sessionKey) && !window.released && outstanding(window)) {
         pending.push(sessionKey);
         if (window.cursor) {
           previousCursors.push({ sessionKey, ...window.cursor });
@@ -417,12 +436,14 @@ export class ConversationScribeWork {
       previousCursors,
       unavailable: this.snapshot.unavailable,
       offset: this.snapshot.offset,
-      batchLimit: Math.max(0, this.batch - this.published - pending.length),
+      batchLimit: Math.max(0, slots),
     };
   }
 
   unseen() {
-    return [...this.listed.keys(), ...this.unresolved].filter((key) => !this.seen.has(key));
+    return this.batch
+      ? [...this.listed.keys(), ...this.unresolved].filter((key) => !this.seen.has(key))
+      : undefined;
   }
 
   isListedAt(key: string, updatedAt: number): boolean {
@@ -443,6 +464,7 @@ export class ConversationScribeWork {
     if (
       !this.listed.has(key) ||
       (this.batch > 0 && this.published >= this.batch) ||
+      window?.released ||
       window?.state !== "pending" ||
       !window.complete ||
       window.through !== through
@@ -466,11 +488,16 @@ export class ConversationScribeWork {
     if (!status || /^scribe status\s*:\s*failed\b/i.test(status)) {
       return undefined;
     }
+    let released = 0;
     let unfinished = 0;
     let skipped = 0;
     let incomplete = this.unavailable;
     for (const [key, window] of this.windows) {
       if (!this.listed.has(key)) {
+        continue;
+      }
+      if (window.released) {
+        released++;
         continue;
       }
       if (window.state === "empty" || window.state === "missing") {
@@ -492,7 +519,7 @@ export class ConversationScribeWork {
       ? ", remaining unknown — the list changed during paging; retry next run"
       : this.remaining === undefined
         ? ""
-        : `, ${this.remaining + unfinished + this.deferred} remaining`;
+        : `, ${this.remaining + unfinished + this.deferred + released} remaining`;
     const scope = this.visibility ? ` (visibility: ${this.visibility})` : "";
     return `Scribe status: ${state} — ${this.learned} learned, ${skipped} skipped, ${incomplete} incomplete${deferred}${scope}`;
   };
@@ -511,7 +538,7 @@ export class ConversationScribeWork {
 
   check(allowIncomplete = false, missingReport = false): string | undefined {
     const incomplete = [...this.windows].filter(
-      ([key, window]) => this.listed.has(key) && window.state === "incomplete",
+      ([key, window]) => this.listed.has(key) && !window.released && window.state === "incomplete",
     );
     if (!this.batch && allowIncomplete && !incomplete.length) {
       return undefined;
@@ -536,7 +563,7 @@ export class ConversationScribeWork {
             "The plan has not accounted for every scoped list row. Compare the original settings and checkpoint; submit the unplanned eligible rows with knowledge_plan_conversations. Never read outside the selected scope.";
           break;
         }
-        if (window.state !== "pending") {
+        if (window.released || window.state !== "pending") {
           continue;
         }
         if (window.through === undefined || !window.complete) {

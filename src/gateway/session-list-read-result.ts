@@ -64,7 +64,10 @@ export async function readSessionListRowTitleFields(row: object, requireOwner: b
 
 export async function withCurrentSessionListRows<T>(
   rows: readonly object[],
-  consume: (visible: readonly boolean[]) => T,
+  consume: (
+    visible: readonly boolean[],
+    absent?: (key: string, agentId: string, activeOnly: boolean) => boolean,
+  ) => T,
   requireOwner: boolean,
 ): Promise<T> {
   if (rows.length === 0) {
@@ -121,7 +124,16 @@ export async function withCurrentSessionListRows<T>(
           presentation.sharing.canReadTarget(presentation.target(query)!)
         );
       });
-      return consume(visible);
+      return consume(
+        visible,
+        (key, agentId, activeOnly) =>
+          !read
+            .selectEntries({ key })
+            .some(
+              (row) =>
+                row.agentId === agentId && (!activeOnly || row.entry.archivedAt === undefined),
+            ),
+      );
     },
   );
 }

@@ -270,6 +270,7 @@ export function createSessionsListTool(opts?: {
         kind: ReturnType<typeof classifySessionListKind>;
       }> = [];
       const seenSessions = new Set<string>();
+      let overlap = false;
       const outputLimit = Math.min(limit ?? 100, 200);
       const splitFirstPage = requireSessionReadOwner && Boolean(search) && outputLimit < 200;
       let offset = initialOffset;
@@ -359,6 +360,7 @@ export function createSessionsListTool(opts?: {
           }
           const identity = JSON.stringify([resolvedAgentId, key, readStringValue(entry.sessionId)]);
           if (seenSessions.has(identity)) {
+            overlap = true;
             continue;
           }
           seenSessions.add(identity);
@@ -641,41 +643,10 @@ export function createSessionsListTool(opts?: {
               warning: `Session visibility is restricted (effective tools.sessions.visibility=${visibility}: ${describeSessionVisibilityScope(visibility, { spawnRestricted: restrictToSpawned })}). Sessions outside that scope are omitted from results and count.${creatorReadRefused ? ` ${renderCreatorReadAudienceRefusal("list")}` : ""}`,
             };
 
-      let unconfirmed: string[] = [];
-      if (initialOffset > 0 && nextOffset === undefined && opts?.unseen) {
-        const prior = opts.unseen();
-        if (Array.isArray(prior) && prior.length) {
-          const present = new Set(rows.map((row) => row.key));
-          const missing = prior.filter(
-            (key): key is string => typeof key === "string" && !present.has(key),
-          );
-          for (const [index, key] of missing.entries()) {
-            signal?.throwIfAborted();
-            if (index >= 8) {
-              unconfirmed = missing.slice(index);
-              break;
-            }
-            const current = await gatewayCall<{ session: GatewaySessionListRow | null }>({
-              method: "sessions.describe",
-              ...(signal ? { signal } : {}),
-              params: {
-                key: resolveInternalSessionKey({ key, alias }),
-                agentId: requesterAgentId,
-                includeDerivedTitles: false,
-                includeLastMessage: false,
-              },
-            }).catch(() => undefined);
-            if (
-              current?.session !== null &&
-              !(archived === false && current?.session?.archived === true)
-            ) {
-              unconfirmed = missing.slice(index);
-              break;
-            }
-          }
-        }
-      }
-      const finalize = (visible: readonly boolean[]) => {
+      const finalize = (
+        visible: readonly boolean[],
+        absent?: (key: string, agentId: string, activeOnly: boolean) => boolean,
+      ) => {
         signal?.throwIfAborted();
         if (gatewayContext && getInProcessGatewayToolContext() !== gatewayContext) {
           throw new Error("Gateway instance unavailable for sessions.list");
@@ -692,6 +663,19 @@ export function createSessionsListTool(opts?: {
               ],
         );
         const retainedRows = retained.map(({ row }) => row);
+        const prior = offset > 0 && nextOffset === undefined ? opts?.unseen?.() : undefined;
+        const unconfirmed = Array.isArray(prior)
+          ? prior.filter(
+              (key) =>
+                typeof key === "string" &&
+                !retainedRows.some((row) => row.key === key) &&
+                !absent?.(
+                  resolveInternalSessionKey({ key, alias }),
+                  requesterAgentId,
+                  archived === false,
+                ),
+            )
+          : [];
         let enrichmentOmitted = false;
         const resultFor = (count: number) => ({
           count,
@@ -732,6 +716,7 @@ export function createSessionsListTool(opts?: {
             })),
             listOffset: initialOffset,
             unconfirmed,
+            unstable: overlap || retainedRows.length !== rows.length,
             archived,
             fullInventory:
               agentId === requesterAgentId &&

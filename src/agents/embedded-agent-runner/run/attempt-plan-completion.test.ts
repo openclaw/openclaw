@@ -511,7 +511,7 @@ it("skips a complete empty source and still checkpoints the readable source", ()
   const readable = "agent:main:readable";
   const work = ConversationScribeWork.fromPrompt(
     "agent:main:scribe",
-    "- Conversations: active only, from any time.\n- Each run: learn up to 8 pending conversations.\nUse knowledge_plan_conversations.",
+    "- Conversations: active only, from any time.\n- Each run: learn up to 2 pending conversations.\nUse knowledge_plan_conversations.",
   )!;
   const observe = (name: string, details: Record<string, unknown>) =>
     work.observe(name, { details }, false);
@@ -581,26 +581,53 @@ it("skips a complete empty source and still checkpoints the readable source", ()
   expect(work.check()).toContain("offset 200");
   observe("sessions_list", { ...listing, listOffset: 200, hasMore: false });
   expect(work.inventory()).toMatchObject({ outstanding: [], sources: [] });
-  const repeated = { ...listing, sessions: [{ key: readable, updatedAt: 4000 }] };
+  const repeated = { ...listing, sessions: [{ key: empty, updatedAt: 2000 }] };
   observe("sessions_list", { ...repeated, listOffset: 0, hasMore: true, nextOffset: 200 });
   observe("sessions_list", { ...repeated, listOffset: 200, hasMore: false });
-  work.inventory();
-  observe("knowledge_plan_conversations", {
-    pending: [],
-    covered: [],
-    coveredCount: 1,
-    remaining: 0,
-  });
+  const finish = () => {
+    expect(work.inventory()).toMatchObject({ sources: [], outstanding: [] });
+    observe("knowledge_plan_conversations", {
+      pending: [],
+      covered: [],
+      coveredCount: 0,
+      remaining: 0,
+    });
+    expect(work.check()).toBeUndefined();
+  };
+  finish();
   expect(work.formatReport("Scribe status: on")).toContain("remaining unknown");
   observe("sessions_list", { ...listing, listOffset: 0, hasMore: false });
-  work.inventory();
-  observe("knowledge_plan_conversations", {
-    pending: [],
-    covered: [],
-    coveredCount: 0,
-    remaining: 0,
-  });
+  finish();
   expect(work.formatReport("Scribe status: on")).toContain("0 remaining");
+
+  const replacement = "agent:main:replacement";
+  const refill = (keys: string[]) => {
+    const sessions = keys.map((key) => ({ key, updatedAt: 4000 }));
+    observe("sessions_list", { ...listing, listOffset: 0, hasMore: false, sessions });
+    const batch = work.inventory();
+    observe("knowledge_plan_conversations", {
+      pending: [replacement],
+      covered: [],
+      remaining: 0,
+      coveredCount: 0,
+    });
+    return batch;
+  };
+  refill([replacement]);
+  expect(refill([readable, replacement])).toMatchObject({
+    outstanding: [replacement],
+    batchLimit: 0,
+  });
+  expect(work.check()).toContain(replacement);
+  observe("sessions_history", {
+    sessionKey: replacement,
+    offset: 0,
+    messages: [{ timestamp: 1234 }],
+    hasMore: false,
+  });
+  observe("knowledge_finish_conversation", { ...receipt, sessionKey: replacement });
+  expect(work.check()).toBeUndefined();
+  expect(work.formatReport("Scribe status: on")).toContain("1 remaining");
 });
 
 it("does not skip a terminal empty page after readable messages", () => {
