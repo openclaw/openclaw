@@ -158,6 +158,20 @@ export function captureResidentUserProfileAccess(
   };
 }
 
+/** The profile this OpenClaw ID account is linked to right now, following merges. */
+export function readResidentOpenClawIdProfileId(
+  accountId: string,
+  options: OpenClawStateDatabaseOptions = {},
+): string | undefined {
+  const rows = requireResidentProfileCatalog(options);
+  for (const row of rows.values()) {
+    if (row.openclawIdAccountIds?.includes(accountId)) {
+      return resolveCatalogProfile(rows, row.id)?.id;
+    }
+  }
+  return undefined;
+}
+
 export function readUserProfileSharingRevision(pathname: string): object | undefined {
   const catalog = profileCatalogs.get(pathname);
   return catalog?.valid ? profileSharingRevisions.get(catalog.rows) : undefined;

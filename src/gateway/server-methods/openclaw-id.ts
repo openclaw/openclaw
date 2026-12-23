@@ -3,6 +3,10 @@ import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/i
 import type { Ed25519PublicKey } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { isEd25519PublicKey } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { isOpenClawIdEnabled } from "../../shared/openclaw-id-policy.js";
+import {
+  captureResidentUserProfileAccess,
+  readResidentOpenClawIdProfileId,
+} from "../../state/user-profile-list.js";
 import { VERSION } from "../../version.js";
 import {
   createOpenClawIdSignIn,
@@ -196,11 +200,6 @@ async function linkRunnerProfile(
   }
 }
 
-const wrongAccount = {
-  linked_elsewhere: "This OpenClaw ID belongs to someone else on this Gateway. Sign in with yours.",
-  profile_linked: "Your profile already uses a different OpenClaw ID. Sign in with that one.",
-};
-
 /** The held sign-in this admin obtained through this Gateway, if it can only be their own. */
 async function verifySetupAccount(
   opts: GatewayRequestHandlerOptions,
@@ -215,9 +214,23 @@ async function verifySetupAccount(
     return { ok: false, code: "not_admin", detail: "this connection changed" };
   }
   const existing = await existingProfileLink(held.owner, held.account.sub);
-  return existing && existing !== "linked"
-    ? { ok: false, code: existing, detail: wrongAccount[existing] }
-    : held.account;
+  if (existing && existing !== "linked") {
+    throw new OpenClawIdSetupError(existing);
+  }
+  return held.account;
+}
+
+/** Throws if the account or profile gained a conflicting link since `verifySetupAccount`. */
+function assertSetupAccount(profileId: string, accountId: string) {
+  const holder = readResidentOpenClawIdProfileId(accountId);
+  if (holder === undefined) {
+    const linked = captureResidentUserProfileAccess(profileId).readCurrentFacts();
+    if (linked.openclawIdAccountIds?.length) {
+      throw new OpenClawIdSetupError("profile_linked");
+    }
+  } else if (holder !== profileId) {
+    throw new OpenClawIdSetupError("linked_elsewhere");
+  }
 }
 
 async function handleSetup(
@@ -241,15 +254,27 @@ async function handleSetup(
   try {
     const flow = await service.localSetup(remote);
     let input = params;
-    if (flow && connection && remote && action !== "setup_cancel") {
-      const account = await verifySetupAccount(opts, setup, params.idToken);
-      if ("ok" in account) {
-        fail(account.code);
-        refuse(opts, account);
-        return;
+    let assertAccount = () => {};
+    if (flow && connection && remote) {
+      if (action === "setup_cancel") {
+        const held = verifyHeldOpenClawIdSignIn(opts, params.idToken);
+        if ("account" in held && held.owner === setup.profileId) {
+          flow.signedIn(connection, held.account);
+        }
+      } else {
+        const account = await verifySetupAccount(opts, setup, params.idToken);
+        if ("ok" in account) {
+          fail(account.code);
+          refuse(opts, account);
+          return;
+        }
+        const { profileId } = setup;
+        if (profileId) {
+          assertAccount = () => assertSetupAccount(profileId, account.sub);
+        }
+        setup.assertCurrent();
+        flow.signedIn(connection, account);
       }
-      setup.assertCurrent();
-      flow.signedIn(connection, account);
       if (!saves) {
         const { idToken: _idToken, ...rest } = params;
         input = rest;
@@ -261,6 +286,7 @@ async function handleSetup(
       (await flow?.run(connection, input, () => {
         request.assertCurrent();
         setup.assertCurrent();
+        assertAccount();
       }));
     if (result) {
       let profileLink: string | undefined;

@@ -213,6 +213,46 @@ it("saves nothing when the admin is demoted while Discovery confirms", async ({ 
   }
 });
 
+it("saves nothing when the OpenClaw ID is linked to someone else while Discovery confirms", async ({
+  state,
+}) => {
+  const { service, call, signIn, prepare } = await start(state.stateDir);
+  try {
+    const commit = await prepare(await signIn());
+    const other = await ensureCanonicalUserProfileForEmail("other@example.test");
+    onConfirm = async () => {
+      await linkCanonicalOpenClawIdUserProfile({
+        profileId: other.id,
+        accountId: sub,
+        email: null,
+      });
+    };
+    expect(await call(commit)).toMatchObject({ ok: false, code: "linked_elsewhere" });
+    expect(await readStoredClaw()).toBeUndefined();
+  } finally {
+    await service.stop();
+  }
+});
+
+it("cancels after the sign-in expired and the admin signed in again", async ({ state }) => {
+  const { service, call, signIn } = await start(state.stateDir);
+  try {
+    const idToken = await signIn();
+    expect(await call({ action: "setup_key", hostname, idToken })).toMatchObject({ ok: true });
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now + 2 * 3_600_000);
+    const cancel = { action: "setup_cancel" };
+    expect(await call({ ...cancel, idToken })).toMatchObject({ ok: false, code: "setup_refused" });
+    expect(await call({ ...cancel, idToken: await signIn() })).toMatchObject({
+      ok: true,
+      payload: { cancelled: true },
+    });
+  } finally {
+    vi.restoreAllMocks();
+    await service.stop();
+  }
+});
+
 it("refuses an OpenClaw ID that isn't this admin's", async ({ state }) => {
   const { service, call, signIn } = await start(state.stateDir);
   try {

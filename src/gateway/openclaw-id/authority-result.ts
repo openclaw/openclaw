@@ -13,6 +13,8 @@ export type AuthorityAccepted = {
 };
 
 const setupFailures = {
+  linked_elsewhere: "This OpenClaw ID belongs to someone else on this Gateway. Sign in with yours.",
+  profile_linked: "Your profile already uses a different OpenClaw ID. Sign in with that one.",
   upgrade_members_changed:
     "Check the former members and their roles, then select who to invite again.",
   upgrade_requires_https: "Use an HTTPS Discovery address to upgrade remote access.",

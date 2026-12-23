@@ -249,7 +249,10 @@ export function showRemoteSetupDialog(options: Options) {
           return;
         }
         try {
-          await client.request("openclawId.authority", { action: "setup_cancel" });
+          await client.request("openclawId.authority", {
+            action: "setup_cancel",
+            ...(attempt && usesDeviceCode ? { idToken: account.idToken } : {}),
+          });
         } catch (error) {
           if (!current() || !upgrade()) {
             throw error;
@@ -651,6 +654,7 @@ export function showRemoteSetupDialog(options: Options) {
           if (signedIn.sub !== account.sub) {
             throw new Error("Setup account changed");
           }
+          account = signedIn;
           await cancelAndClose();
           return;
         }
