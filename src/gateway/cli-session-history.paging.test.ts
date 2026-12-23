@@ -634,7 +634,7 @@ it("pages merged incognito CLI history without allocating SQLite", async () => {
 
 it("keeps a retired CLI history index open until its prepared reader is disposed", async () => {
   await withPagingHistory("cli-retire-inflight", async (fixture) => {
-    const { scope, entry, readers, filePath } = fixture;
+    const { scope, readers, filePath } = fixture;
     await fs.writeFile(filePath, native("older", "Older reply", 1));
     await appendTranscriptMessage(scope, {
       eventId: "steer",
@@ -646,10 +646,8 @@ it("keeps a retired CLI history index open until its prepared reader is disposed
     await fixture.owner.run(fixture.target.database, async () => {
       // Warm the cache, then take a second prepared reader on the cached index.
       await withCliReader(params, readers, async () => {});
-      let entered!: () => void;
-      let resume!: () => void;
-      const enteredLocalRead = new Promise<void>((resolve) => (entered = resolve));
-      const localReadGate = new Promise<void>((resolve) => (resume = resolve));
+      const { promise: enteredLocalRead, resolve: entered } = Promise.withResolvers<void>();
+      const { promise: localReadGate, resolve: resume } = Promise.withResolvers<void>();
       let armed = true;
       // The local transcript does not change during this test; pin its
       // revision so only the native-source replacement retires the index.
@@ -670,10 +668,17 @@ it("keeps a retired CLI history index open until its prepared reader is disposed
       if (!held) {
         throw new Error("Expected native history reader");
       }
+      let pageSettled: Promise<unknown> | undefined;
       try {
         const pagePromise = held.readers.readRecentSessionMessagesWithStatsAsync(scope, {
           maxMessages: 10,
         });
+        // Observe immediately so a rejection on a failure path cannot escape
+        // as an unhandled rejection while cleanup is still running.
+        pageSettled = pagePromise.then(
+          () => undefined,
+          () => undefined,
+        );
         await enteredLocalRead;
         // Replace the native source so a fresh prepare retires the held index.
         await fs.appendFile(filePath, `\n${native("newer", "Newer reply", 2000)}`);
@@ -693,7 +698,11 @@ it("keeps a retired CLI history index open until its prepared reader is disposed
         const page = await pagePromise;
         expect(page.messages.map(readChatHistoryMessageId)).toEqual(["older", "steer"]);
       } finally {
+        // Open the gate and let the in-flight read settle before disposing
+        // its reader. pageSettled never rejects, so a primary assertion
+        // failure above is preserved instead of being masked by cleanup.
         resume();
+        await pageSettled;
         held.dispose();
       }
       // Last reader released: the retired index closes exactly once.
