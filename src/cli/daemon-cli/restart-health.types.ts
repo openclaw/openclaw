@@ -67,5 +67,6 @@ export type GatewayRestartSnapshot = {
 export type GatewayPortHealthSnapshot = {
   portUsage: PortUsage;
   healthy: boolean;
+  sharedAuthRejected?: true;
   probeError?: string;
 };

@@ -20,6 +20,7 @@ export async function waitForGatewayHealthyListener(params: {
   env?: NodeJS.ProcessEnv;
   attempts?: number;
   delayMs?: number;
+  stopOnSharedAuthRejection?: boolean;
   previousLockIdentity?: GatewayLockIdentity;
   waitIndefinitelyForPreviousOwner?: boolean;
   signal?: AbortSignal;
@@ -103,6 +104,9 @@ export async function waitForGatewayHealthyListener(params: {
       signal: params.signal,
     });
     params.signal?.throwIfAborted();
+    if (params.stopOnSharedAuthRejection && snapshot.sharedAuthRejected) {
+      return snapshot;
+    }
     if (!snapshot.healthy && attempt < attempts) {
       attempt += 1;
       await sleep(delayMs, params.signal);

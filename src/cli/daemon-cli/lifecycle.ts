@@ -81,6 +81,7 @@ import {
 } from "./lifecycle-unmanaged.js";
 import { createDaemonActionContext } from "./response.js";
 import { createGatewayRestartDeadline } from "./restart-health-deadline.js";
+import { isGatewaySharedAuthRejection } from "./restart-health-probe.js";
 import {
   DEFAULT_RESTART_HEALTH_DELAY_MS,
   formatGatewayRestartFailure,
@@ -508,17 +509,36 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
             );
           }
           unmanagedPort = owner.port;
-          const ready = await waitForGatewayHealthyListener({
-            port: owner.port,
-            env: process.env,
-            attempts: restartHealthAttempts,
-            delayMs: DEFAULT_RESTART_HEALTH_DELAY_MS,
-            signal: getAsyncWorkSignal(),
-          });
-          if (!ready.healthy) {
-            throw new Error(
-              `Foreground Gateway owner pid ${owner.pid} is still starting or unhealthy on port ${owner.port}; it was left running`,
+          const recovery = `It was left running. In the original terminal, press Ctrl+C and rerun \`${formatCliCommand("openclaw gateway")}\` with the same options.`;
+          const authFailure = () =>
+            new Error(
+              `Could not authenticate to the foreground Gateway on port ${owner.port}. ${recovery}`,
             );
+          const unready = new Error(
+            `Foreground Gateway owner pid ${owner.pid} is still starting or unhealthy on port ${owner.port}. ${recovery}`,
+          );
+          const deadline = createGatewayRestartDeadline({
+            timeoutMs: restartWaitMs,
+            signal: getAsyncWorkSignal(),
+            timeoutError: unready,
+          });
+          const ready = await deadline
+            .run(() =>
+              waitForGatewayHealthyListener({
+                port: owner.port,
+                env: process.env,
+                attempts: restartHealthAttempts,
+                delayMs: DEFAULT_RESTART_HEALTH_DELAY_MS,
+                signal: deadline.signal,
+                stopOnSharedAuthRejection: true,
+              }),
+            )
+            .finally(() => deadline.dispose());
+          if (ready.sharedAuthRejected) {
+            throw authFailure();
+          }
+          if (!ready.healthy) {
+            throw unready;
           }
           const handled = await signalGatewayRestart(owner.port, {
             restartIntent,
@@ -527,6 +547,11 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
             auditSource: "cli",
             ownerLease: owner,
             env: process.env,
+          }).catch((error: unknown) => {
+            if (isGatewaySharedAuthRejection(error)) {
+              throw authFailure();
+            }
+            throw error;
           });
           if (!handled) {
             throw new Error(

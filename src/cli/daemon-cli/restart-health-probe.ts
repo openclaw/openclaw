@@ -85,6 +85,7 @@ export type GatewayReachability = {
   channelRuntimeWarnings?: Array<{ id: string; error: string }>;
   probeError?: string;
   authenticationError?: string;
+  sharedAuthRejected?: true;
   operatorScopeWarning?: string;
   protocolMismatch?: string;
   staleConnection?: GatewayStaleConnectionReason;
@@ -173,6 +174,40 @@ function formatGatewayRestartProbeError(error: unknown): string {
   );
 }
 
+function isSharedAuthRejectionReason(normalized: string): boolean {
+  return (
+    normalized.startsWith("unauthorized: gateway token missing") ||
+    normalized.startsWith("unauthorized: gateway token mismatch") ||
+    normalized.startsWith("unauthorized: gateway token not configured") ||
+    normalized.startsWith("unauthorized: gateway password missing") ||
+    normalized.startsWith("unauthorized: gateway password mismatch") ||
+    normalized.startsWith("unauthorized: gateway password not configured")
+  );
+}
+
+export function isGatewaySharedAuthRejection(error: unknown): boolean {
+  if (isGatewayProtocolResponseError(error)) {
+    const code = readConnectErrorDetailCode(error.details);
+    if (code) {
+      return (
+        code === ConnectErrorDetailCodes.AUTH_TOKEN_MISMATCH ||
+        code === ConnectErrorDetailCodes.AUTH_TOKEN_MISSING ||
+        code === ConnectErrorDetailCodes.AUTH_TOKEN_NOT_CONFIGURED ||
+        code === ConnectErrorDetailCodes.AUTH_PASSWORD_MISMATCH ||
+        code === ConnectErrorDetailCodes.AUTH_PASSWORD_MISSING ||
+        code === ConnectErrorDetailCodes.AUTH_PASSWORD_NOT_CONFIGURED
+      );
+    }
+    return isSharedAuthRejectionReason(normalizeLowercaseStringOrEmpty(error.message));
+  }
+  return (
+    isGatewayTransportError(error) &&
+    error.code === 1008 &&
+    error.requestDispatched === false &&
+    isSharedAuthRejectionReason(normalizeLowercaseStringOrEmpty(error.reason))
+  );
+}
+
 function isGatewayAuthRejection(reason: string): boolean {
   const normalized = normalizeLowercaseStringOrEmpty(reason);
   const pairingFailure = classifyGatewayConnectFailure({ reason: normalized });
@@ -188,12 +223,7 @@ function isGatewayAuthRejection(reason: string): boolean {
     normalized === "connect failed" ||
     normalized === "device required" ||
     normalized === "device identity required" ||
-    normalized.startsWith("unauthorized: gateway token missing") ||
-    normalized.startsWith("unauthorized: gateway token mismatch") ||
-    normalized.startsWith("unauthorized: gateway token not configured") ||
-    normalized.startsWith("unauthorized: gateway password missing") ||
-    normalized.startsWith("unauthorized: gateway password mismatch") ||
-    normalized.startsWith("unauthorized: gateway password not configured") ||
+    isSharedAuthRejectionReason(normalized) ||
     normalized.startsWith("unauthorized: bootstrap token invalid or expired") ||
     normalized.startsWith("unauthorized: tailscale identity missing") ||
     normalized.startsWith("unauthorized: tailscale proxy headers missing") ||
@@ -381,6 +411,14 @@ export async function confirmGatewayReachable(params: {
       isGatewayAuthRejectionError(error)
     ) {
       result.authenticationError = formatGatewayRestartProbeError(reason ?? error);
+      // A read-only probe without a shared credential can have fewer auth options than the restart RPC.
+      if (
+        result.gatewayVersion === null &&
+        (params.auth?.token || params.auth?.password) &&
+        isGatewaySharedAuthRejection(error)
+      ) {
+        result.sharedAuthRejected = true;
+      }
     }
     if (
       isGatewayProtocolResponseError(error) &&
@@ -553,7 +591,7 @@ export async function inspectGatewayPortHealth(params: {
   const listenerOwnershipVerified =
     expectedListenerPid !== undefined &&
     allListenersOwnedByRuntimePid(portUsage.listeners, expectedListenerPid);
-  const { reachable, probeError } = await confirmGatewayReachable({
+  const { reachable, probeError, sharedAuthRejected } = await confirmGatewayReachable({
     port: params.port,
     auth: params.auth,
     ...(params.config ? { config: params.config } : {}),
@@ -562,5 +600,10 @@ export async function inspectGatewayPortHealth(params: {
     allowDeviceIdentityRequired: listenerOwnershipVerified,
     signal: params.signal,
   });
-  return { portUsage, healthy: reachable, ...(probeError ? { probeError } : {}) };
+  return {
+    portUsage,
+    healthy: reachable,
+    ...(probeError ? { probeError } : {}),
+    ...(sharedAuthRejected ? { sharedAuthRejected } : {}),
+  };
 }
