@@ -386,8 +386,10 @@ export function createKnowledgeService(
               coveredCount: plan.covered.length,
               remaining: plan.pending.length - offset - pending.length,
               unavailable: batch.unavailable ?? 0,
-              previousCursors:
-                plan.previousCursors?.filter((row) => pending.includes(row.sessionKey)) ?? [],
+              previousCursors: [
+                ...(batch.previousCursors ?? []),
+                ...(plan.previousCursors?.filter((row) => pending.includes(row.sessionKey)) ?? []),
+              ],
             };
           });
         }

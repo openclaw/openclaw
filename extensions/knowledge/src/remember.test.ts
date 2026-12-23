@@ -194,8 +194,23 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
       { sessionKey: input.sessionKey, through: input.through, recoverBoundary: true },
     ],
   });
-  f.owner.tool.toolBindings = { knowledge_finish_conversation: () => updatedAt + 1 };
   const reopened = createKnowledgeService(f.api);
+  const previousCursors = [
+    { sessionKey: input.sessionKey, through: input.through, recoverBoundary: true },
+  ];
+  f.owner.tool.toolBindings = {
+    knowledge_conversation_inventory: () => ({
+      sources: [],
+      outstanding: [input.sessionKey],
+      previousCursors,
+      batchLimit: 7,
+    }),
+  };
+  expect(await reopened.plan_conversations({ sources: [] }, f.owner)).toMatchObject({
+    pending: [input.sessionKey],
+    previousCursors,
+  });
+  f.owner.tool.toolBindings = { knowledge_finish_conversation: () => updatedAt + 1 };
   const again = await reopened.finish_conversation({ ...input, lessons: [] }, f.owner);
   const { checkpointReceipt, ...replay } = again;
   expect(replay).toEqual({ ...result, alreadyPublished: true });

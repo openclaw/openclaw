@@ -561,6 +561,16 @@ it("skips a complete empty source and still checkpoints the readable source", ()
   expect(
     work.formatReport("Scribe status: on — 91 learned, 92 skipped, 93 incomplete, 0 remaining"),
   ).toBe("Scribe status: on — 1 learned, 1 skipped, 0 incomplete, 0 remaining");
+  observe("sessions_list", { sessions: [{ key: readable, updatedAt: 4000 }], hasMore: false });
+  expect(work.inventory()?.sources).toEqual([{ sessionKey: readable, updatedAt: 4000 }]);
+  observe("knowledge_plan_conversations", {
+    pending: [readable],
+    covered: [],
+    remaining: 0,
+    coveredCount: 0,
+  });
+  expect(work.formatReport("Scribe status: on")).toContain("1 remaining");
+  expect(work.check()).toContain(readable);
 });
 
 it("does not skip a terminal empty page after readable messages", () => {

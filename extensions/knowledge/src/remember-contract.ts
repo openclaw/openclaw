@@ -118,6 +118,15 @@ export const ConversationPlanInput = Type.Object(
   { additionalProperties: false },
 );
 export type ConversationPlanInput = Static<typeof ConversationPlanInput>;
+const PreviousCursors = Type.Optional(
+  Type.Array(
+    Type.Object({
+      sessionKey: Type.String(),
+      through: Type.Integer(),
+      recoverBoundary: Type.Optional(Type.Literal(true)),
+    }),
+  ),
+);
 export const ConversationInventory = Type.Object(
   {
     sources: Type.Array(
@@ -131,6 +140,7 @@ export const ConversationInventory = Type.Object(
     ),
     offset: Type.Optional(Type.Integer({ minimum: 0 })),
     batchLimit: Type.Integer({ minimum: 0, maximum: 200 }),
+    previousCursors: PreviousCursors,
     outstanding: Type.Optional(
       Type.Array(ConversationPlanInput.properties.sources.items.properties.sessionKey),
     ),
@@ -144,15 +154,7 @@ export const ConversationPlan = Type.Object(
     unavailable: Type.Optional(Type.Integer({ minimum: 0 })),
     coveredCount: Type.Optional(Type.Integer({ minimum: 0 })),
     pending: Type.Array(Type.String()),
-    previousCursors: Type.Optional(
-      Type.Array(
-        Type.Object({
-          sessionKey: Type.String(),
-          through: Type.Integer(),
-          recoverBoundary: Type.Optional(Type.Literal(true)),
-        }),
-      ),
-    ),
+    previousCursors: PreviousCursors,
     covered: Type.Array(
       Type.Object({
         sessionKey: Type.String(),
