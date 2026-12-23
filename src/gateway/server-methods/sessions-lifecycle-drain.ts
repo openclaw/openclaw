@@ -5,6 +5,7 @@ import {
   type ErrorShape,
   type SessionWorkspaceRecoveryRequiredErrorDetails,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { readAcpSessionMetaForEntries } from "../../acp/runtime/session-meta-readonly.js";
 import { peekSessionMcpRuntimeManager } from "../../agents/agent-bundle-mcp-manager-cleanup.js";
 import { listSessionExecProcesses } from "../../agents/bash-process-control.js";
 import { hasExecYieldWake } from "../../agents/bash-process-registry.js";
@@ -24,6 +25,8 @@ import { captureSessionStoreTargetInventory } from "../../config/sessions/sessio
 import { prepareSessionStoreTargetInventoryRead } from "../../config/sessions/session-store-target-runtime.js";
 import { prepareSessionStoreCandidatesInWorker } from "../../config/sessions/session-transcript-worker-resources.js";
 import { listConfiguredSessionStoreAgentIds } from "../../config/sessions/targets-configured-agents.js";
+import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
+import { hasSystemEvents } from "../../infra/system-events.js";
 import {
   captureSessionTarget,
   closeSessionControllerAdmission,
@@ -36,7 +39,10 @@ import {
 } from "../../sessions/session-controller.lifecycle.js";
 import { waitForReplyOperationOwnerSettlement } from "../../sessions/session-controller.settlement.js";
 import { settlesWithin } from "../../shared/settle-within.js";
-import { listAgentDatabaseAdmissionRefusals } from "../../state/agent-database-admission.js";
+import {
+  listAgentDatabaseAdmissionRefusals,
+  readAgentDatabaseReadAdmissionRefusal,
+} from "../../state/agent-database-admission.js";
 import {
   findChatAbortDrainBlocker,
   waitForChatAbortControllerRemoval,
@@ -56,6 +62,7 @@ import type {
 import { isCurrentWorkerWorkspacePendingResultOwner } from "../worker-environments/placement-workspace-result-owner.js";
 import type { WorkerWorkspacePendingResult } from "../worker-environments/placement-workspace-result.types.js";
 import {
+  SessionWorkerPlacementStopError,
   prepareSessionWorkerPlacementArchiveCheckAsync,
   prepareSessionWorkerPlacementMutationCheckAsync,
   prepareSessionWorkerPlacementStop,
@@ -206,10 +213,22 @@ export async function prepareIdleSessionArchive(
   } = await import("../../agents/subagents/registry/subagent-registry-read.js");
   const { prepareSubagentSessionListReadCache } =
     await import("../../agents/subagents/registry/subagent-registry-state.js");
-  const [{ placement }] = await Promise.all([
+  const [{ placement }, [acp]] = await Promise.all([
     readLifecyclePlacement(params),
+    readAcpSessionMetaForEntries(
+      { cfg, entries: [{ agentId, sessionKey, entry }] },
+      { current: true },
+    ),
     prepareSubagentSessionListReadCache(),
   ]);
+  if (acp) {
+    throw new SessionLifecycleDrainError(
+      errorShape(
+        ErrorCodes.UNAVAILABLE,
+        "Guarded archive cannot verify an ACP session. Leave it open.",
+      ),
+    );
+  }
   const goalTarget = captureSessionTarget({
     agentId,
     sessionKey: params.sessionKey,
@@ -223,6 +242,9 @@ export async function prepareIdleSessionArchive(
     key: params.sessionKey,
     placement,
   });
+  if (placement?.state === "failed") {
+    throw new SessionWorkerPlacementStopError(placement.state, "archive", params.sessionKey);
+  }
   if (blocker) {
     throw new SessionLifecycleDrainError(
       errorShape(
@@ -277,8 +299,22 @@ export async function prepareIdleSessionArchive(
       }),
     );
   };
+  const assertStoresReadable = () => {
+    if (
+      listAgentDatabaseAdmissionRefusals().some((store) =>
+        readAgentDatabaseReadAdmissionRefusal(store.agentId),
+      )
+    ) {
+      throw new SessionLifecycleDrainError(
+        errorShape(
+          ErrorCodes.UNAVAILABLE,
+          "A session store is unavailable. Retry guarded archive when the store is readable.",
+          { retryable: true },
+        ),
+      );
+    }
+  };
   const hasAuthoritativeWork = () =>
-    listAgentDatabaseAdmissionRefusals().length > 0 ||
     isSessionControllerWorkActive(storePath, params.lifecycleIdentities, agentId) ||
     hasSessionControllerQueuedWork(storePath, params.lifecycleIdentities, agentId) ||
     hasGatewaySessionAbortOwner(params) ||
@@ -288,6 +324,7 @@ export async function prepareIdleSessionArchive(
     sessionKeys.some(
       (key) =>
         hasExecYieldWake({ agentId, sessionKey: key }) ||
+        hasSystemEvents(resolveSystemEventQueueKey(key, agentId)) ||
         hasBatchedSessionEvent(agentId, key) ||
         (context.resolveGatewayContext &&
           hasRetainedSessionContinuation(key, agentId, context.resolveGatewayContext)) ||
@@ -308,6 +345,7 @@ export async function prepareIdleSessionArchive(
     ) ||
     hasHelperWork();
   params.authorize?.();
+  assertStoresReadable();
   if (hasAuthoritativeWork()) {
     throw new SessionLifecycleDrainError(
       errorShape(
@@ -367,7 +405,10 @@ export async function prepareIdleSessionArchive(
       lifecycleRevision: entry.lifecycleRevision,
       restartScope: resolveRestartResumeScope(),
     },
-    hasAuthoritativeWork,
+    hasAuthoritativeWork() {
+      assertStoresReadable();
+      return hasAuthoritativeWork();
+    },
     handoffToMutation() {},
     release() {},
   };

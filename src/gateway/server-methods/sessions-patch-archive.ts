@@ -34,6 +34,7 @@ import {
   prepareSessionWorkerPlacementMutationCheck,
   SessionWorkerPlacementStopError,
 } from "../worker-environments/session-placement-lifecycle.js";
+import { workerCapacityErrorShape } from "../worker-overload-error.js";
 import {
   prepareIdleSessionArchive,
   prepareSessionLifecycleDrain,
@@ -454,6 +455,16 @@ async function prepareSessionPatchArchiveFromSource(
       blocker instanceof ModelAccountConnectAuthorityError
     ) {
       return err(unexpectedPatchError(target.key, blocker));
+    }
+    if (target.fullPatch.requireIdle) {
+      return err(
+        workerCapacityErrorShape(blocker, "sessions.patch") ??
+          errorShape(
+            ErrorCodes.UNAVAILABLE,
+            "Could not verify this chat's session store or worker. Leave it open and retry when both are available.",
+            { retryable: true },
+          ),
+      );
     }
     sessionLog.warn(
       `sessions.patch: archive drain failed for ${target.canonicalKey}: ${formatErrorMessage(error)}`,

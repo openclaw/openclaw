@@ -261,10 +261,10 @@ Who can use the `sessions` tool:
 
 Actions:
 
-- `patch`: change `label`, `icon`, `group`, pin, archive, model, thinking level, or `snoozedUntil` for this session or `sessionKey`. Use `archived: true, requireIdle: true` to refuse busy sessions instead of stopping work.
+- `patch`: change `label`, `icon`, `group`, pin, archive, model, thinking level, or `snoozedUntil` for this session or `sessionKey`.
 - `reset`: reset another session.
-- `stop`: stop another session without archiving it. Needs `expectedSessionId`. Pass `runId` to stop one run. Queued messages are canceled too, unless `clearQueued: false`. `status: "settling"` means that the stop is still in progress; check the status before you retry.
-- `delete`: archive and then delete another session. The transcript is kept as a deleted archive. With `deleteTranscript: false`, the transcript is left as it is.
+- `stop`: stop another session without archiving. Pass `expectedSessionId`, optionally `runId` for one run. Queued messages are canceled unless `clearQueued: false`. Check `status: "settling"` before retrying.
+- `delete`: archive and delete another session. The transcript becomes a deleted archive unless `deleteTranscript: false` leaves it unchanged.
 - `owner_profiles`: list people who can own a session, at most 32 per page (`nextOffset`). `githubAccountIds` finds profiles by GitHub account.
 - `assign_owner`: make a person or agent responsible. Needs `ownerType` (`"human"` or `"agent"`) and `ownerId`. For a person, use the Gateway profile ID, never a Discord or Slack ID. Ownership does not grant access; see [assigning an owner](/concepts/multi-user#assigning-an-owner).
 - `group_list`, `group_set`, `group_rename`, `group_delete`: manage sidebar groups. `group_set` replaces the whole list in `names` and removes empty groups that you leave out. It refuses to drop a group that has sessions.
@@ -272,8 +272,8 @@ Actions:
 Details for `patch`:
 
 - `icon` accepts one emoji, a name (`braces`, `book`, `monitor`, `bot`, `kanban`, `coins`), or SVG up to 16 KiB with `xmlns="http://www.w3.org/2000/svg"` and a `viewBox`, without scripts or external references. An empty string clears it.
-- `group` creates a new group when the name is new. `null` or an empty string clears it.
-- `snoozedUntil` is a future Unix time in milliseconds, or `null` to wake the session. A new user message also wakes it. Waking does not start a run.
+- `group` creates missing groups. `null` or `""` clears the assignment.
+- `snoozedUntil`: future Unix milliseconds. `null` or a new user message wakes the session. Waking alone starts no run.
 - Subagent runs and nested children cannot be pinned. Send `pinned` in its own patch.
 - To archive, restore, snooze, wake, or delete another session, pass its `sessionId` as `expectedSessionId`. With `targets`, every target needs it for these changes. Children that the caller spawned can be deleted by `sessionKey` alone.
 - If a model chosen by an agent fails with an authentication, billing, or model-not-found error before its first successful run, OpenClaw reverts it and adds a note.
@@ -293,9 +293,9 @@ To patch several sessions, pass 1–100 `targets` instead of `sessionKey`:
 }
 ```
 
-Some targets can succeed while others fail. `succeeded` and `failed` list their positions
-in `targets`, and `errors` explains each failure. A single self-archive or snooze waits until the run ends.
-With `requireIdle: true`, self-archive is refused instead. Use this guard for ordinary, finished chats. It refuses Incognito, ACP and helper sessions, chats with linked helpers (even archived ones), and chats whose idle state cannot be verified. Leave a refused chat open rather than retrying without the guard.
+`succeeded` and `failed` index `targets`; `errors` explains failures. Single self-archive and snooze wait for turn end.
+
+`archived: true, requireIdle: true` refuses self-archive, busy or unverifiable chats, Incognito, ACP, helpers and chats with linked helpers (even archived). Never retry without the guard.
 
 ## Sessions versus conversations
 

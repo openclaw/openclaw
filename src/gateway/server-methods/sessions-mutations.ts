@@ -119,6 +119,10 @@ function createSessionPatchHandler(
       }
       const inputPatch = request.many ? request.params.patch : request.params;
       diagnostics.describeRequest(request.many ? request.params.targets.length : 1, inputPatch);
+      if (inputPatch.requireIdle !== undefined && inputPatch.archived !== true) {
+        respondError(respond, ErrorCodes.INVALID_REQUEST, "requireIdle requires archived: true");
+        return;
+      }
       const scopes = client?.connect.scopes ?? [];
       if (
         (inputPatch.permissionMode === "full" ||

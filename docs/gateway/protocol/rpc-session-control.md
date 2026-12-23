@@ -226,11 +226,10 @@ in `resolved`.
 | Archive and restore on multi-user Gateways                                                                                                                                 | The session creator or `operator.admin`; membership and assigned ownership are not enough |
 | `spawnedBy`, `spawnedWorkspaceDir`, `spawnedCwd`, `spawnDepth`, `subagentRole`, `subagentControlScope`                                                                     | Rejected; not patchable                                                                   |
 
-**Archive, restore, snooze, and wake.** Send the session's current `sessionId` as
-`expectedSessionId`. If the session was replaced, the call is refused.
+**Archive, restore, snooze, and wake.** Pass the current `sessionId` as `expectedSessionId` to reject replacements.
 
-- `archived: true` normally cancels work first. If cancellation fails, archive fails. Only with `archived: true`, add `requireIdle: true` to refuse busy or unverifiable targets without stopping work. The guard excludes Incognito, ACP and helper sessions, and chats with linked helpers, including archived helpers. If an older Gateway rejects the flag, don’t drop it on retry. Main sessions, `global`, and `unknown` cannot be archived.
-- `snoozedUntil` takes a future time in epoch ms; `null` wakes the session. Archived and child sessions cannot be snoozed. The session keeps running and stays pinned. A new message or a finished run wakes it.
+- `archived: true` normally stops work first. If stopping fails, archive fails. Add `requireIdle: true` to [refuse instead of canceling](/concepts/session-tool#managing-session-settings-and-groups). Never drop it on older Gateways. Main sessions, `global` and `unknown` cannot archive.
+- `snoozedUntil`: future epoch milliseconds. `null`, a new message or run completion wakes the session. Snoozing preserves runs and pins. Archived and child sessions cannot snooze.
 
 **Read markers.** To mark a session as read automatically, send `unread: false` with
 `expectedMarkedUnreadAt` (`null` for none). If someone marked it unread later, nothing changes.

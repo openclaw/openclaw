@@ -17,6 +17,7 @@ export function isArchiveHelper(key: string, entry: SessionEntry): boolean {
   return Boolean(
     isAcpSessionKey(key) ||
     entry.acp ||
+    entry.acpSessionBinding ||
     (entry.createdIndependently !== true &&
       (isSubagentSessionKey(key) ||
         entry.createdVia === "spawn" ||
@@ -35,6 +36,7 @@ export function assertIdleArchive(
   children: Iterable<{ sessionKey: string; entry: SessionEntry }>,
 ) {
   const marker = entry?.resumeAfterRestart;
+  const deliveries = entry?.pendingFinalDelivery?.deliveries;
   if (
     !entry ||
     !isSimpleArchiveTarget(guard.sessionKey, entry) ||
@@ -45,9 +47,9 @@ export function assertIdleArchive(
       !isCompletedRestartResumeSelection(entry, marker)) ||
     ((entry.mainRestartRecovery || (entry.lifecycleRunId && entry.status === undefined)) &&
       (marker ? marker.scope : entry.lifecycleRestartScope) === guard.restartScope) ||
-    entry.pendingFinalDelivery?.deliveries?.some(
-      (delivery) => delivery.state === "prepared" || delivery.state === "queued",
-    ) ||
+    (entry.pendingFinalDelivery &&
+      (!deliveries?.length ||
+        !deliveries.every(({ state }) => state === "delivered" || state === "suppressed"))) ||
     queued
   ) {
     throw new Error(IDLE_ARCHIVE_BUSY);

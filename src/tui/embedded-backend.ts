@@ -552,6 +552,9 @@ export class EmbeddedTuiBackend implements TuiBackend {
   async patchSession(
     opts: Parameters<TuiBackend["patchSession"]>[0],
   ): Promise<SessionsPatchResult> {
+    if (opts.requireIdle) {
+      throw new Error("Guarded archive requires a Gateway connection. Leave this chat open.");
+    }
     await this.ready;
     await this.preparedModelRuntime.waitUntilReady();
     const cfg = getRuntimeConfig();
