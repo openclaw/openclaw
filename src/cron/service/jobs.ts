@@ -324,6 +324,10 @@ export function createJob(
   return job;
 }
 
+function isOneShotSchedule(kind: CronSchedule["kind"]) {
+  return kind === "at" || kind === "on-exit";
+}
+
 export function applyJobPatch(
   job: CronStoredJob,
   patch: CronJobPatch,
@@ -362,18 +366,12 @@ export function applyJobPatch(
   if (typeof patch.enabled === "boolean") {
     job.enabled = patch.enabled;
   }
-  const hasDeleteAfterRunPatch = typeof patch.deleteAfterRun === "boolean";
-  if (hasDeleteAfterRunPatch) {
+  const wasOneShot = isOneShotSchedule(previousScheduleKind);
+  if (typeof patch.deleteAfterRun === "boolean") {
     job.deleteAfterRun = patch.deleteAfterRun;
-  } else if (
-    patch.schedule?.kind === "at" &&
-    (previousScheduleKind === "every" || previousScheduleKind === "cron")
-  ) {
+  } else if (patch.schedule?.kind === "at" && !wasOneShot) {
     job.deleteAfterRun = true;
-  } else if (
-    (previousScheduleKind === "at" || previousScheduleKind === "on-exit") &&
-    (patch.schedule?.kind === "every" || patch.schedule?.kind === "cron")
-  ) {
+  } else if (wasOneShot && patch.schedule && !isOneShotSchedule(patch.schedule.kind)) {
     delete job.deleteAfterRun;
   }
   if (patch.schedule) {
