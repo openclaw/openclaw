@@ -617,89 +617,113 @@ it.each([false, true])(
     }),
 );
 
-it.each(["before", "during", "independent"] as const)(
-  "does not resume a reset backend while preserving other work (%s)",
-  (timing) =>
-    withOpenClawTestState({ scenario: "minimal" }, async () => {
-      setRuntimeConfigSnapshot({});
-      const target = {
-        agentId: "main",
-        sessionKey: "agent:main:dashboard:reset-at-shutdown",
-        sessionId: "reset-at-shutdown",
-      };
-      const runId = "reset-backend";
-      const otherId = "independent-backend";
-      const independent = timing === "independent";
-      const writer = independent ? otherId : runId;
-      replaceSessionEntrySync(target, {
-        sessionId: target.sessionId,
-        updatedAt: 1,
-        lifecycleRunId: writer,
-        activeWriterRunId: writer,
-      });
-      const { operation, release } = await withSessionTurn(target, async (active) => {
-        assert(active);
-        active.attachBackend({ kind: "embedded", runId, cancel() {} });
-        return { operation: active, release: active.retainExecution() };
-      });
-      const claim = claimAgentRunContext(runId, target, { trackOwner: true, ownsContext: true });
-      const other = independent
+it.each([
+  "before",
+  "during",
+  "independent",
+  "independent-during",
+  "new-arrival",
+  "retired",
+] as const)("does not resume a reset backend while preserving other work (%s)", (timing) =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    const target = {
+      agentId: "main",
+      sessionKey: "agent:main:dashboard:reset-at-shutdown",
+      sessionId: "reset-at-shutdown",
+    };
+    const runId = "reset-backend";
+    const otherId = "independent-backend";
+    const independent = timing === "independent" || timing === "independent-during";
+    const late = timing === "new-arrival";
+    const retired = timing === "retired";
+    const writer = independent || retired ? otherId : runId;
+    replaceSessionEntrySync(target, {
+      sessionId: target.sessionId,
+      updatedAt: 1,
+      lifecycleRunId: writer,
+      activeWriterRunId: writer,
+    });
+    const { operation, release } = await withSessionTurn(target, async (active) => {
+      assert(active);
+      active.attachBackend({ kind: "embedded", runId, cancel() {} });
+      return { operation: active, release: active.retainExecution() };
+    });
+    const claim = claimAgentRunContext(runId, target, { trackOwner: true, ownsContext: true });
+    let other =
+      independent || retired
         ? claimAgentRunContext(otherId, target, { trackOwner: true, ownsContext: true })
         : undefined;
-      let queued: Awaited<ReturnType<typeof stageSessionPendingInput>> | undefined;
-      try {
-        const reset = () => {
-          expect(
-            operation.abort(
-              Object.assign(createAgentRunRestartAbortError(), { abortCause: "reset" }),
-            ),
-          ).toBe(true);
-        };
-        const select = restartSelection.selectLiveRestartResumeSessions;
-        using selection = vi.spyOn(restartSelection, "selectLiveRestartResumeSessions");
-        if (timing === "during") {
-          selection.mockImplementationOnce(async (...args) => {
-            const selected = await select(...args);
-            expect([...selected.values()]).toContainEqual(
-              expect.objectContaining({ sourceRunId: runId, needsResume: true }),
-            );
-            reset();
-            return selected;
-          });
-        } else {
+    let queued: Awaited<ReturnType<typeof stageSessionPendingInput>> | undefined;
+    try {
+      const reset = () => {
+        expect(
+          operation.abort(
+            Object.assign(createAgentRunRestartAbortError(), { abortCause: "reset" }),
+          ),
+        ).toBe(true);
+      };
+      const select = restartSelection.selectLiveRestartResumeSessions;
+      using selection = vi.spyOn(restartSelection, "selectLiveRestartResumeSessions");
+      if (timing === "during" || timing === "independent-during" || late || retired) {
+        selection.mockImplementationOnce(async (...args) => {
+          const selected = await select(...args);
+          expect([...selected.values()]).toContainEqual(
+            expect.objectContaining({
+              ...(!independent && !retired ? { sourceRunId: runId } : {}),
+              interruptedOperation: operation,
+              needsResume: true,
+            }),
+          );
           reset();
-        }
-        queued = await stageSessionPendingInput(target, {
-          runId: "waiting-message",
-          message: {
-            role: "user",
-            content: "New request",
-            timestamp: 2,
-            idempotencyKey: "waiting-message:user",
-          },
-          assertCurrent() {},
+          if (late) {
+            other = claimAgentRunContext(otherId, target, { trackOwner: true, ownsContext: true });
+            replaceSessionEntrySync(target, {
+              ...loadExactSessionEntry(target)!.entry,
+              lifecycleRunId: otherId,
+              activeWriterRunId: otherId,
+            });
+          }
+          if (retired) {
+            releaseAgentRunContext(otherId, other);
+            other = undefined;
+          }
+          return selected;
         });
-        assert(queued);
-        await persistRunningSessionsForRestart({ cfg: {} });
-        expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual(
-          independent ? { sourceRunId: otherId } : undefined,
-        );
-        queued.finish("interrupted", "failed");
-        await queued.settled?.();
-        expect(await readSessionPendingInput(target, queued.inputId)).toMatchObject({
-          state: "queued",
-        });
-      } finally {
-        queued?.finish("interrupted", "failed");
-        await queued?.settled?.();
-        if (other) {
-          releaseAgentRunContext(otherId, other);
-        }
-        releaseAgentRunContext(runId, claim);
-        release();
-        await operation.ownerSettlement;
+      } else {
+        reset();
       }
-    }),
+      queued = await stageSessionPendingInput(target, {
+        runId: "waiting-message",
+        message: {
+          role: "user",
+          content: "New request",
+          timestamp: 2,
+          idempotencyKey: "waiting-message:user",
+        },
+        assertCurrent() {},
+      });
+      assert(queued);
+      await persistRunningSessionsForRestart({ cfg: {} });
+      expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual(
+        independent ? { sourceRunId: otherId } : undefined,
+      );
+      queued.finish("interrupted", "failed");
+      await queued.settled?.();
+      expect(await readSessionPendingInput(target, queued.inputId)).toMatchObject({
+        state: "queued",
+      });
+    } finally {
+      queued?.finish("interrupted", "failed");
+      await queued?.settled?.();
+      if (other) {
+        releaseAgentRunContext(otherId, other);
+      }
+      releaseAgentRunContext(runId, claim);
+      release();
+      await operation.ownerSettlement;
+    }
+  }),
 );
 
 it.each(["restart", "user", "completed"] as const)(

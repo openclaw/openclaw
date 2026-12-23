@@ -49,9 +49,38 @@ export type SessionIdentity = {
   liveChild?: boolean;
   directChat?: boolean;
   interruptedOperation?: ReplyOperation;
+  independentRunIds?: Set<string>;
   completionInput?: true;
   operatorSource?: NonNullable<InternalSessionEntry["resumeAfterRestart"]>["operatorSource"];
 };
+
+export function resolveRestartSelectionForWrite(
+  session: SessionIdentity,
+  entry: InternalSessionEntry,
+): SessionIdentity {
+  const operation = session.interruptedOperation;
+  if (!operation || !isAgentRunResetAbortReason(operation.abortSignal.reason)) {
+    return session;
+  }
+  const writer = entry.lifecycleRunId;
+  if (
+    !writer ||
+    writer !== entry.activeWriterRunId ||
+    !session.independentRunIds?.has(writer) ||
+    !hasAgentRunContextExecutionOwner(writer) ||
+    getOperationBackendRunIds(operation)?.has(writer)
+  ) {
+    return { ...session, needsResume: false };
+  }
+  return {
+    agentId: session.agentId,
+    sessionKey: session.sessionKey,
+    sessionId: session.sessionId,
+    storePath: session.storePath,
+    needsResume: session.needsResume,
+    sourceRunId: writer,
+  };
+}
 
 export async function selectLiveRestartResumeSessions(
   cfg: OpenClawConfig,
@@ -61,7 +90,9 @@ export async function selectLiveRestartResumeSessions(
   const independentRoots = new Set<string>();
   const promotedChildRuns = new Map<string, Set<string>>();
   const chatRoots = new Set<string>();
-  const inputs: Array<Partial<SessionIdentity> & { sessionKey: string }> = [];
+  const inputs: Array<
+    Partial<SessionIdentity> & { sessionKey: string; independentRunId?: string }
+  > = [];
   const add = (input: (typeof inputs)[number]) => inputs.push(input);
   const liveChildren = [...listLiveSubagentSessions()];
   const select = async (input: (typeof inputs)[number]) => {
@@ -135,6 +166,9 @@ export async function selectLiveRestartResumeSessions(
       }
     }
     const selected = sessions.get(key)!;
+    if (root === start && input.independentRunId && input.sessionId === selected.sessionId) {
+      (selected.independentRunIds ??= new Set()).add(input.independentRunId);
+    }
     if (independentSource && input.needsResume !== false) {
       selected.operatorSource = operatorSource;
       selected.interruptedOperation = input.interruptedOperation;
@@ -228,7 +262,12 @@ export async function selectLiveRestartResumeSessions(
       continue;
     }
     if (run?.sessionKey && !isCronOwnedRestartRun(run)) {
-      add({ sessionKey: run.sessionKey, agentId: run.agentId, sessionId: run.sessionId });
+      add({
+        sessionKey: run.sessionKey,
+        agentId: run.agentId,
+        sessionId: run.sessionId,
+        independentRunId: runId,
+      });
     }
   }
   inputs.push(...liveChildren, ...listYieldWaitingSessions());

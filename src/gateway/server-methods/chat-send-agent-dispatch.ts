@@ -742,6 +742,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
               phase: "end",
               status: "cancelled",
               aborted: true,
+              executionStarted: false,
               stopReason: "aborted",
               endedAt: Date.now(),
             });

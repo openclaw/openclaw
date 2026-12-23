@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { hasExecYieldWake } from "../agents/bash-tools.exec-notify.js";
-import { isAgentRunResetAbortReason } from "../agents/run-termination.js";
 import { getSubagentRunsForRequesterSession } from "../agents/subagents/registry/subagent-registry-memory.js";
 import {
   resolveSessionYieldedRequesterRunId,
@@ -93,6 +92,7 @@ import {
 import { createRestartResumeSummary } from "./session-restart-resume-log.js";
 import { buildGatewayRestartResumeText } from "./session-restart-resume-prompt.js";
 import {
+  resolveRestartSelectionForWrite,
   selectLiveRestartResumeSessions,
   type SessionIdentity,
 } from "./session-restart-resume-selection.js";
@@ -194,10 +194,11 @@ async function persistRunningSessions(
           }
           for (const { sessionKey, entry } of entries) {
             assertCurrent();
-            const session = selected.get(sessionKey);
-            if (!session) {
+            const snapshot = selected.get(sessionKey);
+            if (!snapshot) {
               continue;
             }
+            const session = resolveRestartSelectionForWrite(snapshot, entry);
             const directChat =
               session.directChat === true && isVisibleSpawnedSession(sessionKey, { entry });
             const ownerSkip = restartResumeSkipReason(sessionKey, entry, directChat);
@@ -215,11 +216,7 @@ async function persistRunningSessions(
               continue;
             }
             const savedSession = { session, sessionKey, sessionId: entry.sessionId };
-            if (
-              !session.needsResume ||
-              isAgentRunResetAbortReason(session.interruptedOperation?.abortSignal.reason) ||
-              isCompletedRestartResumeSelection(entry, session)
-            ) {
+            if (!session.needsResume || isCompletedRestartResumeSelection(entry, session)) {
               preserve.push(savedSession);
               summary.record(
                 session.agentId,

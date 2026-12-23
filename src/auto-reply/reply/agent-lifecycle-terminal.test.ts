@@ -224,6 +224,25 @@ describe("createAgentLifecycleTerminalBackstop", () => {
     expect(data).not.toHaveProperty("errorObservation");
   });
 
+  it.each(["preparation", "started", "reported"] as const)(
+    "does not attribute a pre-start cancellation to the prior turn (%s)",
+    (attempt) => {
+      const terminal = createTerminal({
+        resolveTerminationFields: () => ({ aborted: true, stopReason: "aborted" }),
+      });
+      if (attempt === "started") {
+        terminal.note({ stream: "lifecycle", data: { phase: "start" } });
+      } else if (attempt === "reported") {
+        finishing(terminal, { executionStarted: true });
+      }
+      terminal.emit("error", new Error("aborted"));
+      const { data } = emitted();
+      expect(data.executionStarted).toBe(
+        attempt === "reported" ? true : attempt === "preparation" ? false : undefined,
+      );
+    },
+  );
+
   it.each(["started", "preparation", "replacement"] as const)(
     "attributes a restart only to a backend start in the current attempt (%s)",
     (attempt) => {
