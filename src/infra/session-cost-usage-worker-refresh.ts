@@ -132,6 +132,7 @@ export function createUsageCostTranscriptReader(params: {
     afterSeq: number,
     throughSeq: number,
     consume: ConsumeUsageEvent,
+    maxReplayBytes?: number,
   ): Promise<number> => {
     if (throughSeq <= afterSeq) {
       return afterSeq;
@@ -139,6 +140,7 @@ export function createUsageCostTranscriptReader(params: {
     const database = target(marker.agentId, marker.storePath);
     const startedAt = performance.now();
     let bytes = 0;
+    let deferred = false;
     const append = (seq: number, json: string, size: number) => {
       const rawAnchor = seq === throughSeq && size > USAGE_REPLAY_BYTES;
       if (size > USAGE_FIELD_PROJECTION_BYTES && (seq !== throughSeq || rawAnchor)) {
@@ -166,11 +168,12 @@ export function createUsageCostTranscriptReader(params: {
                   record.row.seq > afterSeq &&
                   record.row.seq <= throughSeq
                 ) {
-                  append(
-                    record.row.seq,
-                    record.row.event_json,
-                    Buffer.byteLength(record.row.event_json),
-                  );
+                  const size = Buffer.byteLength(record.row.event_json);
+                  if (maxReplayBytes !== undefined && bytes + size > maxReplayBytes) {
+                    deferred = true;
+                    break;
+                  }
+                  append(record.row.seq, record.row.event_json, size);
                   last = record.row.seq;
                 }
               }
@@ -213,6 +216,10 @@ export function createUsageCostTranscriptReader(params: {
               throw new UsageMemoryLimitError();
             }
             const size = row.event_utf8_bytes ?? row.text_bytes ?? 0;
+            if (maxReplayBytes !== undefined && bytes + size > maxReplayBytes) {
+              deferred = true;
+              break;
+            }
             const large = size > USAGE_REPLAY_BYTES;
             if (!large && lastSeq > afterSeq && bytes + size > 8 * 1024 * 1024) {
               break;
@@ -230,6 +237,9 @@ export function createUsageCostTranscriptReader(params: {
       return result.found ? result.value : afterSeq;
     });
     await yieldRead(bytes, startedAt);
+    if (deferred) {
+      throw new UsageReplayBudgetDeferredError();
+    }
     return resultSeq;
   };
   return { readRows, yieldRead, settleReadPacing };
@@ -484,6 +494,7 @@ type RollupScanInput = {
     afterSeq: number,
     throughSeq: number,
     consume: ConsumeUsageEvent,
+    maxReplayBytes?: number,
   ) => Promise<number>;
   maxReplayBytes?: number;
   checkProgress?: () => void;
@@ -590,21 +601,29 @@ async function scanSqliteUsageRollup(params: RollupScanInput): Promise<UsageCost
       let after = startSeq;
       while (after < endSeq) {
         params.checkProgress?.();
+        const remainingReplayBytes =
+          params.maxReplayBytes !== undefined
+            ? Math.max(0, params.maxReplayBytes - scannedRawBytes)
+            : undefined;
         const lastSeq = await params.readRows(
           scope,
           after,
           endSeq,
           (seq, event, usage, rawAnchor, size) => {
+            if (
+              params.maxReplayBytes !== undefined &&
+              scannedRawBytes + (size ?? 0) > params.maxReplayBytes
+            ) {
+              throw new UsageReplayBudgetDeferredError();
+            }
             selection.append(seq, event, usage);
             scannedEvents += 1;
             scannedRawBytes += size ?? 0;
-            if (params.maxReplayBytes !== undefined && scannedRawBytes > params.maxReplayBytes) {
-              throw new UsageReplayBudgetDeferredError();
-            }
             if (seq === maxSeq) {
               anchorHash = rawAnchor ?? sqliteCheckpointAnchorHash(event);
             }
           },
+          remainingReplayBytes,
         );
         params.checkProgress?.();
         if (lastSeq <= after) {
