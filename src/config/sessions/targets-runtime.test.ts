@@ -248,6 +248,8 @@ it.each([
   "copies",
   "overlap",
   "alias",
+  "external child",
+  "newer target",
 ] as const)("preserves recovery identities across consolidation (%s)", async (scenario) => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const cfg: OpenClawConfig = { agents: { ownership: "explicit", entries: { scribe: {} } } };
@@ -274,6 +276,24 @@ it.each([
               sessionId: "current",
               updatedAt: 1,
             });
+            if (scenario === "external child") {
+              replaceSessionEntryInDatabase(database, "agent:scribe:separate", {
+                sessionId: "separate",
+                parentSessionKey: key(1),
+                parentSessionId: "historical",
+                spawnedBy: key(5),
+                updatedAt: 2,
+              });
+              replaceSessionEntryInDatabase(database, "agent:scribe:external", {
+                sessionId: "external",
+                parentSessionKey: key(1),
+                parentSessionId: "historical",
+                spawnedBy: key(1),
+                spawnedBySessionId: "historical",
+                forkSource: { sessionKey: key(1), sessionId: "historical" },
+                updatedAt: 2,
+              });
+            }
             if (scenario === "alias") {
               writeSessionEntry(
                 database,
@@ -310,6 +330,18 @@ it.each([
             if (scenario === "overlap") {
               replaceSessionEntryInDatabase(database, key(3), { sessionId: "third", updatedAt: 1 });
             }
+            if (scenario === "newer target") {
+              writeSessionEntry(
+                database,
+                key(3),
+                {
+                  sessionId: "historical",
+                  label: "Latest",
+                  updatedAt: 3,
+                },
+                { allowStoredAliases: true, previousEntry: null },
+              );
+            }
             if (scenario === "distinct") {
               replaceSessionEntryInDatabase(database, "agent:scribe:linked", {
                 sessionId: "linked",
@@ -344,6 +376,39 @@ it.each([
     for (let attempt = 0; attempt < 2; attempt++) {
       await migrateLegacyMainSessionKeys({ cfg, env, mode: "doctor-fix" });
       const result = await repairCanonicalSessionKeys({ cfg, env, apply: true });
+      if (scenario === "external child") {
+        expect(
+          loadSessionEntryReadOnly({
+            agentId,
+            env,
+            storePath: active,
+            sessionKey: "agent:scribe:separate",
+          }),
+        ).toMatchObject({
+          parentSessionKey: key(3),
+          parentSessionId: "historical",
+          spawnedBy: key(5),
+        });
+        expect(
+          loadSessionEntryReadOnly({
+            agentId,
+            env,
+            storePath: active,
+            sessionKey: "agent:scribe:external",
+          }),
+        ).toMatchObject({
+          parentSessionKey: key(3),
+          parentSessionId: "historical",
+          spawnedBy: key(3),
+          spawnedBySessionId: "historical",
+          forkSource: { sessionKey: key(3), sessionId: "historical" },
+        });
+      }
+      if (scenario === "newer target") {
+        expect(
+          loadSessionEntryReadOnly({ agentId, env, storePath: active, sessionKey: key(3) })?.label,
+        ).toBe("Latest");
+      }
       if (scenario === "alias") {
         expect(result.repairedGroups).toBe(attempt === 0 ? 1 : 0);
         const db = openOpenClawAgentDatabase({ agentId, env, path: active });

@@ -70,6 +70,8 @@ type RepairContext = {
   env: NodeJS.ProcessEnv;
 };
 
+const recoveryKeyPattern = /^agent:([^:]+):legacy-main-conflict-[0-9]+$/u;
+
 function separateRecoverySessions(
   params: RepairContext,
   stores: readonly ExistingAgentDatabaseTarget[],
@@ -80,9 +82,7 @@ function separateRecoverySessions(
     target: ExistingAgentDatabaseTarget;
   }[],
 ) {
-  const recovery = inventory.filter(({ canonicalKey }) =>
-    /^agent:[^:]+:legacy-main-conflict-[0-9]+$/u.test(canonicalKey),
-  );
+  const recovery = inventory.filter(({ canonicalKey }) => recoveryKeyPattern.test(canonicalKey));
   let reserved: Set<string> | undefined;
   const sameFile = createOpenClawAgentDatabasePathMatcher();
   const moved = new Set<CanonicalSessionRepairFact>();
@@ -260,7 +260,19 @@ function collectCanonicalSessionCandidateFacts(
     item.canonicalKey = resolveCanonicalKey(item);
   }
   const moved = separateRecoverySessions(params, stores, inventory);
+  // The parent rename may already have committed in a different database.
+  // Rebuild this index on every pass, including after an interrupted repair.
+  const recoveryKeysByIdentity = new Map<string, Set<string>>();
   for (const item of inventory) {
+    const recoveryOwner = recoveryKeyPattern.exec(item.canonicalKey)?.[1];
+    if (recoveryOwner && item.inventoryFact.currentSessionId) {
+      for (const scope of [recoveryOwner, item.storedKey]) {
+        const identity = `${scope}\0${item.inventoryFact.currentSessionId}`;
+        const keys = recoveryKeysByIdentity.get(identity) ?? new Set<string>();
+        keys.add(item.canonicalKey);
+        recoveryKeysByIdentity.set(identity, keys);
+      }
+    }
     const ownerAgentId = parseAgentSessionKey(item.storedKey)?.agentId ?? item.target.agentId;
     for (const key of [item.sessionKey, item.storedKey]) {
       for (const sqlitePath of [item.target.sqlitePath, "*"]) {
@@ -282,13 +294,14 @@ function collectCanonicalSessionCandidateFacts(
           return undefined;
         }
         const storedKey = resolveStoredKey(canonicalAgentId, value);
-        if (moved.size && storedKey?.includes(":legacy-main-conflict-")) {
-          if (id) {
-            const identified = inventory.find(
-              (item) => item.storedKey === storedKey && item.inventoryFact.currentSessionId === id,
-            );
-            return identified?.canonicalKey ?? value;
-          }
+        const recoveryOwner = storedKey && recoveryKeyPattern.exec(storedKey)?.[1];
+        if (recoveryOwner && id) {
+          const keys =
+            recoveryKeysByIdentity.get(`${storedKey}\0${id}`) ??
+            recoveryKeysByIdentity.get(`${recoveryOwner}\0${id}`);
+          return keys?.size === 1 ? [...keys][0] : storedKey;
+        }
+        if (recoveryOwner && moved.size) {
           const exact = bySessionKey.get(`${target.sqlitePath}\0${value}`);
           if (exact) {
             return exact.canonicalKey;
@@ -311,7 +324,11 @@ function collectCanonicalSessionCandidateFacts(
       );
       const spawnedBy = canonicalizeLineageKey(
         inventoryFact.spawnedBy,
-        inventoryFact.spawnedBySessionId ?? inventoryFact.parentSessionId,
+        inventoryFact.spawnedBySessionId ??
+          (!inventoryFact.parentSessionKey ||
+          inventoryFact.parentSessionKey === inventoryFact.spawnedBy
+            ? inventoryFact.parentSessionId
+            : undefined),
       );
       const forkSourceSessionKey = canonicalizeLineageKey(
         inventoryFact.forkSourceSessionKey,
@@ -438,7 +455,8 @@ export function collectCanonicalSessionRepairPlan(
       if (item.sqlitePath !== source) {
         continue;
       }
-      if (item.recoveryMove) {
+      // Include an existing same-ID copy in the ordinary metadata election.
+      if (allocated.has(item.canonicalKey)) {
         preparation.push(item);
       } else if (
         item.lineageRepairRequired &&
