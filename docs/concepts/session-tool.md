@@ -45,12 +45,9 @@ Selecting a person does not mean that they asked for or approved the action.
 
 ## Creating an independent session
 
-`sessions_create` starts a normal, visible session that you can return to. Use it when
-someone asks for a new session or task.
-
-The session has no parent, like one that you start with **New session**. It does not
-report back, and archiving or deleting its creator leaves it in place. Its first message
-shows the agent as the author.
+`sessions_create` starts a visible session for a new task. Like a chat that you start
+with **New session**, it has no parent, does not report back, and stays when its creator
+is archived or deleted.
 
 | Parameter | Meaning                                                                   |
 | --------- | ------------------------------------------------------------------------- |
@@ -63,16 +60,16 @@ shows the agent as the author.
 | `user`    | Person to act for. Ignored for a channel sender without a linked profile. |
 
 The result has `sessionKey`, `sessionId`, and `runStarted`, plus `runId` when a turn
-started. If the session was created but the turn failed to start, `runError` explains
-why and the session remains. Check it before you retry.
+started. If the turn failed to start, `runError` explains why and the session remains.
+Check it before retrying.
 
 The new session inherits the requester's sandbox requirement, permission mode, and tool
-limits. The `subagents` limits on agents, depth, and children apply, counted from the
-requester. To give a different agent its own tools, use a
+limits. The `subagents` limits on agents, depth, and children apply. To give a different
+agent its own tools, use a
 [native target grant](/tools/subagents/tool-policy#delegate-tools-to-a-coding-agent).
 
-With `tree` [visibility](#visibility) or a sandbox, the requester cannot reach the new
-session later. Put the whole brief in `message`, or use `sessions_spawn`.
+With `tree` [visibility](#visibility) or a sandbox, the requester cannot reach it later:
+put everything in `message`.
 
 Related tools:
 

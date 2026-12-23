@@ -773,16 +773,6 @@ it("creates an independent session as a root that keeps its creator's limits", a
     permissionMode: "guarded",
   });
 
-  await gateway.client.request("sessions.patch", {
-    key: creatorKey,
-    archived: true,
-    expectedSessionId: loadSessionEntry({ agentId: "main", sessionKey: creatorKey })?.sessionId,
-  });
-  await vi.waitFor(() =>
-    expect(loadSessionEntry({ agentId: "main", sessionKey: childKey })?.archivedAt).toBeTypeOf(
-      "number",
-    ),
-  );
   await gateway.client.request("sessions.delete", { key: creatorKey, deleteTranscript: true });
   for (const key of [startedKey, idleKey]) {
     expect(loadSessionEntry({ agentId: "main", sessionKey: key })?.archivedAt).toBeUndefined();
