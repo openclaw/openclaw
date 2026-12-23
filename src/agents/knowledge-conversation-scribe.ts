@@ -32,6 +32,8 @@ export class ConversationScribeWork {
   private more = true;
   private listOffset = 0;
   explicitPages = false;
+  private visibility?: "self" | "tree";
+  private unavailable = 0;
   private lastHint?: string;
   private stalls = 0;
   failure?: string;
@@ -99,6 +101,10 @@ export class ConversationScribeWork {
     if (name === "sessions_list" && !error && Array.isArray(data.sessions)) {
       if (this.batch && data.batchInventory === true) {
         return;
+      }
+      const mode = asOptionalRecord(data.visibility)?.mode;
+      if (mode === "self" || mode === "tree") {
+        this.visibility = mode;
       }
       if (this.batch && typeof data.listOffset === "number") {
         if (data.listOffset !== this.listOffset) {
@@ -308,23 +314,7 @@ export class ConversationScribeWork {
   }
 
   resumeAfterRefresh() {
-    if (!this.snapshot) {
-      return;
-    }
     this.snapshot = undefined;
-    this.planned = false;
-    this.remaining = undefined;
-    for (const key of this.pending.keys()) {
-      if (
-        !this.completeHistory.has(key) &&
-        !this.nextHistoryOffset.has(key) &&
-        !this.incompleteHistory.has(key) &&
-        !this.missing.has(key) &&
-        !this.published.has(key)
-      ) {
-        this.pending.delete(key);
-      }
-    }
   }
 
   inventory() {
@@ -335,6 +325,17 @@ export class ConversationScribeWork {
       throw new Error("Finish sessions_list pagination before planning the batch.");
     }
     if (!this.snapshot) {
+      for (const key of this.pending.keys()) {
+        if (
+          !this.completeHistory.has(key) &&
+          !this.nextHistoryOffset.has(key) &&
+          !this.incompleteHistory.has(key) &&
+          !this.missing.has(key) &&
+          !this.published.has(key)
+        ) {
+          this.pending.delete(key);
+        }
+      }
       const sources = [];
       let unavailable = 0;
       for (const [sessionKey, updatedAt] of this.listed) {
@@ -358,6 +359,7 @@ export class ConversationScribeWork {
           unavailable++;
         }
       }
+      this.unavailable = unavailable;
       this.snapshot = { sources, unavailable, start: this.pending.size };
     }
     let batchLimit = this.batch;
@@ -416,7 +418,7 @@ export class ConversationScribeWork {
       return undefined;
     }
     let skipped = 0;
-    let incomplete = this.snapshot?.unavailable ?? 0;
+    let incomplete = this.unavailable;
     for (const key of this.pending.keys()) {
       if (this.published.has(key)) {
         continue;
@@ -432,7 +434,8 @@ export class ConversationScribeWork {
         ? "needs attention"
         : "on";
     const deferred = this.remaining === undefined ? "" : `, ${this.remaining} remaining`;
-    return `Scribe status: ${state} — ${this.learned} learned, ${skipped} skipped, ${incomplete} incomplete${deferred}`;
+    const scope = this.visibility ? ` (visibility: ${this.visibility})` : "";
+    return `Scribe status: ${state} — ${this.learned} learned, ${skipped} skipped, ${incomplete} incomplete${deferred}${scope}`;
   };
 
   checkReply(finalText: string) {
@@ -453,7 +456,7 @@ export class ConversationScribeWork {
     }
     let hint: string | undefined;
     if (this.more) {
-      hint = "Finish the in-scope sessions_list pagination before ending.";
+      hint = `Finish the in-scope sessions_list pagination from offset ${this.listOffset} before ending.`;
     } else if (!this.planned) {
       hint =
         "Call knowledge_plan_conversations for the eligible rows from your in-scope session list before ending.";
