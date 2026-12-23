@@ -494,6 +494,29 @@ describe("plugin discovery identity and local join", () => {
     },
   );
 
+  it("keeps a curated Official category pin above a bundled addition", () => {
+    const items = joinClawHubPluginCatalog({
+      intent: "official",
+      category: "memory",
+      includeBundledOnly: true,
+      categories: [
+        {
+          slug: "memory",
+          label: "Memory",
+          description: "Memory",
+          icon: "brain",
+          order: 0,
+          pinnedPackages: [remote.packageName],
+        },
+      ],
+      remote: [{ ...remote, isOfficial: true, downloads: 1 }],
+      local: catalogState([
+        installed({ id: "bundled", name: "Bundled", origin: "bundled", categories: ["memory"] }),
+      ]),
+    });
+    expect(items.map((item) => item.catalog.name)).toEqual(["Memory Plus", "Bundled"]);
+  });
+
   it.each([false, true])(
     "sorts browse by downloads with category pinning=%s and ignores local namesakes",
     (pinned) => {
