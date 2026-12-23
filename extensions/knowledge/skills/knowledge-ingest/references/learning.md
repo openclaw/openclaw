@@ -44,8 +44,8 @@ owner's time zone).
 1. **Checkpoint.** For scheduled batches, the planner reads checkpoints and
    returns the relevant cursors. Go to step 2. Otherwise look up
    `Knowledge scribe checkpoint · Learn from conversations`
-   with `knowledge_lookup`. If found, read its body with `knowledge_record`; if
-   missing, start with no cursors. Each entry records the session key and the
+   with `knowledge_lookup`. The planner also reads numbered `· Part N` notes.
+   Use its `previousCursors` across all parts. Each entry records the session key and the
    time of the last learned message. New rows also carry the observed list
    activity and publication request ID. Existing Markdown entries keep their
    progress. If an entry is ambiguous, verify its original time and normalize

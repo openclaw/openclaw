@@ -57,7 +57,7 @@ original title. If setup stopped before scheduling, choose **Turn on** next to
 - **Learn from chat history** saves decisions, preferences, commitments, and
   lessons. Defaults: this agent’s active chats from the last 30 days, daily at
   4 AM. **On** can show chats remaining. Later runs skip unchanged chats and
-  retry incomplete reads.
+  retry incomplete reads. Large imports use numbered checkpoint notes.
 - **Learn from Granola** turns each meeting into a meeting page and saves its
   decisions and commitments. It needs the [Granola plugin](#the-granola-plugin).
   Ongoing runs check on weekdays at 10 AM, 2 PM, and 6 PM. Defaults are meetings

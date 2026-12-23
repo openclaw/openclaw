@@ -122,7 +122,13 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
       requestId: randomUUID(),
       type: "note",
       title: "Knowledge scribe checkpoint · Learn from conversations",
-      body: "- Session `" + legacy.sessionKey + "` — " + new Date(legacy.updatedAt).toISOString(),
+      body:
+        "- Session `" +
+        legacy.sessionKey +
+        "` — " +
+        new Date(legacy.updatedAt).toISOString() +
+        "\n" +
+        "x".repeat(9500),
     },
     f.owner,
   );

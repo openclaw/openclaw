@@ -200,9 +200,6 @@ export class ConversationScribeWork {
           data.contentTruncated === true ||
           (data.truncated === true && data.contentTruncated !== false)
         ) {
-          if (this.batch && (data.recoveryLimit === true || this.incompleteHistory.has(key))) {
-            this.exhausted.add(key);
-          }
           this.incompleteHistory.add(key);
           return;
         }
@@ -262,6 +259,13 @@ export class ConversationScribeWork {
           !this.historyMessages.has(key) &&
           !this.completeHistory.has(key)))
     );
+  }
+
+  recoveryExhausted(key: string, offset: number) {
+    if (this.batch && this.pending.has(key) && offset === (this.nextHistoryOffset.get(key) ?? 0)) {
+      this.exhausted.add(key);
+      this.incompleteHistory.add(key);
+    }
   }
 
   inventory() {
@@ -381,6 +385,10 @@ export class ConversationScribeWork {
     if (!hint && inventory?.unavailable && !allowIncomplete) {
       hint = `Count ${inventory.unavailable} listed chats with missing or invalid metadata as incomplete. Keep their checkpoints unchanged and end with Scribe status: needs attention.`;
     }
+    const retry = this.batch && [...this.incompleteHistory].find((key) => !this.exhausted.has(key));
+    if (!hint && retry) {
+      hint = `Retry ${JSON.stringify(retry)} at offset ${this.nextHistoryOffset.get(retry) ?? 0} with conversationOnly: true, limit: 1, maxChars: 64000 before reporting incomplete.`;
+    }
     if (!hint && this.incompleteHistory.size && !allowIncomplete) {
       hint =
         "Some planned histories are incomplete. Retry each affected offset once with conversationOnly: true, limit: 1, maxChars: 64000 if not already tried. Keep unresolved checkpoints unchanged and end with Scribe status: needs attention and counts of learned, skipped and incomplete conversations. Do not report incomplete sources as learned.";
@@ -405,6 +413,8 @@ export function createConversationScribeToolBindings(
     knowledge_conversation_recover_boundary: (key: string, offset: number) =>
       getWork()?.recoverBoundary(key, offset),
     knowledge_conversation_history_after: (key: string) => getWork()?.historyAfter(key),
+    knowledge_conversation_exhausted: (key: string, offset: number) =>
+      getWork()?.recoveryExhausted(key, offset),
     knowledge_conversation_inventory: () => getWork()?.inventory(),
     knowledge_conversation_compact: (details: unknown) => {
       const work = getWork();

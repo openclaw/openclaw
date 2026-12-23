@@ -31,6 +31,44 @@ function conversationCheckpoint(data: Parameters<typeof exactLookup>[0], withdra
   return checkpoint;
 }
 
+const partPrefix = `${conversationCheckpointTitle} · Part `;
+function checkpointParts(data: Parameters<typeof exactLookup>[0], withdrawn: Set<string>) {
+  const root = conversationCheckpoint(data, withdrawn);
+  const parts = new Map<number, NonNullable<typeof root>>();
+  if (root) {
+    parts.set(1, root);
+  }
+  for (const note of eligible(data, withdrawn, false)) {
+    if (!note.title.startsWith(partPrefix)) {
+      continue;
+    }
+    const n = Number(note.title.slice(partPrefix.length));
+    if (!Number.isSafeInteger(n) || n < 2 || note.title !== partPrefix + n) {
+      continue;
+    }
+    if (parts.has(n) || note.type !== "note") {
+      throw new Error("Ambiguous conversation checkpoint part.");
+    }
+    parts.set(n, note);
+  }
+  const pages = [...parts]
+    .toSorted(([a], [b]) => b - a)
+    .map(([n, note]) => ({ n, note, lines: note.body.split("\n") }));
+  return {
+    last: pages[0],
+    locate(key: string) {
+      let match: { page: (typeof pages)[number]; cursor: ConversationCursor } | undefined;
+      for (const page of pages) {
+        const cursor = checkpointCursor(page.lines, key);
+        if (cursor && (!match || cursor.through > match.cursor.through)) {
+          match = { page, cursor };
+        }
+      }
+      return match;
+    },
+  };
+}
+
 type ConversationCursor = {
   through: number;
   listedAt?: number;
@@ -159,8 +197,7 @@ export class StorageConversations extends StorageIngestion {
       const withdrawn = this.store.withDatabase((db) =>
         withdrawnIds(db, this.retrievalBinding(access)),
       );
-      const note = conversationCheckpoint(data, withdrawn);
-      const lines = note?.body.split("\n") ?? [];
+      const parts = checkpointParts(data, withdrawn);
       const previousCursors: NonNullable<ConversationPlan["previousCursors"]> = [];
       const pending: string[] = [],
         covered: ConversationPlan["covered"] = [];
@@ -177,7 +214,7 @@ export class StorageConversations extends StorageIngestion {
         ) {
           throw new Error("A selected source belongs to another agent.");
         }
-        const cursor = checkpointCursor(lines, sessionKey);
+        const cursor = parts.locate(sessionKey)?.cursor;
         if (
           cursor &&
           (cursor.listedAt === undefined
@@ -275,7 +312,7 @@ export class StorageConversations extends StorageIngestion {
     }
     const when = new Date(input.through).toISOString();
     const attribution = input.sessionKey + " through " + when;
-    const { checkpoint, excerpts, fingerprint } = await this.run(access, async (vault) => {
+    const { parts, excerpts, fingerprint } = await this.run(access, async (vault) => {
       const data = await vault.scan();
       return this.store.withDatabase((db) => {
         const withdrawn = withdrawnIds(db, this.retrievalBinding(access));
@@ -303,7 +340,7 @@ export class StorageConversations extends StorageIngestion {
           ];
         });
         return {
-          checkpoint: conversationCheckpoint(data, withdrawn),
+          parts: checkpointParts(data, withdrawn),
           excerpts: pendingExcerpts,
           fingerprint: data.ontology?.fingerprint,
         };
@@ -312,9 +349,11 @@ export class StorageConversations extends StorageIngestion {
     if (!fingerprint) {
       throw new Error("The ontology is unavailable; nothing was learned.");
     }
+    const match = parts.locate(input.sessionKey);
+    const cursor = match?.cursor;
+    let checkpoint = (match?.page ?? parts.last)?.note;
     const previous = checkpoint?.body ?? "";
     const lines = previous.split("\n");
-    const cursor = checkpointCursor(lines, input.sessionKey);
     if (
       published &&
       (cursor?.through !== input.through ||
@@ -336,15 +375,29 @@ export class StorageConversations extends StorageIngestion {
       }
       lines[cursor.rows[0]!] = row;
     }
-    const body = cursor
+    let body = cursor
       ? lines.join("\n")
       : previous + (previous && !previous.endsWith("\n") ? "\n" : "") + row + "\n";
+    let title = checkpoint?.title ?? conversationCheckpointTitle;
+    if (body.length > 10_000 && body.length > previous.length) {
+      const last = parts.last;
+      const tail = last?.note.body.trimEnd() ?? "";
+      if (last && last.note !== checkpoint && tail.length + row.length + 2 <= 10_000) {
+        checkpoint = last.note;
+        title = checkpoint.title;
+        body = `${tail}\n${row}\n`;
+      } else {
+        checkpoint = undefined;
+        title = partPrefix + ((last?.n ?? 1) + 1);
+        body = row + "\n";
+      }
+    }
     const items: BatchInput["items"] = [
       {
         key: "checkpoint",
         kind: "page",
         input: {
-          title: conversationCheckpointTitle,
+          title,
           type: "note",
           body,
           ...(checkpoint
