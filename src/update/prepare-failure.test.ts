@@ -146,12 +146,15 @@ it("stops without touching the running version when the update folder disappears
       channel: "stable",
       node,
     });
-    expect(outcome).toMatchObject({ status: "failed", reason: "prefix-not-writable" });
-    expect(outcome).toHaveProperty("message", expect.stringContaining(prefix));
-    expect(outcome).toHaveProperty("message", expect.stringContaining("no such file or directory"));
+    expect(outcome).toMatchObject({
+      status: "failed",
+      reason: "interrupted",
+      message: `The update folder '${prefix}' disappeared. No new version was activated. Run \`openclaw update\` again.`,
+    });
     expect(await getUpdateRunAsync(run.runId)).toMatchObject({
       status: "failed",
       phase: "finished",
+      origin: { cause: "interrupted" },
     });
     expect(await fs.readdir(runningRoot)).toEqual(["package.json"]);
     expect(await fs.readFile(path.join(runningRoot, "package.json"), "utf8")).toBe(manifest);
