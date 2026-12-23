@@ -214,7 +214,7 @@ export async function runSetupInferenceTurn(params: {
         modelRun: true,
       });
     }
-    assertCurrent();
+    throwIfSetupInferenceCancelled({ signal: params.signal });
     const terminalError = extractAgentRunTerminalError(result);
     if (terminalError) {
       throw new Error(terminalError);
