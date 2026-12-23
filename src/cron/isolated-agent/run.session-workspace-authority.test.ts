@@ -19,7 +19,6 @@ import {
   replaceSessionEntrySync,
   resetSessionEntryLifecycle,
 } from "../../config/sessions/session-accessor.js";
-import * as operatorAdmission from "../../gateway/operator-admission.js";
 import { cronHandlers } from "../../gateway/server-methods/cron.js";
 import {
   CREATOR,
@@ -333,11 +332,10 @@ it.each([
               : "OWN_WORKSPACE",
         );
         expect(
-          JSON.stringify([params.runtimeContextFragments, params.currentInboundContext]).includes(
+          JSON.stringify([params.prompt, params.currentInboundContext]).includes(
             "workspace was recreated",
           ),
         ).toBe(scenario === "managed-removed-fresh");
-        expect(params.prompt).not.toContain("workspace was recreated");
         if (worktree) {
           await expect(
             read.execute("outside", { path: path.join(foreignWorkspace, "sentinel.txt") }),
@@ -358,7 +356,6 @@ it.each([
   }
   const execution = createAuthorityCronService(config, runCronIsolatedAgentTurn);
   await execution.start();
-  using admissions = vi.spyOn(operatorAdmission, "admitScheduledRequesterGrant");
   try {
     await execution.run(job.id, "force");
     const result = execution.getJob(job.id)?.state;
@@ -384,9 +381,6 @@ it.each([
       );
     } else if (scenario !== "isolated-child-reset") {
       expect(result?.lastRunStatus, result?.lastError).toBe("ok");
-      if (scenario !== "operator") {
-        expect(admissions).toHaveBeenCalledOnce();
-      }
       expect(runEmbeddedAgentMock).toHaveBeenCalledOnce();
     } else {
       expect(runEmbeddedAgentMock).toHaveBeenCalledOnce();

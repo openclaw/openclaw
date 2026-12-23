@@ -808,16 +808,7 @@ export function enqueueSessionEventForHost(
         suppressTyping: true,
         typingPolicy: "system_event",
         onQueuedFollowupAdmitted: options.scheduledAutomation
-          ? async () => {
-              await prepareCurrent("rotation-only");
-              if (deferred) {
-                await options.scheduledAutomation?.occurrence.admitRequester({
-                  agentId,
-                  operatorAuthority:
-                    options.scheduledAutomation.operatorAuthority ?? operatorAuthority,
-                });
-              }
-            }
+          ? () => prepareCurrent("rotation-only")
           : undefined,
         onReplyOperationAdmitted: (owned) => {
           operation = owned;
