@@ -300,7 +300,7 @@ export function createSessionsListTool(opts?: {
       let nextOffset: number | undefined;
       for (let pageIndex = 0; sessions.length < outputLimit; pageIndex += 1) {
         const pageSize = inventory
-          ? outputLimit - sessions.length
+          ? outputLimit
           : splitFirstPage && pageIndex < 2
             ? pageIndex === 0
               ? outputLimit

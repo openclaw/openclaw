@@ -1,7 +1,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
 import { prepareAgentRunTerminalReply } from "./agent-run-terminal-reply.js";
-import { scribeStatusLine } from "./knowledge-scribe-scope.js";
+import { conversationReadActivity, scribeStatusLine } from "./knowledge-scribe-scope.js";
 
 type ConversationWindow = {
   updatedAt: number | undefined;
@@ -28,7 +28,6 @@ export class ConversationScribeWork {
   private readonly created = new Map<string, number>();
   private readonly listed = new Map<string, number | undefined>();
   private readonly windows = new Map<string, ConversationWindow>();
-  private readonly readActivity = new WeakMap<object, number | null>();
   private published = 0;
   private learned = 0;
   private planned = false;
@@ -298,13 +297,23 @@ export class ConversationScribeWork {
         window.state = "incomplete";
         return;
       }
-      const activity = this.readActivity.get(data);
-      if (activity === null) {
+      const read = conversationReadActivity.get(data);
+      const activity = read?.activity;
+      if (
+        read &&
+        (read.scan !== this.inventoryScan ||
+          read.activity === null ||
+          (data.offset !== 0 && read.activity !== window.updatedAt))
+      ) {
         window.state = "incomplete";
         window.exhausted = true;
         return;
       }
-      if (data.offset === 0 && activity !== undefined && typeof data.sessionKey === "string") {
+      if (
+        data.offset === 0 &&
+        typeof activity === "number" &&
+        typeof data.sessionKey === "string"
+      ) {
         window.updatedAt = activity;
         if (activity === this.listed.get(data.sessionKey)) {
           this.deferred.delete(data.sessionKey);
@@ -359,7 +368,10 @@ export class ConversationScribeWork {
   historyAfter(key: string, result?: object) {
     const activity = this.listed.get(key);
     if (result && this.batch) {
-      this.readActivity.set(result, validActivity(activity) ? activity : null);
+      conversationReadActivity.set(result, {
+        scan: this.inventoryScan,
+        activity: validActivity(activity) ? activity : null,
+      });
     }
     return this.windows.get(key)?.cursor?.through;
   }

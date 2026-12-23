@@ -2,6 +2,7 @@ import { isProxy } from "node:util/types";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { copyInternalToolResultState } from "../../packages/agent-core/src/internal-hooks.js";
 import { markOwnedTranscriptPayload } from "../shared/transcript-payload-ownership.js";
+import { conversationReadActivity } from "./knowledge-scribe-scope.js";
 import { transferMcpCodeModeGuestResult } from "./mcp-content.js";
 import type { AgentToolResult } from "./runtime/index.js";
 import { toToolSearchJsonSafe } from "./tool-search-json.js";
@@ -91,6 +92,12 @@ export function snapshotToolSearchTargetTranscriptResult(
     const value = Object.hasOwn(snapshot, key) ? snapshot[key] : undefined;
     if (value && typeof value === "object") {
       markOwnedTranscriptPayload(value);
+    }
+  }
+  if (isRecord(result.details) && isRecord(target.details)) {
+    const read = conversationReadActivity.get(result.details);
+    if (read) {
+      conversationReadActivity.set(target.details, read);
     }
   }
   return transferMcpCodeModeGuestResult(result, copyInternalToolResultState(result, target));

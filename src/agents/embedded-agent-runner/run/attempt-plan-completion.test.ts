@@ -16,6 +16,7 @@ import {
   testModel,
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
 import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
+import { snapshotToolSearchTargetTranscriptResult } from "../../tool-search-transcript.js";
 import * as gatewayTool from "../../tools/in-process-gateway.js";
 import { createProgressCardTool } from "../../tools/progress-card-tool.js";
 import { clearTestEmbeddedRun as clearActiveEmbeddedRun } from "../runs.test-support.js";
@@ -506,7 +507,7 @@ it("does not checkpoint a final history page reached across a gap", () => {
   expect(work.publicationWindow(key, 1000)).toBe(1046);
 });
 
-it.each([false, true, "unstamped"])("reserves slots: %s", (emptyRefill) => {
+it.each([false, true, "unstamped", "stale"])("reserves slots: %s", (emptyRefill) => {
   const empty = "agent:main:empty";
   const readable = "agent:main:readable";
   const work = ConversationScribeWork.fromPrompt(
@@ -665,14 +666,27 @@ it.each([false, true, "unstamped"])("reserves slots: %s", (emptyRefill) => {
   if (emptyRefill) {
     expect(work.check()).toContain(`"${readable}" with offset 0`);
     if (emptyRefill === "unstamped") {
-      observe("sessions_history", unstamped);
+      work.observe(
+        "sessions_history",
+        snapshotToolSearchTargetTranscriptResult({ content: [], details: unstamped }),
+        false,
+      );
       expect(() => work.publicationWindow(readable, 4900)).toThrow("No complete read");
       return;
     }
     const page = { ...unstamped };
+    const continuation = { ...page, offset: 1, messages: [{ timestamp: 3000 }] };
+    work.historyAfter(readable, continuation);
     refresh(5500);
     work.inventory();
     work.historyAfter(readable, page);
+    if (emptyRefill === "stale") {
+      Object.assign(page, { hasMore: true, nextOffset: 1 });
+      observe("sessions_history", page);
+      observe("sessions_history", continuation);
+      expect(() => work.publicationWindow(readable, 4900)).toThrow("No complete read");
+      return;
+    }
     refresh(6000);
     observe("sessions_history", page);
     expect(work.publicationWindow(readable, 4900)).toBe(5500);

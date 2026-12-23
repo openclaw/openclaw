@@ -5,6 +5,11 @@ export const memoryImportResult = new AsyncContext<(complete: boolean, refusal?:
   Symbol.for("openclaw.memoryImportResult"),
 );
 
+export const conversationReadActivity = new WeakMap<
+  object,
+  { scan: object; activity: number | null }
+>();
+
 export const KNOWLEDGE_CONVERSATION_SCRIBE = "knowledge:scribe:conversations";
 
 export type MemoryScribeSource = "memory-md" | "lancedb" | "daily-notes";
