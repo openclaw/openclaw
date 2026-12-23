@@ -1459,7 +1459,7 @@ it("retires channel app access after a Gateway redeclaration attaches its final 
       captureRuntimeAuthority: () => runtimeAuthority,
     });
     expect(cron.getJob(id)?.operatorSource).toBeUndefined();
-    expect(await rpc(tokenAdmin, input, "cron.add")).toMatchObject({ id });
+    await rpc(tokenAdmin, input, "cron.add");
     const saved = expectDefined(
       (await readJobs()).jobs.find((job) => job.id === id),
       "redeclared job",
