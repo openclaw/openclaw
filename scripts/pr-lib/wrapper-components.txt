@@ -176,6 +176,7 @@ packages/openclaw-id-protocol/src/statements/validate.ts
 packages/openclaw-id-protocol/src/v2/generation.ts
 packages/openclaw-id-protocol/src/version.ts
 packages/plugin-package-contract/package.json
+packages/plugin-package-contract/src/capabilities.ts
 packages/plugin-package-contract/src/categories.ts
 packages/plugin-package-contract/src/index.ts
 packages/plugin-package-contract/src/recommended-prompts.ts
