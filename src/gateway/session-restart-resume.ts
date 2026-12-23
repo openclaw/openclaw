@@ -811,7 +811,13 @@ async function resumeRestartStore(
           let failed = false;
           let pendingShellCalls: number | undefined;
           let replacement: Promise<unknown> | undefined;
+          let browser = false;
           try {
+            const operatorSource = selectRestartResumeOperatorSource(entry, marker);
+            browser =
+              !childResume &&
+              operatorSource.kind === "gateway" &&
+              operatorSource.snapshot?.sourceIngress === "control-ui";
             const memoryImport = marker.memoryImport && {
               kind: marker.memoryImport.kind,
               sources: marker.memoryImport.sources.filter((source) => source !== "dreams"),
@@ -822,7 +828,6 @@ async function resumeRestartStore(
               );
             }
             const requiredQueuedStartScope = memoryImport ? "operator.write" : undefined;
-            const operatorSource = selectRestartResumeOperatorSource(entry, marker);
             authority = await prepareSessionSystemTurnAuthority({
               context,
               ...target,
@@ -922,6 +927,7 @@ async function resumeRestartStore(
                     expectedTarget: captured,
                     abortSignal: signal,
                     ...(unresolved &&
+                      !browser &&
                       !memoryImport &&
                       (originalRoute
                         ? {
@@ -934,7 +940,7 @@ async function resumeRestartStore(
                             },
                           }
                         : { deliver: false })),
-                    ...(memoryImport && {
+                    ...((memoryImport || browser) && {
                       deliver: false as const,
                       deliveryContext: { channel: INTERNAL_MESSAGE_CHANNEL, to: sessionKey },
                     }),
@@ -960,7 +966,7 @@ async function resumeRestartStore(
                   assertRecoveryCurrent();
                   requesterSignal?.throwIfAborted();
                 },
-                transcriptOnly: admissionStage !== "session-event",
+                transcriptOnly: browser || admissionStage !== "session-event",
               });
             }
             failed = true;
