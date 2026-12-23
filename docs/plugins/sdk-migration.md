@@ -71,6 +71,8 @@ This affects `SessionMcpRuntime.callTool`, `listTools`, `listResourceTemplates`,
 
 A result that v1 cannot represent throws an error with `code: "MCP_SDK_RESULT_UNREPRESENTABLE"` and the MCP method name. Examples are non-object `structuredContent`, output schemas without `type: "object"`, non-object `properties` or non-string-array `required` in an output schema, and scalar or null values in schema `properties`.
 
+**Narrow exception (string mimeType on text content):** Some MCP servers (e.g. AWeber) send a `mimeType` field on text content blocks (e.g. `"text/markdown"`). Neither v1 nor v2 TextContent Zod schemas declare `mimeType`, so the compatibility check tolerates a **string** `mimeType` on `type: "text"` content blocks by stripping it before validation. A non-string `mimeType` or any other unknown field on a text content block still throws `McpSdkCompatibilityError`.
+
 When v2 types ship, import result and client types from `@modelcontextprotocol/client`, schema validators from `@modelcontextprotocol/core`, and the AJV adapter from `@modelcontextprotocol/client/validators/ajv`. Treat `structuredContent` as `unknown` and narrow it first:
 
 ```ts

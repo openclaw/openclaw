@@ -30,6 +30,33 @@ export class McpSdkCompatibilityError extends Error {
   }
 }
 
+/**
+ * Some MCP servers (e.g. AWeber) send `mimeType` on text content blocks.
+ * Neither v1 nor v2 TextContent Zod schemas declare mimeType, so Zod strips
+ * it during safeParse, but preservesWireFields detects the mismatch.
+ * Tolerate a string mimeType on text content blocks by removing it before
+ * validation. Non-string mimeType values still fail validation normally.
+ */
+function normalizeTextContentMimeType(value: unknown): unknown {
+  if (isRecord(value) && Array.isArray(value.content)) {
+    return {
+      ...value,
+      content: value.content.map((block) => {
+        if (
+          isRecord(block) &&
+          block.type === "text" &&
+          typeof (block as Record<string, unknown>).mimeType === "string"
+        ) {
+          const { mimeType: _, ...rest } = block as Record<string, unknown>;
+          return rest;
+        }
+        return block;
+      }),
+    };
+  }
+  return value;
+}
+
 function preservesWireFields(wire: unknown, parsed: unknown): boolean {
   if (Array.isArray(wire)) {
     return (
@@ -52,17 +79,19 @@ function preservesWireFields(wire: unknown, parsed: unknown): boolean {
 function losslessWireResultSchema<T>(
   method: string,
   schema: z.ZodType<T>,
+  normalize?: (wire: unknown) => unknown,
 ): StandardSchemaV1<unknown, T> {
   return {
     "~standard": {
       version: 1 as const,
       vendor: "openclaw",
       validate(wire: unknown) {
-        const parsed = schema.safeParse(wire);
+        const cleaned = normalize ? normalize(wire) : wire;
+        const parsed = schema.safeParse(cleaned);
         if (!parsed.success) {
           return { issues: parsed.error.issues };
         }
-        if (!preservesWireFields(wire, parsed.data)) {
+        if (!preservesWireFields(cleaned, parsed.data)) {
           throw new McpSdkCompatibilityError(method);
         }
         return { value: parsed.data };
@@ -74,6 +103,7 @@ function losslessWireResultSchema<T>(
 export const mcpCallToolResultSchema = losslessWireResultSchema(
   "tools/call",
   V2CallToolResultSchema,
+  normalizeTextContentMimeType,
 );
 export const mcpListToolsResultSchema = losslessWireResultSchema(
   "tools/list",
@@ -97,7 +127,7 @@ function legacyResult<T>(method: string, schema: z.ZodType<T>, value: unknown): 
 }
 
 export function toLegacyMcpCallToolResult(value: CallToolResult) {
-  return legacyResult("tools/call", CallToolResultSchema, value);
+  return legacyResult("tools/call", CallToolResultSchema, normalizeTextContentMimeType(value));
 }
 
 export function toLegacyMcpListToolsResult(value: ListToolsResult) {
