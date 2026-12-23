@@ -134,6 +134,10 @@ export function createTalkRealtimeRelaySession(
     return relay && relaySessions.get(relay.id) === relay ? relay : undefined;
   };
   const clearPlayback = (reason?: RelayClearReason) => {
+    const relay = getActiveRelay();
+    if (relay && reason === "barge-in" && !outputOwnership.suppressingOutput) {
+      getRelayRunSpeech(relay).preserveProviderCalls();
+    }
     const turnId = playbackTurnId;
     playbackTurnId = undefined;
     const audioReason = reason === "session.continuity.reset" ? "clear" : (reason ?? "clear");
@@ -177,7 +181,7 @@ export function createTalkRealtimeRelaySession(
     initialItems: params.initialItems ?? [],
     runIdPrefix: "talk-realtime-relay-consult",
     surface: "a gateway-relay Talk session",
-    registerRun: async ({ runId, assertCurrent }) => {
+    registerRun: async ({ runId, assertCurrent, requesterFinal }) => {
       if (!getActiveRelay()) {
         throw new Error("Realtime gateway-relay session is closed");
       }
@@ -187,6 +191,9 @@ export function createTalkRealtimeRelaySession(
         sessionKey: canonicalKey,
         runId,
         assertCurrent,
+        ...(requesterFinal
+          ? { appendContinuation: (text: string) => requesterFinal.append(text, true) }
+          : {}),
       });
       if (!getActiveRelay() || !registration.isCurrent()) {
         registration.release();

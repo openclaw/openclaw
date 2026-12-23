@@ -89,23 +89,38 @@ export function submitFinalProviderToolResult(params: {
   result: unknown;
   options?: RealtimeVoiceToolResultOptions;
   onAccepted?: () => void;
+  onSubmitted?: () => void;
+  withinSpeechTurn?: true;
   silent?: boolean;
 }): void | Promise<void> {
   const epoch = params.session.toolResultEpoch;
   const providerCallId = resolveRelayProviderToolCallId(params.session, params.callId);
-  if (params.session.runSpeech?.takeRetiredProviderCall(providerCallId)) {
+  const speech = getRelayRunSpeech(params.session);
+  const speakRetiredResult = () => {
     const text = readSpeakableRealtimeVoiceToolResult(params.result);
     if (text && !params.silent && params.options?.suppressResponse !== true) {
-      params.session.runSpeech.speak(buildRelayConsultSpeechPrompt(text));
+      params.session.bridge.sendUserMessage(buildRelayConsultSpeechPrompt(text));
+    } else {
+      speech.responseDone(true);
     }
-    params.onAccepted?.();
-    return;
+  };
+  if (!params.withinSpeechTurn && speech.takeRetiredProviderCall(providerCallId)) {
+    return speech.submit(
+      () => {
+        speakRetiredResult();
+        params.onAccepted?.();
+      },
+      { isCurrent: () => !params.session.toolCalls.isAgentCompleted(params.callId) },
+    );
   }
   if (params.session.toolCalls.isProviderCompleted(providerCallId)) {
     if (
       relaySessions.get(params.session.id) === params.session &&
       params.session.toolResultEpoch === epoch
     ) {
+      if (!speech.isRetiredProviderCall(providerCallId)) {
+        params.onSubmitted?.();
+      }
       params.onAccepted?.();
     }
     return;
@@ -115,11 +130,43 @@ export function submitFinalProviderToolResult(params: {
     return pending;
   }
   const options = params.silent ? suppressedToolResultOptions(params.session) : params.options;
-  const submit = () =>
-    getRelayRunSpeech(params.session).submit(
-      () => params.session.bridge.submitToolResult(providerCallId, params.result, options),
-      { muted: params.silent, noResponse: options?.suppressResponse === true },
+  const send = () => {
+    if (params.session.toolCalls.isProviderCompleted(providerCallId)) {
+      if (!speech.isRetiredProviderCall(providerCallId)) {
+        params.onSubmitted?.();
+      }
+      return;
+    }
+    const submitted = params.session.bridge.submitToolResult(
+      providerCallId,
+      params.result,
+      options,
     );
+    if (submitted) {
+      return submitted.then(() => params.onSubmitted?.());
+    }
+    params.onSubmitted?.();
+  };
+  const submit = () =>
+    params.withinSpeechTurn
+      ? send()
+      : speech.submit(
+          () => {
+            if (speech.takeRetiredProviderCall(providerCallId)) {
+              speakRetiredResult();
+              return;
+            }
+            if (params.session.toolCalls.isProviderCompleted(providerCallId)) {
+              speech.responseDone(true);
+            }
+            return send();
+          },
+          {
+            muted: params.silent,
+            noResponse: options?.suppressResponse === true,
+            isCurrent: () => !params.session.toolCalls.isAgentCompleted(params.callId),
+          },
+        );
   const working = params.session.pendingWorkingToolResults.get(params.callId);
   const submitAfterWorking = async () => {
     if (relaySessions.get(params.session.id) !== params.session) {

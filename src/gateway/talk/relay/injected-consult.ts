@@ -1,11 +1,14 @@
 import { resolveClientVoiceRunBinding } from "../../../talk/client-voice-session.js";
-import { buildAlreadyDeliveredToolResult } from "./forced-consults.js";
+import {
+  buildAlreadyDeliveredToolResult,
+  submitForcedTalkRealtimeRelayToolResult,
+} from "./forced-consults.js";
 import {
   broadcastToolResultToOwner,
   clearRelayAgentToolCall,
   submitFinalProviderToolResult,
 } from "./provider-results.js";
-import { ensureRelayTurn, relaySessions, resolveRelayProviderToolCallId } from "./state.js";
+import { ensureRelayTurn, relaySessions } from "./state.js";
 
 export async function settleInjectedRelayConsult(
   runId: string,
@@ -14,15 +17,19 @@ export async function settleInjectedRelayConsult(
   const source = resolveClientVoiceRunBinding(runId);
   const target = resolveClientVoiceRunBinding(targetRunId);
   if (
-    !target ||
-    (source &&
-      (source.voiceSessionId !== target.voiceSessionId ||
-        source.agentId !== target.agentId ||
-        source.sessionKey !== target.sessionKey))
+    source &&
+    target &&
+    (source.voiceSessionId !== target.voiceSessionId ||
+      source.agentId !== target.agentId ||
+      source.sessionKey !== target.sessionKey)
   ) {
     return;
   }
-  const session = relaySessions.get(target.voiceSessionId);
+  const binding = target ?? source;
+  if (!binding) {
+    return;
+  }
+  const session = relaySessions.get(binding.voiceSessionId);
   if (!session?.runSpeech?.owns(targetRunId)) {
     return;
   }
@@ -34,24 +41,23 @@ export async function settleInjectedRelayConsult(
   }
   const [callId, registration] = slot;
   const forced = session.harness.forcedConsults.handles().find((handle) => handle.id === callId);
-  const providerCalls = forced
-    ? session.harness.forcedConsults.nativeCallIds(forced)
-    : [resolveRelayProviderToolCallId(session, callId)];
+  const result = buildAlreadyDeliveredToolResult();
+  if (forced) {
+    await submitForcedTalkRealtimeRelayToolResult(session, forced, {
+      result,
+      options: { suppressResponse: true },
+    });
+    return;
+  }
   const epoch = session.toolResultEpoch;
   const turnId = ensureRelayTurn(session);
-  const result = buildAlreadyDeliveredToolResult();
-  for (const providerCallId of providerCalls) {
-    await submitFinalProviderToolResult({ session, callId: providerCallId, result, silent: true });
-  }
+  await submitFinalProviderToolResult({ session, callId, result, silent: true });
   if (
     relaySessions.get(session.id) !== session ||
     session.toolResultEpoch !== epoch ||
     !registration.isCurrent("completion")
   ) {
     return;
-  }
-  if (forced) {
-    session.harness.forcedConsults.markDelivered(forced);
   }
   if (!session.toolCalls.markAgentCompleted([callId])) {
     return;
@@ -61,7 +67,6 @@ export async function settleInjectedRelayConsult(
     turnId,
     result,
     final: true,
-    forced: Boolean(forced),
   });
   clearRelayAgentToolCall(session, callId);
 }

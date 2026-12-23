@@ -619,6 +619,14 @@ export async function finalizeAcceptedChatSendMessageInjection(params: {
         ? finalizedCtx.Timestamp
         : undefined,
   });
+  if (
+    finalization.status === "accepted" &&
+    !finalization.aborted &&
+    params.target.runId &&
+    !context.chatRunState.hasAbortMarker(clientRunId)
+  ) {
+    await settleSteeredTalkConsult(clientRunId, params.target.runId);
+  }
   emitInboundMessageAuditTerminal({
     cfg,
     counts: { tool: 0, block: 0, final: 0 },
@@ -640,9 +648,6 @@ export async function finalizeAcceptedChatSendMessageInjection(params: {
     context.logGateway.warn(`failed to touch session after accepted steering: ${String(error)}`);
   });
   if (!context.chatRunState.hasAbortMarker(clientRunId)) {
-    if (finalization.status === "accepted" && !finalization.aborted && params.target.runId) {
-      await settleSteeredTalkConsult(clientRunId, params.target.runId);
-    }
     setGatewayDedupeEntry({
       dedupe: context.dedupe,
       key: `chat:${clientRunId}`,

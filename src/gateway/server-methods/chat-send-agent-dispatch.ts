@@ -653,6 +653,14 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
       ).catch(dispatchErrorLifecycle.captureUnstartedFailure),
     )
     .then(async (dispatchResult) => {
+      if (
+        !acceptedMessageInjection &&
+        !queuedFollowup.isEnqueued() &&
+        !queuedFollowup.isTerminal() &&
+        injectionDisposition.runState.injectedRunId
+      ) {
+        await settleSteeredTalkConsult(clientRunId, injectionDisposition.runState.injectedRunId);
+      }
       diagnostics.finish(dispatchDisposition);
       if (dispatchResult.deferredToActiveRun === "followup" && queuedFollowup.isEnqueued()) {
         const notices = replyDispatch.deliveredReplies
@@ -670,9 +678,6 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
       }
       if (acceptedMessageInjection || queuedFollowup.isEnqueued() || queuedFollowup.isTerminal()) {
         return;
-      }
-      if (injectionDisposition.runState.injectedRunId) {
-        await settleSteeredTalkConsult(clientRunId, injectionDisposition.runState.injectedRunId);
       }
       emitServerTiming("dispatch-completed", undefined, dispatchStartedAtMs);
       const postDispatchStartedAtMs = performance.now();

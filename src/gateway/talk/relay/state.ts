@@ -273,6 +273,7 @@ export type RelayAgentRunRegistration = {
   release: () => void;
   abortIfCurrent: () => void;
   prepareTranscript: PrepareAssistantTranscriptMessage;
+  appendContinuation?: (text: string) => boolean;
 };
 
 export type RelaySession = {

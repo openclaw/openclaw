@@ -1745,6 +1745,23 @@ describe("talk realtime gateway relay", () => {
     expect(fixture.sendUserMessage).not.toHaveBeenCalled();
   });
 
+  it("keeps accepted work when the provider interrupts and cancels its native call", async () => {
+    const sendUserMessage = vi.fn();
+    const fixture = await createRunRelay({ sendUserMessage });
+    const request = fixture.captured.request;
+    providerEvent(request, "response.created", { responseId: "native-response" });
+    consultCall(request, "native-item", "call-1", "Keep working");
+    request?.onAudio(Buffer.from([0, 1]));
+    request?.onClearAudio("barge-in");
+    providerEvent(request, "tool.call.cancelled", { itemId: "call-1" });
+    expect(fixture.abortController.signal.aborted).toBe(false);
+    request?.onResponseDone?.({ status: "cancelled", responseId: "native-response" });
+    await fixture.submit({ result: "The original task is complete." });
+    expect(sendUserMessage).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("The original task is complete."),
+    );
+  });
+
   it("speaks forced finals after native cancellation", async () => {
     const fixture = await createForcedConsultFixture(["native-original"]);
     const interruption = fixture.cancel("barge-in");
@@ -2215,7 +2232,7 @@ describe("talk realtime gateway relay", () => {
       "fixture has a current Talk-owned source",
     ).toBe("run-1");
     let accumulatedText = "";
-    const segment = (itemId: string, progressText: string) => {
+    const segment = (itemId: string, progressText: string, startsTool = true) => {
       const delta = (accumulatedText ? "\n\n" : "") + progressText;
       accumulatedText += delta;
       emitAgentEvent({
@@ -2223,11 +2240,13 @@ describe("talk realtime gateway relay", () => {
         stream: "assistant",
         data: { itemId: "assistant-1", text: accumulatedText, delta },
       });
-      emitAgentEvent({
-        runId: "run-1",
-        stream: "item",
-        data: { kind: "tool", phase: "start", itemId },
-      });
+      if (startsTool) {
+        emitAgentEvent({
+          runId: "run-1",
+          stream: "item",
+          data: { kind: "tool", phase: "start", itemId },
+        });
+      }
     };
     providerEvent(request, "response.created", { responseId: "checking-response" });
     consultCall(request, "checking-item", "call-1", "Start a longer task");
@@ -2235,8 +2254,23 @@ describe("talk realtime gateway relay", () => {
     expect(sendUserMessage).not.toHaveBeenCalled();
     request?.onTranscript?.("user", "What is the requested number?", true);
     expect(relay.runSpeech?.active, "spoken input activates only the owned run").toBe(true);
-    segment("filler", "Checking the number");
-    segment("answer", "forty-two");
+    segment("filler", "Checking the number", false);
+    emitAgentEvent({
+      runId: "run-1",
+      stream: "item",
+      data: {
+        kind: "preamble",
+        phase: "end",
+        itemId: "distinct-commentary",
+        progressText: "Checking the number",
+      },
+    });
+    segment("answer", "forty-two", false);
+    emitAgentEvent({
+      runId: "run-1",
+      stream: "item",
+      data: { kind: "preamble", phase: "end", itemId: "assistant-1", progressText: "forty-two" },
+    });
     await nextEventLoopTurn();
     expect(sendUserMessage).not.toHaveBeenCalled();
     const finishResponse = (responseId: string, started = false) => {
@@ -2268,8 +2302,19 @@ describe("talk realtime gateway relay", () => {
     await nextEventLoopTurn();
     expect(sendUserMessage.mock.calls.map(([text]) => text)).toEqual([
       expect.stringContaining("Checking the number"),
+      expect.stringContaining("Checking the number"),
+    ]);
+    finishResponse("commentary-response");
+    acknowledgePlayback();
+    await nextEventLoopTurn();
+    expect(sendUserMessage.mock.calls.map(([text]) => text)).toEqual([
+      expect.stringContaining("Checking the number"),
+      expect.stringContaining("Checking the number"),
       expect.stringContaining("forty-two"),
     ]);
+    expect(
+      sendUserMessage.mock.calls.some(([text]) => text.includes("An untouched progress note")),
+    ).toBe(false);
     providerEvent(request, "response.created", { responseId: "answer-response" });
     request?.onAudio(Buffer.from("answer audio"));
     const interrupted = fixture.cancel("barge-in");

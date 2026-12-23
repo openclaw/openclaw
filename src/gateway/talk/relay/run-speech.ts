@@ -22,7 +22,7 @@ type SpeechResponse = {
 type SpokenRun = {
   registration: RelayAgentRunRegistration;
   signal: AbortSignal;
-  callId: string;
+  callId?: string;
   unsubscribe: () => void;
   completed: boolean;
 };
@@ -59,7 +59,7 @@ export class RelayRunSpeech {
     return (
       this.interrupting ||
       !this.queue.isIdle ||
-      [...this.runs.values()].some((run) => !run.completed)
+      [...this.runs.values()].some((run) => run.callId !== undefined && !run.completed)
     );
   }
 
@@ -80,10 +80,11 @@ export class RelayRunSpeech {
     const slot = [...session.activeAgentToolCalls].find(
       ([, registration]) => registration.run.runId === target.runId && registration.isCurrent(),
     );
-    if (!slot) {
+    const registration = slot?.[1] ?? session.activeAgentRuns.get(target.runId)?.standalone;
+    if (!registration?.isCurrent() || (!slot && !registration.appendContinuation)) {
       return;
     }
-    const [callId, registration] = slot;
+    const callId = slot?.[0];
     const run: SpokenRun = {
       registration,
       signal: target.signal,
@@ -91,14 +92,17 @@ export class RelayRunSpeech {
       completed: false,
       unsubscribe: () => {},
     };
-    let sequence = 0;
     let cursor: { itemId?: string; text: string; start: number } | undefined;
     const speakSegment = (text: string) => {
       const speakable = readSpeakableRealtimeVoiceToolResult(
         { result: sanitizeUserFacingText(text, { streaming: true }) },
         { maxChars: 1_800 },
       );
-      if (speakable) {
+      if (speakable && registration.appendContinuation) {
+        if (!registration.appendContinuation(speakable)) {
+          this.fail();
+        }
+      } else if (speakable) {
         this.speak(
           "OpenClaw has an update. Speak it naturally and concisely, then wait for further results.\n\n" +
             speakable,
@@ -117,7 +121,6 @@ export class RelayRunSpeech {
     };
     run.unsubscribe = onAgentEventForRun(target.runId, (event) => {
       if (
-        event.seq <= sequence ||
         run.completed ||
         !registration.isCurrent() ||
         !target.isCurrent() ||
@@ -125,7 +128,6 @@ export class RelayRunSpeech {
       ) {
         return;
       }
-      sequence = event.seq;
       const data = event.data;
       if (event.stream === "assistant") {
         if (typeof data.completedText === "string" && data.completedText.trim()) {
@@ -152,9 +154,14 @@ export class RelayRunSpeech {
             : 0;
         cursor = { itemId, text, start };
       } else if (event.stream === "item" && data.kind === "preamble" && data.phase === "end") {
-        if (cursor?.text.slice(cursor.start).trim()) {
+        const sameItem = typeof data.itemId === "string" && cursor?.itemId === data.itemId;
+        const alreadySpoken =
+          sameItem && cursor && cursor.text.length > 0 && cursor.start === cursor.text.length;
+        if (!sameItem) {
           flush();
-        } else if (typeof data.progressText === "string") {
+        }
+        cursor = undefined;
+        if (!alreadySpoken && typeof data.progressText === "string") {
           speakSegment(data.progressText);
         }
       } else if (
@@ -165,6 +172,9 @@ export class RelayRunSpeech {
       }
     });
     this.runs.set(target.runId, run);
+    if (registration.appendContinuation) {
+      return;
+    }
     if (this.response) {
       this.response.timer ??= setTimeout(() => this.fail(), 120_000).unref();
     } else {
@@ -181,7 +191,14 @@ export class RelayRunSpeech {
   }
 
   releaseRun(run: RelayAgentRun): void {
-    this.runs.get(run.runId)?.unsubscribe();
+    const speech = this.runs.get(run.runId);
+    if (speech) {
+      speech.unsubscribe();
+      speech.unsubscribe = () => {};
+      if (speech.callId === undefined) {
+        this.runs.delete(run.runId);
+      }
+    }
   }
 
   finishCall(callId: string): void {
@@ -210,6 +227,9 @@ export class RelayRunSpeech {
       isCurrent?: () => boolean;
     } = {},
   ): void | Promise<void> {
+    if (options.isCurrent?.() === false) {
+      return;
+    }
     if (!this.active) {
       if (!options.noResponse) {
         this.completeResponse();
@@ -284,6 +304,10 @@ export class RelayRunSpeech {
   interrupt(): void {
     this.interrupting = true;
     this.response ??= this.reserveResponse(false);
+    this.preserveProviderCalls();
+  }
+
+  preserveProviderCalls(): void {
     for (const callId of this.session.providerToolCallIds.values()) {
       if (!this.session.toolCalls.isProviderCompleted(callId)) {
         this.interruptedProviderCalls.add(callId);
@@ -297,6 +321,10 @@ export class RelayRunSpeech {
     }
     this.retiredProviderCalls.add(callId);
     return true;
+  }
+
+  isRetiredProviderCall(callId: string): boolean {
+    return this.retiredProviderCalls.has(callId);
   }
 
   takeRetiredProviderCall(callId: string): boolean {
