@@ -1,3 +1,4 @@
+import { captureDefaultedModelInputs } from "../config/model-provider-rows.js";
 import {
   getConfigResolutionFacts,
   serializeConfigResolutionFacts,
@@ -312,6 +313,7 @@ export function createPreparedModelCatalogWorkerInput(params: {
     ),
     input,
     sourceConfigForSecrets,
+    defaultedModelInputs: captureDefaultedModelInputs(source.config.models?.providers),
     configResolutionFacts,
     sourceConfigResolutionFacts,
     authStore: cloneAuthProfileStore(params.agentFacts.authStore),

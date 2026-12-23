@@ -122,6 +122,11 @@ export function renderSidebarSessionGroupMenuForMenus(
     attributes: { title: actionDisabledReasons()[action] },
     content: <span class="session-menu__text">{label}</span>,
   });
+  const separator: MenuEntry = {
+    kind: "content",
+    id: "separator",
+    content: <div class="session-menu__separator" role="separator" />,
+  };
   const items = createMemo<MenuEntry[]>(() => [
     renderAction(
       "group-defaults",
@@ -132,11 +137,7 @@ export function renderSidebarSessionGroupMenuForMenus(
     ),
     renderAction("rename-group", t("sessionsView.renameGroupMenu"), <Icon name="edit" />),
     renderAction("new-group", t("sessionsView.newGroup"), <Icon name="folder" />),
-    {
-      kind: "content",
-      id: "separator",
-      content: <div class="session-menu__separator" role="separator" />,
-    },
+    separator,
     renderAction(
       "archive-group",
       t("sessionsView.archiveGroupMenu"),

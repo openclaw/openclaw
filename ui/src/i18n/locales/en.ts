@@ -1228,7 +1228,7 @@ const startupEnglish = {
       stillRequired: {},
       unavailable: {},
     },
-    connecting: "Connecting…",
+    connecting: "Connecting",
     starting: "Starting…",
     restoring: "Restoring…",
     "reload-required": "Refresh required",
