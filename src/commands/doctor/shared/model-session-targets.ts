@@ -24,7 +24,7 @@ export function resolveDoctorModelSessionTargets(cfg: OpenClawConfig, env: NodeJ
     LEGACY_IMPLICIT_AGENT_ID,
     ...listConfiguredSessionStoreAgentIds(cfg),
   ]);
-  const targets: SessionStoreTarget[] = [];
+  const targets: Array<SessionStoreTarget & { formerDirectory?: true }> = [];
   for (const target of resolveAllAgentSessionStoreTargetsSync(cfg, { env })) {
     if (retained(target.storePath, target.agentId)) {
       continue;
@@ -40,7 +40,7 @@ export function resolveDoctorModelSessionTargets(cfg: OpenClawConfig, env: NodeJ
       targets.push(target);
     } else if (!retained(native.path, agentId)) {
       // Only the SQLite file belongs to this registration, not a sibling legacy JSON store.
-      targets.push({ agentId, storePath: native.path });
+      targets.push({ agentId, formerDirectory: true, storePath: native.path });
     }
   }
   return targets;

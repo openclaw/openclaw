@@ -11,6 +11,7 @@ import {
   resolveNativeSharedAuthStorePath as resolveSharedAuthStorePath,
 } from "../agents/auth-profiles/path-resolve.native.js";
 import { resolveAuthProfileDatabasePath } from "../agents/auth-profiles/sqlite.js";
+import { createFormerDirectoryOwnerResolver } from "../config/sessions/former-directory-owner.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { safeStatSync } from "../infra/path-guards.js";
@@ -50,6 +51,11 @@ export function listOrphanAgentDirs(
   stateDir: string,
   onUnavailable?: (pathname: string, error: unknown) => void,
 ): OrphanAgentDir[] {
+  const resolveFormerDirectoryOwner = createFormerDirectoryOwnerResolver(
+    process.env,
+    cfg,
+    undefined,
+  );
   const configuredIds = new Set(listAgentIds(cfg));
   const sharedAuthOwnership = resolveSharedAuthStoreOwnership();
   const sharedAuthDbPath = resolveSharedAuthStorePath();
@@ -81,7 +87,23 @@ export function listOrphanAgentDirs(
         ) {
           return [];
         }
-        return [{ dirName, agentId }];
+        let ownerAgentId: string | undefined;
+        try {
+          ownerAgentId = resolveFormerDirectoryOwner(
+            { agentId, storePath: path.join(agentsRoot, dirName, "sessions", "sessions.json") },
+            path.join(nestedAgentDir, "openclaw-agent.sqlite"),
+          );
+        } catch (error) {
+          onUnavailable?.(nestedAgentDir, error);
+          return [];
+        }
+        return [
+          {
+            dirName,
+            agentId,
+            ...(ownerAgentId && configuredIds.has(ownerAgentId) ? { ownerAgentId } : {}),
+          },
+        ];
       })
       .toSorted(
         (left, right) =>

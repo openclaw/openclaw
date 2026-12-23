@@ -1,6 +1,10 @@
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import {
+  readClaim,
+  seedClaim,
+} from "../../../config/sessions/legacy-main-session-migration.test-support.js";
+import {
   loadSessionEntry,
   replaceSessionEntry,
 } from "../../../config/sessions/session-accessor.js";
@@ -413,6 +417,41 @@ it("prepares a saved alias in the same historical database that Doctor scanned",
   expect(await readOverride()).toBe("defensive");
   await prepareExplicitModelReplacement({ cfg, env: state.env, choices: [choice] });
   expect(await readOverride()).toBe(from);
+});
+
+it("repairs current sessions when a former directory holds an unprefixed key", async () => {
+  const current = {
+    storePath: path.join(state.sessionsDir(), "sessions.json"),
+    sessionKey: "agent:main:current",
+    env: state.env,
+  };
+  const stale = { updatedAt: 1, modelOverride: from, authProfileOverride: "openai:work" };
+  await replaceSessionEntry(current, { ...stale, sessionId: "current" });
+  const databasePath = path.join(state.agentDir("former"), "openclaw-agent.sqlite");
+  const claim = (key: string) => ({ databaseAgentId: "main", databasePath, key });
+  const retained = claim("agent:main:retained");
+  const unprefixed = claim("legacy-main-conflict-1");
+  seedClaim({ ...retained, entry: { ...stale, sessionId: "retained" } });
+  seedClaim({ ...unprefixed, entry: { sessionId: "bare", updatedAt: 1 } });
+  const before = [readClaim(retained), readClaim(unprefixed)];
+  await closeOpenClawAgentDatabasesAsync(state.root);
+
+  const repaired = repairStaleAgentModelRefs(cfg, { env: state.env, modelReplacements: [choice] });
+  await state.writeConfig(repaired.config);
+  await expect(
+    maybeRepairCodexSessionRoutes({
+      cfg: repaired.config,
+      env: state.env,
+      modelReplacements: [choice],
+      shouldRepair: true,
+    }),
+  ).resolves.toMatchObject({
+    scannedStores: 1,
+    warnings: [expect.stringContaining(databasePath)],
+  });
+
+  expect(loadSessionEntry(current)?.modelOverride).toBe("gpt-specific-fixture");
+  expect([readClaim(retained), readClaim(unprefixed)]).toEqual(before);
 });
 
 it("refuses to retarget config aliases while a locked saved alias cannot be prepared", async () => {

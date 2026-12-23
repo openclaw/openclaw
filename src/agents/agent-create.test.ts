@@ -341,6 +341,26 @@ describe("createAgent", () => {
     expect(mocks.transformConfigFileWithRetry).not.toHaveBeenCalled();
   });
 
+  it("does not send a former agent directory back to Doctor", async () => {
+    mocks.config = roster({ robby: { id: "robby" } });
+    mocks.migrateLegacyMainSessionKeys.mockResolvedValueOnce(
+      migration({
+        armed: true,
+        complete: false,
+        ledgerComplete: false,
+        outcomes: [{ kind: "former-directory-store", paths: ["/tmp/former.sqlite"] }],
+      }),
+    );
+
+    const result = await createAgent({ name: "main", workspace: "/tmp/work" });
+    expect(result).toMatchObject({
+      reason: "legacy-session-migration-required",
+      message: expect.stringContaining("/tmp/former.sqlite"),
+    });
+    expect(result).toMatchObject({ message: expect.stringContaining("different agent name") });
+    expect(result).not.toMatchObject({ message: expect.stringContaining("doctor --fix") });
+  });
+
   it("rejects main while its agent database still owns shared auth", async () => {
     mocks.config = roster({ robby: { id: "robby" } });
     mocks.prepareSharedAuthStoreOwnership.mockResolvedValueOnce({ location: "legacy-main" });

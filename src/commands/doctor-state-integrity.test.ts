@@ -16,6 +16,10 @@ import * as boundaryPath from "../infra/boundary-path.js";
 import { recordDeferredPluginMigrations } from "../infra/deferred-plugin-migrations.js";
 import { readDeferredPluginSessionImport } from "../infra/deferred-plugin-session-sources.js";
 import { writeConfigMachineState } from "../state/config-machine-state-write.js";
+import {
+  closeOpenClawAgentDatabasesForTest,
+  openOpenClawAgentDatabase,
+} from "../state/openclaw-agent-db.js";
 import { captureEnv, deleteTestEnvValue, setTestEnvValue } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
@@ -288,6 +292,23 @@ describe("doctor state integrity", () => {
       expect(text).not.toContain(roster === "list" ? "agents.entries" : "agents.list");
     },
   );
+
+  it("asks to keep a former directory that holds a configured agent's sessions", async () => {
+    createAgentDir("former");
+    createAgentDir("legacy");
+    openOpenClawAgentDatabase({
+      agentId: "ops",
+      env: process.env,
+      path: path.join(stateDir, "agents", "former", "agent", "openclaw-agent.sqlite"),
+    });
+    closeOpenClawAgentDatabasesForTest();
+    const text = await runStateIntegrityText({ agents: { entries: { ops: {} } } });
+    expect(text).toMatch(/Keep .*former: it holds sessions of agent ops/u);
+    expect(text).toContain("Found 1 agent directory on disk");
+    expect(text).toContain("Examples: legacy");
+    expect(text).toContain("openclaw agents delete legacy");
+    expect(text).not.toContain("agents delete former");
+  });
 
   it.each([
     { code: "EACCES", shouldWarn: true },

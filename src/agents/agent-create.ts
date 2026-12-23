@@ -215,9 +215,16 @@ async function evaluateMainCreationGate(
   const blocked = migration.armed ? !migration.ledgerComplete : !provenClean;
   if (blocked) {
     const details = migration.outcomes.map(describeLegacySessionOutcome).join("; ");
+    const onlyFormerDirectories =
+      migration.outcomes.length > 0 &&
+      migration.outcomes.every((outcome) => outcome.kind === "former-directory-store");
     return createError(
       "legacy-session-migration-required",
-      `Cannot create agent "main": ${details}. Run openclaw doctor --fix, then retry.`,
+      `Cannot create agent "main": ${details}. ${
+        onlyFormerDirectories
+          ? "Doctor keeps these sessions in place, so use a different agent name."
+          : "Run openclaw doctor --fix, then retry."
+      }`,
       agentId,
     );
   }

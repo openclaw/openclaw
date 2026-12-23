@@ -20,6 +20,7 @@ import {
   scanDoctorSessionEntriesStrict,
   scanDoctorSessionEntriesTolerant,
 } from "../../../config/sessions/session-accessor.js";
+import { SessionCanonicalKeyMigrationRequiredError } from "../../../config/sessions/session-canonical-key-error.js";
 import { prepareSqliteTargetFromSessionStorePath } from "../../../config/sessions/session-sqlite-target.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
@@ -658,9 +659,23 @@ export async function maybeRepairCodexSessionRoutes(params: {
         staleSqliteSessionKeys.push(sessionKey);
       }
     };
-    const sqliteEntryCount = shouldRepair
-      ? scanDoctorSessionEntriesStrict(sessionScope, scanEntry)
-      : scanDoctorSessionEntriesTolerant(sessionScope, scanEntry);
+    let sqliteEntryCount: number;
+    try {
+      sqliteEntryCount = shouldRepair
+        ? scanDoctorSessionEntriesStrict(sessionScope, scanEntry)
+        : scanDoctorSessionEntriesTolerant(sessionScope, scanEntry);
+    } catch (error) {
+      if (
+        !target.formerDirectory ||
+        !(error instanceof SessionCanonicalKeyMigrationRequiredError)
+      ) {
+        throw error;
+      }
+      warnings.push(
+        `- Left model routes unchanged in ${target.storePath}, a database under a former agent directory with outdated session keys.`,
+      );
+      return [];
+    }
     const hasLegacyStore =
       !target.storePath.endsWith(".sqlite") &&
       fs.existsSync(target.storePath) &&
