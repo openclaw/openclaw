@@ -42,6 +42,10 @@ import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { registerChatAbortController } from "./chat-abort.js";
 import {
+  assertAdoptedChatSendSessionSettings,
+  SESSION_SETTINGS_CHANGED_MESSAGE,
+} from "./server-methods/chat-send-session-settings.js";
+import {
   assertChatSendWorkAdmissionCurrent,
   createChatSendPendingInputAdmission,
   createChatSendWorkAdmission,
@@ -691,13 +695,24 @@ it.each(["role", "agent", "sandbox", "unprepared-role"] as const)(
 );
 
 it.each([
-  { creator: "sender", incarnation: "created", refusal: undefined },
-  { creator: "another profile", incarnation: "created", refusal: "session changed" },
-  { creator: "sharing", incarnation: "created", refusal: "session changed" },
-  { creator: "sender", incarnation: "replaced", refusal: "session changed" },
+  { creator: "sender", incarnation: "created", restricted: false, refusal: undefined },
+  {
+    creator: "another profile",
+    incarnation: "created",
+    restricted: false,
+    refusal: "session changed",
+  },
+  { creator: "sharing", incarnation: "created", restricted: false, refusal: "session changed" },
+  { creator: "sender", incarnation: "replaced", restricted: false, refusal: "session changed" },
+  {
+    creator: "sender",
+    incarnation: "created",
+    restricted: true,
+    refusal: SESSION_SETTINGS_CHANGED_MESSAGE,
+  },
 ] as const)(
-  "chat.send admitted for an absent session with write access to others adopts a $creator creation ($incarnation)",
-  ({ creator, incarnation, refusal }) =>
+  "chat.send admitted for an absent session with write access to others adopts a $creator creation ($incarnation, restricted=$restricted)",
+  ({ creator, incarnation, restricted, refusal }) =>
     withOpenClawTestState({ scenario: "minimal" }, async () => {
       const cfg = rolePolicyConfig();
       const client = roleClient("write", "concurrent-sender");
@@ -710,6 +725,7 @@ it.each([
         sessionId: "concurrent",
         updatedAt: 1,
         visibility: "shared",
+        ...(restricted ? { permissionMode: "workspace" as const } : {}),
         createdActor: createdActor(creator === "another profile" ? otherId : senderId),
       });
       if (creator === "sharing") {
@@ -721,6 +737,13 @@ it.each([
         ...session,
         sessionId: incarnation === "replaced" ? "earlier-session" : created.sessionId,
         lifecycleRevision: created.lifecycleRevision,
+        assertAdoptedEntry: (entry) =>
+          assertAdoptedChatSendSessionSettings({
+            admitted: Object.freeze({ permissionMode: undefined, toolOverrides: undefined }),
+            entry,
+            expectedPermissionMode: undefined,
+            expectedToolOverrides: undefined,
+          }),
       });
       if (refusal) {
         await expect(adoption).rejects.toThrow(refusal);

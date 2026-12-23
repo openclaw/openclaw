@@ -13,7 +13,7 @@ export type AdmittedChatSendSessionSettings =
 
 export function captureAdmittedChatSendSessionSettings(params: {
   commit: boolean;
-  entry: SessionEntry | undefined;
+  entry: Pick<SessionEntry, "permissionMode" | "toolOverrides"> | undefined;
   expectedPermissionMode: NormalizedChatSendRequest["p"]["expectedPermissionMode"];
   expectedToolOverrides: NormalizedChatSendRequest["p"]["expectedToolOverrides"];
 }): AdmittedChatSendSessionSettings {
@@ -37,7 +37,7 @@ export function captureAdmittedChatSendSessionSettings(params: {
 
 export function assertAdoptedChatSendSessionSettings(params: {
   admitted: AdmittedChatSendSessionSettings;
-  entry: SessionEntry;
+  entry: Pick<SessionEntry, "permissionMode" | "toolOverrides">;
   expectedPermissionMode: NormalizedChatSendRequest["p"]["expectedPermissionMode"];
   expectedToolOverrides: NormalizedChatSendRequest["p"]["expectedToolOverrides"];
 }): void {

@@ -422,7 +422,9 @@ export function resolveSessionMutationAuthorization(
     supplied?: typeof committingFacts,
     currentTalkTarget?: PreparedTalkSessionTarget,
     bindSessionIdentity = true,
-    adoptCreatedTarget?: { sessionId: string; lifecycleRevision?: string },
+    adoptCreatedTarget?: Parameters<
+      NonNullable<SessionMutationAuthorization["adoptCreatedChatTarget"]>
+    >[0],
   ): void => {
     const prepared = committingFacts ?? supplied;
     if (!prepared && !consuming.sharing && params.preparedTargets) {
@@ -514,6 +516,7 @@ export function resolveSessionMutationAuthorization(
       ) {
         throw targetChanged(targetRef.sessionKey);
       }
+      adoptCreatedTarget.assertAdoptedEntry(current.entry);
       const adopted: AuthorizedSessionMutationTarget = {
         ...expected,
         resolved: {
@@ -829,10 +832,11 @@ export function resolveSessionMutationAuthorization(
     },
     ...(chatTarget
       ? {
-          adoptCreatedChatTarget: (adoptedIdentity: {
-            sessionId: string;
-            lifecycleRevision?: string;
-          }) => {
+          adoptCreatedChatTarget: (
+            adoptedIdentity: Parameters<
+              NonNullable<SessionMutationAuthorization["adoptCreatedChatTarget"]>
+            >[0],
+          ) => {
             const currentCfg = params.context.getRuntimeConfig();
             withSelectedStorage(() =>
               assertTargetCurrent(

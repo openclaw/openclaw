@@ -79,7 +79,9 @@ export function createChatSendSessionInitialization(params: {
   sessionKey: string;
   agentId: string;
   needsCreationBinding: boolean;
-  assertAdoptedSessionSettings: (entry: SessionEntry) => void;
+  assertAdoptedSessionSettings: (
+    entry: Pick<SessionEntry, "permissionMode" | "toolOverrides">,
+  ) => void;
   authorization: GatewayRequestHandlerOptions["sessionMutationAuthorization"];
   getSessionInitializationOptions: () => Pick<
     InternalGetReplyOptions,
@@ -116,14 +118,13 @@ export function createChatSendSessionInitialization(params: {
           },
           ...(authorization.adoptConcurrentSessionCreation
             ? {
-                adoptConcurrentSessionCreation: async (entry: SessionEntry) => {
-                  params.assertAdoptedSessionSettings(entry);
+                adoptConcurrentSessionCreation: async (entry: SessionEntry) =>
                   await authorization.adoptConcurrentSessionCreation!({
                     ...target,
                     sessionId: entry.sessionId,
                     lifecycleRevision: entry.lifecycleRevision,
-                  });
-                },
+                    assertAdoptedEntry: params.assertAdoptedSessionSettings,
+                  }),
               }
             : {}),
         }
