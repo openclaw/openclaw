@@ -3,10 +3,12 @@
 //
 //   pnpm build:runtime   # in both checkouts
 //   node --import ./scripts/tsx.mjs scripts/perf/models-list-responsiveness-measure.mjs \
-//     --baseline <checkout> --candidate <checkout> [--runs 6] [--warm 5] [--auth none] [--new-connections]
+//     --baseline <checkout> --candidate <checkout> [--runs 6] [--warm 5] [--auth none]
+//     [--new-connections] [--view provider-config] [--no-control-ui] [--lean]
 //
 // --new-connections opens a connection for every /healthz probe instead of reusing them.
 // --replace swaps one model in the config five times while lists are read, instead of timing them.
+// --no-control-ui and --lean make the Gateway put off its full catalog refresh until the first list.
 // NODE_OPTIONS reaches the Gateway. To profile it, set NODE_OPTIONS="--cpu-prof
 // --cpu-prof-dir=<absolute dir>"; profile names contain the Gateway pid that each result prints.
 //
@@ -14,7 +16,8 @@
 // health RPC latency is at most 80% of baseline, at least 50 ms lower, and lower in 5 of 6 pairs.
 // Both builds return the same list, no probe fails, and list duration, CPU and RSS stay
 // less than 20% worse. With --replace, each reply is the complete old or new list or a retryable
-// error, no old list follows a new one, and a refresh that spans the switch is seen every round.
+// error, no old list follows a new one, and every round has a refresh that was sent before the
+// Gateway announced the switch and answered after it.
 import assert from "node:assert/strict";
 import { fork, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -34,12 +37,10 @@ import { createGatewayWsClient } from "../lib/gateway-ws-client.ts";
 const MODELS = 1000;
 const TOKEN = "synthetic-not-a-secret";
 const SLOT_MS = 3000;
-const LIST = { view: "configured" };
-const REFRESH = { ...LIST, refresh: true };
 const VERSIONS = ["baseline", "candidate"];
 const now = () => Number(process.hrtime.bigint()) / 1e6; // Monotonic across both processes.
 
-function config(port, authMode) {
+function config(port, { auth, lean, "no-control-ui": noControlUi }) {
   const providers = {};
   const models = {};
   for (let index = 0; index < MODELS; index++) {
@@ -60,7 +61,9 @@ function config(port, authMode) {
       bind: "loopback",
       port,
       tailscale: { mode: "off" },
-      auth: { mode: authMode, ...(authMode === "token" ? { token: TOKEN } : {}) },
+      auth: { mode: auth, ...(auth === "token" ? { token: TOKEN } : {}) },
+      ...(noControlUi ? { controlUi: { enabled: false } } : {}),
+      ...(lean ? { resources: { profile: "lean" } } : {}),
     },
     tools: { profile: "messaging", codeMode: false },
     acp: { enabled: false },
@@ -69,8 +72,8 @@ function config(port, authMode) {
   };
 }
 
-async function connect(port) {
-  const client = createGatewayWsClient({ url: `ws://127.0.0.1:${port}` });
+async function connect(port, onEvent) {
+  const client = createGatewayWsClient({ url: `ws://127.0.0.1:${port}`, onEvent });
   await client.waitOpen();
   const hello = await client.request("connect", {
     minProtocol: PROTOCOL_VERSION,
@@ -147,7 +150,7 @@ async function exitAfterCleanup(exitCode) {
   process.exit(exitCode);
 }
 
-async function withGateway(checkout, auth, run) {
+async function withGateway(checkout, settings, run) {
   const root = mkdtempSync(path.join(tmpdir(), "models-list-"));
   const children = [];
   let cleaning;
@@ -165,7 +168,7 @@ async function withGateway(checkout, auth, run) {
   try {
     const port = await getFreePort();
     const configPath = path.join(root, "openclaw.json");
-    writeFileSync(configPath, JSON.stringify(config(port, auth)));
+    writeFileSync(configPath, JSON.stringify(config(port, settings)));
     const env = {
       PATH: process.env.PATH,
       NODE_OPTIONS: process.env.NODE_OPTIONS ?? "",
@@ -194,8 +197,9 @@ async function withGateway(checkout, auth, run) {
   }
 }
 
-function measure(checkout, { auth, warm, "new-connections": newConnections }) {
-  return withGateway(checkout, auth, async ({ port, gateway, children }) => {
+function measure(checkout, settings) {
+  const { view, warm, "new-connections": newConnections } = settings;
+  return withGateway(checkout, settings, async ({ port, gateway, children }) => {
     const client = await connect(port);
     const prober = fork(fileURLToPath(import.meta.url), [
       "--probe",
@@ -216,11 +220,13 @@ function measure(checkout, { auth, warm, "new-connections": newConnections }) {
     for (const kind of ["cold", "idle", ...Array(Number(warm)).fill("warm")]) {
       const cpuBefore = mainThreadCpuMs(gateway.pid);
       const started = now();
-      const params = { cold: LIST, warm: REFRESH }[kind];
+      const params = { cold: { view }, warm: { view, refresh: true } }[kind];
       const reply = params && (await client.request("models.list", params));
       const ended = reply ? now() : started + SLOT_MS;
+      const busyBeforeReplyMs = mainThreadCpuMs(gateway.pid) - cpuBefore;
       await sleep(started + SLOT_MS - now());
-      const slot = { kind, started, ended, cpuMs: mainThreadCpuMs(gateway.pid) - cpuBefore };
+      const cpuMs = mainThreadCpuMs(gateway.pid) - cpuBefore;
+      const slot = { kind, started, ended, cpuMs, busyBeforeReplyMs };
       if (reply) {
         assert(reply.ok, JSON.stringify(reply.error));
         const { models } = reply.payload;
@@ -261,6 +267,8 @@ function measure(checkout, { auth, warm, "new-connections": newConnections }) {
           healthRpcMs: worst("health", slot),
           listMs: slot.ended - slot.started,
           mainThreadCpuMs: slot.cpuMs - idle.cpuMs,
+          busyBeforeReplyMs: slot.busyBeforeReplyMs,
+          busyIn3sMs: slot.cpuMs,
         })),
     };
   });
@@ -286,17 +294,26 @@ function swapModel(configPath, round) {
   renameSync(`${configPath}.next`, configPath);
 }
 
-function replaceModels(checkout, { auth }) {
-  return withGateway(checkout, auth, async ({ port, configPath }) => {
-    const client = await connect(port);
-    const base = Object.keys(config(port, auth).agents.defaults.models);
+function replaceModels(checkout, settings) {
+  return withGateway(checkout, settings, async ({ port, configPath }) => {
+    const { view } = settings;
+    const switches = [];
+    // The Gateway broadcasts this once, right after it adopts the changed config. The refresh
+    // connection receives it, so it is ordered against the refresh replies.
+    const onEvent = ({ event, payload }) => {
+      if (event === "chat.metadata.changed" && payload?.modelSelectionChanged) {
+        switches.push(now());
+      }
+    };
+    const clients = await Promise.all([connect(port), connect(port, onEvent)]);
+    const base = Object.keys(config(port, settings).agents.defaults.models);
     const listOf = (round) =>
       [...base, ...(round ? [extraModel(round)] : [])].toSorted().join("\n");
     const rounds = [];
     for (let round = 1; round <= 5; round++) {
       const replies = [];
       const reading = new AbortController();
-      const read = async (kind, params) => {
+      const read = async (client, kind, params) => {
         while (!reading.signal.aborted) {
           const started = now();
           const { ok, error, payload } = await client.request("models.list", params);
@@ -316,7 +333,10 @@ function replaceModels(checkout, { auth }) {
           await sleep(20);
         }
       };
-      const readers = Promise.all([read("read", LIST), read("refresh", REFRESH)]);
+      const readers = Promise.all([
+        read(clients[0], "read", { view }),
+        read(clients[1], "refresh", { view, refresh: true }),
+      ]);
       const swap = async () => {
         await sleep(500);
         swapModel(configPath, round);
@@ -334,7 +354,10 @@ function replaceModels(checkout, { auth }) {
       };
       const [{ written, recovered }] = await Promise.all([swap(), readers]);
       const after = replies.filter(({ ended }) => ended > written);
-      const switched = Math.min(...after.filter((r) => r.outcome !== "old").map((r) => r.ended));
+      const [switched, ...extra] = switches.splice(0).filter((at) => at > written);
+      const sinceChange = ({ started, ended, outcome }) =>
+        `${(started - written).toFixed(0)}-${(ended - written).toFixed(0)} ${outcome}`;
+      const reads = after.filter(({ kind }) => kind === "read");
       const firstNew = Math.min(...after.filter((r) => r.outcome === "new").map((r) => r.ended));
       const counts = {};
       for (const { kind, outcome } of after) {
@@ -345,21 +368,32 @@ function replaceModels(checkout, { auth }) {
         recovered,
         firstNewMs: firstNew - written,
         counts,
+        switchMs: extra.length ? undefined : switched - written,
+        // Sent before the switch and answered after it.
         spanningRefresh: after
-          .filter((r) => r.kind === "refresh" && r.started < switched && r.ended >= switched)
-          .map(({ outcome }) => outcome),
+          .filter((r) => r.kind === "refresh" && r.started < switched && r.ended > switched)
+          .map(sinceChange),
+        lastOldRead: reads
+          .filter((r) => r.outcome === "old")
+          .slice(-1)
+          .map(sinceChange),
+        firstChangedRead: reads
+          .filter((r) => r.outcome !== "old")
+          .slice(0, 1)
+          .map(sinceChange),
         oldAfterNew: after.filter((r) => r.outcome === "old" && r.started > firstNew).length,
       });
       await sleep(1000);
     }
-    client.close();
+    clients.forEach((client) => client.close());
     return rounds;
   });
 }
 
 const replaceProblems = (rounds) => [
   ...new Set(
-    rounds.flatMap(({ recovered, counts, spanningRefresh, oldAfterNew }) => [
+    rounds.flatMap(({ recovered, counts, switchMs, spanningRefresh, oldAfterNew }) => [
+      ...(switchMs ? [] : ["not exactly one switch"]),
       ...(recovered ? [] : ["no recovery in 20 s"]),
       ...(oldAfterNew ? ["old list after a new one"] : []),
       ...(spanningRefresh.length ? [] : ["no refresh spanned the switch"]),
@@ -387,6 +421,9 @@ const { values } = parseArgs({
     runs: { type: "string", default: "6" },
     warm: { type: "string", default: "5" },
     auth: { type: "string", default: "token" },
+    view: { type: "string", default: "configured" },
+    "no-control-ui": { type: "boolean", default: false },
+    lean: { type: "boolean", default: false },
     "new-connections": { type: "boolean", default: false },
     replace: { type: "boolean", default: false },
     probe: { type: "string" },
@@ -450,6 +487,8 @@ async function runLatency() {
       ["healthRpcMs", kind === "warm" && "target"],
       ["listMs", "cost"],
       ["mainThreadCpuMs", "cost"],
+      ["busyBeforeReplyMs"],
+      ["busyIn3sMs"],
     ]) {
       row(`${kind} ${metric}`, role, ({ lists }) =>
         lists.filter((entry) => entry.kind === kind).map((entry) => entry[metric]),
