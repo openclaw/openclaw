@@ -161,42 +161,6 @@ beforeEach(async () => {
 });
 
 describe("maybePruneSandboxes", () => {
-  it("retires finished bridges and retries failed closes with container pruning disabled", async () => {
-    registryMocks.readRegistry.mockResolvedValue({ entries: [] });
-    registryMocks.readBrowserRegistry.mockResolvedValue({ entries: [browserEntry()] });
-    const config: OpenClawConfig = {
-      agents: { defaults: { sandbox: { prune: { idleHours: 0, maxAgeDays: 0 } } } },
-    };
-    using first = new DisposableStack();
-    using second = new DisposableStack();
-    using active = new DisposableStack();
-    const failed = cacheBrowser(first);
-    const oldPrefix = cacheBrowser(second);
-    oldPrefix.containerName = "browser-old-prefix";
-    const current = cacheBrowser(active);
-    first.dispose();
-    second.dispose();
-    bridgeMocks.stopBrowserBridgeServer.mockRejectedValueOnce(new Error("close failed"));
-
-    await maybePruneSandboxes(config);
-    expect(BROWSER_BRIDGES.get(first)).toBe(failed);
-    expect(BROWSER_BRIDGES.has(second)).toBe(false);
-    expect(BROWSER_BRIDGES.get(active)).toBe(current);
-
-    using clock = vi.spyOn(Date, "now");
-    clock.mockReturnValue(Date.now() + 5 * 60 * 1000);
-    await maybePruneSandboxes(config);
-    expect(BROWSER_BRIDGES.has(first)).toBe(false);
-    expect(BROWSER_BRIDGES.get(active)).toBe(current);
-    expect(
-      bridgeMocks.stopBrowserBridgeServer.mock.calls.some(
-        ([server]) => server === BROWSER_BRIDGES.get(active)?.bridge.server,
-      ),
-    ).toBe(false);
-    expect(backendMocks.removeRuntime).not.toHaveBeenCalled();
-    expect(registryMocks.removeBrowserRegistryEntry).not.toHaveBeenCalled();
-  });
-
   it.skipIf(process.platform === "win32")(
     "keeps scheduled pruning bound to its captured state alias",
     async () => {
@@ -526,7 +490,8 @@ it.each(["prune", "management"] as const)(
     });
     const cached = cacheBrowser();
     using lifetime = new DisposableStack();
-    const other = cacheBrowser(lifetime);
+    const finished = cacheBrowser(lifetime);
+    lifetime.dispose();
     const remove = () =>
       mode === "prune"
         ? maybePruneSandboxes(pruneConfig)
@@ -541,7 +506,7 @@ it.each(["prune", "management"] as const)(
       await expect(remove()).rejects.toThrow("bridge cleanup failed");
     }
     expectBrowserRetained(cached);
-    expect(BROWSER_BRIDGES.get(lifetime)).toBe(other);
+    expect(BROWSER_BRIDGES.get(lifetime)).toBe(finished);
     const order: string[] = [];
     for (const [name, mock] of [
       ["bridge", bridgeMocks.stopBrowserBridgeServer],

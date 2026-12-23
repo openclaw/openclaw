@@ -239,6 +239,11 @@ async function ensureSandboxBrowserContainer(
     prepareCurrent: params.guard?.prepareHost,
   };
   const bridgeKey = params.lifetime ?? params.scopeKey;
+  for (const [key, cached] of BROWSER_BRIDGES) {
+    if (typeof key !== "string" && key.disposed && cached.containerName === containerName) {
+      await stopCachedBrowserBridge(key, cached, params.assertCurrent);
+    }
+  }
   let existing = BROWSER_BRIDGES.get(bridgeKey);
   const state = await dockerContainerState(containerName);
   params.assertCurrent?.();

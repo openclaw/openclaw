@@ -843,10 +843,11 @@ describe("sandbox browser lifecycle", () => {
   });
 
   it.each([true, false])(
-    "keeps overlapping bridges bound to their initiating turns (managed=%s)",
+    "retains active bridges and retires finished turns (managed=%s)",
     async (managed) => {
       using first = new DisposableStack();
       using second = new DisposableStack();
+      using third = new DisposableStack();
       let firstCurrent = true;
       const assertCurrent = () => {
         if (!firstCurrent) {
@@ -863,13 +864,20 @@ describe("sandbox browser lifecycle", () => {
 
       first.dispose();
       firstCurrent = false;
+      await ensureTestSandboxBrowser({ ...custody(managed, () => {}), lifetime: third });
+      const firstBridge = await expectDefined(
+        startBrowserBridgeServer.mock.results[0],
+        "first browser bridge",
+      ).value;
+      expect(stopBrowserBridgeServer).toHaveBeenCalledExactlyOnceWith(firstBridge.server);
       await expect(attach(0)).rejects.toThrow("first turn closed");
       await attach(1);
+      await attach(2);
       expect(BROWSER_BRIDGES.size).toBe(2);
 
       await stopCachedBrowserBridgesForContainer(browserName);
       expect(BROWSER_BRIDGES.size).toBe(0);
-      expect(stopBrowserBridgeServer).toHaveBeenCalledTimes(2);
+      expect(stopBrowserBridgeServer).toHaveBeenCalledTimes(3);
     },
   );
 
