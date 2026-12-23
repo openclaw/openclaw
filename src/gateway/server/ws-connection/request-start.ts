@@ -9,6 +9,7 @@ import type {
 import { isConfiguredSessionStoreAgentId } from "../../../config/sessions/targets-configured-agents.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
+import { onGatewayWorkMetricsChanged } from "../../../infra/gateway-work-metrics-events.js";
 import { runWithMainThreadTask } from "../../../infra/main-thread-stall.js";
 import { runOutsideGatewayRootWorkAdmission } from "../../../process/gateway-work-admission.js";
 import { parseAgentSessionKey } from "../../../routing/session-key.js";
@@ -95,12 +96,14 @@ async function grantStarts(): Promise<void> {
     const now = performance.now();
     const blockedConnections = new Map<string, "preparation" | "mutation">();
     let earliestDeadline = Infinity;
+    let waitingForRunTarget = false;
     const index = pending.findIndex((work) => {
       earliestDeadline = Math.min(earliestDeadline, work.expiresAt);
       if (work.signal?.aborted || now >= work.expiresAt) {
         return true;
       }
       if (work.browserStart?.waiting?.()) {
+        waitingForRunTarget ||= work.browserStart.dependsOnExact === true;
         return false;
       }
       const blockedBy = blockedConnections.get(work.connection.id);
@@ -120,30 +123,42 @@ async function grantStarts(): Promise<void> {
     if (index === -1) {
       const changed = createDeferredCore();
       notifyQueueChanged = changed.resolve;
+      const unlisten = waitingForRunTarget
+        ? onGatewayWorkMetricsChanged(() => changed.resolve())
+        : undefined;
       const timeout = setTimeout(
         changed.resolve,
         Math.max(0, earliestDeadline - performance.now()),
       );
       await racePromiseWithAbortSignal(changed.promise, pending[0]!.signal).catch(() => {});
+      unlisten?.();
       clearTimeout(timeout);
       notifyQueueChanged = undefined;
       continue;
     }
-    const current = pending.splice(index, 1)[0]!;
-    current.budget.count--;
-    current.budget.bytes -= current.frameBytes;
-    current.connection.count--;
-    if (current.connection.count === 0) {
-      current.budget.connections.delete(current.connection.id);
+    const current = pending[index]!;
+    const yieldTurn =
+      turnStarts > 0 &&
+      (current.preparation ||
+        turnStarts >= MAX_STARTS_PER_TURN ||
+        performance.now() - turnStartedAt >= START_WORK_BUDGET_MS);
+    const reselect = yieldTurn && current.browserStart?.dependsOnExact;
+    if (!reselect) {
+      pending.splice(index, 1);
+      current.budget.count--;
+      current.budget.bytes -= current.frameBytes;
+      current.connection.count--;
+      if (current.connection.count === 0) {
+        current.budget.connections.delete(current.connection.id);
+      }
     }
-    if (
-      current.preparation ||
-      turnStarts >= MAX_STARTS_PER_TURN ||
-      performance.now() - turnStartedAt >= START_WORK_BUDGET_MS
-    ) {
+    if (yieldTurn) {
       await nextTurn();
       turnStartedAt = performance.now();
       turnStarts = 0;
+      if (reselect) {
+        continue;
+      }
     }
     turnStarts++;
     if (performance.now() >= current.expiresAt) {
@@ -224,6 +239,7 @@ function classifyRequestStart(
 type BrowserRequestStart = {
   policy: ReturnType<typeof classifyRequestStart>;
   waiting?: () => boolean;
+  dependsOnExact?: boolean;
   release?: () => void;
   onStart?: () => void;
   onQueueClearApplied?: () => void;
@@ -234,7 +250,7 @@ type BrowserReceipt = {
   config?: OpenClawConfig;
   keys?: string[];
   scopedStop?: boolean;
-  queuedExact?: boolean;
+  refreshExact?: () => boolean;
   effect?: ReturnType<typeof browserSessionQueueEffect>;
   independentRead?: boolean;
 };
@@ -327,19 +343,32 @@ function browserQueueReceipt(
     if (!exactRun) {
       return requestedKey ? { config: cfg, keys: [requestedKey] } : {};
     }
-    const source = getRpcSourceForGateway(exactRun, resolveGatewayContext);
-    const identity = source?.input.target && getRpcSourceIdentity(source);
-    const queuedExact = source !== undefined && isEnqueuedRpcSource(source);
-    const runKey = identity && canonicalQueueKey(cfg, identity.sessionKey, identity.agentId);
-    if (!runKey || (sessionAbort && rawKey && !requestedKey)) {
-      return { scopedStop: requestedKey !== undefined, queuedExact };
-    }
-    return {
-      config: cfg,
-      queuedExact,
-      keys:
-        sessionAbort && requestedKey && requestedKey !== runKey ? [requestedKey, runKey] : [runKey],
+    const receipt: BrowserReceipt = { config: cfg, scopedStop: requestedKey !== undefined };
+    receipt.refreshExact = () => {
+      receipt.keys = undefined;
+      let enqueued = false;
+      try {
+        const source = getRpcSourceForGateway(exactRun, resolveGatewayContext);
+        if (!source) {
+          return false;
+        }
+        enqueued = isEnqueuedRpcSource(source);
+        if (source.input.target && !(sessionAbort && rawKey && !requestedKey)) {
+          const identity = getRpcSourceIdentity(source);
+          const runKey = canonicalQueueKey(cfg, identity.sessionKey, identity.agentId);
+          if (runKey) {
+            receipt.keys =
+              sessionAbort && requestedKey && requestedKey !== runKey
+                ? [requestedKey, runKey]
+                : [runKey];
+          }
+        }
+      } catch {
+        return enqueued;
+      }
+      return enqueued;
     };
+    return receipt;
   } catch {
     return {};
   }
@@ -378,7 +407,6 @@ export function createBrowserStopOrder() {
       ? { effect, independentRead: policy.independentRead }
       : browserQueueReceipt(request.method, params, getConfig, resolveGatewayContext);
     const removesQueuedInput =
-      receipt.queuedExact ||
       (request.method === "sessions.abort" &&
         typeof params?.key === "string" &&
         params.runId === undefined &&
@@ -386,7 +414,16 @@ export function createBrowserStopOrder() {
       (request.method === "chat.abort" &&
         typeof params?.sessionKey === "string" &&
         (params.runId === undefined || params.discardPendingInput === true));
-    const canPassActivity = policy.interrupt && (receipt.keys !== undefined || receipt.scopedStop);
+    const overlaps = (earlier: BrowserReceipt) =>
+      !(
+        policy.interrupt &&
+        (receipt.keys || receipt.scopedStop) &&
+        earlier.effect === "start-only"
+      ) &&
+      (!earlier.keys ||
+        !receipt.keys ||
+        earlier.config !== receipt.config ||
+        earlier.keys.some((key) => receipt.keys?.includes(key)));
     const dependencies =
       effect === "read"
         ? []
@@ -394,12 +431,12 @@ export function createBrowserStopOrder() {
             orderedFamily
               ? earlier.effect === effect
               : !earlier.independentRead &&
-                !(canPassActivity && earlier.effect === "start-only") &&
-                (!earlier.keys ||
-                  !receipt.keys ||
-                  earlier.config !== receipt.config ||
-                  earlier.keys.some((key) => receipt.keys?.includes(key))),
+                (earlier.refreshExact || receipt.refreshExact || overlaps(earlier)),
           );
+    const dependsOnExact =
+      !orderedFamily &&
+      dependencies.length > 0 &&
+      (receipt.refreshExact !== undefined || dependencies.some((earlier) => earlier.refreshExact));
     pendingStarts.add(receipt);
     if (policy.control) {
       pendingControls++;
@@ -419,15 +456,35 @@ export function createBrowserStopOrder() {
     };
     return {
       policy,
+      dependsOnExact,
       waiting: dependencies.length
-        ? () => dependencies.some((prior) => before.has(prior) && !(startOnly && prior.started))
-        : undefined,
-      onStart: removesQueuedInput
         ? () => {
-            receipt.started = true;
+            receipt.refreshExact?.();
+            for (const earlier of dependencies) {
+              if (!before.has(earlier) || (startOnly && earlier.started)) {
+                continue;
+              }
+              if (!dependsOnExact) {
+                return true;
+              }
+              earlier.refreshExact?.();
+              if (overlaps(earlier)) {
+                return true;
+              }
+            }
+            return false;
           }
-        : release,
-      onQueueClearApplied: removesQueuedInput ? release : undefined,
+        : undefined,
+      onStart: () => {
+        const queuedExact = receipt.refreshExact?.();
+        receipt.refreshExact = undefined;
+        if (removesQueuedInput || queuedExact) {
+          receipt.started = true;
+        } else {
+          release();
+        }
+      },
+      onQueueClearApplied: removesQueuedInput || receipt.refreshExact ? release : undefined,
       release,
     };
   };

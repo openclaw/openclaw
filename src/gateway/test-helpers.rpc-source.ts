@@ -35,17 +35,7 @@ export function createRpcSourceForTest(
   input.custody.rpcAccepted = options.accepted === true ? true : undefined;
   input.retirementRequested = false;
   if (options.phase === "waiting") {
-    const run = createQueueTestRun(
-      { prompt: "queued RPC fixture", abortSignal: input.abortSignal },
-      {
-        sessionKey: target.sessionKey,
-        sessionId,
-        ...(target.agentId == null ? {} : { agentId: target.agentId }),
-        config: { session: { store: target.storeScope } },
-      },
-    );
-    mailbox.bindSessionControllerSource(input, run);
-    enqueueFollowupRun(target.sessionKey, run, { mode: "followup" }, "none");
+    enqueueRpcSourceForTest(input);
   } else if (options.phase === "consumed") {
     mailbox.retireSessionControllerInput(input);
   }
@@ -60,6 +50,24 @@ export function createRpcSourceForTest(
     await Promise.allSettled([input.settlement.promise]);
   });
   return { input, adapter, projectSessionActive } as rpc.RpcSourceRef;
+}
+
+export function enqueueRpcSourceForTest(input: mailbox.SessionControllerInput): boolean {
+  const { target, sourceSessionId: sessionId } = input;
+  if (!target || !sessionId) {
+    throw new Error("RPC fixture has no session target");
+  }
+  const run = createQueueTestRun(
+    { prompt: "queued RPC fixture", abortSignal: input.abortSignal },
+    {
+      sessionKey: target.sessionKey,
+      sessionId,
+      ...(target.agentId == null ? {} : { agentId: target.agentId }),
+      config: { session: { store: target.storeScope } },
+    },
+  );
+  mailbox.bindSessionControllerSource(input, run);
+  return enqueueFollowupRun(target.sessionKey, run, { mode: "followup" }, "none");
 }
 
 export async function claimRpcSourceForTest(
