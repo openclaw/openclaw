@@ -31,6 +31,7 @@ extension OpenClawChatViewModel {
         self.modelCatalogInvalidated = true
         self.hasReceivedModelCatalog = false
         self.modelChoices = []
+        self.modelFavoritesAgentID = nil
     }
 
     public var modelCatalogMessage: String? {
@@ -75,6 +76,7 @@ extension OpenClawChatViewModel {
         let settingsRevision = self.settingsPatchRevisionsByTarget[target, default: 0]
         // Show the last list this server sent at once; the answer below replaces it if it changed.
         let cacheKey = self.modelCatalogCacheKey
+        self.loadModelFavoritesIfNeeded()
         if self.modelChoices.isEmpty, let cacheKey, let cached = ChatModelCatalogCache.load(cacheKey) {
             self.modelChoices = cached
             self.syncSelectedModel()
@@ -372,11 +374,6 @@ extension OpenClawChatViewModel {
         self.toggleModelPinned(self.modelSelectionID)
     }
 
-    public func toggleModelPinned(_ selectionID: String) {
-        self.modelPickerStore.toggleFavorite(selectionID)
-        self.modelPickerFavorites = self.modelPickerStore.favorites
-    }
-
     public var thinkingSelectionID: String {
         self.thinkingOverrideIsInherited ? Self.inheritedThinkingSelectionID : self.thinkingLevel
     }
@@ -422,9 +419,13 @@ extension OpenClawChatViewModel {
             model?.serviceTiers?.contains("ultrafast") == true
     }
 
-    /// Speed choices for the phone effort bar: Standard and Fast, and Ultrafast where offered.
     public var composerSpeedOptions: [String] {
-        self.selectedModelSupportsUltrafast ? ["off", "on", "ultrafast"] : ["off", "on"]
+        guard self.selectedModelSupportsFastMode else { return ["off"] }
+        return self.selectedModelSupportsUltrafast ? ["off", "on", "ultrafast"] : ["off", "on"]
+    }
+
+    var composerOffersSpeedChoices: Bool {
+        self.composerSpeedOptions.count > 1
     }
 
     /// The speed the next reply runs at, inherited or chosen.
