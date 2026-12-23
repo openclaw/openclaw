@@ -19,28 +19,24 @@ type ConversationWindow = {
 };
 
 function supportsCorrection(message: string, excerpt: string, followup: string) {
-  const proposal = /\bpropos(?:al|ed)\b/iu;
-  const disclaimer =
-    /\b(?:rumou?rs?|unconfirmed|unapproved|draft for review|hypothetical|for review only|(?:no|not|never) [^.?!\n]*?(?:approved|confirmed))\b/iu;
-  const pending =
-    /\b(?:(?:pending|awaiting|subject to) approval|approval (?:is )?pending|tentative)\b/iu;
+  const uncertain = (part: string) =>
+    /\b(?:rumou?rs?|unconfirmed|unapproved|tentative|propos(?:al|ed)|might|maybe|perhaps|(?:pending|awaiting|subject to) approval|approval (?:is )?pending|(?:no|not|never) [^.?!\n]*?(?:approved|confirmed))\b/iu.test(
+      part.replace(/n['’]t\b/giu, " not"),
+    );
   const qualifiesPrevious = (part: string) =>
-    /^\s*(?:it|this|that|still|pending|awaiting|subject to|approval|tentative)\b/iu.test(part) &&
-    (proposal.test(part) ||
-      pending.test(part) ||
-      disclaimer.test(part.replace(/n['’]t\b/giu, " not")));
+    /^\s*(?:actually,?\s+)?(?:it|this|that|still|pending|awaiting|subject to|approval|tentative|no|not)\b/iu.test(
+      part,
+    ) && uncertain(part);
   const start = message.indexOf(excerpt);
   const prefix = message.slice(0, start).split(/[.!?]/u).at(-1) ?? "";
   const after = message.slice(start + excerpt.length);
   const suffix = /[.!]\s*$/u.test(excerpt) ? "" : (after.match(/^[^.!?]*[.!?]?/u)?.[0] ?? "");
   const statement = prefix + excerpt + suffix;
   return (
-    !proposal.test(statement) &&
-    !pending.test(statement) &&
-    !disclaimer.test(message.replace(/n['’]t\b/giu, " not")) &&
+    !uncertain(statement) &&
+    !/\b(?:draft for review|hypothetical|for review only)\b/iu.test(message) &&
     !message.split(/[.!?]/u).some(qualifiesPrevious) &&
     !qualifiesPrevious(followup) &&
-    !/\b(?:might|maybe|perhaps)\b/iu.test(statement) &&
     !/^\s*(?:yes|ok(?:ay)?|sure|no)[^\p{L}\p{N}]*$/iu.test(excerpt) &&
     !statement.includes("?")
   );
@@ -573,7 +569,7 @@ export class ConversationScribeWork {
         .filter((s) => !typed || s.user)
         .toSorted((a, b) => b.stamp - a.stamp);
       const retraction = sources.find((s) =>
-        /\b(?:nothing (?:was|is|has been) (?:decided|approved|confirmed)|no decision (?:was|has been) made)\b/iu.test(
+        /\b(?:nothing (?:was|is|has been) (?:decided|approved|confirmed)|no decision (?:was|has been) made)\s*(?:[.!?]|$)/iu.test(
           s.text,
         ),
       );
