@@ -170,8 +170,8 @@ function makeConfig(): OpenClawConfig {
 }
 
 async function waitFor(predicate: () => boolean | Promise<boolean>, timeoutMs = 4_000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() <= deadline) {
+  const deadline = performance.now() + timeoutMs;
+  while (performance.now() <= deadline) {
     if (await predicate()) {
       return;
     }
@@ -549,6 +549,8 @@ describe("a run that queues tool delegates and ends with a bracket delegate", ()
       delayMs: 1_000,
       originRunId: run.runA,
     });
+    const realNow = Date.now.bind(Date);
+    const dispatchClock = vi.spyOn(Date, "now").mockImplementation(() => legacy.createdAt);
     const findings = "A done [[CONTINUE_DELEGATE: TB-LEGACY-BRACKET +1s]]";
     await endRun({
       runId: run.runA,
@@ -587,6 +589,7 @@ describe("a run that queues tool delegates and ends with a bracket delegate", ()
 
     // Startup recovery owns the bare row and dispatches it once; the held election stays.
     resetDelegateDispatchHedgesForTests();
+    dispatchClock.mockImplementation(() => Math.max(realNow(), legacy.createdAt + 1_001));
     await recoverPendingContinuationDelegates({
       queuedCreatedAtOrBefore: Date.now(),
       includeRunningUpdatedAtOrBefore: Date.now(),
