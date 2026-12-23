@@ -22,6 +22,7 @@ describe.skipIf(!connection)("PostgreSQL transcript hydration", () => {
       CREATE TABLE "${schema}".session_transcript_cold_archives (session_id TEXT, last_seq INTEGER);
       CREATE TABLE "${schema}".transcript_rewrite_watermarks (session_id TEXT, generation TEXT);
       CREATE TABLE "${schema}".session_windows (session_id TEXT, transcript_updated_at INTEGER);
+      CREATE TABLE "${schema}".session_nodes (current_session_id TEXT, owner_lineage_id TEXT);
       INSERT INTO "${schema}".transcript_rewrite_watermarks VALUES ('fixture', 'original');
       INSERT INTO "${schema}".session_windows VALUES ('fixture', 7)`);
   });

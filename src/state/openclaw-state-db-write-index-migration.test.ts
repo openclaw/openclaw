@@ -11,6 +11,7 @@ import {
 } from "../skills/runtime/skill-usage.kernel.js";
 import { stateV24Schema } from "./openclaw-historical-imports.test-support.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
+import { stateContinuationLineageMigration } from "./openclaw-state-db-schema-v43-continuation-lineage.js";
 import {
   closeOpenClawStateDatabaseAsync as closeState,
   openOpenClawStateDatabase as openState,
@@ -90,7 +91,8 @@ it.each(["runtime", "doctor"] as const)(
       using scope = new DatabaseSync(pathname);
       const database = await assertScope(
         scope,
-        `schema_meta config_machine_state github_publication_requests
+        [
+          ...`schema_meta config_machine_state github_publication_requests
          github_personal_publication_requests github_repository_publication_requests
          acp_replay_events skill_usage state_leases device_identities device_auth_tokens
          gateway_origin_device_tokens exec_approvals_config local_workspace_projections
@@ -100,6 +102,8 @@ it.each(["runtime", "doctor"] as const)(
          claw_mcp_server_refs template_mcp_server_refs agent_provenance worker_environments
          operator_approvals session_repository_workspaces worker_workspace_pending_results worker_session_placements
          sqlite_stat1 sqlite_stat4`.split(/\s+/),
+          ...stateContinuationLineageMigration.tables,
+        ],
         () => {
           if (owner === "doctor") {
             expect(repairState(options).warnings).toEqual([]);

@@ -10,6 +10,7 @@ import {
   executeSqliteQueryTakeFirstSync,
   iterateSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
+import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { coerceRequiredSqliteNumber as sqliteNumber } from "../../infra/sqlite-number.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
@@ -197,7 +198,7 @@ function readCurrentSessionOwnerLineageId(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
 ): string | null {
-  try {
+  const read = () => {
     const row = database.db // sqlite-allow-raw -- One-row lineage lookup on the caller's connection.
       .prepare(`SELECT owner_lineage_id FROM session_nodes WHERE current_session_id = ? LIMIT 1`)
       // SAFETY: SQLite prepared statement projection matches the declared column list.
@@ -205,6 +206,13 @@ function readCurrentSessionOwnerLineageId(
     return typeof row?.owner_lineage_id === "string" && row.owner_lineage_id.length > 0
       ? row.owner_lineage_id
       : null;
+  };
+  // An admitted PostgreSQL store always has the column, and a failed query ends its transaction.
+  if (isPostgresSqlConnection(database.db)) {
+    return read();
+  }
+  try {
+    return read();
   } catch {
     return null;
   }

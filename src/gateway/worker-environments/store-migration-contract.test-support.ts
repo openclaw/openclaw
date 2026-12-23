@@ -8,6 +8,7 @@ import { OPENCLAW_STATE_SCHEMA_VERSION } from "../../state/openclaw-state-db-con
 import { stateEngineSchema } from "../../state/openclaw-state-db-engine.js";
 import { stateTemplateNamesMigration } from "../../state/openclaw-state-db-schema-v36-template-names.js";
 import { stateWorkerDiskMigrations } from "../../state/openclaw-state-db-schema-v38-repository-disk.js";
+import { stateContinuationLineageMigration } from "../../state/openclaw-state-db-schema-v43-continuation-lineage.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
@@ -127,6 +128,7 @@ export function registerWorkerStoreMigrationTests(version: 36 | 38 | 39) {
           [
             "worker_environments",
             "operator_approvals",
+            ...stateContinuationLineageMigration.tables,
             "worker_session_placements",
             "schema_meta",
             "config_machine_state",
