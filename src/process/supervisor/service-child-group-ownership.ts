@@ -119,14 +119,16 @@ export async function readLinuxProcessGroupMemberAsync(pid: number) {
 
 export function* readProcessGroupMembers(
   timeoutMs: number,
-  commandInspection?: {
-    readDarwinCommand: (
+  options: {
+    readDarwinCommand?: (
       pid: number,
       owner: "same" | "different" | "unknown",
     ) => ProcessCommand | undefined;
-  },
+    darwinPids?: readonly number[];
+  } = {},
 ): Generator<ProcessGroupMember> {
-  const includeCommand = commandInspection !== undefined;
+  const { readDarwinCommand } = options;
+  const includeCommand = readDarwinCommand !== undefined;
   if (process.platform === "linux") {
     const deadline = Date.now() + timeoutMs;
     for (const name of readdirSync("/proc")) {
@@ -204,14 +206,14 @@ export function* readProcessGroupMembers(
     return;
   }
   if (process.platform === "darwin") {
-    for (const member of readDarwinProcessCensus(timeoutMs)) {
+    for (const member of readDarwinProcessCensus(timeoutMs, options.darwinPids)) {
       const row = { pid: member.pid, pgid: member.pgid, state: member.state };
       let command: ProcessCommand | undefined;
       try {
         command = includeCommand
           ? member.state.startsWith("Z") || member.pid === 0
             ? { argv: [] }
-            : commandInspection?.readDarwinCommand(member.pid, member.owner)
+            : readDarwinCommand(member.pid, member.owner)
           : undefined;
       } catch (error) {
         if (
@@ -396,6 +398,14 @@ function darwinPids(filter: "-g" | "-P", ids: number[], timeout: number) {
   return pids.every((pid) => Number.isSafeInteger(pid) && pid > 0) ? pids : undefined;
 }
 
+export function readOwnDarwinGroupPids(timeoutMs: number): number[] | undefined {
+  if (process.platform !== "darwin") {
+    return undefined;
+  }
+  const group = darwinPids("-g", [process.pid], timeoutMs);
+  return group?.includes(process.pid) ? group : undefined;
+}
+
 export function hasLiveOwnedProcessGroupMembers(timeoutMs = 1_000): boolean | undefined {
   let budget = Math.max(1, Math.min(1_000, timeoutMs));
   let observedOwner = false;
@@ -538,8 +548,8 @@ export function describeReleasedProcesses(
 }
 
 function darwinDescendantRows(deadline: number): ProcessRow[] | undefined {
-  const group = darwinPids("-g", [process.pid], deadline - performance.now());
-  if (!group?.includes(process.pid)) {
+  const group = readOwnDarwinGroupPids(deadline - performance.now());
+  if (!group) {
     return undefined;
   }
   const seen = new Set(group);

@@ -18,6 +18,7 @@ import {
   isOwnProcfs,
   isOwnProcfsAsync,
   readLiveProcessGroups,
+  readOwnDarwinGroupPids,
   readProcessGroupMembers,
   readLinuxProcessGroupMembersAsync,
   readLinuxProcessGroupMemberAsync,
@@ -82,7 +83,7 @@ function signalRevalidatedGroupMembers(
     pending.map((member) => [member.pid, getProcessInstanceStartTime(member.pid)]),
   );
   let failure: { error: unknown } | undefined;
-  for (const member of readProcessGroupMembers(1000)) {
+  for (const member of readProcessGroupMembers(1000, { darwinPids: [...identities.keys()] })) {
     if (member.pid === process.pid || member.pgid !== pgid || !identities.has(member.pid)) {
       continue;
     }
@@ -315,7 +316,8 @@ export async function drainCurrentBrokerProcessGroup(): Promise<void> {
   const deadline = performance.now() + GRACEFUL_CANCEL_TIMEOUT_MS;
   const signaled = new Map<string, NodeJS.Signals>();
   for (;;) {
-    const members = [...readProcessGroupMembers(1000)];
+    const darwinPids = readOwnDarwinGroupPids(500);
+    const members = [...readProcessGroupMembers(1000, { darwinPids })];
     if (!members.some((member) => member.pid === process.pid && member.pgid === process.pid)) {
       throw new SpawnBrokerError("Spawn broker lost its private process group");
     }
