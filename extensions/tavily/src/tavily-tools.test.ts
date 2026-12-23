@@ -1,16 +1,20 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { assert, beforeEach, expect, it, vi } from "vitest";
+import { createTavilyWebFetchProvider } from "../web-fetch-contract-api.js";
 import { createTavilyWebSearchProvider } from "../web-search-contract-api.js";
 import { captureTavilyTools } from "./tavily-tools.test-support.js";
 
-const { runTavilySearch, runTavilyExtract } = vi.hoisted(() => ({
+const { runTavilySearch, runTavilyExtract, runTavilyFetch } = vi.hoisted(() => ({
   runTavilySearch: vi.fn(async (params: Record<string, unknown>) => params),
   runTavilyExtract: vi.fn(async (params: Record<string, unknown>) => ({ ok: true, params })),
+  runTavilyFetch: vi.fn(async (params: Record<string, unknown>) => params),
 }));
 
-vi.mock("./tavily-client.js", () => ({
+vi.mock("./tavily-client.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./tavily-client.js")>()),
   runTavilySearch,
   runTavilyExtract,
+  runTavilyFetch,
 }));
 
 function configWithWebSearch(webSearch: Record<string, unknown>): OpenClawConfig {
@@ -20,6 +24,7 @@ function configWithWebSearch(webSearch: Record<string, unknown>): OpenClawConfig
 beforeEach(() => {
   runTavilySearch.mockReset().mockImplementation(async (params) => params);
   runTavilyExtract.mockReset().mockImplementation(async (params) => ({ ok: true, params }));
+  runTavilyFetch.mockReset().mockImplementation(async (params) => params);
   vi.unstubAllEnvs();
 });
 
@@ -29,20 +34,69 @@ function providerTool() {
   return tool;
 }
 
-it.each(["web_search", "search", "extract"] as const)("forwards %s aborts", async (operation) => {
-  const args = operation === "extract" ? { urls: ["https://example.com"] } : { query: "cancel" };
-  const execute =
-    operation === "web_search"
-      ? (signal: AbortSignal) => providerTool().execute(args, { signal })
-      : (signal: AbortSignal) =>
-          captureTavilyTools()(`tavily_${operation}`).execute("cancel", args, signal);
-  const networkOwner = operation === "extract" ? runTavilyExtract : runTavilySearch;
-  const controller = new AbortController();
-  await execute(controller.signal);
-  expect(networkOwner).toHaveBeenCalledWith(expect.objectContaining({ signal: controller.signal }));
-  controller.abort(new Error("preflight aborted"));
-  await expect(execute(controller.signal)).rejects.toBe(controller.signal.reason);
-  expect(networkOwner).toHaveBeenCalledOnce();
+function fetchProviderTool(config: OpenClawConfig = {}) {
+  const tool = createTavilyWebFetchProvider().createTool({ config });
+  assert(tool, "Expected tool definition");
+  return tool;
+}
+
+const abortCases = {
+  web_search: {
+    networkOwner: runTavilySearch,
+    execute: (signal: AbortSignal) => providerTool().execute({ query: "cancel" }, { signal }),
+  },
+  web_fetch: {
+    networkOwner: runTavilyFetch,
+    execute: (signal: AbortSignal) =>
+      fetchProviderTool().execute({ url: "https://example.com" }, { signal }),
+  },
+  search: {
+    networkOwner: runTavilySearch,
+    execute: (signal: AbortSignal) =>
+      captureTavilyTools()("tavily_search").execute("cancel", { query: "cancel" }, signal),
+  },
+  extract: {
+    networkOwner: runTavilyExtract,
+    execute: (signal: AbortSignal) =>
+      captureTavilyTools()("tavily_extract").execute(
+        "cancel",
+        { urls: ["https://example.com"] },
+        signal,
+      ),
+  },
+};
+
+it.each(Object.keys(abortCases) as Array<keyof typeof abortCases>)(
+  "forwards %s aborts",
+  async (operation) => {
+    const { execute, networkOwner } = abortCases[operation];
+    const controller = new AbortController();
+    await execute(controller.signal);
+    expect(networkOwner).toHaveBeenCalledWith(
+      expect.objectContaining({ signal: controller.signal }),
+    );
+    controller.abort(new Error("preflight aborted"));
+    await expect(execute(controller.signal)).rejects.toBe(controller.signal.reason);
+    expect(networkOwner).toHaveBeenCalledOnce();
+  },
+);
+
+it("serves web_fetch with the Tavily search key and the caller's limits", async () => {
+  const provider = createTavilyWebFetchProvider();
+  const config = configWithWebSearch({ apiKey: "tvly-key" });
+  expect(provider.getConfiguredCredentialFallback?.(config)).toEqual({
+    path: "plugins.entries.tavily.config.webSearch.apiKey",
+    value: "tvly-key",
+  });
+  expect(provider.getConfiguredCredentialFallback?.({})).toBeUndefined();
+  expect(provider.applySelectionConfig?.({})).toMatchObject({
+    plugins: { entries: { tavily: { enabled: true } } },
+  });
+
+  const args = { url: "https://example.com/page", extractMode: "text", maxChars: 50 };
+  await expect(fetchProviderTool(config).execute(args, { sourceMaxChars: 4_000 })).resolves.toEqual(
+    { cfg: config, url: "https://example.com/page", extractMode: "text", sourceMaxChars: 4_000 },
+  );
 });
 
 it("normalizes generic Tavily search count before dispatch", async () => {

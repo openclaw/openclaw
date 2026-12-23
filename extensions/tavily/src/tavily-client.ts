@@ -5,6 +5,7 @@ import {
   resolveIntegerOption,
 } from "openclaw/plugin-sdk/number-runtime";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
+import { markdownToText, truncateText } from "openclaw/plugin-sdk/provider-web-fetch";
 import {
   externalContentStamp,
   normalizeCacheKey,
@@ -26,6 +27,7 @@ import {
   wrapExternalContent,
   wrapWebContent,
 } from "openclaw/plugin-sdk/security-runtime";
+import { SsrFBlockedError, isBlockedHostnameOrIp } from "openclaw/plugin-sdk/ssrf-runtime";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 const DEFAULT_TAVILY_BASE_URL = "https://api.tavily.com";
@@ -267,6 +269,63 @@ export async function runTavilySearch(params: {
 
   writeCachedSearchPayload(cacheKey, result, cacheTtlMs);
   return result;
+}
+
+function assertTavilyFetchTargetAllowed(url: string): void {
+  const parsed = URL.parse(url);
+  if (!parsed || (parsed.protocol !== "http:" && parsed.protocol !== "https:")) {
+    throw new SsrFBlockedError("Tavily fetch needs an HTTP or HTTPS URL.");
+  }
+  if (isBlockedHostnameOrIp(parsed.hostname)) {
+    throw new SsrFBlockedError(
+      `Blocked hostname or private/internal IP in Tavily fetch URL: ${parsed.hostname}`,
+    );
+  }
+}
+
+export async function runTavilyFetch(params: {
+  cfg?: OpenClawConfig;
+  url: string;
+  extractMode: "markdown" | "text";
+  sourceMaxChars?: number;
+  signal?: AbortSignal;
+}): Promise<Record<string, unknown>> {
+  params.signal?.throwIfAborted();
+  assertTavilyFetchTargetAllowed(params.url);
+  const payload = await postTavilyJson({
+    baseUrl: resolveTavilyBaseUrl(params.cfg),
+    pathname: "/extract",
+    timeoutSeconds: DEFAULT_TAVILY_EXTRACT_TIMEOUT_SECONDS,
+    apiKey: requireTavilyApiKey(params.cfg, "web_fetch (tavily)"),
+    body: { urls: [params.url], extract_depth: "advanced" },
+    errorLabel: "Tavily Extract",
+    responseMaxBytes: TAVILY_EXTRACT_RESPONSE_MAX_BYTES,
+    ...(params.signal ? { signal: params.signal } : {}),
+  });
+  params.signal?.throwIfAborted();
+
+  const page = Array.isArray(payload.results) ? payload.results.find(isRecord) : undefined;
+  const markdown = typeof page?.raw_content === "string" ? page.raw_content : "";
+  if (!markdown) {
+    const failure = Array.isArray(payload.failed_results)
+      ? payload.failed_results.find(isRecord)
+      : undefined;
+    const detail =
+      typeof failure?.error === "string"
+        ? truncateSanitizedExternalContent(failure.error, TAVILY_EXTRACT_MAX_ERROR_CHARS).text
+        : "";
+    throw new Error(
+      detail
+        ? `Tavily fetch failed: ${wrapWebContent(detail, "web_fetch")}`
+        : "Tavily fetch returned no content.",
+    );
+  }
+  const text = params.extractMode === "text" ? markdownToText(markdown) : markdown;
+  return {
+    extractor: "tavily",
+    rawLength: text.length,
+    ...truncateText(text, params.sourceMaxChars ?? TAVILY_EXTRACT_MAX_CONTENT_CHARS),
+  };
 }
 
 export async function runTavilyExtract(params: {
