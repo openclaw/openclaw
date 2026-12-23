@@ -3,7 +3,7 @@ import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
 import { resolveSystemdUserTransport } from "../daemon/systemd-user-transport.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { distroboxTestEnv, setHostUserRuntime } from "../test-utils/container-host-fs.js";
-import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
+import { mockProcessPlatform, withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { createFinalizeArgs } from "./setup.finalize.fixtures.test-support.js";
 import { ensureGatewayServiceForOnboarding } from "./setup.finalize.js";
 
@@ -110,6 +110,26 @@ describe("ensureGatewayServiceForOnboarding", () => {
       expect(ensureSystemdUserLingerInteractive).not.toHaveBeenCalled();
     });
   });
+
+  it.each(["darwin", "win32"] as const)(
+    "stops on a failed existing-service check on %s",
+    async (platform) => {
+      service.hasInstalledDefinition.mockRejectedValueOnce(
+        Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" }),
+      );
+      const prompter = createWizardPrompter();
+
+      await expect(
+        withMockedPlatform(platform, () =>
+          ensureGatewayServiceForOnboarding(
+            createFinalizeArgs("quickstart", { opts: { installDaemon: undefined }, prompter }),
+          ),
+        ),
+      ).rejects.toThrow("EACCES: permission denied");
+      expect(prompter.note).not.toHaveBeenCalled();
+      expect(service.install).not.toHaveBeenCalled();
+    },
+  );
 
   describe("inside a distrobox that shares the host's user manager", () => {
     beforeEach(() => {

@@ -357,6 +357,9 @@ export async function ensureGatewayServiceForOnboarding(params: {
       !rebuildLeftover && (await isGatewayServiceInstalled(service, { env: process.env }));
   } catch (error) {
     getAsyncWorkSignal()?.throwIfAborted();
+    if (process.platform !== "linux") {
+      throw error;
+    }
     assertInspectionFallbackAllowed(error);
     const inspectionError = formatErrorMessage(error);
     await prompter.note(
