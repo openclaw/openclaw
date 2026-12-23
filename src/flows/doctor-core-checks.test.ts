@@ -115,33 +115,33 @@ describe("CORE_HEALTH_CHECKS", () => {
   it.each([
     [
       { OPENCLAW_PROFILE: undefined, OPENCLAW_CONTAINER_HINT: undefined },
-      "openclaw configure",
-      "openclaw config set gateway.mode local",
+      "openclaw config set gateway.auth.mode token",
     ],
     [
       { OPENCLAW_PROFILE: "default", OPENCLAW_CONTAINER_HINT: undefined },
-      "openclaw --profile default configure",
-      "openclaw --profile default config set gateway.mode local",
+      "openclaw --profile default config set gateway.auth.mode token",
     ],
     [
       { OPENCLAW_PROFILE: "work", OPENCLAW_CONTAINER_HINT: undefined },
-      "openclaw --profile work configure",
-      "openclaw --profile work config set gateway.mode local",
+      "openclaw --profile work config set gateway.auth.mode token",
     ],
     [
       { OPENCLAW_PROFILE: undefined, OPENCLAW_CONTAINER_HINT: "demo" },
-      "openclaw --container demo configure",
-      "openclaw --container demo config set gateway.mode local",
+      "openclaw --container demo config set gateway.auth.mode token",
     ],
   ])(
-    "scopes the gateway.mode hint to the active CLI context for %j",
-    async (env, configureCommand, setCommand) => {
+    "scopes the gateway.auth.mode hint to the active CLI context for %j",
+    async (env, setCommand) => {
       const check = getCheck(CORE_HEALTH_CHECKS, "core/doctor/gateway-config");
-      const findings = await withEnvAsync(env, () => check.detect(context({})));
+      // gateway.mode is set so the only finding is the ambiguous-auth one, which
+      // exercises the hint this change touches (the bare hint would fail here).
+      const cfg: OpenClawConfig = {
+        gateway: { mode: "local", auth: { token: "t0k3n", password: "p4ss" } },
+      };
+      const findings = await withEnvAsync(env, () => check.detect(context(cfg)));
       expectFinding(findings, {
-        fixHint: expect.stringContaining(
-          `Run \`${configureCommand}\` and set Gateway mode (local/remote), or \`${setCommand}\`.`,
-        ),
+        path: "gateway.auth.mode",
+        fixHint: expect.stringContaining(`Set an explicit mode: ${setCommand} or`),
       });
     },
   );

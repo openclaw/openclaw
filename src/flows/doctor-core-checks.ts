@@ -68,7 +68,6 @@ const gatewayConfigCheck: CoreHealthCheck = {
         message: "gateway.mode is unset; gateway start will be blocked.",
         path: "gateway.mode",
         fixHint: `Run \`${formatRecoveryCommand("openclaw configure", ctx.env)}\` and set Gateway mode (local/remote), or \`${formatRecoveryCommand("openclaw config set gateway.mode local", ctx.env)}\`.`,
-
       });
     }
     if (ctx.cfg.gateway?.mode !== "remote" && hasAmbiguousGatewayAuthModeConfig(ctx.cfg)) {
