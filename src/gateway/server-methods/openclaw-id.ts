@@ -585,6 +585,13 @@ async function handleDeviceEnrollment(opts: GatewayRequestHandlerOptions) {
   );
   if (!approval.ok) {
     opts.context.logGateway.warn(`openclaw-id: device approval refused (${approval.refused})`);
+    if (approval.refused === "approval_expired") {
+      refuse(opts, {
+        code: "approval_expired",
+        detail: "The new device didn’t confirm in time. Compare the codes and approve it again.",
+      });
+      return;
+    }
   }
   opts.respond(true, { ok: approval.ok });
 }

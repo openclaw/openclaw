@@ -13,6 +13,7 @@ import { isEnrollmentApprover } from "./client-recovery.js";
 import type { ClientTrust } from "./client-trust.js";
 import type { V2GatewaySigner } from "./live-authority-key.js";
 import type { MembershipActor } from "./live-membership.js";
+import { MembershipApprovalExpired } from "./membership-approval.js";
 
 function publishedAtRevision(trust: ClientTrust) {
   return Boolean(
@@ -24,10 +25,18 @@ function publishedAtRevision(trust: ClientTrust) {
 
 type DeviceApproval =
   | { ok: true }
-  | { ok: false; refused: "no_matching_request" | "device_not_confirmed" | "not_committed" };
+  | {
+      ok: false;
+      refused:
+        | "no_matching_request"
+        | "device_not_confirmed"
+        | "approval_expired"
+        | "not_committed";
+    };
 
 /** Owner approval may arrive before the new device confirms; poll on the relay's cadence. */
 const PROOF_POLL_MS = 1_000;
+const APPROVAL_WAIT_MS = 2 * 60_000;
 
 type Enrollment = {
   id: string;
@@ -141,11 +150,15 @@ export function createDeviceEnrollment(inputs: {
           signal ?? AbortSignal.timeout(10000),
           operationId,
         );
+      const waitUntil = Date.now() + APPROVAL_WAIT_MS;
       entry.completing = true;
       try {
         assertCurrent();
         let proof = await readProof();
         while (proof === null && current(entry)) {
+          if (Date.now() >= waitUntil) {
+            return { ok: false, refused: "approval_expired" };
+          }
           await sleep(PROOF_POLL_MS, undefined, signal ? { signal } : undefined);
           assertCurrent();
           proof = await readProof();
@@ -166,6 +179,11 @@ export function createDeviceEnrollment(inputs: {
           },
         });
         return entry.result ? { ok: true } : { ok: false, refused: "not_committed" };
+      } catch (error) {
+        if (error instanceof MembershipApprovalExpired) {
+          return { ok: false, refused: "approval_expired" };
+        }
+        throw error;
       } finally {
         entry.completing = false;
       }

@@ -8,6 +8,7 @@ import { registerOpenClawIdDialogsEnglish } from "../../i18n/locales/en-openclaw
 import { registerOpenClawIdEnglish } from "../../i18n/locales/en-openclaw-id.ts";
 import { openClawIdFeatureSignal } from "../../lib/openclaw-id/feature-lifetime.ts";
 import { signedMembership } from "../../lib/openclaw-id/signed-membership.ts";
+import { openClawIdErrorCode } from "../../lib/openclaw-id/ui-error.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { createTimeout } from "../../lib/reactive/timers.ts";
 import { withPromiseModalHost } from "../promise-modal-host.ts";
@@ -45,6 +46,7 @@ export function EnrollmentReview(props: {
   let changed = false;
   const [view, setView] = createSignal<EnrollmentView>("common.loading");
   const [confirmed, setConfirmed] = createSignal(false);
+  const [approveAgain, setApproveAgain] = createSignal(false);
   const pending = () => {
     const state = view();
     return typeof state === "object" ? state : null;
@@ -78,6 +80,9 @@ export function EnrollmentReview(props: {
       return;
     }
     active = true;
+    if (!background) {
+      setApproveAgain(false);
+    }
     if (!previous) {
       setConfirmed(false);
       setView(device && !deny ? "openclawId.enrollmentWaitingForDevice" : "common.loading");
@@ -141,8 +146,11 @@ export function EnrollmentReview(props: {
         setView(next);
         expiry.schedule(next.expiresAtMs - Date.now());
       }
-    } catch {
-      if (!disposed && props.current()) {
+    } catch (error) {
+      if (device && openClawIdErrorCode(error) === "approval_expired") {
+        setApproveAgain(true);
+        changed = true;
+      } else if (!disposed && props.current()) {
         expiry.cancel();
         setConfirmed(false);
         setView(device ? "openclawId.enrollmentApprovalError" : "openclawId.enrollmentReadError");
@@ -193,6 +201,9 @@ export function EnrollmentReview(props: {
         >
           {(device) => (
             <>
+              <Show when={approveAgain()}>
+                <p role="status">{t("openclawId.enrollmentApproveAgain")}</p>
+              </Show>
               <strong>
                 {device.role === "member"
                   ? t("openclawId.enrollmentMemberScope", {

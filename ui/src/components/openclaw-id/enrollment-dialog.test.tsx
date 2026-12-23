@@ -122,6 +122,28 @@ it("waits for the new device when the owner approves first, then finishes on its
   expect(request).toHaveBeenCalledTimes(2);
 });
 
+it("asks the owner to approve again when their approval expires before the request", async () => {
+  const pending = device();
+  const { request } = open(pending);
+  await shows(pending.code);
+  checkbox()?.click();
+  flush();
+  request.mockRejectedValueOnce(
+    Object.assign(new Error("private-detail"), { details: { code: "approval_expired" } }),
+  );
+  click("Approve device");
+  await shows("Your approval timed out");
+  await shows(pending.code);
+  expect(document.body.textContent).not.toContain("Couldn’t confirm approval");
+  expect(button("Approve device")?.disabled).toBe(true);
+  checkbox()?.click();
+  flush();
+  request.mockResolvedValueOnce({ ok: true });
+  click("Approve device");
+  await shows("Device approved");
+  expect(document.body.textContent).not.toContain("Your approval timed out");
+});
+
 it("does not offer approval for an expired request", async () => {
   const pending = { ...device(), expiresAtMs: Date.now() - 1 };
   const { request } = open(pending);

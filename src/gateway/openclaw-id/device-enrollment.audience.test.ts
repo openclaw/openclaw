@@ -10,7 +10,7 @@ import { emptyRecord } from "./claw-store.js";
 import { prepareClientRecovery } from "./client-recovery.js";
 import type { ClientTrust, Subject } from "./client-trust.js";
 import { createDeviceEnrollment } from "./device-enrollment.js";
-import { createMembershipApprovals } from "./membership-approval.js";
+import { createMembershipApprovals, MembershipApprovalExpired } from "./membership-approval.js";
 import { listOwnerAttention } from "./owner-attention.js";
 
 afterEach(() => vi.useRealTimers());
@@ -68,7 +68,7 @@ function fixture() {
       askOwner: accountId === "bob" ? true : undefined,
     }),
   );
-  const claim = vi.fn(async () => ({ proof: true }));
+  const claim = vi.fn<EnrollRelay["readProof"]>(async () => ({ proof: true }));
   const complete = vi.fn(async () => true);
   const relay: EnrollRelay = {
     listEnrollments: async () => items,
@@ -221,6 +221,31 @@ it("keeps an owner request open across a late restart and refuses its code once 
     replacement.operationId,
   );
 });
+
+it.each(["wait", "signature"])(
+  "asks for approval again when the %s expires before the device confirms",
+  async (limit) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const f = fixture();
+    const api = f.open();
+    await api.serve(signal);
+    const waiting = api.pending()!;
+    f.claim.mockResolvedValueOnce(null);
+    let checks = 0;
+    const approval = api.approve(waiting.operationId, waiting.code, () => {
+      if (limit === "signature" && ++checks > 1) {
+        throw new MembershipApprovalExpired();
+      }
+    });
+    if (limit === "wait") {
+      vi.setSystemTime(Date.now() + 2 * 60_000);
+    }
+    expect(await approval).toEqual({ ok: false, refused: "approval_expired" });
+    expect(f.complete).not.toHaveBeenCalled();
+    expect(api.pending()).toEqual(waiting);
+    expect(await api.approve(waiting.operationId, waiting.code, guard)).toEqual({ ok: true });
+  },
+);
 
 it("claims only an exact approval and retains the read-only kit path", async () => {
   const requests: Request[] = [];
