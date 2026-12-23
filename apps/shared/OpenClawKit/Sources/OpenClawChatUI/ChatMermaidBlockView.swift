@@ -34,6 +34,8 @@ struct ChatMermaidBlockView: View {
     }
     #else
     @Environment(\.openClawChatBlockReader) private var reader
+    @Environment(\.openClawReadingAnswerRun) private var answerRun
+    @Environment(\.openClawChatBlockPath) private var path
     @ScaledMetric(relativeTo: .body) private var sourceLineHeight: CGFloat = 20
 
     /// Source lines shown while there is no drawing: as tall as a clipped drawing and its footer.
@@ -170,11 +172,18 @@ struct ChatMermaidBlockView: View {
         if let rendered = self.rendered {
             self.drawing(rendered)
                 .onChange(of: rendered.svg, initial: true) { _, svg in
-                    self.reader?.follow(self.codeBlock, svg: Self.readerSVG(svg))
+                    self.reader?.follow(self.codeBlock, from: self.readerSource, svg: Self.readerSVG(svg))
                 }
         } else {
             self.pendingSource
+                .onChange(of: self.source, initial: true) {
+                    self.reader?.follow(self.codeBlock, from: self.readerSource)
+                }
         }
+    }
+
+    private var readerSource: ChatBlockReader.Source? {
+        self.answerRun.map { ChatBlockReader.Source(run: $0, path: self.path) }
     }
 
     private var codeBlock: ChatCodeBlock {
@@ -187,7 +196,11 @@ struct ChatMermaidBlockView: View {
         let scale = isClipped && rendered.scale == 1 ? Self.clippedScale : 1
         let bitmap = rendered.image.size
         return Button {
-            self.reader?.open(self.codeBlock, svg: Self.readerSVG(rendered.svg), isShort: !isPartial)
+            self.reader?.open(
+                self.codeBlock,
+                from: self.readerSource,
+                svg: Self.readerSVG(rendered.svg),
+                isShort: !isPartial)
         } label: {
             ChatContentBlock {
                 OpenClawPlatformImageFactory.image(rendered.image)
@@ -236,7 +249,7 @@ struct ChatMermaidBlockView: View {
                 bodyScale: self.bodyScale,
                 isAnswer: self.isAnswer,
                 clippedLines: isClipped ? Self.sourceLines : nil)
-                .modifier(ChatClippedSourceTap(block: isClipped ? self.codeBlock : nil))
+                .modifier(ChatClippedSourceTap(block: isClipped ? self.codeBlock : nil, source: self.readerSource))
             if self.result != nil {
                 HStack(spacing: 6) {
                     Text("Couldn’t render this diagram")
@@ -258,7 +271,7 @@ struct ChatMermaidBlockView: View {
                 .frame(minHeight: ChatBlockFooterLabel.height)
                 if isClipped {
                     ChatBlockFooter(title: ChatCodeBlock.showAllLines(lines)) {
-                        self.reader?.open(self.codeBlock, isShort: false)
+                        self.reader?.open(self.codeBlock, from: self.readerSource, isShort: false)
                     }
                 }
             }

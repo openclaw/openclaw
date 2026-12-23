@@ -14,6 +14,8 @@ struct ChatCodeBlockView: View {
     var isAnswer = false
     #if os(iOS)
     @Environment(\.openClawChatBlockReader) private var reader
+    @Environment(\.openClawReadingAnswerRun) private var answerRun
+    @Environment(\.openClawChatBlockPath) private var path
     @Environment(\.openClawChatWrapCodeLines) private var wrapsCodeLines
     @Environment(\.openClawChatColumn) private var column
     @ScaledMetric(relativeTo: .body) private var textScale: CGFloat = 1
@@ -52,10 +54,16 @@ struct ChatCodeBlockView: View {
                     bodyScale: self.bodyScale,
                     isAnswer: self.isAnswer,
                     clippedLines: self.isLongDiagramSource ? ChatMermaidBlockView.sourceLines : nil)
-                    .modifier(ChatClippedSourceTap(block: self.isLongDiagramSource ? self.block : nil))
+                    .modifier(ChatClippedSourceTap(
+                        block: self.isLongDiagramSource ? self.block : nil,
+                        source: self.source))
             }
         }
-        .onChange(of: self.block, initial: true) { _, block in self.reader?.follow(block) }
+        .onChange(of: self.block, initial: true) { _, block in self.reader?.follow(block, from: self.source) }
+    }
+
+    private var source: ChatBlockReader.Source? {
+        self.answerRun.map { ChatBlockReader.Source(run: $0, path: self.path) }
     }
 
     private var preview: ChatCodeBlock.Preview? {
@@ -72,7 +80,10 @@ struct ChatCodeBlockView: View {
     }
 
     private func open(_ preview: ChatCodeBlock.Preview) {
-        self.reader?.open(self.block, isShort: self.block.isComplete && preview.fades && preview.lineCount <= 14)
+        self.reader?.open(
+            self.block,
+            from: self.source,
+            isShort: self.block.isComplete && preview.fades && preview.lineCount <= 14)
     }
     #else
     private var codeBlock: some View {
@@ -135,19 +146,34 @@ struct ChatBlockFooterLabel: View {
 /// still opens the whole source.
 struct ChatClippedSourceTap: ViewModifier {
     let block: ChatCodeBlock?
+    let source: ChatBlockReader.Source?
     @Environment(\.openClawChatBlockReader) private var reader
 
     func body(content: Content) -> some View {
         if let block = self.block {
             content
-                .onTapGesture { self.reader?.open(block, isShort: false) }
-                .accessibilityAction(named: "Show full code") { self.reader?.open(block, isShort: false) }
+                .onTapGesture { self.reader?.open(block, from: self.source, isShort: false) }
+                .accessibilityAction(named: "Show full code") { self.reader?.open(
+                    block,
+                    from: self.source,
+                    isShort: false) }
         } else {
             content
         }
     }
 }
 #endif
+
+extension EnvironmentValues {
+    /// Positions of the enclosing blocks in a reply, outermost first.
+    @Entry var openClawChatBlockPath: [Int] = []
+}
+
+extension View {
+    func chatBlockPosition(_ position: Int...) -> some View {
+        self.transformEnvironment(\.openClawChatBlockPath) { $0 += position }
+    }
+}
 
 /// Dissolves the last lines of clipped content into its block.
 struct ChatBlockClipFade: ViewModifier {
@@ -561,6 +587,7 @@ struct ChatMarkdownListView: View {
                         } else {
                             ForEach(self.list.items[index].content.indices, id: \.self) { contentIndex in
                                 self.content(self.list.items[index].content[contentIndex])
+                                    .chatBlockPosition(index, contentIndex)
                             }
                         }
                     }

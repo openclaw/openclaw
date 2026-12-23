@@ -347,6 +347,7 @@ struct ChatMarkdownRenderer: View {
             #endif
         case let .code(code):
             ChatCodeBlockView(block: code, context: self.context, typography: self.typography)
+                .chatBlockPosition(index)
         case let .math(math):
             ChatMathBlockView(block: math, textColor: self.textColor, bodyScale: self.typography.bodyScale)
         case let .table(table):
@@ -361,6 +362,7 @@ struct ChatMarkdownRenderer: View {
             #endif
         case let .list(list):
             self.listView(list)
+                .chatBlockPosition(index)
         case let .disclosure(disclosure):
             ChatMarkdownDisclosureView(
                 disclosure: disclosure,
@@ -368,6 +370,7 @@ struct ChatMarkdownRenderer: View {
                 variant: self.variant,
                 typography: self.typography,
                 textColor: self.textColor)
+                .chatBlockPosition(index)
         case let .quote(blocks):
             // A nested quote repeats the outer rule and ink instead of fading further.
             let ink = self.quoteInk ?? self.textColor.opacity(0.78)
@@ -378,6 +381,7 @@ struct ChatMarkdownRenderer: View {
                 typography: self.typography,
                 textColor: ink)
                 .environment(\.openClawChatMarkdownQuoteInk, ink)
+                .chatBlockPosition(index)
                 .padding(EdgeInsets(top: 2, leading: self.quoteIndent, bottom: 2, trailing: 10))
                 .overlay(alignment: .leading) {
                     Capsule()

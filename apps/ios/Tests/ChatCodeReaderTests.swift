@@ -37,3 +37,37 @@ struct ChatCodeReaderTests {
         #expect(ChatCodeReaderText.withoutMarks(text) == code)
     }
 }
+
+@MainActor
+struct ChatBlockReaderTests {
+    private func block(_ code: String, isComplete: Bool, language: String = "json") -> ChatCodeBlock {
+        ChatCodeBlock(language: language, code: code, isComplete: isComplete)
+    }
+
+    @Test func `an open sheet follows its own block, not one that starts the same`() {
+        let reader = ChatBlockReader()
+        let opened = ChatBlockReader.Source(run: "run", path: [3])
+        reader.open(self.block("{\n  \"a\"", isComplete: false), from: opened, isShort: false)
+        let other = self.block("{\n  \"a\": 1\n}", isComplete: true)
+        reader.follow(other, from: .init(run: "run", path: [1]))
+        reader.follow(other, from: .init(run: "earlier", path: [3]))
+        reader.follow(other, from: nil)
+        #expect(reader.item?.block.isComplete == false)
+        let finished = self.block("{\n  \"a\": 2\n}", isComplete: true)
+        reader.follow(finished, from: opened)
+        #expect(reader.item?.block == finished)
+    }
+
+    @Test func `a sheet opened on unfinished diagram source gets the source and its drawing`() {
+        let reader = ChatBlockReader()
+        let source = ChatBlockReader.Source(run: "run", path: [1])
+        reader.open(
+            self.block("flowchart LR\n  A", isComplete: false, language: "mermaid"),
+            from: source,
+            isShort: false)
+        let finished = self.block("flowchart LR\n  A --> B", isComplete: true, language: "mermaid")
+        reader.follow(finished, from: source, svg: "<svg/>")
+        #expect(reader.item?.block == finished)
+        #expect(reader.item?.svg == "<svg/>")
+    }
+}
