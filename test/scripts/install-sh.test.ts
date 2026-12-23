@@ -2335,6 +2335,8 @@ EOF
       PATH="$HOME/bin:$HOME:$PATH"
       install_homebrew() { mkdir "$HOME/bin"; }
       brew() { [[ "$*" == "install git" ]] && ln -s "$real_git" "$HOME/bin/git"; }
+      INSTALL_METHOD=npm check_git
+      INSTALL_METHOD=git
       check_git || install_git
       git --version
     `);
