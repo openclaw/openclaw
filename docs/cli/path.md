@@ -192,7 +192,7 @@ Other query parameters are ignored except for the first non-empty
 
 File names, literal keys, and session values preserve their Unicode code points;
 canonically equivalent spellings remain distinct. Markdown section and item
-addresses still use their existing slug rules.
+addresses prefer existing ASCII slugs, then try a unique NFC-normalized Unicode slug.
 
 Hard limits: a path caps at 4096 bytes, at most 4 slots (file/section/item/
 field), at most 64 dotted sub-segments per slot, and at most 256 nested
@@ -396,6 +396,8 @@ $ openclaw path find 'oc://x.md/tools/*' --file frontmatter.md --human
 The `[frontmatter]` predicate addresses the YAML frontmatter block; `tools`
 matches the `## Tools` heading via slug, and item leaves keep their slug form
 even when the source uses underscores (`send_email` becomes `send-email`).
+For example, `## 客服` is addressable as `oc://x.md/客服`. Use literal field names.
+`find` skips matches without an address that fits in 4096 bytes.
 
 ### JSONC
 
