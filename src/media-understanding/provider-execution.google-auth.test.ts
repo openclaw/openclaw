@@ -170,12 +170,13 @@ describe.each(["audio", "video"] as const)("Google %s execution authentication",
 });
 
 it.each([
-  { source: "a selected key", key: "synthetic-vertex-key", apiKey: "synthetic-vertex-key" },
   {
-    source: "the Google login",
-    key: "gcp-vertex-credentials",
-    authorization: "Bearer synthetic-adc-token",
+    source: "a selected key",
+    profile: "google-vertex:audio",
+    apiKey: "synthetic-vertex-key",
+    otherVertexKey: "synthetic-other-vertex-key",
   },
+  { source: "the Google login", authorization: "Bearer synthetic-adc-token" },
 ])("does not retry rate-limited Vertex audio from $source with another key", async (testCase) => {
   await withTestDir({ prefix: "openclaw-vertex-audio-auth-" }, async (dir) => {
     const credentialsPath = path.join(dir, "adc.json");
@@ -197,7 +198,7 @@ it.each([
           GOOGLE_APPLICATION_CREDENTIALS: credentialsPath,
           GOOGLE_CLOUD_PROJECT: "vertex-project",
           GOOGLE_CLOUD_LOCATION: "us-central1",
-          GOOGLE_CLOUD_API_KEY: "synthetic-other-vertex-key",
+          GOOGLE_CLOUD_API_KEY: testCase.otherVertexKey,
           GEMINI_API_KEY: "synthetic-gemini-key",
           GEMINI_API_KEYS: "synthetic-gemini-list-key",
           GOOGLE_API_KEY: "synthetic-google-key",
@@ -205,16 +206,15 @@ it.each([
       },
       async (state) => {
         const agentDir = state.agentDir();
-        const profile = "google-vertex:audio";
-        await persistAuthProfileBatch({
-          agentDir,
-          profiles: [
-            {
-              profileId: profile,
-              credential: createApiKeyCredential("google-vertex", testCase.key),
-            },
-          ],
-        });
+        const { profile, apiKey } = testCase;
+        if (profile && apiKey) {
+          await persistAuthProfileBatch({
+            agentDir,
+            profiles: [
+              { profileId: profile, credential: createApiKeyCredential("google-vertex", apiKey) },
+            ],
+          });
+        }
         const { default: plugin } = await loadBundledPluginFacade<{
           default: Parameters<typeof registerProviderPlugin>[0]["plugin"];
         }>({ pluginId: "google", artifactBasename: "index.js" });
@@ -257,7 +257,7 @@ it.each([
           ),
         ).rejects.toThrow("429");
         expect(sent).toEqual([
-          { apiKey: testCase.apiKey ?? null, authorization: testCase.authorization ?? null },
+          { apiKey: apiKey ?? null, authorization: testCase.authorization ?? null },
         ]);
       },
     );
