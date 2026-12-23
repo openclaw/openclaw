@@ -216,7 +216,8 @@ public enum OpenClawChatGatewayPayloadCodec {
         private let aborted: Bool?
 
         public var observation: OpenClawChatRunObservation {
-            .fromWaitResponse(
+            if let runId, let side = self.sideReply(for: runId) { return .sideReply(side.text) }
+            return .fromWaitResponse(
                 status: self.status,
                 endedAt: self.endedAt,
                 error: self.error,
@@ -357,6 +358,7 @@ public enum OpenClawChatGatewayPayloadCodec {
         case seqGap
         case health
         case chat
+        case sideResult = "chat.side_result"
         case sessionMessage = "session.message"
         case sessionTool = "session.tool"
         case agent
@@ -423,6 +425,8 @@ public enum OpenClawChatGatewayPayloadCodec {
         case .chat:
             let event = self.chatDelta(frame.payload) ?? decode(OpenClawChatEventPayload.self)
             return event.map(OpenClawChatTransportEvent.chat)
+        case .sideResult:
+            return decode(OpenClawChatSideResultEvent.self).map(OpenClawChatTransportEvent.sideResult)
         case .sessionMessage:
             return decode(OpenClawSessionMessageEventPayload.self).map { .sessionMessage(self.canonicalized($0)) }
         // The Gateway mirrors the same tool payload under session.tool for attached viewers.
