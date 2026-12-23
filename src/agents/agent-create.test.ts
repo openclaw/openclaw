@@ -538,7 +538,7 @@ describe("createAgent", () => {
     });
     const transformConfig = vi.fn(async ({ maxAttempts, transform }) => {
       expect(maxAttempts).toBe(1);
-      return await transform({ agents: { entries: { main: {} } } });
+      return await transformCurrent(transform);
     });
 
     await expectCreation(
