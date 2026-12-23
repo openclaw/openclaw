@@ -40,6 +40,41 @@ describe("pickFallbackThinkingLevel", () => {
     ).toBe("low");
   });
 
+  it("uses the rejected parameter when the structured message only lists values", () => {
+    const pick = (param: string) =>
+      pickFallbackThinkingLevel({
+        message: `400 ${JSON.stringify({ error: { param, message: "Unsupported value. Supported values are: low." } })}`,
+        attempted: new Set(["high"]),
+      });
+    expect(pick("reasoning_effort")).toBe("low");
+    expect(pick("service_tier")).toBeUndefined();
+  });
+
+  it.each([
+    ["off", "high"],
+    ["high", "low"],
+  ] as const)(
+    "does not resend the agent's mapped %s when the provider suggests %s",
+    (level, value) => {
+      expect(
+        pickFallbackThinkingLevel({
+          message: `Unsupported reasoning_effort. Supported values are: ${value}.`,
+          model: {
+            api: "openai-completions",
+            id: "example",
+            provider: "example",
+            reasoning: true,
+            thinkingLevelMap: { off: "low", low: "high" },
+            compat: { supportedReasoningEfforts: ["low", "high"] },
+          },
+          attempted: new Set([level]),
+          canRetry: (candidate) =>
+            candidate === "low" || candidate === "off" || candidate === "high",
+        }),
+      ).toBeUndefined();
+    },
+  );
+
   it("matches an ordinary alternative to its permitted provider alias only once", () => {
     const model = {
       api: "openai-completions",

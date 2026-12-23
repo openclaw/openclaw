@@ -293,7 +293,6 @@ export async function prepareEmbeddedRunTransport(input: {
       };
     }
     const activeModel = models.effective;
-    const required = activeModel.compat?.thinkingRequired;
     const policy = prepareThinkingPolicy({
       provider,
       model: modelId,
@@ -333,8 +332,7 @@ export async function prepareEmbeddedRunTransport(input: {
     }
     return {
       thinking: { kind: "resolved", level },
-      canRetryThinkingLevel: (candidate) =>
-        !(candidate === "off" && required) && policy.supports(candidate),
+      canRetryThinkingLevel: policy.canRetry,
     };
   };
   const authState: EmbeddedRunAuthState = {

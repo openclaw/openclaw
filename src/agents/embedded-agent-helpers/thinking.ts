@@ -1,5 +1,6 @@
 import { resolveOpenAIThinkingApi } from "@openclaw/model-catalog-core/model-catalog-types";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
+import { resolveAgentReasoningOption } from "../../../packages/agent-core/src/reasoning.js";
 import { normalizeOpenAIReasoningEffort } from "../../../packages/ai/src/providers/openai-reasoning-effort.js";
 import {
   projectOpenAICompletionsEffort,
@@ -13,6 +14,7 @@ import {
   type ThinkLevel,
 } from "../../auto-reply/thinking.shared.js";
 import { parseApiErrorInfo } from "../../shared/assistant-error-format.js";
+import { mapThinkingLevel } from "../embedded-agent-runner/utils.js";
 import { isReasoningConstraintErrorMessage } from "../failover/context-overflow-tables.js";
 import { isUnsupportedReasoningEffortParameterError } from "../failover/message-patterns.js";
 
@@ -22,7 +24,10 @@ export function pickFallbackThinkingLevel(params: {
   attempted: Set<ThinkLevel>;
   canRetry?: (level: ThinkLevel) => boolean;
 }): ThinkLevel | undefined {
-  const raw = parseApiErrorInfo(params.message)?.message ?? params.message?.trim() ?? "";
+  // A structured error can name the rejected parameter only in the envelope.
+  // Read the alternatives from the message so adjacent fields never become levels.
+  const envelope = params.message?.trim() ?? "";
+  const raw = parseApiErrorInfo(envelope)?.message ?? envelope;
   if (isUnsupportedReasoningEffortParameterError(raw)) {
     return undefined;
   }
@@ -30,7 +35,7 @@ export function pickFallbackThinkingLevel(params: {
   if (
     !requiresReasoning &&
     !/(?<![\w./-])(?:think(?:ing)?(?:[._]|\s+)(?:value|level|budget)|reasoning(?:[._]|\s+)(?:effort|level|budget))(?![\w/-]|\.[\w/-])/i.test(
-      raw,
+      envelope,
     )
   ) {
     return undefined;
@@ -52,11 +57,14 @@ export function pickFallbackThinkingLevel(params: {
     if (!model || !isProviderThinkLevel(level)) {
       return level;
     }
-    const { effort, thinkingEnabled } = resolveOpenAIRequestReasoning(model, level);
+    // Agent Core can replace off with an enabled option before the transport
+    // applies the model's own mapping. Retry comparisons need both steps.
+    const option = resolveAgentReasoningOption(model, mapThinkingLevel(level));
+    const { effort, thinkingEnabled } = resolveOpenAIRequestReasoning(model, option);
     if (!thinkingEnabled) {
       return thinkingEnabled === false ? "off" : undefined;
     }
-    const value = effort ?? level;
+    const value = effort ?? option ?? level;
     return normalizeOpenAIReasoningEffort(
       api === "openai-completions" ? projectOpenAICompletionsEffort(model, value) : value,
     );

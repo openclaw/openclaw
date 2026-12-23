@@ -531,6 +531,8 @@ export function prepareThinkingPolicy(params: ThinkingProfileParams) {
   const supports = (level: ThinkLevel) => profile.levels.some((entry) => entry.id === level);
   return {
     supports,
+    canRetry: (level: ThinkLevel) =>
+      !(level === "off" && candidate?.compat?.thinkingRequired) && supports(level),
     labels: () => profile.levels.map(({ label }) => label),
     select(level?: ThinkLevel) {
       const requestedLevel = level ?? defaultLevel;

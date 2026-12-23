@@ -515,6 +515,43 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
     expect(compactionTimeoutReset).toHaveBeenCalledTimes(6);
   });
 
+  it.each([true, false])(
+    "respects compaction alias eligibility when minimal is allowed=%s",
+    async (allowed) => {
+      resolveModelMock.mockImplementationOnce((provider = "openai", modelId = "fake") => {
+        const resolved = createCompactHooksResolvedModel(provider, modelId);
+        return {
+          ...resolved,
+          model: {
+            ...resolved.model,
+            reasoning: true,
+            compactionThinkingDefault: "high",
+            thinkingLevelMap: { minimal: "tier1" },
+            compat: {
+              thinkingLevels: allowed ? ["off", "minimal", "high"] : ["off", "high"],
+              supportedReasoningEfforts: ["tier1", "high"],
+            },
+          },
+        };
+      });
+      sessionCompactImpl.mockRejectedValueOnce(
+        new Error("Unsupported reasoning_effort. Supported values are: tier1."),
+      );
+      if (allowed) {
+        sessionCompactImpl.mockResolvedValueOnce(
+          compactionSummary("fallback summary", "entry-fallback"),
+        );
+      }
+      const result = await compactDirect();
+      expect(createAgentSessionMock.mock.calls.map(([input]) => input)).toMatchObject(
+        allowed
+          ? [{ thinkingLevel: "high" }, { thinkingLevel: "minimal" }]
+          : [{ thinkingLevel: "high" }],
+      );
+      expect(result).toMatchObject(allowed ? compacted : notCompacted);
+    },
+  );
+
   it("preserves timeouts after summary generation", async () => {
     const createAgentSession = expectDefined(
       createAgentSessionMock.getMockImplementation(),

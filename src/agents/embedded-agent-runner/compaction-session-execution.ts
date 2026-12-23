@@ -1,5 +1,6 @@
 import { isOpenAIResponsesApi } from "@openclaw/ai/transports";
 import { floorPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
+import { prepareThinkingPolicy } from "../../auto-reply/thinking.js";
 import { formatSqliteSessionFileMarker } from "../../config/sessions/legacy-sqlite-marker.js";
 import { captureOwnedTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
 import type { ContextEngineSessionTarget } from "../../context-engine/types.js";
@@ -85,6 +86,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
     sessionAgentId,
   } = runtime;
   let thinkLevel = runtime.thinkLevel;
+  let retryPolicy: ReturnType<typeof prepareThinkingPolicy> | undefined;
   let compactionSessionManager: unknown = null;
 
   try {
@@ -441,6 +443,15 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
           message: formatErrorMessage(failure.error),
           model: effectiveModel,
           attempted: attemptedThinking,
+          canRetry: (level) => {
+            retryPolicy ??= prepareThinkingPolicy({
+              provider: effectiveModel.provider,
+              model: effectiveModel.id,
+              catalogResolver: () => effectiveModel,
+              agentRuntime: runtime.preparedHarnessRuntime,
+            });
+            return retryPolicy.canRetry(level);
+          },
         });
         if (fallbackThinking) {
           log.warn(
