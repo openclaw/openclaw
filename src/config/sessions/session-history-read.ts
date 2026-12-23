@@ -19,6 +19,7 @@ import {
   resolveSqliteScope,
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
+import { readSessionTranscriptBinding } from "./session-accessor.sqlite-transcript-binding.js";
 import type { SessionEntryListScope } from "./session-accessor.types.js";
 import {
   assertCanonicalSqliteSessionKeysCurrent,
@@ -130,6 +131,15 @@ function listTranscriptInstancesFromDatabase(params: {
       const updatedAtMs = row.transcript_updated_at ?? row.updated_at;
       const current = currentEntries.get(row.session_key);
       const currentIsExact = current?.sessionId === row.session_id;
+      if (
+        params.options.ancestorsOfCurrentOnly &&
+        (!current?.sessionId ||
+          currentIsExact ||
+          readSessionTranscriptBinding(params.database.db, row.session_id, current.sessionId)
+            ?.sessionKey !== row.session_key)
+      ) {
+        return undefined;
+      }
       const provenanceKnown = row.session_entry_provenance === 1;
       const hookExternalContentSource =
         row.hook_external_content_source === "gmail" ||
@@ -154,7 +164,7 @@ function listTranscriptInstancesFromDatabase(params: {
         ...(provenanceKnown && row.plugin_owner_id ? { pluginOwnerId: row.plugin_owner_id } : {}),
         ...(provenanceKnown && hookExternalContentSource ? { hookExternalContentSource } : {}),
       };
-      return {
+      const instance: SessionTranscriptInstance = {
         agentId: resolveAgentIdFromSessionKey(row.session_key, params.database.agentId),
         acpOwned: row.acp_owned === 1 || Boolean(currentIsExact && current?.acp),
         entry,
@@ -170,6 +180,10 @@ function listTranscriptInstancesFromDatabase(params: {
           hookExternalContentSource: exactHookSource,
         },
       };
+      if (params.options.ancestorsOfCurrentOnly) {
+        instance.ancestorOfSessionId = current?.sessionId;
+      }
+      return instance;
     })
     .filter((entry): entry is SessionTranscriptInstance => entry !== undefined);
 }

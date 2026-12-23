@@ -236,14 +236,16 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
       sessionIds.add(parsedId);
     }
   }
-  const { store: combinedSessionStore, storePath } = await loadMemorySearchSessionStore(
-    params.cfg,
-    {
-      agentId: scopedAgentId,
-      sessionKeys: [...sessionKeys],
-      sessionIds: [...sessionIds],
-    },
-  );
+  const {
+    store: combinedSessionStore,
+    storePath,
+    retained,
+  } = await loadMemorySearchSessionStore(params.cfg, {
+    agentId: scopedAgentId,
+    ...(anchorSessionKey ? { recallAnchorSessionKey: anchorSessionKey } : {}),
+    sessionKeys: [...sessionKeys],
+    sessionIds: [...sessionIds],
+  });
   const recallAgentId = anchorSessionKey
     ? resolveSessionAgentIdStrict({ sessionKey: anchorSessionKey, config: params.cfg })
     : undefined;
@@ -388,6 +390,19 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
           stem: canonicalArchive?.sessionId ?? identity.stem,
           ...(archivedOwnerAgentId ? { archivedOwnerAgentId } : {}),
         });
+    if (conversationRecall && sameAgentLiveOwnerId && resolvedKeys.length === 0) {
+      const previous = retained?.get(identity.stem);
+      if (
+        previous &&
+        isPrivateConversation({
+          agentId: sameAgentLiveOwnerId,
+          entry: previous.entry,
+          key: previous.sessionKey,
+        })
+      ) {
+        resolvedKeys.push(previous.sessionKey);
+      }
+    }
     const keys = filterSessionKeysByScopedAgent({
       cfg: params.cfg,
       scopedAgentId,

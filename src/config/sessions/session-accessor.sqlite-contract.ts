@@ -166,6 +166,7 @@ export type SqliteSessionWriteDiagnostics = SqliteSessionReclamationDiagnostics 
 };
 
 export type SessionTranscriptInstance = SessionEntrySummary & {
+  ancestorOfSessionId?: string;
   agentId: string;
   sessionId: string;
   acpOwned: boolean;
@@ -181,6 +182,7 @@ export type SessionTranscriptInstance = SessionEntrySummary & {
 };
 
 export type SessionTranscriptInstanceListOptions = {
+  ancestorsOfCurrentOnly?: boolean;
   includeAllWindows?: boolean;
   sessionId?: string;
   sessionIds?: readonly string[];

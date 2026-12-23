@@ -11,6 +11,11 @@ import {
   clearMemoryPluginState,
   registerMemoryCorpusSupplement,
 } from "openclaw/plugin-sdk/memory-host-core";
+import {
+  applySessionEntryPatch,
+  deleteSessionEntry,
+  upsertSessionEntry,
+} from "openclaw/plugin-sdk/session-store-runtime";
 import { openOpenClawAgentDatabase } from "openclaw/plugin-sdk/sqlite-runtime";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -429,7 +434,7 @@ describe("memory_search real manager", () => {
     });
   });
 
-  it("backfills visible sessions with one bounded query embedding", async () => {
+  it("backfills live and linked private windows with one bounded query embedding", async () => {
     const cfg = createConfig({ sources: ["sessions"], sessionMemory: true, vectorEnabled: false });
     cfg.memory = { ...cfg.memory, citations: "off" };
     cfg.tools = { ...cfg.tools, sessions: { visibility: "self" } };
@@ -440,15 +445,31 @@ describe("memory_search real manager", () => {
       sessionKey: anchorSessionKey,
       messages: [],
     });
+    const source = { agentId: "main", sessionKey: "agent:main:telegram:direct:visible-b" };
+    const other = { agentId: "main", sessionKey: "agent:main:telegram:direct:other" };
+    await session("deleted", "alpha alpha deleted chat", "user", source.sessionKey);
+    await deleteSessionEntry(source);
+    await upsertSessionEntry({
+      ...other,
+      entry: {
+        sessionId: "hidden-b",
+        updatedAt: Date.now(),
+        createdActor: { type: "human", source: "profile", id: "other" },
+      },
+    });
     for (const [sessionId, sessionKey, content] of [
       ["hidden-a", "agent:main:discord:group:hidden-a", "alpha alpha alpha hidden group a"],
-      ["hidden-b", "agent:main:discord:group:hidden-b", "alpha alpha alpha hidden group b"],
+      ["hidden-b", other.sessionKey, "alpha alpha alpha another profile"],
       ["visible-a", "agent:main:telegram:direct:visible-a", "alpha beta visible private a"],
-      ["visible-b", "agent:main:telegram:direct:visible-b", "alpha beta visible private b"],
+      ["visible-b", source.sessionKey, "alpha beta visible private b"],
     ] as const) {
       await session(sessionId, content, "assistant", sessionKey);
     }
 
+    const rotated = await applySessionEntryPatch({ ...other, patch: { sessionId: "other-live" } });
+    expect(rotated?.createdActor).toMatchObject({ source: "profile", id: "other" });
+    await applySessionEntryPatch({ ...source, patch: { sessionId: "middle" } });
+    await applySessionEntryPatch({ ...source, patch: { sessionId: "latest" } });
     await indexedManager(cfg);
 
     const result = await searchTool(cfg, {
@@ -468,7 +489,7 @@ describe("memory_search real manager", () => {
         expect.objectContaining({ snippet: expect.stringContaining("visible private a") }),
         expect.objectContaining({ snippet: expect.stringContaining("visible private b") }),
       ]),
-      debug: { hits: 2, candidateHits: 4, withheldHits: 2, searchWindow: 200 },
+      debug: { hits: 2, candidateHits: 5, withheldHits: 3, searchWindow: 200 },
     });
     expect(result.details).toHaveProperty("results.length", 2);
     const text = result.content[0]?.type === "text" ? result.content[0].text : "";

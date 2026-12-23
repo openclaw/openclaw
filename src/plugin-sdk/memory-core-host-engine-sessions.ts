@@ -10,6 +10,7 @@ import {
   listSessionTranscriptInstances,
 } from "../config/sessions/session-accessor.js";
 import { captureSessionActorStorageOwner } from "../config/sessions/session-actor-storage-binding.js";
+import { sessionPersonalProfileId } from "../config/sessions/session-entry-provenance.js";
 import { listSessionTranscriptInstancesInWorker } from "../config/sessions/session-history.js";
 import {
   projectSessionMetadata,
@@ -34,21 +35,60 @@ export async function loadMemorySearchSessionStore(
   cfg: OpenClawConfig,
   options: {
     agentId?: string;
+    recallAnchorSessionKey?: string;
     sessionKeys: readonly string[];
     sessionIds: readonly string[];
   },
 ) {
-  const { agentId, ...transcriptSelection } = options;
+  const { agentId, recallAnchorSessionKey, sessionIds, sessionKeys } = options;
   const { loadCombinedSessionStoreForGatewayCoreAsync } =
     await import("../config/sessions/combined-store-gateway-read.js");
-  const { store, storePath } = await loadCombinedSessionStoreForGatewayCoreAsync(cfg, {
-    agentId,
-    includeIncognito: false,
-    projection: "list",
-    transcriptSelection,
-  });
+  const load = (keys: readonly string[]) =>
+    loadCombinedSessionStoreForGatewayCoreAsync(cfg, {
+      agentId,
+      includeIncognito: false,
+      projection: "list",
+      transcriptSelection: { sessionKeys: keys, sessionIds },
+    });
+  let { store, storePath } = await load(sessionKeys);
+  const retained = new Map<string, { sessionKey: string; entry: (typeof store)[string] }>();
+  if (agentId && recallAnchorSessionKey && store[recallAnchorSessionKey]) {
+    const missing = new Set(sessionIds);
+    for (const entry of Object.values(store)) {
+      missing.delete(entry.sessionId.trim());
+    }
+    const windows = missing.size
+      ? await listSessionTranscriptInstancesInWorker(
+          { agentId, storePath, projection: "list", includeParticipants: false },
+          { sessionIds: [...missing], ancestorsOfCurrentOnly: true },
+        )
+      : [];
+    if (windows.length) {
+      const keys = [...sessionKeys, ...windows.map((row) => row.sessionKey)];
+      ({ store, storePath } = await load(keys));
+      const profile = sessionPersonalProfileId(store[recallAnchorSessionKey]);
+      for (const window of windows) {
+        const { sessionKey, entry } = window;
+        const current = store[sessionKey];
+        if (
+          current &&
+          current.sessionId === window.ancestorOfSessionId &&
+          sessionPersonalProfileId(current) === profile &&
+          window.agentId === normalizeAgentId(agentId) &&
+          window.provenanceKnown &&
+          !window.acpOwned &&
+          !entry.pluginOwnerId &&
+          !entry.hookExternalContentSource &&
+          !isIncognitoSessionKey(sessionKey)
+        ) {
+          retained.set(window.sessionId, { sessionKey, entry });
+        }
+      }
+    }
+  }
   return {
     storePath,
+    retained,
     store: Object.fromEntries(Object.entries(store).filter(([key]) => !isIncognitoSessionKey(key))),
   };
 }

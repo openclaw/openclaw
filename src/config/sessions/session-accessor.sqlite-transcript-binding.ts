@@ -1,4 +1,5 @@
 import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
+import type { EngineConnection } from "../../infra/sql-connection.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import type { CurrentTranscriptProjection } from "./session-accessor.sqlite-projection-read.js";
 import type { SessionHistoryTranscriptBinding } from "./session-history-types.js";
@@ -12,8 +13,19 @@ export function readSessionTranscriptBindingFromProjection(
     database: projection.database,
     ...projection.resolved,
   });
-  const { sessionId } = projection.resolved;
-  const db = getNodeSqliteKysely<Pick<DB, "session_windows">>(projection.database.db);
+  return readSessionTranscriptBinding(
+    projection.database.db,
+    projection.resolved.sessionId,
+    ancestorOfSessionId,
+  );
+}
+
+export function readSessionTranscriptBinding(
+  connection: EngineConnection,
+  sessionId: string,
+  ancestorOfSessionId?: string,
+): SessionHistoryTranscriptBinding | undefined {
+  const db = getNodeSqliteKysely<Pick<DB, "session_windows">>(connection);
   let query = db
     .selectFrom("session_windows")
     .select("session_key")
@@ -41,7 +53,7 @@ export function readSessionTranscriptBindingFromProjection(
       .select("session_id");
     query = query.where("session_id", "in", chain);
   }
-  const owner = executeSqliteQueryTakeFirstSync(projection.database.db, query);
+  const owner = executeSqliteQueryTakeFirstSync(connection, query);
   if (!owner) {
     return undefined;
   }
