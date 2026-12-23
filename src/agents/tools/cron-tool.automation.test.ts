@@ -59,6 +59,15 @@ describe("automation invocation tools", () => {
     ownedClaim = undefined;
   });
 
+  it("never skips creator checks for unbound or self-removal calls", async () => {
+    const args = { action: "remove", jobId, agentCreatedOnly: true };
+    await expect(createTestCronTool().execute("unbound", args)).rejects.toThrow("conversation");
+    expect(callGatewayMock).not.toHaveBeenCalled();
+    callGatewayMock.mockResolvedValueOnce({ configRevision: "checked" });
+    await expect(createInvocation().tool.execute("self", args)).rejects.toThrow("conversation");
+    expect(callGatewayMock.mock.calls.map(([call]) => call.method)).toEqual(["cron.get"]);
+  });
+
   it.each(["inactive", "active", "paced"] as const)(
     "describes available invocation actions for a %s automation",
     (state) => {

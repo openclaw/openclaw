@@ -36,7 +36,7 @@ import {
   getActiveAgentRingZeroTools,
   mergeAgentRingZeroTools,
 } from "./agent-tools.ring-zero-context.js";
-import { isHostSystemTurn, resolveTurnToolSurface } from "./agent-tools.turn-authority.js";
+import { turnNotices, resolveTurnToolSurface } from "./agent-tools.turn-authority.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import { resolveAutomationsRunScope } from "./automations-run-scope.js";
 import { registerOneShotExecScopeCleanup } from "./bash-process-control.js";
@@ -674,7 +674,7 @@ export function* assembleOpenClawCodingTools(
             : `${name} is outside the tools this run allows. Do not retry ${name}.`,
     ownerOnlyDenied: new Set(ownerOnlyCoreToolDenylist),
     ownerToolCurrentAssertion: sessionToolAccess.ownerToolCurrentAssertion,
-    hostSystemTurn: isHostSystemTurn(options ?? {}),
+    ...turnNotices(options ?? {}, handoff),
   });
   assertMemoryFlushPersistenceToolAvailable(authorizedTools, options?.memoryFlushTools);
   authorizedTools.forEach(bindAssembledAgentToolActionDescriptor);

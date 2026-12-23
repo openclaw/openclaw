@@ -51,16 +51,16 @@ it("reads release metadata through npm so configured mirrors and credentials app
   );
 });
 
-it("reads release metadata with the npm beside the selected Node", async () => {
+it("reads release metadata with the selected npm and Node", async () => {
   viewReturns("2026.12.5");
-  const npm = path.join("/opt/node24/bin", "npm");
+  const npm = { command: path.join("/opt/npm/bin", "npm"), node: "/opt/node24/bin/node" };
   await expect(resolveTarget({ kind: "package", channel: "stable", npm })).resolves.toMatchObject({
     spec: "openclaw@2026.12.5",
   });
   const [argv, options] = npmView.mock.lastCall ?? [];
-  expect(argv).toEqual(expect.arrayContaining([npm, "view", "openclaw@latest"]));
-  expect(argv[0]).toBe(npm);
-  expect(options.baseEnv.PATH.split(path.delimiter)[0]).toBe(path.dirname(npm));
+  expect(argv).toEqual(expect.arrayContaining([npm.command, "view", "openclaw@latest"]));
+  expect(argv[0]).toBe(npm.command);
+  expect(options.baseEnv.PATH.split(path.delimiter)[0]).toBe(path.dirname(npm.node));
 });
 
 // Bun always reads through npm, so the direct registry fallback only exists under Node.

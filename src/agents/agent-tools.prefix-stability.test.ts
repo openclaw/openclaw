@@ -8,6 +8,7 @@ import { patchSessionEntryCore, replaceSessionEntry } from "../config/sessions/s
 import { updateSessionLastRoute } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { resolveChatSendCallerContext } from "../gateway/server-methods/gateway-client-identity.js";
 import { createSessionMutationTestClient } from "../gateway/server-methods/sessions-mutations.owner.test-support.js";
+import { resolveGatewayScopedTools } from "../gateway/tool-resolution.js";
 import { ensureOutboundSessionEntry } from "../infra/outbound/outbound-session.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { setPluginToolMeta } from "../plugins/tool-metadata.js";
@@ -19,6 +20,7 @@ import { createSessionConversationTestRegistry } from "../test-utils/session-con
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import {
   decideSessionExecutionGrant,
+  prepareSystemAgentRunAdmission,
   readPolicyPermissionCeiling,
 } from "./admitted-run-context.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
@@ -59,6 +61,7 @@ import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
 import { clearToolSearchCatalog, createToolSearchCatalogRef } from "./tool-search-catalog.js";
 import { withCronManagementCaller } from "./tools/cron-tool.management.test-support.js";
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
+import * as gateway from "./tools/gateway.js";
 
 vi.mock("./openclaw-plugin-tools.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./openclaw-plugin-tools.js")>()),
@@ -575,12 +578,11 @@ it("offers the session's tool definitions and refuses tools outside the replayed
       subagentRole: "orchestrator",
       subagentControlScope: "children",
       inheritedToolPolicyVersion: 1,
-      inheritedToolAllow: ["read", "message", "sessions_spawn"],
+      inheritedToolAllow: ["read", "message", "sessions_spawn", "automations"],
     },
   );
-  const request = {
-    ...session,
-    config: handoffConfig,
+  const handoff = {
+    sessionKey: requesterSessionKey,
     sessionId: "requester-session",
     modelProvider: "openai",
     modelId: "gpt-5.4",
@@ -599,6 +601,7 @@ it("offers the session's tool definitions and refuses tools outside the replayed
       model: "gpt-5.4",
     },
   };
+  const request = { ...session, config: handoffConfig, ...handoff };
   const conversationCapabilityProfile = await prepareConversationCapabilityProfile(request);
   expect(conversationCapabilityProfile.policy.requesterPolicySource).toBe("completion-handoff");
   const completion = createOpenClawCodingTools({
@@ -619,6 +622,45 @@ it("offers the session's tool definitions and refuses tools outside the replayed
   expect(JSON.stringify(refused.content)).toContain(
     "write is not available during a child-completion turn",
   );
+  const calls = vi
+    .spyOn(gateway, "callGatewayTool")
+    .mockResolvedValueOnce({
+      scheduledToolPolicy: { mode: "account" },
+      configRevision: "checked",
+    })
+    .mockResolvedValueOnce({ removed: true });
+  onTestFinished(() => calls.mockRestore());
+  const call = (action: string) =>
+    completion
+      .find((tool) => tool.name === "automations")!
+      .execute(action, { action, jobId: "check" });
+  for (const action of ["list", "get", "runs", "update"]) {
+    await expect(call(action)).resolves.toMatchObject({ details: { gated: true } });
+  }
+  await expect(call("remove")).resolves.toMatchObject({ details: { removed: true } });
+  expect(calls.mock.calls.map(([method, , params]) => [method, params])).toEqual([
+    ["cron.get", { id: "check" }],
+    ["cron.remove", { id: "check", expectedConfigRevision: "checked" }],
+  ]);
+
+  const admission = prepareSystemAgentRunAdmission(handoffConfig, "cli-handoff", "main", "test");
+  onTestFinished(() => admission.close());
+  const automations = createStubTool("automations");
+  const execute = vi.spyOn(automations, "execute");
+  const factory = vi
+    .spyOn(await import("./openclaw-tools.js"), "createOpenClawToolsAsync")
+    .mockResolvedValueOnce([automations]);
+  onTestFinished(() => factory.mockRestore());
+  const cli = await resolveGatewayScopedTools({
+    ...handoff,
+    cfg: handoffConfig,
+    senderIsOwner: false,
+    surface: "loopback",
+    admittedRunContext: await admission.admit("gateway"),
+  });
+  const remove = { action: "remove", jobId: "check" };
+  await cli.tools.find((tool) => tool.name === "automations")?.execute("remove", remove);
+  expect(execute.mock.lastCall?.[1]).toEqual({ ...remove, agentCreatedOnly: true });
 });
 
 it("sends one tool surface and one system prompt to every source and client of a filtering session", async () => {

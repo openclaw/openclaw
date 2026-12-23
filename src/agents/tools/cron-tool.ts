@@ -295,10 +295,12 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
           onEffectsStart,
         });
         const readTargetRevision = async (id: string) => {
-          if (
-            !getGatewayToolCallerIdentity()?.sessionKey ||
-            readCronSelfRemoveOnlyJobId(opts) === id
-          ) {
+          const agentCreatedOnly = action === "remove" && params.agentCreatedOnly === true;
+          const sessionKey = getGatewayToolCallerIdentity()?.sessionKey;
+          if (agentCreatedOnly && !sessionKey) {
+            throw new Error("Removing an agent-created schedule requires a conversation.");
+          }
+          if (!sessionKey || (!agentCreatedOnly && readCronSelfRemoveOnlyJobId(opts) === id)) {
             return undefined;
           }
           const target = await callGateway("cron.get", gatewayOpts, { id });
@@ -307,6 +309,12 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
           if (!isRecord(target) || typeof target.configRevision !== "string") {
             throw new Error(
               "Automation target has no current revision. Inspect it again before retrying.",
+            );
+          }
+          const policy = target.scheduledToolPolicy;
+          if (agentCreatedOnly && (!isRecord(policy) || policy.mode !== "account")) {
+            throw new Error(
+              "Only schedules this agent created in this conversation can be removed on this turn.",
             );
           }
           return target.configRevision;

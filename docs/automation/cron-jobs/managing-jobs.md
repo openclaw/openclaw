@@ -100,6 +100,7 @@ Ask the agent to list, inspect, update, run, or remove automations. What it can 
 - Create command jobs through the CLI or Gateway API, not in chat.
 - An agent-turn job needs `operator.write` authority to run. If it is missing, save or enable the job while signed in as its owner with that scope.
 - Owner status is checked again before each change. If access is denied or expires, ask again as an owner or administrator, or use the **Automations** page.
+- Exception: When the host reports a completed or silent background command or verifies a subagent’s completion, the agent can remove only schedules it created in that conversation. Plain reminders are not covered.
 
 ### CLI management
 

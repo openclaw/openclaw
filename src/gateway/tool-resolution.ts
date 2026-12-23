@@ -10,7 +10,7 @@ import { applyToolAvailabilityDescriptions } from "../agents/agent-tools.deferre
 import { projectAgentToolsExecPolicy } from "../agents/agent-tools.execution-policy.js";
 import { filterToolsByMessageProvider } from "../agents/agent-tools.message-provider-policy.js";
 import { resolveEffectiveToolPolicy } from "../agents/agent-tools.policy.js";
-import { isHostSystemTurn, resolveTurnToolSurface } from "../agents/agent-tools.turn-authority.js";
+import { turnNotices, resolveTurnToolSurface } from "../agents/agent-tools.turn-authority.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import { nodeExecSchema } from "../agents/bash-tools.schemas.js";
 import { isDelegatedCliSession } from "../agents/command/attempt-sandbox-cli-admission.js";
@@ -818,7 +818,7 @@ export async function resolveGatewayScopedTools(
           ? completeTools(filterGatewayToolPolicies(params.cfg, undefined, "session"))
           : undefined,
         ownerOnlyDenied: new Set(ownerOnlyGatewayDeny),
-        hostSystemTurn: isHostSystemTurn(params),
+        ...turnNotices(params, completionHandoff),
       })
     : { tools: turnTools, exportedTools: turnTools };
   const inheritableTools = exportedTools.filter(

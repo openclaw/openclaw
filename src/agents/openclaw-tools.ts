@@ -85,7 +85,10 @@ import {
 } from "./tools/goal-tools.js";
 import { createImageGenerateTool } from "./tools/image-generate-tool.js";
 import { createImageTool } from "./tools/image-tool.js";
-import { callAgentToolGatewayRequest } from "./tools/in-process-gateway.js";
+import {
+  callAgentToolGatewayRequest,
+  getInProcessGatewayToolContext,
+} from "./tools/in-process-gateway.js";
 import { createInstalledSkillTools } from "./tools/installed-skill-tools.js";
 import { createMessageTool, createMessageToolAsync } from "./tools/message-tool-execution.js";
 import { createMobileUiTool } from "./tools/mobile-ui-tool.js";
@@ -722,6 +725,9 @@ function* createOpenClawToolsSteps(
     ...swarmToolGroups.agentsWait,
     createSessionsYieldTool({
       ...options,
+      orchestrator:
+        !options?.requesterIsSubagent &&
+        getInProcessGatewayToolContext()?.startupRequiredAgentId === sessionAgentId,
       claimYield: createRequesterYieldCallback({
         ...options,
         requesterSessionKey,

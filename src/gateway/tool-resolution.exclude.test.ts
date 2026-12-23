@@ -285,6 +285,11 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
     ["event", "internal_system", "cron", true],
     ["user", "internal_system", "cron", false],
     ["event", "internal_system", "exec", true],
+    ["event", "internal_system", "hook", true],
+    ["event", "internal_system", "plugin", true],
+    ["event", "internal_system", "node", true],
+    ["event", "internal_system", "device", true],
+    ["event", "inter_session", "subagent_announce", false],
     ["event", "internal_system", "cron_failure_repair", true],
     ["event", "inter_session", "cron", false],
     [undefined, undefined, undefined, false],
@@ -317,6 +322,18 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
         });
         expect(automations.execute).toHaveBeenCalledTimes(readsServed ? 1 : 0);
         expect(gateway.execute).not.toHaveBeenCalled();
+        const remove = { action: "remove", jobId: "job-1" };
+        automations.execute.mockResolvedValueOnce({ details: { removed: true } });
+        const resultOfRemove = await run("automations", remove);
+        if (sourceTool === "exec") {
+          expect(resultOfRemove).toMatchObject({ details: { removed: true } });
+          expect(automations.execute.mock.lastCall?.[1]).toEqual({
+            ...remove,
+            agentCreatedOnly: true,
+          });
+        } else {
+          expect(resultOfRemove).toMatchObject({ details: { gated: true } });
+        }
       } finally {
         admission.close();
       }

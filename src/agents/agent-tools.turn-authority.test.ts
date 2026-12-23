@@ -62,7 +62,7 @@ describe("resolveTurnToolSurface on a system turn", () => {
   };
 
   it.each([undefined, prepareCronToolArguments])(
-    "serves scoped reads with native preparation %j",
+    "serves scoped reads on other system turns with native preparation %j",
     async (prepareArguments) => {
       const { tools, exportedTools, callableTools } = surface(true, prepareArguments);
 
@@ -93,10 +93,17 @@ describe("resolveTurnToolSurface on a system turn", () => {
   });
 
   it("keeps a completion handoff's requester denial over the scheduler reads", async () => {
-    const { tools } = surfaceFor([tool("gateway")], [tool("automations"), tool("gateway")]);
-
-    const result = await run(tools, "automations", { action: "list" });
-    expect(result.details).toMatchObject({ gated: true });
+    const { tools } = resolveTurnToolSurface({
+      turnTools: [tool("gateway")],
+      sessionTools: [tool("automations"), tool("gateway")],
+      ownerOnlyDenied: new Set(["automations"]),
+      hostSystemTurn: true,
+      backgroundWorkNotice: true,
+    });
+    for (const action of ["list", "remove"]) {
+      const result = await run(tools, "automations", { action });
+      expect(result.details).toMatchObject({ gated: true });
+    }
   });
 
   it("runs scheduler reads on the turn-policy instance, not the session one", async () => {

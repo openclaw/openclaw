@@ -276,35 +276,50 @@ async function createStoredJob(
 }
 
 describe("requester continuation persisted automation management", () => {
-  it("keeps scheduler notice reads scoped to the current conversation", async () => {
+  it("scopes scheduler reads and background command cleanup to the current conversation", async () => {
     const config: OpenClawConfig = { ...cfg, tools: { allow: [AUTOMATIONS_TOOL_NAME] } };
     setRuntimeConfigSnapshot(config);
     const fixture = createCronFixture(undefined, config);
-    const addOwnedJob = (sessionKey: string, name: string) =>
+    const addOwnedJob = (
+      sessionKey: string,
+      name: string,
+      policy: "account" | "trusted" | "none" = "account",
+    ) =>
       cron.add(
         {
           name,
           enabled: false,
           schedule: { kind: "every", everyMs: 60_000 },
-          sessionTarget: "current",
+          sessionTarget: policy === "none" ? "main" : "current",
           sessionKey,
           agentId: "main",
           wakeMode: "next-heartbeat",
-          payload: { kind: "agentTurn", message: name, toolsAllow: [] },
+          payload:
+            policy === "none"
+              ? { kind: "systemEvent", text: name }
+              : { kind: "agentTurn", message: name, toolsAllow: [] },
           delivery: { mode: "none" },
           owner: { agentId: "main", sessionKey, accountId: "default" },
         },
         {
-          scheduledToolPolicy: {
-            version: 1,
-            mode: "account",
-            ownerSessionKey: sessionKey,
-            ownerAccountId: "default",
-          },
+          scheduledToolPolicy:
+            policy === "none"
+              ? undefined
+              : policy === "trusted"
+                ? { version: 1, mode: "trusted" }
+                : {
+                    version: 1,
+                    mode: "account",
+                    ownerSessionKey: sessionKey,
+                    ownerAccountId: "default",
+                  },
         },
       );
     const own = await addOwnedJob(SESSION, "Owned automation record");
     const foreign = await addOwnedJob("agent:main:another-conversation", "Private foreign record");
+    const trusted = await addOwnedJob(SESSION, "Operator job", "trusted");
+    const reminder = await addOwnedJob(SESSION, "Reminder", "none");
+    expect(reminder.scheduledToolPolicy).toBeUndefined();
     const responses = vi.fn<RespondFn>();
     const get = expectDefined(coreGatewayHandlers["cron.get"], "cron.get handler");
     fixture.context.getGatewayMethodRegistry = () =>
@@ -342,6 +357,30 @@ describe("requester continuation persisted automation management", () => {
         );
         await expect(inspect(foreign.id)).rejects.toThrow("cron job not found");
         expect(responses).toHaveBeenLastCalledWith(false, undefined, expect.anything());
+        await expect(
+          tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "remove", jobId: own.id }),
+        ).resolves.toMatchObject({ details: { gated: true } });
+
+        const command = await createCreatorTransportTools({
+          transport: "embedded",
+          config,
+          admitted,
+          senderIsOwner: false,
+          trigger: "event",
+          inputProvenance: { kind: "internal_system", sourceTool: "exec" },
+        });
+        const remove = (jobId: string) =>
+          command.invoke(AUTOMATIONS_TOOL_NAME, { action: "remove", jobId });
+        await expect(remove(own.id)).resolves.toMatchObject({ details: { removed: true } });
+        await expect(remove(foreign.id)).rejects.toThrow("cron job not found");
+        for (const job of [trusted, reminder]) {
+          await expect(remove(job.id)).rejects.toThrow(
+            "Only schedules this agent created in this conversation can be removed on this turn.",
+          );
+        }
+        expect((await fixture.read()).map((job) => job.id).toSorted()).toEqual(
+          [foreign.id, trusted.id, reminder.id].toSorted(),
+        );
       } finally {
         clearGatewayContextResolver(admitted);
       }
