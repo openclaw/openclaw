@@ -1957,61 +1957,26 @@ EOF
   );
 
   it.each([
+    { name: "resumes after Doctor", answer: "", resumed: true },
     {
-      name: "resumes first answers without Doctor",
-      answer: "",
-      calls: ["onboard --status --json", "onboard"],
-    },
-    {
-      name: "runs Doctor before resuming saved settings",
-      answer: "y",
-      status: "started",
-      calls: ["onboard --status --json", "doctor --fix", "plugins update --all", "onboard"],
-    },
-    {
-      name: "leaves first answers alone when declined",
+      name: "prints the next step when declined",
       answer: "n",
-      calls: ["onboard --status --json"],
-      message: "Setup is not finished; run openclaw onboard to resume",
-    },
-    {
-      name: "runs Doctor on saved settings when declined",
-      answer: "n",
-      status: "started",
-      calls: ["onboard --status --json", "doctor --fix", "plugins update --all"],
       message: "Setup is not finished; run openclaw onboard to resume",
     },
     {
       name: "prints the next step without a terminal",
       promptable: false,
-      calls: ["onboard --status --json"],
       message: "Setup is not finished; run openclaw onboard to resume",
     },
     {
-      name: "leaves first answers alone with --no-onboard",
+      name: "keeps --no-onboard",
       noOnboard: true,
-      calls: ["onboard --status --json"],
       message: "Skipping onboard (requested); run openclaw onboard later",
     },
-    {
-      name: "runs Doctor on saved settings with --no-onboard",
-      noOnboard: true,
-      status: "started",
-      calls: ["onboard --status --json", "doctor --fix --non-interactive", "plugins update --all"],
-      message: "Skipping onboard (requested); run openclaw onboard later",
-    },
-    {
-      name: "keeps the upgrade path for finished setup",
-      answer: "",
-      status: "complete",
-      calls: ["onboard --status --json", "doctor --fix", "plugins update --all"],
-      dashboard: true,
-    },
+    { name: "keeps the upgrade path for finished setup", status: "complete", dashboard: true },
     {
       name: "keeps the upgrade path for a CLI without the query",
-      answer: "",
       status: "unsupported",
-      calls: ["onboard --status --json", "doctor --fix", "plugins update --all"],
       dashboard: true,
     },
   ])(
@@ -2020,8 +1985,8 @@ EOF
       answer = "",
       promptable = true,
       noOnboard = false,
-      status = "new",
-      calls,
+      status = "pending",
+      resumed = false,
       message,
       dashboard = false,
     }) => {
@@ -2035,9 +2000,8 @@ EOF
 printf '%s\\n' "$*" >> "$SCENARIO_LOG"
 if [[ "$*" == "onboard --status --json" ]]; then
   case "$SCENARIO_STATUS" in
-    new) printf '{\\n  "pending": true,\\n  "configured": false\\n}\\n' ;;
-    started) printf '{\\n  "pending": true,\\n  "configured": true\\n}\\n' ;;
-    complete) printf '{\\n  "pending": false,\\n  "configured": true\\n}\\n' ;;
+    pending) printf '{\\n  "pending": true\\n}\\n' ;;
+    complete) printf '{\\n  "pending": false\\n}\\n' ;;
     *) echo "error: unknown option '--status'" >&2; exit 1 ;;
   esac
 fi
@@ -2081,7 +2045,12 @@ fi
           },
         );
         expect(result.status, result.stderr || result.stdout).toBe(0);
-        expect(readFileSync(log, "utf8").trim().split("\n")).toEqual(calls);
+        expect(readFileSync(log, "utf8").trim().split("\n")).toEqual([
+          noOnboard || !promptable ? "doctor --fix --non-interactive" : "doctor --fix",
+          ...(promptable ? ["plugins update --all"] : []),
+          "onboard --status --json",
+          ...(resumed ? ["onboard"] : []),
+        ]);
         expect(result.stdout.includes("event:dashboard")).toBe(dashboard);
         if (message) {
           expect(result.stdout).toContain(message);

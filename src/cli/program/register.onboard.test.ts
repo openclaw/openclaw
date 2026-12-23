@@ -227,7 +227,6 @@ it.each([
     sourceConfig: {},
     status: undefined,
     pending: true,
-    configured: false,
   },
   {
     name: "first answers only",
@@ -235,7 +234,24 @@ it.each([
     sourceConfig: { wizard: { securityAcknowledgedAt: "2026-12-23T00:00:00.000Z" } },
     status: undefined,
     pending: true,
-    configured: false,
+  },
+  {
+    name: "first answers after Doctor added defaults",
+    exists: true,
+    sourceConfig: {
+      wizard: { securityAcknowledgedAt: "2026-12-23T00:00:00.000Z", lastRunCommand: "doctor" },
+      agents: { entries: { main: {} } },
+      gateway: { auth: { mode: "token" } },
+    },
+    status: undefined,
+    pending: true,
+  },
+  {
+    name: "a model without a Gateway mode",
+    exists: true,
+    sourceConfig: { agents: { defaults: { model: "openai/gpt-5.5" } } },
+    status: undefined,
+    pending: false,
   },
   {
     name: "interrupted after saving settings",
@@ -243,7 +259,6 @@ it.each([
     sourceConfig: { gateway: { mode: "local" } },
     status: "pending",
     pending: true,
-    configured: true,
   },
   {
     name: "finished setup",
@@ -251,7 +266,6 @@ it.each([
     sourceConfig: { gateway: { mode: "local" } },
     status: "completed",
     pending: false,
-    configured: true,
   },
 ])("reports setup status without starting onboarding: $name", async (testCase) => {
   config.mockResolvedValue({
@@ -264,48 +278,8 @@ it.each([
   await runCli("--status --json");
   expect(config).toHaveBeenCalledExactlyOnceWith({ observe: false });
   const call = expectDefined(runtime.log.mock.calls[0], "status output");
-  expect(JSON.parse(call[0])).toEqual({
-    pending: testCase.pending,
-    configured: testCase.configured,
-  });
+  expect(JSON.parse(call[0])).toEqual({ pending: testCase.pending });
   expectNoCalls(setup, wizard, systemAgent, runtime.error, runtime.exit);
-});
-
-it.each([
-  { name: "a legacy config file", dir: ".openclaw", extra: [] },
-  { name: "a legacy state directory", dir: ".clawdbot", extra: [] },
-  // Reading the Gateway status first creates the new directory.
-  { name: "both state directories", dir: ".clawdbot", extra: [".openclaw"] },
-])("reports settings awaiting Doctor as configured: $name", async ({ dir, extra }) => {
-  const home = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-onboard-status-"));
-  try {
-    for (const entry of [dir, ...extra]) {
-      await fs.mkdir(path.join(home, entry));
-    }
-    await fs.writeFile(path.join(home, dir, "clawdbot.json"), '{"gateway":{"mode":"local"}}');
-    config.mockResolvedValue({
-      exists: false,
-      valid: true,
-      path: path.join(home, ".openclaw", "openclaw.json"),
-      sourceConfig: {},
-    });
-    await withEnvAsync(
-      {
-        HOME: home,
-        USERPROFILE: home,
-        OPENCLAW_HOME: undefined,
-        OPENCLAW_STATE_DIR: undefined,
-        OPENCLAW_CONFIG_PATH: undefined,
-      },
-      () => runCli("--status --json"),
-    );
-    const call = expectDefined(runtime.log.mock.calls[0], "status output");
-    expect(JSON.parse(call[0])).toEqual({ pending: false, configured: true });
-    expect(await fs.readdir(home)).toEqual([dir, ...extra]);
-    expect(await fs.readdir(path.join(home, dir))).toEqual(["clawdbot.json"]);
-  } finally {
-    await fs.rm(home, { recursive: true, force: true });
-  }
 });
 
 describe("setup routing", () => {

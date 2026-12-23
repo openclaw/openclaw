@@ -1593,101 +1593,85 @@ try {
     },
   );
 
-  runConcurrentIfPowerShell("checks for unfinished setup before Doctor on an upgrade", async () => {
-    const runUpgrade = async (options: {
-      status: string;
-      resume?: boolean;
-      noOnboard?: boolean;
-    }) => {
-      const result = await runFixtureFile(
-        installerFixture(
-          "function Check-Node { return $true }",
-          "function Check-ExistingOpenClaw { return $true }",
-          "function Get-NpmCommandPath { return 'npm.cmd' }",
-          "function Invoke-NpmCommand {",
-          "  param([string[]]$Arguments = @(), [string]$CommandPath, [string]$WorkingDirectory)",
-          "  $global:LASTEXITCODE = 0",
-          "  Write-Output $env:USERPROFILE",
-          "}",
-          "function Install-OpenClaw { return $true }",
-          "function Ensure-OpenClawOnPath { return $true }",
-          "function Add-ToUserPath { param([string]$Path) }",
-          "function Refresh-GatewayServiceIfLoaded { }",
-          "function Invoke-OpenClawCommand {",
-          "  Write-Host ('call:' + ($args -join ' '))",
-          `  if ($args[0] -eq 'onboard') { ${options.status} }`,
-          "  if ($args[0] -eq '--version') { return '2026.12.20' }",
-          "}",
-          "function Run-Doctor { Write-Host 'call:doctor'; return $true }",
-          "function Invoke-InteractiveOpenClawCommand { Write-Host ('call:interactive ' + ($args -join ' ')) }",
-          `function Confirm-ResumeSetup { Write-Host 'call:prompt'; return $${options.resume ?? false} }`,
-          "$InstallMethod = 'npm'",
-          `$NoOnboard = $${options.noOnboard ?? false}`,
-          ...entrypointLines,
-        ),
-      );
-      const output = `${result.stdout}\n${result.stderr}`;
-      expect(result.status, output).toBe(0);
-      return {
-        output,
-        calls: [...output.matchAll(/^call:(.+?)\r?$/gm)].map((match) => match[1]),
+  runConcurrentIfPowerShell(
+    "offers to resume unfinished setup after Doctor on an upgrade",
+    async () => {
+      const runUpgrade = async (options: {
+        status: string;
+        resume?: boolean;
+        noOnboard?: boolean;
+      }) => {
+        const result = await runFixtureFile(
+          installerFixture(
+            "function Check-Node { return $true }",
+            "function Check-ExistingOpenClaw { return $true }",
+            "function Get-NpmCommandPath { return 'npm.cmd' }",
+            "function Invoke-NpmCommand {",
+            "  param([string[]]$Arguments = @(), [string]$CommandPath, [string]$WorkingDirectory)",
+            "  $global:LASTEXITCODE = 0",
+            "  Write-Output $env:USERPROFILE",
+            "}",
+            "function Install-OpenClaw { return $true }",
+            "function Ensure-OpenClawOnPath { return $true }",
+            "function Add-ToUserPath { param([string]$Path) }",
+            "function Refresh-GatewayServiceIfLoaded { }",
+            "function Invoke-OpenClawCommand {",
+            "  Write-Host ('call:' + ($args -join ' '))",
+            `  if ($args[0] -eq 'onboard') { ${options.status} }`,
+            "  if ($args[0] -eq '--version') { return '2026.12.20' }",
+            "}",
+            "function Run-Doctor { Write-Host 'call:doctor'; return $true }",
+            "function Invoke-InteractiveOpenClawCommand { Write-Host ('call:interactive ' + ($args -join ' ')) }",
+            `function Confirm-ResumeSetup { Write-Host 'call:prompt'; return $${options.resume ?? false} }`,
+            "$InstallMethod = 'npm'",
+            `$NoOnboard = $${options.noOnboard ?? false}`,
+            ...entrypointLines,
+          ),
+        );
+        const output = `${result.stdout}\n${result.stderr}`;
+        expect(result.status, output).toBe(0);
+        return {
+          output,
+          calls: [...output.matchAll(/^call:(.+?)\r?$/gm)].map((match) => match[1]),
+        };
       };
-    };
-    const firstAnswers = `return '{ "pending": true, "configured": false }'`;
-    const started = `return '{ "pending": true, "configured": true }'`;
-    const query = "onboard --status --json";
+      const pending = `return '{ "pending": true }'`;
+      const checks = ["doctor", "--version", "onboard --status --json"];
 
-    const resumed = await runUpgrade({ status: firstAnswers, resume: true });
-    expect(resumed.calls).toEqual([query, "prompt", "--version", "interactive onboard"]);
+      const resumed = await runUpgrade({ status: pending, resume: true });
+      expect(resumed.calls).toEqual([...checks, "prompt", "interactive onboard"]);
 
-    const resumedLater = await runUpgrade({ status: started, resume: true });
-    expect(resumedLater.calls).toEqual([
-      query,
-      "prompt",
-      "doctor",
-      "--version",
-      "interactive onboard",
-    ]);
+      const declined = await runUpgrade({ status: pending });
+      expect(declined.calls).toEqual([...checks, "prompt"]);
+      expect(declined.output).toContain("Setup is not finished. Run openclaw onboard to resume.");
 
-    const declined = await runUpgrade({ status: firstAnswers });
-    expect(declined.calls).toEqual([query, "prompt", "--version"]);
-    expect(declined.output).toContain("Setup is not finished. Run openclaw onboard to resume.");
+      const optedOut = await runUpgrade({ status: pending, resume: true, noOnboard: true });
+      expect(optedOut.calls).toEqual(checks);
+      expect(optedOut.output).toContain("Skipping onboard (requested)");
 
-    const optedOut = await runUpgrade({ status: firstAnswers, resume: true, noOnboard: true });
-    expect(optedOut.calls).toEqual([query, "--version"]);
-    expect(optedOut.output).toContain("Skipping onboard (requested)");
-
-    const optedOutLater = await runUpgrade({ status: started, noOnboard: true });
-    expect(optedOutLater.calls).toEqual([query, "doctor", "--version"]);
-
-    for (const status of [
-      `return '{ "pending": false, "configured": true }'`,
-      "throw 'unknown option'",
-    ]) {
-      const unchanged = await runUpgrade({ status });
-      expect(unchanged.calls).toEqual([query, "doctor", "--version"]);
-      expect(unchanged.output).toContain("Upgrade complete.");
-      expect(unchanged.output).not.toContain("openclaw onboard");
-    }
-  });
+      for (const status of [`return '{ "pending": false }'`, "throw 'unknown option'"]) {
+        const unchanged = await runUpgrade({ status });
+        expect(unchanged.calls).toEqual(checks);
+        expect(unchanged.output).toContain("Upgrade complete.");
+        expect(unchanged.output).not.toContain("openclaw onboard");
+      }
+    },
+  );
 
   (process.platform === "win32" ? it : it.skip)(
     "reads unfinished setup when the CLI also prints a warning",
     () => {
       const root = harness.createTempDir("openclaw-setup-status-");
       const cli = join(root, "openclaw.cmd");
-      writeFileSync(
-        cli,
-        '@echo off\r\necho warning 1>&2\r\necho { "pending": true, "configured": false }\r\n',
-      );
+      writeFileSync(cli, '@echo off\r\necho warning 1>&2\r\necho { "pending": true }\r\n');
       const script = join(root, "status.ps1");
       writeFileSync(
         script,
         [
           "$ErrorActionPreference = 'Stop'",
-          installerFunctions(["Invoke-OpenClawCommand", "Get-UnfinishedSetup"]),
+          installerFunctions(["Invoke-OpenClawCommand", "Test-SetupPending"]),
           `function Get-OpenClawCommandPath { return ${toPowerShellSingleQuotedLiteral(cli)} }`,
-          'Write-Output "setup=$(Get-UnfinishedSetup)"',
+          'Write-Output "pending=$(Test-SetupPending)"',
         ].join("\n"),
       );
       for (const engine of bootstrapShells) {
@@ -1696,7 +1680,7 @@ try {
           {},
           engine,
         );
-        expect(result.stdout.trim(), `${engine}: ${result.stderr}`).toBe("setup=new");
+        expect(result.stdout.trim(), `${engine}: ${result.stderr}`).toBe("pending=True");
       }
     },
   );
@@ -1820,9 +1804,9 @@ try {
                 "gateway install --force --port 19437",
                 "gateway start",
                 "gateway status --json",
-                "onboard --status --json",
                 "doctor --fix --non-interactive",
                 "--version",
+                "onboard --status --json",
               ]);
             } else {
               expect(output, label).toContain(

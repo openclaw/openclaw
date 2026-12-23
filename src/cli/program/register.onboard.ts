@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import { Option, type Command } from "commander";
 import { formatAuthChoiceChoicesForCli } from "../../commands/auth-choice-options.js";
@@ -8,7 +7,7 @@ import type { RuntimeEnv } from "../../runtime.js";
 import { runCommandWithRuntime } from "../cli-utils.js";
 import { formatCliCommand } from "../command-format.js";
 import { inheritOptionFromParent, listExplicitOptionFlagsExcept } from "../command-options.js";
-import { isUnconfiguredConfigSource, shouldStartLocalOnboarding } from "../fresh-install-config.js";
+import { shouldStartLocalOnboarding } from "../fresh-install-config.js";
 import { parseGatewayPortOption } from "../gateway-port-option.js";
 import { formatDocsHelp } from "../help-format.js";
 
@@ -22,12 +21,20 @@ const MODERN_ONBOARD_OPTION_KEYS = new Set([
   "json",
 ]);
 
-async function hasLegacyConfigAwaitingDoctor(env: NodeJS.ProcessEnv): Promise<boolean> {
-  const { resolveLegacyStateConfigPath, resolveLegacyStateDirMigrationCandidates } =
-    await import("../../infra/state-migrations.state-dir.js");
-  return resolveLegacyStateDirMigrationCandidates({ env }).some(({ source, target }) =>
-    [source, target].some((dir) => existsSync(resolveLegacyStateConfigPath(dir))),
-  );
+async function isLocalSetupPending(): Promise<boolean> {
+  const { readConfigFileSnapshot } = await import("../../config/config.js");
+  const snapshot = await readConfigFileSnapshot({ observe: false });
+  if (await shouldStartLocalOnboarding(snapshot)) {
+    return true;
+  }
+  const config = snapshot.sourceConfig;
+  if (!snapshot.valid || config.gateway?.mode !== undefined) {
+    return false;
+  }
+  // Doctor adds defaults to an interrupted setup, but never a Gateway mode or a model.
+  const { listAgentIds, resolveAgentEffectiveModelPrimary } =
+    await import("../../agents/agent-scope.js");
+  return !listAgentIds(config).some((id) => resolveAgentEffectiveModelPrimary(config, id));
 }
 
 async function validateRecommendationParentOptions(
@@ -306,7 +313,7 @@ export function registerOnboardCommand(program: Command): void {
   registerOnboardRemoteOptions(command);
   registerOnboardRuntimeOptions(command, "onboard");
   command
-    .option("--status", "Show whether local setup still needs to be finished, without changes")
+    .option("--status", "Show whether local setup still needs finishing, without starting it")
     .option("--json", "Output JSON summary", false);
 
   const recommendations = command
@@ -381,20 +388,9 @@ export function registerOnboardCommand(program: Command): void {
           rejectOption(`--status cannot be combined with: ${unsupportedOptions.join(", ")}.`);
           return;
         }
-        const { readConfigFileSnapshot } = await import("../../config/config.js");
-        const snapshot = await readConfigFileSnapshot({ observe: false });
-        // Doctor has to handle these settings first; this snapshot does not read them.
-        const awaitsMigration =
-          !snapshot.exists && (await hasLegacyConfigAwaitingDoctor(process.env));
-        const pending = !awaitsMigration && (await shouldStartLocalOnboarding(snapshot));
+        const pending = await isLocalSetupPending();
         if (opts.json) {
-          const configured =
-            awaitsMigration ||
-            (snapshot.exists &&
-              !isUnconfiguredConfigSource(
-                snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig,
-              ));
-          writeRuntimeJson(defaultRuntime, { pending, configured });
+          writeRuntimeJson(defaultRuntime, { pending });
         } else {
           defaultRuntime.log(
             pending

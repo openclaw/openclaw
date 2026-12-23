@@ -2330,22 +2330,15 @@ function Run-Doctor {
     }
 }
 
-# Returns "started" when unfinished setup already saved settings, "new" when it did not.
-function Get-UnfinishedSetup {
+function Test-SetupPending {
     # Windows PowerShell turns redirected native stderr into an error under Stop.
     $ErrorActionPreference = "Continue"
     try {
         # Older CLIs reject this query, so they keep the existing upgrade path.
         $status = (Invoke-OpenClawCommand onboard --status --json 2>$null | Out-String) | ConvertFrom-Json
-        if ($status.pending -ne $true) {
-            return $null
-        }
-        if ($status.configured -eq $false) {
-            return "new"
-        }
-        return "started"
+        return $status.pending -eq $true
     } catch {
-        return $null
+        return $false
     }
 }
 
@@ -2653,14 +2646,8 @@ function Main {
 
     Refresh-GatewayServiceIfLoaded
 
-    $setupProgress = if ($isUpgrade) { Get-UnfinishedSetup } else { $null }
-    $setupPending = [bool]$setupProgress
-    # Doctor would add settings that make a config with only first answers look finished.
-    $skipDoctor = $setupProgress -eq "new"
-    $resumeSetup = $setupPending -and -not $NoOnboard -and (Confirm-ResumeSetup)
-
     # Step 3: Run doctor for migrations if upgrading or git install
-    if (-not $skipDoctor -and ($isUpgrade -or $InstallMethod -eq "git")) {
+    if ($isUpgrade -or $InstallMethod -eq "git") {
         $doctorResults = @(Run-Doctor)
         if (-not (Test-BooleanSuccessResult -Results $doctorResults)) {
             Fail-Install
@@ -2743,12 +2730,13 @@ function Main {
     if ($isUpgrade) {
         Write-Host "Upgrade complete." -ForegroundColor Green
     }
+    $setupPending = $isUpgrade -and (Test-SetupPending)
     if (-not $isUpgrade -or $setupPending) {
         if ($NoOnboard) {
             Write-Host "Skipping onboard (requested). Run " -NoNewline
             Write-Host "openclaw onboard" -ForegroundColor Cyan -NoNewline
             Write-Host " later."
-        } elseif ($setupPending -and -not $resumeSetup) {
+        } elseif ($setupPending -and -not (Confirm-ResumeSetup)) {
             Write-Host "Setup is not finished. Run " -NoNewline
             Write-Host "openclaw onboard" -ForegroundColor Cyan -NoNewline
             Write-Host " to resume."
