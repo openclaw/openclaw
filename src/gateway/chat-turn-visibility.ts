@@ -218,15 +218,15 @@ function addSilentTurnResponse(response: SilentTurnResponse, value: unknown): vo
   // Chats show commentary with a provider ID if set to. They show other commentary only in a tool
   // row whose text blocks carry no label of their own.
   const hidden = new Set<unknown>();
-  const withId = new Set<unknown>();
+  const moved = new Set<unknown>();
   for (const block of readAssistantTextBlocksForPhase(message, "commentary")) {
     const signature = parseAssistantTextSignature(block);
     const hasId = Boolean(signature?.id?.trim());
-    if (hasId) {
-      withId.add(block);
-      if (block.text.trim()) {
-        response.commentary = true;
-      }
+    if (hasId && block.text.trim()) {
+      response.commentary = true;
+    }
+    if (hasId && !signature?.phase) {
+      moved.add(block);
     }
     if (hasId || signature?.phase || !hasTools) {
       hidden.add(block);
@@ -241,8 +241,8 @@ function addSilentTurnResponse(response: SilentTurnResponse, value: unknown): vo
     response.text = true;
   }
   // Chats hide the reasoning in a tool row together with its tools, never show empty reasoning, and
-  // drop a row that is still commentary once the commentary with an ID has its own row.
-  const rest = { ...message, content: content.filter((block) => !withId.has(block)) };
+  // drop a row that is still commentary. Only commentary with an unlabelled ID leaves its row.
+  const rest = { ...message, content: content.filter((block) => !moved.has(block)) };
   if (hasTools) {
     response.tools = true;
   } else if (

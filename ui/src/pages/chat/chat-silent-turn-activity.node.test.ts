@@ -328,31 +328,41 @@ it.each([
   },
 );
 
-it("shows no response for reasoning beside hidden commentary", () => {
+it.each([undefined, "msg"])("shows no response for reasoning beside commentary %s", (id) => {
   const thinking = { type: "thinking", thinking: "Which job is stuck?" };
   const rows = sessionMessageTurns(1700000000000)
     .filter((row) => idOf(row) !== "work-result")
     .map((row) =>
       idOf(row) === "work"
-        ? Object.assign(row, { content: [thinking, ...commentary(signed()).content] })
+        ? Object.assign(row, { content: [thinking, ...commentary(signed(id)).content] })
         : row,
     );
   const { messages } = projectChatDisplayMessagesWithState(rows, {
     includeCommentaryFallbacks: true,
   });
-  expect(notedMessageIds({ messages, showReasoning: true })).toEqual(["request", "notice"]);
+  const props = { messages, showReasoning: true, persistCommentary: false };
+  expect(notedMessageIds(props)).toEqual(["request", "notice"]);
 });
 
-it.each(["marked hidden", "known only by its session"])(
+it.each(["marked hidden", "labelled as a subagent", "known only by its session"])(
   "keeps silent work hidden after a subagent message %s",
   (kind) => {
-    const marked = kind === "marked hidden";
-    const rows = joinedSessionMessageTurn(1700000000000).map((row) =>
-      idOf(row) === "joined" && marked ? Object.assign(row, { display: false }) : row,
-    );
+    const rows = joinedSessionMessageTurn(1700000000000).map((row) => {
+      if (idOf(row) !== "joined") {
+        return row;
+      }
+      if (kind === "marked hidden") {
+        return Object.assign(row, { display: false });
+      }
+      return kind === "labelled as a subagent"
+        ? Object.assign(row, {
+            provenance: { ...asOptionalRecord(row.provenance), sourceRole: "subagent" },
+          })
+        : row;
+    });
     const { messages } = projectChatDisplayMessagesWithState(rows, {
       subagentCoordination: {
-        isSubagentSession: () => !marked,
+        isSubagentSession: () => kind === "known only by its session",
         isSubagentRunMessage: () => false,
       },
     });

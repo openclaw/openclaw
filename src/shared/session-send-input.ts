@@ -1,5 +1,9 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import {
+  isSubagentCoordinationInputProvenance,
+  normalizeInputProvenance,
+} from "../sessions/input-provenance.js";
 
 const USER_TURN_KEY_SUFFIX = ":user";
 
@@ -25,13 +29,17 @@ export function readSessionSendInputRunId(
   isSubagentSession?: (sessionKey: string) => boolean,
 ): string | undefined {
   const message = asOptionalRecord(value);
-  const provenance = asOptionalRecord(message?.provenance);
+  const provenance = normalizeInputProvenance(message?.provenance);
   // Chat display projects these inputs as assistant rows, so the role does not identify them.
   if (provenance?.kind !== "inter_session" || provenance.sourceTool !== "sessions_send") {
     return undefined;
   }
-  const source = normalizeOptionalString(provenance.sourceSessionKey);
-  if (message?.display === false || (source && isSubagentSession?.(source))) {
+  const source = provenance.sourceSessionKey;
+  if (
+    message?.display === false ||
+    isSubagentCoordinationInputProvenance(provenance) ||
+    (source && isSubagentSession?.(source))
+  ) {
     return undefined;
   }
   const metadata = asOptionalRecord(message?.["__openclaw"]);
