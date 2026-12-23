@@ -14,15 +14,18 @@ const REASONING_PROGRESS_TAG_PREFIXES = THINKING_TAG_NAMES.flatMap((name) => [
   `</${name}`,
 ]);
 
+function collapseReasoningWhitespace(text: string): string {
+  return text.replace(/\s{2,}|[^\S ]/g, " ").trim();
+}
+
 function normalizeReasoningProgressLine(text: string): string {
   const reasoningText = readReasoningProgressTextOutsideCode(text);
   if (reasoningText === undefined) {
     return "";
   }
-  return stripReasoningProgressTagsOutsideCode(reasoningText)
-    .replace(REASONING_PROGRESS_HEADING_RE, "")
-    .replace(/\s{2,}|[^\S ]/g, " ")
-    .trim();
+  return collapseReasoningWhitespace(
+    stripReasoningProgressTagsOutsideCode(reasoningText).replace(REASONING_PROGRESS_HEADING_RE, ""),
+  );
 }
 
 function readReasoningProgressTextOutsideCode(text: string): string | undefined {
@@ -185,16 +188,54 @@ export function resolveCommentaryLineId(commentary: {
 
 export function createReasoningProgressAccumulator() {
   let rawText = "";
+  let normalized = "";
+  let canAppend = false;
   return {
     reset() {
       rawText = "";
+      normalized = "";
+      canAppend = false;
+    },
+    format(text: string, maxChars: number): string {
+      // The compositor may have removed a previous snapshot before display.
+      if (canAppend && text === normalized) {
+        return `_${compactProgressText(text, Math.max(1, maxChars - 2))}_`;
+      }
+      return formatReasoningProgressDisplayLine(text, maxChars);
     },
     merge(this: void, text?: string, options?: { snapshot?: boolean }): string {
       if (!text) {
         return "";
       }
+      if (canAppend) {
+        const cumulative = text.startsWith(rawText);
+        const suffix = cumulative ? text.slice(rawText.length) : text;
+        const shortDelta =
+          !options?.snapshot &&
+          text.length < normalized.length &&
+          !text.trimStart().startsWith("_") &&
+          !REASONING_PROGRESS_HEADING_RE.test(text);
+        if ((cumulative || shortDelta) && !suffix.includes("<")) {
+          // A whitespace-only update compares equal after normalization. Keep
+          // the original separator until a later update contributes content.
+          const trimmed = collapseReasoningWhitespace(suffix);
+          if (trimmed) {
+            const separator = /\s$/u.test(rawText) || /^\s/u.test(suffix) ? " " : "";
+            normalized += separator + trimmed;
+            rawText = cumulative ? text : rawText + text;
+          }
+          return normalized;
+        }
+      }
       rawText = mergeReasoningProgressText(rawText, text, options);
-      return normalizeReasoningProgressLine(rawText);
+      normalized = normalizeReasoningProgressLine(rawText);
+      // A short prefix may still become a heading. Tags can reinterpret
+      // earlier text, and a trailing underscore can complete an italic span.
+      canAppend =
+        normalized.length > "> Thinking...".length &&
+        !normalized.startsWith("_") &&
+        !rawText.includes("<");
+      return normalized;
     },
   };
 }
