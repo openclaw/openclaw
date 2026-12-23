@@ -7,6 +7,7 @@ import {
   toAgentEntriesRecord,
 } from "../agents/agent-scope-config.js";
 import { formatCliCommand } from "../cli/command-format.js";
+import { assertNpxSetupReady } from "../cli/install-completeness.js";
 import { runWithLocalStateOwner, type OwnerRequest } from "../cli/local-state-owner.js";
 import {
   configIncludeOwnsAgentRoster,
@@ -234,6 +235,7 @@ async function planSetupConfig(snapshot: ConfigFileSnapshot, opts: SetupOptions 
 }
 
 async function setupUnderOwner(opts: SetupOptions | undefined, runtime: RuntimeEnv): Promise<void> {
+  await assertNpxSetupReady(import.meta.url);
   const prepared = await readSetupConfig(opts, runtime);
   if (!prepared) {
     return;

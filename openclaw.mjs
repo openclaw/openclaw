@@ -9,10 +9,6 @@ import { fileURLToPath } from "node:url";
 import { resolveOpenClawCliInvocation, resolveOpenClawCliRespawn } from "./cli-invocation.mjs";
 import { isForegroundGatewayRunArgv } from "./gateway-run-argv.mjs";
 import {
-  formatMissingNativeHelpersWarning,
-  missingNativeHelpers,
-} from "./install-completeness.mjs";
-import {
   enableOpenClawCompileCache,
   resolveOpenClawCompileCacheDirectory,
   resolveOpenClawCompileCacheRespawnEnv,
@@ -752,19 +748,6 @@ async function runLauncher() {
         emitNodeSecurityWarning(process.versions.node);
       }
     } else {
-      if (!process.versions.bun && !isSourceCheckoutLauncher()) {
-        // An install cached by an unsupported Node keeps the JavaScript packages but
-        // drops the optional native helpers; say so before setup writes state.
-        const packageRoot = fileURLToPath(new URL(".", import.meta.url));
-        const missingHelpers = missingNativeHelpers(packageRoot);
-        if (missingHelpers.length > 0) {
-          process.stderr.write(
-            `${formatMissingNativeHelpersWarning(packageRoot, missingHelpers)}\n`,
-          );
-          process.exitCode = 1;
-          return;
-        }
-      }
       if (
         !process.versions.bun &&
         !currentNodeRuntimeFailure &&

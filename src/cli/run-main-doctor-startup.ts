@@ -1,4 +1,5 @@
 import type { DoctorDatabasePreflight } from "../commands/doctor-database-preflight.js";
+import { assertNpxSetupReady } from "./install-completeness.js";
 
 type DoctorCliStartup =
   | { handled: true }
@@ -14,6 +15,7 @@ export async function prepareDoctorCliStartup(
       return { handled: true };
     }
   }
+  await assertNpxSetupReady(import.meta.url);
   const { preflightUpdateDoctorCli } = await import("../commands/doctor-update-schema-guard.js");
   return {
     handled: false,
