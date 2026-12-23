@@ -559,7 +559,6 @@ export type SessionTranscriptWorkerValues = SessionTranscriptInventoryWorkerValu
     };
     "continuation-route-block": {
       kind: "continuation-route-block";
-      /** Undefined when there is no database to read. */
       blocked: boolean | undefined;
     };
     "projection-status": boolean;

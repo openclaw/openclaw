@@ -1,3 +1,4 @@
+import { raceWithTimeout } from "@openclaw/retry";
 import { withSessionHistoryWorkerDatabase } from "../config/sessions/session-transcript-worker-runtime.js";
 import { readSqliteDatabaseScopedWriteTokenForPath } from "../infra/sqlite-database-admission.js";
 import { getActiveContinuationTurnContext } from "../state/continuation-turn-context-store.js";
@@ -7,22 +8,32 @@ import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths
 type ContinuationRouteClearance = { isCurrent: () => boolean };
 
 const CLEARANCE_READ_ATTEMPTS = 2;
+const CLEARANCE_DEADLINE_MS = 1_000;
 
-/**
- * Read off the main thread whether anything blocks a contextless effect on this route.
- *
- * The answer holds while the session's write token stands still. The writes that can block a
- * route are unscoped, so they move every session's token, rows keyed by turn id included.
- * Without an answer the claim makes its own read, so a failure here never lets an effect through.
- */
 export async function prepareContinuationRouteClearance(
   hint: ContinuationRouteHint,
+  signal?: AbortSignal,
 ): Promise<ContinuationRouteClearance | undefined> {
-  const { agentId, sessionKey, turnRunId } = hint;
-  if (!agentId || !sessionKey || getActiveContinuationTurnContext()) {
+  if (!hint.agentId || !hint.sessionKey || getActiveContinuationTurnContext()) {
     return undefined;
   }
-  const env = hint.env ?? process.env;
+  const none = () => undefined;
+  return raceWithTimeout(
+    readContinuationRouteClearance({ ...hint, agentId: hint.agentId, sessionKey: hint.sessionKey }),
+    CLEARANCE_DEADLINE_MS,
+    none,
+    { ref: false, signal, onAbort: none },
+  ).catch(none);
+}
+
+async function readContinuationRouteClearance({
+  agentId,
+  sessionKey,
+  turnRunId,
+  env = process.env,
+}: ContinuationRouteHint & { agentId: string; sessionKey: string }): Promise<
+  ContinuationRouteClearance | undefined
+> {
   const databasePath = resolveOpenClawAgentSqlitePath({ agentId, env });
   const readToken = () => readSqliteDatabaseScopedWriteTokenForPath(databasePath, [sessionKey]);
   for (let attempt = 0; attempt < CLEARANCE_READ_ATTEMPTS; attempt++) {
@@ -30,14 +41,9 @@ export async function prepareContinuationRouteClearance(
     if (!token) {
       return undefined;
     }
-    let blocked: boolean | undefined;
-    try {
-      blocked = await withSessionHistoryWorkerDatabase({ agentId, env }, (owner) =>
-        owner.readContinuationRouteBlock({ agentId, sessionKey, turnRunId, env }),
-      );
-    } catch {
-      return undefined;
-    }
+    const blocked = await withSessionHistoryWorkerDatabase({ agentId, env }, (owner) =>
+      owner.readContinuationRouteBlock({ agentId, sessionKey, turnRunId, env }),
+    );
     if (blocked !== false) {
       return undefined;
     }

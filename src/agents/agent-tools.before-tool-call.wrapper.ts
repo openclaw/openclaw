@@ -498,10 +498,9 @@ export function wrapToolWithBeforeToolCallHook(
             sessionKey: inputContext?.sessionKey,
             turnRunId: inputContext?.runId,
           };
-          // The guard's read belongs off the main thread; invoke() rechecks it before the tool starts.
           const routeClearance = isProvenReadOnlyTool(claimToolName)
             ? undefined
-            : await prepareContinuationRouteClearance(routeHint);
+            : await prepareContinuationRouteClearance(routeHint, signal);
           const invoke = () =>
             runWithBoundAgentToolSourceExecutionScope(tool, () => {
               signal?.throwIfAborted();

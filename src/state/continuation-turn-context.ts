@@ -161,7 +161,6 @@ export function claimActiveContinuationEffect(params: {
   egressIdempotencyKey?: string | null;
   invocationHandle?: { invocationKey?: string };
   routeHint?: ContinuationRouteHint;
-  /** A worker's "nothing blocks this route" answer. Once it is not current, this claim reads. */
   routeClearance?: { isCurrent: () => boolean };
   now?: number;
 }): { opId: string; invocationKey: string; db: DatabaseSync } | undefined {

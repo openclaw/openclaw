@@ -6,7 +6,6 @@ export type ContinuationRouteBlockKey = {
   turnRunId?: string;
 };
 
-/** Whether this route has adopted work or a live inventory that a contextless effect must not pass. */
 export function hasContinuationRouteBlock(
   db: DatabaseSync,
   { agentId, sessionKey, turnRunId }: ContinuationRouteBlockKey,

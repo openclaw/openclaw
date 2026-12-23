@@ -98,8 +98,6 @@ it("clears an idle route without main-thread SQL", async () => {
   }
 });
 
-// Each row makes the route block after the worker cleared it. All but the first are keyed by turn
-// id under another session, so only an unscoped write can retire this session's clearance.
 it.each([
   { write: "adoption", setup: () => {}, block: () => adopt("e1", "T9") },
   {
@@ -133,7 +131,6 @@ it.each([
       }),
   },
   {
-    // The statement recordWakeAdoptionReceipts runs for a carried row.
     write: "carried row bound to this turn",
     setup: () => adopt("e1", "T9", otherKey),
     block: () =>
@@ -200,3 +197,30 @@ it.each([false, true])(
     expect(execute).toHaveBeenCalledTimes(blocked ? 0 : 1);
   },
 );
+
+it("lets an aborted tool call settle while the worker read is stalled", async () => {
+  vi.spyOn(historyWorker, "withSessionHistoryWorkerDatabase").mockReturnValue(
+    new Promise(() => {}),
+  );
+  const controller = new AbortController();
+  const execute = vi.fn(async () => ({ content: [] as [], details: {} }));
+  const result = tool(execute).execute("call", {}, controller.signal);
+  await vi.waitFor(() =>
+    expect(historyWorker.withSessionHistoryWorkerDatabase).toHaveBeenCalledOnce(),
+  );
+  controller.abort(new Error("stopped"));
+  await expect(result).rejects.toThrow();
+  expect(execute).not.toHaveBeenCalled();
+});
+
+it("stops waiting for a stalled worker read at its deadline", async () => {
+  adopt("e1", "T9");
+  vi.spyOn(historyWorker, "withSessionHistoryWorkerDatabase").mockReturnValue(
+    new Promise(() => {}),
+  );
+  const execute = vi.fn(async () => ({ content: [] as [], details: {} }));
+  const startedAt = performance.now();
+  await expect(tool(execute).execute("call", {})).rejects.toThrow(ContinuationEffectBlockedError);
+  expect(performance.now() - startedAt).toBeLessThan(5_000);
+  expect(execute).not.toHaveBeenCalled();
+});
