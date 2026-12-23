@@ -7,6 +7,7 @@ import type {
   PluginsInspectResult,
   PluginsReloadResult,
 } from "../../packages/gateway-protocol/src/schema/plugins.js";
+import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
 import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import type { PluginCapabilityConsentHandler } from "../plugins/capability-consent.js";
 import type { PluginInstallBatchReload } from "../plugins/install-runtime-batch.js";
@@ -52,6 +53,7 @@ export async function resolvePluginLifecycleGateway(): Promise<PluginLifecycleGa
     const waitForDrain = method === "plugins.reload" && params.waitForDrain === true;
     const controller = new AbortController();
     const finished = createDeferredCore();
+    const dispatchParams = { ...params };
     const releaseExitGate = registerSignalExitGate(finished.promise, () => controller.abort());
     try {
       return await waitForPluginMutationAdmission(
@@ -59,7 +61,15 @@ export async function resolvePluginLifecycleGateway(): Promise<PluginLifecycleGa
         (remaining) =>
           callGateway<T>({
             method,
-            params,
+            params: dispatchParams,
+            // Older Gateways reject unknown plugins.list params; ask only when advertised.
+            onHelloOk: (hello) => {
+              if (
+                !hello.features?.capabilities?.includes(GATEWAY_SERVER_CAPS.PLUGIN_RUNTIME_VERSION)
+              ) {
+                delete dispatchParams.runtimeVersion;
+              }
+            },
             localPortOverride: owner.port,
             ignoreEnvUrlOverride: true,
             requiredMethods: [...new Set([method, "plugins.reload"])],

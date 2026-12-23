@@ -81,6 +81,10 @@ describe("createDeferredTuiBackend", () => {
     expect(backend.onConnected).toBe(onConnected);
     expect(backend.onEvent).toBe(onEvent);
     expect(deferred.getKnownModels?.()).toEqual([{ id: "m1", name: "M1", provider: "p1" }]);
+    await expect(deferred.listQuestions?.()).resolves.toEqual({ questions: [] });
+    await expect(deferred.getQuestion?.("missing")).rejects.toThrow(
+      "TUI backend does not support getQuestion",
+    );
   });
 
   it("stops cleanly while backend load is still pending with zero unhandled rejections", async () => {

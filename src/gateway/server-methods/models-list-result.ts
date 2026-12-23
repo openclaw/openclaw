@@ -25,7 +25,13 @@ import {
 } from "../../agents/model-catalog-visibility.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { createModelSpeedPolicyResolver } from "../../agents/model-fast-mode.js";
-import { supportsRecordingInput } from "../../agents/model-input.js";
+import {
+  nativeRuntimeRejectsAudio,
+  selectedAccountAudioInput,
+  createConfiguredInputLookup,
+  supportsRecordingInput,
+  supportsRecordingRuntime,
+} from "../../agents/model-input.js";
 import {
   omitCliRuntimeAliasTwins,
   resolveCliRuntimeTwinRoute,
@@ -439,6 +445,7 @@ export async function prepareModelsListResult({
       const includeDetails = params.params.includeDetails;
       const projectionIsCurrent =
         view === "provider-config" ? isCurrent : () => isCurrent() && decisions.isCurrent();
+      const lookup = createConfiguredInputLookup(cfg);
       const fastMode = createModelSpeedPolicyResolver({
         cfg,
         agentId,
@@ -534,9 +541,10 @@ export async function prepareModelsListResult({
         const projectedAvailability = evaluation.availability;
         const runtimeId = preparedEntry.agentRuntime.id;
         const speedPolicy = fastMode(entry, evaluation, runtimeId);
-        const nativeTiers = preparedCatalog
+        const nativeVariant = preparedCatalog
           .variantsOf(entry)
-          ?.find((variant) => variant.nativeRuntime === runtimeId)?.compat?.supportedServiceTiers;
+          ?.find((variant) => variant.nativeRuntime === runtimeId);
+        const nativeTiers = nativeVariant?.compat?.supportedServiceTiers;
         const projectedTiers = projectModelServiceTiers({
           config: cfg,
           agentId,
@@ -573,10 +581,29 @@ export async function prepareModelsListResult({
               })
             : undefined;
         const pinnedProfileId = decisions.pinnedProfileForEntry(entry);
+        const accountAudio = selectedAccountAudioInput(
+          decisions,
+          evaluation.selectedProfileId,
+          entry,
+          route ?? entry,
+        );
+        const nativeDenied = nativeRuntimeRejectsAudio(nativeVariant, route ?? entry);
         const recording =
-          runtimeId === "openclaw" &&
+          !nativeDenied &&
+          supportsRecordingRuntime(runtimeId) &&
           (pinnedProfileId === undefined || pinnedProfileId === evaluation.selectedProfileId) &&
-          supportsRecordingInput(entry, route);
+          supportsRecordingInput(entry, route, {
+            cfg,
+            lookup,
+            accountAudio,
+            manifestRegistry: metadataSnapshot?.manifestRegistry,
+          });
+        const deniedInput =
+          !recording &&
+          (nativeDenied || accountAudio === false || entry.inference?.audioInput === false) &&
+          preparedEntry.input?.includes("audio")
+            ? preparedEntry.input.filter((modality) => modality !== "audio")
+            : undefined;
         const choice: ModelChoice = {
           ...preparedEntry,
           ...(recording
@@ -585,7 +612,9 @@ export async function prepareModelsListResult({
                   ? entry.input
                   : [...(entry.input ?? ["text"]), "audio" as const],
               }
-            : {}),
+            : deniedInput !== undefined
+              ? { input: deniedInput.length > 0 ? deniedInput : ["text"] }
+              : {}),
           ...(supportsFastMode === undefined ? {} : { supportsFastMode }),
           ...(speedPolicy.supportsServiceTierRecovery === true
             ? { supportsServiceTierRecovery: true }

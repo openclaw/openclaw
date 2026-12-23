@@ -1,9 +1,10 @@
-import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import type { GatewaySessionRow } from "../../../api/types.ts";
 import type { ApplicationContext } from "../../../app/context.ts";
 import { t } from "../../../i18n/index.ts";
 import { createApplicationContextProvider } from "../../../test-helpers/application-context.ts";
+import { useMockCleanup } from "../../../test-helpers/mock-cleanup.ts";
 import {
   createSubscriptionHydrationHarness,
   sessionsResult,
@@ -78,10 +79,7 @@ async function ready(element: HTMLElementTagNameMap["openclaw-session-progress-w
   );
 }
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ clearBody: true });
 
 it("shows admitted loading, retries a failed read, and retains accepted progress on refresh failure", async () => {
   const requests = Array.from({ length: 3 }, () => createDeferred<{ card: typeof card }>());

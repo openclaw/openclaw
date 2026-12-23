@@ -78,7 +78,19 @@ function checkDatabase(db: ReturnType<typeof openNodeSqliteDatabase>) {
 it.for(["snapshot", "discover"] as const)(
   "%s acquires coherent rehearsal copies while an independent WAL writer commits",
   { timeout: 30_000 },
-  async (mode, { signal }) => {
+  async (mode, { signal, onTestFailed, onTestFinished }) => {
+    const started = performance.now();
+    const phases: string[] = [];
+    let activePhase = "fixture-setup";
+    const mark = (phase: string) => {
+      activePhase = phase;
+      phases.push(`${Math.round(performance.now() - started)}ms ${phase}`);
+    };
+    const onAbort = () => mark(`aborted-during-${activePhase}`);
+    signal.addEventListener("abort", onAbort, { once: true });
+    onTestFinished(() => signal.removeEventListener("abort", onAbort));
+    onTestFailed(() => console.error("[online-backup-phase]", mode, phases.join(" -> ")));
+    mark("fixture-setup");
     if (fixtureCompletion) {
       throw new Error("Previous online-backup fixture did not finish cleanup");
     }
@@ -215,6 +227,7 @@ it.for(["snapshot", "discover"] as const)(
         });
       let admission: { pluginPlanPath: string; databaseInventory: string[] } | undefined;
       if (mode === "snapshot") {
+        mark("inventory");
         const initial = await runWorker({ mode: "inventory" });
         expect(initial.code, initial.stderr.toString()).toBe(0);
         const inventory = UpdateCandidateSnapshotInventorySchema.parse(
@@ -224,8 +237,10 @@ it.for(["snapshot", "discover"] as const)(
           pluginPlanPath: path.join(targetStateDir, inventory.pluginPlan),
           databaseInventory: [...inventory.databases.keys()],
         };
+        mark("inventory-complete");
       }
       await fs.writeFile(backups, "");
+      mark("writer-readiness");
       const writing = runCommandBuffered([process.execPath, writer], {
         signal,
         timeoutMs: 30_000,
@@ -234,9 +249,12 @@ it.for(["snapshot", "discover"] as const)(
       });
       try {
         await withinTest(fixtureEventBeforeSettlement(ready, writing), signal);
+        mark("writer-ready");
         expect(await readWriterGeneration(progress)).toBeGreaterThanOrEqual(0);
         const before = await readWriterGeneration(progress);
+        mark(mode);
         const result = await runWorker({ mode, ...admission });
+        mark("verify-result");
         expect(result.code, result.stderr.toString()).toBe(0);
         const progressFrames = result.stderr
           .toString()
@@ -256,8 +274,10 @@ it.for(["snapshot", "discover"] as const)(
         );
         const observedAfter = await readWriterGeneration(progress);
         expect(observedAfter).toBeGreaterThan(before);
+        mark("writer-settlement");
         await fs.writeFile(stop, "stop");
         await writing;
+        mark("verify-copy");
         const after = await readWriterGeneration(progress);
         if (mode === "discover") {
           expect(JSON.parse(result.stdout.toString())).toMatchObject({
@@ -289,10 +309,13 @@ it.for(["snapshot", "discover"] as const)(
           }
         }
       } finally {
+        mark("writer-cleanup");
         await fs.writeFile(stop, "stop");
         const ended = await writing;
         expect(ended.code, ended.stderr.toString()).toBe(0);
+        mark("writer-cleanup-complete");
       }
+      mark("verify-source");
       for (const source of sources) {
         using db = openNodeSqliteDatabase(source, { readOnly: true });
         checkDatabase(db);
@@ -300,6 +323,8 @@ it.for(["snapshot", "discover"] as const)(
           db.prepare("SELECT count(*) AS n FROM witness WHERE generation + inverse != 0").get(),
         ).toEqual({ n: 0 });
       }
+      mark("command-scope-cleanup");
     }, signal));
+    mark("complete");
   },
 );

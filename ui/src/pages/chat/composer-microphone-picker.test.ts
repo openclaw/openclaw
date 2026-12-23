@@ -1,6 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { createGatewayMetadataObserver } from "../../app/gateway-observers.ts";
+import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { ComposerMicrophoneOwner } from "./composer-microphone-picker.ts";
 import * as realtimeTalkInput from "./talk/input.ts";
 
@@ -230,3 +232,104 @@ it.each([undefined, "agent:roboclaw:guest-chat"])(
     expect(picker.canConfigure).toBe(false);
   },
 );
+
+const catalogKeys = (request: ReturnType<typeof vi.fn>) =>
+  request.mock.calls
+    .filter(([method]) => method === "talk.catalog")
+    .map(([, params]) => (params as { sessionKey?: string }).sessionKey);
+
+function openChat(client: GatewayBrowserClient, sessionKey: string) {
+  picker.dispose();
+  picker = new ComposerMicrophoneOwner();
+  picker.syncCatalog(client, true, sessionKey);
+}
+
+it("opens other chats of an agent with voice ready and keeps agents apart", async () => {
+  const request = vi.fn(async (method: string) => (method === "talk.catalog" ? catalog(true) : {}));
+  const client = connect(request, undefined, "agent:main:first");
+  await vi.waitFor(() => expectStatus("ready"));
+
+  openChat(client, "agent:other:first");
+  expectStatus("checking");
+  await vi.waitFor(() => expectStatus("ready"));
+
+  for (const chat of ["agent:main:second", "agent:other:second", "agent:main:first"]) {
+    openChat(client, chat);
+    expectStatus("ready");
+    await expect(picker.readDictationReady()).resolves.toBe(true);
+  }
+  expect(catalogKeys(request)).toEqual(["agent:main:first", "agent:other:first"]);
+
+  picker.handleOpen(false);
+  expectStatus("ready");
+  await vi.waitFor(() => expect(catalogKeys(request)).toHaveLength(3));
+  expect(catalogKeys(request)[2]).toBe("agent:main:first");
+});
+
+it("reads voice again in the next chat while voice is not ready", async () => {
+  let ready = false;
+  const request = async (method: string) => (method === "talk.catalog" ? catalog(ready) : {});
+  const client = connect(request, undefined, "agent:main:first");
+  await vi.waitFor(() => expectStatus("unavailable"));
+  ready = true;
+  openChat(client, "agent:main:second");
+  await vi.waitFor(() => expectStatus("ready"));
+});
+
+it.each([
+  ["config.changed", {}],
+  ["plugins.changed", {}],
+  ["chat.metadata.changed", { authChanged: true }],
+  ["reconnect", {}],
+])("reads voice again after %s, even when a read was pending", async (event, payload) => {
+  const pending = createDeferred<ReturnType<typeof catalog>>();
+  const read = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValue(catalog(true));
+  const request = vi.fn(async (method: string) => (method === "talk.catalog" ? read() : {}));
+  const client = connect(request, undefined, "agent:main:first");
+  const observer = createGatewayMetadataObserver(() => true);
+  const invalidate = () => {
+    if (event === "reconnect") {
+      const connected = { client, hello: null, phase: "connected" };
+      observer.synchronize(
+        connected as unknown as ApplicationGatewaySnapshot,
+        { ...connected, phase: "connecting" } as unknown as ApplicationGatewaySnapshot,
+      );
+    } else {
+      observer.receive({ type: "event", event, payload }, { client, hello: null });
+    }
+  };
+
+  invalidate();
+  pending.resolve(catalog(true));
+  await vi.waitFor(() => expectStatus("ready"));
+  openChat(client, "agent:main:second");
+  expectStatus("checking");
+  await vi.waitFor(() => expectStatus("ready"));
+
+  invalidate();
+  openChat(client, "agent:main:third");
+  expectStatus("checking");
+  expect(catalogKeys(request)).toHaveLength(3);
+});
+
+it("does not reuse a ready answer for a guest", async () => {
+  const request = vi.fn(async (method: string) => (method === "talk.catalog" ? catalog(true) : {}));
+  const client = connect(request, undefined, "agent:main:first");
+  await vi.waitFor(() => expectStatus("ready"));
+  Object.assign(client, { auth: { role: "operator", scopes: ["operator.sessions.write"] } });
+  openChat(client, "agent:main:second");
+  await vi.waitFor(() => expect(picker.dictationStatus).toBe("ready"));
+  expect(picker.realtimeStatus).toBe("unavailable");
+  expect(catalogKeys(request)).toHaveLength(2);
+});
+
+it("uses the latest readiness when a focus refresh overtakes a pending dictation check", async () => {
+  const first = createDeferred<ReturnType<typeof catalog>>();
+  const load = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue(catalog(false));
+  connect(async (method) => (method === "talk.catalog" ? load() : {}));
+  const answer = picker.readDictationReady();
+  window.dispatchEvent(new Event("focus"));
+  await vi.waitFor(() => expectStatus("unavailable"));
+  first.resolve(catalog(true));
+  await expect(answer).resolves.toBe(false);
+});

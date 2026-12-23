@@ -137,13 +137,15 @@ function validatePreflightOptions(opts: OnboardOptions, runtime: RuntimeEnv): bo
       return reject(remoteUrlError);
     }
   }
-  if (
-    opts.nonInteractive &&
-    (opts.flow === "import" || opts.importSource || opts.importSecrets) &&
-    !opts.importFrom?.trim()
-  ) {
+  if (opts.importSource?.trim() === "") {
+    return reject("Provide a source directory for --import-source or omit the flag.");
+  }
+  const requiresProvider =
+    opts.importFrom !== undefined ||
+    (opts.nonInteractive && (opts.flow === "import" || opts.importSource || opts.importSecrets));
+  if (requiresProvider && !opts.importFrom?.trim()) {
     return reject(
-      `--import-from is required for non-interactive migration import. Run ${formatCliCommand("openclaw migrate list")} to choose a provider.`,
+      `--import-from is required for migration import. Run ${formatCliCommand("openclaw migrate list")} to choose a provider.`,
     );
   }
   return true;
@@ -159,7 +161,7 @@ async function validateResetAuthChoice(params: {
 }): Promise<boolean> {
   const reject = (message: string) => rejectOption(params.opts, params.runtime, message);
   const inferredAuthChoice =
-    params.opts.authChoice ||
+    params.opts.authChoice !== undefined ||
     params.opts.mode === "remote" ||
     (!params.opts.nonInteractive && !wantsClassicInteractiveSetup(params.opts))
       ? undefined
@@ -181,7 +183,7 @@ async function validateResetAuthChoice(params: {
     return true;
   }
   const authChoice = params.opts.authChoice ?? inferredAuthChoice?.choice;
-  if (!authChoice) {
+  if (authChoice === undefined) {
     return true;
   }
   const availableChoices = new Set(
@@ -517,7 +519,10 @@ export async function setupWizardCommand(
     return;
   }
 
-  if (normalizedOpts.resetScope && !VALID_RESET_SCOPES.has(normalizedOpts.resetScope)) {
+  if (
+    normalizedOpts.resetScope !== undefined &&
+    !VALID_RESET_SCOPES.has(normalizedOpts.resetScope)
+  ) {
     reject(
       `Invalid --reset-scope. Use "config", "config+creds+sessions", or "full". Run ${formatCliCommand("openclaw onboard --reset --reset-scope config")} for a config-only reset.`,
     );

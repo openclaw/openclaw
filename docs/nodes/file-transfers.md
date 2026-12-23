@@ -11,24 +11,17 @@ sidebarTitle: "File transfers"
 
 ## Terminal file uploads
 
-The Control UI can drag files into an open paired-node terminal. The native node host advertises the admin-only `terminal.upload` command; approve the pairing upgrade when it first appears. Each file is limited to 16 MiB, staged in a private temporary directory on that node, and returned to the terminal as a shell-quoted path without executing it.
+In the Control UI, drag files into an open terminal on a paired node. Each file can be up to 16 MiB. OpenClaw saves it in a private temporary directory on the node and types its quoted path into the terminal, without running it. Approve the `terminal.upload` pairing request the first time; only admins can use it.
 
-Path insertion supports PowerShell, `cmd.exe`, and POSIX shells (`sh`, Bash, Dash, Ash, Ksh, Zsh, and Fish), including Git Bash on Windows. Other shells are refused; run the node host inside WSL for native WSL paths. `cmd.exe` paths containing `%` or `!` are refused.
+This works in PowerShell, `cmd.exe`, and POSIX shells (`sh`, Bash, Dash, Ash, Ksh, Zsh, and Fish), including Git Bash. For WSL paths, run the node host inside WSL. `cmd.exe` refuses paths that contain `%` or `!`.
 
 ## Agent file transfers
 
-The [File Transfer plugin](/plugins/reference/file-transfer) provides independently
-selectable directory-listing, fetch, and write tools. Allowing one tool does not
-make the others available; node-command and path policies still apply.
-
-Tool paths preserve literal filename whitespace: on POSIX nodes, `"x "` and `"x"`
-are different targets.
+The [File Transfer plugin](/plugins/reference/file-transfer) adds separate tools to list directories, fetch files, and write files. Allow each tool you need. The node's command and path rules still apply.
 
 ### Gateway workspace files
 
-The File Transfer plugin can connect Gateway workspace-file callers to an
-already paired node. Configure the agent ID, exact node ID, and the node's
-absolute POSIX workspace path:
+The plugin can keep an agent's workspace on a paired node. Set the agent ID, the node ID, and the absolute path on the node:
 
 ```json5 validate=false
 // plugins.entries.file-transfer.config
@@ -48,12 +41,7 @@ absolute POSIX workspace path:
 }
 ```
 
-Placement does not grant access. Authorize the required node commands and file
-paths separately; the example grants only `AGENTS.md`. Use the resolved
-workspace root. Document reads and writes reject symlinked files. There is no
-local-file fallback while the node is unavailable. Agents sharing a Gateway
-workspace must use the same node and remote root; conflicting mappings fail
-startup.
+This mapping does not grant access. You must also allow the node commands and the paths; the example allows only `AGENTS.md`. Use a path without symlinks. If the node is offline, access fails; there is no local copy. Agents that share a Gateway workspace must use the same node and `remoteRoot`, or the Gateway does not start.
 
 | Workspace operation                       | Node command |
 | ----------------------------------------- | ------------ |
@@ -62,51 +50,29 @@ startup.
 | List directory entries                    | `dir.list`   |
 | Read type, size, and modification time    | `file.stat`  |
 
-`file.stat` adds no model tool and uses the read-path policy. Reads and writes
-have a 16 MiB default transfer limit. `file.write.expectedSha256` verifies the
-submitted bytes, not the previous file version.
+Reads and writes are limited to 16 MiB by default. `file.write.expectedSha256` checks the bytes you send, not the previous version of the file.
 
-The mapping also covers Memory file access, workspace Skill management, and
-input attachment staging, each with its own command and path grants. It does
-not launch an agent harness or move other Gateway state.
+The mapping also covers Memory files, workspace skills, and input attachments. Each needs its own commands and paths. It does not move the agent's shell or other Gateway data.
 
 ### Split-storage setup
 
-Use this setup to keep the `main` agent's workspace on a persistent Linux node.
-The Gateway keeps configuration, credentials, sessions, and canonical media
-references. The node stores workspace documents, Memory source files, workspace
-Skills, and staged input attachments. Memory indexing and search configuration
-remain Gateway-owned; there is no separate remote Memory switch.
+Use this setup to keep the `main` agent's workspace on a Linux node. The node stores the workspace documents, Memory files, workspace skills, and input attachments. The Gateway keeps configuration, credentials, sessions, and the Memory index.
 
 | Host        | Responsibility                                      | Example workspace path         |
 | ----------- | --------------------------------------------------- | ------------------------------ |
 | Gateway     | Maps the agent workspace and authorizes node access | `/srv/openclaw/workspace-main` |
 | Paired node | Stores files and runs the workspace file services   | `/workspace`                   |
 
-These paths can differ. The Gateway path identifies the workspace binding;
-`remoteRoot` identifies the actual node directory. This setup does not copy an
-existing Gateway workspace.
+The two paths can differ. This setup does not copy an existing workspace.
 
 #### Prepare and pair the node
 
-Install matching OpenClaw builds on both hosts. The bundled File Transfer plugin
-is enabled by default; the examples enable it explicitly. If either host uses
-`plugins.allow`, add `file-transfer` to that host's existing list. Keep other
-required plugins in the list.
+Install the same OpenClaw version on both hosts. The File Transfer plugin is on by default. If a host uses `plugins.allow`, add `file-transfer` to that list.
 
-Create `/workspace` on the node and give the node service account read and write
-access. Use its resolved absolute path, with no symlink aliases. Before enabling
-the Gateway mapping, populate this directory:
+Create `/workspace` on the node. The node's service account needs read and write access. Do not use a symlink. Fill the directory before you configure the Gateway, because OpenClaw does not create the workspace documents there:
 
-- For an existing agent, copy its workspace files from the current host. Preserve
-  its instructions and Memory files, and keep a backup before switching hosts.
-- For a fresh agent, create `AGENTS.md` and the other documents needed by that
-  agent. Start from the templates in the [workspace file map](/concepts/agent-workspace#workspace-file-map)
-  and customize them for the agent. Do not overwrite existing documents.
-
-Confirm that `/workspace/AGENTS.md` exists and is readable and writable by the
-node service account. The Gateway does not create bootstrap documents after a
-remote workspace mapping is registered.
+- For an existing agent, copy its workspace files from the current host. Keep a backup.
+- For a new agent, create `AGENTS.md` and the other documents it needs, from the templates in the [workspace file map](/concepts/agent-workspace#workspace-file-map).
 
 Merge this into the **node's** `openclaw.json`:
 
@@ -123,22 +89,15 @@ Merge this into the **node's** `openclaw.json`:
 }
 ```
 
-Memory and Skills requests require `remoteRoot` to match a configured node
-agent's workspace. The node's agent ID need not match the Gateway's agent ID.
-Do not copy the Gateway's file-path policy into the node configuration: the
-Gateway owns that policy.
+Memory and skills need `remoteRoot` to match the workspace of an agent on the node. The agent IDs can differ. Path rules belong in the Gateway config, not here.
 
-From the Gateway Control UI **Devices** page, create a node setup link. Run it
-on the node, under the account that owns `/workspace`:
+In the Gateway Control UI, open **Devices** and create a node setup link. Run it on the node, under the account that owns `/workspace`:
 
 ```bash
 openclaw node run --pair "oc-pair://<setup-code>"
 ```
 
-Keep the node running. On the **Gateway**, inspect pairing status. An
-administrator-issued setup code can approve the initial device and command
-surface automatically. If requests remain pending, inspect and approve them;
-device pairing and command-surface approval have distinct request IDs:
+Keep the node running. On the **Gateway**, check the pairing. A setup code from an administrator can approve everything automatically. Otherwise, approve the device and then its commands; the two request IDs differ:
 
 ```bash
 openclaw devices list
@@ -152,18 +111,11 @@ openclaw nodes status
 openclaw nodes describe --node <paired-node-id>
 ```
 
-Use the signed node ID from this output in both places in the next example.
-Do not substitute a display name or the `node run --node-id` client instance ID.
-For an existing node, reconnect it after enabling the plugin and approve any
-new command-surface request. A saved [`--commands` restriction](/cli/node#run-foreground)
-still applies when you omit the flag; update it deliberately if it excludes a
-required command.
+Use the node ID from this output in the next example, not the display name or the `--node-id` value. If you saved a [`--commands` restriction](/cli/node#run-foreground) on the node, make sure that it includes the commands below.
 
 #### Configure the Gateway
 
-Merge this into the **Gateway's** `openclaw.json`. Preserve existing model,
-channel, authentication, and plugin settings. Replace both node ID placeholders
-with the same approved node ID:
+Merge this into the **Gateway's** `openclaw.json`. Replace both node ID placeholders with the same node ID:
 
 ```json5
 {
@@ -209,127 +161,72 @@ with the same approved node ID:
 }
 ```
 
-The example grants read and write access to the whole node workspace, including
-hidden paths. Use a dedicated workspace with no unrelated private files. The
-root entry permits operations on the directory itself; `/**` covers its contents.
-The grants cover these operations:
+<Warning>
+This grants read and write access to the whole node workspace, including hidden files. Use a directory with no unrelated private files.
+</Warning>
 
-| Operation                          | Required commands                                   | Paths covered by the example                                              |
-| ---------------------------------- | --------------------------------------------------- | ------------------------------------------------------------------------- |
-| Workspace documents                | `file.fetch`, `file.write`, `dir.list`, `file.stat` | Owner documents and workspace files                                       |
-| Memory file access and maintenance | `workspace.memory`                                  | Workspace root, Memory source files, and maintenance output               |
-| Workspace Skills                   | `workspace.skills`, `file.create`                   | `skills`, `.agents/skills`, installation records, and source staging      |
-| Input attachment staging           | `file.create`, `file.stat`, `file.fetch`            | `media/inbound/openclaw-staged-*` directories and their ownership markers |
+To narrow the access, keep what each feature needs:
 
-To narrow the policy, retain the paths needed by each enabled operation. See
-[Workspace Skill installation](#workspace-skill-installation) for installation
-paths. Gateway-installed bundled, managed, and plugin Skills remain on the
-Gateway; this mapping does not copy them to the node. Explicit additional remote
-roots need their own grants. Do not pre-create the `openclaw-staged-*` directories;
-OpenClaw creates and checks their ownership markers.
+| Operation           | Required commands                                   | Paths covered by the example                                      |
+| ------------------- | --------------------------------------------------- | ----------------------------------------------------------------- |
+| Workspace documents | `file.fetch`, `file.write`, `dir.list`, `file.stat` | Workspace files                                                   |
+| Memory              | `workspace.memory`                                  | Workspace root and Memory files                                   |
+| Workspace skills    | `workspace.skills`, `file.create`                   | See [Workspace Skill installation](#workspace-skill-installation) |
+| Input attachments   | `file.create`, `file.stat`, `file.fetch`            | `media/inbound/openclaw-staged-*`; do not create these yourself   |
 
-`policyVersion: 2` is required for these positive path rules. Without a matching
-node policy, access is denied. `ask` defaults to `off`, and `followSymlinks`
-defaults to `false`; both are explicit here. Memory and Skills need existing
-path grants, so do not use `ask: "always"` for this setup.
-
-The Gateway command allowlist, approved node command surface, and file-path
-policy are separate checks. A command deny or saved node command restriction
-still blocks access. See [Node command policy](/nodes/command-policy#command-policy).
+- `policyVersion: 2` is required.
+- Without a matching node policy, access is denied.
+- `ask` must not be `"always"`, because Memory and skills cannot wait for a prompt.
+- Bundled, managed, and plugin skills stay on the Gateway.
 
 #### Select execution separately
 
-The storage mapping does not select a model or move shell execution. Choose the
-harness setup separately:
+The mapping moves only files. It does not move shell commands or other Gateway tools. Choose where the agent runs separately:
 
-- For a remote Codex app-server, use [Codex app-server policy](/plugins/codex-harness/app-server#app-server-policy).
-  Set `appServer.remoteWorkspaceRoot` to `/workspace` and run the app-server
-  against the same files as the paired node. WebSocket transport remains
-  experimental and unsupported for production. The remote host needs Node.js
-  for Codex's attachment reader.
-- For native worker inference, use [Worker-local inference](/gateway/cloud-workers/native-inference).
-  Its device profile, model credentials, worker admission, and managed workspaces
-  have a separate lifecycle. Selecting that profile does not create this
-  persistent file-node mapping.
+- For a remote Codex app-server, set `appServer.remoteWorkspaceRoot` to `/workspace`. See [Codex app-server policy](/plugins/codex-harness/app-server#app-server-policy). WebSocket transport is experimental and not supported for production. The remote host needs Node.js.
+- For inference on a worker, see [Worker-local inference](/gateway/cloud-workers/native-inference).
 
-Review each tool's execution host. The mapping does not redirect arbitrary
-Gateway-local filesystem or shell tools. In Codex, use
-[`codexDynamicToolsExclude`](/plugins/codex-harness/config-fields#config-fields)
-to omit OpenClaw tools that should not be exposed. For example, exclude
-`gateway_exec` and `gateway_process` when the model must not use Gateway shell
-tools. Native Codex tools and other plugins retain their own permissions.
+To keep the model from using Gateway shell tools in Codex, exclude `gateway_exec` and `gateway_process` with [`codexDynamicToolsExclude`](/plugins/codex-harness/config-fields#config-fields).
 
 #### Verify the setup
 
-Validate both configuration files with `openclaw config validate`, then apply
-the Gateway configuration. After the command allowlist is active, reconnect the
-node: restart its installed service with `openclaw node restart`, or stop and
-run `openclaw node run` without `--pair` under the same account and state
-directory to reuse its saved connection. On the Gateway, inspect
-`openclaw nodes pending` and approve the updated command surface with
-`openclaw nodes approve <nodeRequestId>` if requested. A Gateway configuration
-reload alone cannot approve commands withheld during the earlier pairing.
+1. Run `openclaw config validate` on both hosts.
+2. Apply the Gateway configuration.
+3. Restart the node with `openclaw node restart`, or stop it and run `openclaw node run` again without `--pair`.
+4. On the Gateway, run `openclaw nodes pending` and approve the new commands if asked.
 
-Start a fresh session for the mapped agent. Check each boundary before using the
-setup for normal work:
+Then start a new session for the agent and check:
 
-1. On the Gateway, run `openclaw nodes describe --node <paired-node-id>`.
-   Confirm that the node is connected and exposes all seven commands above.
-   Check pending approvals if a command is missing or unavailable.
-2. In the Control UI agent file editor, read and update `AGENTS.md` for `main`.
-   Confirm the change in `/workspace/AGENTS.md` on the node.
-3. Put a distinctive entry in a node Memory source file. Use the agent's Memory
-   read and search tools to check it after indexing. The existing Memory provider
-   configuration still applies; a file mapping does not configure embeddings.
-4. Add a workspace Skill under `/workspace/skills/<skill-name>/SKILL.md` and
-   confirm discovery in a new session. If you use Skill installation, also test
-   installation and removal through the normal Gateway workflow.
-5. Send a small input attachment to the configured harness. Confirm that the
-   turn can read its staged path under `/workspace/media/inbound/`. The canonical
-   media reference remains on the Gateway.
+1. `openclaw nodes describe --node <paired-node-id>` shows the node connected, with all seven commands.
+2. A change to `AGENTS.md` in the Control UI appears in `/workspace/AGENTS.md` on the node.
+3. The agent finds a new entry that you put in a Memory file on the node.
+4. A skill in `/workspace/skills/<skill-name>/SKILL.md` is available.
+5. The agent can read an attachment that you send.
 
-If the node disconnects or the workspace service stops, mapped workspace access
-fails instead of reading a Gateway-local copy. Restore the node connection and
-retry. A `Workspace does not belong to this node` error means the node's configured
-agent workspace does not match `remoteRoot`. Path-policy errors require the
-specific missing grant; adding a command alone cannot fix them. Do not remove
-the mapping to hide an outage, because that changes which files are authoritative.
+`Workspace does not belong to this node` means that the agent workspace on the node does not match `remoteRoot`. A path-policy error means that a path is missing from the grants. Do not remove the mapping during an outage: the agent would then use different files on the Gateway.
 
 ### Size-limited node connections
 
-If a paired Linux node connects through a route that limits WebSocket replies to
-4 MiB, add `boundedReplies: true` (default `false`) to its entry under
-`plugins.entries.file-transfer.config.nodes` on the Gateway. Install matching
-OpenClaw builds on both hosts first. Use the exact paired node ID as the key; an
-exact-ID entry takes precedence over display-name and wildcard policies, so copy
-the applicable path grants and denials into it.
+If the route to a Linux node limits WebSocket replies to 4 MiB, set `boundedReplies: true` (default `false`) on the node's entry under `plugins.entries.file-transfer.config.nodes`. Use the exact node ID as the key and include its path rules there, because this entry replaces name and wildcard entries. Both hosts need the same OpenClaw version.
 
-On that node, single-reply `file.fetch` reads are limited to 2 MiB; larger
-workspace reads use a binary stream. `dir.list` returns at most 120 entries per
-page, and `dir.fetch` archives are unavailable. Paths must fit 4,095 bytes, and
-`file.write.expectedSha256` must be a 64-character hexadecimal digest.
+The node then has these limits:
 
-A workspace read or complete directory listing has a 60-second budget. On
-high-latency routes, large reads can time out, and writes can still exceed the
-route's request-size limit.
+- `dir.list` returns at most 120 entries per page, and `dir.fetch` is unavailable.
+- A single `file.fetch` reply is limited to 2 MiB. Larger workspace reads still work.
+- Paths must fit in 4,095 bytes.
+- A read or a full directory listing must finish within 60 seconds.
 
 ### Workspace Skill installation
 
-A paired workspace uses the normal Skill installers, including ClawHub update
-and removal. The Gateway keeps installation policy; the node keeps installed
-files.
+Install, update, and remove skills as usual, including from ClawHub. The files are stored on the node.
 
-Allow `workspace.skills` and `file.create`, read access to the workspace, and
-write access to these paths (replace `/workspace` with the configured root):
+Allow `workspace.skills` and `file.create`, read access to the workspace, and write access to these paths:
 
-- `/workspace/skills` and `/workspace/skills/**`, including native replacement staging.
-- `/workspace/.clawhub/lock.json` and `/workspace/.clawdhub/lock.json` for installation tracking and its compatibility checks.
-- `/workspace/.openclaw/skill-installs/**` for temporary source uploads.
+- `/workspace/skills` and `/workspace/skills/**`
+- `/workspace/.clawhub/lock.json` and `/workspace/.clawdhub/lock.json`
+- `/workspace/.openclaw/skill-installs/**`
 
-Source archives keep the file plugin's archive and extraction limits; links and
-special files are rejected. A disconnected node fails explicitly. Installed
-Skills are discovered through the workspace catalog but are not added to channel
-command menus.
+Archives that contain links or special files are rejected. These skills do not appear in channel command menus.
 
 ### Binary transfers for services
 
@@ -342,30 +239,10 @@ Both commands keep node pairing, file-path authorization, and approval checks.
 
 ### Transferred files
 
-Every successful file fetch saves the bytes in the Gateway's file-transfer media
-store and returns `localPath` and `mediaId`. Saved copies keep a sanitized
-filename stem plus a unique suffix, and the detected media type selects the
-extension: `train.py` classified as plain text becomes `train.txt`.
+Each fetched file is saved on the Gateway. The tool returns `localPath` and `mediaId`. The saved name has a unique suffix, and its extension follows the detected type: `train.py` can become `train.txt`.
 
-When node writing is available, pass that `mediaId` as `sourceMediaId` to
-reuse the saved bytes. `sourceMediaId` does not accept a local path or an ID from
-another media store. For inline bytes, use `contentBase64` instead.
+To write the same bytes to a node, pass that `mediaId` as `sourceMediaId`. For inline bytes, use `contentBase64`.
 
-Directory tools return at most 8192 UTF-8 bytes of model-visible text.
-`dir_list` shows names, directory flags, and sizes. To continue a text-limited
-listing, pass the **text's** `nextPageToken` as `pageToken` with the same node
-and path. The default request is 200 entries, with a ceiling of 5000 (120 per
-page with `boundedReplies`). Full metadata stays in structured details.
+`dir_list` returns 200 entries by default and at most 5000. To continue, pass the `nextPageToken` from the text as `pageToken`, with the same node and path.
 
-`dir_fetch` saves the whole tree and shows its local `rootDir`, total
-`fileCount`, and the first `relPath` and size records that fit. Combine
-`rootDir` with a `relPath` for local follow-up; omitted files are still saved
-under that root. Paths that do not fit or would be altered by sanitization are
-reported as omitted. If a saved file's metadata cannot be read, `dir_fetch`
-fails.
-
-Directory fetch checks every source path and archive member, including implicit
-parent directories, against the path policy; a denied path rejects the whole
-transfer. The 5000-descendant cap counts those directories. Links, traversal,
-collisions, malformed archive headers, and filenames invalid on the destination
-platform are rejected, never repaired.
+`dir_fetch` saves a whole directory and shows its local `rootDir`, `fileCount`, and the first files. Files that are not shown are still saved. It is limited to 5000 files and directories. It fails if the path policy denies any file, or if the directory contains links or file names that the Gateway's platform does not allow.

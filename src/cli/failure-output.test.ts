@@ -43,26 +43,101 @@ it.each([
   },
 );
 
-it.each([false, true])(
-  "keeps connection diagnostics out of normal output (sent=%s)",
-  (requestDispatched) => {
+it.each<{
+  requestDispatched: boolean;
+  kind: "closed" | "timeout";
+  socketCode?: string;
+  url: string;
+  urlSource: string;
+  startHint: boolean;
+}>([
+  {
+    requestDispatched: false,
+    kind: "closed",
+    socketCode: "ECONNREFUSED",
+    url: "ws://127.0.0.1:18789",
+    urlSource: "local loopback",
+    startHint: true,
+  },
+  {
+    requestDispatched: true,
+    kind: "closed",
+    socketCode: "ECONNREFUSED",
+    url: "ws://127.0.0.1:18789",
+    urlSource: "local loopback",
+    startHint: false,
+  },
+  {
+    requestDispatched: false,
+    kind: "closed",
+    socketCode: "ECONNREFUSED",
+    url: "ws://gateway.example.com:18789",
+    urlSource: "config gateway.remote.url",
+    startHint: false,
+  },
+  {
+    requestDispatched: false,
+    kind: "timeout",
+    url: "ws://127.0.0.1:18789",
+    urlSource: "local loopback",
+    startHint: false,
+  },
+  {
+    requestDispatched: false,
+    kind: "closed",
+    url: "ws://127.0.0.1:18789",
+    urlSource: "local loopback",
+    startHint: false,
+  },
+  {
+    requestDispatched: false,
+    kind: "closed",
+    socketCode: "ECONNREFUSED",
+    url: "ws://127.0.0.1:18789",
+    urlSource: "config gateway.remote.url",
+    startHint: false,
+  },
+  {
+    requestDispatched: false,
+    kind: "closed",
+    socketCode: "ECONNRESET",
+    url: "ws://127.0.0.1:18789",
+    urlSource: "local loopback",
+    startHint: false,
+  },
+])(
+  "keeps connection diagnostics out of normal output (sent=$requestDispatched kind=$kind socket=$socketCode url=$url source=$urlSource)",
+  ({ requestDispatched, kind, socketCode, url, urlSource, startHint }) => {
     const diagnostic = "gateway closed (1006): PRIVATE_CANARY\nConfig: /state/openclaw.json";
     const error = new GatewayTransportError({
-      kind: "closed",
+      kind,
       message: diagnostic,
       requestDispatched,
-      connectionDetails: {
-        url: "ws://127.0.0.1:18789",
-        urlSource: "local loopback",
-        message: diagnostic,
-      },
+      ...(socketCode ? { socketCode } : {}),
+      matchesLocalGatewayConfig: urlSource === "local loopback",
+      connectionDetails: { url, urlSource, message: diagnostic },
     });
-    const output = failure(error).join("\n");
+    const output = failure(error, ["agent"]).join("\n");
     expect(output).toContain("openclaw gateway status");
     expect(output).not.toMatch(/PRIVATE_CANARY|\/state\//u);
     expect(output.includes("may have completed")).toBe(requestDispatched);
+    expect(output.includes("openclaw gateway run")).toBe(startHint);
+    expect(output.includes("openclaw gateway start")).toBe(startHint);
     expect(formatCliJsonFailure(error, { env: {} }).error.message).toBe(diagnostic);
-    expect(failure(error, undefined, true).join("\n")).toBe(diagnostic);
+    const debug = failure(error, ["agent"], true).join("\n");
+    expect(debug).toContain(diagnostic);
+    expect(debug.includes("openclaw gateway run")).toBe(startHint);
+    if (startHint) {
+      expect(failure(error, ["gateway", "call", "health"], true).join("\n")).toBe(diagnostic);
+      expect(failure(error, ["gateway", "call", "health"]).join("\n")).not.toContain("Start it");
+      const profiled = formatCliFailureLines({
+        title: "The CLI command failed.",
+        error,
+        argv: ["node", "openclaw", "--profile", "work", "gateway", "health"],
+        env: { OPENCLAW_PROFILE: "work" },
+      }).join("\n");
+      expect(profiled).toContain("openclaw --profile work gateway run");
+    }
   },
 );
 

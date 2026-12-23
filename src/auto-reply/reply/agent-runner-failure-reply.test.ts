@@ -263,6 +263,52 @@ it("preserves transport guidance in a terminal timeout-bucket reply", () => {
 });
 
 const groupCtx = { ...directContext, ChatType: "group" } as TemplateContext;
+it.each([
+  ["no_service", "gateway_credential_missing", "credential gateway or vault"],
+  [
+    "not_in_session",
+    "gateway_provider_not_in_session",
+    "existing provider to this credential gateway session",
+  ],
+])(
+  "keeps requested gateway recovery for %s through fallback without exposing it to members",
+  (label, code, action) => {
+    const requested = { provider: "fixture", model: "primary" };
+    const other = { provider: "backup", model: "secondary" };
+    const err = new FailoverError("All models failed", {
+      ...other,
+      requested,
+      reason: "auth",
+      attempts: [
+        {
+          ...requested,
+          reason: "auth",
+          status: 401,
+          errorIsProviderDiagnostic: true,
+          error: `401 ${JSON.stringify({ error: label, message: "synthetic private instructions" })}`,
+        },
+        { ...other, reason: "auth", error: "401 Unauthorized" },
+      ],
+    });
+    expect(resolveReplyFailoverFacts(err, err.message).requestedAttemptObservation).toMatchObject({
+      ...requested,
+      failoverReason: "auth",
+      providerErrorCode: code,
+    });
+    const shared = (audience: "owner" | "member") =>
+      buildKnownAgentRunFailureReplyPayload({
+        err,
+        sessionCtx: groupCtx,
+        resolvedVerboseLevel: "off",
+        audience,
+      })?.text;
+    expect(knownReply(err)?.text).toContain("credential gateway");
+    expect(shared("owner")).toContain(action);
+    expect(shared("owner")).not.toMatch(/Models|private instructions/);
+    expect(shared("member")).toBe("⚠️ This assistant couldn’t sign in to the AI service.");
+  },
+);
+
 const diagnostic = (provider: string, model: string) =>
   `Auth profile "${provider}:alice-team-plan" is temporarily unavailable for ${provider}/${model}.`;
 const cooldownFacts = (provider: string, model: string) => ({

@@ -256,14 +256,23 @@ it.each([false, true])(
 );
 
 it.each([
-  ["fresh", "example-free", "default"],
-  ["explicit", undefined, "prior"],
-  ["automatic", undefined, "Other Search"],
-  ["native", undefined, "native"],
+  ["fresh", "example-free", "now uses Example Search (example-free)."],
+  [
+    "explicit",
+    "example-free",
+    "instead of prior. To switch back, set tools.web.search.provider to prior.",
+  ],
+  [
+    "automatic",
+    "example-free",
+    "instead of the auto-detected Other Search. To switch back, remove",
+  ],
+  ["native", "example-free", "native search. To switch back, remove"],
   ["disabled", undefined, "disabled"],
   ["denied", undefined, "policy"],
-  ["missing-catalog", undefined, "not ready"],
-  ["ambiguous", undefined, "choose"],
+  ["missing-catalog", "example-free", "now uses Example Search (example-free)."],
+  ["keyed", "second", "also offers example-free"],
+  ["selected", undefined, "already uses Example Search (example-free)"],
   ["not-configured", undefined, "setup"],
 ] as const)(
   "handles %s search on a new plugin card install",
@@ -291,8 +300,11 @@ it.each([
     if (scenario === "missing-catalog") {
       runtimeMocks.catalog.mockResolvedValue(undefined);
     }
-    if (scenario === "ambiguous") {
-      available.push(provider({ id: "second", requiresCredential: false }));
+    if (scenario === "keyed") {
+      available.push(provider({ id: "second" }));
+    }
+    if (scenario === "selected") {
+      config = { tools: { web: { search: { provider: "Example-Free" } } } };
     }
     if (scenario === "not-configured") {
       mocks.configured.mockReturnValue(false);
