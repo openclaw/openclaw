@@ -32,7 +32,10 @@ import { activateGatewayAgentDatabaseStartup } from "./server-agent-database-sta
 import type { GatewayKernelRuntime } from "./server-kernel-request-runtime.js";
 import { clearGatewayMaintenanceHandles } from "./server-maintenance-lifecycle.js";
 import { refreshConnectedNodeSurfaceCaches } from "./server-methods/nodes.read.js";
-import { assertGatewayRuntimeSecurityConfig } from "./server-runtime-config.js";
+import {
+  assertGatewayRestartCandidateAuth,
+  assertGatewayRuntimeSecurityConfig,
+} from "./server-runtime-config.js";
 import { startGatewayTlsRenewal } from "./server-tls-renewal.js";
 import type { GatewayHttpTransport } from "./server-transport-bridge.js";
 import { startWorkerHumanPresence } from "./server/client-human-presence.js";
@@ -452,9 +455,7 @@ export async function finishGatewayStartup(params: {
     servers: runtime.httpServers,
     enabled: cfgAtStart.gateway?.reload?.mode !== "off",
     onRenewed: async () =>
-      runtimeState.discovery?.update({
-        gatewayTlsFingerprintSha256: gatewayTls.fingerprintSha256,
-      }),
+      runtimeState.discovery?.update({ gatewayTlsFingerprintSha256: gatewayTls.fingerprintSha256 }),
     log: log.child("tls"),
   });
   if (tlsRenewal) {
@@ -518,7 +519,13 @@ export async function finishGatewayStartup(params: {
               );
             }
           }
-          if (!plan.restartGateway) {
+          if (plan.restartGateway) {
+            await assertGatewayRestartCandidateAuth({
+              cfg: prepared.config,
+              auth: opts.auth,
+              tailscale: opts.tailscale,
+            });
+          } else {
             assertRuntimeSecurityConfig(prepared.config, candidate.runtimeEnv.env);
           }
           return candidate;

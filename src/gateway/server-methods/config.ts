@@ -63,6 +63,7 @@ import {
   summarizeChangedPaths,
 } from "../control-plane-audit.js";
 import { SerializedJsonPayload } from "../serialized-json.js";
+import { isGatewayEffectiveConfigConflictError } from "../server-runtime-config.js";
 import { resolveBaseHashParam } from "./base-hash.js";
 import {
   diffConfigLeafPaths,
@@ -671,6 +672,18 @@ async function commitGatewayConfigWriteOrRespond(
         invalidateConfigGetResponseCache();
       }
       params.respond(false, undefined, outcome);
+      return null;
+    }
+    if (isGatewayEffectiveConfigConflictError(error)) {
+      params.respond(
+        false,
+        undefined,
+        errorShape(
+          ErrorCodes.INVALID_REQUEST,
+          redactToolDetail(error instanceof Error ? error.message : formatErrorMessage(error)),
+          { details: { mutationAccepted: false } },
+        ),
+      );
       return null;
     }
     if (!(error instanceof ConfigMutationConflictError)) {
