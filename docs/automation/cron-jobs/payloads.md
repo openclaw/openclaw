@@ -81,7 +81,7 @@ A signed-in operator can ask the agent to schedule an `agentTurn` back into the 
 
 - Your access is checked again on each run. If it was revoked, the job is disabled and asks you to recreate it from a signed-in turn.
 - Rotating a shared Gateway token or password disables jobs created through it. Jobs created through [trusted-proxy authentication](/gateway/trusted-proxy-auth) are refused if you remove the user from `allowUsers`, change its identity scopes, or leave trusted-proxy mode.
-- Executable edits require fresh authority from the original requester; refusal leaves the job unchanged. Pause, enable, schedule, and display-label edits retain it. Names used in agent, system-event, or script prompts are executable edits.
+- Executable edits need fresh authority from the original requester or [ownership reauthorization](/automation/cron-jobs/managing-jobs). Refusals leave jobs unchanged. Timing, pause/resume, and display labels retain access. Names used in prompts are executable.
 - Jobs created by guests, scripts, or `cron.add` from the CLI, and jobs for another conversation, do not get this access. To bind an older job, see [Binding older jobs](/cli/cron#binding-older-jobs-to-their-conversation).
 - Resets keep the conversation link. Removing or archiving the conversation pauses the job.
 - Disabling or removing a job cancels its active run, but a turn it started in another session (for example with `sessions_send`) keeps running.
@@ -94,7 +94,7 @@ An agent-created job cannot use another conversation’s saved workspace or work
 
 A job created by a channel sender runs with that linked person's current role; a configured command owner keeps owner access. A sender without a linked profile gets `gateway.roles.default` and its sandbox.
 
-Execution or requester changes retire saved app access unless freshly authorized. Control edits retain it. `openclaw automations status` flags blocked jobs and reports `reauthorizationRequired`. Restore access by saving `toolsAllow` or recreating the job from a fresh signed-in turn in the intended account.
+Execution or requester changes retire app access unless freshly authorized. Control edits retain it. `openclaw automations status` reports `reauthorizationRequired`. Reauthorize `toolsAllow` or recreate the job from the intended account.
 
 ### Inference account continuity
 
