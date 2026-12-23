@@ -2941,9 +2941,14 @@ describe("Codex app-server thread lifecycle bindings", () => {
     return { current, prior, tools };
   }
 
-  it.each(["direct", "searchable"] as const)(
-    "executes ordinary search from a protected %s catalog after upgrade",
-    async (loading) => {
+  it.each([
+    ["direct", "protected"],
+    ["searchable", "protected"],
+    ["direct", "restarted"],
+    ["searchable", "restarted"],
+  ] as const)(
+    "executes only ordinary search on a %s %s thread after upgrade",
+    async (loading, mode) => {
       const { current, prior, tools } = createSearchUpgrade(loading);
       const registeredSpecs = parseCodexNativeToolCatalog(
         { id: "thread", dynamic_tools: prior },
@@ -2951,12 +2956,16 @@ describe("Codex app-server thread lifecycle bindings", () => {
         codexDynamicToolsFingerprint(prior),
       );
       const execute = vi.fn(async () => ({ content: [], details: {} }));
-      const tool = tools[0]!;
-      tool.execute = execute;
+      const { name, label, description, parameters } = tools[0]!;
+      const tool = { name, label, description, parameters, execute };
       const options = {
-        tools,
-        registeredSpecs,
-        requireExactRegisteredDefinitions: true,
+        tools: [tool],
+        ...(mode === "protected"
+          ? { registeredSpecs, requireExactRegisteredDefinitions: true }
+          : {
+              registeredTools: tools,
+              reviewedToolsFingerprint: codexDynamicToolsFingerprint(prior),
+            }),
         loading,
         signal: new AbortController().signal,
       };
@@ -2973,6 +2982,29 @@ describe("Codex app-server thread lifecycle bindings", () => {
       expect(execute).toHaveBeenCalledTimes(1);
       expect(bridge.availableSpecs).toEqual(prior);
       expect(bridge.specs).toEqual(prior);
+      const denied = await bridge.handleToolCall({
+        ...call,
+        callId: "recovery",
+        arguments: { ...call.arguments, recoverCurrent: true },
+      });
+      expect(denied.success).toBe(false);
+      expect(JSON.stringify(denied.contentItems)).toContain("recoverCurrent is unavailable");
+      expect(execute).toHaveBeenCalledTimes(1);
+      if (mode === "restarted") {
+        const currentReview = createCodexDynamicToolBridge({
+          ...options,
+          reviewedToolsFingerprint: codexDynamicToolsFingerprint(current),
+        });
+        expect(currentReview.specs).toEqual(current);
+        await expect(
+          currentReview.handleToolCall({
+            ...call,
+            callId: "upgraded",
+            arguments: { ...call.arguments, recoverCurrent: true },
+          }),
+        ).resolves.toMatchObject({ success: true });
+        return;
+      }
       tool.description += " Changed definition.";
       const changed = createCodexDynamicToolBridge(options);
       await expect(changed.handleToolCall({ ...call, callId: "changed" })).resolves.toMatchObject({
@@ -3020,12 +3052,9 @@ describe("Codex app-server thread lifecycle bindings", () => {
         }
         return threadStartResult("thread-1");
       });
-      const dynamicTools: LifecycleInput["dynamicTools"] = [createNamedDynamicTool("message")];
       const upgrade =
         change === "direct" || change === "searchable" ? createSearchUpgrade(change) : undefined;
-      if (upgrade) {
-        dynamicTools.push(...upgrade.prior);
-      }
+      const dynamicTools = upgrade?.prior ?? [createNamedDynamicTool("message")];
       await startOrResumeThread({ client, params, dynamicTools });
       await endTurn("thread-1");
       const reviewedBinding = await readCodexAppServerBinding(sessionFile);
@@ -3057,7 +3086,14 @@ describe("Codex app-server thread lifecycle bindings", () => {
       params.providerReviewAcknowledgment = Object.freeze(methods) as Acknowledgment;
       request.mockClear();
       if (upgrade) {
-        const updated = [dynamicTools[0]!, ...upgrade.current];
+        const reviewed = createCodexDynamicToolBridge({
+          tools: upgrade.tools,
+          registeredTools: upgrade.tools,
+          loading: change === "direct" ? "direct" : "searchable",
+          signal: new AbortController().signal,
+          reviewedToolsFingerprint: reviewedBinding?.dynamicToolsFingerprint,
+        });
+        const updated = reviewed.specs;
         await expect(
           startOrResumeThread({
             client,
@@ -3074,7 +3110,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
         );
         await endTurn("thread-1");
         delete params.providerReviewAcknowledgment;
-        const next = await startOrResumeThread({ client, params, dynamicTools: updated });
+        const next = await startOrResumeThread({ client, params, dynamicTools: upgrade.current });
         expect(next.threadId).toBe("thread-2");
         expect((await readCodexAppServerBinding(sessionFile))?.dynamicToolsFingerprint).not.toBe(
           reviewedBinding?.dynamicToolsFingerprint,

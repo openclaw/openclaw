@@ -60,6 +60,7 @@ import { createCodexAutomationsToolsAllowResolver } from "./dynamic-tool-automat
 import {
   finalizeCodexToolAvailability,
   isCodexDynamicToolCallable,
+  matchCodexToolDeclaration,
 } from "./dynamic-tool-availability.js";
 import {
   assertCodexDynamicToolInputMatchesSchema,
@@ -84,6 +85,7 @@ import {
   applyCurrentMessageProvider,
   resolveCodexToolResultSourceReply,
 } from "./dynamic-tool-source-reply.js";
+import { resolveReviewedSearchCatalog } from "./native-tool-catalog.js";
 import type {
   CodexDynamicToolCallParams,
   CodexDynamicToolFunctionSpec,
@@ -151,6 +153,7 @@ export function createCodexDynamicToolBridge(params: {
   tools: AnyAgentTool[];
   registeredTools?: readonly CodexToolDescriptor[];
   registeredSpecs?: readonly CodexDynamicToolSpec[];
+  reviewedToolsFingerprint?: string;
   requireExactRegisteredDefinitions?: boolean;
   signal: AbortSignal;
   assertCurrent?: () => void;
@@ -252,7 +255,7 @@ export function createCodexDynamicToolBridge(params: {
   };
   const executionBoundaries = createAgentHarnessToolExecutionBoundaryRegistry();
   const directToolNames = params.directToolNames;
-  const specs =
+  const registeredSpecs =
     inheritedSpecs ??
     createCodexDynamicToolSpecs({
       entries: registeredSpecTools,
@@ -260,6 +263,25 @@ export function createCodexDynamicToolBridge(params: {
       directToolNames,
       functionToolsOnly: params.functionToolsOnly,
     });
+  const specs =
+    !inheritedSpecs && params.reviewedToolsFingerprint
+      ? resolveReviewedSearchCatalog(registeredSpecs, params.reviewedToolsFingerprint)
+      : registeredSpecs;
+  if (specs !== registeredSpecs) {
+    const search = toolMap.get("sessions_search");
+    if (search) {
+      const accepted = flattenCodexDynamicToolFunctions(specs).find(
+        (spec) => spec.name === search.name,
+      );
+      const previous = matchCodexToolDeclaration(search, accepted);
+      if (!previous) {
+        throw new Error(
+          "Cannot restore the reviewed Codex search tool. Restore the original tools before retrying the acknowledgment.",
+        );
+      }
+      toolMap.set(search.name, previous);
+    }
+  }
   const hasGatewayToolPolicy = Boolean(
     params.hookContext?.config?.tools?.gatewayPolicy ||
     getRuntimeConfigSnapshot()?.tools?.gatewayPolicy,
@@ -284,7 +306,7 @@ export function createCodexDynamicToolBridge(params: {
           return tools.length ? [{ ...spec, tools }] : [];
         })
       : createCodexDynamicToolSpecs({
-          entries: availableTools,
+          entries: specs === registeredSpecs ? availableTools : [...toolMap.values()],
           loading: params.loading ?? "searchable",
           directToolNames,
           functionToolsOnly: params.functionToolsOnly,
@@ -403,6 +425,16 @@ export function createCodexDynamicToolBridge(params: {
         },
         validateArguments: (value) => {
           toolEntry.assertGatewayToolPolicy(value);
+          if (
+            toolName === "sessions_search" &&
+            isRecord(value) &&
+            value.recoverCurrent !== undefined &&
+            !asOptionalRecord(toolEntry.inputSchema.properties)?.recoverCurrent
+          ) {
+            throw new Error(
+              "Invalid arguments for sessions_search: recoverCurrent is unavailable on this thread.",
+            );
+          }
           if (getPluginToolMeta(tool)?.mcp?.operation === "tool") {
             return;
           }

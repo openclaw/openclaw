@@ -10,10 +10,30 @@ import {
   type CodexDynamicToolSchemaQuarantine,
   type ProjectedCodexDynamicTool,
 } from "./dynamic-tool-catalog.js";
-import { flattenCodexDynamicToolFunctions, type CodexDynamicToolSpec } from "./protocol.js";
+import {
+  flattenCodexDynamicToolFunctions,
+  type CodexDynamicToolFunctionSpec,
+  type CodexDynamicToolSpec,
+} from "./protocol.js";
 
 export function isCodexDynamicToolCallable(tool: Pick<AnyAgentTool, "execute">): boolean {
   return readToolExecutionRefusal(tool.execute)?.pureGate !== true;
+}
+
+export function matchCodexToolDeclaration<T extends ProjectedCodexDynamicTool<AnyAgentTool>>(
+  entry: T,
+  declaration: CodexDynamicToolFunctionSpec | undefined,
+): T | undefined {
+  if (!declaration) {
+    return undefined;
+  }
+  const candidate =
+    declaration.description === entry.description ? entry : previousSearchDeclaration(entry);
+  return candidate &&
+    declaration.description === candidate.description &&
+    isDeepStrictEqual(declaration.inputSchema, candidate.inputSchema)
+    ? candidate
+    : undefined;
 }
 
 export function finalizeCodexToolAvailability(
@@ -54,14 +74,8 @@ export function finalizeCodexToolAvailability(
       return { tools, quarantinedTools, preparedNames };
     }
     const matching = tools.flatMap((entry) => {
-      const declaration = accepted.get(entry.name);
-      const candidate =
-        declaration?.description === entry.description ? entry : previousSearchDeclaration(entry);
-      return candidate &&
-        declaration?.description === candidate.description &&
-        isDeepStrictEqual(declaration.inputSchema, candidate.inputSchema)
-        ? [candidate]
-        : [];
+      const candidate = matchCodexToolDeclaration(entry, accepted.get(entry.name));
+      return candidate ? [candidate] : [];
     });
     if (matching.length === candidates.length || matching.length === 0) {
       return { tools: matching, quarantinedTools, preparedNames };

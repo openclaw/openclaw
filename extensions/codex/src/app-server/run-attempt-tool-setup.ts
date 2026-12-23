@@ -624,6 +624,9 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
       tools: toolsWithScopedMcp,
       registeredTools: registeredWithScopedMcp,
       registeredSpecs: nativeSpecs,
+      reviewedToolsFingerprint: params.providerReviewAcknowledgment
+        ? mutable.startupBinding?.dynamicToolsFingerprint
+        : undefined,
       requireExactRegisteredDefinitions:
         nativeSpecs !== undefined && !hasCodexNativeToolCatalog(mutable.startupBinding),
       signal: runAbortController.signal,
