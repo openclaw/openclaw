@@ -34,6 +34,8 @@ function resolveLiveModel(modelId?: string): Model<"openai-completions"> {
 describeLive("abliteration plugin live", () => {
   it.each([
     { label: ABLITERATION_DEFAULT_MODEL_REF, modelId: undefined },
+    { label: "abliterated-model-large-flash-v2", modelId: "abliterated-model-large-flash-v2" },
+    { label: "abliterated-model-large-flash", modelId: "abliterated-model-large-flash" },
     { label: "abliterated-model-large-v2", modelId: "abliterated-model-large-v2" },
   ])(
     "completes a short text request with $label",

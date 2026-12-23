@@ -47,12 +47,91 @@
     }
   ],
   "modelCatalog": {
+    "modelsDev": {
+      "abliteration": "abliteration-ai"
+    },
     "providers": {
       "abliteration": {
         "baseUrl": "https://api.abliteration.ai/v1",
         "api": "openai-completions",
-        "defaultModel": "abliterated-model-large-flash",
+        "defaultModel": "arlen-1",
         "models": [
+          {
+            "id": "arlen-1",
+            "name": "Arlen-1",
+            "reasoning": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "contextWindow": 1048576,
+            "maxTokens": 1048576,
+            "cost": {
+              "input": 3,
+              "output": 10,
+              "cacheRead": 0.3,
+              "cacheWrite": 0
+            },
+            "compat": {
+              "supportsStore": false,
+              "supportsUsageInStreaming": true,
+              "supportsPromptCacheKey": true,
+              "supportsReasoningEffort": true,
+              "maxTokensField": "max_tokens",
+              "thinkingFormat": "openai",
+              "supportedReasoningEfforts": [
+                "none",
+                "low",
+                "high",
+                "max"
+              ],
+              "reasoningEffortMap": {
+                "off": "none",
+                "low": "low",
+                "high": "high",
+                "max": "max"
+              },
+              "supportsLongCacheRetention": false
+            }
+          },
+          {
+            "id": "abliterated-model-large-flash-v2",
+            "name": "Abliterated Large Flash v2",
+            "reasoning": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "contextWindow": 1048576,
+            "maxTokens": 262144,
+            "cost": {
+              "input": 1,
+              "output": 2,
+              "cacheRead": 0.1,
+              "cacheWrite": 0
+            },
+            "compat": {
+              "supportsStore": false,
+              "supportsUsageInStreaming": true,
+              "supportsPromptCacheKey": true,
+              "supportsReasoningEffort": true,
+              "maxTokensField": "max_tokens",
+              "thinkingFormat": "openai",
+              "supportedReasoningEfforts": [
+                "none",
+                "low",
+                "high",
+                "max"
+              ],
+              "reasoningEffortMap": {
+                "off": "none",
+                "low": "low",
+                "high": "high",
+                "max": "max"
+              },
+              "supportsLongCacheRetention": false
+            }
+          },
           {
             "id": "abliterated-model-large-flash",
             "name": "Abliterated Large Flash",

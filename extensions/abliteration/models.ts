@@ -8,6 +8,6 @@ export function buildAbliterationProvider() {
   });
 }
 
-const ABLITERATION_DEFAULT_MODEL_ID = "abliterated-model-large-flash";
+const ABLITERATION_DEFAULT_MODEL_ID = manifest.modelCatalog.providers.abliteration.defaultModel;
 export const ABLITERATION_DEFAULT_MODEL_REF =
   `abliteration/${ABLITERATION_DEFAULT_MODEL_ID}` as const;

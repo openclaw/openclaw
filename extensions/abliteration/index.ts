@@ -27,7 +27,7 @@ export default defineSingleProviderPluginEntry({
           api: "openai-completions",
           baseUrl: abliterationProvider.baseUrl,
           catalogModels: () => abliterationProvider.models,
-          aliases: [{ modelRef: ABLITERATION_DEFAULT_MODEL_REF, alias: "Abliterated Large Flash" }],
+          aliases: [{ modelRef: ABLITERATION_DEFAULT_MODEL_REF, alias: "Arlen-1" }],
         }),
       }).applyConfig,
       noteTitle: "Abliteration",

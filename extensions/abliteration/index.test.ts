@@ -10,7 +10,7 @@ import { expect, it, vi } from "vitest";
 import plugin from "./index.js";
 import { buildAbliterationProvider } from "./models.js";
 
-const defaultModel = "abliteration/abliterated-model-large-flash";
+const defaultModel = "abliteration/arlen-1";
 
 it("registers API-key onboarding with the default model and connection", async () => {
   const provider = await registerSingleProviderPlugin(plugin);
@@ -43,19 +43,37 @@ it("registers API-key onboarding with the default model and connection", async (
     api: "openai-completions",
   });
   expect(resolveAgentModelPrimaryValue(config?.agents?.defaults?.model)).toBe(defaultModel);
-  expect(config?.agents?.defaults?.models?.[defaultModel]?.alias).toBe("Abliterated Large Flash");
+  expect(config?.agents?.defaults?.models?.[defaultModel]?.alias).toBe("Arlen-1");
 });
 
 it("publishes the default model in the static catalog without credentials", async () => {
   const provider = await registerSingleProviderPlugin(plugin);
   const catalog = await provider.staticCatalog?.run({} as never);
   assert(catalog && "provider" in catalog, "Missing static Abliteration catalog");
-  expect(catalog.provider.models[0]?.id).toBe("abliterated-model-large-flash");
+  expect(catalog.provider.models[0]).toMatchObject({
+    id: "arlen-1",
+    input: ["text", "image"],
+    contextWindow: 1_048_576,
+    maxTokens: 1_048_576,
+    cost: { input: 3, output: 10, cacheRead: 0.3 },
+  });
+  expect(
+    catalog.provider.models.find((model) => model.id === "abliterated-model-large-flash-v2"),
+  ).toMatchObject({
+    input: ["text", "image"],
+    contextWindow: 1_048_576,
+    maxTokens: 262_144,
+    cost: { input: 1, output: 2, cacheRead: 0.1 },
+  });
 });
 
 it("sends native reasoning efforts and cache keys through Chat Completions", () => {
   const provider = buildAbliterationProvider();
   for (const [id, reasoning, effort] of [
+    ["arlen-1", "off", "none"],
+    ["arlen-1", "max", "max"],
+    ["abliterated-model-large-flash-v2", "off", "none"],
+    ["abliterated-model-large-flash-v2", "high", "high"],
     ["abliterated-model-large-flash", "off", "none"],
     ["abliterated-model-large-v2", "high", "high"],
     ["abliterated-model-large-v2", "off", "low"],
