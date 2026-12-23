@@ -42,6 +42,10 @@ const enOpenClawIdDialogs = {
     remoteOwnerEmail: "You signed in as {email}.",
     remoteOwnerUnverified: "You signed in as {email}, but that email isn’t verified.",
     remoteOwnerConfirm: "It’s mine",
+    remoteAccountElsewhere:
+      "This OpenClaw ID belongs to someone else on this Gateway. Sign in with yours.",
+    remoteAccountLinked:
+      "Your profile already uses a different OpenClaw ID. Sign in with that one.",
     remoteOwnerNotLinked:
       "Your devices will appear as the shared owner here, not as you, because OpenClaw couldn’t match this OpenClaw ID to your profile. Remote access still works.",
     remoteResumeAccount:

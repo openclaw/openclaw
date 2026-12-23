@@ -39,9 +39,11 @@ registerEnglishCatalog(registerOpenClawIdEnglish);
 function upgradeFailure(error: unknown) {
   switch (openClawIdErrorCode(error)) {
     case "linked_elsewhere":
-      return "profilePage.openclawId.linkedElsewhere";
+      return "openclawId.remoteAccountElsewhere";
     case "profile_linked":
-      return "profilePage.openclawId.profileLinked";
+      return "openclawId.remoteAccountLinked";
+    case "wrong_domain":
+      return "openclawId.errorAddressMismatch";
     case "setup_account_mismatch":
       return "openclawId.remoteResumeAccount";
     case "profile_links_changed":
@@ -615,6 +617,7 @@ export function showRemoteSetupDialog(options: Options) {
             .filter(Boolean)
             .join(" "),
           confirmLabel: t("openclawId.remoteOwnerConfirm"),
+          signal: dialogLifetime.signal,
         });
         guard();
         ownerAccountId = confirmed ? account.sub : undefined;

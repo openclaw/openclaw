@@ -188,10 +188,10 @@ Signing in alone grants no access. The Mac app keeps its own account, separate f
 
 ### Link OpenClaw ID to your profile
 
-Through a personal sign-in, choose **Settings → Profile → Identity → OpenClaw ID → Link**. If you already signed in with OpenClaw ID here, you may not need a second code.
+Through a personal sign-in, choose **Settings → Profile → Identity → OpenClaw ID → Link**. You may not need a second code.
 
 - Your OpenClaw ID email must be verified and match the email you connected with (your Tailscale login or trusted-proxy identity). Email aliases on your profile do not count.
-- If the emails differ, or your sign-in is not an email address, ask an owner to [invite you to your existing profile](#invite-someone-who-already-has-a-profile).
+- Otherwise, unless you own the claw on v2, ask an owner to [invite you to your existing profile](#invite-someone-who-already-has-a-profile).
 - An account links to one profile only. Linking one that belongs to another profile is refused. Merging profiles in **Users** keeps the link.
 
 Once the claw's owner account is linked to your profile, owner devices appear as you instead of the shared owner. Linking does not change permissions. **Unlink** returns owner devices to the shared owner on their next connection; sessions they already created do not change.

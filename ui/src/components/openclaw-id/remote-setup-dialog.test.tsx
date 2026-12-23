@@ -1148,6 +1148,23 @@ it("makes an unmatched OpenClaw ID the owner only after the admin confirms it", 
   expect(document.body.textContent).not.toContain("Create invite link");
 });
 
+it.each([
+  ["profile_linked", "Your profile already uses a different OpenClaw ID. Sign in with that one."],
+  ["linked_elsewhere", "This OpenClaw ID belongs to someone else on this Gateway."],
+])("asks for the right account on %s without suggesting an unlink", async (code, message) => {
+  const { request } = open(pendingSetup, pendingSetup);
+  const respond = request.getMockImplementation()!;
+  request.mockImplementation(async (method, params) => {
+    if (params.action === "setup_resume") {
+      throw { code: "INVALID_REQUEST", details: { code } };
+    }
+    return respond(method, params);
+  });
+  await click("Sign in with OpenClaw ID");
+  await shows(message);
+  expect(document.body.textContent).not.toContain("Unlink");
+});
+
 it("says a profile changed when the Gateway refuses to save setup", async () => {
   const request = await readyToSwitch(upgrade("available"));
   request.mockRejectedValueOnce({
