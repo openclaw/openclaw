@@ -184,6 +184,7 @@ export async function hydrateChatHistory(
     );
   };
   try {
+    const openingStartedAt = performance.now();
     let admission = requests.subscriptionReady;
     while (admission) {
       const ready = await subscribeToSharedRequest(
@@ -232,6 +233,7 @@ export async function hydrateChatHistory(
     const compactOpening = shouldRequestCompactOpening(state, compactReceipt);
     let compactPageRequested = compactOpening && (cursor === undefined || compactReceipt);
     let response = await request(cursor, compactOpening);
+    const openingMs = performance.now() - openingStartedAt;
     if (!isCurrent()) {
       return undefined;
     }
@@ -458,6 +460,7 @@ export async function hydrateChatHistory(
       compactPageRequested && !requests.acceptedHistory && previousMessages.length === 0
         ? sessionKey
         : undefined;
+    requests.compactOpeningMs = requests.compactOpeningSessionKey ? openingMs : undefined;
     const messages = Array.isArray(res.messages) ? res.messages : [];
     const nextPagination = resolveChatHistoryPagination(res);
     const visibleMessages = visibleChatHistoryMessages(messages);
