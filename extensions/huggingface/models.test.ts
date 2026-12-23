@@ -122,7 +122,11 @@ it("limits discovered models to every available route regardless of provider ord
     { id: "test/reversed-provider-order", contextWindow: 262144 },
     { id: bundledModel.id, contextWindow: 64000 },
   ]);
-  expect(models[2]).toEqual({ ...bundledModel, contextWindow: 64000 });
+  expect(models[2]).toEqual({
+    ...bundledModel,
+    inference: { chat: true, audioInput: false },
+    contextWindow: 64000,
+  });
 });
 
 it("bounds output by every available route, the context and the model default", async () => {
@@ -372,4 +376,137 @@ it.each([
   expect(vi.mocked(fetch).mock.calls[0]?.[1]?.signal?.aborted).toBe(false);
   await vi.advanceTimersByTimeAsync(1);
   await outcome;
+});
+
+it("preserves advertised audio input modalities and honors explicit audio denials in Hugging Face", async () => {
+  const bundled = HUGGINGFACE_MODEL_CATALOG[0]!;
+  const secondBundled = HUGGINGFACE_MODEL_CATALOG[1]!;
+  stubModels([
+    {
+      id: "vendor/omni-audio",
+      architecture: { input_modalities: ["text", "image", "audio"] },
+      providers: [{ context_length: 64000 }],
+    },
+    {
+      id: "vendor/denied-audio",
+      architecture: { input_modalities: ["text", "image", "audio"] },
+      capabilities: { audio_input: { supported: false } },
+      providers: [{ context_length: 64000 }],
+    },
+    {
+      id: bundled.id,
+      architecture: { input_modalities: ["text", "audio"] },
+      providers: [{ context_length: 64000 }],
+    },
+    {
+      id: secondBundled.id,
+      architecture: { input_modalities: ["text", "audio"] },
+      capabilities: { audio_input: { supported: false } },
+      providers: [{ context_length: 64000 }],
+    },
+  ]);
+  const models = await discoverHuggingfaceModels("hf_test_token");
+  const byId = new Map(models.map((model) => [model.id, model]));
+  expect(byId.get("vendor/omni-audio")?.input).toEqual(["text", "image", "audio"]);
+  expect(byId.get("vendor/denied-audio")?.input).toEqual(["text", "image"]);
+  expect(byId.get(bundled.id)?.input).toContain("audio");
+  expect(byId.get(secondBundled.id)?.input).not.toContain("audio");
+
+  const audioRow = {
+    id: "vendor/dup-omni",
+    architecture: { input_modalities: ["text", "audio"] },
+    providers: [{ context_length: 64000 }],
+  };
+  const deniedRow = {
+    id: "vendor/dup-omni",
+    capabilities: { audio_input: { supported: false } },
+    providers: [{ context_length: 64000 }],
+  };
+  for (const pair of [
+    [audioRow, deniedRow],
+    [deniedRow, audioRow],
+  ]) {
+    stubModels([
+      ...pair,
+      {
+        id: "vendor/dup-ignored",
+        capabilities: { completion_chat: true },
+        architecture: { input_modalities: ["text", "audio"] },
+        providers: [{ context_length: 64000 }],
+      },
+      {
+        id: "vendor/dup-ignored",
+        active: false,
+        capabilities: { audio_input: { supported: false } },
+      },
+      {
+        id: "vendor/dup-ignored",
+        capabilities: { completion_chat: false, audio_input: { supported: false } },
+      },
+    ]);
+    const discovered = await discoverHuggingfaceModels("hf_test_token");
+    const map = new Map(discovered.map((model) => [model.id, model]));
+    expect(map.get("vendor/dup-omni")?.input).toEqual(["text"]);
+    expect(map.get("vendor/dup-omni")?.inference).toMatchObject({ chat: true, audioInput: false });
+    expect(map.get("vendor/dup-ignored")?.input).toEqual(["text", "audio"]);
+  }
+
+  const grantRow = {
+    id: "vendor/dup-grant",
+    architecture: { input_modalities: ["text", "audio"] },
+    providers: [{ context_length: 64000 }],
+  };
+  const omittedRow = {
+    id: "vendor/dup-grant",
+    providers: [{ context_length: 64000 }],
+  };
+  for (const pair of [
+    [grantRow, omittedRow],
+    [omittedRow, grantRow],
+  ]) {
+    stubModels(pair);
+    const discovered = await discoverHuggingfaceModels("hf_test_token");
+    expect(discovered[0]?.input).toEqual(["text", "audio"]);
+  }
+
+  const nonChatDup = {
+    id: "vendor/dup-chat-vs-embed",
+    capabilities: { completion_chat: false, audio_input: { supported: false } },
+    providers: [{ context_length: 64000 }],
+  };
+  const chatAudioDup = {
+    id: "vendor/dup-chat-vs-embed",
+    capabilities: { completion_chat: true },
+    architecture: { input_modalities: ["text", "audio"] },
+    providers: [{ context_length: 64000 }],
+  };
+  for (const pair of [
+    [nonChatDup, chatAudioDup],
+    [chatAudioDup, nonChatDup],
+  ]) {
+    stubModels(pair);
+    const discovered = await discoverHuggingfaceModels("hf_test_token");
+    expect(discovered[0]?.input).toEqual(["text", "audio"]);
+    expect(discovered[0]?.inference?.chat).not.toBe(false);
+  }
+
+  const bareAudioDup = {
+    id: "vendor/dup-bare-vs-embed",
+    architecture: { input_modalities: ["text", "audio"] },
+    providers: [{ context_length: 64000 }],
+  };
+  const explicitNonChatDup = {
+    id: "vendor/dup-bare-vs-embed",
+    capabilities: { completion_chat: false },
+    providers: [{ context_length: 64000 }],
+  };
+  for (const pair of [
+    [bareAudioDup, explicitNonChatDup],
+    [explicitNonChatDup, bareAudioDup],
+  ]) {
+    stubModels(pair);
+    const discovered = await discoverHuggingfaceModels("hf_test_token");
+    expect(discovered[0]?.inference?.chat).toBe(false);
+    expect(discovered[0]?.input).toEqual(["text"]);
+  }
 });

@@ -18,6 +18,7 @@ import { runSingleProviderCatalog } from "../test-support/provider-model-test-he
 import {
   buildQwenTokenPlanProvider,
   QWEN_BASE_URL,
+  QWEN_STANDARD_CN_BASE_URL,
   QWEN_TOKEN_PLAN_CN_BASE_URL as CN_URL,
   QWEN_TOKEN_PLAN_GLOBAL_BASE_URL as GLOBAL_URL,
   QWEN_TOKEN_PLAN_LEGACY_PROVIDER_ID as LEGACY,
@@ -127,6 +128,24 @@ describe("qwen provider plugin", () => {
       undefined,
       undefined,
     ]);
+  });
+
+  it("prefers the selected Qwen endpoint over an earlier Model Studio entry", async () => {
+    const result = await getProvider().catalog?.run({
+      config: {
+        models: {
+          providers: {
+            modelstudio: { baseUrl: QWEN_BASE_URL, models: [] },
+            qwen: { baseUrl: QWEN_STANDARD_CN_BASE_URL, models: [] },
+          },
+        },
+      },
+      env: {},
+      resolveProviderApiKey: () => ({ apiKey: "test-key" }),
+      resolveProviderAuth: () => ({ apiKey: undefined, mode: "none", source: "none" }),
+    });
+    assert(result && "provider" in result);
+    expect(result.provider.baseUrl).toBe(QWEN_STANDARD_CN_BASE_URL);
   });
 
   it.each([
