@@ -4,8 +4,9 @@ import type { OpenClawPluginApi, OpenClawPluginService } from "openclaw/plugin-s
 import type { AnyAgentTool } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { Value } from "typebox/value";
-import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { buildMemoryFlushPlan } from "./src/flush-plan.js";
 import { buildMemoryPromptSection } from "./src/memory-tool-contract.js";
 import { getMemoryManagerLifecycle, markMemoryIndexingLive } from "./src/memory/lifecycle.js";
@@ -15,6 +16,8 @@ import * as intents from "./src/standing-intents.js";
 const closeAllMemorySearchManagersMock = vi.hoisted(() => vi.fn(async () => {}));
 const getMemorySearchManagerMock = vi.hoisted(() => vi.fn(async () => ({ manager: null })));
 const readForWrite = vi.hoisted(() => vi.fn());
+const historyLoaded = vi.hoisted(() => vi.fn());
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 vi.mock("openclaw/plugin-sdk/config-mutation", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/config-mutation")>()),
   readConfigFileSnapshotForWrite: readForWrite,
@@ -35,6 +38,15 @@ vi.mock("./src/runtime-provider.js", () => ({
 vi.mock("./src/memory/manager-runtime-loader.js", () => ({
   closeAllMemorySearchManagers: closeAllMemorySearchManagersMock,
 }));
+
+// mock-isolation: Observe optional history-module evaluation without opening session storage.
+vi.mock("./src/memory/manager-session-corpus.js", () => {
+  historyLoaded();
+  return {
+    listMemorySessionCorpusEntries: async () => [],
+    readMemorySessionSource: async () => null,
+  };
+});
 
 import plugin from "./index.js";
 
@@ -267,6 +279,13 @@ describe("memory-core plugin runtime registration", () => {
     vi.clearAllMocks();
   });
 
+  it("keeps history import unloaded until a history capability is used", async () => {
+    const runtime = await import("./runtime-api.js");
+    expect(historyLoaded).not.toHaveBeenCalled();
+    await runtime.listMemorySessionCorpusEntries({ config: {}, agentId: "main" });
+    expect(historyLoaded).toHaveBeenCalledOnce();
+  });
+
   it("guides file writes without loading search config", () => {
     const current = vi.fn(() => {
       throw new Error("runtime config must remain lazy");
@@ -361,19 +380,24 @@ describe("memory-core plugin runtime registration", () => {
     expect(ownerTool.parameters).toHaveProperty("properties.senderScope.default", "sender");
   });
 
-  it("checks saved memory sources while a reload is pending", async () => {
+  it("starts history import from saved memory settings while a reload is pending", async () => {
     const registerGatewayMethod = vi.fn();
-    captureCapability({ config: indexConfig("memory-core"), registerGatewayMethod });
+    const workspace = tempDirs.make("memory-import-");
+    const runtime = createPluginRuntimeMock();
+    vi.mocked(runtime.agent.resolveAgentWorkspaceDir).mockReturnValue(workspace);
+    captureCapability({ config: indexConfig("memory-core"), runtime, registerGatewayMethod });
     const start = registerGatewayMethod.mock.calls.find(
       ([name]) => name === "memory.knowledgeImport.start",
     )?.[1];
+    const saved: OpenClawConfig = {
+      ...indexConfig("memory-core"),
+      memory: { search: { sources: ["sessions"], experimental: { sessionMemory: true } } },
+    };
     readForWrite.mockResolvedValueOnce({
       snapshot: {
         valid: true,
         hash: "saved",
-        runtimeConfig: {
-          memory: { search: { sources: ["sessions"], experimental: { sessionMemory: true } } },
-        },
+        runtimeConfig: saved,
       },
     });
     const respond = vi.fn();
@@ -385,7 +409,13 @@ describe("memory-core plugin runtime registration", () => {
       params: { baseHash: "saved" },
       respond,
     });
-    expect(respond).toHaveBeenCalledWith(true, { blocked: "sessions" });
+    expect(runtime.agent.resolveAgentWorkspaceDir).toHaveBeenCalledWith(saved, "main");
+    expect(runtime.config.mutateConfigFile).toHaveBeenCalledWith({
+      baseHash: "saved",
+      afterWrite: { mode: "auto" },
+      mutate: expect.any(Function),
+    });
+    expect(respond).toHaveBeenCalledWith(true, { blocked: null });
   });
 
   it("leaves cold-start indexing demand-driven until a manager has run", async () => {
