@@ -609,6 +609,9 @@ export function createGatewaySubagentRuntime(
           sessionKey: params.sessionKey,
           message: params.message,
           deliver: params.deliver ?? false,
+          ...(params.replyExpectation === "optional" && !params.deliver && !pluginSubagentRequester
+            ? { replyExpectation: params.replyExpectation }
+            : {}),
           ...(allowOverride && params.provider && { provider: params.provider }),
           ...(allowOverride && params.model && { model: params.model }),
           ...(params.extraSystemPrompt && { extraSystemPrompt: params.extraSystemPrompt }),
@@ -622,9 +625,6 @@ export function createGatewaySubagentRuntime(
           allowSyntheticModelOverride,
           sessionMutationCommitGuard,
           agentRunTracking: "plugin_subagent",
-          ...(params.replyExpectation === "optional" && !params.deliver && !pluginSubagentRequester
-            ? { replyExpectation: "allow-authored-silence" }
-            : {}),
           ...(!scope?.client ? { operatorRoleActor: { kind: "system" as const } } : {}),
           ...(pluginId ? { pluginRuntimeOwnerId: pluginId } : {}),
           ...(pluginSubagentRequester ? { pluginSubagentRequester } : {}),

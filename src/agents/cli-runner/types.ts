@@ -66,6 +66,7 @@ export type RunCliAgentParams = Pick<
   | "silentReplyPromptMode"
   | "allowEmptyAssistantReplyAsSilent"
   | "terminalReplyExpectation"
+  | "missingReplyNoticeExpectation"
   | "streamParams"
   | "bootstrapContextMode"
   | "chatId"

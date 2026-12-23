@@ -1,6 +1,6 @@
 import type { AgentWaitParams } from "../../../packages/gateway-protocol/src/index.js";
 import type { ConnectParams } from "../../../packages/gateway-protocol/src/schema/frames.js";
-import type { CommandReplyExpectation } from "../../agents/reply-completion.js";
+import type { ReplyExpectation } from "../../agents/reply-completion.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { SessionControllerInput } from "../../sessions/session-controller.contracts.js";
 import type { SubagentCompletion } from "../../shared/subagent-completion.js";
@@ -32,7 +32,7 @@ export type RequesterSettleWakeReplay = {
 export type InternalAgentTurnDispatchOptions = {
   controllerInput?: SessionControllerInput;
   privateCompletion?: true;
-  replyExpectation?: CommandReplyExpectation;
+  replyExpectation?: ReplyExpectation;
   settleWakeReplay?: RequesterSettleWakeReplay;
   subagentCompletions?: readonly SubagentCompletion[];
   prepareDispatchCurrent?: () => Promise<void>;

@@ -212,6 +212,7 @@ export function isOptionalTopLevelSettleWake(
 
 export function shouldDeliverMissingReplyNotice(
   params: Parameters<typeof resolveReplyExpectation>[0] & {
+    missingReplyNoticeExpectation?: ReplyExpectation;
     currentInboundEventKind?: InboundEventKind;
     oneShotCliRun?: boolean;
   },
@@ -219,7 +220,7 @@ export function shouldDeliverMissingReplyNotice(
   if (readReplyOperationAcceptedUserReply(params.replyOperation)) {
     return true;
   }
-  const expectation = resolveReplyExpectation(params);
+  const expectation = params.missingReplyNoticeExpectation ?? resolveReplyExpectation(params);
   return (
     (expectation === "required" ||
       (params.oneShotCliRun === true && expectation === "result-required")) &&

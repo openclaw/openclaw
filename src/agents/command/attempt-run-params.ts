@@ -14,6 +14,13 @@ export function buildCommonCommandRunParams(
   options: { disableTools: boolean; bootstrapPromptWarningSignaturesSeen: string[] },
 ) {
   const expectation = resolveCommandReplyExpectation(params);
+  const presentationExpectation =
+    params.opts.replyExpectation === "allow-authored-silence"
+      ? resolveCommandReplyExpectation({
+          ...params,
+          opts: { ...params.opts, replyExpectation: undefined },
+        })
+      : expectation;
   const runtimePolicySessionKey = params.opts.runtimePolicySessionKey ?? params.sessionKey;
   return {
     preparedRunAdmission: params.preparedRunAdmission,
@@ -89,8 +96,10 @@ export function buildCommonCommandRunParams(
     suppressNextUserMessagePersistence: params.suppressPromptPersistenceOnRetry === true,
     disableTools: options.disableTools,
     terminalReplyExpectation: expectation,
+    missingReplyNoticeExpectation: presentationExpectation,
     silentReplyPromptMode:
-      params.opts.silentReplyPromptMode ?? (expectation === "result-required" ? "none" : undefined),
+      params.opts.silentReplyPromptMode ??
+      (presentationExpectation === "result-required" ? "none" : undefined),
     bootstrapContextMode: params.opts.bootstrapContextMode,
     bootstrapContextRunKind: params.opts.bootstrapContextRunKind,
     bootstrapPromptWarningSignaturesSeen: options.bootstrapPromptWarningSignaturesSeen,

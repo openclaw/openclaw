@@ -147,36 +147,31 @@ describe("plugin wake reply policy", () => {
   const wake = { deliver: false, replyExpectation: "optional" } as const;
   const top = "agent:main:main";
   it.each([
-    { sessionKey: top, request: { deliver: false }, silent: "missing" },
-    { sessionKey: top, request: { ...wake, lane: "subagent" }, silent: "silent" },
-    { sessionKey: top, request: { ...wake, deliver: true }, silent: "missing" },
-    { sessionKey: top, request: { replyExpectation: "optional" }, silent: "silent" },
-    {
-      sessionKey: top,
-      request: { ...wake, completionDelivery: "current-requester" },
-      silent: "missing",
-    },
-    { sessionKey: "agent:main:subagent:worker", request: wake, silent: "missing" },
-    { sessionKey: "agent:main:dashboard:worker", spawnedBy: top, request: wake, silent: "missing" },
-  ] as const)("settles a plugin wake: %j", async (row) => {
-    const { sessionKey, request, silent } = row;
+    [{ ...wake, deliver: true }, undefined],
+    [{ replyExpectation: "optional" }, "optional"],
+    [{ ...wake, completionDelivery: "current-requester" }, undefined],
+  ] as const)("forwards the reply expectation for %j", async (request, expected) => {
     const dispatch = vi
       .spyOn(inProcessDispatch, "dispatchGatewayMethodInProcess")
       .mockResolvedValue({ runId: "wake" });
     await withPluginSubagentRequesterContext(
       { sessionKey: "agent:main:requester", origin: { channel: "webchat", to: "requester" } },
-      () => createRuntime().run({ sessionKey, message: "Check for updates", ...request }),
+      () => createRuntime().run({ sessionKey: top, message: "Check for updates", ...request }),
     );
     const [, wire, options] = dispatch.mock.calls[0]!;
-    expect(wire).not.toHaveProperty("replyExpectation");
+    expect(wire.replyExpectation).toBe(expected);
+    expect(options).not.toHaveProperty("replyExpectation");
+  });
+
+  it.each([
+    ["agent:main:subagent:worker", undefined],
+    ["agent:main:dashboard:worker", { spawnedBy: top }],
+  ] as const)("keeps a result obligation for %s", (sessionKey, sessionEntry) => {
     const expectation = resolveCommandReplyExpectation({
       cfg: config,
       sessionKey,
-      sessionEntry: "spawnedBy" in row ? { spawnedBy: row.spawnedBy } : undefined,
-      opts: {
-        lane: typeof wire.lane === "string" ? wire.lane : undefined,
-        replyExpectation: options?.replyExpectation,
-      },
+      sessionEntry,
+      opts: { replyExpectation: "allow-authored-silence" },
     });
     expect(
       ["NO_REPLY\n", "Updated.", ""].map((rawText) => {
@@ -186,7 +181,7 @@ describe("plugin wake reply policy", () => {
           disposition === "visible" ? "ready" : disposition,
         ).outcome;
       }),
-    ).toEqual([silent, "ready", "missing"]);
+    ).toEqual(["missing", "ready", "missing"]);
   });
 });
 
