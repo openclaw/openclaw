@@ -87,6 +87,7 @@ export type ExecAuthorizationPlan =
       originalCommand: string;
       reason: string;
       inspection?: ExecCommandSegment[] | "incomplete";
+      loginOperand?: ExecCommandSegment;
       groups: [];
       operators: [];
     };
@@ -269,15 +270,15 @@ async function commandSegmentFromStep(
     wrapperChain.length &&
     wrapperChain.every((name) => name === "command" || name === "exec" || name === "builtin")
   ) {
-    if (typeof programIndex === "number") {
-      segment.shellBinding = "program";
-    } else if (programIndex === null && !shellWrapperExecutable && resolved && expansion < 0) {
+    if (
+      typeof programIndex === "number" ||
+      (programIndex === null && !shellWrapperExecutable && resolved && expansion < 0)
+    ) {
       segment.shellBinding = "dispatch";
     }
   }
   if (assignment) {
-    const verifiedDispatch =
-      chain || segment.shellBinding === "program" || segment.shellBinding === "dispatch";
+    const verifiedDispatch = chain || segment.shellBinding === "dispatch";
     if (assignment.path && !chain?.every(([program]) => program?.startsWith("/"))) {
       segment.shellBinding = "changed-path";
     } else if (
@@ -300,7 +301,7 @@ async function commandSegmentFromStep(
   return segment;
 }
 
-function isLoginShell(argv: string[]): boolean {
+function isLoginShell(argv: readonly string[]): boolean {
   return (
     isShellExecutable(argv) &&
     hasPosixLoginStartupBeforeInlineCommand(argv, POSIX_INLINE_COMMAND_FLAGS) &&
@@ -580,67 +581,67 @@ function shellWrapperRiskForStep(
   return risk ?? null;
 }
 
+function canInspectAssignment(explanation: CommandExplanation) {
+  return (
+    explanation.ok &&
+    explanation.topLevelCommands.length === 1 &&
+    !explanation.shapes.includes("pipeline") &&
+    !hasBlockingRisk({
+      ...explanation,
+      risks: explanation.risks.filter((risk) => risk.kind !== "dynamic-assignment"),
+    })
+  );
+}
+
 async function wrapperPayloadPlan(params: {
   context: PlanningContext;
-  allowNestedPayload: boolean;
-  hasPipeline: boolean;
+  explanation: CommandExplanation;
+  blockingRisk: ReturnType<typeof hasBlockingRisk>;
   topLevelSteps: CommandStepWithSegment[];
   nestedSteps: CommandStepWithSegment[];
-  operators: readonly CommandOperator[];
-  risks: readonly CommandRisk[];
 }): Promise<ExecAuthorizationGroup[] | null> {
   const wrapper = params.topLevelSteps[0];
-  if (!wrapper) {
+  if (
+    !wrapper ||
+    hasCommandPrelude(wrapper.step) ||
+    !canUseWrapperShellInvocation(wrapper.segment, true)
+  ) {
     return null;
   }
-  const wrapperRisk = shellWrapperRiskForStep(wrapper.step, params.risks);
+  const { risks, operators = [] } = params.explanation;
+  const wrapperRisk = shellWrapperRiskForStep(wrapper.step, risks);
   if (!wrapperRisk) {
     return null;
   }
-  if (hasCommandPrelude(wrapper.step)) {
-    return null;
-  }
-  if (!canUseWrapperShellInvocation(wrapper.segment, true)) {
-    return null;
-  }
-  if (!params.allowNestedPayload || wrapper.step.assignment === "opaque") {
+  if (params.blockingRisk || wrapper.step.assignment) {
+    if (
+      params.blockingRisk === "dynamic-assignment" &&
+      wrapper.step.assignment !== "opaque" &&
+      canInspectAssignment(params.explanation) &&
+      params.nestedSteps.length > 0 &&
+      wrapper.segment.inspection?.length === params.nestedSteps.length &&
+      params.nestedSteps.every(
+        ({ step, segment }) =>
+          step.parentCommandId === wrapper.step.id &&
+          step.assignmentContext &&
+          !segment.shellBinding &&
+          !hasCommandPrelude(step),
+      )
+    ) {
+      wrapper.segment.shellBinding = "parsed";
+    }
     return null;
   }
   const carriedSteps = await positionalCarrierSteps({ wrapper, context: params.context });
   const nestedStepsForWrapper = wrapper.step.id
     ? params.nestedSteps.filter((entry) => entry.step.parentCommandId === wrapper.step.id)
     : params.nestedSteps;
-  const reusable =
-    carriedSteps !== null ||
-    (!isPathScopedExecutableToken(wrapper.segment.argv[0] ?? "") &&
-      params.topLevelSteps.length === 1 &&
-      canUseReusableWrapperPayloadCandidates(nestedStepsForWrapper.map((entry) => entry.segment)));
-  const inspectAssignment =
+  if (
     !carriedSteps &&
-    (wrapper.step.assignmentContext ||
-      nestedStepsForWrapper.some(({ step }) => step.assignmentContext));
-  const verified =
-    inspectAssignment &&
-    !wrapper.step.pipeInput &&
-    wrapper.segment.shellBinding !== "changed-path" &&
-    params.topLevelSteps.length === 1 &&
-    params.nestedSteps.length === nestedStepsForWrapper.length &&
-    wrapper.segment.inspection?.length === nestedStepsForWrapper.length &&
-    nestedStepsForWrapper.every(
-      ({ step, segment }) =>
-        step.assignmentContext && !segment.shellBinding && !hasCommandPrelude(step),
-    );
-  if (wrapper.step.assignment || (verified && !reusable)) {
-    if (!verified) {
-      return null;
-    }
-    if (!reusable || wrapper.step.assignment === "effect") {
-      if (!params.hasPipeline) {
-        wrapper.segment.shellBinding = "parsed";
-      }
-      return null;
-    }
-  } else if (!reusable) {
+    (isPathScopedExecutableToken(wrapper.segment.argv[0] ?? "") ||
+      params.topLevelSteps.length !== 1 ||
+      !canUseReusableWrapperPayloadCandidates(nestedStepsForWrapper.map((entry) => entry.segment)))
+  ) {
     return null;
   }
   const transport: ExecAuthorizationTransport = {
@@ -650,24 +651,14 @@ async function wrapperPayloadPlan(params: {
     inlineCommand: wrapperRisk.payload,
   };
   const operatorsForWrapper = wrapper.step.id
-    ? params.operators.filter((operator) => operator.parentCommandId === wrapper.step.id)
-    : params.operators;
+    ? operators.filter((operator) => operator.parentCommandId === wrapper.step.id)
+    : operators;
   const groups = groupsFromSteps({
     steps: carriedSteps ?? nestedStepsForWrapper,
     operators: carriedSteps ? undefined : operatorsForWrapper,
     transport,
-    risks: params.risks,
+    risks,
   });
-  const first = nestedStepsForWrapper[0];
-  if (first && inspectAssignment) {
-    first.segment.inspection = [
-      {
-        ...wrapper.segment,
-        inspection: undefined,
-        shellBinding: verified ? "parsed" : "unverified",
-      },
-    ];
-  }
   return groups.length > 0 ? groups : null;
 }
 
@@ -687,6 +678,7 @@ function unanalyzablePlan(params: {
   command: string;
   reason: string;
   inspection?: ExecCommandSegment[] | "incomplete";
+  loginOperand?: ExecCommandSegment;
 }): ExecAuthorizationPlan {
   return {
     ok: false,
@@ -694,6 +686,7 @@ function unanalyzablePlan(params: {
     originalCommand: params.command,
     reason: params.reason,
     inspection: params.inspection,
+    loginOperand: params.loginOperand,
     groups: [],
     operators: [],
   };
@@ -729,6 +722,16 @@ async function planFromExplanation(params: {
         blockingRisk ??
         (params.explanation.ok ? "no commands to authorize" : "unable to parse command"),
       inspection,
+      loginOperand:
+        blockingRisk === "dynamic-assignment" &&
+        params.context.shellArgv &&
+        isLoginShell(params.context.shellArgv) &&
+        topLevelStep?.assignmentContext?.kind === "inert" &&
+        !hasCommandPrelude(topLevelStep) &&
+        inspection.length === 1 &&
+        canInspectAssignment(params.explanation)
+          ? inspection[0]
+          : undefined,
     });
   }
 
@@ -775,12 +778,10 @@ async function planFromExplanation(params: {
   }
   const payloadPlan = await wrapperPayloadPlan({
     context: params.context,
-    allowNestedPayload: !blockingRisk,
-    hasPipeline: params.explanation.shapes.includes("pipeline"),
+    explanation: params.explanation,
+    blockingRisk,
     topLevelSteps,
     nestedSteps,
-    operators: params.explanation.operators ?? [],
-    risks: params.explanation.risks,
   });
   const groups =
     payloadPlan ??

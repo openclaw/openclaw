@@ -1177,6 +1177,55 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     });
   });
 
+  it.runIf(process.platform !== "win32").each([
+    ["OPTIND=6+1; /bin/echo ok", "skill", "ask"],
+    ["PS4=label; set -x; /bin/echo ok", "skill", "ask"],
+    ["HOME=alternate; /bin/echo ok", "skill", "ask"],
+    ["PATH=bin; echo ok", "skill", "lookup"],
+    ["PATH=bin; echo ok", "exact", "lookup"],
+    ["PATH=bin; /bin/echo ok", "exact", "allow"],
+    ["set -a; BASH_ENV=./startup; /bin/bash -c true", "skill", "ask"],
+    ["x=local; /bin/echo ok", "skill", "ask"],
+    ["HOME=alternate; /bin/echo ok", "mismatched", "ask"],
+    ["HOME=alternate; /bin/echo ok", "exact", "allow"],
+    ["/bin/echo ok", "skill", "allow"],
+  ] as const)("checks shell payload authority for %s with %s", async (payload, grant, expected) => {
+    const cwd = sharedOpenClawHome;
+    const bash = fs.realpathSync("/bin/bash");
+    const argv = ["bash", "-c", grant === "mismatched" ? payload + "; true" : payload];
+    const allowlist =
+      grant === "skill"
+        ? []
+        : [
+            {
+              pattern: bash,
+              argPattern: commandResolution.buildCwdBoundHashedArgPattern(argv, cwd),
+            },
+          ];
+    approvalsStore.saveExecApprovals(
+      allowlistPolicy({ autoAllowSkills: true, agents: { main: { allowlist } } }),
+    );
+    vi.stubEnv("PATH", "/bin:/usr/bin");
+    const invoke = await runLocal({
+      cwd,
+      agentId: "main",
+      security: "allowlist",
+      ask: "on-miss",
+      command: ["/bin/sh", "-c", "bash -c '" + payload + "'"],
+      skillBinsCurrent: async () => [{ name: "bash", resolvedPath: bash }],
+    });
+    if (expected === "allow") {
+      expect(invoke.runCommand).toHaveBeenCalledOnce();
+      return;
+    }
+    expect(invoke.runCommand).not.toHaveBeenCalled();
+    if (expected === "lookup") {
+      expectError(invoke.sendInvokeResult, "absolute paths");
+    } else {
+      expectApprovalRequired(invoke.sendNodeEvent, invoke.sendInvokeResult);
+    }
+  });
+
   it("denies ./skill-bin even when autoAllowSkills trust entry exists", async () => {
     const { runCommand, sendInvokeResult, sendNodeEvent } = createInvokeSpies();
 
@@ -1765,6 +1814,17 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     expectApprovalRequired(invoke.sendNodeEvent, invoke.sendInvokeResult);
   });
 
+  async function runSkillShell(payload: string) {
+    approvalsStore.saveExecApprovals(allowlistPolicy({ autoAllowSkills: true }));
+    vi.stubEnv("PATH", "/bin:/usr/bin");
+    return runLocal({
+      security: "allowlist",
+      ask: "on-miss",
+      command: ["/bin/sh", "-c", "bash -c '" + payload + "; /bin/true'"],
+      skillBinsCurrent: async () => [{ name: "bash", resolvedPath: fs.realpathSync("/bin/bash") }],
+    });
+  }
+
   it.runIf(process.platform !== "win32").each([
     ["a reset after a variable option", 'flag=-a; set "$flag"; set +a; BASH_ENV=./startup'],
     ["a positional argument", 'value=file; set -- "$value"; BASH_ENV=./startup'],
@@ -1772,33 +1832,21 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     ["an inactive function", "f() { export BASH_ENV=./startup; }; RANDOM=2"],
     ["a function-local declaration", "f() { declare -x BASH_ENV; }; f; BASH_ENV=./startup"],
     ["a restored local export", "f() { local -x BASH_ENV; }; f; BASH_ENV=./startup"],
-    ["a plain local", "f() { local BASH_ENV=./startup; }; f"],
     ["a local integer seed", "f() { local -i n; n=9; }; f; n=5+4"],
     ["an ordinary array", "items=(report ./bin/report)"],
-    ["an unkeyed declaration", "declare -a items=(report ./bin/report)"],
     ["an explicit option reset", "f() { local -; set -a; }; f; set +a; BASH_ENV=./startup"],
-    ["a quoted array element", 'declare -a items=("[PATH=1]=x")'],
-    ["a literal dollar in an array element", 'declare -a items=("\\$((PATH=1))")'],
-    ["a literal dollar in a scalar", 'declare label="(\\$((PATH=1)))"'],
     [
       "a builtin option reset",
       "function shopt { :; }; set -a; builtin shopt -uo allexport; BASH_ENV=./startup",
     ],
-    ["a quoted unkeyed initializer", 'declare -a items="(one two)"'],
     ["a scalar read", 'spec=ready; declare items="$spec"'],
     ["an unkeyed array read", 'spec=ready; declare -a items=("$spec")'],
-    [
-      "a definite local export",
-      "f() { local BASH_ENV; declare -g BASH_ENV=./startup; export BASH_ENV; }; f",
-    ],
     ["a positional parameter", 'flag=-a; set -o nounset -- "$flag"; BASH_ENV=./startup'],
     ["a simple child", "x=local; /bin/bash -c true"],
     ["an unused child", "x=local; f() { BASH_ENV=./startup /bin/bash -c true; }"],
     ["an option query", "shopt -qo allexport; BASH_ENV=./startup"],
     ["a valid reset", "set -a; set +o allexport; BASH_ENV=./startup"],
     ["a disabled export option", "set -a; shopt -u -o allexport; BASH_ENV=./startup"],
-    ["an ordinary integer", "declare -i seed=1"],
-    ["a plain loop", "for label in ready; do echo ok; done"],
     ["a definite unexport", "export BASH_ENV; export -n BASH_ENV=unused; BASH_ENV=./startup"],
     [
       "an explicit unexport",
@@ -1806,16 +1854,28 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     ],
     ["an ordinary Bash array", "functions=(true ./report)"],
     ["a cleared value", "BASH_ENV=./startup; export -n BASH_ENV; unset BASH_ENV; export BASH_ENV"],
+  ])("requires a payload grant for standalone assignments with %s", async (_label, payload) => {
+    const invoke = await runSkillShell(payload);
+    expect(invoke.runCommand).not.toHaveBeenCalled();
+    expectApprovalRequired(invoke.sendNodeEvent, invoke.sendInvokeResult);
+  });
+
+  it.runIf(process.platform !== "win32").each([
+    ["a plain local", "f() { local BASH_ENV=./startup; }; f"],
+    ["an unkeyed declaration", "declare -a items=(report ./bin/report)"],
+    ["a quoted array element", 'declare -a items=("[PATH=1]=x")'],
+    ["a literal dollar in an array element", 'declare -a items=("\\$((PATH=1))")'],
+    ["a literal dollar in a scalar", 'declare label="(\\$((PATH=1)))"'],
+    ["a quoted unkeyed initializer", 'declare -a items="(one two)"'],
+    [
+      "a definite local export",
+      "f() { local BASH_ENV; declare -g BASH_ENV=./startup; export BASH_ENV; }; f",
+    ],
+    ["an ordinary integer", "declare -i seed=1"],
+    ["a plain loop", "for label in ready; do echo ok; done"],
     ["an unused reference", "f() { local -n link=ordinary; }; f"],
   ])("keeps %s eligible for a shell skill", async (_label, payload) => {
-    approvalsStore.saveExecApprovals(allowlistPolicy({ autoAllowSkills: true }));
-    vi.stubEnv("PATH", "/bin:/usr/bin");
-    const invoke = await runLocal({
-      security: "allowlist",
-      ask: "off",
-      command: ["/bin/sh", "-c", "bash -c '" + payload + "; /bin/true'"],
-      skillBinsCurrent: async () => [{ name: "bash", resolvedPath: fs.realpathSync("/bin/bash") }],
-    });
+    const invoke = await runSkillShell(payload);
     expect(invoke.runCommand).toHaveBeenCalledOnce();
   });
 

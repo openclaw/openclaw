@@ -304,7 +304,7 @@ const SHELL_BUILTIN_DISPATCHERS = new Set(["builtin", "command"]);
 
 function bindingCommand(segment: ExecCommandSegment): BindingCommand {
   const argv = segment.resolution?.effectiveArgv;
-  if ((segment.shellBinding !== "program" && segment.shellBinding !== "dispatch") || !argv) {
+  if (segment.shellBinding !== "dispatch" || !argv) {
     return segment;
   }
   const offset = segment.argv.length - argv.length;
@@ -327,8 +327,15 @@ async function resolveCompoundLoginPayload(
     return [];
   }
   const plan = await planShellAuthorization({ command, shellArgv, cwd, env });
-  if (!plan.ok || !plan.groups.length) {
-    return expanded ? null : [];
+  if (!plan.ok) {
+    if (plan.reason !== "dynamic-assignment") {
+      return expanded ? null : [];
+    }
+    if (!plan.loginOperand || expanded) {
+      return null;
+    }
+    const operand = bindingCommand(plan.loginOperand);
+    return operand.shellBinding ? null : operand.argv;
   }
   const candidates = plan.groups.flatMap((group) => group.candidates);
   for (const { sourceSegment, sourceStep } of candidates) {

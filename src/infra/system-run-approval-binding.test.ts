@@ -295,6 +295,12 @@ describe("mutable file operand binding", () => {
           "bash -c '/bin/cat task.sh | /bin/sh; RANDOM=2'",
           'x=local; /bin/sh "task.*"; /bin/sh task.*',
           "x=local; /bin/sh -- task.*",
+          "x=local; bash -c 'sh task.sh'",
+          "x=local\nbash -c 'sh task.sh'",
+          "bash -c 'sh task.sh'; x=local",
+          "x=local\n/bin/bash -lc ./task.sh",
+          "PATH=bin\n/bin/sh task.sh",
+          "PATH=bin\n/usr/bin/env /usr/bin/nice /bin/sh task.sh",
           String.raw`bash -c "x=local; sh \"-e\"  task.*"`,
           "x=local; env /bin/l* -- *.txt",
           "x=local; env sh task.* -- *.txt",
@@ -373,10 +379,14 @@ describe("mutable file operand binding", () => {
         const decoy = path.join(literal, "report");
         await fsp.writeFile(file, "true\n", { mode: 0o755 });
         await fsp.writeFile(decoy, "true\n", { mode: 0o755 });
-        const binding = await bind({ kind: "shell", text: "x=local; ~/report" }, cwd, {
-          HOME: home,
-          OPENCLAW_HOME: home,
-        });
+        const binding = await bind(
+          { kind: "shell", text: "/bin/bash -c 'x=local; ~/report'" },
+          cwd,
+          {
+            HOME: home,
+            OPENCLAW_HOME: home,
+          },
+        );
         await expectRevalidation(binding, cwd);
         await fsp.writeFile(decoy, "false\n");
         await expectRevalidation(binding, cwd);
@@ -414,8 +424,7 @@ describe("mutable file operand binding", () => {
     ["gawk", "-p -f ./rules.awk input.txt", "rules.awk"],
     ["gawk", "-pe -f ./rules.awk input.txt", "rules.awk"],
     ["gawk", "-f './[ab].awk' input.txt", "[ab].awk"],
-    ["sed", "-f ./rules.sed -- *.txt", "rules.sed", "x=local; command "],
-    ["sed", "-f ./rules.sed -- *.txt", "rules.sed", "x=local; exec "],
+    ["sed", "-f ./rules.sed -- *.txt", "rules.sed"],
     ["sed", "-f ./rules.sed -- *.txt", "rules.sed", "x=local; /usr/bin/env "],
     ["sed", "-f ./rules.sed -- *.txt", "rules.sed", "x=local; "],
     ["python3", "-W ' ignore ' task.py", "task.py"],
@@ -426,7 +435,9 @@ describe("mutable file operand binding", () => {
       await fsp.writeFile(file, "original");
       const data = path.join(cwd, args.includes("' input.txt '") ? " input.txt " : "input.txt");
       await fsp.writeFile(data, "input");
-      const text = prefix + program + " " + args;
+      const payload = prefix + program + " " + args;
+      const shell = prefix.endsWith("command ") || prefix.endsWith("exec ") ? "-lc" : "-c";
+      const text = prefix.startsWith("x=local;") ? `/bin/bash ${shell} '${payload}'` : payload;
       const binding = await bind({ kind: "shell", text }, cwd, { PATH: cwd });
       expect(scriptPaths(binding)).toEqual([file]);
       await fsp.writeFile(data, "other");
@@ -510,6 +521,8 @@ describe("mutable file operand binding", () => {
           "gawk --debug=./lib -f ./rules input",
           "gawk -D./lib -f ./rules input",
           "bash -lc 'gawk -e 1 ?fprog'",
+          "bash -lc 'x=local; command sed -f ./rules *.opt input'",
+          "bash -lc 'x=local; exec sed -f ./rules *.opt input'",
           "zsh -f -o EXTENDED_GLOB -lc 'gawk -f ./rules ^skip'",
           "sed --fil=./rules input",
           "bash -lc 'sed -f ./rules -e *.opt input'",
@@ -537,32 +550,31 @@ describe("mutable file operand binding", () => {
     },
   );
 
-  it.runIf(process.platform !== "win32").each([
-    ["ab#c", ""],
-    ["ab#c", "x=local; "],
-    ["^skip", ""],
-    ["^skip", "x=local; "],
-  ])("checks Zsh extended glob program %s after %j", async (pattern, prefix) => {
-    await withTempDir("approval-zsh-", async (cwd) => {
-      for (const name of ["awk", "zsh", "abc", pattern, "input"]) {
-        await fsp.writeFile(path.join(cwd, name), "fixture", { mode: 0o755 });
-      }
-      const env = { PATH: cwd + ":/bin" };
-      const shell = prefix + "zsh -f -o EXTENDED_GLOB -lc ";
-      const program = "awk -f ./" + pattern + " input";
-      for (const payload of [program + " | cat", program]) {
-        const command = { kind: "shell" as const, text: shell + "'" + payload + "'" };
-        expect((await prepareSystemRunMutableFileBinding({ command, cwd, env })).ok, payload).toBe(
-          false,
-        );
-      }
-      const text = shell + "'awk -f \"./" + pattern + "\" input'";
-      const binding = await bind({ kind: "shell", text }, cwd, env);
-      expect(scriptPaths(binding)).toEqual([path.join(cwd, pattern)]);
-      await fsp.writeFile(path.join(cwd, pattern), "changed");
-      await expectRevalidation(binding, cwd, false);
-    });
-  });
+  it.runIf(process.platform !== "win32").each(["ab#c", "^skip"])(
+    "checks Zsh extended glob program %s",
+    async (pattern) => {
+      await withTempDir("approval-zsh-", async (cwd) => {
+        for (const name of ["awk", "zsh", "abc", pattern, "input"]) {
+          await fsp.writeFile(path.join(cwd, name), "fixture", { mode: 0o755 });
+        }
+        const env = { PATH: cwd + ":/bin" };
+        const shell = "zsh -f -o EXTENDED_GLOB -lc ";
+        const program = "awk -f ./" + pattern + " input";
+        for (const payload of [program + " | cat", program]) {
+          const command = { kind: "shell" as const, text: shell + "'" + payload + "'" };
+          expect(
+            (await prepareSystemRunMutableFileBinding({ command, cwd, env })).ok,
+            payload,
+          ).toBe(false);
+        }
+        const text = shell + "'awk -f \"./" + pattern + "\" input'";
+        const binding = await bind({ kind: "shell", text }, cwd, env);
+        expect(scriptPaths(binding)).toEqual([path.join(cwd, pattern)]);
+        await fsp.writeFile(path.join(cwd, pattern), "changed");
+        await expectRevalidation(binding, cwd, false);
+      });
+    },
+  );
 
   it.runIf(process.platform !== "win32")(
     "checks the login shell's program selection and preserves literal equals paths",
@@ -573,9 +585,9 @@ describe("mutable file operand binding", () => {
         }
         const env = { PATH: cwd + ":/bin" };
         for (const text of [
-          "x=local; zsh -f -o EQUALS -lc 'sed -f =rules input'",
-          "x=local; zsh -f -o EQUALS -o MAGIC_EQUAL_SUBST -lc 'sed --file==rules input'",
-          "x=local; zsh -f -o EQUALS -o MAGIC_EQUAL_SUBST -lc 'sed --file=./dir:=ls input'",
+          "zsh -f -o EQUALS -lc 'sed -f =rules input'",
+          "zsh -f -o EQUALS -o MAGIC_EQUAL_SUBST -lc 'sed --file==rules input'",
+          "zsh -f -o EQUALS -o MAGIC_EQUAL_SUBST -lc 'sed --file=./dir:=ls input'",
           "x=local; sed --file=./dir:=ls input",
         ]) {
           const command = { kind: "shell" as const, text };
@@ -584,10 +596,10 @@ describe("mutable file operand binding", () => {
           );
         }
         for (const text of [
-          "x=local; zsh -f -o EQUALS -lc 'sed -f \"=rules\" input'",
-          "x=local; zsh -f -o EQUALS -o MAGIC_EQUAL_SUBST -lc 'sed --file=\"=rules\" input'",
-          "x=local; bash -lc 'sed --file==rules input'",
-          "x=local; bash -lc 'sed -f =rules input'",
+          "zsh -f -o EQUALS -lc 'sed -f \"=rules\" input'",
+          "zsh -f -o EQUALS -o MAGIC_EQUAL_SUBST -lc 'sed --file=\"=rules\" input'",
+          "bash -lc 'sed --file==rules input'",
+          "bash -lc 'sed -f =rules input'",
         ]) {
           const binding = await bind({ kind: "shell", text }, cwd, env);
           expect(scriptPaths(binding)).toEqual([path.join(cwd, "=rules")]);
@@ -773,7 +785,8 @@ describe("mutable file operand binding", () => {
         };
         for (const payload of ["cat task.sh | sh", "cat task.sh |& env sh"]) {
           expect((await prepare("bash -c 'RANDOM=2; " + payload + "'")).ok).toBe(false);
-          expect((await prepare("RANDOM=2\n" + payload)).ok).toBe(false);
+          const command = { kind: "shell" as const, text: "RANDOM=2\n" + payload };
+          expect((await prepareSystemRunMutableFileBinding({ command, cwd })).ok).toBe(false);
           expect(
             (await prepare('bash -c \'x="true | cat task.sh; sh"; true; ' + payload + "'")).ok,
           ).toBe(false);
@@ -782,7 +795,8 @@ describe("mutable file operand binding", () => {
         expect(
           (await prepareSystemRunMutableFileBinding({ command: { kind: "shell", text }, cwd })).ok,
         ).toBe(false);
-        const binding = expectOk(await prepare(text)).binding;
+        expect((await prepare(text)).ok).toBe(false);
+        const binding = expectOk(await prepare("bash -c 'sh task.sh | cat'")).binding;
         expect(scriptPaths(binding)).toEqual([file]);
         await expectRevalidation(binding, cwd);
         await fsp.writeFile(file, "false\n");
@@ -803,10 +817,9 @@ describe("mutable file operand binding", () => {
           await fsp.writeFile(file, "true\n", { mode: 0o755 });
         }
         for (const text of [
-          `x=local; ${bash} -c 'sh task.sh'`,
+          `${bash} -c 'x=local; sh task.sh'`,
           "bash -c 'x=local; sh task.sh'",
-          "x=local\nbash -c 'sh task.sh'",
-          "bash -c 'sh task.sh'; x=local",
+          "bash -c 'x=local\nsh task.sh'",
           "bash -c 'sh task.sh; x=local'",
         ]) {
           await fsp.writeFile(bash, "true\n");
@@ -831,10 +844,16 @@ describe("mutable file operand binding", () => {
         await fsp.writeFile(zsh, "true\n", { mode: 0o755 });
         const script = path.join(cwd, "task.sh");
         await fsp.writeFile(script, "true\n");
-        const command = { kind: "shell" as const, text: `ZDOTDIR=profile\n${zsh} task.sh` };
+        const command = {
+          kind: "shell" as const,
+          text: `/bin/bash -c 'ZDOTDIR=profile\n${zsh} task.sh'`,
+        };
         expect((await prepareSystemRunMutableFileBinding({ command, cwd })).ok).toBe(false);
         expect(scriptPaths(await bind(command, cwd, {}))).toEqual([script]);
-        const suppressed = { ...command, text: `ZDOTDIR=profile\n${zsh} -f task.sh` };
+        const suppressed = {
+          ...command,
+          text: `/bin/bash -c 'ZDOTDIR=profile\n${zsh} -f task.sh'`,
+        };
         expect(scriptPaths(await bind(suppressed, cwd))).toEqual([script]);
       });
     },
@@ -879,7 +898,7 @@ describe("mutable file operand binding", () => {
         const file = path.join(cwd, "task.sh");
         await fsp.writeFile(file, "true\n");
         const unresolved = await prepareSystemRunMutableFileBinding({
-          command: { kind: "shell", text: "PATH=bin\nonly-in-new-search-path" },
+          command: { kind: "shell", text: "bash -c 'PATH=bin\nonly-in-new-search-path'" },
           cwd,
         });
         expect(unresolved).toMatchObject({
@@ -901,8 +920,7 @@ describe("mutable file operand binding", () => {
         for (const text of [
           "bash -c 'PATH=bin\n/bin/sh task.sh'",
           "bash -c 'PATH=bin; /bin/sh task.sh'",
-          "PATH=bin\n/bin/sh task.sh",
-          "PATH=bin\n/usr/bin/env /usr/bin/nice /bin/sh task.sh",
+          "bash -c 'PATH=bin\n/usr/bin/env /usr/bin/nice /bin/sh task.sh'",
         ]) {
           const binding = await bind({ kind: "shell", text }, cwd);
           expect(scriptPaths(binding)).toEqual([file]);
@@ -952,7 +970,10 @@ describe("mutable file operand binding", () => {
     "binds protected executable identity without hashing or requiring one-shot approval",
     async () => {
       vi.spyOn(mutableFilePolicy, "pathLooksMutableForShellPayload").mockResolvedValue(false);
-      for (const text of ["x=local; /bin/ls -- *.ts", "/bin/ls -- *.ts; x=local; /bin/ls"]) {
+      for (const text of [
+        "bash -c 'x=local; /bin/ls -- *.ts'",
+        "bash -c '/bin/ls -- *.ts; x=local; /bin/ls'",
+      ]) {
         const data = await bind({ kind: "shell", text });
         expect(scriptPaths(data)).toEqual([]);
         await expectRevalidation(data);
@@ -1079,7 +1100,7 @@ describe("mutable file operand binding", () => {
         await expectRevalidation(assigned, cwd);
         const binding = await bind({ kind: "shell", text: "/bin/bash -lc ./report.sh" }, cwd);
         const local = await bind(
-          { kind: "shell", text: "x=local\n/bin/bash -lc ./report.sh" },
+          { kind: "shell", text: "/bin/bash -lc 'x=local\n./report.sh'" },
           cwd,
         );
         expect(scriptPaths(local)).toEqual([script]);
@@ -1117,13 +1138,6 @@ describe("mutable file operand binding", () => {
         ]) {
           const unbound = await bind({ kind: "shell", text: `/bin/bash -lc '${payload}'` }, cwd);
           expect(scriptPaths(unbound), payload).toEqual([]);
-          if (payload.includes("*.txt")) {
-            const reader = await bind(
-              { kind: "shell", text: `x=local; /bin/bash -lc '${payload}'` },
-              cwd,
-            );
-            expect(scriptPaths(reader), payload).toEqual([]);
-          }
         }
       });
     },
@@ -1319,12 +1333,14 @@ const bindShell = (text: string, cwd?: string, env = { PATH: systemPath }) =>
 
 describe.runIf(process.platform !== "win32")("dispatch wrapper executable binding", () => {
   it.each(["command", "exec"])(
-    "binds a fixed executable behind %s after a local",
+    "refuses a standalone assignment before %s and binds the plain executable",
     async (prefix) => {
       await withTempDir("openclaw-fixed-target-", async (cwd) => {
         const target = path.join(cwd, "tool");
         fs.writeFileSync(target, "#!/bin/sh\necho ready\n", { mode: 0o755 });
-        const binding = await bindShell(`x=local; ${prefix} ./tool`, cwd);
+        const command = { kind: "shell" as const, text: `x=local; ${prefix} ./tool` };
+        expect((await prepareSystemRunMutableFileBinding({ command, cwd })).ok).toBe(false);
+        const binding = await bindShell(`${prefix} ./tool`, cwd);
         await expectRevalidation(binding, cwd);
         fs.writeFileSync(target, "#!/bin/sh\necho changed\n");
         await expectRevalidation(binding, cwd, false);

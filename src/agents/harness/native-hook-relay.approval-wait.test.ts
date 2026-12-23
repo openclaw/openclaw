@@ -208,6 +208,28 @@ describe("native hook relay approval wait handling", () => {
     expect(cards[0]!.detail).not.toBe(cards[1]!.detail);
   });
 
+  it
+    .runIf(process.platform !== "win32")
+    .each([
+      "PATH=bin\n/bin/sh script.sh",
+      "RANDOM=2+1; /bin/sh script.sh",
+      "OPTIND=2\nsh script.sh",
+    ])("refuses an unbindable standalone assignment before asking for %j", async (command) => {
+    const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-native-hook-assignment-"));
+    try {
+      await fs.writeFile(path.join(cwd, "script.sh"), "#!/bin/sh\necho approved\n");
+      const relay = registerRelay({ relayId: "codex-script-assignment" });
+      const response = await invokeBindingRequest(relay.relayId, { command, cwd });
+      expect(JSON.parse(response.stdout).hookSpecificOutput.decision).toEqual({
+        behavior: "deny",
+        message: expect.stringContaining("approval cannot safely bind"),
+      });
+      expect(mockCallGatewayTool).not.toHaveBeenCalled();
+    } finally {
+      await fs.rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   const scriptCommands =
     process.platform === "win32"
       ? ["sh script.sh"]
@@ -219,9 +241,6 @@ describe("native hook relay approval wait handling", () => {
           "bash -c 'x=${missing:-ok}\nsh script.sh'",
           "bash -c 'RANDOM=2+1\nsh script.sh'",
           "bash -c 'RANDOM=2+1; sh script.sh'",
-          "PATH=bin\n/bin/sh script.sh",
-          "RANDOM=2+1; /bin/sh script.sh",
-          "OPTIND=2\nsh script.sh",
         ];
   it.each(scriptCommands)("denies script drift during approval for %j", async (command) => {
     const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-native-hook-drift-"));

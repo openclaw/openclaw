@@ -8,13 +8,7 @@ export type ExecCommandSegment = {
   firstExpansion?: number;
   inspection?: ExecCommandSegment[];
   nestedInlineEval?: InterpreterInlineEvalHit;
-  shellBinding?:
-    | "parsed"
-    | "changed-path"
-    | "unverified"
-    | "program-search"
-    | "program"
-    | "dispatch";
+  shellBinding?: "parsed" | "changed-path" | "unverified" | "program-search" | "dispatch";
   resolution: CommandResolution | null;
 };
 

@@ -850,12 +850,13 @@ it("keeps ordinary node timeouts when background is requested", async () => {
   expect(run?.[2].timeoutMs).toBe(1_805_000);
 });
 
-it("distinguishes a prepared local read from a special write before node dispatch", async () => {
+it("refuses standalone assignments before node dispatch", async () => {
   const run = (command: string) => execute({ command, security: "allowlist" });
   await expect(run("HOME=other\ntrue")).rejects.toThrow("allowlist");
   await expect(run("ZDOTDIR=profile\nzsh -c true")).rejects.toThrow("allowlist");
+  await expect(run("localValue=$HOME\ntrue")).rejects.toThrow("allowlist");
   expect(invokeCount).toBe(0);
-  expect((await run("localValue=$HOME\ntrue")).details.status).toBe("completed");
+  expect((await run("true")).details.status).toBe("completed");
   expect(invokeCount).toBe(1);
 });
 
