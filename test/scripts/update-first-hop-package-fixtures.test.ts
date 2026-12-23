@@ -352,6 +352,9 @@ it.skipIf(process.platform === "win32")("routes recorded sources", () => {
     bin,
     {
       tar: `#!/bin/sh
+case "$1:$2:$3" in
+  -xOf:*/source/*:package/dist/build-info.json) echo "redundant source build scan" >&2; exit 1 ;;
+esac
 if [ "$1" = -xOf ] && [ "$2" = "$OPENCLAW_UPDATE_FIRST_HOP_CANDIDATE_PACKAGE_TGZ" ]; then
   echo "redundant candidate metadata scan" >&2
   exit 1
@@ -432,6 +435,9 @@ process.stdout.write(JSON.stringify(version === "2026.9.2" ? { openclaw: packed 
   const summary = readJson(path.join(root, "artifacts/summary.json"));
   for (const artifact of summary.sources) {
     const fixtureDirectory = path.join(root, "artifacts", artifact.source.version);
+    expect(fs.readFileSync(path.join(fixtureDirectory, "inputs.txt"), "utf8")).toContain(
+      `source_build_info=${JSON.stringify({ version: artifact.source.version }, null, 2)}`,
+    );
     if (artifact.source.version === "2026.9.4") {
       expect(artifact.negative.sha256).toBe(firstFixture.targetSha256);
       expect(fs.existsSync(path.join(fixtureDirectory, "negative-fixture.json"))).toBe(false);
