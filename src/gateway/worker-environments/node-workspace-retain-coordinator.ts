@@ -86,7 +86,7 @@ function snapshotEntriesForNode(
   return options.environments
     .listForNode(nodeId)
     .flatMap((environment): NodeWorkerWorkspaceRetainEntry[] => {
-      if (isTerminalWorkerEnvironmentState(environment.state)) {
+      if (isTerminalWorkerEnvironmentState(environment.state) || environment.ownerEpoch < 1) {
         return [];
       }
       const attachedSessionId = attachments.get(environment.environmentId);
