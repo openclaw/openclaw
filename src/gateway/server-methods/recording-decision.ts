@@ -193,12 +193,14 @@ export function recordingDecision(input: {
   const { entry, evaluation, sourceEntry } =
     (logical && chosen?.prepareRuntimeVariant(logical, runtimeId)()) ?? {};
   const requiredProfile = named ? profile : entry && chosen?.pinnedProfileForEntry(entry);
+  const profileId = evaluation?.selectedProfileId ?? profile;
   const pickerAccountUnavailable =
     choice.unavailableReason === "auth-failed" ||
     choice.unavailableReason === "missing-auth" ||
     choice.unavailableReason === "cooldown";
   if (
-    (entry && nativeRuntimeRejectsAudio(sourceEntry, evaluation?.selectedRoute ?? entry)) ||
+    (entry &&
+      nativeRuntimeRejectsAudio(sourceEntry, evaluation?.selectedRoute ?? entry, profileId)) ||
     (choice.available === false &&
       !(named && pickerAccountUnavailable && evaluation?.availability === true) &&
       !(attempt.cooldownProbe && choice.unavailableReason === "cooldown")) ||
@@ -208,7 +210,6 @@ export function recordingDecision(input: {
   ) {
     return unavailable;
   }
-  const profileId = evaluation?.selectedProfileId ?? profile;
   const accountAudio =
     entry && chosen
       ? selectedAccountAudioInput(chosen, profileId, entry, evaluation?.selectedRoute ?? entry)

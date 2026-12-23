@@ -23,7 +23,9 @@ import { selectModelCatalogRuntimeEntry } from "./model-catalog-view.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
 import { modelTransportRoutesPhysicallyMatch } from "./model-compat-catalog.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
+import { nativeModelCatalogEntry } from "./native-owned-model.js";
 
+const nativeCatalogProfile = Symbol.for("openclaw.internal.native-catalog-profile.v1");
 const endpointInput = Symbol.for("openclaw.internal.endpoint-input.v1");
 
 type ConfiguredModelRef = {
@@ -114,11 +116,13 @@ export function supportsRecordingRuntime(runtime: string): boolean {
 }
 
 export function nativeRuntimeRejectsAudio(
-  variant: ModelCatalogEntry | undefined,
+  variant: (ModelCatalogEntry & { [nativeCatalogProfile]?: string }) | undefined,
   route: RecordingRoute,
+  profileId: string | undefined,
 ): boolean {
   return Boolean(
     variant?.nativeRuntime &&
+    (variant[nativeCatalogProfile] === undefined || variant[nativeCatalogProfile] === profileId) &&
     (variant.inference?.audioInput === false ||
       (variant.input !== undefined && !variant.input.includes("audio"))) &&
     modelTransportRoutesPhysicallyMatch(route, variant),
@@ -351,6 +355,7 @@ export function supportsRecordingInput(
 export function resolveAttemptProviderInput(
   model: Pick<ProviderRuntimeModel, "id" | "provider" | "api" | "baseUrl" | "input"> & {
     inference?: { audioInput?: boolean };
+    [nativeModelCatalogEntry]?: ModelCatalogEntry;
     [endpointInput]?: {
       api?: string;
       baseUrl?: string;
@@ -369,6 +374,13 @@ export function resolveAttemptProviderInput(
   const extra: ProviderModel["input"] = [];
   const media = transportMedia(model.api);
   if (media?.audio !== undefined) {
+    const native = model[nativeModelCatalogEntry];
+    if (
+      native?.nativeRuntime === runtimeId &&
+      nativeRuntimeRejectsAudio(native, model, profileId)
+    ) {
+      return undefined;
+    }
     const dynamicEndpoint = model[endpointInput];
     const endpoint = dynamicEndpoint ?? configuredInput(ref);
     const routeMatches = modelTransportRoutesPhysicallyMatch(model, endpoint);
@@ -391,7 +403,7 @@ export function resolveAttemptProviderInput(
           routeVariants: admitted.routeVariants,
           runtimeId,
         });
-      if (nativeRuntimeRejectsAudio(selected?.entry, model)) {
+      if (nativeRuntimeRejectsAudio(selected?.entry, model, profileId)) {
         return undefined;
       }
       const row =

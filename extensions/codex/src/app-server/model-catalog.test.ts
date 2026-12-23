@@ -270,9 +270,15 @@ describe("Codex app-server model catalog", () => {
       ],
     });
 
-    expect((await owner.load(params, undefined)).entries).toContainEqual(
-      expect.objectContaining({ id: "synthetic-native-only", nativeRuntime: "codex" }),
+    const catalog = await owner.load(params, undefined);
+    expect(catalog.entries).toContainEqual(
+      expect.objectContaining({
+        id: "synthetic-native-only",
+        nativeRuntime: "codex",
+        [Symbol.for("openclaw.internal.native-catalog-profile.v1")]: "openai:work",
+      }),
     );
+    expect(JSON.stringify(catalog)).not.toContain("openai:work");
     expect(
       owner.read({ ...params, provider: "openai", modelId: "synthetic-native-only" }, undefined),
     ).toEqual({ accountType: "apiKey", authMode: "api_key" });

@@ -275,9 +275,14 @@ it.each([false, true])(
   },
 );
 
-it.each([true, false])(
-  "requires Codex audio input even on an audio-capable subscription (%s)",
-  async (advertised) => {
+it.each([
+  { discovery: undefined, advertised: true, supported: true },
+  { discovery: undefined, advertised: false, supported: false },
+  { discovery: "openai:chat", advertised: false, supported: false },
+  { discovery: "openai:other", advertised: false, supported: true },
+])(
+  "checks Codex recording input for the selected subscription (discovery=$discovery, advertised=$advertised)",
+  async ({ discovery, advertised, supported }) => {
     const { createEmptyPluginRegistry } = await import("../../plugins/registry-empty.js");
     const registry = createEmptyPluginRegistry();
     registry.agentHarnesses.push({
@@ -300,6 +305,7 @@ it.each([true, false])(
       name: model.name,
       provider: model.provider,
       nativeRuntime: "codex",
+      [Symbol.for("openclaw.internal.native-catalog-profile.v1")]: discovery,
       input: advertised ? model.input : ["text" as const, "image" as const],
     };
     const providerOutcomes = [
@@ -340,13 +346,14 @@ it.each([true, false])(
           id: model.id,
           available: true,
           agentRuntime: expect.objectContaining({ id: "codex" }),
-          input: advertised
+          input: supported
             ? expect.arrayContaining(["audio"])
             : expect.not.arrayContaining(["audio"]),
         }),
       ]),
     });
-    expect(result).toMatchObject({ recording: { supported: advertised } });
+    expect(result).toMatchObject({ recording: { supported } });
+    expect(JSON.stringify(result)).not.toContain("openai:other");
     const { resolveAttemptProviderInput } = await import("../../agents/model-input.js");
     const attemptInput = (runtime: string) =>
       resolveAttemptProviderInput(
@@ -358,7 +365,7 @@ it.each([true, false])(
         undefined,
         runtime,
       );
-    expect(attemptInput("codex")?.includes("audio") ?? false).toBe(advertised);
+    expect(attemptInput("codex")?.includes("audio") ?? false).toBe(supported);
     expect(attemptInput("openclaw")).toContain("audio");
   },
 );

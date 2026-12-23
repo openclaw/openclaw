@@ -41,7 +41,14 @@ export function bindUserTurnTranscriptAnnotation(params: {
   const owner = getUserTurnTranscriptAdmissionOwner(params.recorder);
   const receipt = owner?.receipt();
   const message = owner?.message();
-  if (!owner || !receipt || !message || owner.blocked() || message.excludeFromContext === true) {
+  if (
+    !owner ||
+    !receipt ||
+    !message ||
+    owner.blocked() ||
+    (message.excludeFromContext === true &&
+      (owner.sentToProvider() || !message["__openclaw"]?.chatSendRuntime?.recordingRevision))
+  ) {
     return undefined;
   }
   let admission = snapshotTranscriptTurnAdmission(receipt);

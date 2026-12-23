@@ -151,6 +151,24 @@ describe("embedded provider image handoff", () => {
         { role: "user", excludeFromContext: true, __openclaw: { media } },
       ]);
       expect(provider).toBeUndefined();
+      recorder.markSentToProvider?.();
+      await recorder.waitForRuntimePersistence();
+      const confirmed = await readTranscriptMessages(target);
+      expect(confirmed[0]?.excludeFromContext).toBeUndefined();
+      await expect(
+        prepareEmbeddedAttemptTransport({
+          ...transport,
+          attempt: {
+            ...transport.attempt,
+            media: [...media],
+            userTurnTranscriptRecorder: recorder,
+            fallbackActive: true,
+            suppressNextUserMessagePersistence: true,
+          },
+        }),
+      ).rejects.toThrow(/recording destination changed/i);
+      expect(provider).toBeUndefined();
+      expect(await readTranscriptMessages(target)).toEqual(confirmed);
       await prepareEmbeddedAttemptTransport(transport);
       const videoPath = path.join(testState.workspaceDir, "previous.mp4");
       await fs.writeFile(

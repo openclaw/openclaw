@@ -289,6 +289,34 @@ describe("host-owned current admission annotation", () => {
     );
   });
 
+  it("annotates a held recording without making it replayable before submission", async () => {
+    await withAdmission(
+      async (f) => {
+        expect(f.recorder.getPersistedMessage?.()?.excludeFromContext).toBe(true);
+        await f.annotate();
+        const held = f.recorder.getPersistedMessage?.();
+        expect(held).toMatchObject({ excludeFromContext: true, __openclaw: nativeAnnotation() });
+        f.recorder.markSentToProvider?.();
+        await f.recorder.waitForRuntimePersistence();
+        const confirmed = f.recorder.getPersistedMessage?.();
+        expect(confirmed?.excludeFromContext).toBeUndefined();
+        expect(confirmed).toMatchObject({ __openclaw: nativeAnnotation() });
+      },
+      {
+        beforeMessageWrite: ({ message }) => ({
+          ...message,
+          __openclaw: {
+            ...message["__openclaw"],
+            chatSendRuntime: { recordingRevision: "recording" },
+            media: [
+              { url: "media://inbound/test.wav", contentType: "audio/wav", nativeAudio: true },
+            ],
+          },
+        }),
+      },
+    );
+  });
+
   it("refreshes only the admitted collected input while preserving source custody", async () => {
     const hook = vi.fn<NonNullable<CreateUserTurnTranscriptRecorderParams["beforeMessageWrite"]>>(
       ({ message }) => message,

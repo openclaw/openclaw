@@ -39,6 +39,7 @@ function codexAppServerModelsToCatalogEntries(
   models: readonly CodexAppServerModel[],
   runtime: string,
   pinnedCatalog: boolean,
+  authProfileId: string | undefined,
 ): ModelCatalogEntry[] {
   return models.map((model, providerOrder) => {
     const input = model.inputModalities.filter(isModelInputType);
@@ -49,6 +50,9 @@ function codexAppServerModelsToCatalogEntries(
       name: model.displayName ?? model.id,
       providerOrder,
       nativeRuntime: runtime,
+      ...(authProfileId && {
+        [Symbol.for("openclaw.internal.native-catalog-profile.v1")]: authProfileId,
+      }),
       reasoning: model.supportedReasoningEfforts.length > 0,
       ...(input.length > 0 ? { input } : {}),
       ...(runtimeParams ? { params: runtimeParams } : {}),
@@ -261,7 +265,12 @@ export function createCodexAppServerModelCatalog(runtime: string) {
             /^\s*model_catalog_json\s*=/u.test(value ?? ""),
         );
       return {
-        entries: codexAppServerModelsToCatalogEntries(models, runtime, pinnedCatalog),
+        entries: codexAppServerModelsToCatalogEntries(
+          models,
+          runtime,
+          pinnedCatalog,
+          authProfileId,
+        ),
         outcomes: [
           {
             provider: "openai",
