@@ -12,8 +12,8 @@ import { capturePluginRegistration } from "openclaw/plugin-sdk/plugin-test-runti
 import { postTranscriptionRequest, ProviderHttpError } from "openclaw/plugin-sdk/provider-http";
 import { withEnvAsync, withServer, withTempHome } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { isSpeechReadyWav } from "./audio-transcription.js";
 import plugin from "./index.js";
+import { isSpeechReadyWav } from "./speech-wav.js";
 
 vi.mock("node:dns/promises", async (importOriginal) => {
   const actual = await importOriginal<

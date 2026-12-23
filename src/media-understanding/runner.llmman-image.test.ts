@@ -58,7 +58,7 @@ async function withImage<T>(
 ): Promise<T> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "llmman-image-"));
   const file = path.join(dir, "picture.png");
-  await fs.writeFile(file, createSolidPngBuffer(16, 16, [20, 40, 60]));
+  await fs.writeFile(file, createSolidPngBuffer(16, 16, { r: 20, g: 40, b: 60 }));
   const ctx = { media: [{ path: file, contentType: "image/png" }] };
   const media = normalizeMediaAttachments(ctx);
   const cache = createMediaAttachmentCache(media, {
@@ -79,7 +79,7 @@ function attemptedProviders(result: Awaited<ReturnType<typeof runCapability>>): 
   );
 }
 
-function runImage(cfg: OpenClawConfig, describeImage: ReturnType<typeof vi.fn>) {
+function runImage(cfg: OpenClawConfig, describeImage: ReturnType<typeof describeStub>) {
   return withImage(async (media) =>
     runCapability({
       capability: "image",
@@ -180,10 +180,10 @@ describe("llmman with an image-capable model keeps its image routing", () => {
     });
   });
 
-  it.each([
+  it.each<[string, Pick<MediaUnderstandingModelConfig, "capabilities">, string]>([
     ["an explicit entry", { capabilities: ["video"] }, "failed"],
     ["a shared entry without capabilities", {}, "skipped"],
-  ] as const)("never handles video through %s", async (_name, extra, outcome) => {
+  ])("never handles video through %s", async (_name, extra, outcome) => {
     await withTempHome(async () => {
       const cfg = llmmanConfig({
         image: true,
