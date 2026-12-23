@@ -86,7 +86,12 @@ async function readPlanFile(pathname: string): Promise<SecretsApplyPlan> {
   } catch (err) {
     throw new Error(`Malformed JSON in secrets plan file: ${pathname}`, { cause: err });
   }
-  if (!isSecretsApplyPlan(parsed)) {
+  const invalidAgentId = (index: number) => {
+    throw new Error(
+      `Invalid secrets plan file: ${pathname}. Set targets[${index}].agentId to the exact ID of the intended agent. List IDs with ${formatCliCommand("openclaw agents list")}.`,
+    );
+  };
+  if (!isSecretsApplyPlan(parsed, invalidAgentId)) {
     throw new Error(
       `Invalid secrets plan file: ${pathname}. Scrub settings must be booleans inside plan.options. Generate a fresh plan with ${formatCliCommand("openclaw secrets configure --plan-out <path>")}.`,
     );

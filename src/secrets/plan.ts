@@ -79,7 +79,10 @@ export function resolveValidatedPlanTarget(
   });
 }
 
-export function isSecretsApplyPlan(value: unknown): value is SecretsApplyPlan {
+export function isSecretsApplyPlan(
+  value: unknown,
+  onInvalidAgentId?: (targetIndex: number) => void,
+): value is SecretsApplyPlan {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return false;
   }
@@ -100,7 +103,7 @@ export function isSecretsApplyPlan(value: unknown): value is SecretsApplyPlan {
   ) {
     return false;
   }
-  for (const target of typed.targets) {
+  for (const [index, target] of typed.targets.entries()) {
     if (!target || typeof target !== "object") {
       return false;
     }
@@ -119,6 +122,7 @@ export function isSecretsApplyPlan(value: unknown): value is SecretsApplyPlan {
         typeof candidate.agentId !== "string" ||
         !normalizeAgentIdSelectorStrict(candidate.agentId).ok
       ) {
+        onInvalidAgentId?.(index);
         return false;
       }
       if (
