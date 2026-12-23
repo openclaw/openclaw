@@ -19,14 +19,17 @@ import type { RuntimeEnv } from "../runtime.js";
 import { defaultRuntime } from "../runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveUserPath } from "../utils.js";
-import { t } from "../wizard/i18n/index.js";
 import { withSetupMigrationTargetLock } from "../wizard/setup.migration-snapshot.js";
 import { resolveLegacyOnboardAuthChoice } from "./auth-choice-legacy.js";
 import { formatAuthChoiceChoicesForCli } from "./auth-choice-options.js";
 import { GENERIC_PROVIDER_AUTH_CHOICES } from "./auth-choice-options.static.js";
 import { resolveOnboardingSetupTarget } from "./onboard-agent-target.js";
 import { DEFAULT_WORKSPACE, handleReset } from "./onboard-helpers.js";
-import { hasInteractiveOnboardingTty } from "./onboard-interactive-runner.js";
+import {
+  formatNonInteractiveOnboardingCommand,
+  formatOnboardingTtyRequired,
+  hasInteractiveOnboardingTty,
+} from "./onboard-interactive-runner.js";
 import { inferAuthChoiceFromFlags } from "./onboard-non-interactive/local/auth-choice-inference.js";
 import { applyNonInteractiveGatewayConfig } from "./onboard-non-interactive/local/gateway-config.js";
 import {
@@ -541,14 +544,14 @@ export async function setupWizardCommand(
       [
         "Non-interactive setup requires explicit risk acknowledgement.",
         "Read: https://docs.openclaw.ai/gateway/security",
-        `Re-run with: ${formatCliCommand("openclaw onboard --non-interactive --accept-risk ...")}`,
+        `Re-run with: ${formatNonInteractiveOnboardingCommand()}`,
       ].join("\n"),
     );
     return;
   }
 
   if (!normalizedOpts.nonInteractive && !hasInteractiveOnboardingTty()) {
-    reject(t("wizard.guided.ttyRequired"));
+    reject(formatOnboardingTtyRequired());
     return;
   }
 

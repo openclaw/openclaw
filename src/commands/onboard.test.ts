@@ -79,7 +79,8 @@ vi.mock("./onboard-non-interactive.js", () => {
   return { runNonInteractiveSetup: mocks.runNonInteractiveSetup };
 });
 
-vi.mock("./onboard-interactive-runner.js", () => ({
+vi.mock("./onboard-interactive-runner.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./onboard-interactive-runner.js")>()),
   hasInteractiveOnboardingTty: mocks.hasInteractiveOnboardingTty,
 }));
 
@@ -180,15 +181,22 @@ describe("setupWizardCommand", () => {
     expect(mocks.runNonInteractiveSetup).not.toHaveBeenCalled();
   });
 
-  it.each([["classic JSON", { reset: true, classic: true, json: true }]] as const)(
+  it.each([
+    ["classic JSON", { reset: true, classic: true, json: true }, undefined, undefined, "openclaw"],
+    ["named profile", {}, "work", undefined, "openclaw --profile work"],
+    ["explicit default JSON", { json: true }, "default", undefined, "openclaw --profile default"],
+    ["container", {}, "work", "box", "openclaw --container box"],
+  ] as const)(
     "rejects headless %s onboarding before reset",
-    async (_label, options) => {
+    async (_label, options, profile, container, command) => {
+      vi.stubEnv("OPENCLAW_PROFILE", profile);
+      vi.stubEnv("OPENCLAW_CONTAINER_HINT", container);
+      vi.stubEnv("OPENCLAW_LOCALE", "en");
       mocks.hasInteractiveOnboardingTty.mockReturnValue(false);
 
       const runtime = await runSetup(options);
 
-      const message =
-        "Onboarding needs an interactive TTY. Use `openclaw onboard --non-interactive --accept-risk ...` for automation.";
+      const message = `Onboarding needs an interactive TTY. Use \`${command} onboard --non-interactive --accept-risk ...\` for automation.`;
       expect(runtime.error).toHaveBeenCalledWith(message);
       expect(vi.mocked(runtime.log).mock.calls).toEqual(
         "json" in options
@@ -211,6 +219,19 @@ describe("setupWizardCommand", () => {
       expect(mocks.runNonInteractiveSetup).not.toHaveBeenCalled();
     },
   );
+
+  it("keeps an explicit default profile when requesting risk acknowledgement", async () => {
+    vi.stubEnv("OPENCLAW_PROFILE", "default");
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+    const runtime = await runSetup({ nonInteractive: true });
+    expect(runtime.error).toHaveBeenCalledWith(
+      expect.stringContaining(
+        "Re-run with: openclaw --profile default onboard --non-interactive --accept-risk ...",
+      ),
+    );
+    expect(runtime.exit).toHaveBeenCalledWith(1);
+    expect(mocks.runNonInteractiveSetup).not.toHaveBeenCalled();
+  });
 
   it("keeps non-interactive reset ordering without a TTY", async () => {
     mocks.hasInteractiveOnboardingTty.mockReturnValue(false);

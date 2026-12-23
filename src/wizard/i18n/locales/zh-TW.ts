@@ -415,8 +415,7 @@ export const zh_TW = {
       unavailableTitle: "已偵測到但無法使用",
       unavailableCandidate: "{label} — {detail}。{reason}",
       tryCandidate: "嘗試 {label}（{detail}）",
-      ttyRequired:
-        "Onboarding 需要互動式 TTY。自動化請使用 `openclaw onboard --non-interactive --accept-risk ...`。",
+      ttyRequired: "Onboarding 需要互動式 TTY。自動化請使用 `{command}`。",
       welcomeTitle: "設定選項",
       workspaceConflictClassic:
         "本次驗證保留了已設定的工作區。執行 `{command}` 以檢視並明確核准移動現有 agent fleet。",
