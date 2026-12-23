@@ -90,7 +90,7 @@
                     "probabilities": "categorical",
                     "abstention": false,
                     "minOptions": 2,
-                    "maxOptions": 255
+                    "maxOptions": 10
                   }
                 },
                 "confidence": "provider-specific",

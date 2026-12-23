@@ -195,6 +195,7 @@ it.each([
   "scheduled-restore-requeued",
   "scheduled-restore-cancelled",
   "scheduled-restore-detached",
+  "scheduled-restore-history",
   "archived-web",
   "archived-channel",
 ])(
@@ -329,7 +330,8 @@ it.each([
       }
       const noticeLost =
         mode === "scheduled-restore-requeued" || mode === "scheduled-restore-cancelled";
-      const detached = mode === "scheduled-restore-detached";
+      const recordsHistory = mode === "scheduled-restore-history";
+      const detached = mode === "scheduled-restore-detached" || recordsHistory;
       if (mode === "fresh" || mode === "scheduled-restore-fresh" || noticeLost || detached) {
         await updateRegistryWorktree(process.env, created.worktree.id, { snapshotRef: undefined });
       }
@@ -392,6 +394,25 @@ it.each([
             },
             { timeout: 30_000, interval: 100 },
           );
+          if (recordsHistory) {
+            const { entries } = await client.request<{ entries: Array<{ sessionKey: string }> }>(
+              "cron.runs",
+              { id: job.id },
+            );
+            const history = await client.request<{
+              messages: Array<{ content?: unknown; text?: unknown }>;
+            }>("chat.history", { sessionKey: entries[0]!.sessionKey.replace(/:run:.*$/u, "") });
+            const shown = history.messages.map(({ content, text }) =>
+              JSON.stringify([content, text]),
+            );
+            const prompt = shown.find((message) => message.includes("Run the scheduled check."));
+            expect(prompt, JSON.stringify([entries, shown])).toBeDefined();
+            expect(prompt).not.toContain("[cron:");
+            expect(shown.join("\n")).not.toContain("workspace was recreated");
+            expect(requests.at(-1)!.split("workspace was recreated")).toHaveLength(2);
+            expect(failures).toEqual([]);
+            return;
+          }
         }
         await client.request("chat.send", {
           sessionKey,
