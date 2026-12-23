@@ -1402,6 +1402,7 @@ openclaw-tooltip:last-child > .refresh-button,
   line-height: 1.5;
   position: relative;
   user-select: text;
+  overflow-wrap: break-word;
 }
 
 .callout--dismissible,
