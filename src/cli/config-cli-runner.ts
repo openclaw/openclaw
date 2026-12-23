@@ -14,7 +14,7 @@ import {
 import { prepareConfigWriteValues } from "../config/io.write-prepare.js";
 import { prepareConfigWriteTopology } from "../config/io.write-topology.js";
 import { ConfigMutationConflictError } from "../config/mutation-conflict.js";
-import { resolveConfigPath } from "../config/paths.js";
+import { resolveConfigPath, resolveGatewayPort } from "../config/paths.js";
 import { REDACTED_SENTINEL, restoreRedactedValues } from "../config/redact-snapshot.js";
 import type { ConfigSchemaResponse } from "../config/schema.js";
 import { findSkillWorkshopPolicyWriteRefusal } from "../config/skill-workshop-plugin-migration.js";
@@ -592,7 +592,11 @@ export async function runConfigOperations(params: {
     ) {
       hint = "Restart the gateway to apply.";
       if (paths.includes("gateway.port")) {
-        const command = formatRecoveryCommand("openclaw gateway install --force");
+        // OPENCLAW_GATEWAY_PORT, which --profile dev sets itself, outranks the saved port; --port outranks both.
+        const port = resolveGatewayPort(nextConfig, {
+          OPENCLAW_PROFILE: process.env.OPENCLAW_PROFILE,
+        });
+        const command = formatRecoveryCommand(`openclaw gateway install --force --port ${port}`);
         hint += ` If this Gateway runs as a service installed by OpenClaw, run \`${command}\` instead.`;
       }
     } else if (plan.hotReasons.length > 0) {

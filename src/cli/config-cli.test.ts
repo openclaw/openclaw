@@ -1336,8 +1336,8 @@ describe("config cli", () => {
   });
 
   describe("config apply hints - issue #80722", () => {
-    const serviceHint =
-      "If this Gateway runs as a service installed by OpenClaw, run `openclaw gateway install --force` instead.";
+    const serviceHint = (port: number, cli = "openclaw") =>
+      `If this Gateway runs as a service installed by OpenClaw, run \`${cli} gateway install --force --port ${port}\` instead.`;
 
     it.each([
       {
@@ -1383,14 +1383,14 @@ describe("config cli", () => {
         name: "setting gateway.port",
         config: { gateway: { port: 18789 } },
         args: ["set", "gateway.port", "19001"],
-        includes: [`Updated gateway.port. Restart the gateway to apply. ${serviceHint}`],
+        includes: [`Updated gateway.port. Restart the gateway to apply. ${serviceHint(19001)}`],
         excludes: ["Change will apply without restarting the gateway."],
       },
       {
         name: "unsetting gateway.port",
         config: { gateway: { port: 19001 } },
         args: ["unset", "gateway.port"],
-        includes: [`Removed gateway.port. Restart the gateway to apply. ${serviceHint}`],
+        includes: [`Removed gateway.port. Restart the gateway to apply. ${serviceHint(18789)}`],
         excludes: ["Change will apply without restarting the gateway."],
       },
       {
@@ -1401,7 +1401,7 @@ describe("config cli", () => {
           "--batch-json",
           '[{"path":"gateway.port","value":19001},{"path":"gateway.auth.mode","value":"token"}]',
         ],
-        includes: [`Updated 2 config paths. Restart the gateway to apply. ${serviceHint}`],
+        includes: [`Updated 2 config paths. Restart the gateway to apply. ${serviceHint(19001)}`],
         excludes: ["Change will apply without restarting the gateway."],
       },
       {
@@ -1410,18 +1410,38 @@ describe("config cli", () => {
         args: ["set", "gateway.port", "19001"],
         profile: "work",
         includes: [
-          "Updated gateway.port. Restart the gateway to apply. " +
-            "If this Gateway runs as a service installed by OpenClaw, run " +
-            "`openclaw --profile work gateway install --force` instead.",
+          `Updated gateway.port. Restart the gateway to apply. ${serviceHint(19001, "openclaw --profile work")}`,
+        ],
+        excludes: ["Change will apply without restarting the gateway."],
+      },
+      {
+        name: "unsetting gateway.port with the work profile",
+        config: { gateway: { port: 19001 } },
+        args: ["unset", "gateway.port"],
+        profile: "work",
+        includes: [
+          `Removed gateway.port. Restart the gateway to apply. ${serviceHint(41984, "openclaw --profile work")}`,
+        ],
+        excludes: ["Change will apply without restarting the gateway."],
+      },
+      {
+        name: "setting gateway.port while the dev profile overrides it",
+        config: { gateway: { port: 19001 } },
+        args: ["set", "gateway.port", "19002"],
+        profile: "dev",
+        envPort: "19001",
+        includes: [
+          `Updated gateway.port. Restart the gateway to apply. ${serviceHint(19002, "openclaw --profile dev")}`,
         ],
         excludes: ["Change will apply without restarting the gateway."],
       },
     ])(
       "prints the apply hint for $name",
-      async ({ config, args, runtimeDefaults, includes, excludes, profile }) => {
+      async ({ config, args, runtimeDefaults, includes, excludes, profile, envPort }) => {
         setSnapshot(config, runtimeDefaults ? withRuntimeDefaults(config) : config);
         vi.stubEnv("OPENCLAW_PROFILE", profile ?? "");
         vi.stubEnv("OPENCLAW_CONTAINER_HINT", "");
+        vi.stubEnv("OPENCLAW_GATEWAY_PORT", envPort ?? "");
         try {
           await runConfigCommand(["config", ...args]);
         } finally {
