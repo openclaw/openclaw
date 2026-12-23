@@ -99,7 +99,7 @@ export function needsOfflineSessionImport(
         if (receipt) {
           pending.delete(target);
           if (shouldFilterLegacySessionRecordsByTarget(target)) {
-            receipt.sources.forEach(({ path }) => retained.add(path));
+            receipt.sources.forEach((source) => retained.add(source.path));
           }
         }
       }

@@ -138,6 +138,7 @@ it("checks bulk imports across agents in place without a live owner and admits t
   });
   using owner = vi.spyOn(install, "readInstallOwner");
   owner.mockResolvedValueOnce({
+    schemaVersion: 1,
     owner: "macos-app",
     displayName: "OpenClaw.app",
     updateHint: "Update the app.",
