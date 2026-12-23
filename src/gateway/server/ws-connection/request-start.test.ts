@@ -187,9 +187,7 @@ describe("Gateway request start fairness", () => {
 
   it("prioritizes lifecycle starts while preserving same-connection mutation order", async () => {
     const { held, start: startHeld } = holdPreparations();
-    const events: string[] = [];
-    const start = (method: string, connId: string, params = {}) =>
-      requestStart(100, { method, params }, connId).then(() => events.push(`${connId}:${method}`));
+    const { starts: events, start } = recordStarts((method, connId) => `${connId}:${method}`);
     await startHeld();
     const parked = start("sessions.subscribe", "blocked", { limit: 100 });
     const mutation = start("chat.send", "blocked");
@@ -213,6 +211,35 @@ describe("Gateway request start fairness", () => {
       "blocked:chat.send",
       "blocked:sessions.abort",
       "blocked:gateway.suspend.resume",
+    ]);
+  });
+
+  it("starts a bounded Stop past parked snapshots without overtaking an older ready control", async () => {
+    const { held, start: startHeld } = holdPreparations();
+    await startHeld();
+    const { starts, start } = recordStarts((method, connId) => `${connId}:${method}`);
+    const waiting = [
+      start("sessions.subscribe", "a", { limit: 100 }),
+      start("sessions.subscribe", "b", { limit: 100 }),
+      start("gateway.suspend.resume", "b"),
+      start("update.status", "operator"),
+      requestStart(4096, { method: "sessions.abort" }, "a").then(() => starts.push("a:stop")),
+      requestStart(4097, { method: "sessions.abort" }, "a").then(() => starts.push("a:oversized")),
+      start("chat.send", "a"),
+    ];
+    await nextTurn();
+    expect(starts).toEqual(["operator:update.status", "a:stop"]);
+    held[0]!.resolve();
+    await Promise.all(waiting);
+    expect(starts.filter((event) => event.startsWith("a:"))).toEqual([
+      "a:stop",
+      "a:sessions.subscribe",
+      "a:oversized",
+      "a:chat.send",
+    ]);
+    expect(starts.filter((event) => event.startsWith("b:"))).toEqual([
+      "b:sessions.subscribe",
+      "b:gateway.suspend.resume",
     ]);
   });
 

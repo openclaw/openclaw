@@ -23,6 +23,7 @@ type RequestStart = {
   preparation: boolean;
   independentRead: boolean;
   priority: boolean;
+  interrupt: boolean;
   settled: Promise<void>;
   signal?: AbortSignal;
   budget: StartBudget;
@@ -67,17 +68,18 @@ async function grantStarts(): Promise<void> {
   let turnStarts = MAX_STARTS_PER_TURN;
   while (pending.length > 0) {
     const now = performance.now();
-    const blockedConnections = new Set<string>();
+    const blockedConnections = new Map<string, "preparation" | "mutation">();
     const index = pending.findIndex((work) => {
       if (work.signal?.aborted || now >= work.expiresAt) {
         return true;
       }
+      const blockedBy = blockedConnections.get(work.connection.id);
       if (
         (work.preparation && preparations >= MAX_CONCURRENT_PREPARATIONS) ||
-        (!work.independentRead && blockedConnections.has(work.connection.id))
+        (!work.independentRead && blockedBy && !(work.interrupt && blockedBy === "preparation"))
       ) {
-        if (!work.independentRead) {
-          blockedConnections.add(work.connection.id);
+        if (!work.independentRead && blockedBy !== "mutation") {
+          blockedConnections.set(work.connection.id, work.preparation ? "preparation" : "mutation");
         }
         return false;
       }
@@ -216,6 +218,7 @@ export function scheduleGatewayRequestStart(
       preparation,
       independentRead,
       priority,
+      interrupt,
       settled,
       signal,
       budget,
