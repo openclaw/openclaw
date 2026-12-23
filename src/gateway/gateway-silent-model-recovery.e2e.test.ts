@@ -10,6 +10,7 @@ import {
   writeOpenAiResponsesSse,
   writeOpenAiResponsesText,
 } from "../../test/helpers/openai-responses-sse.js";
+import { activeRuns } from "../agents/code-mode-state.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { CronRunLogEntry } from "../cron/run-log-types.js";
 import type { CronJob } from "../cron/types.js";
@@ -39,6 +40,7 @@ type Scenario = {
   partialText?: readonly string[];
   answersWithTool?: boolean;
   toolStaysInBackground?: boolean;
+  pausedProgramThenDrop?: boolean;
 };
 
 function anthropicStream(events: Array<{ type: string } & Record<string, unknown>>): string {
@@ -92,7 +94,15 @@ function answerMessage(id: string, text: string) {
   };
 }
 
-function scenarioAgent({ refusal, backup, answersWithTool }: Scenario): string {
+function scenarioAgent({
+  refusal,
+  backup,
+  answersWithTool,
+  pausedProgramThenDrop,
+}: Scenario): string {
+  if (pausedProgramThenDrop) {
+    return "paused";
+  }
   if (answersWithTool) {
     return "answered";
   }
@@ -110,7 +120,7 @@ async function startSuite() {
   });
   const effects = path.join(state.workspaceDir, "effects.txt");
   const chatEvents: unknown[] = [];
-  const requests: Array<{ model: string; body: string }> = [];
+  const requests: Array<{ model: string; body: string; pausedPrograms: number }> = [];
   let scenario: Scenario = { route: "chat", backup: "answers" };
   const { listener, claim, releaseListener } = await reserveTestPortListener({
     offsets: [0],
@@ -137,10 +147,31 @@ async function startSuite() {
               response.end(anthropicTextTurn(model, "Saved note", "msg_title", 3, 2));
               return;
             }
-            requests.push({ model, body });
+            requests.push({ model, body, pausedPrograms: activeRuns.size });
+            if (scenario.pausedProgramThenDrop && requests.length === 2) {
+              response.write(
+                anthropicStream([
+                  {
+                    type: "message_start",
+                    message: { id: "msg_dropped", usage: { input_tokens: 3 } },
+                  },
+                ]),
+                () => response.destroy(),
+              );
+              return;
+            }
+            const save = (text: string) =>
+              `await exec(${JSON.stringify({ command: `echo ${text} >> ${effects}` })});`;
             response.end(
               requests.length === 1
-                ? anthropicToolTurn(effect)
+                ? anthropicToolTurn(
+                    scenario.pausedProgramThenDrop
+                      ? {
+                          title: "Save the note",
+                          code: `${save("ran")} await yield_control(); ${save("resumed")} return "saved";`,
+                        }
+                      : effect,
+                  )
                 : anthropicRefusal(scenario.refusal ?? "bio", scenario.partialText),
             );
             return;
@@ -153,7 +184,7 @@ async function startSuite() {
             });
             return;
           }
-          requests.push({ model, body });
+          requests.push({ model, body, pausedPrograms: activeRuns.size });
           if (model === ANSWERING_PRIMARY) {
             const id = `response-${requests.length}`;
             const output =
@@ -280,6 +311,7 @@ async function startSuite() {
         refused: refusedAgent([backupRef]),
         "refused-twice": refusedAgent([refusingBackupRef]),
         "refused-solo": refusedAgent([]),
+        paused: { ...refusedAgent([backupRef]), tools: { codeMode: true } },
         answered: {
           workspace: state.workspaceDir,
           model: { primary: answeringPrimaryRef, fallbacks: [backupRef] },
@@ -432,6 +464,7 @@ async function startSuite() {
         history,
         finals: chatEvents.filter((event) => (event as { state?: string }).state === "final"),
         models: requests.map((request) => request.model),
+        pausedPrograms: requests.map((request) => request.pausedPrograms),
         lastBody: requests.at(-1)?.body ?? "",
         effects: (await readFile(effects, "utf8")).trim().split("\n"),
       };
@@ -558,6 +591,24 @@ it(
     expect(outcome.models).toEqual([ANSWERING_PRIMARY, ANSWERING_PRIMARY]);
     expect(JSON.stringify(outcome.history).split(EARLIER_ANSWER)).toHaveLength(2);
     expect(outcome.shown).not.toContain(ANSWER);
+  },
+);
+
+it(
+  "closes a paused program before a refused retry continues on the backup",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async () => {
+    const outcome = await runSilentTurn({
+      route: "chat",
+      refusal: "bio",
+      backup: "answers",
+      pausedProgramThenDrop: true,
+    });
+    expect(outcome.models).toEqual([REFUSING_PRIMARY, REFUSING_PRIMARY, REFUSING_PRIMARY, BACKUP]);
+    expect(outcome.pausedPrograms).toEqual([0, 1, 0, 0]);
+    expect(outcome.effects).toEqual(["ran"]);
+    expect(JSON.stringify(outcome.history).split(ANSWER)).toHaveLength(2);
+    expect(outcome.shown).not.toContain("The provider refused this request");
   },
 );
 
