@@ -52,6 +52,22 @@ it("returns no repairs for an empty channel list", () => {
   expect(missingChannelHints({ config: {}, channelIds: [] })).toEqual([]);
 });
 
+it("omits explicitly denied plugins from missing channel repairs", () => {
+  const channelIds = ["discord", "feishu"];
+  resolvePresence.mockReturnValue(
+    channelIds.map((channelId) => ({
+      channelId,
+      effective: false,
+      blockedReasons: ["no-channel-owner"],
+    })),
+  );
+  const hints = missingChannelHints({
+    config: { plugins: { deny: ["discord"] } },
+    channelIds,
+  });
+  expect(hints.map((hint) => hint.pluginId)).toEqual(["feishu"]);
+});
+
 it.each([
   [false, ["not-in-allowlist"]],
   [true, []],

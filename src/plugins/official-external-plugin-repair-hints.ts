@@ -1,5 +1,6 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveConfiguredChannelPresencePolicy } from "./channel-plugin-ids.js";
+import { normalizePluginsConfig } from "./config-state.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
 import {
   getOfficialExternalPluginCatalogEntry,
@@ -114,9 +115,10 @@ export function resolveMissingOfficialExternalChannelPluginRepairHints(
       manifestRecords: params.manifestRecords,
     }).map((entry) => [entry.channelId, entry]),
   );
+  const { deny } = normalizePluginsConfig(params.config.plugins);
   return params.channelIds.flatMap((channelId) => {
     const hint = resolveOfficialExternalPluginRepairHint(channelId);
-    if (!hint?.channelId || hint.channelId !== channelId) {
+    if (!hint?.channelId || hint.channelId !== channelId || deny.includes(hint.pluginId)) {
       return [];
     }
     const policy = policiesByChannelId.get(hint.channelId);
