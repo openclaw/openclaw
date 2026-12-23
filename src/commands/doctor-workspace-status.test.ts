@@ -1,7 +1,9 @@
-// Doctor workspace status tests cover workspace inspection and status output.
 import { describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshotScopeRunner } from "../plugins/current-plugin-metadata-snapshot.js";
+import { recordPluginSdkDeprecatedImport } from "../plugins/sdk-deprecated-imports.js";
+import { buildPluginSdkDeprecationNotices } from "../plugins/sdk-deprecation-notices.js";
+import { recordPluginSdkDeprecationUsage } from "../plugins/sdk-deprecation-usage.js";
 import { createPluginLoadResult, createPluginRecord } from "../plugins/status.test-fixtures.js";
 import { collectWorkspaceStatusHealthFindings } from "./doctor-workspace-status.js";
 
@@ -54,21 +56,25 @@ describe("collectWorkspaceStatusHealthFindings", () => {
         ...createPluginLoadResult({ plugins: [], diagnostics: [diagnostic] }),
       };
     });
+    const pluginId = "sdk-fixture";
+    recordPluginSdkDeprecatedImport(pluginId, "openclaw/plugin-sdk/agent-runtime");
+    recordPluginSdkDeprecationUsage(pluginId, "earlier", "earlier", "current", "2026-12-31");
     mocks.buildPluginCompatibilityNotices.mockImplementation(({ report }) => {
       expect(activeWorkspace).toBe(report.workspaceDir);
-      return [
-        hookNotice,
-        { pluginId: "codex", code: "deprecated-sdk-api", removalDate: "2026-10-01" },
-      ];
+      const [notice] = buildPluginSdkDeprecationNotices(pluginId);
+      return [hookNotice, { ...notice, pluginId }];
     });
 
     const findings = collectWorkspaceStatusHealthFindings({}, { runWithPluginMetadataSnapshot });
     expect(findings.map((finding) => finding.message)).toEqual([
       'Agent "alpha": legacy-plugin is hook-only',
-      "Plugin codex uses older OpenClaw APIs. Migration date: 2026-10-01.",
+      "Plugin sdk-fixture uses older OpenClaw APIs. Migration date: 2026-12-31.",
       'Agent "alpha": board widget registration has invalid kind',
       'Agent "beta": legacy-plugin is hook-only',
     ]);
+    expect(findings[1]?.fixHint).toBe(
+      "Check for a plugin update. If the plugin still fails, contact its maintainer.",
+    );
     expect(findings.filter((finding) => finding.target === "broken-fixture")).toHaveLength(1);
     expect(activeWorkspace).toBeUndefined();
   });

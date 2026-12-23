@@ -29,7 +29,6 @@ export type SessionResetStorePaths = {
   previouslyReset?: readonly string[];
 };
 
-/** Offline reset can share digest-named files with a separately restored or configured store. */
 export function findSiblingColdFiles(
   databasePath: string,
   names: readonly string[],
@@ -40,7 +39,6 @@ export function findSiblingColdFiles(
     return { protectedNames };
   }
   const directory = resolveSessionArtifactDirectory(databasePath);
-  // Both a DB beside cold/ and the conventional sibling agent/*.sqlite resolve here.
   const directories =
     path.basename(directory) === "sessions"
       ? [directory, path.join(path.dirname(directory), "agent")]

@@ -99,7 +99,6 @@ describe("iOS resource timeline workload boundary", () => {
       const output = path.join(root, "timeline.jsonl");
       const complete = path.join(root, "complete");
       const preload = path.join(root, "native-probes.mjs");
-      // Only this subprocess has accelerated time and synthetic native observations.
       writeFileSync(
         preload,
         `

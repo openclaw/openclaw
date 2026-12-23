@@ -96,7 +96,6 @@ function createCatalogFixture(
       pairingIdentity: binding.identity,
       pairingGeneration: binding.generation,
     });
-    // Include admitted malformed/legacy metadata without bypassing catalog publication.
     Object.assign(session, {
       declaredCaps: [],
       caps: [],
@@ -322,7 +321,6 @@ it("ignores malformed node capability entries instead of throwing", async () => 
 });
 
 it("normalizes non-string scalar fields from malformed pairing records (no nodes-status crash)", async () => {
-  // Corrupt persisted scalars must not reach status formatters' string operations.
   const device = pairedDevice({ platform: "linux", nodeSurface: nodeSurface() });
   Object.assign(device, {
     displayName: 654,
@@ -487,7 +485,6 @@ it("keeps duplicate-source selection, newest pending request and last-seen tie p
       nodeSurface: nodeSurface({ displayName: "Selected", lastConnectedAtMs: 7 }),
       pendingNodeSurface: pendingSurface({ requestId: "newest", ts: 200 }),
     }),
-    // Keep the final device record distinct from the selected approved surface.
     pairedDevice({ lastSeenAtMs: 7, lastSeenReason: "device" }),
   ]);
   expect((await fixture.read()).nodes[0]).toMatchObject({
@@ -497,6 +494,28 @@ it("keeps duplicate-source selection, newest pending request and last-seen tie p
     lastSeenReason: "surface",
   });
 });
+
+it.each([
+  { machine: "paired device", environmentOwned: false, requesterProcessStop: true },
+  { machine: "cloud node", environmentOwned: true, requesterProcessStop: false },
+])(
+  "reports requester Stop without a build report as $requesterProcessStop for a $machine",
+  async ({ environmentOwned, requesterProcessStop }) => {
+    const fixture = createCatalogFixture({ nodeSurface: nodeSurface() }, [{}]);
+    getNodeWorkerSupervisorTransport(fixture.registry).bindEnvironmentOwnership?.(
+      () => environmentOwned,
+    );
+    await publishRunner(fixture, {
+      enabled: true,
+      capacity: { total: 1, available: 1 },
+      requesterProcessStop: 1,
+    });
+    expect((await fixture.read()).nodes[0]).toMatchObject({
+      sessionHost: true,
+      workerHost: { requesterProcessStop },
+    });
+  },
+);
 
 it("reports requester Stop only when supervisor and installed bundle agree", async () => {
   const fixture = createCatalogFixture({ nodeSurface: nodeSurface() }, [{}]);

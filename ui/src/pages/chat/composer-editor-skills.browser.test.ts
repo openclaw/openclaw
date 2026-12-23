@@ -262,7 +262,6 @@ it("reconciles unchanged native and rich drafts when the catalog arrives, rename
       skillDisplayName: label,
     },
   ];
-  // Let the initial unknown-reference admission finish before catalog arrival.
   await new Promise((resolve) => {
     setTimeout(resolve, 50);
   });
@@ -283,7 +282,6 @@ it("reconciles unchanged native and rich drafts when the catalog arrives, rename
 it("keeps single-line prose edits local and reparses combined indentation", async () => {
   const f = fixture("$clawhub ");
   await expect.poll(f.chip).not.toBeNull();
-  // Count this extension, not the host's required raw-value publication.
   const state = EditorState.create({
     doc: "$clawhub " + "a".repeat(65_536),
     extensions: composerSkillExtension(f.input),

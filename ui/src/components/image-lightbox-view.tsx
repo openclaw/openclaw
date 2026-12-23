@@ -98,7 +98,7 @@ export function LightboxChrome(props: {
           </openclaw-modal-actions>
         }
       >
-        {/* A failed original link must not hide the selected video or its controls. */}
+        {}
         <Errored fallback={null}>
           <Loading
             on={props.originalUrl}
@@ -180,7 +180,6 @@ function LightboxImageDownload(props: {
     try {
       yield props.onDownload();
     } catch {
-      // An action can outlive the view, including a reconnect of its host.
       if (button.isConnected) {
         showToast({ severity: "error", message: t("chat.imageLightbox.downloadFailed") });
       }

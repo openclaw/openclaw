@@ -1,4 +1,3 @@
-/** Synchronous harness selection facts, without loading invocation machinery. */
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolveProviderRefOwnership } from "../../plugins/providers.js";
@@ -29,7 +28,6 @@ export type AgentHarnessSelectionParams = {
 };
 
 export type AgentHarnessSelectionDecisionParams = AgentHarnessSelectionParams & {
-  /** Finalized route/auth facts must always pass harness support, including persisted pins. */
   preparedModelProvider?: boolean;
 };
 
@@ -52,13 +50,9 @@ export type AgentHarnessSelectionDecision = {
   selectedReason:
     | "forced_openclaw"
     | "forced_plugin"
-    // Implicit Codex preference found no registered Codex harness, so OpenClaw handled the run.
     | "implicit_plugin_unavailable_openclaw"
-    // Implicit Codex preference cannot reproduce the prepared transport, so OpenClaw handled it.
     | "implicit_plugin_unsupported_openclaw"
-    // The requested plugin declared OpenClaw as a lossless fallback for this prepared request.
     | "plugin_declared_fallback_openclaw"
-    // Provider-owned CLI runtime aliases have no agent harness plugin counterpart.
     | "cli_runtime_passthrough_openclaw"
     | "auto_plugin"
     | "auto_openclaw";
@@ -68,7 +62,6 @@ export type AgentHarnessSelectionDecision = {
   | { builtIn: false; harness: AgentHarnessImplementation; ownerPluginId: string }
 );
 
-/** Reads delivery policy from the same validated decision used for execution. */
 export function resolveAgentHarnessDeliveryDefaults(
   params: AgentHarnessSelectionParams,
 ): AgentHarness["deliveryDefaults"] {
@@ -81,7 +74,6 @@ export function resolveAgentHarnessDeliveryDefaults(
 export function resolveAgentHarnessSelectionDecision(
   params: AgentHarnessSelectionDecisionParams,
 ): AgentHarnessSelectionDecision {
-  // Keep the probed instance: owner validation must reject replacement during supports().
   const pluginHarnesses = listRegisteredAgentHarnesses().map((entry) => entry.harness);
   const availability = resolveAgentHarnessAvailabilityDecision({
     ...params,
@@ -103,8 +95,6 @@ export function resolveAgentHarnessSelectionDecision(
       selectedReason,
       candidates: listHarnessCandidates(pluginHarnesses),
     });
-  // OpenClaw's built-in harness is intentionally not part of the plugin candidate list. Explicit plugin
-  // runtimes fail closed unless the selected plugin declares OpenClaw as a lossless fallback.
   const runtime = policy.runtime;
   if (runtime === "openclaw") {
     const selectedReason =

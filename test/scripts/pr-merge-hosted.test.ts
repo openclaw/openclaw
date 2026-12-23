@@ -58,7 +58,6 @@ describePosix("native hosted merge handoff", () => {
     observe(f, () => f.run("prepare-run"));
     preparedGates = readLocal(f, "gates.env");
     delete f.env.OPENCLAW_TESTBOX;
-    // Neither unrelated checkout changes nor a PR-controlled verifier may replace prepared proof.
     f.git(f.worktree, "checkout", "--detach", f.main);
     writeFileSync(join(f.worktree, "CHANGELOG.md"), "Unrelated changelog-only checkout.\n");
     f.git(f.worktree, "add", "CHANGELOG.md");
@@ -70,7 +69,6 @@ describePosix("native hosted merge handoff", () => {
   });
 
   beforeEach(() => {
-    // Only the final case may consume the shared preparation by merging.
     f.configure({ hostedCi: "release", requiredChecks: "pass" });
     writeGates(f, preparedGates);
     rmSync(join(f.local, "merge-checks-watch.log"), { force: true });
@@ -134,7 +132,6 @@ describePosix("native hosted merge handoff", () => {
       route: "immediate",
       phase: "commented",
     });
-    // The deliberately modified PR helper is unfinished local work, not disposable proof.
     expect(existsSync(f.worktree)).toBe(true);
     expect(readFileSync(join(f.worktree, "scripts/verify-pr-hosted-gates.mts"), "utf8")).toBe(
       "throw new Error('PR helper executed');\n",
@@ -218,6 +215,29 @@ describePosix("native pending GitHub merge handoff", () => {
     const { output, events } = observe(f, () => f.shell("merge_run 42 true || exit 1"), 1);
     expect(output).toContain("Required checks are failing");
     expect(events.some((event) => event.kind === "gh" && event.args?.[1] === "merge")).toBe(false);
+  });
+
+  it("lands only the reviewed head immediately and refuses a mismatched retry", () => {
+    const pr = createMainRefreshFixture(tempDirs.make("openclaw-pr-reviewed-head-"));
+    delete pr.env.OPENCLAW_TESTBOX;
+    pr.env.OPENCLAW_PR_GATES_REMOTE = "github";
+    pr.configure({ requiredChecks: "pass" });
+    observe(pr, () => pr.run("prepare-run"));
+    const run = (head: string, ...flags: string[]) =>
+      pr.run(["merge-run", "42", "--reviewed-head", head, ...flags]);
+    observe(pr, () => run(pr.head, "--auto-merge"), 2);
+    observe(pr, () => run(pr.sameTreeHead), 1);
+    expectNoIntent(pr);
+    observe(pr, () => run(pr.head));
+    const retry = observe(pr, () => run(pr.sameTreeHead), 1);
+    expect(retry.output).toContain("retained attempt does not match");
+    expect(pr.events().filter(isGraphqlMerge)).toHaveLength(1);
+    expect(pr.events().some(isMerge)).toBe(false);
+    expect(outcomeRecord(pr)).toMatchObject({
+      head: pr.head,
+      route: "immediate",
+      phase: "complete",
+    });
   });
 
   it("submits one exact-head auto request and returns pending without polling or cleanup", () => {

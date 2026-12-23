@@ -218,7 +218,6 @@ it.each(["static catalog", "synthetic auth"] as const)(
         await worker.terminate();
         joined = true;
       }
-      // A cooperative hook may return after abort; the host must still reject its stale facts.
     };
     Object.defineProperty(globalThis, bridgeKey, { configurable: true, value: acquire });
     const provider = fixture.pluginId;
@@ -286,32 +285,33 @@ it.each(["static catalog", "synthetic auth"] as const)(
         }
       });
       expect(process.listenerCount(fixture.event)).toBe(fixture.listeners + 1);
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      const scheduledTimeouts = vi.spyOn(globalThis, "setTimeout");
-      const clearedTimeouts = vi.spyOn(globalThis, "clearTimeout");
-      publication = publishConfiguredModelRuntimeSnapshots({ cfg: fixture.config });
-      await Promise.race([
-        entered.promise,
-        publication.then(() => {
-          throw new Error("Startup bypassed held provider acquisition");
-        }),
-      ]);
-      await vi.advanceTimersByTimeAsync(120_000);
-      await publication;
-      expect(getPreparedModelRuntimeStartupStatus()).toMatchObject({
-        degraded: true,
-        pendingAgents: ["late"],
-      });
-      const acquisitionTimeouts = scheduledTimeouts.mock.results.filter(
-        (_result, index) => scheduledTimeouts.mock.calls[index]?.[1] === 120_000,
-      );
-      expect(acquisitionTimeouts.length).toBeGreaterThan(0);
-      for (const timeout of acquisitionTimeouts) {
-        expect(clearedTimeouts).toHaveBeenCalledWith(timeout.value);
+      {
+        using scheduledTimeouts = vi.spyOn(globalThis, "setTimeout");
+        using clearedTimeouts = vi.spyOn(globalThis, "clearTimeout");
+        publication = publishConfiguredModelRuntimeSnapshots({ cfg: fixture.config });
+        await Promise.race([
+          entered.promise,
+          publication.then(() => {
+            throw new Error("Startup bypassed held provider acquisition");
+          }),
+        ]);
+        const deadlineIndex = scheduledTimeouts.mock.calls.findIndex(
+          ([, delay]) => delay === 120_000,
+        );
+        expect(deadlineIndex).toBeGreaterThanOrEqual(0);
+        scheduledTimeouts.mock.calls[deadlineIndex]![0]();
+        await publication;
+        expect(getPreparedModelRuntimeStartupStatus()).toMatchObject({
+          degraded: true,
+          pendingAgents: ["late"],
+        });
+        const acquisitionTimeouts = scheduledTimeouts.mock.results.filter(
+          (_result, index) => scheduledTimeouts.mock.calls[index]?.[1] === 120_000,
+        );
+        for (const timeout of acquisitionTimeouts) {
+          expect(clearedTimeouts).toHaveBeenCalledWith(timeout.value);
+        }
       }
-      scheduledTimeouts.mockRestore();
-      clearedTimeouts.mockRestore();
-      vi.useRealTimers();
       expect((await fetch(`http://127.0.0.1:${port}/readyz`)).status).toBe(200);
       const startedAt = performance.now();
       closing = server.close({ reason: "degraded acquisition fixture" }).finally(() => {
@@ -360,7 +360,6 @@ it.each(["static catalog", "synthetic auth"] as const)(
       expect(getPreparedModelRuntimeStartupStatus()?.degraded).not.toBe(false);
       await expect(fetch(`http://127.0.0.1:${port}/readyz`)).rejects.toThrow();
     } finally {
-      vi.useRealTimers();
       release.resolve();
       finishAcquisition.resolve();
       finishCleanup.resolve();

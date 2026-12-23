@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import { listSystemPresence } from "../infra/system-presence.js";
+import { restoreMocksAndTimers } from "../test-utils/mock-cleanup.js";
 import { SerializedGatewayFrame } from "./serialized-json.js";
 import { createGatewayBroadcaster } from "./server-broadcast.js";
 import { createBroadcastPeer } from "./server-broadcast.test-support.js";
@@ -24,7 +25,6 @@ vi.mock("../logging/subsystem.js", async (importOriginal) => {
   };
 });
 
-// Array.map's index must not become the fixture's completeImmediately argument.
 const controlledPeer = (connId: string) => createBroadcastPeer(connId);
 
 const liveText = (group: AbortSignal) => ({
@@ -33,9 +33,28 @@ const liveText = (group: AbortSignal) => ({
 });
 
 describe("broadcast transport retirement", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.useRealTimers();
+  afterEach(restoreMocksAndTimers);
+
+  it("skips deferred presence before projection without gaps in other events", () => {
+    const peer = createBroadcastPeer("foreground", true, { scopes: ["operator.admin"] });
+    peer.client.presenceDeferred = true;
+    const preparePresenceProjection = vi.fn(() => () => listSystemPresence());
+    const { broadcast } = createGatewayBroadcaster({
+      clients: new GatewayClientRegistry([peer.client]),
+      preparePresenceProjection,
+    });
+    broadcast("chat", { state: "delta" });
+    broadcast("presence", { presence: listSystemPresence() });
+    broadcast("heartbeat", {});
+    broadcast("exec.approval.requested", {});
+    broadcast("chat", { state: "aborted" });
+    expect(preparePresenceProjection).not.toHaveBeenCalled();
+    expect(peer.frames.map(({ event, seq }) => [event, seq])).toEqual([
+      ["chat", 1],
+      ["heartbeat", 2],
+      ["exec.approval.requested", 3],
+      ["chat", 4],
+    ]);
   });
 
   it("forgets presence baselines on rejected and asynchronously failed sends", () => {
@@ -438,7 +457,6 @@ describe("broadcast transport retirement", () => {
     broadcast("tick", {});
     broadcast("chat", { text: "old pending" }, { liveText: liveText(owner.signal) });
     retired.callbacks[0]!(new Error("transport failed"));
-    // A transport may invoke callbacks synchronously before changing readyState.
     broadcast("chat", { text: "after failure" }, { liveText: liveText(owner.signal) });
     retired.callbacks[1]!();
     retired.callbacks[0]!(new Error("duplicate callback"));

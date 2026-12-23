@@ -116,25 +116,26 @@ After an owner reset on the machine (enrollment.md), the Gateway publishes the n
 with `reset`: the root and binding it replaced and the RootReset signed by that binding's K_gw.
 The RootReset travels in the descriptor, not as a separate object, because a client pinned to
 the old root reads only the descriptor before it decides anything, and Discovery stores the
-descriptor as one row. The request is signed by the same K_gw (a reset keeps it).
+descriptor as one row. The draft requires a new K_gw. As for any Gateway key change,
+the new key signs the publish request and the accompanying snapshot. Discovery must
+verify the owning account's one-time code and spend it in the same write. The signed
+statement checks below do not authorize publication on their own.
 
 - **Accepting a new root.** When a republished descriptor's root differs from the stored one,
   Discovery accepts it only if `checkDescriptorRootReset(stored, next)` passes: `reset` names the
   stored root and the exact stored binding (`reset_mismatch`), and `verifyRootReset` passes with
   the stored binding as the current one: signed by the stored K_gw, same claw, binding_seq
   higher than the stored one, the new binding signed by `new_root_pub` with the same hostname,
-  K_srv and K_gw. A new root without `reset` is `root_mismatch`. Refusals are
-  `invalid_statement`.
+  the same K_srv and a different K_gw. A new root without `reset` is `root_mismatch`.
+  Invalid statements are `invalid_statement`; an invalid owner code is `code_invalid`.
 - **Same root.** A republished descriptor with the stored root is checked as before
   (`verifyBindingForPin` with the stored root as the pin); `reset` is ignored there but still
   checked by `checkDescriptorConsistency`.
 - **How long `reset` stays.** The Gateway includes `reset` with the binding the reset created and
   drops it on the next binding change. After the new root's first binding change, a browser
   that missed the reset sees `root_mismatch` and is set up again; this is accepted.
-- **Rows.** A reset leaves the claw id, hostname, K_srv, K_gw and owner account unchanged. The
-  stored snapshot is for the old binding_seq, so owner and member relay rows drop until the
-  Gateway publishes the snapshot for the new binding (it has no owner devices or members, so
-  this matches the claw).
+- **Rows.** A reset preserves the claw id, hostname, K_srv and owner account. The new
+  binding and its empty membership snapshot replace the old state together.
 
 ### Unlinking
 
@@ -159,9 +160,9 @@ publications, mailbox reads and sends, registration, a repeated unlink) is refus
 `unlinked` (410) carrying `unlink`, the stored ClawUnlink. The claw leaves every `listClaws`
 result. A Gateway that sent the unlink before (a pending unlink) treats `unlinked` as done.
 
-Part 2 (OCF-597) adds signers, not a new endpoint: the same body signed by R or a current owner
-device, checked against the stored descriptor's root and snapshot. This replaces
-`scripts/retire-claw.mjs` for owners.
+The v1 route accepts only the machine signature above. The [v2 account Unlink proposal](v2-proposal.md#account-unlink)
+requires separate account verification, explicit confirmation and proof from the external
+owner. It does not add another signer to this route.
 
 ### Claw addresses
 
@@ -313,7 +314,7 @@ A descriptor publish refused with `stale_binding`, or with `conflict` for a diff
 the same binding_seq, carries `binding`: the ServerBinding Discovery publishes. Only a caller
 whose binding verified under the claw's root and who signs with its K_gw gets this far. The
 Gateway verifies it under the root: naming other keys, this machine is `binding_superseded`
-(restored from an older backup, or someone with the kit moved the claw); not verifying, it is
+(restored from an older backup, or superseded by a v1 re-bind); not verifying, it is
 an integrity error.
 
 ## Open questions
@@ -323,8 +324,7 @@ an integrity error.
 - Device mail for `owners`: Discovery decides "is an owner device" from the snapshot's
   `owner_peer_keys` (or `owner_devices` and their caps for a certificate reader) and its own
   device bindings; withholding it only delays enrollment.
-- Claw retirement by the owner is unlinking (above). Retiring a claw whose owner can no longer
-  reach the machine is part 2 (OCF-597).
+- Claw retirement by the owner is unlinking (above). The v1 route still requires the machine signature.
 
 ## Accountless node authentication
 

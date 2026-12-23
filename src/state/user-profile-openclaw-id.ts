@@ -8,7 +8,6 @@ export {
   unlinkCanonicalOpenClawIdUserProfile,
 } from "./user-profile-writes.js";
 
-/** Personal, unmerged profiles without an OCID identity; selection never grants access. */
 export async function readOpenClawIdInviteProfiles(
   options: Pick<OpenClawStateDatabaseOptions, "path" | "env"> = {},
 ): Promise<Array<{ id: string; displayName: string | null }>> {
@@ -20,7 +19,6 @@ export async function readOpenClawIdInviteProfiles(
   return reply?.profiles ?? [];
 }
 
-/** Reads display metadata and canonical references only; callers retain all access decisions. */
 export async function readOpenClawIdUserProfiles(
   accountIds: readonly string[],
   options: Pick<OpenClawStateDatabaseOptions, "path" | "env"> = {},
@@ -36,7 +34,6 @@ export async function readOpenClawIdUserProfiles(
   return reply?.profiles ?? {};
 }
 
-/** The profile an OCID account is linked to, or null; attribution only, never access. */
 export async function readOpenClawIdLinkedProfile(
   accountId: string,
   options: Pick<OpenClawStateDatabaseOptions, "path" | "env"> = {},
@@ -49,7 +46,6 @@ export async function readOpenClawIdLinkedProfile(
   return reply?.profile ?? null;
 }
 
-/** The OCID accounts linked to a profile (several after a merge), oldest first. */
 export async function readOpenClawIdLinksOfProfile(
   profileId: string,
   options: Pick<OpenClawStateDatabaseOptions, "path" | "env"> = {},

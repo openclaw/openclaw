@@ -8,7 +8,6 @@ import { htmlFragment, toStreamingMarkdownParts } from "./markdown.test-support.
 import { toSanitizedMarkdownHtml } from "./markdown.ts";
 
 const sanitizedInputLengths = vi.hoisted(() => {
-  // Cached markdown sanitizers must be created through this file's factory wrapper.
   vi.resetModules();
   const lengths: number[] = [];
   return lengths;

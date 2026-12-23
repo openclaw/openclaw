@@ -6,7 +6,6 @@ export type CloudflareAccessCredentials = Readonly<{
   clientSecret: string;
 }>;
 
-/** Build only the two headers Cloudflare Access defines for service-token auth. */
 export function buildCloudflareAccessHeaders(
   credentials: CloudflareAccessCredentials,
 ): Record<string, string> {

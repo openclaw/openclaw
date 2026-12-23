@@ -328,7 +328,6 @@ describe("session upstream links", () => {
     expect(await upsertWithSource(child, { ...database, ifAbsent: true }, sourceCurrent)).toBe(
       true,
     );
-    // The retained worker must see a commit from the released synchronous owner.
     upsert({ ...source, threadId: "replacement" }, database);
     await withoutHostSql(async () => {
       expect(await prepareLink(reader, key, "main")).toMatchObject({

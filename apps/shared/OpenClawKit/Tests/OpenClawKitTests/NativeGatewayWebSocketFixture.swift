@@ -68,6 +68,13 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
     }
 
     private var operatorScopes: [String]?
+    /// Nil omits `auth.roleAllowsAdmin`, as Gateways that predate the field do.
+    var advertisedRoleAllowsAdmin: Bool? {
+        get { self.queue.sync { self.roleAllowsAdmin } }
+        set { self.queue.sync { self.roleAllowsAdmin = newValue } }
+    }
+
+    private var roleAllowsAdmin: Bool?
     var issuedDeviceTokensByRole: [String: String]? {
         get { self.queue.sync { self.roleDeviceTokens } }
         set { self.queue.sync { self.roleDeviceTokens = newValue } }
@@ -139,6 +146,7 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
         return true
     }
 
+    private static let tickIntervalMs = 30_000
     private static let websocketGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
     private let listener: NWListener
     private let queue: DispatchQueue
@@ -527,6 +535,9 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
         if role == "operator", let scopes = self.operatorScopes {
             auth["role"] = "operator"
             auth["scopes"] = scopes
+            if let roleAllowsAdmin = self.roleAllowsAdmin {
+                auth["roleAllowsAdmin"] = roleAllowsAdmin
+            }
         }
         let token: String? = if let roleDeviceTokens = self.roleDeviceTokens {
             roleDeviceTokens[role]
@@ -564,12 +575,22 @@ final class NativeGatewayWebSocketFixture: @unchecked Sendable {
                 "policy": [
                     "maxPayload": 1,
                     "maxBufferedBytes": 1,
-                    "tickIntervalMs": 30000,
+                    "tickIntervalMs": Self.tickIntervalMs,
                 ],
                 "auth": auth,
             ],
         ]
         self.sendJSON(frame, index: index)
+        self.scheduleTick(index)
+    }
+
+    private func scheduleTick(_ index: Int) {
+        self.queue.asyncAfter(deadline: .now() + .milliseconds(Self.tickIntervalMs)) { [weak self] in
+            guard let self, let client = self.clients[index], !client.isStalled else { return }
+            let timestamp = Int64(Date().timeIntervalSince1970 * 1000)
+            self.sendJSON(["type": "event", "event": "tick", "payload": ["ts": timestamp]], index: index)
+            self.scheduleTick(index)
+        }
     }
 
     private func sendConnectFailure(id: String, failure: ConnectFailure, index: Int) {

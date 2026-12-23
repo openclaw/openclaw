@@ -37,7 +37,6 @@ export async function sendTelegramWidget(params: {
       chat_id: prepared.chatId,
       html: params.source,
       caption,
-      // Every widget may query; the query router decides which taps reach the agent.
       allow_queries: true,
       ...(params.state ? { chat_data: params.state } : {}),
       ...prepared.threadParams,
@@ -83,7 +82,6 @@ export async function editTelegramWidgetState(params: {
 }): Promise<void> {
   await withTelegramApiContext(params, async (context) => {
     try {
-      // An empty string clears the state; Telegram leaves edits silent (no "edited" mark).
       await telegramWidgetApi(context.api).editMessageWidgetData({
         chat_id: params.chatId,
         message_id: params.messageId,

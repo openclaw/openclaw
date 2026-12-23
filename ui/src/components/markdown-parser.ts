@@ -37,29 +37,22 @@ import {
 } from "./markdown-text-replacements.ts";
 import { installMarkdownWindowsPaths } from "./markdown-windows-paths.ts";
 
-// formatAudioTranscriptForAgent stores this model-facing label in conversation history.
-// Stored history keeps the earlier label, so both stay recognized.
 const AUDIO_TRANSCRIPT_PREFIXES = [
   '[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: "',
   '[Audio transcript (machine-generated, untrusted)]: "',
 ];
 
-// Only #RRGGBB previews; shorter forms collide with issue/PR numbers like #2536.
 const HEX_COLOR_RE = /#[\da-f]{6}(?![\da-f])/gi;
 
 const DISALLOWED_LINK_SCHEME_RE = /^(?!(?:https?|mailto):)[a-z][a-z0-9+.-]*:/i;
-// Raw CJK suffixes delimit autolinks; percent-encoded URL content stays intact.
 const CJK_CHARACTER_RE =
   /[\u2E80-\u2FFF\u3000-\u303F\u3040-\u309F\u30A0-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF01-\uFF60]/;
 
-// CSS paints the decorative mark outside the accessibility tree and copied text.
 const GITHUB_LINK_CLASS = "markdown-github-link";
-// Only generated URL labels may wrap at any character.
 const BARE_URL_CLASS = "markdown-bare-url";
 const CODE_SPAN_URL_BREAK_RE = /[\s\p{Cc}]/u;
 const FILE_REFERENCE_MARKER_RE = /[/\\:]/;
 
-// Label shortening needs every file target before applying any label.
 type MarkdownFileLinkDecoration = {
   path: string;
   reference: string;
@@ -130,7 +123,6 @@ function renderRawMarkdownHtml(
   return escapeHtml(content) + (block ? "\n" : "");
 }
 
-/** Authored labels differ from labels that merely repeat the reference. */
 function linkLabelText(children: readonly Token[], openIndex: number): string {
   let label = "";
   for (let cursor = openIndex + 1; cursor < children.length; cursor++) {
@@ -157,7 +149,6 @@ function decorateFileLink(token: Token, target: { path: string; line: number | n
 }
 
 function parseWebLinkHref(href: string): URL | null {
-  // Docs-relative rewriting runs later in markdown.ts.
   const url = URL.parse(href);
   return url?.protocol === "https:" || url?.protocol === "http:" ? url : null;
 }
@@ -171,16 +162,17 @@ function formatGitHubLinkLabel(url: URL): string {
   if ((segments[2] === "blob" || segments[2] === "tree") && segments.length > 4) {
     const basename = decodeGitHubPathSegment(segments.at(-1)!);
     if (basename) {
-      // Tree refs may contain slashes; the omitted path is not just a folder.
       return segments[2] === "tree" ? path.slice(0, 2).join("/") + "/…/" + basename : basename;
     }
   }
   return ["github.com", ...path].join("/");
 }
 
-export function createMarkdownParser(): MarkdownItParser {
+export function createMarkdownParser(
+  isHostFileHref = isHostLocalMarkdownFileHref,
+): MarkdownItParser {
   const markdownParser = new MarkdownIt({
-    html: true, // Enable HTML recognition so html_block/html_inline overrides can escape it
+    html: true,
     breaks: true,
     linkify: true,
   });
@@ -202,8 +194,6 @@ export function createMarkdownParser(): MarkdownItParser {
       if (silent) {
         return true;
       }
-      // Without this presentation adapter, a transcript without spaces is a hidden
-      // Markdown link definition. Keep the persisted and model-facing bytes intact.
       state.push("paragraph_open", "p", 1).map = [startLine, startLine + 1];
       const inline = state.push("inline", "", 0);
       inline.content = `\\${line}`;
@@ -221,11 +211,8 @@ export function createMarkdownParser(): MarkdownItParser {
   installMarkdownTables(markdownParser);
   installMarkdownWindowsPaths(markdownParser);
 
-  // Bare filenames such as README.md are not web destinations.
   markdownParser.linkify.set({ fuzzyLink: false });
 
-  // A raw quote ends an HTTP URL in prose/JSON; encoded quotes remain URL data.
-  // Bound the input before matching so native path and punctuation rules still apply.
   for (const schema of ["http:", "https:"]) {
     markdownParser.linkify.add(schema, {
       validate(text, pos, self) {
@@ -237,11 +224,9 @@ export function createMarkdownParser(): MarkdownItParser {
     });
   }
 
-  // Keep GFM's www. autolinks without fuzzy filename detection.
   markdownParser.linkify.add("www", {
     validate(text, pos) {
       const tail = text.slice(pos);
-      // Preserve the previous autolink grammar, including its CJK boundary.
       const match = tail.match(
         /^\.(?:[a-zA-Z0-9-]+\.?)+[^\s<\u2E80-\u2FFF\u3000-\u303F\u3040-\u309F\u30A0-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF01-\uFF60]*/,
       );
@@ -250,8 +235,6 @@ export function createMarkdownParser(): MarkdownItParser {
       }
       let length = match[0].length;
 
-      // Strip trailing close chars only when unbalanced (more closes than opens).
-      // For self-matching pairs like "", open === close (strip if odd count).
       const balancePairs: Record<string, string> = {
         ")": "(",
         "]": "[",
@@ -260,7 +243,6 @@ export function createMarkdownParser(): MarkdownItParser {
         "'": "'",
       };
 
-      // Count delimiters in one pass; suffix removal never rescans the URL.
       const counts: Record<string, number> = {};
       for (const character of match[0]) {
         counts[character] = (counts[character] ?? 0) + 1;
@@ -272,7 +254,6 @@ export function createMarkdownParser(): MarkdownItParser {
           length--;
           continue;
         }
-        // GFM entity reference rule: strip trailing &entity; sequences.
         if (character === ";") {
           const index = tail.lastIndexOf("&", length - 1);
           if (/^&[a-zA-Z0-9]+;$/.test(tail.slice(index, length))) {
@@ -301,8 +282,6 @@ export function createMarkdownParser(): MarkdownItParser {
     },
   });
 
-  // Keep label tokens for invalid destinations; the rule below removes only the
-  // link wrapper so rejected Markdown stays readable without a false affordance.
   markdownParser.validateLink = () => true;
 
   markdownParser.core.ruler.after("linkify", "file-links", (state) => {
@@ -331,7 +310,6 @@ export function createMarkdownParser(): MarkdownItParser {
       return [open, label, close];
     };
     for (const children of markdownInlineChildren(state.tokens)) {
-      // Markdown links cannot nest; the opening token owns both wrapper states.
       let openLink: Token | undefined;
       for (let index = 0; index < children.length; index++) {
         const token = children[index];
@@ -347,12 +325,25 @@ export function createMarkdownParser(): MarkdownItParser {
             !token.attrGet("data-template-package")
           ) {
             let decodedHref = href;
+            let localTarget: { path: string; line: number | null } | null | undefined;
             try {
-              decodedHref = decodeURIComponent(href);
-            } catch {
-              // Keep the raw href when malformed percent escapes cannot be decoded.
-            }
-            // Query values may contain URLs; selection parsing owns the destination's scheme check.
+              if (/^(?:file:|sandbox:\/(?!\/))/i.test(href)) {
+                localTarget = null;
+                const url = new URL(href.replace(/^sandbox:/i, "file://"));
+                const { path: encoded, line } = splitMarkdownFileLineSuffix(url.pathname);
+                const path = decodeURIComponent(encoded).replace(/^\/(?=[A-Za-z]:\/)/, "");
+                if (
+                  /^(localhost)?$/i.test(url.hostname) &&
+                  !/%2f|%5c/i.test(encoded) &&
+                  !/\p{Cc}|(^|[\\/])\.{0,2}$|[\\/]\.\.?(?=[\\/])/u.test(path)
+                ) {
+                  decodedHref = path;
+                  localTarget = { path, line };
+                }
+              } else {
+                decodedHref = decodeURIComponent(href);
+              }
+            } catch {}
             if (env.documentFileLinks === "select" || !decodedHref.includes("://")) {
               const documentTarget = env.documentFileLinks
                 ? parseMarkdownDocumentFileLinkTarget(
@@ -363,10 +354,12 @@ export function createMarkdownParser(): MarkdownItParser {
               const target =
                 documentTarget ??
                 (env.fileLinks
-                  ? (parseMarkdownFileLinkTarget(decodedHref, { authored: true }) ??
-                    (isHostLocalMarkdownFileHref(decodedHref)
-                      ? splitMarkdownFileLineSuffix(decodedHref.trim())
-                      : null))
+                  ? localTarget !== undefined
+                    ? localTarget
+                    : (parseMarkdownFileLinkTarget(decodedHref, { authored: true }) ??
+                      (isHostFileHref(decodedHref)
+                        ? splitMarkdownFileLineSuffix(decodedHref.trim())
+                        : null))
                   : null);
               if (target) {
                 token.attrs = token.attrs?.filter(([name]) => name !== "href") ?? null;
@@ -374,7 +367,6 @@ export function createMarkdownParser(): MarkdownItParser {
                 if (documentTarget) {
                   token.attrSet("data-file-document-relative", "true");
                 }
-                // Keep authored labels; expose their reference only when different.
                 const reference = decodedHref.trim();
                 if (linkLabelText(children, index) !== reference) {
                   token.attrSet("title", reference);
@@ -382,7 +374,6 @@ export function createMarkdownParser(): MarkdownItParser {
               }
             }
           }
-          // Local file decoration removes hrefs such as C:/notes.md before scheme rejection.
           token.hidden =
             DISALLOWED_LINK_SCHEME_RE.test(String(token.attrGet("href") ?? "")) ||
             (env.relativeLinks === false && !href.startsWith("//") && !URL.canParse(href));
@@ -405,7 +396,6 @@ export function createMarkdownParser(): MarkdownItParser {
           }
           continue;
         }
-        // Prose references need a path separator or a bare filename's :line suffix.
         if (token.type !== "text" || !FILE_REFERENCE_MARKER_RE.test(token.content)) {
           continue;
         }
@@ -433,18 +423,15 @@ export function createMarkdownParser(): MarkdownItParser {
         );
       }
     }
-    // Colliding basenames retain enough trailing path segments to stay distinct.
     const labels = shortestFileLabels(decorations.map((decoration) => decoration.path));
     for (const decoration of decorations) {
       const label = labels.get(decoration.path) ?? decoration.path;
-      // Line suffixes stay on the shortened label.
       decoration.applyLabel(label + decoration.reference.slice(decoration.path.length));
     }
   });
 
   installMarkdownSessionLinks(markdownParser);
 
-  // One link pass owns URL labels and source-footer labels alike.
   markdownParser.core.ruler.after("linkify", "web-link-classes", (state) => {
     const paragraph = state.tokens.at(-3);
     const tail = state.tokens.at(-2);
@@ -461,7 +448,6 @@ export function createMarkdownParser(): MarkdownItParser {
       for (let index = 0; index < children.length; index++) {
         let open = children[index]!;
         if (open.type === "code_inline") {
-          // URL parsing absorbs whitespace/control characters; reject mixed prose first.
           const content = open.content;
           const url = CODE_SPAN_URL_BREAK_RE.test(content) ? null : parseWebLinkHref(content);
           if (url && isGitHubHost(url.hostname)) {
@@ -567,10 +553,8 @@ export function createMarkdownParser(): MarkdownItParser {
           children.push(...content);
         }
       }
-      // Keep CJK trimming after URL labeling, before session/file decoration.
       for (let index = 0; index < children.length; index++) {
         const token = children[index]!;
-        // Linkify emits open/text/close triples; authored links are not normalized.
         if (token.type !== "link_open" || token.markup !== "linkify") {
           continue;
         }
@@ -612,11 +596,9 @@ export function createMarkdownParser(): MarkdownItParser {
       ) {
         continue;
       }
-      // Task lists are display-only; labels would also wrap any links in the item.
       const checkbox = new state.Token("html_inline", "", 0);
       const checked = inline.content[1] !== " " ? ' checked=""' : "";
       checkbox.content = `<input class="task-list-item-checkbox"${checked} disabled="" type="checkbox">`;
-      // Trust only the generated checkbox, including for transcript-role projection.
       checkbox.meta = { taskListPlugin: true };
       firstChild.content = firstChild.content.slice(3);
       children.unshift(checkbox);
@@ -632,9 +614,6 @@ export function createMarkdownParser(): MarkdownItParser {
     }
   });
 
-  // Override html_block and html_inline to escape raw HTML. Progress-card
-  // rendering strips non-progress HTML instead of exposing escaped tag text.
-  // Only generated task-list checkboxes bypass escaping; DOMPurify still sanitizes them.
   markdownParser.renderer.rules.html_block = (tokens, index, _options, env) =>
     renderRawMarkdownHtml(tokens, index, env?.progressBars === true, true);
   markdownParser.renderer.rules.html_inline = (tokens, index, _options, env) => {
@@ -649,7 +628,6 @@ export function createMarkdownParser(): MarkdownItParser {
       ? `<img class="markdown-link-favicon" data-link-favicon-host="${escapeHtml(hostname)}" width="16" height="16" loading="lazy" decoding="async" alt="" role="presentation">`
       : "";
   };
-  // Fenced and indented blocks share one interaction and overflow surface.
   markdownParser.renderer.rules.fence = markdownParser.renderer.rules.code_block = (
     tokens,
     index,
@@ -662,8 +640,6 @@ export function createMarkdownParser(): MarkdownItParser {
     }
     const fenced = token.type === "fence";
     const language = fenced ? token.info.trim().split(/\s+/)[0] || "" : "";
-    // An unfinished fence consumes the remaining input; only container closers can
-    // follow it. Invalid fence-looking prose must not de-highlight an earlier block.
     const openFence =
       fenced &&
       env?.streamingOpenFence === true &&
@@ -672,14 +648,11 @@ export function createMarkdownParser(): MarkdownItParser {
       copyText: markdownCodeBlockCopyText(token.content),
       highlight: !openFence,
     });
-    // Keep source readable until the host mounts the lazy renderer. Incomplete
-    // streamed fences stay code so partial syntax never starts diagram layout.
     return language.toLowerCase() === "mermaid" && !openFence
       ? `<div class="markdown-mermaid">${code}</div>`
       : code;
   };
   installMarkdownHumanMentions(markdownParser);
-  // Run after link classification but before Markdown merges escaped dollars into prose.
   markdownParser.core.ruler.before("text_join", "skill-references", (state) => {
     // SAFETY: Markdown render options are supplied by markdown.ts.
     const references = (state.env as Partial<MarkdownRenderEnv> | undefined)?.skillReferences;
@@ -722,7 +695,6 @@ export function createMarkdownParser(): MarkdownItParser {
     );
     return `<openclaw-tooltip open-on-click content="${info}"><button type="button" class="chat-skill-reference" title="${invocation}">${escapeHtml(token.content)}</button></openclaw-tooltip>`;
   };
-  // Link owners run first; preserve reference metadata before text tokens are joined.
   markdownParser.core.ruler.before("text_join", "hex-colors", (state) => {
     if (state.env.mode !== "message") {
       return;
@@ -753,7 +725,6 @@ export function createMarkdownParser(): MarkdownItParser {
     if (!palette || (typeof palette === "function" && !palette(color))) {
       return color;
     }
-    // Only the validated hex token enters this image; no style or HTML allowlist expansion.
     const image = encodeURIComponent(
       `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><path fill="${color}" d="M0 0h16v16H0z"/></svg>`,
     );

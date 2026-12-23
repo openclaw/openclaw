@@ -212,8 +212,6 @@ export function transcriptSkillReferences(
     : undefined;
 }
 
-/** Native drafts need only prove absence. Leave any possible reference (even an
- * unknown name) to the parser, since the caret or catalog may admit it later. */
 export function createNativeSkillProbe(
   node: HTMLTextAreaElement,
   requestActivation: () => void,
@@ -261,7 +259,6 @@ export function createNativeSkillProbe(
     beforeInput(event: InputEvent) {
       const { data } = event;
       const start = node.selectionStart;
-      // The delimiter immediately after the last token must survive the edit.
       insertion =
         event.isTrusted &&
         !event.isComposing &&
@@ -291,7 +288,6 @@ export function createNativeSkillProbe(
         value.length ===
           inspected.length + insertion.start - insertion.end + insertion.data.length &&
         node.selectionStart === insertion.start + insertion.data.length &&
-        // A later beforeinput listener can rewrite the draft without changing its length.
         value.startsWith(inspected.slice(0, insertion.start)) &&
         value.startsWith(insertion.data, insertion.start) &&
         value.endsWith(inspected.slice(insertion.end))

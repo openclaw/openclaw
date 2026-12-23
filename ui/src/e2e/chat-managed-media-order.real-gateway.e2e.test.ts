@@ -1,4 +1,3 @@
-// Only inference is synthetic: chat.send, media materialization, history and rendering are real.
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
@@ -25,7 +24,7 @@ import { readControlUiE2eDownload } from "../test-helpers/control-ui-e2e-downloa
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
-import { connectChatGateway } from "./chat-real-gateway.test-support.ts";
+import { createChatGatewayFixture } from "./chat-real-gateway.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const sessionKey = "agent:main:managed-media-order";
@@ -89,7 +88,6 @@ async function startProvider() {
                   await echoReleased.promise;
                 }
               }
-              // MEDIA directives go through real assistant delivery, not a transcript seed.
               writeOpenAiResponsesText(response, {
                 text: reply,
                 messageId: `managed-media-message-${requests.length}`,
@@ -128,19 +126,12 @@ async function startProvider() {
 }
 
 let instance: OpenClawTestInstance;
-let client: Awaited<ReturnType<typeof connectChatGateway>> | undefined;
+const { resources, getClient } = createChatGatewayFixture(() => instance);
 let provider: Awaited<ReturnType<typeof startProvider>>;
 const suite = createControlUiE2eSuite({
   name: "Managed image ordering through real chat.send and history",
   startServerBeforeBrowser: true,
-  resources: {
-    async run(signal) {
-      client = await connectChatGateway(instance, signal);
-    },
-    async close() {
-      await client?.stopAndWait();
-    },
-  },
+  resources,
   async startServer() {
     provider = await startProvider();
     const close = () =>
@@ -155,7 +146,6 @@ const suite = createControlUiE2eSuite({
         entrypoint: ["dist/index.js"],
         env: {
           HOME: process.env.HOME,
-          // Preserve external proxy routing while exempting this owned loopback fixture.
           NO_PROXY: [process.env.no_proxy ?? process.env.NO_PROXY, "127.0.0.1", "localhost", "::1"]
             .filter(Boolean)
             .join(","),
@@ -226,7 +216,6 @@ const suite = createControlUiE2eSuite({
           closing,
         ].join("\n\n"),
       );
-      // Seed synthetic identity before the isolated Gateway takes database custody.
       const profile = ensureGatewayOwnerProfile("Image Proof", { env: instance.env });
       const avatar = await readFile(path.join(process.cwd(), "ui/public/apple-touch-icon.png"));
       expect(setAvatar(profile.id, avatar, "image/png", { env: instance.env }).ok).toBe(true);
@@ -247,10 +236,7 @@ async function runCli(args: string[]) {
 }
 
 async function callGateway(method: string, params: Record<string, unknown>) {
-  if (!client) {
-    throw new Error("Gateway fixture client is not connected");
-  }
-  return asOptionalRecord(await client.request(method, params));
+  return asOptionalRecord(await getClient().request(method, params));
 }
 
 const writeEvidence = (name: string, value: unknown) =>
@@ -300,7 +286,6 @@ async function renderedOrder(bubble: Locator) {
         if (element instanceof HTMLImageElement) {
           return [`image:${element.naturalWidth}x${element.naturalHeight}`];
         }
-        // Markdown can wrap a media renderer in a paragraph; count that image only once.
         if (element.querySelector("img.chat-message-image")) {
           return [];
         }
@@ -373,7 +358,7 @@ async function runManagedMediaScenario() {
       });
       await page.addInitScript(() => {
         localStorage.setItem(
-          "openclaw:control-ui:community-invite:v2",
+          "openclaw:control-ui:community-invite:v3",
           JSON.stringify({ dismissedAtMs: 1770000000000 }),
         );
       });
@@ -382,7 +367,6 @@ async function runManagedMediaScenario() {
       await waitForControlUiGatewayReady(page);
       await page.getByRole("textbox", { name: "Chat composer", exact: true }).fill(prompt);
       await page.getByRole("button", { name: "Send message", exact: true }).click();
-      // Observe the acknowledged live run before releasing the provider response.
       await page.waitForFunction((expectedSessionKey) => {
         const pane = document.querySelector<HTMLElement & { state?: ChatState }>(
           'openclaw-chat-pane[aria-hidden="false"]',
@@ -391,7 +375,6 @@ async function runManagedMediaScenario() {
         if (!pane || state?.sessionKey !== expectedSessionKey || !state.chatRunId) {
           return false;
         }
-        // An existing indicator can precede projection of the acknowledged run.
         return Array.from(pane.querySelectorAll(".chat-working-indicator")).some((indicator) => {
           const runKey = indicator
             .closest('[data-chat-row-key^="agent-run:"]')
@@ -410,12 +393,10 @@ async function runManagedMediaScenario() {
       provider.releaseEcho();
       const bubble = page.locator(".chat-group.assistant .chat-bubble").filter({ hasText: intro });
       const renderedImages = bubble.locator("img.chat-message-image");
-      // A durable reply can briefly overlap its live tail until the run retires.
       await expect.poll(() => bubble.count()).toBeGreaterThan(0);
       await page.getByRole("button", { name: "Stop", exact: true }).waitFor({ state: "detached" });
       await bubble.getByText(closing, { exact: true }).waitFor();
       const assertDecoded = async () => {
-        // Run retirement starts a final history read that can replace live image nodes.
         await page.waitForFunction((expectedSessionKey) => {
           const state = document.querySelector<HTMLElement & { state?: ChatState }>(
             'openclaw-chat-pane[aria-hidden="false"]',
@@ -453,7 +434,6 @@ async function runManagedMediaScenario() {
           });
           throw error;
         }
-        // History reconciliation can replace the nodes that just finished decoding.
         await expect
           .poll(() =>
             renderedImages.evaluateAll((images) =>
@@ -465,7 +445,6 @@ async function runManagedMediaScenario() {
           )
           .toEqual([true, true]);
       };
-      // Text can settle before managed media; wait for the real history projection.
       let history: Awaited<ReturnType<typeof callGateway>>;
       await expect
         .poll(async () => {
@@ -521,7 +500,6 @@ async function runManagedMediaScenario() {
       expect(assistantId).toBeTypeOf("string");
       expect(sessionId).toBeTypeOf("string");
       expect(cursor).toBeTypeOf("string");
-      // Live previews may decode before history adopts their canonical sources.
       await expect
         .poll(async () => {
           const adopted = await page
@@ -572,8 +550,6 @@ async function runManagedMediaScenario() {
             images,
           }),
         );
-      // Sidebar rows omit full policy fields. Wait for the pane's own list
-      // read and rendered managed images, not equality with a full CLI row.
       await expect
         .poll(() =>
           page.locator(".chat-pane-cache__pane--active").evaluate((element) => {
@@ -589,8 +565,6 @@ async function runManagedMediaScenario() {
           }),
         )
         .toEqual({ sessionId, loading: false, error: null });
-      // Stream retirement can precede the durable history receipt. Capture
-      // managed images after that handoff, then retain strict node identity.
       await expect
         .poll(() => bubble.locator(".chat-image-frame--managed img.chat-message-image").count())
         .toBe(2);
@@ -650,7 +624,6 @@ suite.define(() => {
     const key = "agent:main:managed-image-preview-fallback";
     const userPrompt = "Share the two-frame status animation.";
     const filename = "status-animation.webp";
-    // Two valid WebP frames: the Gateway intentionally declines to produce a still rendition.
     const original = Buffer.from(
       "UklGRkgBAABXRUJQVlA4WAoAAAACAAAA5QAAdwAAQU5JTQYAAAD/////AABBTk1GiAAAAAAAAAAAAOUAAHcAAIoCAAJWUDggcAAAANAJAJ0BKuYAeAA+kUihTKWkIyIgSACwEglpbuF2AR7cAAAnteirhBkENVSa7bRcIMghqqTXbaLhBkENVSa7bRcIMghqqTXbaLhBkENVSa7bRcIMghqpsAD+/wGff/qJBJGQB//ugyzhnMAAAAAAAABBTk1GjAAAAAAAAAAAAOUAAHcAAIoCAABWUDggdAAAAFQJAJ0BKuYAeAA+kUKZTIIEAAEglpbuF2AR7cAAAtVI7ht/sw5RN/sw3ilIzncNv9mG8UpGc7ht/sw3ilIzncNv9mG8UpGc7ht/sw3ilIzncNugAP7+pm///5Sv0NdjXBb//ztbDEGLJgpeHwY4UAAAAAAA",
       "base64",
@@ -699,7 +672,6 @@ suite.define(() => {
         expect(download.suggestedFilename()).toBe(filename);
         expect(await readControlUiE2eDownload(download)).toEqual(original);
         expect(variants.filter((kind) => kind === "full")).toHaveLength(1);
-        // Assert after the actual transfer so a red run proves the original is available.
         expect(
           (
             await card.locator(".chat-assistant-attachment-card__status-meta").textContent()

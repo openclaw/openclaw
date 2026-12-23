@@ -2,7 +2,6 @@ import { Type } from "typebox";
 import { SessionsCreateParamsSchema } from "../../../packages/gateway-protocol/src/schema/sessions-create.js";
 import { requesterProfileSchema } from "../schema/typebox.js";
 
-/** Destination choices only; identity, adoption, and execution lineage remain host-owned. */
 export const SessionsCreateToolSchema = Type.Object(
   {
     user: requesterProfileSchema({ defaultToTurnOwner: true }),
@@ -31,4 +30,9 @@ export const SessionsCreateToolSchema = Type.Object(
     model: SessionsCreateParamsSchema.properties.model,
   },
   { additionalProperties: false },
+);
+
+export const WorkerCreateSchema = Type.Omit(SessionsCreateToolSchema, ["user"]);
+export const IdleWorkerCreateSchema = Type.Object(
+  Type.Omit(WorkerCreateSchema, ["message"]).properties,
 );

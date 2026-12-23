@@ -29,7 +29,6 @@ export { listAgentIds, resolveSessionAgentIds } from "./agent-scope-runtime.js";
  * export remains only the provider assumed for a bare model id during the SDK deprecation window.
  */
 export const DEFAULT_PROVIDER = CORE_DEFAULT_PROVIDER;
-// Consumed by the codex plugin's app-server usage surface.
 export { CODEX_APP_SERVER_AUTH_MARKER } from "../agents/model-auth-markers.js";
 export { resolveAgentAvatar } from "../agents/identity-avatar.js";
 export type { AgentAvatarResolution } from "../agents/identity-avatar.js";
@@ -43,10 +42,8 @@ export {
 export { resolveApiKeyForProviderCore as resolveApiKeyForProvider } from "../agents/model-auth.js";
 export { findModelInCatalog, modelSupportsVision } from "../agents/model-catalog-lookup.js";
 export type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
-/** Preserve the shipped SDK getter's background renewal; internal observations stay passive. */
 export { refreshExpiredPreparedModelCatalog as getPreparedModelCatalogSnapshot };
 
-/** Preserves the public SDK's writable default while internal catalog reads stay passive. */
 export async function loadPreparedModelCatalog(params: LoadPreparedModelCatalogParams = {}) {
   return await readPreparedModelCatalog({ ...params, readOnly: params.readOnly ?? false });
 }
@@ -58,7 +55,6 @@ type LoadModelCatalogCompatibilityParams = LoadPreparedModelCatalogParams & {
   cacheOnly?: boolean;
   /** @deprecated Plugin metadata belongs to the published lifecycle generation. */
   metadataSnapshot?: Omit<PluginMetadataSnapshot, "owners" | "declaredProviderOwners"> & {
-    // Shipped snapshots may predate prepared provider ownership, auth contributions, and normalization policies.
     declaredProviderOwners?: PluginMetadataSnapshot["declaredProviderOwners"];
     owners: Omit<
       PluginMetadataSnapshot["owners"],
@@ -100,8 +96,6 @@ export {
   resolveModelRefFromString,
 } from "../agents/model-selection.js";
 
-// Preserve the v2026.7.1-2 callback contract at the SDK boundary; internal
-// owners use loadRuntimeCatalog. Remove only at an approved SDK-breaking boundary.
 export function resolveThinkingDefaultWithRuntimeCatalog(
   params: Omit<
     Parameters<typeof resolveThinkingDefaultWithRuntimeCatalogCore>[0],
@@ -130,7 +124,6 @@ export {
   readStringArrayParam,
 } from "../agents/tools/common.js";
 
-// Intentional public runtime surface: channel plugins use ingress agent helpers directly.
 export { agentCommandFromIngress } from "../agents/agent-command.js";
 export {
   getTtsProvider,
@@ -202,7 +195,6 @@ type SdkThinkingDefaultParams = Parameters<
     | "catalogResolver"
   >;
 
-// Keep the shipped catalog rows and resolver options on the public SDK.
 export const resolveThinkingDefault: (
   params: SdkThinkingDefaultParams,
 ) => ReturnType<typeof resolveThinkingDefaultCore> = resolveThinkingDefaultCore;

@@ -21,7 +21,6 @@ describe("google_meet export in a workspace-only run", () => {
   let workspace: string;
 
   beforeEach(() => {
-    // macOS temp paths have a second spelling (/var vs /private/var); the model may use either.
     rawTempDir = tempDirs.make("openclaw-google-meet-export-root-");
     tempDir = realpathSync(rawTempDir);
     workspace = path.join(tempDir, "workspace");

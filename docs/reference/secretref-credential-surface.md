@@ -7,16 +7,9 @@ read_when:
 title: "SecretRef credential surface"
 ---
 
-This page lists the credential fields that accept a `SecretRef` (env/file/exec/store-backed reference) instead of a raw secret value.
+These credential fields accept a `SecretRef` (an env, file, exec, or store reference) instead of a raw value. Credentials that OpenClaw creates or rotates itself, OAuth refresh tokens, and session data do not.
 
-Scope:
-
-- In scope: strictly user-supplied credentials that OpenClaw does not mint or rotate.
-- Out of scope: runtime-minted or rotating credentials, OAuth refresh material, and session-like artifacts.
-
-The lists below are generated from the source target registry and checked against `docs/reference/secretref-user-supplied-credentials-matrix.json` in CI; do not hand-edit entries.
-
-Source generation fails if a present channel secret-contract artifact cannot load, rather than publishing an incomplete list. A plugin without that optional artifact contributes no channel targets. This generation check does not change runtime SecretRef owner-isolation behavior.
+The lists are generated from the source registry. Do not edit them by hand.
 
 ## Supported credentials
 
@@ -123,6 +116,8 @@ Source generation fails if a present channel secret-contract artifact cannot loa
 
 - `gateway.auth.password`
 - `gateway.auth.token`
+- `gateway.controlUi.github.token`
+- `gateway.remote.edgeAuth.*`
 - `gateway.remote.password`
 - `gateway.remote.token`
 
@@ -181,6 +176,10 @@ Source generation fails if a present channel secret-contract artifact cannot loa
 
 - `skills.entries.*.apiKey`
 
+#### `storage`
+
+- `storage.locations.*.encryption.passphrase`
+
 #### `talk`
 
 - `talk.providers.*.apiKey`
@@ -207,29 +206,26 @@ Source generation fails if a present channel secret-contract artifact cannot loa
 - `gateway.cloudflareAccess.clientId`
 - `gateway.cloudflareAccess.clientSecret`
 
-These fields live in the node host's saved `nodeHost.config` SQLite
-machine-state value,
-not `openclaw.json`. They accept the same SecretInput forms and resolve through
-the configured SecretRef providers when the node starts. The conventional
-`CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET` fallback persists env refs for
-these fields automatically. They are not targets for `secrets configure` or
-`secrets apply`.
+These fields are in the node host's saved configuration, not `openclaw.json`. They
+resolve when the node starts. If you set `CF_ACCESS_CLIENT_ID` and
+`CF_ACCESS_CLIENT_SECRET`, OpenClaw saves references to them automatically. You cannot
+set these fields with `secrets configure` or `secrets apply`.
 
 Notes:
 
-- `database.postgres.connection` accepts env, file and exec SecretRefs only. Store-backed refs would require opening the database whose connection is being resolved; use an env, file or exec SecretRef instead.
-- Store refs use names matching `^[A-Z][A-Z0-9_]{0,127}$` and resolve only from the Gateway-wide team scope; no other store scope exists. A typical ref is `{"source":"store","provider":"default","id":"OPENAI_API_KEY"}`.
-- Auth-profile plan targets require `agentId`; plan entries target `profiles.*.key` / `profiles.*.token` and write sibling refs (`keyRef` / `tokenRef`). Auth-profile refs are included in runtime resolution and audit coverage.
-- In `openclaw.json`, SecretRefs must use structured objects such as `{"source":"env","provider":"default","id":"DISCORD_BOT_TOKEN"}`. Legacy `secretref-env:<ENV_VAR>` marker strings are rejected on SecretRef credential paths; run `openclaw doctor --fix` to migrate valid markers.
-- OAuth policy guard: `auth.profiles.<id>.mode = "oauth"` cannot be combined with SecretRef inputs for that profile. Startup/reload and auth-profile resolution fail fast when this policy is violated.
-- For SecretRef-managed model providers, generated `agents/*/agent/models.json` entries persist non-secret markers (not resolved secret values) for `apiKey`/header surfaces. Marker persistence is source-authoritative: OpenClaw writes markers from the active source config snapshot (pre-resolution), not from resolved runtime secret values.
-- Cold Gateway startup can isolate retryable resolution failures for mapped, non-Gateway owners. Current mapped classes include model providers and skills, media/TTS/cron providers, eligible auth profiles, per-agent memory, sandbox SSH, channel accounts, and manifest-declared plugin routes. Startup keeps each failed owner's explicit refs in the runtime snapshot, reports the owner through status and doctor, and rejects requests for that owner without trying lower-precedence credentials. Reload and config-write preflight use the same owner-aware policy: healthy owners refresh; an eligible failed owner stays stale only when its ref identities, provider definitions, and complete non-secret owner contract are unchanged; a new or changed failure becomes cold. Gateway ingress auth, structurally invalid refs or values, owners that require startup to stop on failure, and currently unmapped owners remain strict.
-- For web search: in explicit provider mode (`tools.web.search.provider` set), only the selected provider key is active. In auto mode (`tools.web.search.provider` unset), only the first provider key that resolves by precedence is active, and non-selected provider refs are treated as inactive until selected. Provider credentials use `plugins.entries.<plugin>.config.webSearch.*`.
-- Slack `identity: "user"` uses `channels.slack.userToken` with `channels.slack.appToken` for Socket Mode or `channels.slack.signingSecret` for HTTP mode. The same pairing applies under `channels.slack.accounts.*`; no bot token is required for this identity.
+- `database.postgres.connection` accepts env, file, and exec SecretRefs only, not store refs.
+- Store refs use names matching `^[A-Z][A-Z0-9_]{0,127}$` and are shared by the whole Gateway. Example: `{"source":"store","provider":"default","id":"OPENAI_API_KEY"}`.
+- Auth-profile plan targets require `agentId`. Plan entries target `profiles.*.key` / `profiles.*.token` and write `keyRef` / `tokenRef`.
+- In `openclaw.json`, use objects such as `{"source":"env","provider":"default","id":"DISCORD_BOT_TOKEN"}`. Old `secretref-env:<ENV_VAR>` strings are rejected; run `openclaw doctor --fix` to migrate them.
+- A profile with `auth.profiles.<id>.mode = "oauth"` cannot use a SecretRef. OpenClaw refuses to start or reload with that combination.
+- Generated `agents/*/agent/models.json` files contain markers, not the secret values.
+- If a secret for a provider, channel account, plugin, or similar feature cannot be resolved at startup, the Gateway still starts. That feature refuses requests until you fix the secret, and does not fall back to another credential. Status and Doctor name it. On a reload, a feature whose secret settings did not change keeps its last working secret. A failed secret for Gateway authentication stops startup.
+- Web search uses `plugins.entries.<plugin>.config.webSearch.*`. With `tools.web.search.provider` set, only that provider's key is used. Otherwise, OpenClaw uses the first key that resolves.
+- Slack with `identity: "user"` needs `channels.slack.userToken`, plus `channels.slack.appToken` for Socket Mode or `channels.slack.signingSecret` for HTTP mode. It needs no bot token. The same applies under `channels.slack.accounts.*`.
 
 ## Unsupported credentials
 
-These credentials are minted, rotated, session-bearing, or OAuth-durable classes that do not fit read-only external SecretRef resolution:
+OpenClaw creates or rotates these credentials, so they cannot be SecretRefs:
 
 [//]: # "secretref-unsupported-list-start"
 

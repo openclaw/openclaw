@@ -71,7 +71,6 @@ it.runIf(supportsPathExchange())(
       },
     });
     expect(current).toBe(false);
-    // The override work ran against the package still at its path; no backup was taken.
     expect(result).toMatchObject({ status: "failed", activePackageRoot: f.packageRoot });
     await expectInstallation(f.packageRoot, f.launcher);
     expect(await readText(f.packageRoot, "dist/index.js")).toBe("operator edit\n");
@@ -119,7 +118,6 @@ it.runIf(process.platform !== "win32")(
     let current = true;
     let copied = false;
     vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
-      // No rename leaves the stage's device, so the exchange is unavailable too.
       if (String(from) === f.params.stage.packageRoot) {
         throw Object.assign(new Error("cross-device stage"), { code: "EXDEV" });
       }

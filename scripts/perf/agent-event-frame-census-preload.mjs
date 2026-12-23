@@ -1,15 +1,3 @@
-// Diagnostic only, Node 26: pass --gateway-preload "$PWD/scripts/perf/agent-event-frame-census-preload.mjs"
-// to team-shape-stress.ts with --mode timing (this preload owns its allocation sampler).
-// For a census: --smoke-seconds 60 --warmup-ms 0 --list-weight 2 --poll-ms 5000.
-// This is not timing proof. Read frame-census.json and frame-census.heapprofile
-// beside the workload artifacts. Count native enterWith copies separately from
-// AsyncResource entries, which exchange frame references without copying maps.
-// In the profile, Map directly below native enterWith below eventEnterWith owns
-// frame-copy allocation. Census/stack-label allocations are not production work.
-// No store values or event payloads are recorded; map keys, undefined occupancy,
-// call sites, and operation counts describe synchronous agent-event dispatch,
-// RPC handler prefixes, worker sends, and plugin invocations. Async continuations
-// are excluded: an async handler's census ends as soon as its first await yields.
 import hooks from "node:async_hooks";
 import { writeFileSync } from "node:fs";
 import { Session } from "node:inspector";
@@ -65,8 +53,6 @@ if (isMainThread) {
     }
   };
   syncBuiltinESMExports();
-  // Discover Node's frame class through a throwaway resource and restore the
-  // exact original frame, so the probe itself adds no key to Gateway frames.
   let Frame;
   const probe = new NativeResource("census-probe");
   nativeScope.call(probe, () => {
@@ -149,8 +135,6 @@ if (isMainThread) {
     active.group.copies++;
     active.group.copiedSlots += size;
     transition.count++;
-    // Sample attribution below this distinct function isolates real frame
-    // allocation from census bookkeeping and non-event Gateway traffic.
     return nativeEnter.call(this, value);
   }
   NativeALS.prototype.enterWith = function (value) {
@@ -240,8 +224,6 @@ if (isMainThread) {
       for (const { node, name, label } of targets.toSorted((a, b) => b.node.start - a.node.start)) {
         const begin = node.body.start + 1;
         const end = node.body.end - 1;
-        // Invoke the async body lexically but restore the global census before
-        // yielding, so overlapping RPC continuations cannot borrow this label.
         const asyncBegin = node.async ? "return (async () => {" : "";
         const asyncEnd = node.async ? "})();" : "";
         installed.push({ url, function: name });

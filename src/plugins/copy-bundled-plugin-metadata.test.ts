@@ -102,7 +102,6 @@ describe("copyBundledPluginMetadata", () => {
       const svg =
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 4h16v16H4Z"/></svg>';
       writeFiles(pluginDir, { "artwork/panel.svg": svg });
-      // The browser-build owner publishes JS separately from metadata/artwork.
       writeFiles(distDir, { [controlUi.entry]: "export default {};" });
       if (generated) {
         writeJsonFile(path.join(pluginDir, "package.json"), {

@@ -16,12 +16,10 @@ import {
   tile,
   type Summary,
 } from "./page-dom.js";
-import { loadingLabel } from "./page-state.js";
+import { loadingLabel, usesDefaultBrowseKind } from "./page-state.js";
 import { formatSourceDate } from "./temporal.js";
 
-// Facet headings for ontology primitives; unknown primitives fall back to a humanized name.
 const PRIMITIVES = new Set(["entity", "concept", "media", "temporal", "annotation"]);
-// Plural facet labels for built-in page types; other types keep their own label.
 const PLURAL_TYPES = new Set([
   "Person",
   "Company",
@@ -31,8 +29,6 @@ const PLURAL_TYPES = new Set([
   "Note",
   "Source",
 ]);
-// Pages arrive newest-updated first, so rows group under day headings and show only the
-// time of day; the full timestamp stays in each time's tooltip.
 function pageTable(ui: Page, records: Summary[]) {
   const table = el("table", undefined, "data-table knowledge-table"),
     head = el("thead"),
@@ -50,7 +46,6 @@ function pageTable(ui: Page, records: Summary[]) {
   const body = el("tbody");
   let currentDay: string | undefined;
   for (const record of records) {
-    // A heading row starts whenever the update day changes.
     const day = record.updatedAt ? dayHeading(record.updatedAt) : t("knowledge.common.timeUnknown");
     if (day !== currentDay) {
       currentDay = day;
@@ -61,7 +56,6 @@ function pageTable(ui: Page, records: Summary[]) {
       dayRow.append(cell);
       body.append(dayRow);
     }
-    // Empty occurrence cells stay blank so the few dated records stand out.
     const row = el("tr", undefined, "knowledge-page-row"),
       name = el("td", undefined, "knowledge-name-cell"),
       occurred = el("td", undefined, "knowledge-occurred-cell"),
@@ -82,8 +76,11 @@ function pageTable(ui: Page, records: Summary[]) {
   table.append(body);
   return table;
 }
-/** Load one Browse page for the current kind, type and filters. */
-export async function browse(ui: Page, n: number, target: HTMLElement) {
+export async function browse(
+  ui: Page,
+  n: number,
+  target: HTMLElement,
+): Promise<"reload" | "complete"> {
   const { s, feature, live } = ui;
   const result = await feature.invoke("records_detail", {
     kind: s.kind,
@@ -97,18 +94,26 @@ export async function browse(ui: Page, n: number, target: HTMLElement) {
     ...(s.originFilter && s.kind === "claim" ? { assertionOrigin: s.originFilter } : {}),
   });
   if (!live(n) || n !== s.generation) {
-    return;
+    return "complete";
+  }
+  if (s.kind === "page" && usesDefaultBrowseKind(s) && result.total === 0 && s.recordCount > 0) {
+    s.kind = "claim";
+    return "reload";
   }
   renderBrowse(ui, n, target, result);
+  return "complete";
 }
-// Build the destination frame before data arrives; no placeholder totals are fabricated.
 export function renderBrowse(
   ui: Page,
   n: number,
   target: HTMLElement,
   result?: FeatureOutput<FullOutputContract, "records_detail">,
 ) {
-  const { s, empty, open, load } = ui;
+  const { s, empty, open } = ui;
+  const load = (mode?: "page") => {
+    s.kindExplicit = true;
+    return ui.load(mode);
+  };
   const layout = el("div", undefined, "knowledge-browse"),
     facets = el("nav", undefined, "knowledge-facets");
   facets.setAttribute("aria-label", t("knowledge.browse.typesLabel"));
@@ -195,7 +200,7 @@ export function renderBrowse(
       ),
     );
   }
-  if ((s.kind === "page" && !s.vocabulary) || (s.kind === "claim" && !result)) {
+  if (!result && ((s.kind === "page" && !s.vocabulary) || s.kind === "claim")) {
     facets.append(loadingPlaceholder("rows", t("knowledge.browse.loadingTypes"), 4));
   }
   const panel = el("div", undefined, "knowledge-surface knowledge-table-wrap"),
@@ -282,7 +287,6 @@ export function renderBrowse(
   paneStatus.setAttribute("aria-live", "polite");
   const data = el("div", undefined, "knowledge-browse-data");
   panel.append(controls, paneStatus, data);
-  // Vocabulary presentation changes replace facets; selection/count updates keep focus.
   facets.dataset.signature = JSON.stringify([
     Boolean(s.kind === "page" ? s.vocabulary : result),
     s.kind === "page"
@@ -379,14 +383,14 @@ export function renderBrowse(
     () => {
       s.offset = previousOffset ?? 0;
       s.browseBack = s.browseBack.filter((seen) => seen < s.offset);
-      void load();
+      void load("page");
     },
   );
   previous.disabled = !s.offset;
   const next = button(t("knowledge.common.next"), () => {
     s.browseBack = [...s.browseBack.filter((seen) => seen < s.offset), s.offset];
     s.offset = result.nextOffset!;
-    void load();
+    void load("page");
   });
   next.disabled = result.nextOffset === null;
   pages.append(previous, next);

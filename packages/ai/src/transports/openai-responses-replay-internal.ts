@@ -5,6 +5,7 @@ import { Stream } from "openai/core/streaming";
 import type { ResponseInput } from "openai/resources/responses/responses.js";
 import type { BaseOpenAIStreamOptions } from "../provider-options.js";
 import type { createOpenAIResponsesClient } from "../providers/openai-provider-client.js";
+import { isResponsesTextDeltaEventType } from "../providers/openai-responses-stream-compat.js";
 import { registerSessionResourceCleanup } from "../session-resources.js";
 import { prepareModelRequestBody } from "./model-request-body.js";
 import {
@@ -18,14 +19,17 @@ import {
   recordOpenAIResponsesItemRecovery,
   type OpenAIResponsesReplayMode,
 } from "./openai-responses-item-recovery.js";
+import { readOpenAIRequestServiceTier } from "./openai-responses-payload-policy.js";
 import type { createResponsesPromptEgressObserver } from "./openai-responses-prompt-observer-internal.js";
 import { stripEncryptedReasoningContentFields } from "./openai-responses-replay-messages-internal.js";
 import {
   isResponsesServiceTierRejection,
+  lowerResponsesServiceTier,
   nextResponsesServiceTier,
 } from "./openai-responses-service-tier.js";
+import { responsesSseRecordCounts } from "./openai-responses-stream-observer-internal.js";
 import { log } from "./openai-transport-shared.js";
-import { decodeSseFrames } from "./transport-stream-shared.js";
+import { coalesceSseReadEvents, decodeSseFrames } from "./transport-stream-shared.js";
 import { redactIdentifier } from "./transport-utils.js";
 
 type ResponsesClientLike = ReturnType<typeof createOpenAIResponsesClient>;
@@ -34,14 +38,6 @@ function isAsyncIterable(value: unknown): value is AsyncIterable<unknown> {
   return (
     ((typeof value === "object" && value !== null) || typeof value === "function") &&
     Symbol.asyncIterator in value
-  );
-}
-
-function isEmittedResponsesItem(item: unknown, failedSnapshot = false): boolean {
-  return (
-    isRecord(item) &&
-    // Failed snapshots are not emitted; tool items can still own effects.
-    !(failedSnapshot && (item.type === "message" || item.type === "reasoning"))
   );
 }
 
@@ -55,12 +51,14 @@ export function readResponsesRecoveryFailure(event: Record<string, unknown> | un
 
 export function hasRecoveryOutput(event: Record<string, unknown> | undefined): boolean {
   const response = isRecord(event?.response) ? event.response : undefined;
+  const failed = event?.type === "response.failed";
   return (
     (Array.isArray(response?.output) &&
-      response.output.some((item) =>
-        isEmittedResponsesItem(item, event?.type === "response.failed"),
+      response.output.some(
+        (item) =>
+          isRecord(item) && !(failed && (item.type === "message" || item.type === "reasoning")),
       )) ||
-    isEmittedResponsesItem(event?.item) ||
+    isRecord(event?.item) ||
     (typeof event?.type === "string" &&
       (event.type.endsWith(".delta") || event.type.includes("_call")))
   );
@@ -91,7 +89,6 @@ export function isResponsesItemConflict(error: unknown): boolean {
   return isRecord(error) && error.code === "item_conflict";
 }
 
-/** One repair budget and durable replay receipt shared by HTTP and WebSocket recovery. */
 export function createResponsesItemConflictRecovery(
   output: AssistantMessage,
   model: Model,
@@ -123,7 +120,6 @@ export function createResponsesItemConflictRecovery(
       return request;
     },
     reject(error: unknown) {
-      // Output may already own tool effects. Repair the next request without replaying this one.
       if (!anchor && isResponsesItemConflict(error)) {
         anchor = globalThis.crypto.randomUUID();
         recordOpenAIResponsesItemRecovery(output, model, options, anchor);
@@ -188,6 +184,130 @@ export async function resolveNextResponsesEncryptedContentAttempt<
     : { kind: "reasoning-stripped", request: reasoningStripped };
 }
 
+const ignoredResponsesFrame = Symbol("ignored Responses SSE frame");
+
+type ResponsesSseTextDelta = Record<string, unknown> & { delta: string };
+
+function isResponsesSseTextDelta(event: unknown): event is ResponsesSseTextDelta {
+  return (
+    isRecord(event) &&
+    isResponsesTextDeltaEventType(event.type) &&
+    typeof event.delta === "string" &&
+    typeof event.item_id === "string" &&
+    event.item_id.length > 0 &&
+    typeof event.output_index === "number" &&
+    Number.isSafeInteger(event.output_index) &&
+    event.output_index >= 0 &&
+    typeof event.content_index === "number" &&
+    Number.isSafeInteger(event.content_index) &&
+    event.content_index >= 0 &&
+    event.headers === undefined &&
+    event.response === undefined &&
+    (event.logprobs === undefined || (Array.isArray(event.logprobs) && event.logprobs.length === 0))
+  );
+}
+
+function mergeResponsesSseTextDeltas(
+  previous: ResponsesSseTextDelta,
+  current: ResponsesSseTextDelta,
+): boolean {
+  if (
+    previous.type !== current.type ||
+    previous.item_id !== current.item_id ||
+    previous.output_index !== current.output_index ||
+    previous.content_index !== current.content_index
+  ) {
+    return false;
+  }
+  previous.delta += current.delta;
+  responsesSseRecordCounts.set(previous, (responsesSseRecordCounts.get(previous) ?? 1) + 1);
+  return true;
+}
+
+function* decodeResponsesSseEvents(
+  response: Response,
+): Generator<unknown, void, ReadableStreamReadResult<Uint8Array>> {
+  let firstFrame = true;
+  const decoder = decodeSseFrames((frame) => frame);
+  for (let next = decoder.next(); !next.done;) {
+    if (next.value === undefined) {
+      next = decoder.next(yield undefined);
+      continue;
+    }
+    const frame = next.value;
+    let eventName: string | null = null;
+    let data: string | undefined;
+    let start = 0;
+    let cr = frame.indexOf("\r");
+    let lf = frame.indexOf("\n");
+    let emitted = false;
+    while (start < frame.length) {
+      const end = cr < 0 ? (lf < 0 ? frame.length : lf) : lf < 0 ? cr : Math.min(cr, lf);
+      const bom = !(firstFrame && start === 0) && frame.charCodeAt(start) === 0xfeff;
+      const lineStart = bom ? start + 1 : start;
+      start = end + (frame[end] === "\r" && frame[end + 1] === "\n" ? 2 : 1);
+      if (cr >= 0 && cr < start) {
+        cr = frame.indexOf("\r", start);
+      }
+      if (lf >= 0 && lf < start) {
+        lf = frame.indexOf("\n", start);
+      }
+      if (lineStart < end) {
+        const fieldLength = frame.startsWith("data", lineStart)
+          ? 4
+          : frame.startsWith("event", lineStart)
+            ? 5
+            : 0;
+        const colon = lineStart + fieldLength;
+        if (fieldLength && (colon === end || frame[colon] === ":")) {
+          const value =
+            colon === end ? "" : frame.slice(colon + (frame[colon + 1] === " " ? 2 : 1), end);
+          if (fieldLength === 5) {
+            eventName = value;
+          } else {
+            data = data === undefined ? value : `${data}\n${value}`;
+          }
+        }
+        if (start < frame.length) {
+          continue;
+        }
+      }
+      if (!eventName && data === undefined) {
+        continue;
+      }
+      if (data === "[DONE]") {
+        return;
+      }
+      let event: unknown;
+      try {
+        event = JSON.parse(data ?? "");
+      } catch {
+        throw new SyntaxError("Error reading response: malformed server-sent event JSON.");
+      }
+      if (eventName?.startsWith("thread.")) {
+        event = { event: eventName, data: event };
+      } else if (eventName === "error" || (isRecord(event) && event.error)) {
+        throw new APIError(
+          undefined,
+          // @ts-expect-error SDK SSE also passes arbitrary JSON; preserve scalar/null error payloads.
+          isRecord(event) ? (event.error ?? event) : event,
+          undefined,
+          response.headers,
+        );
+      }
+      emitted = true;
+      yield event;
+      eventName = null;
+      data = undefined;
+    }
+    if (!emitted) {
+      yield ignoredResponsesFrame;
+    }
+    firstFrame = false;
+    next = decoder.next();
+  }
+}
+
 export async function createResponsesStreamWithRecovery(params: {
   client: ResponsesClientLike;
   preserveReasoningChain?: boolean;
@@ -198,11 +318,14 @@ export async function createResponsesStreamWithRecovery(params: {
   observePrompt?: NonNullable<ReturnType<typeof createResponsesPromptEgressObserver>>;
   initialAttemptKind?: ResponsesEncryptedContentAttemptKind;
   canRetryStream?: () => boolean;
+  initialTierCeiling?: "priority" | "default";
+  onReplayOverride?: (fields: Readonly<Record<string, unknown>>) => void;
   onServiceTierRejected?: (tier: "ultrafast" | "priority") => void;
   wrapStream?: (result: {
     stream: AsyncIterable<unknown>;
     response: Response;
     attempt: ResponsesEncryptedContentAttempt<OpenAIResponsesRequestParams>;
+    requestServiceTier: string | undefined;
   }) => AsyncIterable<unknown> | Promise<AsyncIterable<unknown>>;
   buildFullHistoryRequest: () =>
     | OpenAIResponsesRequestParams
@@ -214,88 +337,27 @@ export async function createResponsesStreamWithRecovery(params: {
   async function* streamWithTerminalDrain(response: Response, body: ReadableStream<Uint8Array>) {
     const reader = body.getReader();
     let terminal = false;
-    let firstFrame = true;
-    const decoder = decodeSseFrames((frame) => frame);
+    const decoder = coalesceSseReadEvents(
+      decodeResponsesSseEvents(response),
+      isResponsesSseTextDelta,
+      mergeResponsesSseTextDeltas,
+    );
     try {
-      // Frame parsing stays synchronous within each read; this owner retains terminal draining.
-      frames: for (let next = decoder.next(); !next.done;) {
-        if (next.value === undefined) {
+      for (let next = decoder.next(); !next.done;) {
+        const event = next.value;
+        if (event === undefined) {
           next = decoder.next(await reader.read());
           continue;
         }
-        const frame = next.value;
-        let eventName: string | null = null;
-        let data: string | undefined;
-        let start = 0;
-        let cr = frame.indexOf("\r");
-        let lf = frame.indexOf("\n");
-        while (start < frame.length) {
-          const end = cr < 0 ? (lf < 0 ? frame.length : lf) : lf < 0 ? cr : Math.min(cr, lf);
-          // The SDK strips one BOM per line; the decoder already handled the stream's first.
-          const bom = !(firstFrame && start === 0) && frame.charCodeAt(start) === 0xfeff;
-          const lineStart = bom ? start + 1 : start;
-          start = end + (frame[end] === "\r" && frame[end + 1] === "\n" ? 2 : 1);
-          if (cr >= 0 && cr < start) {
-            cr = frame.indexOf("\r", start);
-          }
-          if (lf >= 0 && lf < start) {
-            lf = frame.indexOf("\n", start);
-          }
-          if (lineStart < end) {
-            const fieldLength = frame.startsWith("data", lineStart)
-              ? 4
-              : frame.startsWith("event", lineStart)
-                ? 5
-                : 0;
-            const colon = lineStart + fieldLength;
-            if (fieldLength && (colon === end || frame[colon] === ":")) {
-              const value =
-                colon === end ? "" : frame.slice(colon + (frame[colon + 1] === " " ? 2 : 1), end);
-              if (fieldLength === 5) {
-                eventName = value;
-              } else {
-                data = data === undefined ? value : `${data}\n${value}`;
-              }
-            }
-            if (start < frame.length) {
-              continue;
-            }
-          }
-          if (!eventName && data === undefined) {
-            continue;
-          }
-          if (data === "[DONE]") {
-            break frames;
-          }
-          let event: unknown;
-          try {
-            event = JSON.parse(data ?? "");
-          } catch {
-            throw new SyntaxError("Error reading response: malformed server-sent event JSON.");
-          }
-          if (eventName?.startsWith("thread.")) {
-            event = { event: eventName, data: event };
-          } else if (eventName === "error" || (isRecord(event) && event.error)) {
-            throw new APIError(
-              undefined,
-              // @ts-expect-error SDK SSE also passes arbitrary JSON; preserve scalar/null error payloads.
-              isRecord(event) ? (event.error ?? event) : event,
-              undefined,
-              response.headers,
-            );
-          }
+        if (event !== ignoredResponsesFrame) {
           terminal ||=
             isRecord(event) &&
             (event.type === "response.completed" || event.type === "response.incomplete");
           yield event;
-          eventName = null;
-          data = undefined;
         }
-        firstFrame = false;
         next = decoder.next();
       }
     } catch (error) {
-      // Match SDK transport cancellation without swallowing provider API errors.
       if (
         error instanceof APIError ||
         !isRecord(error) ||
@@ -335,7 +397,6 @@ export async function createResponsesStreamWithRecovery(params: {
               bytes += value.byteLength;
             }
           } catch {
-            /* Disposal must not change the delivered terminal result. */
           } finally {
             cancel();
             reader.releaseLock();
@@ -347,8 +408,9 @@ export async function createResponsesStreamWithRecovery(params: {
     }
   }
 
-  const encodeBody = params.encodeBody ?? prepareModelRequestBody(undefined);
-  let tierCeiling: "priority" | "default" | undefined;
+  const encodeBody =
+    params.encodeBody ?? prepareModelRequestBody(undefined, undefined, "service_tier");
+  let tierCeiling = params.initialTierCeiling;
   const limitTier = (request: OpenAIResponsesRequestParams) =>
     tierCeiling &&
     (request.service_tier === "ultrafast" ||
@@ -358,15 +420,23 @@ export async function createResponsesStreamWithRecovery(params: {
   const recoverServiceTier = (
     attempt: ResponsesEncryptedContentAttempt<OpenAIResponsesRequestParams>,
     error: unknown,
+    phase: "request" | "stream",
   ): typeof attempt | undefined => {
-    if (
-      params.requestOptions?.signal?.aborted ||
-      !supportsNativeOpenAIResponsesEndpoint(params.model)
-    ) {
+    if (params.requestOptions?.signal?.aborted) {
       return undefined;
     }
     const tier = attempt.request.service_tier;
-    const next = nextResponsesServiceTier(tier, error, params.model);
+    const next = supportsNativeOpenAIResponsesEndpoint(params.model)
+      ? nextResponsesServiceTier(tier, error, params.model)
+      : phase === "request" &&
+          params.model.compat &&
+          "retryOnServiceTierNotAllowed" in params.model.compat &&
+          params.model.compat.retryOnServiceTierNotAllowed &&
+          error instanceof APIError &&
+          error.status === 400 &&
+          error.code === "service_tier_not_allowed"
+        ? lowerResponsesServiceTier(tier, params.model)
+        : undefined;
     if (!next || (tier !== "ultrafast" && tier !== "priority")) {
       return undefined;
     }
@@ -384,12 +454,24 @@ export async function createResponsesStreamWithRecovery(params: {
       if (cappedRequest !== attempt.request) {
         attempt = { kind: attempt.kind, request: cappedRequest };
       }
-      // Observer failures are not provider rejections and must never enter recovery.
       params.observePrompt?.(attempt.request, {
         egress: "responses-sdk",
         payloadVariant: attempt.kind,
       });
-      const bodyOptions = await encodeBody(attempt.request);
+      const tier = attempt.request.service_tier;
+      const encoded = await encodeBody(attempt.request);
+      // Keep the pre-policy history for forks. Only the tier selected by recovery
+      // survives a rebuild, including a WebSocket fallback that entered via SSE.
+      if (tierCeiling && tier === tierCeiling) {
+        params.onReplayOverride?.({ service_tier: tier });
+      }
+      const { serializedValue, ...bodyOptions } = encoded;
+      const requestServiceTier =
+        "serializedValue" in encoded
+          ? typeof serializedValue === "string"
+            ? serializedValue
+            : undefined
+          : readOpenAIRequestServiceTier(bodyOptions.body);
       let responseAccepted = false;
       try {
         const { data, response } = await params.client.responses
@@ -407,9 +489,11 @@ export async function createResponsesStreamWithRecovery(params: {
           data instanceof Stream && response.body
             ? streamWithTerminalDrain(response, response.body)
             : data;
-        return { stream, response, attempt };
+        return { stream, response, attempt, requestServiceTier };
       } catch (error) {
-        let nextAttempt = responseAccepted ? undefined : recoverServiceTier(attempt, error);
+        let nextAttempt = responseAccepted
+          ? undefined
+          : recoverServiceTier(attempt, error, "request");
         if (!nextAttempt && params.preserveReasoningChain) {
           throw error;
         }
@@ -458,7 +542,6 @@ export async function createResponsesStreamWithRecovery(params: {
       async *[Symbol.asyncIterator]() {
         let current = result;
         let outputObserved = false;
-        // Advance the source after rejection; retain the caller's one live parser and hooks.
         for (;;) {
           let rejectedEvent: unknown;
           let sourceError: unknown;
@@ -471,7 +554,6 @@ export async function createResponsesStreamWithRecovery(params: {
                 onError(error) {
                   sourceError = error;
                 },
-                // Closing can fail at the provider boundary too, independently of the hook.
                 async onClose(iterator) {
                   try {
                     await iterator?.return?.();
@@ -511,11 +593,10 @@ export async function createResponsesStreamWithRecovery(params: {
             }
             return;
           } catch (error) {
-            // Hook cancellation before output must not reissue an already-cancelled request.
             const nextAttempt =
               params.canRetryStream?.() === true && !params.requestOptions?.signal?.aborted
                 ? ((!outputObserved && (rejectedEvent !== undefined || sourceError === error)
-                    ? recoverServiceTier(current.attempt, error)
+                    ? recoverServiceTier(current.attempt, error, "stream")
                     : undefined) ??
                   (await resolveNextResponsesEncryptedContentAttempt(current.attempt, error, {
                     buildItemConflictRequest:

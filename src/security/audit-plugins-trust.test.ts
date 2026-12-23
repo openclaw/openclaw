@@ -135,7 +135,6 @@ describe("security audit install metadata findings", () => {
   });
 
   afterAll(async () => {
-    // Fixture writers and audit readers share one SQLite owner; close it before removing files.
     await closeOpenClawStateDatabaseAsync();
     if (fixtureRoot) {
       await fs.rm(fixtureRoot, { recursive: true, force: true });
@@ -234,7 +233,6 @@ describe("security audit install metadata findings", () => {
       },
       async () => {
         const findings = await runInstallMetadataAudit({}, stateDir);
-        // Persistence drops blank resolved versions and sorts plugin IDs before the audit reads them.
         expect(reads).toEqual([
           path.join(stateDir, "extensions", "empty-version"),
           pluginPath,
@@ -258,7 +256,7 @@ describe("security audit install metadata findings", () => {
         expect(findings.map(({ remediation }) => remediation)).toEqual([
           "Pin install specs to exact versions (for example, `@scope/pkg@1.2.3`) for higher supply-chain stability.",
           "Reinstall or update plugins to refresh install metadata with resolved integrity hashes.",
-          "Run `openclaw plugins update --all` (or reinstall affected plugins) to refresh install metadata.",
+          "Stop the Gateway, run `openclaw plugins update --all` to refresh install metadata, then start the Gateway again, even if the update fails. Or reinstall the affected plugins.",
           "Pin hook install specs to exact versions (for example, `@scope/pkg@1.2.3`) for higher supply-chain stability.",
           "Reinstall or update hooks to refresh install metadata with resolved integrity hashes.",
           "Run `openclaw hooks update --all` (or reinstall affected hooks) to refresh install metadata.",

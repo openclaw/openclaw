@@ -15,10 +15,10 @@ import type { GatewayClient } from "./server-methods/types.js";
 import { prepareSessionCreatorProfile } from "./session-creator.js";
 import { prepareSessionMutationFacts } from "./session-sharing-preparation.js";
 
-/** Wire run/session/security fields and assigned owners cannot mint this binding. */
 export async function prepareExecApprovalParticipation(
   identity: AgentRuntimeIdentity | undefined,
   cfg: OpenClawConfig,
+  options?: { creatorOnly?: true },
 ): Promise<ExecApprovalRecord["participation"]> {
   const captured = identity && captureActiveEmbeddedRunParticipation(identity);
   if (!captured || !identity) {
@@ -48,7 +48,7 @@ export async function prepareExecApprovalParticipation(
     const participantId = readResidentUserProfileId(captured.ceiling.profileId);
     return Object.freeze({
       creatorProfileId: sessionCreatorProfileId(target.entry.createdActor),
-      ...(identity.sessionKey !== captured.ceiling.sessionKey
+      ...(options?.creatorOnly || identity.sessionKey !== captured.ceiling.sessionKey
         ? { creatorOnly: true as const }
         : {}),
       participantProfileId: captured.ceiling.profileId,
@@ -62,7 +62,6 @@ export async function prepareExecApprovalParticipation(
   }
 }
 
-/** Direct participation permits creator/admin; descendant execution requires its original creator. */
 export function canResolveParticipationExecApproval(
   record: Pick<ExecApprovalRecord, "participation"> | null | undefined,
   client: GatewayClient | null | undefined,
@@ -92,13 +91,22 @@ export function canResolveParticipationExecApproval(
   return !matches(binding.participantProfileId) && matches(binding.creatorProfileId);
 }
 
-/** Narrow alternative for method admission; no prefixes, durable lookup, or source inference. */
 export function authorizeParticipationExecApprovalMethod(params: {
   method: string;
   params: unknown;
   client: GatewayClient | null | undefined;
   manager: Pick<ExecApprovalManager, "getLiveSnapshot"> | undefined;
+  pluginManager?: Pick<ExecApprovalManager<unknown>, "getLiveSnapshot">;
 }): boolean | undefined {
+  if (params.method === "plugin.approval.request") {
+    const identity = params.client?.internal?.agentRuntimeIdentity;
+    return identity &&
+      !identity.approvalOwnerPluginId &&
+      !params.client?.invalidated &&
+      captureActiveEmbeddedRunParticipation(identity)
+      ? true
+      : undefined;
+  }
   if (params.method === "exec.approval.request" || params.method === "exec.approval.waitDecision") {
     const identity = params.client?.internal?.agentRuntimeIdentity;
     const captured = identity && captureActiveEmbeddedRunParticipation(identity);
@@ -112,7 +120,6 @@ export function authorizeParticipationExecApprovalMethod(params: {
       isRecord(params.params) && typeof params.params.id === "string"
         ? params.manager?.getLiveSnapshot(params.params.id)
         : undefined;
-    // Waiting consumes only this retained tool owner's request, never another approval.
     return record &&
       record.participation &&
       record.participation.participantProfileId === captured.ceiling.profileId &&
@@ -125,25 +132,42 @@ export function authorizeParticipationExecApprovalMethod(params: {
       ? true
       : undefined;
   }
-  if (params.method !== "exec.approval.resolve" && params.method !== "approval.resolve") {
-    return undefined;
+  if (params.method === "approval.get") {
+    const id = isRecord(params.params) ? params.params.id : undefined;
+    const record =
+      typeof id === "string"
+        ? (params.manager?.getLiveSnapshot(id) ?? params.pluginManager?.getLiveSnapshot(id))
+        : undefined;
+    return canResolveParticipationExecApproval(record, params.client) === true ? true : undefined;
   }
   if (
-    !isRecord(params.params) ||
-    typeof params.params.id !== "string" ||
-    (params.method === "approval.resolve" &&
-      params.params.kind !== undefined &&
-      params.params.kind !== "exec")
+    params.method !== "exec.approval.resolve" &&
+    params.method !== "plugin.approval.resolve" &&
+    params.method !== "approval.resolve"
   ) {
     return undefined;
   }
-  return canResolveParticipationExecApproval(
-    params.manager?.getLiveSnapshot(params.params.id),
-    params.client,
-  );
+  if (!isRecord(params.params) || typeof params.params.id !== "string") {
+    return undefined;
+  }
+  const id = params.params.id;
+  const kind =
+    params.method === "approval.resolve"
+      ? params.params.kind
+      : params.method === "plugin.approval.resolve"
+        ? "plugin"
+        : "exec";
+  const record =
+    kind === "exec"
+      ? params.manager?.getLiveSnapshot(id)
+      : kind === "plugin"
+        ? params.pluginManager?.getLiveSnapshot(id)
+        : kind === undefined
+          ? (params.manager?.getLiveSnapshot(id) ?? params.pluginManager?.getLiveSnapshot(id))
+          : undefined;
+  return canResolveParticipationExecApproval(record, params.client);
 }
 
-/** The initiating person can observe waiting status, never the command or reviewer decisions. */
 export function canObserveParticipationExecApproval(
   record: Pick<ExecApprovalRecord, "participation"> | undefined,
   client: GatewayClient | null | undefined,

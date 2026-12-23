@@ -8,100 +8,98 @@ title: "Security CLI"
 
 # `openclaw security`
 
-Security tools: audit plus optional safe fixes. Related: [Security](/gateway/security).
+Check your config and state for security problems, and fix the simple ones. See [Security](/gateway/security)
+for the security model.
 
 ```bash
 openclaw security audit
 openclaw security audit --deep
-openclaw security audit --deep --password <password>
 openclaw security audit --deep --token <token>
+openclaw security audit --deep --password <password>
 openclaw security audit --auth password --password <password>
 openclaw security audit --fix
 openclaw security audit --json
 ```
 
-The `runtime.node_security_patch` warning reports when the **Node running the audit** is below the recommended 24.22.1/26.12.1 security patch levels. It appears in normal and JSON reports without a deep probe, does not block compatible Node from running or updating OpenClaw, and does not apply to Bun. If your Gateway runs under another executable, upgrade and refresh that service separately; this local finding is not a remote Gateway runtime inventory.
-
 ## Audit modes
 
-Plain `security audit` stays on the cold config/filesystem/read-only path: it does not discover plugin runtime security collectors, so routine audits do not load every installed plugin runtime. `--deep` adds best-effort live Gateway checks and plugin-owned security audit collectors (explicit internal callers may also opt into those collectors when they already have an appropriate runtime scope).
+| Flag                    | Effect                                                                                                                      |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| (none)                  | Check config and files. Read-only.                                                                                          |
+| `--deep`                | Also check the live Gateway and run the audit checks that plugins provide.                                                  |
+| `--token <token>`       | Gateway token for the deep check. Not saved.                                                                                |
+| `--password <password>` | Gateway password for the deep check. Not saved.                                                                             |
+| `--auth password`       | Use with `--password` when you supply the Gateway password only at startup, so the audit can compare it with `hooks.token`. |
+| `--fix`                 | Apply [safe fixes](#what-fix-changes), then audit.                                                                          |
+| `--json`                | JSON output.                                                                                                                |
 
-If Gateway password auth is supplied only at startup, pass the same value with `--auth password --password <password>` so the audit can check it against `hooks.token`.
+`runtime.node_security_patch` means that the Node running the audit is older than the recommended 24.24.0 or
+26.15.1. If your Gateway service uses another Node, upgrade that one too.
 
 ## What it checks
 
 ### DM/trust model
 
-- Warns when multiple DM senders share the main session and recommends secure DM mode: `session.dmScope="per-channel-peer"` (or `per-account-channel-peer` for multi-account channels) for shared inboxes. This is cooperative/shared-inbox hardening, not isolation for mutually untrusted operators; split trust boundaries with separate gateways (or separate OS users/hosts) for that.
-- Emits `security.trust_model.group_scope_main` when global `session.groupScope="main"` or a binding override merges group/channel rooms into the main session. Every member of each matched room shares that context, so reserve this for trusted rooms (see [Groups](/channels/groups#session-keys)).
-- Emits `security.trust_model.multi_user_heuristic` when config suggests likely shared-user ingress (for example open DM/group policy, configured group targets, or wildcard sender rules) — OpenClaw's default trust model is personal-assistant (one operator), not hostile multi-tenant isolation. For intentional shared-user setups: sandbox all sessions, keep filesystem access workspace-scoped, and keep personal/private identities or credentials off that runtime.
-- Emits `security.trust_model.cross_agent_session_access_default` for cross-agent session reach that no config narrows.
-  - Condition: two or more agents have `tools.sessions.visibility` resolving to `all` and agent-to-agent access enabled with an omitted or empty `tools.agentToAgent.allow` list, provided at least one agent retains a session tool in an unclamped context (unsandboxed sessions or `agents.defaults.sandbox.sessionToolsVisibility: "all"`). No finding is emitted if every agent is clamped or has no session tools.
-  - Severity: `info` for plain multi-agent setups, escalating to `warn` when an agent is sandboxed, has agent-level tool restrictions, or shared-user ingress signals suggest different trust levels.
-  - Fix: the detail lists each agent's reach and allowed session tools. Narrow [session visibility or agent-to-agent access](/gateway/config-tools#tools-agenttoagent) for persona separation.
-- Warns when small models (`<=300B` parameters) are used without sandboxing and with web/browser tools enabled.
+- Several DM senders share the main session. Set `session.dmScope="per-channel-peer"`, or `per-account-channel-peer` for multi-account channels.
+- `security.trust_model.group_scope_main`: group rooms share the main session, so every member shares that context. Use this only for trusted rooms. See [Groups](/channels/groups#session-keys).
+- `security.trust_model.multi_user_heuristic`: your config looks like several people can reach the agent. OpenClaw is designed for one operator. For shared use, sandbox all sessions, limit file access to the workspace, and keep personal credentials off that Gateway. For people who do not trust each other, run separate Gateways.
+- `security.trust_model.cross_agent_session_access_default`: agents can read each other's sessions and nothing limits it. Limit [session visibility or agent-to-agent access](/gateway/config-tools#tools-agenttoagent).
+- A small model (300B parameters or less) has web or browser tools without a sandbox.
 
 ### Webhook/hooks
 
-Startup logs a non-fatal security warning, and audit flags `hooks.token` reuse of active Gateway shared-secret auth values (`gateway.auth.token` / `OPENCLAW_GATEWAY_TOKEN`, `gateway.auth.password` / `OPENCLAW_GATEWAY_PASSWORD`). Also warns when:
+- `hooks.token` is the same as the Gateway token or password. Run `openclaw doctor --fix` to rotate it, then update your hook senders.
+- `hooks.token` is short.
+- `hooks.path="/"`.
+- `hooks.allowedAgentIds` is unrestricted.
+- Requests can set `sessionKey`, especially without `hooks.allowedSessionKeyPrefixes`.
 
-- `hooks.token` is short
-- `hooks.path="/"`
-- `hooks.allowedAgentIds` is unrestricted
-- request `sessionKey` overrides are enabled
-- overrides are enabled without `hooks.allowedSessionKeyPrefixes`
-
-Isolated hook runs get fresh run sessions without `hooks.defaultSessionKey`, so
-leaving it unset is not an audit finding. A fixed default key serializes requests
-sharing that key, even in isolated mode, and can cause admission timeouts while an
-earlier run is active. Set it only when that ordering is intended. Persistent
-mappings still require a stable key and reject requests without one. See
-[Hook session and agent policy](/gateway/config-hooks#hook-session-and-agent-policy).
-
-Run `openclaw doctor --fix` to rotate a persisted reused `hooks.token`, then update external hook senders to use the new token.
+See [Hook session and agent policy](/gateway/config-hooks#hook-session-and-agent-policy).
 
 ### Sandbox/tools
 
-- Warns when sandbox Docker settings are configured while sandbox mode is off.
-- Warns when `gateway.nodes.commands.deny` uses ineffective pattern-like/unknown entries (matching is exact node command-name only, not shell-text filtering).
-- Warns when `gateway.nodes.commands.allow` explicitly enables dangerous node commands.
-- Warns when global `tools.profile="minimal"` is overridden by agent tool profiles.
-- Warns when write/edit tools are disabled but `exec` is still available without a constraining sandbox filesystem boundary.
-- Warns when open DMs or groups expose runtime/filesystem tools without sandbox/workspace guards. Summary and exposure findings share channel-owned DM policy precedence, including named accounts and nested scopes.
-- Warns when installed plugin tools may be reachable under permissive tool policy, including restrictive profiles widened with `tools.alsoAllow: ["group:plugins"]`.
+- Docker sandbox settings exist but sandbox mode is off.
+- `gateway.nodes.commands.deny` has unknown entries or patterns. It matches exact command names only.
+- `gateway.nodes.commands.allow` enables dangerous node commands.
+- An agent's tool profile overrides `tools.profile="minimal"`.
+- Write and edit tools are disabled, but `exec` can still change files.
+- Open DMs or groups can use exec or file tools without a sandbox or workspace limit.
+- Plugin tools are reachable through a permissive tool policy, including `tools.alsoAllow: ["group:plugins"]`.
 
 ### Sandbox browser
 
-- Warns when sandbox browser uses Docker `bridge` network without `sandbox.browser.cdpSourceRange`.
-- Flags dangerous sandbox Docker network modes, including `host` and `container:*` namespace joins.
-- Warns when existing sandbox browser Docker containers have missing/stale hash labels (for example pre-migration containers missing `openclaw.browserConfigEpoch`) and recommends `openclaw sandbox recreate --browser --all`.
+- The browser uses Docker `bridge` networking without `sandbox.browser.cdpSourceRange`.
+- The sandbox uses `host` or `container:*` networking.
+- A browser container is out of date. Run `openclaw sandbox recreate --browser --all`.
 
 ### Network/discovery
 
-- Flags `gateway.allowRealIpFallback=true` (header-spoofing risk if proxies are misconfigured).
-- Flags `discovery.mdns.mode="full"` (metadata leakage via mDNS TXT records).
-- Warns when `gateway.auth.mode="none"` leaves Gateway HTTP APIs reachable without a shared secret (`/tools/invoke` plus any enabled `/v1/*` endpoint).
+- `gateway.allowRealIpFallback=true`: clients can fake their address if a proxy is misconfigured.
+- `discovery.mdns.mode="full"`: mDNS leaks metadata.
+- `gateway.auth.mode="none"`: the HTTP API (`/tools/invoke` and enabled `/v1/*` endpoints) needs no secret.
+- Tailscale Serve or Funnel counts as remote exposure, even with a loopback bind.
 
 ### Plugins/channels
 
-- Warns when npm-based plugin/hook install records are unpinned, missing integrity metadata, or drift from currently installed package versions.
-- Warns when channel allowlists rely on mutable names/emails/tags instead of stable IDs (Discord, Slack, Google Chat, Microsoft Teams, Mattermost, IRC scopes where applicable).
+- npm plugin or hook installs are not pinned, lack integrity data, or differ from the installed version.
+- Channel allowlists use names, emails, or tags that people can change, instead of stable IDs.
 
-Source scans skip files above their per-file byte limit, including files that grow while being read. If a file changes during a read, the audit reports a scan failure; rerun after edits finish.
+If the audit reports that a file changed during a scan, run it again when edits finish.
 
 ### Dangerous flags
 
-Settings prefixed with `dangerous`/`dangerously` are explicit break-glass operator overrides. Enabling one is not, by itself, a security vulnerability report. Audit reports them under the `config.insecure_or_dangerous_flags` checkId. For the complete dangerous-parameter inventory, see "Insecure or dangerous flags summary" in [Security](/gateway/security).
+`config.insecure_or_dangerous_flags` lists every enabled override that starts with `dangerous` or `dangerously`. See
+[Security](/gateway/security) for the full list.
 
 ## SecretRef behavior
 
-`security audit` resolves supported SecretRefs in read-only mode for its targeted paths. If a SecretRef is unavailable in the current command path, audit continues and reports `secretDiagnostics` instead of crashing. `--token` and `--password` only override deep-check auth for that command invocation; they do not rewrite config or SecretRef mappings.
-
-The stored-secret checks for `gateway.auth.password` and `hooks.token` recognize references that occupy the entire value, such as `${VAR}`, even after config loading resolves them. Literal secrets and escaped literal placeholders such as `$${VAR}` still produce findings.
+If a reference cannot be resolved, the audit continues and reports it under `secretDiagnostics`. Secrets that are
+stored as references, such as `${VAR}`, are not reported as plaintext.
 
 ## Suppressions
 
-Accept intentional standing findings with `security.audit.suppressions`. Each suppression matches an exact `checkId` and can be narrowed with case-insensitive `titleIncludes` and/or `detailIncludes` substrings:
+Accept a known finding with `security.audit.suppressions`. `checkId` must match exactly. `titleIncludes` and
+`detailIncludes` narrow it by text, ignoring case:
 
 ```json
 {
@@ -119,41 +117,35 @@ Accept intentional standing findings with `security.audit.suppressions`. Each su
 }
 ```
 
-Suppressed findings are removed from the active `summary` and `findings` list. JSON output keeps them under `suppressedFindings` for auditability. When suppressions are configured, active output also keeps an unsuppressible `security.audit.suppressions.active` info finding so readers can tell the audit was filtered. Dangerous config flags are emitted one flag per finding, so accepting one dangerous flag does not hide other enabled flags that share the same `config.insecure_or_dangerous_flags` checkId.
+JSON output lists them under `suppressedFindings`, and the audit always shows
+`security.audit.suppressions.active`. Each dangerous flag is a separate finding, so use `detailIncludes` to accept
+only one.
 
-Agent-run shell commands that change suppressions follow the ordinary exec approval policy. Command-text inspection is not a config-write protection boundary.
+An agent with exec access can change suppressions. Your exec approval policy is the only guard.
 
 ## JSON output
 
 ```bash
 openclaw security audit --json | jq '.summary'
 openclaw security audit --deep --json | jq '.findings[] | select(.severity=="critical") | .checkId'
-```
-
-With `--fix --json`, output includes both fix actions and the final report:
-
-```bash
 openclaw security audit --fix --json | jq '{fix: .fix.ok, summary: .report.summary}'
 ```
 
-If remediation fails unexpectedly, the command exits with status 1 before running the audit. With `--json`, it emits the standard [CLI JSON failure envelope](/cli#json-failures). Run `openclaw security audit` separately to inspect the current state.
+If a fix fails unexpectedly, the command exits with `1` before the audit, and `--json` prints a
+[JSON failure](/cli#json-failures). Run `openclaw security audit` to see the current state.
+
+<a id="what-fix-changes" />
 
 ## What `--fix` changes
 
-Applies safe, fixed repairs:
+- Changes `groupPolicy="open"` to `"allowlist"`, including for accounts, groups, and topics. For WhatsApp, it fills `groupAllowFrom` from your stored `allowFrom` list when you have not set one.
+- Restricts permissions on state, config, included config files, credentials, and agent databases, with `chmod` or Windows `icacls`.
 
-- flips common `groupPolicy="open"` to `groupPolicy="allowlist"` (including account variants in supported channels)
-- when WhatsApp group policy flips to `allowlist`, seeds `groupAllowFrom` from the stored `allowFrom` file when that list exists and config does not already define `allowFrom`
-- tightens permissions for state/config and common sensitive files (`credentials/*.json`, legacy `auth-profiles.json`, `openclaw-agent.sqlite`, and legacy session artifacts)
-- also tightens config include files referenced from `openclaw.json`
-- uses `chmod` on POSIX hosts and `icacls` resets on Windows
+If your config is invalid, it fixes only permissions. Correct the config and run it again. It skips an `agentDir`
+outside the state directory when that directory is a symlink or others can write to it; `--fix --json` shows why.
 
-`--fix` does **not**:
-
-- rotate tokens/passwords/API keys
-- disable tools (`gateway`, `cron`, `exec`, etc.)
-- change gateway bind/auth/network exposure choices
-- remove or rewrite plugins/skills
+It does **not** rotate tokens or keys, disable tools, change how the Gateway is exposed, or remove plugins and
+skills.
 
 ## Related
 

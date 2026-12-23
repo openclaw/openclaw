@@ -2,7 +2,6 @@
 import { describe, expect, it } from "vitest";
 import { openClawIdUiError } from "./ui-error.ts";
 
-// Match the Gateway request error shape, not backend message substrings.
 function refusal(code: string, message = "internal diagnostic") {
   return Object.assign(new Error(message), { details: { code } });
 }
@@ -20,12 +19,57 @@ describe("OpenClaw ID display errors", () => {
     expect(result.detail).toBe("internal diagnostic");
   });
 
-  it("points a device-list refusal to a browser approved for this Claw", () => {
-    const diagnostic = "only an owner device of this claw sees people";
-    expect(openClawIdUiError(refusal("not_owner", diagnostic), "devices")).toEqual({
-      message: "Use a browser that’s approved to manage access to this Claw.",
-      detail: diagnostic,
-    });
+  it.each([
+    [
+      "not_owner",
+      "devices",
+      "only an owner device of this claw sees people",
+      "Use a browser that’s approved to manage access to this Claw.",
+    ],
+    [
+      "already_linked",
+      undefined,
+      "internal diagnostic",
+      "This Claw is already linked to OpenClaw ID. Close this dialog and check remote access in the account menu.",
+    ],
+    [
+      "not_prepared",
+      "setup",
+      "prepare the link first",
+      "OpenClaw hasn’t prepared this Claw for remote access. Close this dialog and start setup again.",
+    ],
+    [
+      "wrong_domain",
+      "setup",
+      "Discovery offered claw-fixture.other.example.test",
+      "OpenClaw ID returned an address that doesn’t match this Claw’s setup. Ask the person who manages this Claw to check it.",
+    ],
+    [
+      "seq_conflict",
+      "remove",
+      "the key was listed again after seq 7; sign a new revocation",
+      "Access changed before OpenClaw could finish this update. Review the device list before trying again.",
+    ],
+    [
+      "not_yet_valid",
+      "setup",
+      "certificate: certificate is issued in the future",
+      "OpenClaw found a timestamp that appears to be in the future. Check that the date and time are correct before trying again.",
+    ],
+    [
+      "malformed",
+      "signIn",
+      "redirectUri must be a loopback URL ending with /openclaw-id/callback",
+      "Sign-in can’t finish from this address. Open the Control UI at localhost on the computer running OpenClaw and sign in there.",
+    ],
+    [
+      "device_unsupported",
+      "signIn",
+      "the OpenClaw ID issuer offers no device sign-in",
+      "OpenClaw ID doesn’t offer this kind of sign-in. On the computer running OpenClaw, open the Control UI at its localhost address and sign in there.",
+    ],
+  ] as const)("explains %s during %s", (code, context, detail, message) => {
+    expect(openClawIdUiError(refusal(code, detail), context)).toEqual({ message, detail });
   });
 
   it("explains how to sign in again after a refused link code or approval read", () => {
@@ -39,23 +83,6 @@ describe("OpenClaw ID display errors", () => {
     expect(openClawIdUiError(approvalDiagnostic, "approvalRead")).toEqual({
       message,
       detail: approvalDiagnostic,
-    });
-  });
-
-  it("reports a local link without claiming remote access is online", () => {
-    expect(openClawIdUiError(refusal("already_linked"))).toEqual({
-      message:
-        "This Claw is already linked to OpenClaw ID. Close this dialog and check remote access in the account menu.",
-      detail: "internal diagnostic",
-    });
-  });
-
-  it("tells the operator to restart remote access setup when preparation is missing", () => {
-    const diagnostic = "prepare the link first";
-    expect(openClawIdUiError(refusal("not_prepared", diagnostic), "setup")).toEqual({
-      message:
-        "OpenClaw hasn’t prepared this Claw for remote access. Close this dialog and start setup again.",
-      detail: diagnostic,
     });
   });
 
@@ -98,33 +125,6 @@ describe("OpenClaw ID display errors", () => {
     });
   });
 
-  it("points an address mismatch to the Claw’s setup, not its name", () => {
-    const diagnostic = "Discovery offered claw-fixture.other.example.test";
-    expect(openClawIdUiError(refusal("wrong_domain", diagnostic), "setup")).toEqual({
-      message:
-        "OpenClaw ID returned an address that doesn’t match this Claw’s setup. Ask the person who manages this Claw to check it.",
-      detail: diagnostic,
-    });
-  });
-
-  it("points a version conflict to the signed-in device list", () => {
-    const diagnostic = "the key was listed again after seq 7; sign a new revocation";
-    expect(openClawIdUiError(refusal("seq_conflict", diagnostic), "remove")).toEqual({
-      message:
-        "Access changed before OpenClaw could finish this update. Review the device list before trying again.",
-      detail: diagnostic,
-    });
-  });
-
-  it("describes a future timestamp without diagnosing a device clock", () => {
-    const diagnostic = "certificate: certificate is issued in the future";
-    expect(openClawIdUiError(refusal("not_yet_valid", diagnostic), "setup")).toEqual({
-      message:
-        "OpenClaw found a timestamp that appears to be in the future. Check that the date and time are correct before trying again.",
-      detail: diagnostic,
-    });
-  });
-
   it("distinguishes an unverified account from an unfinished sign-in", () => {
     const diagnostic = "Sign-in did not finish. Try again.";
     expect(openClawIdUiError(refusal("id_token_invalid", diagnostic), "signIn")).toEqual({
@@ -134,24 +134,6 @@ describe("OpenClaw ID display errors", () => {
     expect(openClawIdUiError(new Error(diagnostic), "signIn").message).toBe(
       "Sign-in with OpenClaw ID didn’t finish. You can start sign-in again.",
     );
-  });
-
-  it("points a refused popup callback to the Control UI at localhost", () => {
-    const diagnostic = "redirectUri must be a loopback URL ending with /openclaw-id/callback";
-    expect(openClawIdUiError(refusal("malformed", diagnostic), "signIn")).toEqual({
-      message:
-        "Sign-in can’t finish from this address. Open the Control UI at localhost on the computer running OpenClaw and sign in there.",
-      detail: diagnostic,
-    });
-  });
-
-  it("points an unsupported device sign-in to the Control UI on localhost", () => {
-    const diagnostic = "the OpenClaw ID issuer offers no device sign-in";
-    expect(openClawIdUiError(refusal("device_unsupported", diagnostic), "signIn")).toEqual({
-      message:
-        "OpenClaw ID doesn’t offer this kind of sign-in. On the computer running OpenClaw, open the Control UI at its localhost address and sign in there.",
-      detail: diagnostic,
-    });
   });
 
   it("keeps local-only instructions specific to sign-in and setup", () => {

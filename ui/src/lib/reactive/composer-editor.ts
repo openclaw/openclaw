@@ -6,8 +6,9 @@ import { useOptionalApplication } from "./context.ts";
 import { elementRef } from "./element-ref.ts";
 import { listen } from "./listener.ts";
 
-/** One foreign-DOM owner shared by Chat and New Session. Load CM only when a
- * person, skill or session reference needs inline layout; retain it until this draft unmounts. */
+type ReferenceComposerFeature =
+  typeof import("../../pages/chat/components/composer-editor-references.ts");
+
 export function createReferenceComposerBinding(
   getMentions: () => readonly HumanMention[],
   avatarUrls?: ReadonlyMap<string, string>,
@@ -24,11 +25,7 @@ export function createReferenceComposerBinding(
     const loader = createIdleImport(
       () => import("../../pages/chat/components/composer-editor-references.ts"),
     );
-    let editor:
-      | ReturnType<
-          typeof import("../../pages/chat/components/composer-editor-references.ts").mountReferenceComposerEditor
-        >
-      | undefined;
+    let editor: ReturnType<ReferenceComposerFeature["mountReferenceComposerEditor"]>;
     let skillProbe:
       | ReturnType<typeof import("../chat/skill-references.ts").createNativeSkillProbe>
       | undefined;
@@ -40,33 +37,33 @@ export function createReferenceComposerBinding(
       },
     );
     const mentions = () => readHumanMentions(node.value, getMentions()) ?? [];
-    // Both admissions and recipient transfers share the one deferred handoff.
-    async function activate(forTransfer = false) {
-      try {
-        const feature = await loader.load();
-        if (!native.signal.aborted && !composing) {
-          editor = feature.mountReferenceComposerEditor(
-            node,
-            getMentions,
-            application,
-            entryHistory,
-            avatarUrls,
-            forTransfer,
-            editingSkillValue,
-            previousInput,
-          );
-          if (editor) {
-            entryHistory = previousInput = undefined;
-            editingSkillValue = undefined;
-            native.abort();
-            skillsLoader.dispose();
-            skillProbe?.dispose();
-            skillProbe = undefined;
-          }
+    function mount(feature: ReferenceComposerFeature, reason?: "transfer" | "completion") {
+      if (!native.signal.aborted && !composing) {
+        editor = feature.mountReferenceComposerEditor(
+          node,
+          getMentions,
+          application,
+          entryHistory,
+          avatarUrls,
+          reason,
+          editingSkillValue,
+          previousInput,
+        );
+        if (editor) {
+          entryHistory = previousInput = undefined;
+          editingSkillValue = undefined;
+          native.abort();
+          skillsLoader.dispose();
+          skillProbe?.dispose();
+          skillProbe = undefined;
         }
-      } catch {
-        // Optional decoration failed to load; keep the usable native draft.
       }
+      return editor !== undefined;
+    }
+    async function activate(reason?: "transfer") {
+      try {
+        mount(await loader.load(), reason);
+      } catch {}
     }
     const snapshot = () => ({
       value: node.value,
@@ -94,10 +91,7 @@ export function createReferenceComposerBinding(
       (event) => {
         if (!composing) {
           skillProbe?.input(event);
-          // Capture the applied edit before controlled-input listeners reconcile it.
           editingSkillValue = event.inputType === "insertText" ? node.value : undefined;
-          // Keep both sides until the lazy feature can distinguish a skill
-          // insertion from a literal dollar followed by a person query.
           previousInput = entryHistory;
           if (!skillProbe?.hasReferences()) {
             entryHistory = snapshot();
@@ -107,14 +101,15 @@ export function createReferenceComposerBinding(
       },
       { capture: true, signal: native.signal },
     );
-    // One observer follows the native port; the parser watches its own caret and catalog.
     function requestActivation() {
       if (editor) {
         editor.sync();
       } else if (!composing) {
+        const slashSkill = node.value.trimStart().startsWith("/s_");
         if (
           mentions().length ||
           node.value.includes("/chat?session=") ||
+          (skillProbe && slashSkill) ||
           skillProbe?.hasReferences(editingSkillValue)
         ) {
           void activate();
@@ -123,11 +118,15 @@ export function createReferenceComposerBinding(
         }
       }
     }
-    const stopActivation = registerComposerActivation(node, requestActivation);
+    const stopActivation = registerComposerActivation(node, {
+      request: requestActivation,
+      prepare: async () => {
+        const feature = await loader.load();
+        return () => mount(feature, "completion");
+      },
+    });
     const observer = new MutationObserver(requestActivation);
     observer.observe(node, { attributes: true });
-    // Recipient transfers have one owner, the rich editor: mount it, then replay the
-    // paste or drop there. DataTransfer is readable only during its event.
     type Transfer = { text: string; raw: string };
     const readTransfer = (data: DataTransfer | null): Transfer | undefined => {
       const raw = data && !data.files.length && data.getData(HUMAN_MENTION_CLIPBOARD_TYPE);
@@ -138,11 +137,10 @@ export function createReferenceComposerBinding(
         return;
       }
       event.preventDefault();
-      await activate(true);
+      await activate("transfer");
       if (editor) {
         editor.transfer(copied.text, copied.raw, drop);
       } else if (!native.signal.aborted) {
-        // Without the editor nothing can show a recipient, so none is bound.
         node.setRangeText(copied.text, node.selectionStart, node.selectionEnd, "end");
         node.dispatchEvent(
           new InputEvent("input", {
@@ -176,7 +174,6 @@ export function createReferenceComposerBinding(
         const copied = dropped;
         dropped = undefined;
         if (event.inputType === "insertFromDrop") {
-          // The browser resolves the drop caret after drop, before beforeinput.
           void transfer(event, copied, true);
         }
       },

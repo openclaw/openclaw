@@ -16,8 +16,6 @@ function probeSqliteHeaderBatch(
   results: Map<string, boolean>,
   onBatch?: (count: number) => void,
 ): void {
-  // Closing a raw descriptor could release another connection's POSIX locks
-  // on the same inode. Bound each child’s work while preserving that isolation.
   const result = childProcess.spawnSync(process.execPath, workerArgv, {
     input: JSON.stringify(batch),
     encoding: "utf8",
@@ -25,8 +23,6 @@ function probeSqliteHeaderBatch(
     timeout: SQLITE_HEADER_PROBE_TIMEOUT_MS,
   });
   if (result.error) {
-    // Cold or slow storage can miss one child's deadline without being stuck.
-    // Splitting keeps each deadline, so only a path that cannot answer alone fails.
     if (hasErrnoCode(result.error, "ETIMEDOUT") && batch.length > 1) {
       const middle = Math.ceil(batch.length / 2);
       probeSqliteHeaderBatch(workerArgv, batch.slice(0, middle), results, onBatch);
@@ -64,7 +60,6 @@ function probeSqliteHeaderBatch(
   onBatch?.(batch.length);
 }
 
-/** Probe discovery batches without disturbing live SQLite file locks. */
 export function probeSqliteDatabaseHeaders(
   pathnames: Iterable<string>,
   onBatch?: (count: number) => void,
@@ -94,7 +89,6 @@ export function probeSqliteDatabaseHeaders(
         ? ` Backup source ${shortenHomePath(failure.path)} could not be read (${typeof failure.code === "string" ? failure.code : "unknown error"}). Check read permissions or close the program using it, then retry the backup or update.`
         : " Check that the backup worker can run and the source files are readable, then retry the backup.";
     const timedOut = hasErrnoCode(cause, "ETIMEDOUT");
-    // The message can name a backup path; public reports use the fixed sentence for this code.
     throw Object.assign(
       new Error(
         timedOut

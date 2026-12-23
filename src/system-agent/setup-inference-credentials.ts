@@ -7,6 +7,7 @@ import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../agents/auth
 import { resolveProviderIdForAuth } from "../agents/provider-auth-aliases.js";
 import { ensureModelSelectionRuntimePlugins } from "../commands/runtime-plugin-install.js";
 import { normalizeAgentModelRefForConfig } from "../config/model-input.js";
+import { projectSetupConfigChanges } from "../config/source-value-projection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { resolveUtilityModelSeparationError } from "../config/utility-model-separation-migration.js";
@@ -55,7 +56,6 @@ import {
   type SetupProviderAuthMethod,
 } from "./setup-provider-method.js";
 
-// CLI setup stays off the Gateway runtime graph; only Gateway setup loads node access.
 async function loadGatewayProviderAuthNodes(surface: "cli" | "gateway") {
   return surface === "gateway"
     ? (await import("../gateway/server-plugins.js")).createProviderAuthNodes()
@@ -86,6 +86,7 @@ export function selectSetupCredential(
 }
 
 export async function isSetupCredentialReplacement(params: {
+  agentId?: string;
   provider: string;
   baseConfig: OpenClawConfig;
   agentDir: string;
@@ -108,7 +109,7 @@ export async function isSetupCredentialReplacement(params: {
     parseInferenceRef(
       resolveAgentEffectiveModelPrimary(
         params.baseConfig,
-        resolveAmbientOwnerAgentId(params.baseConfig),
+        params.agentId ?? resolveAmbientOwnerAgentId(params.baseConfig),
       ) ?? "",
     ).provider === provider
   );
@@ -117,8 +118,10 @@ export async function isSetupCredentialReplacement(params: {
 export async function saveSetupCredential(
   params: SaveSetupCredentialParams,
 ): Promise<{ profile: ProviderAuthResult["profiles"][number]; config: OpenClawConfig }> {
+  const agentId = params.agentId ?? resolveAmbientOwnerAgentId(params.baseConfig);
   const replacement = await isSetupCredentialReplacement({
     ...params,
+    agentId,
     provider: params.profile.credential.provider,
   });
   const candidate = {
@@ -132,9 +135,11 @@ export async function saveSetupCredential(
   });
   const retryConfig = projectSetupInferenceConfig({
     base: {},
-    prepared,
+    prepared: params.sourceConfig
+      ? projectSetupConfigChanges(params.sourceConfig, params.baseConfig, prepared)
+      : prepared,
     modelRef: params.modelRef,
-    agentId: resolveAmbientOwnerAgentId(params.baseConfig),
+    agentId,
     profileId: candidate.profileId,
     credential: candidate.credential,
     pluginId: params.pluginId,
@@ -240,7 +245,6 @@ async function stagePreparedCandidate(
   });
   const agentRuntimeId =
     preparedRuntime.agentRuntimeId ?? (preparedCodexSignIn ? "codex" : "openclaw");
-  // A new sign-in belongs to OpenClaw even when the previous route shared Codex's home.
   let preparedConfig =
     params.credentialState === "new" && agentRuntimeId === "codex"
       ? withCodexHomeScope(preparedRuntime.config, "agent")
@@ -264,9 +268,11 @@ async function stagePreparedCandidate(
   }
   if (profile && params.credentialState === "new") {
     const saved = await saveSetupCredential({
+      agentId: ctx.routeAgentId,
       profile,
       config: preparedConfig,
-      baseConfig: ctx.cfg,
+      baseConfig: ctx.snapshot.runtimeConfig ?? ctx.snapshot.config,
+      sourceConfig: ctx.snapshot.sourceConfig,
       modelRef,
       pluginId,
       authChoice: params.choice?.choiceId,
@@ -291,6 +297,7 @@ async function stagePreparedCandidate(
     modelRef,
     sourceModelRef: resolvedModel,
     agentId: ctx.routeAgentId,
+    agentDir: ctx.agentDir,
     profileId: profile?.profileId,
     credential: profile?.credential,
     pluginId,
@@ -349,7 +356,7 @@ export async function stageSavedAuthCandidate(
     const { validateConfigObjectRaw } = await import("../config/validation-core.js");
     const storedConfig = saved
       ? validateConfigObjectRaw(
-          mergeSavedSetupInferenceConfig(ctx.cfg, JSON.parse(saved.configJson)),
+          mergeSavedSetupInferenceConfig(ctx.snapshot.sourceConfig, JSON.parse(saved.configJson)),
         )
       : undefined;
     if (storedConfig && !storedConfig.ok) {
@@ -358,8 +365,21 @@ export async function stageSavedAuthCandidate(
           "The saved connection settings are no longer valid. Choose the provider settings again.",
       };
     }
+    const pluginId = choice?.pluginId;
+    const entries = storedConfig?.config.plugins?.entries;
+    if (
+      pluginId &&
+      loaded &&
+      entries?.[pluginId]?.enabled === true &&
+      loaded.config.plugins?.entries?.[pluginId]?.enabled === undefined
+    ) {
+      delete entries[pluginId].enabled;
+      if (Object.keys(entries[pluginId]).length === 0) {
+        delete entries[pluginId];
+      }
+    }
     const config = applyProviderPluginAuthMethodResultConfig({
-      config: storedConfig?.ok ? storedConfig.config : (loaded?.config ?? ctx.cfg),
+      config: storedConfig?.config ?? loaded?.config ?? ctx.cfg,
       result: { profiles: [{ profileId, credential }] },
     });
     if (saved?.apiKeyHeader && credential.type === "api_key") {

@@ -41,8 +41,6 @@ import type {
 import type { SessionEntry } from "./types.js";
 
 type NativeDeletionCapture = NonNullable<ReturnType<typeof captureNativeSessionWorkerDeletion>>;
-// A may be unknown even without an S binding (ACP's commit-only finalizer).
-// Keep the exact generation and its cleanup custody until the process owner closes.
 const unresolved = resolveGlobalSingleton(
   Symbol.for("openclaw.nativeSessionDeletionOutcomes"),
   () =>
@@ -109,7 +107,6 @@ export function deleteSessionWithNativeBindingsInWorker(
   });
 }
 
-/** Retain the same native generation across a caller's typed compound A operation. */
 export function runSessionNativeBindingWorkerOperation<
   Candidate extends { kind: string; publication?: SessionEntryReplacementPublication },
   Result,
@@ -199,8 +196,6 @@ export function runSessionNativeBindingWorkerOperation<
     // SAFETY: The exact executing command owns this closed receipt shape; identity and phases were checked above.
     return value as SessionNativeBindingReceipt;
   };
-  // Settlement deletes or restores only participant binding rows. Other sessions' bindings stay
-  // readable; an unknown outcome still retires the whole source.
   const publication = beginPluginStatePublication(
     () => sharedSource.key,
     state.assertPublicationCurrent ?? state.admission.assertCurrent,
@@ -266,7 +261,6 @@ export function runSessionNativeBindingWorkerOperation<
         ) {
           return "not-entered";
         }
-        // Every A/S deletion must pass readiness. A known refusal before its grant has no deletion to undo.
         if (
           !readinessAuthorized &&
           !outcome.ok &&

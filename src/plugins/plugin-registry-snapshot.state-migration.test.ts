@@ -71,7 +71,6 @@ describe("persisted plugin registry Doctor contract freshness", () => {
         },
       },
       plugins: {
-        // A configured load path forces comparison with fresh workspace discovery.
         load: { paths: [configuredPluginDir] },
         entries: { "shared-plugin": { enabled: true }, "secondary-plugin": { enabled: true } },
       },
@@ -161,7 +160,6 @@ module.exports = {
 `,
       "utf8",
     );
-    // Package changes are visible to an explicit owner refresh, not to retained generations.
     expect(loadSnapshot()).toBe(persisted);
     clearPluginMetadataLifecycleCaches();
     await withPluginCache(createPluginCache(), async () => {

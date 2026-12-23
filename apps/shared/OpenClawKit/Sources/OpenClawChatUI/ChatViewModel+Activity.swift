@@ -83,11 +83,15 @@ extension OpenClawChatViewModel {
         if let row, let update = ChatSessionSidebarModel.applying(
             sessionChange: change, to: [row], activeAgentId: self.currentSessionSnapshot().deliveryAgentID)?.first
         {
-            self.activityChildren.observe(page: [update], parentKey: self.activityParentKey, advertised: [key])
+            self.activityChildren.observe(
+                page: [update],
+                parentKey: self.activityParentKey,
+                advertised: [key],
+                source: .event(starting: change.phase == "start" ? change.runId : nil))
         }
         // A status receipt can omit the registry state; the parent-scoped read also sees off-window children.
         if change.reason == "subagent-status" || change.reason == "patch" || change.phase == "end" ||
-            change.phase == "error" || (row == nil && change.phase != "message")
+            change.phase == "error" || change.phase == "start" || (row == nil && change.phase != "message")
         {
             self.activityChildren.revision += 1
         }
@@ -115,6 +119,7 @@ extension OpenClawChatViewModel {
         let result = try? await self.transport.listChildSessions(parentKey: request.parentKey)
         guard !Task.isCancelled, self.isCurrentSession(request.session), request == self.activityChildrenRequest
         else { return }
+        self.activityChildren.completedRequest = result?.isComplete == true ? request : nil
         if let result { self.activityChildren.receive(result) } else { self.activityChildren.load = .failed }
     }
 
@@ -124,7 +129,7 @@ extension OpenClawChatViewModel {
         let card = showsProgress ? self.progressCard : nil
         return ChatActivityInput(
             approvalPending: approvalPending,
-            children: self.activityChildren.roster,
+            children: ChatActivityChild.roster(self.activityChildren.rows.values, workingOnly: true),
             goal: session?.goal,
             goalOperationLabel: session?.goal.flatMap { self.goalOperationLabel(for: $0) },
             plan: card.map { card in
@@ -136,11 +141,11 @@ extension OpenClawChatViewModel {
                     refreshPending: self.progressCardRefreshPending)
             },
             pullRequests: self.sessionPullRequests?.key == self.sessionKey ? self.sessionPullRequests?.snapshot : nil,
-            waitsForCreatorApproval: self.currentParticipantApproval != nil,
             suggestions: self.sessionParticipation.suggestions.target == self.currentSessionTarget ? self
                 .sessionParticipation.suggestions
                 .pending : [],
-            canResolveSuggestions: self.sessionParticipation.suggestions.canResolve)
+            canResolveSuggestions: self.sessionParticipation.suggestions.canResolve,
+            viewerID: self.sessionPresence.viewerProfileID)
     }
 }
 
