@@ -121,19 +121,20 @@ async function processPendingSessionDelivery(opts: {
 }) {
   const { entry, context } = opts;
   const maxRetries = entry.maxRetries ?? MAX_SESSION_DELIVERY_RETRIES;
+  const pendingSettlementOutcome = resolvePendingSettlementOutcome(entry);
   if (
+    pendingSettlementOutcome !== "recovered" &&
     entry.kind === "systemEvent" &&
     entry.idempotencyKey?.startsWith("continuation-spawn-interrupted:") &&
     ((!isOwnerlessInterruptedNotice(entry) &&
       (!entry.recipientAuthority?.noticeTarget ||
         entry.expectedRequesterOccurrence !== undefined)) ||
-      entry.settlementOutcome === "moved-to-failed" ||
-      (entry.retryCount >= maxRetries && !entry.acknowledgedAt))
+      pendingSettlementOutcome === "moved-to-failed" ||
+      entry.retryCount >= maxRetries)
   ) {
     await holdSessionDeliveryNotice(entry.id, context.queueContext);
     return { status: "deferred" };
   }
-  const pendingSettlementOutcome = resolvePendingSettlementOutcome(entry);
   if (pendingSettlementOutcome) {
     const finalized = await finalizeSessionDeliverySettlement({
       ...context,
