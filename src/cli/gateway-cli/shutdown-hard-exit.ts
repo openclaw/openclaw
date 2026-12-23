@@ -14,7 +14,7 @@ export function armShutdownHardExitWatchdog(params: {
   onError: (error: unknown) => void;
 }): ShutdownHardExitWatchdog {
   const delayMs = Math.max(0, Math.floor(params.delayMs));
-  const deadlineNs = process.hrtime.bigint() + BigInt(delayMs) * 1_000_000n;
+  const armedAtMs = Date.now();
   let pending = params.describePending?.() ?? "unreported";
   const reportError = (error: unknown) => {
     try {
@@ -44,7 +44,7 @@ export function armShutdownHardExitWatchdog(params: {
     // Keep this safety net independent of the runtime/telemetry cleanup graph.
     worker = new Worker(url, {
       execArgv: resolveRuntimeWorkerThreadExecArgv(url),
-      workerData: { deadlineNs, pending },
+      workerData: { armedAtMs, delayMs, pending },
     });
     const ownedWorker = worker;
     exited = new Promise<void>((resolve) => {
