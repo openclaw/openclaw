@@ -58,7 +58,8 @@ export function bindPluginStateOperationModuleSource(params: {
       if (!stem) {
         throw new Error("Plugin state operations require a top-level operation-api filename");
       }
-      const requestedExtension = path.extname(moduleName);
+      const suffix = path.extname(moduleName);
+      const requestedExtension = sourceFamily ? suffix : suffix.replace(/ts$/u, "js");
       const candidates = [
         ...(extensions.some((extension) => extension === requestedExtension)
           ? [requestedExtension]

@@ -36,7 +36,7 @@ function throwSkillArtifactConflict(relativePath: string): never {
   );
 }
 
-async function readSkillPackageScope(source: Root, directory: string) {
+async function readPackageScope(source: Root, directory: string) {
   for (let current = directory; ; current = path.dirname(current)) {
     const manifestPath = path.join(current, "package.json");
     if (await source.exists(manifestPath)) {
@@ -132,25 +132,48 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
     if (setupEntry) {
       entryPoints[setupKey] = setupEntry;
     }
-    const groups = new Map<string, Record<string, string>>([[".js", entryPoints]]);
+    const groups = new Map<string, Record<string, string>>();
+    const commonJsScopes = new Set<string>();
     for (const [key, file] of Object.entries(entryPoints)) {
       if (key === "setup") {
         continue;
       }
       const directory = operationRoot(file);
       const entries = await fs.readdir(directory, { withFileTypes: true });
-      for (const { name } of pluginStateOperationFiles(file, entries)) {
+      const operations = pluginStateOperationFiles(file, entries);
+      const outputDirectory = path.posix.dirname(key);
+      if (
+        operations.some(({ name }) => name.endsWith(".js")) &&
+        (await readPackageScope(source, path.relative(rootDir, directory) || ".")).type !== "module"
+      ) {
+        commonJsScopes.add(outputDirectory);
+      }
+      for (const { name } of operations) {
         const stem = pluginStateOperationStem(name);
         if (!stem) {
           continue;
         }
         const extension = path.extname(name).replace(/ts$/u, "js");
-        const groupEntries = groups.get(extension) ?? {};
+        const format =
+          extension === ".js" && commonJsScopes.has(outputDirectory) ? "commonjs" : extension;
+        const groupEntries = groups.get(format) ?? {};
         const filename = path.join(directory, name);
         const opened = await source.open(path.relative(rootDir, filename));
         await opened.handle.close();
-        groupEntries[path.posix.join(path.posix.dirname(key), stem)] = filename;
-        groups.set(extension, groupEntries);
+        groupEntries[path.posix.join(outputDirectory, stem)] = filename;
+        groups.set(format, groupEntries);
+      }
+    }
+    const backendExtension = commonJsScopes.size ? ".mjs" : ".js";
+    groups.set(backendExtension, { ...entryPoints, ...groups.get(backendExtension) });
+    if (commonJsScopes.size) {
+      for (const directory of new Set(
+        Object.keys(entryPoints).map((key) => path.posix.dirname(key)),
+      )) {
+        const type = commonJsScopes.has(directory) ? "commonjs" : "module";
+        const scope = path.join("dist", directory);
+        await destination.mkdir(scope);
+        await destination.create(path.join(scope, "package.json"), JSON.stringify({ type }));
       }
     }
     const packedPackage = {
@@ -167,8 +190,8 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
         : {}),
       openclaw: {
         ...openclaw,
-        extensions: ["./dist/index.js"],
-        ...(setupEntry ? { setupEntry: `./dist/${setupKey}.js` } : {}),
+        extensions: [`./dist/index${backendExtension}`],
+        ...(setupEntry ? { setupEntry: `./dist/${setupKey}${backendExtension}` } : {}),
       },
     };
     await destination.create("package.json", `${JSON.stringify(packedPackage, null, 2)}\n`);
@@ -177,13 +200,16 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
       await source.readBytes("openclaw.plugin.json"),
     );
     const files = [];
-    for (const [extension, group] of groups) {
+    for (const [format, group] of groups) {
+      const extension = format === "commonjs" ? ".js" : format;
+      const commonJs = format === "commonjs" || extension === ".cjs";
       const bundled = await buildPluginBundle({
         absWorkingDir: rootDir,
         entryPoints: group,
         outdir: "dist",
         outExtension: { ".js": extension },
-        splitting: extension !== ".cjs",
+        splitting: !commonJs,
+        format: commonJs ? "cjs" : "esm",
         platform: "node",
         target: "node22",
         external: ["openclaw", "openclaw/*"],
@@ -274,8 +300,8 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
       }
     }
     for (const directory of skillRoots) {
-      const sourceScope = await readSkillPackageScope(source, directory);
-      const packedScope = await readSkillPackageScope(destination, directory);
+      const sourceScope = await readPackageScope(source, directory);
+      const packedScope = await readPackageScope(destination, directory);
       if (
         isRecord(sourceScope.imports) &&
         Object.keys(sourceScope.imports).length > 0 &&
@@ -296,7 +322,10 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
     if (skillRoots.size > 0) {
       for (const file of files) {
         const directory = path.dirname(path.relative(rootDir, file.path));
-        if ((await readSkillPackageScope(destination, directory)).type !== "module") {
+        const expected = commonJsScopes.has(path.relative("dist", directory) || ".")
+          ? "commonjs"
+          : "module";
+        if ((await readPackageScope(destination, directory)).type !== expected) {
           throwExpectedCliError(
             "Skill package metadata conflicts with the bundled backend module format. Move the skills to a separate directory or use the regular package-install flow.",
           );

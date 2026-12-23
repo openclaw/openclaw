@@ -24,7 +24,7 @@ type PluginBundleOptions = Omit<
   | "inject"
   | "plugins"
   | "minifySyntax"
-> & { platform: "node" | "browser"; absWorkingDir: string };
+> & { platform: "node" | "browser"; absWorkingDir: string; format?: "esm" | "cjs" };
 
 function isPluginBundleHostImport(specifier: string): boolean {
   return isBuiltin(specifier) || specifier === "openclaw" || specifier.startsWith("openclaw/");
@@ -43,7 +43,7 @@ export async function buildPluginBundle(options: PluginBundleOptions) {
   }
   const backend = options.platform === "node";
   const extension = options.outExtension?.[".js"] ?? ".js";
-  const commonJs = extension === ".cjs";
+  const commonJs = options.format === "cjs";
   const recovery = backend
     ? "Use literal import or require paths and embed runtime resources, or use the regular package-install flow."
     : "Use literal browser imports, or provide prebuilt browser assets without package.json openclaw.controlUi.";
