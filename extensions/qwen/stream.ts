@@ -88,6 +88,7 @@ function resolveQwenThinking(
       configuredSwitch,
       override,
       declared,
+      acceptsEdit,
     } = resolveOpenAICompatibleEffortTiers(model, level, tiers, thinkingLevel, extraParams);
     // An alias can imply off before session clamping. It must not reverse
     // an explicit switch when a proxy omits the disabled scalar.
@@ -100,6 +101,7 @@ function resolveQwenThinking(
           format,
           allowed,
           disabled,
+          acceptsEdit,
           // Only a declared proxy can use a raw value outside Qwen's tiers.
           override: declared || tiers.some((tier) => tier === override) ? override : undefined,
         };
@@ -427,7 +429,7 @@ export function createQwenThinkingWrapper(
             reasoning_effort !== undefined &&
             (!selection.enabled ||
               thinking_budget !== undefined ||
-              !selection.allowed.some((tier) => tier === reasoning_effort)))
+              !selection.acceptsEdit?.(reasoning_effort)))
         ) {
           restore();
         }
@@ -542,7 +544,9 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
                   enableThinking,
                   tokenPlanContract.modelGeneration,
                   selection.allowed,
-                  selection.override,
+                  payload === originalPayload && selection.acceptsEdit?.(rawThinkingLevel)
+                    ? rawThinkingLevel
+                    : selection.override,
                 );
               } else if (isTokenPlanEffortContract(tokenPlanContract)) {
                 if (

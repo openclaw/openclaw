@@ -52,6 +52,7 @@ it("intersects declared aliases with every subset of account efforts", () => {
     };
     expect(resolveOpenAICompatibleEffortTiers(row, "max", tiers)).toEqual({
       acceptsEdit: expect.any(Function),
+      switchDisabled: expect.any(Function),
       applySwitch: expect.any(Function),
       declared: true,
       mapped: "xhigh",
@@ -61,6 +62,7 @@ it("intersects declared aliases with every subset of account efforts", () => {
     const excluded = { ...row, thinkingLevelMap: { max: null, xhigh: null } };
     expect(resolveOpenAICompatibleEffortTiers(excluded, "max", tiers)).toEqual({
       acceptsEdit: expect.any(Function),
+      switchDisabled: expect.any(Function),
       applySwitch: expect.any(Function),
       declared: true,
       mapped: undefined,
@@ -88,6 +90,7 @@ it("intersects declared aliases with every subset of account efforts", () => {
       ),
     ).toEqual({
       acceptsEdit: expect.any(Function),
+      switchDisabled: expect.any(Function),
       applySwitch: expect.any(Function),
       mapped: undefined,
       disabled: true,
@@ -110,6 +113,9 @@ it("preserves an explicit proxy switch without a format and checks edited tiers 
     expect(plan.configuredSwitch).toBe(false);
     plan.applySwitch(payload, false);
     expect(payload).toEqual(extra_body);
+    expect(plan.switchDisabled(payload)).toBe(true);
+    plan.applySwitch(payload, true);
+    expect(plan.switchDisabled(payload)).toBe(false);
     expect(plan.allowed).toEqual(["high"]);
     expect(plan.acceptsEdit("low")).toBe(true);
     expect(plan.acceptsEdit("max")).toBe(false);

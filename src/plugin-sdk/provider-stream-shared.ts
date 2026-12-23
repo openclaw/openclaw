@@ -409,6 +409,21 @@ export function createAnthropicThinkingPrefillPayloadWrapper(
   );
 }
 
+/** @internal Resolve the same template the Chat Completions payload policy will send. */
+export function resolveOpenAICompatibleBodyOverrides(
+  extraParams: ProviderWrapStreamFnContext["extraParams"],
+) {
+  const body = asOptionalObjectRecord(extraParams?.extra_body ?? extraParams?.extraBody);
+  // The payload policy applies extra_body last. A null template clears
+  // inherited fields, so a provider must not suppress effort on their behalf.
+  const template = asOptionalObjectRecord(
+    body?.chat_template_kwargs !== undefined
+      ? body.chat_template_kwargs
+      : (extraParams?.chat_template_kwargs ?? extraParams?.chatTemplateKwargs),
+  );
+  return { body, template };
+}
+
 /** @internal Shared by bundled providers with a finite set of wire efforts. */
 export function resolveOpenAICompatibleEffortTiers<
   T extends keyof NonNullable<Model["thinkingLevelMap"]>,
@@ -423,19 +438,10 @@ export function resolveOpenAICompatibleEffortTiers<
   const efforts = resolveOpenAIModelReasoningEfforts({ compat: model.compat });
   // An operator's exact wire override can be outside the generated tiers.
   // Honor account restrictions without adding that value to the native menu.
-  const body = asOptionalObjectRecord(extraParams?.extra_body ?? extraParams?.extraBody);
+  const { body, template: configuredTemplate } = resolveOpenAICompatibleBodyOverrides(extraParams);
   const format =
     model.compat && "thinkingFormat" in model.compat ? model.compat.thinkingFormat : undefined;
-  // The payload policy merges standalone template options first. A template
-  // in extra_body replaces that whole object, even if it omits the switch.
-  const template =
-    format === "qwen-chat-template"
-      ? asOptionalObjectRecord(
-          body?.chat_template_kwargs !== undefined
-            ? body.chat_template_kwargs
-            : (extraParams?.chat_template_kwargs ?? extraParams?.chatTemplateKwargs),
-        )
-      : undefined;
+  const template = format === "qwen-chat-template" ? configuredTemplate : undefined;
   // A custom proxy can supply its own switch without declaring a format.
   // Preserve that field without inventing one for ordinary native requests.
   const topLevelSwitch =
@@ -448,6 +454,10 @@ export function resolveOpenAICompatibleEffortTiers<
     ? body?.enable_thinking
     : (template?.enable_thinking ?? reasoning?.enabled);
   const configuredSwitch = typeof switchValue === "boolean" ? switchValue : undefined;
+  const reasoningSwitch =
+    format === "together" ||
+    (format === "openrouter" && efforts?.length === 0) ||
+    (reasoning && configuredSwitch !== undefined);
   const admitted = (value: unknown) =>
     typeof value === "string" && efforts?.includes(value) !== false ? value : undefined;
   const configured = body?.reasoning_effort;
@@ -487,6 +497,20 @@ export function resolveOpenAICompatibleEffortTiers<
     // A hook can select an account tier outside the model's native defaults.
     // Only generated efforts are constrained to the native tier list.
     acceptsEdit: (value: unknown) => (efforts ?? allowed).some((tier) => tier === value),
+    // Read only the active switch. A hook can edit it while leaving the
+    // provider's generated native field in place.
+    switchDisabled: (payload: Record<string, unknown>) => {
+      if (topLevelSwitch) {
+        return payload.enable_thinking === false;
+      }
+      if (format === "qwen-chat-template") {
+        return asOptionalObjectRecord(payload.chat_template_kwargs)?.enable_thinking === false;
+      }
+      if (reasoningSwitch) {
+        return asOptionalObjectRecord(payload.reasoning)?.enabled === false;
+      }
+      return asOptionalObjectRecord(payload.thinking)?.type === "disabled";
+    },
     // Reapply the switch in the format the proxy reads. A template can accept
     // the configured or encoded effort even if no native tier is available.
     applySwitch: (payload: Record<string, unknown>, enabled: boolean) => {
@@ -507,11 +531,7 @@ export function resolveOpenAICompatibleEffortTiers<
           delete updated.reasoning_effort;
         }
         payload.chat_template_kwargs = updated;
-      } else if (
-        format === "together" ||
-        (format === "openrouter" && efforts?.length === 0) ||
-        (reasoning && configuredSwitch !== undefined)
-      ) {
+      } else if (reasoningSwitch) {
         // The switch and configured effort belong to this policy. The hook
         // owns edits to response options such as exclude.
         const updated: Record<string, unknown> = {

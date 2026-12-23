@@ -77,6 +77,7 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
       configuredSwitch,
       acceptsEdit,
       applySwitch,
+      switchDisabled,
     } = resolveOpenAICompatibleEffortTiers(
       model,
       ctx.thinkingLevel,
@@ -85,9 +86,8 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
       ctx.extraParams,
     );
     // A disabled alias follows the same mandatory minimum as an explicit off selection.
-    const target = disabled
-      ? resolveZaiReasoningEffort(ctx.modelId, "off")
-      : (mapped ?? reasoningEffort);
+    const offTarget = resolveZaiReasoningEffort(ctx.modelId, "off");
+    const target = disabled ? offTarget : (mapped ?? reasoningEffort);
     const turnOff = disableThinking || (disabled && !target);
     // Only the encoder knows whether this route accepted a scalar off value.
     // Restore that decision if a hook edits or replaces the request.
@@ -167,6 +167,22 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
       },
       (payload, restore) => {
         const scalar = payload.reasoning_effort;
+        // A hook can disable an optional switch-only request. Align the
+        // native field too, without bypassing a mandatory minimum.
+        if (
+          reasoningEffort &&
+          !offTarget &&
+          !turnOff &&
+          !effort &&
+          scalar === undefined &&
+          configuredSwitch === undefined &&
+          configuredThinking === undefined &&
+          switchDisabled(payload)
+        ) {
+          applySwitch(payload, false);
+          payload.thinking = { type: "disabled" };
+          return;
+        }
         if (
           disabled ||
           turnOff ||

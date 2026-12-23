@@ -41,6 +41,7 @@ registerAgentSessionLoopTestLifecycle();
 
 beforeAll(async () => {
   providers = await registerProviderPlugins(
+    await loadBundledProviderPlugin("kimi"),
     await loadBundledProviderPlugin("qwen"),
     await loadBundledProviderPlugin("xiaomi"),
     await loadBundledProviderPlugin("zai"),
@@ -229,8 +230,23 @@ const binaryTemplate = {
 const templateOff = { chat_template_kwargs: { enable_thinking: false } };
 const templateOn = { chat_template_kwargs: { enable_thinking: true } };
 const templateOnCamel = { chatTemplateKwargs: templateOn.chat_template_kwargs };
+const lowAndHigh = { supportsReasoningEffort: true, supportedReasoningEfforts: ["low", "high"] };
+const templateLow = { chat_template_kwargs: { reasoning_effort: "low" } };
+const clearTemplate = { chat_template_kwargs: null };
 
 it.each([
+  [
+    "kimi",
+    "kimi-k3",
+    "high",
+    lowAndHigh,
+    clearTemplate,
+    clearTemplate,
+    "high",
+    undefined,
+    templateLow,
+  ],
+  ["kimi", "kimi-k3", "high", lowAndHigh, {}, templateLow, undefined, undefined, templateLow],
   ["zai", "glm-5.2", "high", binaryTemplate, {}, templateOff, undefined, undefined, templateOff],
   ["zai", "glm-5.2", "off", binaryTemplate, {}, templateOn, undefined, undefined, templateOnCamel],
   [
@@ -330,7 +346,7 @@ it.each([
     expected,
     effort,
     thinkingLevelMap?: typeof hiddenUpper,
-    templateParams?: typeof templateOff | typeof templateOnCamel,
+    templateParams?: typeof templateOff | typeof templateOnCamel | typeof templateLow,
   ) => {
     const plugin = requireRegisteredProvider(providers, providerId);
     const model = attachModelProviderRuntimePluginHandle(

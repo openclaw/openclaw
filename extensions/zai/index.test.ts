@@ -296,6 +296,47 @@ describe("zai provider plugin", () => {
     },
   );
 
+  it.each([
+    ["qwen", { enable_thinking: false }, "enable_thinking"],
+    [
+      "qwen-chat-template",
+      { chat_template_kwargs: { enable_thinking: false } },
+      "chat_template_kwargs.enable_thinking",
+    ],
+    ["together", { reasoning: { enabled: false } }, "reasoning.enabled"],
+    ["openrouter", { reasoning: { enabled: false } }, "reasoning.enabled"],
+  ] as const)(
+    "keeps a per-request %s switch off only on optional GLM routes",
+    async (thinkingFormat, patch, field) => {
+      for (const direct of [false, true]) {
+        for (const id of ["glm-5.2", "glm-5.3"]) {
+          const send = await createStreamCapture(
+            {
+              model: {
+                ...createGlm47Template(),
+                id,
+                compat: { thinkingFormat, supportedReasoningEfforts: [] },
+              },
+              thinkingLevel: "high",
+            },
+            direct,
+          );
+          const result = send(undefined, {
+            reasoning: "high",
+            onPayload: (payload) => {
+              assert(payload && typeof payload === "object");
+              Reflect.deleteProperty(payload, "reasoning_effort");
+              Object.assign(payload, patch);
+            },
+          });
+          expect(result).toHaveProperty(field, id === "glm-5.3");
+          expect(result).toHaveProperty("thinking.type", id === "glm-5.3" ? "enabled" : "disabled");
+          expect(result).not.toHaveProperty("reasoning_effort");
+        }
+      }
+    },
+  );
+
   it("restores a configured disabled GLM switch after an in-place edit to an admitted turn", async () => {
     const capture = await createStreamCapture({
       model: {

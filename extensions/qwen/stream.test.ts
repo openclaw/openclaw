@@ -313,6 +313,36 @@ describe("Qwen streams", () => {
     });
   });
 
+  it.each(["max", "custom-tier"])(
+    "preserves an admitted %s hook edit without generating it",
+    async (effort) => {
+      for (const provider of ["qwen", "qwen-token-plan"]) {
+        const model = createModel("qwen3.8-flash", {
+          provider,
+          compat: { supportedReasoningEfforts: [effort] },
+        });
+        const send = createAsyncPayloadCapture(model, "high", () => ({}));
+        expect(await send(undefined)).toEqual({ enable_thinking: true });
+        const edited = await send(overridePayload({ reasoning_effort: effort }).onPayload);
+        expect(edited).toEqual({ enable_thinking: true, reasoning_effort: effort });
+        expect(await send(overridePayload({ reasoning_effort: "unlisted" }).onPayload)).toEqual({
+          enable_thinking: true,
+        });
+        const body = {};
+        const stream: StreamFn = (wire, _context, options) => {
+          options?.onPayload?.(body, wire);
+          return createAssistantMessageEventStream();
+        };
+        await createQwenThinkingWrapper(stream, "high")(
+          model,
+          { messages: [] },
+          overridePayload({ reasoning_effort: effort }),
+        );
+        expect(body).toEqual(edited);
+      }
+    },
+  );
+
   it("applies the standalone model's account constraints before and after a payload hook", () => {
     const model = createModel("qwen3.8-max", { compat: { supportedReasoningEfforts: ["low"] } });
     const body = {};
