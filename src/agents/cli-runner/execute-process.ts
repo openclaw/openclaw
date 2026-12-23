@@ -548,13 +548,7 @@ export async function executeCliProcess(params: {
           ? {
               liveSession: {
                 requiredGeneration: requiredLiveGeneration,
-                onActivated: runParams.onCommandStart
-                  ? async () => {
-                      await runParams.onCommandStart?.();
-                      runParams.abortSignal?.throwIfAborted();
-                      signalSpawn();
-                    }
-                  : signalSpawn,
+                onActivated: signalSpawn,
                 onProcessReused: () => {
                   reusedLiveProcess = true;
                 },

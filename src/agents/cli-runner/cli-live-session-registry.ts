@@ -1,7 +1,7 @@
 import { racePromiseWithAbortSignal } from "@openclaw/retry";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { getGatewayResourceProfile } from "../../infra/gateway-resource-profile.js";
-import { readHostFreeMemoryBytes } from "../../infra/host-memory.js";
+import { readHostFreeMemoryBytes, readProcessMemory } from "../../infra/host-memory.js";
 import type {
   CliBackendLiveSessionCapability,
   CliBackendLiveSessionCloseReason,
@@ -61,12 +61,11 @@ const waiters: Array<{
 function isForegroundStart(context: PreparedCliRunContext): boolean {
   const run = context.params;
   const userRequest =
-    run.trigger === "user" &&
-    (run.currentInboundEventKind === "user_request" ||
-      run.inputProvenance?.kind === "external_user");
+    run.currentInboundEventKind === "user_request" ||
+    (run.trigger === "user" && run.inputProvenance?.kind === "external_user");
   return (
     run.lane !== AGENT_LANE_SUBAGENT &&
-    !run.sessionEntry?.swarmCollector &&
+    (userRequest || !run.sessionEntry?.swarmCollector) &&
     run.inputProvenance?.sourceTool !== "sessions_send" &&
     run.inputProvenance?.sourceTool !== "sessions_spawn" &&
     resolveModelCallUrgency(
@@ -295,6 +294,13 @@ export function createSessionLimitError(context: PreparedCliRunContext) {
   );
 }
 
+function availableCliMemoryBytes(): number {
+  const free = readHostFreeMemoryBytes();
+  return getGatewayResourceProfile()?.memoryLimitSource === "cgroup-v2"
+    ? Math.min(free, readProcessMemory().availableBytes ?? 0)
+    : free;
+}
+
 export async function ensureCliLiveSessionMemory(
   context: PreparedCliRunContext,
   signal: AbortSignal,
@@ -313,7 +319,7 @@ export async function ensureCliLiveSessionMemory(
     if (!record.handle.isIdle()) {
       continue;
     }
-    if (readHostFreeMemoryBytes() >= minFreeBytes) {
+    if (availableCliMemoryBytes() >= minFreeBytes) {
       return;
     }
     cliBackendLog.warn(
@@ -321,7 +327,7 @@ export async function ensureCliLiveSessionMemory(
     );
     await racePromiseWithAbortSignal(closeRecord(record, "idle"), signal);
   }
-  if (readHostFreeMemoryBytes() < minFreeBytes) {
+  if (availableCliMemoryBytes() < minFreeBytes) {
     throw createCapacityError(
       context,
       "Host memory is too low for another CLI live session.",
@@ -350,7 +356,7 @@ export function createCliLiveSessionCapability(params: {
   requiredGeneration?: string;
   claimResources?: () => (() => Promise<void>) | undefined;
   onProcessReused?: () => void;
-  onActivated?: () => void | Promise<void>;
+  onActivated?: () => void;
   onSlotWait?: (waiting: boolean) => void;
 }): CliBackendLiveSessionCapability {
   const ownerKey = buildCliLiveSessionKey(params.context);
@@ -565,7 +571,7 @@ export function createCliLiveSessionCapability(params: {
       }
       liveSessions.delete(ownerKey);
       liveSessions.set(ownerKey, record);
-      return params.onActivated?.();
+      params.onActivated?.();
     },
     remove: (handle) => {
       const record = liveSessions.get(ownerKey);

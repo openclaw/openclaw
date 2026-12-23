@@ -603,6 +603,7 @@ describe("runCliAgent before_agent_reply seam", () => {
       reply: { text: "dreaming claimed via cli runner" },
     });
     const onExecutionPhase = vi.fn();
+    const onCommandStart = vi.fn(async () => {});
 
     try {
       const result = await runCliAgent({
@@ -610,9 +611,12 @@ describe("runCliAgent before_agent_reply seam", () => {
         jobId: "cron-job-123",
         chatId: "native-chat-123",
         onExecutionPhase,
+        onCommandStart,
       });
 
       expect(replyMock).toHaveBeenCalledTimes(1);
+      expect(onCommandStart).toHaveBeenCalledOnce();
+      expect(onExecutionPhase).toHaveBeenCalledOnce();
       expect(onExecutionPhase).toHaveBeenCalledWith({
         phase: "before_agent_reply",
         provider: runParams.provider,

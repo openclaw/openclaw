@@ -32,10 +32,17 @@ import type { PreparedCliRunContext } from "./types.js";
 vi.mock("../tools/gateway.js", () => ({
   callGatewayTool: vi.fn(),
 }));
-const hostMemory = vi.hoisted(() => ({ freeBytes: vi.fn(() => 8 * 1024 ** 3) }));
+const hostMemory = vi.hoisted(() => ({
+  freeBytes: vi.fn(() => 8 * 1024 ** 3),
+  availableBytes: vi.fn<() => number | undefined>(() => 8 * 1024 ** 3),
+}));
 vi.mock("../../infra/host-memory.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/host-memory.js")>()),
   readHostFreeMemoryBytes: hostMemory.freeBytes,
+  readProcessMemory: () => ({
+    limitBytes: 64 * 1024 ** 3,
+    availableBytes: hostMemory.availableBytes(),
+  }),
 }));
 const LOW_MEMORY = 512 * 1024 ** 2;
 
@@ -145,6 +152,7 @@ afterEach(() => {
   }
   activeSessions.clear();
   hostMemory.freeBytes.mockReturnValue(8 * 1024 ** 3);
+  hostMemory.availableBytes.mockReset();
   closePluginTestAdmissions();
   mockCallGatewayTool.mockReset();
   vi.restoreAllMocks();
@@ -297,6 +305,57 @@ describe("plugin-owned CLI execution host boundary", () => {
     return busy;
   }
 
+  function setCapacity(gib: number, cpus: number) {
+    vi.spyOn(resourceProfile, "getGatewayResourceProfile").mockReturnValue({
+      configured: "auto",
+      profile: "standard",
+      reason: "capacity",
+      memoryLimitBytes: gib * 1024 ** 3,
+      memoryLimitSource: "cgroup-v2",
+      cpus,
+    });
+  }
+
+  it("checks container headroom before the seventeenth launch even if the host has free memory", async () => {
+    setCapacity(64, 16);
+    const { context: owner } = await createExecution();
+    await fillLiveSessions(owner);
+    const { context } = await createExecution();
+    const execute = vi.fn(async function* () {
+      yield SUCCESS_RESULT;
+    });
+    hostMemory.availableBytes.mockReturnValueOnce(LOW_MEMORY).mockReturnValueOnce(undefined);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await expect(runPlugin(context, execute, { liveSession: true })).rejects.toMatchObject({
+        code: "cli_live_session_host_memory",
+      });
+    }
+    expect(execute).not.toHaveBeenCalled();
+    await runPlugin(context, execute, { liveSession: true });
+    expect(execute).toHaveBeenCalledOnce();
+  });
+
+  it("awaits command admission before a synchronous live backend can submit input", async () => {
+    const { context } = await createExecution();
+    const { handle } = await registerOwnerSession(context, "warm");
+    const order: string[] = [];
+    const start = vi.fn(async () => {
+      await Promise.resolve();
+      order.push("started");
+    });
+    context.params.onCommandStart = start.mockRejectedValueOnce(new Error("start rejected"));
+    const submit = ({ liveSession }: CliBackendExecuteContextV2) => {
+      assert(liveSession);
+      expect(liveSession.activate(handle)).toBeUndefined();
+      order.push("submitted");
+    };
+    const options = { liveSession: true, useResume: true };
+    await expect(runTurn(context, submit, options)).rejects.toThrow("start rejected");
+    expect(order).toEqual([]);
+    await runTurn(context, submit, options);
+    expect(order).toEqual(["started", "submitted"]);
+  });
+
   it.each([
     { gib: 8, cpus: 4, total: 16 },
     { gib: 16, cpus: 16, total: 16 },
@@ -308,14 +367,7 @@ describe("plugin-owned CLI execution host boundary", () => {
     "allows $total live sessions with $gib GiB and $cpus CPUs, reserving only extra capacity for users",
     async ({ gib, cpus, total }) => {
       vi.useFakeTimers();
-      vi.spyOn(resourceProfile, "getGatewayResourceProfile").mockReturnValue({
-        configured: "auto",
-        profile: "standard",
-        reason: "capacity",
-        memoryLimitBytes: gib * 1024 ** 3,
-        memoryLimitSource: "cgroup-v2",
-        cpus,
-      });
+      setCapacity(gib, cpus);
       const { context: owner } = await createExecution();
       const [first] = await fillLiveSessions(owner, total > 16 ? total - 1 : total);
       assert(first);
@@ -324,6 +376,12 @@ describe("plugin-owned CLI execution host boundary", () => {
         const { context } = await createExecution({ runId: trigger });
         context.params.sessionId = trigger;
         context.params.trigger = trigger;
+        context.params.sessionEntry = { sessionId: trigger, updatedAt: 1, swarmCollector: true };
+        context.params.spawnedBy = "agent:main:creator";
+        context.params.currentInboundEventKind = "user_request";
+        if (trigger === "event") {
+          context.params.inputProvenance = { kind: "external_user", sourceTool: "sessions_send" };
+        }
         return runTurn(context, () => starts.push(trigger), { liveSession: true });
       };
       const internal = queue("event");
@@ -450,6 +508,11 @@ describe("plugin-owned CLI execution host boundary", () => {
     const { context: user } = await createExecution({ timeoutMs: 0 });
     user.params.trigger = "user";
     user.params.spawnedBy = "agent:main:creator";
+    user.params.sessionEntry = {
+      sessionId: user.params.sessionId,
+      updatedAt: 1,
+      swarmCollector: true,
+    };
     user.params.currentInboundEventKind = "user_request";
     const watchdog = createSessionControllerWatchdog({
       startedAtMs: Date.now(),

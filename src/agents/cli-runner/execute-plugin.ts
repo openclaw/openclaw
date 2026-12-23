@@ -325,7 +325,7 @@ export async function executePluginOwnedProcess(params: {
   liveSession?: {
     requiredGeneration?: string;
     onProcessReused?: () => void;
-    onActivated?: () => void | Promise<void>;
+    onActivated?: () => void;
   };
 }): Promise<RunExit> {
   const run = params.context.params;
@@ -515,6 +515,14 @@ export async function executePluginOwnedProcess(params: {
     const prepare = scheduledNoticePrompt(run.runId);
     if (prepare) {
       await prepare("transport");
+    }
+    if (liveSession && run.onCommandStart) {
+      const current = liveSession.current();
+      if (current && current.fingerprint !== liveSession.fingerprint) {
+        await liveSession.restart();
+      }
+      await run.onCommandStart();
+      signal.throwIfAborted();
     }
     const execution = params.execute({
       command,

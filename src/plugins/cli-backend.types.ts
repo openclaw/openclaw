@@ -157,7 +157,7 @@ export type CliBackendLiveSessionCapability = {
   current(): CliBackendLiveSessionHandle | undefined;
   restart(): Promise<void>;
   register(handle: CliBackendLiveSessionHandle): void;
-  activate(handle: CliBackendLiveSessionHandle): void | Promise<void>;
+  activate(handle: CliBackendLiveSessionHandle): void;
   remove(handle: CliBackendLiveSessionHandle): void;
 };
 
