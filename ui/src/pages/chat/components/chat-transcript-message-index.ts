@@ -164,6 +164,7 @@ export function projectTranscriptChain(
     searchActive: boolean;
     showToolCalls?: boolean;
     bubbleMode?: boolean;
+    liveCaptions?: boolean;
     messages?: readonly unknown[];
     activeRunId?: string | null;
     activeRunIds?: readonly string[];
@@ -184,6 +185,7 @@ export function projectTranscriptChain(
     options.searchActive,
     options.showToolCalls,
     options.bubbleMode,
+    options.liveCaptions,
     options.messages,
     options.activeRunId,
     JSON.stringify(options.activeRunIds),
@@ -275,7 +277,10 @@ export function projectTranscriptChain(
           : undefined;
     const activeStatusRunId =
       item.kind === "stream-run" || item.kind === "agent-run-frame" ? item.runId : undefined;
+    // Live Talk captions sit between the previous reply and the run's status, so the
+    // status keeps its own row instead of moving once the captions are saved.
     if (
+      options.liveCaptions ||
       previous?.kind !== "group" ||
       !activeStatusParts ||
       !assistantGroupCanOwnActiveRunStatus(previous) ||
