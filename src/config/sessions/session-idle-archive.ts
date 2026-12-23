@@ -45,12 +45,12 @@ export function assertIdleArchive(
     for (const key of parents) {
       seen.add(key);
       const target = expected.get(key);
-      const entry = read(key);
-      if (!entry || (!target && entry.archivedAt === undefined)) {
-        throw new Error(IDLE_ARCHIVE_BUSY);
-      }
       if (!target) {
         continue;
+      }
+      const entry = read(key);
+      if (!entry) {
+        throw new Error(IDLE_ARCHIVE_BUSY);
       }
       const marker = entry.resumeAfterRestart;
       if (
@@ -59,7 +59,8 @@ export function assertIdleArchive(
         (marker &&
           marker.scope === guard.restartScope &&
           !isCompletedRestartResumeSelection(entry, marker)) ||
-        (entry.mainRestartRecovery && entry.lifecycleRestartScope === guard.restartScope) ||
+        ((entry.mainRestartRecovery || (entry.lifecycleRunId && entry.status === undefined)) &&
+          (marker ? marker.scope : entry.lifecycleRestartScope) === guard.restartScope) ||
         queued(key, entry.sessionId)
       ) {
         throw new Error(IDLE_ARCHIVE_BUSY);
@@ -69,6 +70,9 @@ export function assertIdleArchive(
     for (const { sessionKey, entry } of children(parents)) {
       const parent = archiveParentKey(sessionKey, entry);
       if (parent && parents.includes(parent) && !seen.has(sessionKey)) {
+        if (entry.archivedAt === undefined && !expected.has(sessionKey)) {
+          throw new Error(IDLE_ARCHIVE_BUSY);
+        }
         seen.add(sessionKey);
         pending.push(sessionKey);
       }

@@ -690,7 +690,11 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                   }
                   const archivedAt = replacements[0]?.entry.archivedAt;
                   const snapshot = preservation;
-                  if (snapshot && archivedAt !== undefined) {
+                  if (
+                    snapshot &&
+                    archivedAt !== undefined &&
+                    first.initialEntry?.archivedAt === undefined
+                  ) {
                     for (const { sessionKey } of helpers) {
                       const current = workingStore[sessionKey];
                       if (!current || current.archivedAt !== undefined) {
