@@ -56,7 +56,11 @@ async function selectInstalled(
   if (!selected || !installed || (compare(selected.version, installed.version) ?? 0) <= 0) {
     return;
   }
-  const command = await resolveNodeService().readCommand(env, { requireEffective: true });
+  const service = resolveNodeService();
+  const command = await service.readCommand(env);
+  if (!command && (await service.hasInstalledDefinition?.({ env }))) {
+    throw new Error("The definition of the node service could not be read.");
+  }
   if (command && resolveStateDir(mergeGatewayServiceEnv(env, command)) === resolveStateDir(env)) {
     const { packageRootReal } = await resolveGatewayServicePackage(command);
     if (!packageRootReal) {

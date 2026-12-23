@@ -93,7 +93,7 @@ vi.mock("../../daemon/service.js", async (original) => ({
             programArguments: [
               process.execPath,
               path.join(facts.serviceRoot || facts.root, "dist/index.js"),
-              kind === "node" ? "node" : "gateway",
+              ...(kind === "node" ? ["node", "run"] : ["gateway"]),
             ],
             ...(facts.serviceStateDir
               ? { environment: { OPENCLAW_STATE_DIR: facts.serviceStateDir } }
@@ -914,7 +914,14 @@ type NodeSelectionCase = {
   profile?: string;
   loop?: boolean;
   lock?: () => string;
-  service?: "same" | "linked" | "separate" | "other state" | "missing package" | "unreadable";
+  service?:
+    | "same"
+    | "linked"
+    | "separate"
+    | "other state"
+    | "missing package"
+    | "unreadable"
+    | "failed inspection";
   kept: boolean;
   message?: RegExp;
 };
@@ -1058,6 +1065,12 @@ it.each<NodeSelectionCase>([
     name: "an update beside an unreadable node service",
     service: "unreadable",
     kept: true,
+    message: /^Warning: .*definition of the node service could not be read/u,
+  },
+  {
+    name: "an update beside a node service whose inspection fails",
+    service: "failed inspection",
+    kept: true,
     message: /^Warning: .*service inspection unavailable/u,
   },
   {
@@ -1130,7 +1143,7 @@ it.each<NodeSelectionCase>([
   if (entry.lock) {
     await fs.writeFile(lock, entry.lock());
   }
-  facts.nodeCommand = Boolean(entry.service);
+  facts.nodeCommand = Boolean(entry.service) && entry.service !== "unreadable";
   if (entry.service === "linked") {
     facts.serviceRoot = `${facts.root}-link`;
     await fs.symlink(facts.root, facts.serviceRoot, "junction");
@@ -1144,7 +1157,8 @@ it.each<NodeSelectionCase>([
     facts.serviceStateDir = path.join(path.dirname(resolvePrefix()), "other-state");
   }
   const finish = async () => {
-    facts.unreadable = entry.service === "unreadable";
+    facts.unreadable = entry.service === "failed inspection";
+    facts.node = Boolean(entry.service);
     if (entry.active === "pending") {
       await unstartedTrial({ target: path.relative(resolvePrefix(), releaseRoot) });
       return;
