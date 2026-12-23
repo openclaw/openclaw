@@ -196,6 +196,25 @@ function sameTranscriptRewrite(previous: TranscriptRewrite, current: TranscriptR
   );
 }
 
+export function sameUsageCostSqliteRewrite(
+  checkpoint: { kind: string; generation?: string | null; rewriteUpdatedAtMs?: number } | undefined,
+  file: { kind: string; generation?: string | null; rewriteUpdatedAtMs?: number },
+): boolean {
+  if (!checkpoint || checkpoint.kind !== "sqlite" || file.kind !== "sqlite") {
+    return true;
+  }
+  return sameTranscriptRewrite(
+    {
+      generation: checkpoint.generation ?? null,
+      rewriteUpdatedAtMs: checkpoint.rewriteUpdatedAtMs,
+    },
+    {
+      generation: file.generation ?? null,
+      rewriteUpdatedAtMs: file.rewriteUpdatedAtMs,
+    },
+  );
+}
+
 export function createUsageCostCollectionAccess(params: {
   input: UsageCostWorkerInput;
   target: (agentId: string, storePath: string) => UsageCostWorkerDatabase;

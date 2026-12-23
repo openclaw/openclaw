@@ -779,16 +779,14 @@ it("replays a rewrite at an unchanged maxSeq and computes exact counts when stat
     generation: "gen-2",
     rewriteUpdatedAtMs: 2_000,
   };
-  const { isUsageCostRollupFresh } = await import("./session-cost-usage-rollup-codec.js");
-  expect(isUsageCostRollupFresh({ checkpoint: baseline.checkpoint, file: rewrittenFile })).toBe(
-    false,
-  );
-  // Compact deferred metadata omits raw generation (verified separately via hash).
-  const { generation: _omitted, ...compactCheckpoint } = baseline.checkpoint;
+  const { sameUsageCostSqliteRewrite } =
+    await import("./session-cost-usage-refresh-inputs.worker.js");
+  expect(sameUsageCostSqliteRewrite(baseline.checkpoint, rewrittenFile)).toBe(false);
   expect(
-    isUsageCostRollupFresh({
-      checkpoint: compactCheckpoint,
-      file: { ...rewrittenFile, generation: "gen-1", rewriteUpdatedAtMs: undefined },
+    sameUsageCostSqliteRewrite(baseline.checkpoint, {
+      ...rewrittenFile,
+      generation: "gen-1",
+      rewriteUpdatedAtMs: baseline.checkpoint.rewriteUpdatedAtMs,
     }),
   ).toBe(true);
   const replayed = await scanUsageCostRollupInWorker({

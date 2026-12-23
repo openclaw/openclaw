@@ -64,6 +64,7 @@ import {
 import {
   createUsageCostCollectionAccess,
   matchesUsageCostSqliteMutation,
+  sameUsageCostSqliteRewrite,
   usageRefreshInputs,
 } from "./session-cost-usage-refresh-inputs.worker.js";
 import {
@@ -909,6 +910,10 @@ export async function executeUsageCostWorker(
         ((invalid?.valueJson === row.valueJson && invalid.updatedAt === row.updatedAt) ||
           (row.bodyBytes !== undefined && envelope?.body.storedBytes !== row.bodyBytes)));
     const checkpoint = sqliteFacts?.checkpoint ?? envelope?.checkpoint;
+    const isFreshRollup = (
+      cp: Parameters<typeof isUsageCostRollupFresh>[0]["checkpoint"],
+    ): boolean =>
+      isUsageCostRollupFresh({ checkpoint: cp, file }) && sameUsageCostSqliteRewrite(cp, file);
     const outdated =
       sqliteCheckpoints !== undefined
         ? recount ||
@@ -916,12 +921,12 @@ export async function executeUsageCostWorker(
           !sqliteFacts ||
           (!isCarriedArchiveCurrent(checkpoint, file) &&
             ((operation.sessionFiles !== undefined && !sqliteFacts.includesTimedUsage) ||
-              !isUsageCostRollupFresh({ checkpoint, file })))
+              !isFreshRollup(checkpoint)))
         : rebuild ||
           (!isCarriedArchiveCurrent(checkpoint, file) &&
             (!envelope?.projection ||
               (operation.sessionFiles !== undefined && !envelope.includesTimedUsage) ||
-              !isUsageCostRollupFresh({ checkpoint, file })));
+              !isFreshRollup(checkpoint)));
     const backfill = !outdated && row && quarterGaps.has(filePath);
     if ((!outdated || old) && !backfill && !recount) {
       continue;
@@ -1081,9 +1086,7 @@ export async function executeUsageCostWorker(
     let entry: UsageCostRollupEntry;
     try {
       entry =
-        previous &&
-        !envelope?.projection &&
-        isUsageCostRollupFresh({ checkpoint: previous.checkpoint, file })
+        previous && !envelope?.projection && isFreshRollup(previous.checkpoint)
           ? { ...previous, version: USAGE_COST_ROLLUP_VERSION }
           : await scan(previous);
       const extended = [...(rowLatencyCounts ?? [])].flatMap(([key, count]) =>
