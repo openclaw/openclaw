@@ -686,11 +686,14 @@ export class SessionManager extends SessionManagerBranching {
     }
     const ids = new Set(context.unsettledToolResultIds);
     // SAFETY: The accessor returns transcript entries from the same snapshot as the receipt IDs.
-    return (context.events as FileEntry[]).map((entry) =>
-      entry.type === "message" && entry.message.role === "toolResult" && ids.has(entry.id)
-        ? { ...entry, message: { ...entry.message, openclawUnsettledToolResult: true } }
-        : entry,
-    );
+    const entries = context.events.slice() as FileEntry[];
+    for (const [index, entry] of entries.entries()) {
+      if (entry.type === "message" && entry.message.role === "toolResult" && ids.has(entry.id)) {
+        const message = { ...entry.message, openclawUnsettledToolResult: true };
+        entries[index] = { ...entry, message };
+      }
+    }
+    return entries;
   }
 
   static async openModelContextAsync(
