@@ -171,9 +171,10 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "src/shared/html-escape.ts":
     case "src/utils/message-channel-constants.ts":
     case "src/utils/string-readers.ts":
-    // Shared path helpers must stay neutral or settings pull in the chat bundle.
+    // Shared text helpers must stay neutral or settings pull in the chat bundle.
     case "ui/src/components/file-kind.ts":
     case "ui/src/lib/shortest-suffix-labels.ts":
+    case "ui/src/lib/text-direction.ts":
     case "ui/src/lib/reactive/application-native.ts":
     case "ui/src/lib/chat/follow-up-mode.ts":
     case "ui/src/lib/sessions/session-archive-reason.ts":
@@ -441,6 +442,7 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/pages/cron/view.tsx":
     case "src/cron/run-link.ts":
       return "cron-page";
+    case "packages/plugin-package-contract/src/capabilities.ts":
     case "packages/gateway-protocol/src/clawhub-trust-error-details.ts":
     case "packages/gateway-protocol/src/capability-consent-error-details.ts":
     case "packages/gateway-protocol/src/install-policy-warning-error-details.ts":

@@ -101,9 +101,11 @@ export function adaptCodexTestClientFactory(
     );
 }
 
-export function createCodexTestOAuthProfile(accountId: string) {
+export function createCodexTestOAuthProfile(accountId: string, userId?: string) {
   const payload = Buffer.from(
-    JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: accountId } }),
+    JSON.stringify({
+      "https://api.openai.com/auth": { chatgpt_account_id: accountId, chatgpt_user_id: userId },
+    }),
   ).toString("base64url");
   return {
     type: "oauth" as const,

@@ -81,6 +81,33 @@ it("keeps only explicitly allowed hosted tools alongside visible client function
   expect(() => assertSurface(payload, visible, hostedTypes)).not.toThrow();
 });
 
+it("requires the admitted Anthropic search type and its server tool name", () => {
+  const type = "web_search_20250305";
+  const search = { type, name: "web_search", max_uses: 2 };
+  const tools = [
+    fn("exec"),
+    fn("wait"),
+    search,
+    hosted(type),
+    { type, name: "exec" },
+    { ...search, input_schema: { type: "object" } },
+    { ...search, function: named("exec") },
+    { ...search, function_declarations: [named("exec")] },
+    { ...search, type: "web_search_other" },
+    { name: "web_search", input_schema: { type: "object" } },
+  ];
+
+  for (const filter of [filterTools, enforceSurface]) {
+    for (const admitted of [false, true]) {
+      const allowed = admitted ? new Set([type]) : hostedTypes;
+      const payload = payloadWith(...tools);
+      filter(payload, visible, allowed);
+      expect(payload.tools).toEqual([fn("exec"), fn("wait"), ...(admitted ? [search] : [])]);
+      expect(() => assertSurface(payload, visible, allowed)).not.toThrow();
+    }
+  }
+});
+
 it.each(["functionDeclarations", "function_declarations"] as const)(
   "rejects and removes grouped %s from final-egress tools",
   (field) => {

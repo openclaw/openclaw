@@ -173,7 +173,12 @@ export function createMarkdownParser(
         const pattern = self.re.get_http_validator();
         const quote = text.indexOf('"', pos);
         pattern.lastIndex = pos;
-        return pattern.exec(quote < 0 ? text : text.slice(0, quote))?.[0].length ?? 0;
+        const match = pattern.exec(quote < 0 ? text : text.slice(0, quote))?.[0] ?? "";
+        const github =
+          /^\/\/(?:www\.)?github\.com(?::\d+)?\/[\w-]+(?:\/[\w.-]+(?:\/(?:(?:issues|pull)\/\d+|commit\/[\da-f]+)\/?)?)?(?=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\u30FC\uFF01-\uFF60])/iu.exec(
+            match,
+          );
+        return github?.[0].length ?? match.length;
       },
     });
   }

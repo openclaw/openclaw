@@ -46,6 +46,17 @@ export async function resolveLightboxOriginalUrl(
   return { url: blobUrl, blobUrl };
 }
 
+export function lightboxImageDownloadKind(type: string) {
+  const mimeType = mimeTypeEssence(type);
+  if (mimeType === "image/svg+xml") {
+    return "svg";
+  }
+  if (mimeType === "image/heic" || mimeType === "image/heif") {
+    return "attachment";
+  }
+  return BROWSER_IMAGE_MIME_TYPES.has(mimeType) ? "image" : null;
+}
+
 export async function downloadLightboxImage(
   source: string,
   title: string,
@@ -59,14 +70,13 @@ export async function downloadLightboxImage(
         }
         return response.blob();
       });
-  const mimeType = mimeTypeEssence(blob.type);
-  if (mimeType === "image/svg+xml") {
+  const kind = lightboxImageDownloadKind(blob.type);
+  if (kind === "svg") {
     downloadBlobFile(title, new Blob([blob], { type: "application/octet-stream" }), 30_000);
     return;
   }
-  const heifOriginal = mimeType === "image/heic" || mimeType === "image/heif";
-  if (!heifOriginal && !BROWSER_IMAGE_MIME_TYPES.has(mimeType)) {
+  if (!kind) {
     throw new Error("Unsupported image download");
   }
-  downloadImageBlob(blob, title, { attachmentOnly: heifOriginal });
+  downloadImageBlob(blob, title, { attachmentOnly: kind === "attachment" });
 }

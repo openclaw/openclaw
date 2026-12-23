@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import {
   bytesToBase64url,
   canonicalize,
@@ -9,7 +9,9 @@ import {
   utf8,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import type { ClientTrust } from "./client-trust.js";
-import { createMembershipApprovals } from "./membership-approval.js";
+import { createMembershipApprovals, MembershipApprovalExpired } from "./membership-approval.js";
+
+afterEach(() => vi.useRealTimers());
 
 it("requires both enrolled signatures for the exact current action, consumes once and rechecks at write admission", async () => {
   const { signer } = await createBrowserDevice(nativeMlDsa87);
@@ -67,8 +69,13 @@ it("requires both enrolled signatures for the exact current action, consumes onc
   const consume = (auth: unknown) => approvals.consume(actor, method, params, auth);
   const signed = await sign();
   trust = { ...trust, activity: { [peerKey]: 3600 } };
-  const guard = await consume(signed);
+  const { assertCurrent: guard, expiresAtMs } = await consume(signed);
   guard();
+  vi.useFakeTimers({ toFake: ["Date"], now: expiresAtMs - 1 });
+  guard();
+  vi.setSystemTime(expiresAtMs);
+  expect(guard).toThrow(MembershipApprovalExpired);
+  vi.useRealTimers();
   await expect(consume(signed)).rejects.toThrow();
   await expect(
     approvals.consume(actor, method, { ...params, accountId: "carol" }, await sign()),
