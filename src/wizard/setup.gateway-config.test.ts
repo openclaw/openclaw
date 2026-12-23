@@ -140,6 +140,12 @@ describe("configureGatewayForSetup", () => {
   });
 
   it.each([
+    {
+      container: true,
+      runtimeBind: undefined,
+      allowedOrigins: undefined,
+      label: "Loopback (127.0.0.1)",
+    },
     { container: true, runtimeBind: "lan", allowedOrigins: undefined, label: "LAN (0.0.0.0)" },
     { container: true, runtimeBind: "lan", allowedOrigins: [], label: "LAN (0.0.0.0)" },
     {
@@ -165,26 +171,34 @@ describe("configureGatewayForSetup", () => {
     "summarizes the runtime bind without changing config: %j",
     async ({ container, runtimeBind, storedBind, allowedOrigins, label }) => {
       mocks.isContainerEnvironment.mockReturnValue(container);
-      await withEnvAsync({ OPENCLAW_GATEWAY_BIND: runtimeBind }, async () => {
-        const bind = storedBind ?? ("loopback" as const);
-        const baseConfig = {
-          gateway: {
-            bind,
-            ...(allowedOrigins === undefined ? {} : { controlUi: { allowedOrigins } }),
-          },
-        };
-        const defaults = resolveQuickstartGatewayDefaults(baseConfig);
-        expect(formatQuickstartGatewaySummary(defaults, false)).toContain(`Gateway bind: ${label}`);
-        const result = await configure({
-          flow: "quickstart",
-          baseConfig,
-          nextConfig: baseConfig,
-          quickstartGateway: defaults,
-        });
-        expect(result.settings.bind).toBe(bind);
-        expect(result.nextConfig.gateway?.bind).toBe(bind);
-        expect(result.nextConfig.gateway?.controlUi?.allowedOrigins).toEqual(allowedOrigins);
-      });
+      await withEnvAsync(
+        {
+          OPENCLAW_GATEWAY_BIND: "lan",
+          OPENCLAW_DOCKER_SETUP_GATEWAY_BIND: runtimeBind,
+        },
+        async () => {
+          const bind = storedBind ?? ("loopback" as const);
+          const baseConfig = {
+            gateway: {
+              bind,
+              ...(allowedOrigins === undefined ? {} : { controlUi: { allowedOrigins } }),
+            },
+          };
+          const defaults = resolveQuickstartGatewayDefaults(baseConfig);
+          expect(formatQuickstartGatewaySummary(defaults, false)).toContain(
+            `Gateway bind: ${label}`,
+          );
+          const result = await configure({
+            flow: "quickstart",
+            baseConfig,
+            nextConfig: baseConfig,
+            quickstartGateway: defaults,
+          });
+          expect(result.settings.bind).toBe(bind);
+          expect(result.nextConfig.gateway?.bind).toBe(bind);
+          expect(result.nextConfig.gateway?.controlUi?.allowedOrigins).toEqual(allowedOrigins);
+        },
+      );
     },
   );
 

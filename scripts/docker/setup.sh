@@ -160,19 +160,18 @@ run_prestart_gateway() {
 }
 
 run_prestart_cli() {
-
-
-
-
-
-
-  run_prestart_gateway \
-    -e HOME=/home/node \
-    -e OPENCLAW_HOME=/home/node \
-    -e OPENCLAW_STATE_DIR=/home/node/.openclaw \
-    -e OPENCLAW_CONFIG_PATH=/home/node/.openclaw/openclaw.json \
-    -e OPENCLAW_CONFIG_DIR=/home/node/.openclaw \
-    -e OPENCLAW_WORKSPACE_DIR=/home/node/.openclaw/workspace \
+  local -a prestart_env=(
+    -e HOME=/home/node
+    -e OPENCLAW_HOME=/home/node
+    -e OPENCLAW_STATE_DIR=/home/node/.openclaw
+    -e OPENCLAW_CONFIG_PATH=/home/node/.openclaw/openclaw.json
+    -e OPENCLAW_CONFIG_DIR=/home/node/.openclaw
+    -e OPENCLAW_WORKSPACE_DIR=/home/node/.openclaw/workspace
+  )
+  if [[ "${1:-}" == "onboard" ]]; then
+    prestart_env+=(-e "OPENCLAW_DOCKER_SETUP_GATEWAY_BIND=$OPENCLAW_GATEWAY_BIND")
+  fi
+  run_prestart_gateway "${prestart_env[@]}" \
     --entrypoint node openclaw-gateway \
     dist/index.js "$@"
 }
