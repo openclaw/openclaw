@@ -1,9 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { listAgentIds } from "../agents/agent-scope-config.js";
-import {
-  readStoredRecoveryKeys,
-  recoveryKeyIndex,
-} from "../config/sessions/legacy-main-recovery-keys.js";
 import { resolveAgentMainSessionKey } from "../config/sessions/main-session.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
@@ -18,7 +14,6 @@ import {
   resolveStoredSessionKeyForAgentStore,
 } from "../gateway/session-store-key.js";
 import {
-  resolveTargetSqliteOptions,
   resolveTargetSqlitePath,
   type ExistingAgentDatabaseTarget,
 } from "../infra/session-sqlite-migration-readers.js";
@@ -30,7 +25,6 @@ import {
   parseAgentSessionKey,
 } from "../routing/session-key.js";
 import { matrixDmThreadEventId } from "../sessions/session-key-utils.js";
-import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import { createOpenClawAgentDatabasePathMatcher } from "../state/openclaw-agent-db.paths.js";
 
 export type CanonicalSessionCandidate = {
@@ -142,9 +136,6 @@ function collectCanonicalSessionCandidateFacts(
   const canonicalKeysByStoredKey = new Map<string, Set<string>>();
   for (const item of inventory) {
     item.canonicalKey = resolveCanonicalKey(item);
-  }
-  separateSharedRecoveryKeys(params, stores, inventory);
-  for (const item of inventory) {
     const ownerAgentId = parseAgentSessionKey(item.storedKey)?.agentId ?? item.target.agentId;
     for (const key of [item.sessionKey, item.storedKey]) {
       for (const sqlitePath of [item.target.sqlitePath, "*"]) {
@@ -201,107 +192,6 @@ function collectCanonicalSessionCandidateFacts(
       );
     },
   );
-}
-
-function separateSharedRecoveryKeys(
-  params: { cfg: OpenClawConfig; env: NodeJS.ProcessEnv },
-  stores: readonly ExistingAgentDatabaseTarget[],
-  inventory: ReadonlyArray<{
-    canonicalKey: string;
-    sessionKey: string;
-    target: ExistingAgentDatabaseTarget;
-  }>,
-) {
-  const claimsByKey = groupRecords(
-    inventory.flatMap((item) => {
-      const agentId = parseAgentSessionKey(item.canonicalKey)?.agentId;
-      const index = agentId ? recoveryKeyIndex(item.canonicalKey, agentId) : undefined;
-      return agentId && index !== undefined ? [{ agentId, index, item }] : [];
-    }),
-    ({ item }) => item.canonicalKey,
-  );
-  const isSameDatabasePath = createOpenClawAgentDatabasePathMatcher();
-  const storedByAgent = new Map<string, ReturnType<typeof readRecoveryKeysFromStores>>();
-  for (const [canonicalKey, claims] of claimsByKey) {
-    const { agentId, index } = claims[0]!;
-    const destination = resolveCanonicalSessionDestination({
-      canonicalKey,
-      cfg: params.cfg,
-      env: params.env,
-    });
-    const stored =
-      storedByAgent.get(agentId) ??
-      readRecoveryKeysFromStores(
-        params,
-        stores.some((store) => isSameDatabasePath(store.sqlitePath, destination.sqlitePath))
-          ? stores
-          : [...stores, destination],
-        agentId,
-      );
-    storedByAgent.set(agentId, stored);
-    const held = stored.filter(
-      (row) => row.index === index && isSameDatabasePath(row.sqlitePath, destination.sqlitePath),
-    );
-    const holderPath = held.length
-      ? destination.sqlitePath
-      : claims.map(({ item }) => item.target.sqlitePath).toSorted()[0]!;
-    const sessionIdOf = (item: (typeof claims)[number]["item"]) =>
-      stored.find(
-        (row) =>
-          row.stored === "node" &&
-          row.key === item.sessionKey &&
-          isSameDatabasePath(row.sqlitePath, item.target.sqlitePath),
-      )?.sessionId;
-    const holderNodes = held.filter((row) => row.stored === "node");
-    const holderIds = new Set(
-      held.length
-        ? (holderNodes.length ? holderNodes : held).map((row) => row.sessionId)
-        : claims
-            .filter(({ item }) => isSameDatabasePath(item.target.sqlitePath, holderPath))
-            .map(({ item }) => sessionIdOf(item)),
-    );
-    const moved = new Map<string | undefined, string>();
-    for (const { item } of claims) {
-      const sessionId = sessionIdOf(item);
-      if (isSameDatabasePath(item.target.sqlitePath, holderPath) || holderIds.has(sessionId)) {
-        continue;
-      }
-      let target = moved.get(sessionId);
-      if (!target) {
-        const reserved = new Set(stored.map((row) => row.index));
-        let next = 1;
-        while (reserved.has(next)) {
-          next += 1;
-        }
-        target = `agent:${agentId}:legacy-main-conflict-${next}`;
-        moved.set(sessionId, target);
-        stored.push({
-          index: next,
-          key: target,
-          sessionId: sessionId ?? "",
-          sqlitePath: destination.sqlitePath,
-          stored: "node",
-        });
-      }
-      item.canonicalKey = target;
-    }
-  }
-}
-
-function readRecoveryKeysFromStores(
-  params: { env: NodeJS.ProcessEnv },
-  stores: readonly ExistingAgentDatabaseTarget[],
-  agentId: string,
-) {
-  return stores.flatMap((target) => {
-    const result = withOpenClawAgentDatabaseReadOnly(
-      (database) => readStoredRecoveryKeys(database, agentId),
-      resolveTargetSqliteOptions(target, params.env),
-    );
-    return result.found
-      ? result.value.map((row) => Object.assign(row, { sqlitePath: target.sqlitePath }))
-      : [];
-  });
 }
 
 export function resolveCanonicalSessionDestination(params: {

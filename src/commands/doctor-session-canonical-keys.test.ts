@@ -145,6 +145,55 @@ describe("doctor canonical session-key repair", () => {
     });
   });
 
+  it.each(["scribe", "former"])(
+    "keeps two spellings of one recovery key in the %s database distinct",
+    async (directory) => {
+      await withFormerStores(async ({ claim, repair }) => {
+        const full = claim(directory, 1);
+        const bare = { ...full, key: "legacy-main-conflict-1" };
+        seedClaim({ ...full, entry: { sessionId: "full", updatedAt: 100 } });
+        seedClaim({ ...bare, entry: { sessionId: "bare", updatedAt: 300 } });
+        const expected = [readClaim(full), readClaim(bare)];
+
+        await repair();
+
+        expect([1, 2].map((index) => readClaim(claim("scribe", index)))).toEqual(expected);
+        await expect(repair()).resolves.toMatchObject({ foundGroups: 0 });
+      });
+    },
+  );
+
+  it("keeps a child linked to its recovery parent after the parent is renamed", async () => {
+    await withFormerStores(async ({ claim, repair }) => {
+      seedClaim({ ...claim("scribe", 1), entry: { sessionId: "current", updatedAt: 100 } });
+      seedClaim({ ...claim("former", 1), entry: { sessionId: "parent", updatedAt: 200 } });
+      const child = { ...claim("former", 1), key: "agent:scribe:zz-child" };
+      seedClaim({
+        ...child,
+        entry: {
+          sessionId: "child",
+          updatedAt: 300,
+          parentSessionKey: recoveryKey(1),
+          spawnedBy: recoveryKey(1),
+          forkSource: { sessionKey: recoveryKey(1), sessionId: "parent", entryId: "event-1" },
+        },
+      });
+      const events = readClaim(child)?.events;
+
+      await repair();
+
+      expect(readClaim({ ...child, databasePath: claim("scribe", 1).databasePath })).toMatchObject({
+        entry: {
+          parentSessionKey: recoveryKey(2),
+          spawnedBy: recoveryKey(2),
+          forkSource: { sessionKey: recoveryKey(2) },
+        },
+        events,
+      });
+      expect(readClaim(claim("scribe", 2))?.entry.sessionId).toBe("parent");
+    });
+  });
+
   it("merges one recovery session copied into both stores", async () => {
     await withFormerStores(async ({ claim, repair }) => {
       const entry = { sessionId: "copied", updatedAt: 100 };

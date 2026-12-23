@@ -174,6 +174,38 @@ describe("legacy main session migration", () => {
     },
   );
 
+  it("reserves recovery keys without loading unrelated history inside a write", async () => {
+    const fixture = createFixture({ agents: { entries: { scribe: {} } } });
+    const source = claim("scribe", databasePath(fixture.stateDir, "former"), "agent:main:chat");
+    const destination = claim("scribe", databasePath(fixture.stateDir, "scribe"));
+    seedClaim({ ...destination, entry: { sessionId: "current", updatedAt: 300 } });
+    seedClaim({
+      ...claim("scribe", destination.databasePath, "agent:scribe:unrelated"),
+      entry: { sessionId: "unrelated", updatedAt: 200 },
+    });
+    seedClaim({ ...source, entry: { sessionId: "historical", updatedAt: 100 } });
+    const reads: Array<{ inTransaction: boolean; keys: unknown[] }> = [];
+    const execute = sqlite.executeSqliteQuerySync;
+    vi.spyOn(sqlite, "executeSqliteQuerySync").mockImplementation((db, query) => {
+      const result = execute(db, query);
+      const { sql } = query.compile();
+      if (
+        sql.includes("session_transcript_archives") ||
+        sql.includes('"current_session_id" as "session_id"')
+      ) {
+        const rows = result.rows as Array<{ session_key?: unknown }>;
+        reads.push({ inTransaction: db.isTransaction, keys: rows.map((row) => row.session_key) });
+      }
+      return result;
+    });
+
+    await expect(migrate(fixture, "doctor-fix")).resolves.toMatchObject({ complete: true });
+
+    expect(reads.length).toBeGreaterThan(0);
+    expect(reads.filter((read) => read.inTransaction)).toEqual([]);
+    expect(reads.flatMap((read) => read.keys)).not.toContain("agent:scribe:unrelated");
+  });
+
   it("migrates an in-place alias atomically to the owner key", async () => {
     const storePath = path.join(tempDirs.make("in-place-migration-"), "sessions.sqlite");
     const fixture = storeFixture(storePath);

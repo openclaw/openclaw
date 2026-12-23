@@ -16,6 +16,7 @@ import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.
 import { resolveStateDir } from "../paths.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 import { createFormerDirectoryOwnerResolver } from "./former-directory-owner.js";
+import { createRecoveryKeyAllocator } from "./legacy-main-recovery-keys.js";
 import {
   inspectSessionStorePath,
   resolveMissingPhysicalPath,
@@ -584,6 +585,12 @@ async function migrateLegacyMainSessionKeysInternal(
           path.join(resolveSessionArtifactDirectory(destinationResolved.path), "cold"),
         );
 
+  const allocateRecoveryKey = createRecoveryKeyAllocator({
+    env,
+    ownerAgentId,
+    stores: [destination, ...resolved.stores],
+  });
+
   for (const [canonicalKey, aliases] of groupRecords(allLegacy, (claim) => claim.canonicalKey)) {
     const canonicalClaims = allCanonical.filter((claim) => claim.key === canonicalKey);
     if (
@@ -616,8 +623,7 @@ async function migrateLegacyMainSessionKeysInternal(
             ? { destinationCanonical }
             : {}),
           env,
-          ownerAgentId,
-          stores: [destination, ...resolved.stores],
+          allocateRecoveryKey,
         });
         outcome.quarantinedKeys = repaired.quarantinedKeys;
         if (repaired.resolved) {

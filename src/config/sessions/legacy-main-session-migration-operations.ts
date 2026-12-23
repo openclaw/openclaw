@@ -15,7 +15,6 @@ import {
   type OpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
 import { isSameOpenClawAgentDatabasePath } from "../../state/openclaw-agent-db.paths.js";
-import { readStoredRecoveryKeys } from "./legacy-main-recovery-keys.js";
 import {
   claimFullyCopied,
   claimUnchanged,
@@ -33,7 +32,10 @@ import {
   runSqliteSessionDeletionTransaction,
   withSqliteSessionDeletions,
 } from "./session-accessor.sqlite-deletion.js";
-import { deleteLegacySessionEntryRows } from "./session-accessor.sqlite-entry-store.js";
+import {
+  deleteLegacySessionEntryRows,
+  readExactSessionEntryRow,
+} from "./session-accessor.sqlite-entry-store.js";
 import { deleteSessionEntryLifecycle } from "./session-accessor.sqlite-lifecycle.js";
 import { runExclusiveSqliteSessionWrite } from "./session-accessor.sqlite-scope.js";
 import {
@@ -65,11 +67,11 @@ export function warningForDivergence(
   return `session: ${kind} for ${canonicalKey}; preserved claims ${claimsText}. Run openclaw doctor --fix to quarantine the losing claims.`;
 }
 
-function mutateLegacySessionClaims<T>(
+export function mutateLegacySessionClaims<T>(
   params: {
     store: PhysicalStore;
     env: NodeJS.ProcessEnv;
-    claims: readonly SessionClaim[];
+    claims: ReadonlyArray<Pick<SessionClaim, "key" | "entry">>;
     operationLabel:
       | "session-migration.legacy-main-in-place"
       | "session-migration.legacy-main-quarantine";
@@ -269,9 +271,9 @@ function quarantineClaim(params: {
   beforePersistentApply?: () => void;
   claim: SessionClaim;
   env: NodeJS.ProcessEnv;
-  ownerAgentId: string;
-  stores: readonly PhysicalStore[];
+  quarantineKey: string;
 }): Promise<string | undefined> {
+  const { quarantineKey } = params;
   return mutateLegacySessionClaims(
     {
       beforePersistentApply: params.beforePersistentApply,
@@ -290,28 +292,9 @@ function quarantineClaim(params: {
       if (!fresh || !claimUnchanged(fresh, params.claim)) {
         return undefined;
       }
-      const reserved = new Set(
-        readStoredRecoveryKeys(database, params.ownerAgentId).map(({ index }) => index),
-      );
-      for (const store of params.stores) {
-        if (samePhysicalStore(store, params.claim.store)) {
-          continue;
-        }
-        const result = withOpenClawAgentDatabaseReadOnly(
-          (other) => readStoredRecoveryKeys(other, params.ownerAgentId),
-          { agentId: store.databaseAgentId, env: params.env, path: store.path },
-        );
-        if (result.found) {
-          for (const { index } of result.value) {
-            reserved.add(index);
-          }
-        }
+      if (readExactSessionEntryRow(database, quarantineKey)) {
+        return undefined;
       }
-      let index = 1;
-      while (reserved.has(index)) {
-        index += 1;
-      }
-      const quarantineKey = `agent:${params.ownerAgentId}:legacy-main-conflict-${index}`;
       writeSessionClaimForRepair(database, quarantineKey, params.claim.entry);
       deleteLegacySessionEntryRows(database, [params.claim.key], quarantineKey, {
         rehomeMembers: true,
@@ -439,8 +422,7 @@ export async function repairDivergentClaims(params: {
   destination: PhysicalStore;
   destinationCanonical?: SessionClaim;
   env: NodeJS.ProcessEnv;
-  ownerAgentId: string;
-  stores: readonly PhysicalStore[];
+  allocateRecoveryKey: () => string;
 }): Promise<{ quarantinedKeys: string[]; resolved: boolean }> {
   const winner = params.destinationCanonical ?? freshestClaim(params.claims);
   if (!params.destinationCanonical) {
@@ -496,8 +478,7 @@ export async function repairDivergentClaims(params: {
       beforePersistentApply: params.beforePersistentApply,
       claim,
       env: params.env,
-      ownerAgentId: params.ownerAgentId,
-      stores: params.stores,
+      quarantineKey: params.allocateRecoveryKey(),
     });
     if (!quarantineKey) {
       return { quarantinedKeys, resolved: false };
