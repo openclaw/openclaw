@@ -266,10 +266,17 @@ function assistantTurnHasReplayToolCall(
 function stripTrailingAssistantPrefillTurns(
   messages: AgentMessage[],
   model: Parameters<StreamFn>[0],
-  options: Parameters<StreamFn>[2],
+  options: Parameters<typeof restorePausedSearchReplay>[2],
+  forwardedAuthProfileId?: string,
 ): AgentMessage[] {
   const tail = messages.at(-1);
-  if (tail?.role === "assistant" && restorePausedSearchReplay(tail, model, options)) {
+  if (
+    tail?.role === "assistant" &&
+    restorePausedSearchReplay(tail, model, {
+      sessionId: options?.sessionId,
+      authProfileId: options?.authProfileId || forwardedAuthProfileId,
+    })
+  ) {
     return messages;
   }
   let end = messages.length;
@@ -330,6 +337,7 @@ export function wrapStreamFnSanitizeMalformedToolCalls(
     "validateGeminiTurns" | "validateAnthropicTurns" | "preserveSignatures" | "dropThinkingBlocks"
   >,
   provider?: string | null,
+  forwardedAuthProfileId?: string,
 ): StreamFn {
   return (model, context, options) => {
     const messages = context.messages;
@@ -364,7 +372,12 @@ export function wrapStreamFnSanitizeMalformedToolCalls(
     }
     if (transcriptPolicy?.validateAnthropicTurns || transcriptPolicy?.validateGeminiTurns) {
       const beforeStrip = nextMessages;
-      nextMessages = stripTrailingAssistantPrefillTurns(nextMessages, model, options);
+      nextMessages = stripTrailingAssistantPrefillTurns(
+        nextMessages,
+        model,
+        options,
+        forwardedAuthProfileId,
+      );
       strippedTrailingAssistantPrefill ||= nextMessages !== beforeStrip;
     }
     if (

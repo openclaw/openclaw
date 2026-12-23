@@ -1,3 +1,4 @@
+import { configureAiTransportHost, createLlmRuntime, getAiTransportHost } from "@openclaw/ai";
 import { Agent } from "openclaw/plugin-sdk/agent-core";
 import { expect, it, vi } from "vitest";
 import { createAnthropicMessagesTransportStreamFn } from "../../../../packages/ai/src/transports/anthropic-transport-stream.js";
@@ -9,6 +10,7 @@ import {
   createSseResponse,
   makeAnthropicTransportModel,
 } from "../../../../packages/ai/src/transports/anthropic-transport-stream.test-support.js";
+import { resolveEmbeddedAgentStream } from "../stream-resolution.js";
 import { wrapStreamFnSanitizeMalformedToolCalls } from "./attempt-tool-call-replay-sanitization.js";
 
 const fixture = createAnthropicTransportTestHostFixture();
@@ -45,8 +47,19 @@ it.each([
       );
     }
     const dispatch = vi.fn(createAnthropicMessagesTransportStreamFn());
+    const forwardedProfile = "fixture-forwarded-profile";
+    const testHost = getAiTransportHost();
+    const selected = resolveEmbeddedAgentStream({
+      model,
+      llmRuntime: createLlmRuntime(),
+      currentStreamFn: undefined,
+      providerStreamFn: dispatch,
+      sessionId: "search-session",
+      authProfileId: forwardedProfile,
+    });
+    configureAiTransportHost(testHost);
     const streamFn = wrapStreamFnSanitizeMalformedToolCalls(
-      dispatch,
+      selected.streamFn,
       undefined,
       {
         validateAnthropicTurns: true,
@@ -55,6 +68,7 @@ it.each([
         dropThinkingBlocks: false,
       },
       model.provider,
+      forwardedProfile,
     );
     const agent = new Agent({
       initialState: { model, thinkingLevel },
@@ -79,8 +93,14 @@ it.each([
     if (!request) {
       throw new Error("Expected the continuation request");
     }
-    const replay = await streamFn(model, request[1], { ...request[2], sessionId: "other-session" });
-    await replay.result();
-    expect(dispatch.mock.lastCall?.[1].messages.map((message) => message.role)).toEqual(["user"]);
+    for (const scope of [{ sessionId: "other-session" }, { authProfileId: "other-profile" }]) {
+      const replay = await streamFn(model, request[1], {
+        apiKey: "fixture",
+        sessionId: "search-session",
+        ...scope,
+      });
+      await replay.result();
+      expect(dispatch.mock.lastCall?.[1].messages.map((message) => message.role)).toEqual(["user"]);
+    }
   },
 );

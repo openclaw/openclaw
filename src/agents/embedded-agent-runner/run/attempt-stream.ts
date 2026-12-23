@@ -259,6 +259,7 @@ export function installEmbeddedAttemptStreamGuards(
     replayAllowedToolNames,
     transcriptPolicy,
     attempt.provider,
+    attempt.runtimePlan?.auth.forwardedAuthProfileId,
   );
   const toolCallGuard = {
     unknownToolThreshold: 10,
