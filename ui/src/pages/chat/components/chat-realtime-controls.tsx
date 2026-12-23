@@ -26,28 +26,37 @@ export function RealtimeTalkConversation(props: {
       >
         <For each={entries()} keyed={(entry) => entry.id}>
           {(entry) => (
+            // Shares the saved message's group and bubble classes so the caption
+            // looks the same as the message that replaces it.
             <div
               class={[
+                "chat-group",
+                entry().role,
+                "chat-group--with-footer",
                 "agent-chat__voice-turn",
-                {
-                  "agent-chat__voice-turn--user": entry().role === "user",
-                  "agent-chat__voice-turn--assistant": entry().role === "assistant",
-                },
               ]}
               data-role={entry().role}
             >
-              <span class="agent-chat__voice-turn-speaker">
-                {entry().role === "user"
-                  ? props.userName?.trim() || t("chat.reactions.you")
-                  : props.assistantName}
-              </span>{" "}
-              <span class="agent-chat__voice-turn-text">{entry().text}</span>
-              {entry().isStreaming ? (
-                <span
-                  class="agent-chat__voice-turn-stream"
-                  aria-label={t("chat.composer.stillListening")}
-                />
-              ) : undefined}
+              <span class="agent-chat__voice-turn-avatar" aria-hidden="true" />
+              <div class="chat-group-messages">
+                <div class="chat-bubble">
+                  <span class="sr-only agent-chat__voice-turn-speaker">
+                    {entry().role === "user"
+                      ? props.userName?.trim() || t("chat.reactions.you")
+                      : props.assistantName}
+                  </span>{" "}
+                  <span class="agent-chat__voice-turn-text">
+                    {entry().text}
+                    {entry().isStreaming ? (
+                      <span
+                        class="agent-chat__voice-turn-stream"
+                        aria-label={t("chat.composer.stillListening")}
+                      />
+                    ) : undefined}
+                  </span>
+                </div>
+              </div>
+              <div class="chat-group-footer" aria-hidden="true" />
             </div>
           )}
         </For>

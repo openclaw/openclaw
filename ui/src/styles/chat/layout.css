@@ -2545,57 +2545,32 @@ openclaw-chat-ci-details {
 .agent-chat__voice-turns {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 0 4px 8px;
   background: transparent;
 }
 
-.agent-chat__voice-turn {
-  display: flex;
-  gap: 8px;
-  align-items: baseline;
-  max-width: min(100%, 780px);
-  padding: 8px 10px;
-  border: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
-  border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--bg) 82%, transparent);
+.agent-chat__voice-turn-avatar {
+  grid-column: avatar;
+  grid-row: 1 / span 2;
 }
 
-.agent-chat__voice-turn--user {
-  align-self: flex-end;
-  background: color-mix(in srgb, var(--accent) 10%, var(--bg));
-}
-
-.agent-chat__voice-turn--assistant {
-  align-self: flex-start;
-}
-
-.agent-chat__voice-turn-speaker {
-  flex: 0 0 auto;
-  min-width: 56px;
-  max-width: 200px;
-  overflow: hidden;
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 700;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
+/* Matches .chat-text so a live caption and its saved message share metrics. */
 .agent-chat__voice-turn-text {
-  flex: 1 1 auto;
-  min-width: 0;
+  display: block;
+  font-family: var(--font-chat);
+  font-size: var(--chat-text-size);
+  line-height: 1.6;
+  color: var(--chat-text);
   overflow-wrap: anywhere;
-  color: var(--text);
-  font-size: 13px;
-  line-height: 1.45;
+  word-break: break-word;
   white-space: pre-wrap;
 }
 
 .agent-chat__voice-turn-stream {
-  flex: 0 0 auto;
+  display: inline-block;
   width: 6px;
   height: 6px;
+  margin-inline-start: 6px;
+  vertical-align: middle;
   border-radius: 999px;
   background: var(--accent);
   opacity: 0.7;
