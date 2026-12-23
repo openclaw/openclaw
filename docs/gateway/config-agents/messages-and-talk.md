@@ -57,7 +57,7 @@ Variables are case-insensitive. `{think}` is an alias for `{thinkingLevel}`.
 ### Ack reaction
 
 - Defaults to active agent's `identity.emoji`, otherwise `"👀"`. Set `""` to disable.
-- Per-channel overrides are supported by Discord, Matrix, Slack, and Telegram: `channels.<channel>.ackReaction`, `channels.<channel>.accounts.<id>.ackReaction`. Other channels use `messages.ackReaction` unless noted below.
+- Per-channel overrides are supported by Discord, Matrix, Slack, and Telegram: `channels.<channel>.ackReaction`, `channels.<channel>.accounts.<id>.ackReaction`. For other channels that support acknowledgment reactions, use `messages.ackReaction` unless noted below.
 - Resolution order: account → channel → `messages.ackReaction` → identity fallback.
 - Feishu requires `channels.feishu.ackReaction` or `channels.feishu.accounts.<id>.ackReaction`. It uses the shared scope but ignores the global reaction and identity emoji. See [Feishu acknowledgment reactions](/channels/feishu/advanced-configuration#acknowledgment-reactions).
 - WhatsApp uses only `messages.ackReaction` and `messages.ackReactionScope`, and sends no reaction when `messages.ackReaction` is unset. `channels.whatsapp.reactionLevel: "off"` turns off every automatic reaction. See [WhatsApp acknowledgment reactions](/channels/whatsapp#acknowledgment-reactions).
