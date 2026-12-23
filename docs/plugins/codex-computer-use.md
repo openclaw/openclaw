@@ -100,6 +100,8 @@ When a standard desktop app updates, new turns use the new version. Restart the 
 
 Newer desktop builds replace the `computer-use` plugin with `unified-computer-use` and its `cua_repl` server. OpenClaw follows the replacement automatically for the default plugin and server names. It exposes desktop app discovery and control, not the desktop app's browser sessions.
 
+If you set `pluginName: "unified-computer-use"` and omit `mcpServerName`, OpenClaw selects `cua_repl`. An explicit server name always takes precedence.
+
 Automatic replacement does not happen when:
 
 - You set a custom plugin, server, or marketplace.
@@ -181,7 +183,7 @@ Set these under `plugins.entries.codex.config.computerUse`. Each environment var
 | `marketplacePath`               | unset          | Local marketplace file path containing the plugin.                             |
 | `marketplaceName`               | unset          | Registered marketplace name to select.                                         |
 | `pluginName`                    | `computer-use` | Marketplace plugin name.                                                       |
-| `mcpServerName`                 | `computer-use` | MCP server name exposed by the plugin.                                         |
+| `mcpServerName`                 | by plugin      | `cua_repl` for `unified-computer-use`, otherwise `computer-use`.               |
 
 | Field                           | Env var                                                        |
 | ------------------------------- | -------------------------------------------------------------- |
