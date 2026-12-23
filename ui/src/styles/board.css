@@ -236,8 +236,6 @@ openclaw-board-widget-cell {
 
 .board-widget__drag-handle,
 .board-widget__resize-handle {
-  background: transparent;
-  border: 0;
   color: var(--muted);
 }
 
@@ -249,7 +247,6 @@ openclaw-board-widget-cell {
   font-size: 17px;
   height: 27px;
   justify-content: center;
-  padding: 0;
   touch-action: none;
   width: 25px;
 }
@@ -263,7 +260,7 @@ openclaw-board-widget-cell {
   color: var(--text);
   font-size: 12.5px;
   font-weight: 590;
-  margin-right: auto;
+  margin-inline-end: auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -631,7 +628,7 @@ openclaw-board-widget-cell {
 
 .board-document__content .board-view--plugin-page {
   .board-widget__bar {
-    padding-left: 16px;
+    padding-inline-start: 16px;
   }
 
   .board-widget__drag-handle,
