@@ -421,6 +421,7 @@ export async function handleChatAbortRequestWithLifecycle(
         active.adapter.abortDiagnosticReason ??= params.userInitiated ? "user-stop" : "rpc";
         inputWithdrawn = hold.commit("rpc");
         if (inputWithdrawn) {
+          options.onSessionQueueClearApplied?.();
           emitSessionsChanged(
             context,
             { ...captured, reason: "agent.input.settled" },

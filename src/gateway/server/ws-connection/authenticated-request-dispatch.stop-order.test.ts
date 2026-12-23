@@ -29,6 +29,7 @@ function browser(connId: string, options: Parameters<typeof createDispatchTestHa
 
 const key = "agent:main:main";
 const clear = { key, clearQueued: true };
+const withdraw = { sessionKey: key, runId: "old", discardPendingInput: true };
 const send = { sessionKey: key, message: "after", idempotencyKey: "new" };
 
 it.each([
@@ -41,9 +42,10 @@ it.each([
   ["inferred session", "sessions.abort", { runId: "run" }],
   ["exact chat run", "chat.abort", { sessionKey: key, runId: "run" }],
   ["whole chat", "chat.abort", { sessionKey: key }],
-  ["input withdrawal", "chat.abort", { sessionKey: key, runId: "run", discardPendingInput: true }],
+  ["input withdrawal", "chat.abort", withdraw],
+  ["keep-queued after exact withdrawal", "sessions.abort", { key }, true],
   ["oversized valid frame", "sessions.abort", { key, runId: "r".repeat(4096) }],
-] as const)("orders a browser clear, %s Stop and a new send", async (_kind, method, params) => {
+] as const)("orders removal, %s Stop and send", async (_, method, params, discard?: true) => {
   const config = {
     session: { scope: "global", mainKey: "primary", store: "shared.sqlite" },
     agents: { entries: { main: {}, research: {} } },
@@ -56,24 +58,32 @@ it.each([
   const persist = createEnteredGate();
   const starts: string[] = [];
   const queue = ["old"];
+  const startedInputs: string[] = [];
   handle.mockImplementation(async ({ req, onSessionQueueClearApplied }) => {
     starts.push(req.id);
-    if (req.id === "clear") {
+    if (req.id === "remove") {
       await apply.wait();
       queue.length = 0;
       onSessionQueueClearApplied?.();
       await persist.wait();
+    } else if (req.id === "stop") {
+      startedInputs.push(...queue.splice(0));
     } else if (req.id === "send") {
       queue.push("new");
     }
   });
-  const requests = [dispatch("clear", "sessions.abort", clear)];
+  const requests = [
+    discard
+      ? dispatch("remove", "chat.abort", withdraw)
+      : dispatch("remove", "sessions.abort", clear),
+  ];
   try {
     await apply.entered;
     requests.push(dispatch("stop", method, params), dispatch("send", "chat.send", send));
     await dispatch("read", "health");
     await other("unrelated", "chat.send", send);
-    expect.soft(starts).toEqual(["clear", "read", "unrelated"]);
+    expect.soft(starts).toEqual(["remove", "read", "unrelated"]);
+    expect.soft(startedInputs).toEqual([]);
     apply.release();
     await Promise.all(requests.slice(1));
     expect(starts.slice(-2)).toEqual(["stop", "send"]);

@@ -93,6 +93,8 @@ describe("chat.abort exact controller input withdrawal", () => {
     async (outcome) => {
       const gate = createEnteredGate();
       const { source: input, context } = queuedRun(" source ");
+      const persistence = Promise.withResolvers<void>();
+      input.adapter.projectSessionTerminalPersistence = persistence.promise;
       let current = true;
       const discard = vi
         .spyOn(withdrawal, "discardSessionPendingInput")
@@ -107,14 +109,20 @@ describe("chat.abort exact controller input withdrawal", () => {
           current = false;
           return true;
         });
+      const applied = vi.fn(() => {
+        expect(input.input.abortSignal.aborted).toBe(true);
+        expect(input.input.withdrawalHolds).toBe(0);
+      });
       const stopping = withdraw(context, " source ", (options) =>
         handleChatAbortRequestWithLifecycle({
           ...options,
           hasCurrentClientAuthority: () => current,
+          onSessionQueueClearApplied: applied,
         }),
       );
       try {
         await gate.entered;
+        expect(applied).not.toHaveBeenCalled();
         expect(input.input).toMatchObject({ withdrawalHolds: 1, abortSignal: { aborted: false } });
         gate.release();
         if (outcome === "rejected") {
@@ -130,8 +138,10 @@ describe("chat.abort exact controller input withdrawal", () => {
             runIds: [" source "],
           });
         }
+        expect(applied).toHaveBeenCalledTimes(outcome === "rejected" ? 0 : 1);
         expect(input.input.withdrawalHolds).toBe(0);
       } finally {
+        persistence.resolve();
         gate.release();
         await stopping.catch(() => {});
         discard.mockRestore();

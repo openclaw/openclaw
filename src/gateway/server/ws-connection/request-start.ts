@@ -284,12 +284,14 @@ export function createBrowserStopOrder() {
     }
     const params = asOptionalRecord(request.params);
     const stop = request.method === "sessions.abort" || request.method === "chat.abort";
-    const clearsQueue =
-      params?.runId === undefined &&
-      ((request.method === "sessions.abort" &&
+    const removesQueuedInput =
+      (request.method === "sessions.abort" &&
         typeof params?.key === "string" &&
+        params.runId === undefined &&
         params.clearQueued === true) ||
-        (request.method === "chat.abort" && typeof params?.sessionKey === "string"));
+      (request.method === "chat.abort" &&
+        typeof params?.sessionKey === "string" &&
+        (params.runId === undefined || params.discardPendingInput === true));
     const before = !stop ? stops : policy.interrupt ? mutations : pendingStarts;
     const receipt = browserQueueReceipt(request.method, params, getConfig);
     const dependencies = Array.from(before).filter(
@@ -314,7 +316,7 @@ export function createBrowserStopOrder() {
       waiting: dependencies.length
         ? () => dependencies.some((prior) => before.has(prior))
         : undefined,
-      releaseAt: clearsQueue ? "clear" : "start",
+      releaseAt: removesQueuedInput ? "clear" : "start",
       release: () => {
         if (pendingStarts.delete(receipt)) {
           dependencies.length = 0;
