@@ -471,6 +471,128 @@ describe("restart recovery of queued continuation deliveries", () => {
     expect(mocks.enqueueSystemEvent).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    {
+      name: "delivers once to the unchanged ownerless requester",
+      expected: { sessionId: "ownerless-s1", ownerAbsent: true as const },
+      current: { sessionId: "ownerless-s1" },
+      delivered: 1,
+    },
+    {
+      name: "delivers once to the unchanged ownerless requester with a revision",
+      expected: { sessionId: "ownerless-s1", lifecycleRevision: "r1", ownerAbsent: true as const },
+      current: { sessionId: "ownerless-s1", lifecycleRevision: "r1" },
+      delivered: 1,
+    },
+    {
+      name: "refuses an ownerless requester replaced after the notice was written",
+      expected: { sessionId: "ownerless-s1", ownerAbsent: true as const },
+      current: { sessionId: "ownerless-s2" },
+      delivered: 0,
+    },
+    {
+      name: "refuses an ownerless requester that gained an owner",
+      expected: { sessionId: "ownerless-s1", ownerAbsent: true as const },
+      current: { sessionId: "ownerless-s1", owner: { actor: { type: "human", id: "alice" } } },
+      delivered: 0,
+    },
+    {
+      name: "refuses an ownerless requester that gained a revision",
+      expected: { sessionId: "ownerless-s1", ownerAbsent: true as const },
+      current: { sessionId: "ownerless-s1", lifecycleRevision: "r2" },
+      delivered: 0,
+    },
+  ])("interrupted spawn notice $name", async ({ expected, current, delivered }) => {
+    const { buildContinuationSpawnInterruptedNotice } =
+      await import("../auto-reply/continuation/custody/spawn-interrupted-notice.js");
+    const payload = buildContinuationSpawnInterruptedNotice({
+      sessionKey: "agent:main:main",
+      source: {
+        kind: "record",
+        recordId: "ownerless-record",
+        childRunIds: ["continuation:ownerless-record:1"],
+      },
+      task: "ownerless delegate task",
+      expectedRequesterOccurrence: expected,
+    });
+    const entry = JSON.parse(
+      JSON.stringify({
+        ...payload,
+        id: "ownerless-record-notice",
+        enqueuedAt: Date.now(),
+        retryCount: 0,
+      }),
+    );
+    mocks.loadSessionEntry.mockReturnValue({
+      cfg: {},
+      agentId: "main",
+      entry: { ...current, updatedAt: 2 },
+      store: {},
+      storePath: "/tmp/sessions.json",
+      canonicalKey: "agent:main:main",
+      storeKeys: ["agent:main:main"],
+      legacyKey: undefined,
+    });
+    await deliverQueuedSessionDelivery({
+      deps: {} as never,
+      stateDir: testState.stateDir,
+      entry,
+    }).catch(() => undefined);
+    expect(mocks.enqueueSystemEvent).toHaveBeenCalledTimes(delivered);
+  });
+
+  it.each([
+    { name: "delivers to the unchanged ownerless source", owner: undefined, delivered: 1 },
+    {
+      name: "refuses an ownerless source that gained an owner",
+      owner: { actor: { type: "human", id: "alice" } },
+      delivered: 0,
+    },
+  ])("post-compaction queue-entry interrupted notice $name", async ({ owner, delivered }) => {
+    const { enqueueQueueEntryInterruptedNotice } =
+      await import("../auto-reply/reply/post-compaction-delegate-acceptance.js");
+    const { loadPendingSessionDeliveries } =
+      await import("../infra/session-delivery-queue-storage.js");
+    const { captureContinuationQueueContext } =
+      await import("../auto-reply/continuation/queue-context.js");
+    await enqueueQueueEntryInterruptedNotice({
+      entry: {
+        id: "pc-entry-ownerless",
+        kind: "postCompactionDelegate",
+        sessionKey: "agent:main:main",
+        sourceSessionId: "ownerless-s1",
+        sourceOwnerAbsent: true,
+        task: "post-compaction ownerless task",
+        createdAt: Date.now(),
+        enqueuedAt: Date.now(),
+        retryCount: 0,
+      },
+    });
+    const pending = await loadPendingSessionDeliveries(captureContinuationQueueContext());
+    const noticeRow = pending.find(
+      (row) =>
+        row.idempotencyKey === "continuation-spawn-interrupted:queue-entry:pc-entry-ownerless",
+    );
+    expect(noticeRow).toBeDefined();
+    mocks.enqueueSystemEvent.mockClear();
+    mocks.loadSessionEntry.mockReturnValue({
+      cfg: {},
+      agentId: "main",
+      entry: { sessionId: "ownerless-s1", updatedAt: 2, ...(owner ? { owner } : {}) },
+      store: {},
+      storePath: "/tmp/sessions.json",
+      canonicalKey: "agent:main:main",
+      storeKeys: ["agent:main:main"],
+      legacyKey: undefined,
+    });
+    await deliverQueuedSessionDelivery({
+      deps: {} as never,
+      stateDir: testState.stateDir,
+      entry: noticeRow!,
+    }).catch(() => undefined);
+    expect(mocks.enqueueSystemEvent).toHaveBeenCalledTimes(delivered);
+  });
+
   it("preserves distinct durable identities for identical recovered system events", async () => {
     const createEntry = (id: string) =>
       ({
