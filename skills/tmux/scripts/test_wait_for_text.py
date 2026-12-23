@@ -4,13 +4,20 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 
 
+@pytest.fixture
+def tmux_socket_root():
+    with TemporaryDirectory(dir="/tmp") as root:
+        yield root
+
+
 @pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is required")
-def test_wait_reports_failed_pane_capture(tmp_path):
-    env = {**os.environ, "LC_ALL": "C", "SHELL": "/bin/sh", "TMUX_TMPDIR": str(tmp_path)}
+def test_wait_reports_failed_pane_capture(tmux_socket_root):
+    env = {**os.environ, "LC_ALL": "C", "SHELL": "/bin/sh", "TMUX_TMPDIR": tmux_socket_root}
     env.pop("TMUX", None)
     script = Path(__file__).with_name("wait-for-text.sh")
     subprocess.run(
