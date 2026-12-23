@@ -106,7 +106,7 @@ describe("provider request config", () => {
     const { cost } = applyPreparedRuntimeAuthToModel(tiered, auth);
     expect(calculateUsageCost({ output: 1_000_000 }, cost)).toMatchObject({
       total: 0,
-      totalOrigin: "unpriced",
+      status: "unavailable",
     });
   });
   it("carries lifecycle plugin metadata ownership through model projections", () => {

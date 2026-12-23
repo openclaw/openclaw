@@ -133,8 +133,8 @@ describe("generic replay sanitization", () => {
   });
 
   it.each([
-    { name: "partial child-usage status", marker: { status: "partial" } },
-    { name: "unpriced total origin", marker: { totalOrigin: "unpriced" } },
+    { name: "partial status", marker: { status: "partial" } },
+    { name: "unavailable status", marker: { status: "unavailable" } },
   ])("keeps $name when it normalizes usage", async ({ marker }) => {
     const message = {
       ...assistant({ content: [text("answer")] }),

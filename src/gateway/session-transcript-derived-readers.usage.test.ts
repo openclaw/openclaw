@@ -145,7 +145,7 @@ it.each(["sqlite", "artifact"] as const)(
     });
     const priced = turn({ total: 0.25 });
     const free = turn({ total: 0 });
-    for (const marker of [{ totalOrigin: "unpriced" }, { status: "partial" }]) {
+    for (const marker of [{ status: "partial" }, { status: "unavailable" }]) {
       const snapshot = aggregateSessionTranscriptUsage(
         [turn({ total: 0.1, ...marker }), priced],
         source,

@@ -46,7 +46,7 @@ function extractTranscriptUsageSnapshot(
   }
   const usageRaw = isRecord(record.usage)
     ? (record.usage as UsageLike & {
-        cost?: { total?: unknown; totalOrigin?: unknown; status?: unknown };
+        cost?: { total?: unknown; status?: unknown };
         costUsd?: unknown;
       })
     : undefined;
@@ -70,9 +70,7 @@ function extractTranscriptUsageSnapshot(
           ? usageRaw.cost.total
           : usageRaw?.costUsd;
   const costPartial =
-    usageRaw?.cost?.totalOrigin === "unpriced" ||
-    usageRaw?.cost?.status === "partial" ||
-    usageRaw?.cost?.status === "unavailable";
+    usageRaw?.cost?.status === "partial" || usageRaw?.cost?.status === "unavailable";
   const hasMeaningfulUsage =
     hasNonzeroUsage(usage) ||
     typeof totalTokens === "number" ||

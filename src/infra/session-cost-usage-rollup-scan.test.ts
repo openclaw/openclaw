@@ -85,18 +85,18 @@ it("keeps tokens for missing cache-write rates, explicit zeros and mixed pricing
   const tierOnly = { tieredPricing: [tier] } as Parameters<typeof mergeModelCost>[1];
   const tiered = calculateUsageCost(writes, mergeModelCost(usd, tierOnly)!);
   expect(tiered.total).toBeCloseTo(1.502, 6);
-  expect(tiered.totalOrigin).toBeUndefined();
+  expect(tiered.status).toBeUndefined();
   const missing = calculateUsageCost(writes, usd);
-  expect(missing.totalOrigin).toBe("unpriced");
+  expect(missing.status).toBe("partial");
   expect(missing.total).toBeCloseTo(charged.total);
   const writeOnly = { input: 0, output: 0, cacheRead: 0, cacheWrite: 500 };
   const writeOnlyCost = calculateUsageCost(writeOnly, usd);
-  expect(writeOnlyCost).toMatchObject({ total: 0, totalOrigin: "unpriced" });
+  expect(writeOnlyCost).toMatchObject({ total: 0, status: "unavailable" });
   const publishedZeroWrite = { ...usd, unpriced: undefined };
   expect(calculateUsageCost(writes, publishedZeroWrite).total).toBeCloseTo(charged.total);
   const explicit = calculateUsageCost(writes, knownZero);
   expect(explicit.total).toBe(0);
-  expect(explicit.totalOrigin).toBeUndefined();
+  expect(explicit.status).toBeUndefined();
   const outside = calculateUsageCost(tokens, {
     ...zero,
     unpriced: ["input", "output", "cacheRead", "cacheWrite"],
@@ -129,7 +129,7 @@ it("keeps tokens for missing cache-write rates, explicit zeros and mixed pricing
     totalTokens: 4_801_500,
     cacheWrite: 1_500,
     missingCostEntries: 3,
-    missingCostByModel: { "minimax/MiniMax-M4": 3 },
+    missingCostByModel: { "minimax/MiniMax-M4": 2, "minimax/unknown": 1 },
   });
   // The mixed call contributes both its known subtotal and a missing-price entry.
   expect(totals.totalCost).toBeCloseTo(2 * charged.total);

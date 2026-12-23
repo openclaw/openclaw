@@ -49,6 +49,8 @@ function preserveAssistantUsage(
         ...message.usage.cost,
         ...pending.cost,
       };
+      // A billed total covers the whole call, so an estimate's missing prices no longer matter.
+      delete message.usage.cost.status;
     }
     return;
   }

@@ -211,8 +211,7 @@ export interface Usage {
     cacheWrite: number;
     total: number;
     status?: "complete" | "partial" | "unavailable";
-    /** Billed totals are authoritative; unpriced means total is only the known subtotal. */
-    totalOrigin?: "provider-billed" | "unpriced";
+    totalOrigin?: "provider-billed";
   };
 }
 

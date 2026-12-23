@@ -71,14 +71,13 @@ it.each([
 });
 
 it.each([
-  { name: "unpriced", marker: { totalOrigin: "unpriced" }, expected: "≥ $0.250" },
   {
-    name: "rounded-down unpriced",
-    marker: { total: 0.00499432, totalOrigin: "unpriced" },
+    name: "rounded-down partial",
+    marker: { total: 0.00499432, status: "partial" },
     expected: "≥ $0.0049",
   },
-  { name: "combined partial", marker: { status: "partial" }, expected: "≥ $0.250" },
-  { name: "combined complete", marker: { status: "complete" }, expected: "$0.250" },
+  { name: "partial", marker: { status: "partial" }, expected: "≥ $0.250" },
+  { name: "complete", marker: { status: "complete" }, expected: "$0.250" },
   { name: "billed", marker: { totalOrigin: "provider-billed" }, expected: "$0.250" },
 ])("renders a sanitized $name cost", ({ marker, expected }) => {
   const container = renderHistory([

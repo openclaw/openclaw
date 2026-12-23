@@ -197,7 +197,6 @@ it.each([
     childUsage: { calls: [{ model: modelId, usage: calls.child }], incomplete: false },
   });
   expect(result.usage.cost).toMatchObject({ input: 4, total: 4, status: "partial" });
-  expect(result.usage.cost.totalOrigin).toBeUndefined();
   expect(result.costUsd).toBeUndefined();
 });
 
@@ -216,7 +215,7 @@ it("keeps a CLI turn's known subtotal without reporting it as the full cost", as
     modelId,
     usage: { input: 1_000_000, cacheWrite: 10 },
   });
-  expect(result.usage.cost).toMatchObject({ input: 2, total: 2, totalOrigin: "unpriced" });
+  expect(result.usage.cost).toMatchObject({ input: 2, total: 2, status: "partial" });
   expect(result.costUsd).toBeUndefined();
 });
 

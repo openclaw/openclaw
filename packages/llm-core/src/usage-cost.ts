@@ -124,7 +124,7 @@ export function calculateUsageCost(
     )
   ) {
     // Keep the known components as a lower bound, not a price for the whole call.
-    cost.totalOrigin = "unpriced";
+    cost.status = cost.total > 0 ? "partial" : "unavailable";
   }
   return cost;
 }

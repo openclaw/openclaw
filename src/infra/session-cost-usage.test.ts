@@ -942,8 +942,8 @@ it("preserves sampled fields, stable ties, and cumulative values with fractional
 it("preserves measured tokens, known USD subtotals and missing prices in sampled points", async () => {
   const costs: (CostBreakdown | undefined)[] = [
     undefined, // A legacy turn with no price or catalog match is not free.
-    { total: 0.125, input: 0.125, totalOrigin: "unpriced" },
-    { total: 0, totalOrigin: "unpriced" },
+    { total: 0.125, input: 0.125, status: "partial" },
+    { total: 0, status: "unavailable" },
     { total: 0.25, totalOrigin: "provider-billed" },
     billedZero,
   ];

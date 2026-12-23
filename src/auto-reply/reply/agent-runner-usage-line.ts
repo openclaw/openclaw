@@ -5,7 +5,12 @@ import type { CapturedModelCostPricing } from "../../model-catalog/usage-pricing
 import type { PluginHookReplyUsageState } from "../../plugins/hook-types.js";
 import { promptCacheHitRate } from "../../shared/prompt-cache-hit-rate.js";
 import { formatTokenCount } from "../../utils/token-format.js";
-import { estimateAggregateUsageCostAsync, formatUsd } from "../../utils/usage-format.js";
+import {
+  estimateAggregateUsageCostAsync,
+  floorUsd,
+  formatUsd,
+  formatUsdLowerBound,
+} from "../../utils/usage-format.js";
 import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
@@ -141,7 +146,13 @@ const formatResponseUsageLine = (params: {
       : undefined;
   const cacheRead = usage.cacheRead;
   const cacheWrite = usage.cacheWrite;
-  const costLabel = params.showCost ? formatUsd(params.costUsd) : undefined;
+  const partial = usage.costStatus === "partial";
+  const costLabel =
+    !params.showCost || params.costUsd === undefined
+      ? undefined
+      : partial
+        ? formatUsdLowerBound(params.costUsd)
+        : formatUsd(params.costUsd);
   const cacheSuffix =
     (cacheRead ?? 0) > 0 || (cacheWrite ?? 0) > 0
       ? ` · cache ${formatTokenCount(cacheRead ?? 0)} cached / ${formatTokenCount(cacheWrite ?? 0)} new`
@@ -149,7 +160,7 @@ const formatResponseUsageLine = (params: {
   if (!hasSplitTokens && !totalLabel && !cacheSuffix && !costLabel) {
     return null;
   }
-  const suffix = costLabel ? ` · est ${usage.costStatus === "partial" ? "≥" : ""}${costLabel}` : "";
+  const suffix = costLabel ? ` · est ${partial ? "≥" : ""}${costLabel}` : "";
   return `Usage: ${totalLabel ?? `${inputLabel} in / ${outputLabel} out`}${cacheSuffix}${suffix}`;
 };
 
@@ -199,7 +210,9 @@ export const resolveResponseUsageLine = async (params: {
           buildUsageContract(
             params.replyUsageState,
             params.channel,
-            usage?.costStatus === "partial" ? costUsd : undefined,
+            usage?.costStatus === "partial" && costUsd !== undefined
+              ? floorUsd(costUsd, 4)
+              : undefined,
           ),
         )
       : undefined;

@@ -15,11 +15,9 @@ export function calculateCost<TApi extends Api>(model: Model<TApi>, usage: Usage
   if (usage.cost.totalOrigin === "provider-billed") {
     return usage.cost;
   }
-  const estimated = calculateUsageCost(usage, model.cost);
-  if (usage.cost.totalOrigin === "unpriced" && !estimated.totalOrigin) {
-    delete usage.cost.totalOrigin;
-  }
-  Object.assign(usage.cost, estimated);
+  // A stream recalculates as tokens arrive, so an earlier status may no longer apply.
+  delete usage.cost.status;
+  Object.assign(usage.cost, calculateUsageCost(usage, model.cost));
   return usage.cost;
 }
 
@@ -27,6 +25,7 @@ export function applyProviderReportedUsageCost(usage: Usage, reportedCost: unkno
   if (typeof reportedCost !== "number" || !Number.isFinite(reportedCost) || reportedCost < 0) {
     return;
   }
+  delete usage.cost.status;
   usage.cost.total = reportedCost;
   usage.cost.totalOrigin = "provider-billed";
 }

@@ -212,13 +212,13 @@ export function extractGroupMeta(
     }
     const c =
       // SAFETY: Assistant usage stores a structured cost separately from its numeric token fields.
-      (usage as { cost?: { total?: number; totalOrigin?: string } } | undefined)?.cost ??
+      (usage as { cost?: { total?: number; status?: string } } | undefined)?.cost ??
       // SAFETY: The fallback reads the same total-only cost shape as the usage metadata above.
-      (m.cost as { total?: number; totalOrigin?: string } | undefined);
+      (m.cost as { total?: number; status?: string } | undefined);
     if (c?.total) {
       cost += c.total;
     }
-    costPartial ||= c?.totalOrigin === "unpriced";
+    costPartial ||= c?.status === "partial" || c?.status === "unavailable";
   }
 
   if (usageUnavailable) {

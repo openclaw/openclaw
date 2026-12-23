@@ -114,7 +114,6 @@ export function hasRecordedUsageCost(value: unknown): boolean {
   const cost = asOptionalRecord(value);
   const total = asFiniteNumber(cost?.total);
   return (
-    cost?.totalOrigin !== "unpriced" &&
     total !== undefined &&
     total >= 0 &&
     (total > 0 ||
@@ -277,8 +276,8 @@ export function normalizeUsage(raw?: UsageLike | null): NormalizedUsage | undefi
       raw.output_tokens_details?.thinking_tokens,
   );
   const total = normalizeTokenCount(raw.total ?? raw.totalTokens ?? raw.total_tokens);
-  const unpriced = raw.cost?.totalOrigin === "unpriced";
-  const costTotal = unpriced ? undefined : asFiniteNumber(raw.cost?.total);
+  const costStatus = raw.cost?.status;
+  const costTotal = costStatus === "unavailable" ? undefined : asFiniteNumber(raw.cost?.total);
   const cost: NormalizedUsage["cost"] =
     costTotal !== undefined && costTotal >= 0
       ? {
@@ -333,11 +332,7 @@ export function normalizeUsage(raw?: UsageLike | null): NormalizedUsage | undefi
       ? { cacheTelemetry: { state: raw.cacheTelemetry.state } }
       : {}),
     ...(cost ? { cost } : {}),
-    ...(unpriced
-      ? { costStatus: "unavailable" }
-      : raw.cost?.status === "partial"
-        ? { costStatus: "partial" }
-        : {}),
+    ...(costStatus === "partial" || costStatus === "unavailable" ? { costStatus } : {}),
     ...(contextUsage ? { contextUsage } : {}),
     ...(raw.usageReport?.state === "available"
       ? { usageReport: { state: "available" } as const }

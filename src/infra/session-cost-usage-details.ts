@@ -44,12 +44,16 @@ type UsagePoint = Omit<
 export function usagePointCost(
   entry: Pick<ParsedTranscriptEntry, "costTotal" | "costBreakdown">,
 ): Pick<UsagePoint, "cost" | "costPartial"> {
-  const parts = entry.costBreakdown;
-  const partial =
-    entry.costTotal === undefined || parts?.status === "partial" || parts?.status === "unavailable";
-  const cost =
-    entry.costTotal ?? (parts?.totalOrigin === "unpriced" ? parts.total : undefined) ?? 0;
-  return partial ? { cost, costPartial: true } : { cost };
+  const cost = entry.costTotal ?? 0;
+  return completeEntryCost(entry) === undefined ? { cost, costPartial: true } : { cost };
+}
+
+/** The entry's whole cost, or undefined when some of its usage has no price. */
+export function completeEntryCost(
+  entry: Pick<ParsedTranscriptEntry, "costTotal" | "costBreakdown">,
+): number | undefined {
+  const status = entry.costBreakdown?.status;
+  return status === "partial" || status === "unavailable" ? undefined : entry.costTotal;
 }
 
 export function isSessionLogRole(role: unknown): role is SessionLogEntry["role"] {

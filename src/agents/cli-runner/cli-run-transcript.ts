@@ -222,8 +222,7 @@ export async function buildCliAssistantTranscriptUsage(params: {
       counters.cost = parentCost;
     }
     let measured = Boolean(parentCost);
-    let partial =
-      params.childUsage.incomplete || !parentCost || parentCost.totalOrigin === "unpriced";
+    let partial = params.childUsage.incomplete || !parentCost || parentCost.status !== undefined;
     counters.contextUsage ??= { state: "unavailable" };
     let unmeasured = unmeasuredCacheInput(counters);
     for (const { model, usage } of params.childUsage.calls) {
@@ -243,14 +242,13 @@ export async function buildCliAssistantTranscriptUsage(params: {
       }
       if (cost) {
         measured = true;
-        partial ||= cost.totalOrigin === "unpriced";
+        partial ||= cost.status !== undefined;
         counters.cost.total += cost.total;
       } else {
         partial = true;
       }
     }
     Object.assign(counters, cacheCoverageFields(counters, unmeasured));
-    delete counters.cost.totalOrigin;
     counters.cost.status = measured ? (partial ? "partial" : "complete") : "unavailable";
     return { usage: counters, ...(!partial ? { costUsd: counters.cost.total } : {}) };
   }
@@ -267,7 +265,7 @@ export async function buildCliAssistantTranscriptUsage(params: {
   return cost
     ? {
         usage: { ...counters, cost },
-        ...(cost.totalOrigin === "unpriced" ? {} : { costUsd: cost.total }),
+        ...(cost.status ? {} : { costUsd: cost.total }),
       }
     : { usage: counters };
 }

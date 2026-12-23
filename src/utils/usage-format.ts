@@ -20,9 +20,13 @@ export function formatUsd(value?: number): string | undefined {
 
 /** Rounds down, so a known subtotal shown after `≥` never exceeds what was spent. */
 export function formatUsdLowerBound(value: number): string | undefined {
-  const scale = value >= 0.01 ? 100 : 10_000;
+  return formatUsd(floorUsd(value, value >= 0.01 ? 2 : 4));
+}
+
+export function floorUsd(value: number, digits: number): number {
+  const scale = 10 ** digits;
   // The tolerance keeps float noise from dropping an exact amount by one step.
-  return formatUsd(Math.floor(value * scale + 1e-6) / scale);
+  return Math.floor(value * scale + 1e-6) / scale;
 }
 
 /** Missing prices make a positive subtotal a lower bound, never a measured zero. */
@@ -79,9 +83,7 @@ export function estimateUsageCost(params: {
     return undefined;
   }
   const estimated = calculateUsageCost(usage, cost);
-  return estimated.totalOrigin !== "unpriced" && Number.isFinite(estimated.total)
-    ? estimated.total
-    : undefined;
+  return !estimated.status && Number.isFinite(estimated.total) ? estimated.total : undefined;
 }
 
 export function estimateAggregateUsageCost(params: {

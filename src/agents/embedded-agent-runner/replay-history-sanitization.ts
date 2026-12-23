@@ -405,10 +405,7 @@ function normalizeAssistantUsageCost(usage: unknown): AssistantUsageSnapshot["co
     cacheWrite = 0,
     total = input + output + cacheRead + cacheWrite,
   ] = values;
-  const totalOrigin =
-    cost.totalOrigin === "provider-billed" || cost.totalOrigin === "unpriced"
-      ? cost.totalOrigin
-      : undefined;
+  const totalOrigin = cost.totalOrigin === "provider-billed" ? cost.totalOrigin : undefined;
   const status =
     cost.status === "complete" || cost.status === "partial" || cost.status === "unavailable"
       ? cost.status

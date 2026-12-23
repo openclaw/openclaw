@@ -22,6 +22,7 @@ import {
   foldSessionUsageTimeSeries,
   isSessionLogRole,
   renderSessionLogPreview,
+  completeEntryCost,
   usagePointCost,
   usageTimestampMatcher,
 } from "./session-cost-usage-details.js";
@@ -143,7 +144,7 @@ export async function readUsageDetailInWorker(params: {
       logs: chosen.map(({ preview, usage }) => ({
         ...preview,
         tokens: usage?.usage ? computeUsageTokenTotals(usage.usage).totalTokens : undefined,
-        cost: usage?.costTotal,
+        cost: usage ? completeEntryCost(usage) : undefined,
       })),
     };
   };

@@ -34,6 +34,7 @@ import {
   renderSessionLogPreview,
   usageTimestampMatcher,
   foldSessionUsageTimeSeries,
+  completeEntryCost,
   usagePointCost,
   type UsageTimeFilter,
 } from "./session-cost-usage-details.js";
@@ -291,7 +292,7 @@ export async function loadSessionLogs(
         timestamp: entry?.timestamp?.getTime() ?? 0,
         ...preview,
         tokens: usage ? computeUsageTokenTotals(usage).totalTokens : undefined,
-        cost: usage ? entry?.costTotal : undefined,
+        cost: usage && entry ? completeEntryCost(entry) : undefined,
       });
       if (logs.length > retentionLimit) {
         logs.sort((a, b) => a.timestamp - b.timestamp);

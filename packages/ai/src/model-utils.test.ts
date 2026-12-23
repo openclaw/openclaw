@@ -29,12 +29,15 @@ it("keeps a reported zero when a partially priced stream recalculates its estima
   const usage: Usage = createZeroUsage();
   usage.input = 1000;
   usage.cacheWrite = 3;
-  expect(calculateCost(model, usage).totalOrigin).toBe("unpriced");
+  expect(calculateCost(model, usage).status).toBe("partial");
   usage.cacheWrite = 0;
   expect(calculateCost(model, usage)).toMatchObject({ total: 0.001 });
-  expect(usage.cost.totalOrigin).toBeUndefined();
+  expect(usage.cost.status).toBeUndefined();
+  usage.cacheWrite = 3;
+  calculateCost(model, usage);
   applyProviderReportedUsageCost(usage, 0);
   expect(calculateCost(model, usage)).toMatchObject({ total: 0, totalOrigin: "provider-billed" });
+  expect(usage.cost.status).toBeUndefined();
 });
 
 describe("clampThinkingLevel", () => {

@@ -769,7 +769,7 @@ describe("applyModelDefaults catalog seeding", () => {
     expect(model.cost).toEqual({ ...freeCost, ...authored });
     expect(calculateUsageCost({ input: 1_000_000, cacheWrite: 50 }, model.cost)).toMatchObject({
       total: 0.8,
-      totalOrigin: "unpriced",
+      status: "partial",
     });
   });
 

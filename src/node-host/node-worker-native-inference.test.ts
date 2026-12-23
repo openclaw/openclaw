@@ -90,9 +90,9 @@ it("passes unknown prices to the local runtime", async () => {
   const usage = { input: 1_000_000, cacheWrite: 50 };
   expect(calculateUsageCost(usage, partial!.cost)).toMatchObject({
     total: 0.8,
-    totalOrigin: "unpriced",
+    status: "partial",
   });
-  expect(calculateUsageCost(usage, known!.cost)).not.toHaveProperty("totalOrigin", "unpriced");
+  expect(calculateUsageCost(usage, known!.cost)).not.toHaveProperty("status");
 });
 
 it("rejects a selected model that is absent from the node config", async () => {
