@@ -161,11 +161,13 @@ export function createToolTerminalObserver(
         pendingCatalogMiss = failure;
       } else {
         const isMessageTool = normalizeLowercaseStringOrEmpty(observation.toolName) === "message";
+        const messageFileOutput = isMessageTool && executedArguments?.output === "file";
         const nextReplaySafe = isMessageTool
-          ? isReplaySafeToolCall(observation.toolName, executedArguments)
+          ? !messageFileOutput && isReplaySafeToolCall(observation.toolName, executedArguments)
           : isReplaySafeToolCall(observation.toolName, {});
         const keepsEarlierFailure =
           isMessageTool &&
+          executionStarted &&
           nextReplaySafe &&
           lastToolError !== undefined &&
           (!lastToolErrorReplaySafe || lastToolError.mutatingAction === true);

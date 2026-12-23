@@ -761,6 +761,71 @@ describe("tool terminal outcome observer", () => {
     expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(true);
   });
 
+  it("keeps a failed message file export after a later read succeeds", () => {
+    const observe = createToolTerminalObserver("run-kept-message-file-output");
+    observe(
+      failed("message", "ENOENT: no such file or directory, open 'message-read'", {
+        arguments: {
+          action: "read",
+          channel: "whatsapp",
+          target: "+15555550123",
+          output: "file",
+        },
+        executionStarted: true,
+      }),
+    );
+    const { lastToolError } = observe({
+      toolName: "read",
+      arguments: { path: "notes.md" },
+      executionStarted: true,
+      outcome: "success",
+    });
+    const payloads = buildPayloads({
+      isCronTrigger: true,
+      assistantTexts: ["NO_REPLY"],
+      lastToolError,
+    });
+    expect(lastToolError).toMatchObject({
+      error: "ENOENT: no such file or directory, open 'message-read'",
+    });
+    expect(payloads.map((payload) => payload.text)).toEqual(["⚠️ Message failed"]);
+    expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(true);
+  });
+
+  it("keeps a blocked message read after a failed write and a successful write retry", () => {
+    const observe = createToolTerminalObserver("run-kept-blocked-message-read");
+    observe(
+      failed("write", "disk full", {
+        arguments: { path: "notes.md", content: "proof" },
+        executionStarted: true,
+      }),
+    );
+    observe(
+      failed("message", "Message read blocked by policy.", {
+        arguments: { action: "read", channel: "whatsapp", target: "+15555550123" },
+        executionStarted: false,
+      }),
+    );
+    const { lastToolError } = observe({
+      toolName: "write",
+      arguments: { path: "notes.md", content: "proof" },
+      executionStarted: true,
+      outcome: "success",
+    });
+    const payloads = buildPayloads({
+      isCronTrigger: true,
+      assistantTexts: ["NO_REPLY"],
+      lastToolError,
+    });
+    expect(lastToolError).toMatchObject({
+      toolName: "message",
+      error: "Message read blocked by policy.",
+      executionStarted: false,
+    });
+    expect(payloads.map((payload) => payload.text)).toEqual(["⚠️ Message blocked"]);
+    expect(resolveCronPayloadOutcome({ payloads }).hasFatalErrorPayload).toBe(true);
+  });
+
   it("classifies a tracked message read from its adjusted arguments", () => {
     const runId = "run-recovered-message-read-tracked";
     const toolCallId = "call-message-read-tracked";
