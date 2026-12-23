@@ -8,6 +8,7 @@ import * as globals from "../../globals.js";
 import { collectReplyMediaEntries } from "../../infra/outbound/reply-media-entries.js";
 import { HostReadMediaTypeError, LocalMediaAccessError } from "../../media/local-media-access.js";
 import { captureEnv, setTestEnvValue } from "../../test-utils/env.js";
+import { withTempDir } from "../../test-utils/temp-dir.js";
 import {
   getReplyPayloadMetadata,
   setReplyPayloadMetadata,
@@ -35,6 +36,7 @@ vi.mock("../../media/read-capability.js", () => ({
   resolveAgentScopedHostOutboundMediaAccess,
 }));
 
+import { normalizeReplyPayloadDirectives } from "./reply-delivery.js";
 import { parseReplyDirectives } from "./reply-directives.js";
 import { createReplyMediaPathNormalizer } from "./reply-media-paths.js";
 
@@ -247,6 +249,43 @@ it("stages media using mounted workspace before sandbox mapping", async () => {
   expectOutboundAttachmentCall(0, path.resolve(workspaceDir, source));
 });
 
+it("stages a file again only after the agent rewrites it", async () => {
+  await withTempDir("reply-media-rewrite-", async (workspaceDir) => {
+    const file = path.join(workspaceDir, "report.txt");
+    await fs.writeFile(file, "draft");
+    const normalize = createTestReplyMediaNormalizer({ workspaceDir });
+    await normalize({ mediaUrls: ["./report.txt"] });
+    await normalize({ mediaUrls: ["./report.txt"] });
+    expect(resolveOutboundAttachmentFromUrl).toHaveBeenCalledTimes(1);
+    await fs.writeFile(file, "final");
+    await fs.utimes(file, new Date(), new Date(Date.now() + 60_000));
+    await normalize({ mediaUrls: ["./report.txt"] });
+    expect(resolveOutboundAttachmentFromUrl).toHaveBeenCalledTimes(2);
+  });
+});
+
+it("reuses the staged copy after the source file is deleted", async () => {
+  await withTempDir("reply-media-deleted-", async (workspaceDir) => {
+    const file = path.join(workspaceDir, "report.txt");
+    await fs.writeFile(file, "draft");
+    const normalize = createTestReplyMediaNormalizer({ workspaceDir });
+    const first = await normalize({ mediaUrls: ["./report.txt"] });
+    await fs.rm(file);
+    const second = await normalize({ mediaUrls: ["./report.txt"] });
+    expect(second.mediaUrls).toEqual(first.mediaUrls);
+    expect(resolveOutboundAttachmentFromUrl).toHaveBeenCalledTimes(1);
+  });
+});
+
+it("shares one staged copy between replies prepared at the same time", async () => {
+  await withTempDir("reply-media-parallel-", async (workspaceDir) => {
+    await fs.writeFile(path.join(workspaceDir, "report.txt"), "draft");
+    const normalize = createTestReplyMediaNormalizer({ workspaceDir });
+    await Promise.all([1, 2, 3].map(() => normalize({ mediaUrls: ["./report.txt"] })));
+    expect(resolveOutboundAttachmentFromUrl).toHaveBeenCalledTimes(1);
+  });
+});
+
 it("keeps managed media and source spelling", async () => {
   const source = "/Users/peter/.openclaw/media/tool-image-generation/./generated.png";
   const normalized = "/Users/peter/.openclaw/media/tool-image-generation/generated.png";
@@ -353,9 +392,12 @@ it("threads requester context into shared outbound media access", async () => {
     workspaceDir: "/tmp/agent-workspace",
     messageProvider: "whatsapp",
     accountId: "source-account",
-    groupId: "ops",
-    groupChannel: "whatsapp",
-    groupSpace: "team",
+    requesterOrigin: {
+      sessionKey: "agent:main:main",
+      messageProvider: "whatsapp",
+      chatType: "group" as const,
+      groupId: "ops",
+    },
     requesterSenderId: "sender-1",
     requesterSenderName: "Sender Name",
     requesterSenderUsername: "sender-user",
@@ -389,4 +431,15 @@ it("does not promote a Markdown file link outside the sandbox into a host read",
   );
   expectNoMedia(result);
   expect(resolveOutboundAttachmentFromUrl).not.toHaveBeenCalled();
+});
+
+it("delivers a sandbox: path link from an auto-parsed reply through the sandbox reader", async () => {
+  ensureSandboxWorkspaceForSession.mockResolvedValue(sandboxWorkspace);
+  const { payload } = normalizeReplyPayloadDirectives({
+    payload: { text: "[orders.csv](sandbox:/workspace/output/orders.csv)" },
+    parseMode: "auto",
+  });
+  const result = await createTestReplyMediaNormalizer()(payload);
+  expectOutboundAttachmentCall(0, path.join(sandboxWorkspace.workspaceDir, "output/orders.csv"));
+  expect(result.text ?? "").not.toContain("sandbox:");
 });

@@ -113,7 +113,6 @@ export function estimateParentForkPromptTokens(
     }
     const serializedBytes = Buffer.byteLength(JSON.stringify(contextEvent)) + 1;
     byteEstimate += serializedBytes;
-    // Retained messages carry usage from before the latest compaction or reset.
     if (placed || context !== "current" || !isRecord(event)) {
       if (latestUsageEstimate !== undefined) {
         trailingBytes += serializedBytes;
@@ -182,7 +181,6 @@ function* selectParentForkTokenEstimateEvents(
     for (const { entry, placement, context } of iterateSessionContextEntries(
       branch.filter(isIndexedSessionEntry),
     )) {
-      // Hydrate before projecting: placement carries ancestry, not the result body.
       const hydrated = readEvent(entry);
       const hydratedPlacement = placement ? readEvent(placement) : undefined;
       yield {
@@ -293,7 +291,6 @@ export function resolveParentForkSourceTranscript(
       ? visibleBranchEntries.slice(0, findLastCompletedForkIndex(visibleBranchEntries) + 1)
       : visibleBranchEntries;
   if (forkFrom === "last-completed" && !hasForkHistory(branchEntries, forkFrom)) {
-    // A reset can retain unanswered input without completing the first turn.
     branchEntries = [];
   }
   const pathEntryIds = new Set(
@@ -332,18 +329,14 @@ export function resolveParentForkSourceTranscript(
 }
 
 function findLastCompletedForkIndex(entries: readonly TranscriptEvent[]): number {
-  return entries.findLastIndex((entry) => {
+  let index = entries.findLastIndex((entry) => {
     if (!isRecord(entry)) {
       return false;
     }
-    // A reset is stable even before the next assistant response completes.
     if (entry.type === "reset" || readBackgroundResultPlacement(entry)) {
       return true;
     }
     const message = isRecord(entry.message) ? entry.message : undefined;
-    // Commands and delivery notices can commit while a model turn is still
-    // running; they must not make its unfinished tail a completed fork prefix.
-    // Legacy model responses without a reason remain stable boundaries.
     return (
       message?.role === "assistant" &&
       message.provider !== OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER &&
@@ -351,6 +344,22 @@ function findLastCompletedForkIndex(entries: readonly TranscriptEvent[]): number
       message.stopReason !== "toolUse"
     );
   });
+  for (let i = index + 1; index >= 0 && i < entries.length; i++) {
+    const entry = entries[i];
+    if (!isIndexedSessionEntry(entry)) {
+      break;
+    }
+    if (entry.type === "compaction") {
+      index = i;
+    } else if (
+      entry.type !== "thinking_level_change" &&
+      entry.type !== "model_change" &&
+      !(entry.type === "custom" && entry.customType === "model-snapshot")
+    ) {
+      break;
+    }
+  }
+  return index;
 }
 
 function hasForkHistory(entries: readonly TranscriptEvent[], mode: "current" | "last-completed") {
@@ -374,6 +383,23 @@ function generateEntryId(existingIds: Set<string>): string {
   const id = randomUUID();
   existingIds.add(id);
   return id;
+}
+
+export function hasCommittedParentFork(existing: unknown, expected: unknown): boolean {
+  if (existing === undefined) {
+    return false;
+  }
+  if (
+    isRecord(existing) &&
+    isRecord(expected) &&
+    existing.type === "session" &&
+    existing.id === expected.id &&
+    typeof existing.parentSession === "string" &&
+    existing.parentSession === expected.parentSession
+  ) {
+    return true;
+  }
+  throw new Error("Parent fork target already contains another transcript");
 }
 
 export function buildForkedChildTranscriptEvents(params: {
@@ -410,7 +436,6 @@ export function buildForkedChildTranscriptEvents(params: {
     scanSessionTranscriptTree(params.source.branchEntries),
     params.source.leafId,
   );
-  // A fork can cut through its own spawn call. Missing at this boundary is not an abort.
   for (const { entry } of visiblePath.toReversed()) {
     if (!isIndexedSessionEntry(entry)) {
       continue;
@@ -489,7 +514,6 @@ export function buildForkedChildTranscriptEvents(params: {
       }
     : null;
   return [
-    // The parent transcript keeps counting the copied branch.
     { ...header, ...(lastPathEntryId ? { inheritedThrough: [lastPathEntryId] } : {}) },
     ...params.source.branchEntries,
     ...pendingResults,

@@ -479,6 +479,14 @@ function recordNode(relative, absolute, stats) {
 }
 function addWithParents(relative) {
   if (isExcludedWorkspacePath(relative)) return;
+  // Git lists a nested checkout as a directory marker without its contents.
+  if (relative.endsWith("/")) {
+    fail(
+      "Cannot capture nested Git repository " +
+        JSON.stringify(relative.slice(0, -1)) +
+        ". Move it outside the synchronized workspace and retry.",
+    );
+  }
   const segments = relative.split("/");
   for (let index = 1; index < segments.length; index += 1) {
     addEntry(segments.slice(0, index).join("/"));

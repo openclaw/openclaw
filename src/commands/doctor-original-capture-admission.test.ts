@@ -29,7 +29,6 @@ it.skipIf(process.platform === "win32").each([false, true])(
         }
       },
     });
-    // Capture I/O is the downstream boundary; permission restoration and admission stay real.
     const capture = vi
       .spyOn(originalCapture, "preserveDoctorOriginalState")
       .mockImplementation(async () => {
@@ -48,7 +47,6 @@ it.skipIf(process.platform === "win32").each([false, true])(
       const pending = scope.run(() =>
         hook({ env: { OPENCLAW_STATE_DIR: stateDir }, signal: new AbortController().signal }),
       );
-      // The hook awaits its dependencies; authority can change before the filesystem effect.
       if (revoked) {
         current = false;
         await expect(pending).rejects.toThrow("repair authority revoked");

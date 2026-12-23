@@ -14,7 +14,6 @@ import {
   restoreActivePluginRegistrySnapshot,
   setActivePluginRegistry,
 } from "../../plugins/runtime.js";
-import * as sessionStateEvents from "../../sessions/session-state-events.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
   createOpenClawTestState,
@@ -37,6 +36,7 @@ import { createSessionsSendTool } from "./sessions-send-tool.js";
 import { SessionsSendOutputSchema } from "./sessions-send-tool.schema.js";
 
 const requesterKey = "agent:main:dashboard:requester";
+const workerRequesterKey = "agent:worker:dashboard:requester";
 const subagentRequesterKey = "agent:main:subagent:requester";
 const workerKey = "agent:worker:main";
 const workerSessionId = "91ee481c-f60c-42bc-a238-2fb0306e4f55";
@@ -47,6 +47,7 @@ const replyText = "Result from the dispatched run only";
 const runId = "send-policy-run";
 const sessions = [
   { key: requesterKey, agentId: "main", sessionId: "requester-session" },
+  { key: workerRequesterKey, agentId: "worker", sessionId: "worker-requester-session" },
   { key: subagentRequesterKey, agentId: "main", sessionId: "subagent-requester-session" },
   { key: workerKey, agentId: "worker", sessionId: workerSessionId, label: "delegation-worker" },
   { key: "global", agentId: "worker", sessionId: "raw-worker-session", label: "raw-worker" },
@@ -86,7 +87,6 @@ function configFor(
       defaults: { sandbox: { sessionToolsVisibility: "spawned" } },
       entries: {
         main: options.send === undefined ? {} : { tools: { agentToAgent: { send: options.send } } },
-        // This is an outbound edge, not the worker's permission to receive.
         worker: { tools: { agentToAgent: { send: [] } } },
         stranger: {},
       },
@@ -132,7 +132,6 @@ function send(
     agentId?: string;
     sessionKey?: string;
     label?: string;
-    watch?: boolean;
     message?: string;
   },
   options: { agentSessionKey?: string; sandboxed?: boolean; expectedTargetSessionId?: string } = {},
@@ -168,7 +167,7 @@ describe("sessions_send directed policy at the tool boundary", () => {
     for (const { key, agentId, sessionId, ...entry } of sessions) {
       await replaceSessionEntry(
         { agentId, sessionKey: key },
-        { sessionId, updatedAt: 1, ...entry },
+        { sessionId, updatedAt: Date.now(), ...entry },
       );
       await appendTranscriptMessage(
         { agentId, sessionKey: key, sessionId },
@@ -191,13 +190,12 @@ describe("sessions_send directed policy at the tool boundary", () => {
         runtimeSessionName: "synthetic-acp-child",
         mode: "oneshot",
         state: "idle",
-        lastActivityAt: 1,
+        lastActivityAt: Date.now(),
       }),
     });
   });
 
   beforeEach(() => {
-    // Model only the Gateway transport: resolution returns inventory facts, never policy decisions.
     callGateway.mockReset();
     callGateway.mockImplementation(
       async (request: Parameters<AgentToolGatewayRequestCaller>[0]) => {
@@ -444,63 +442,38 @@ describe("sessions_send directed policy at the tool boundary", () => {
     expectNoDispatch();
   });
 
+  const selfError =
+    "Session send visibility is restricted to the current session (tools.sessions.visibility=self).";
+  const treeError =
+    "Session send visibility is restricted to the current session tree (tools.sessions.visibility=tree).";
   it.each([
-    ["send-only", "self", false],
-    ["read-visible", "all", false],
-    ["parent", "tree", false],
-    ["bound parent", "tree", true],
-  ] as const)("keeps the %s watch ceiling", async (_name, visibility, bound) => {
-    const config = configFor({ send: ["worker"], visibility });
-    if (visibility === "tree") {
-      gatewayResponses({
-        "sessions.describe": {
-          session: {
-            key: nativeChildKey,
-            agentId: "worker",
-            sessionId: "native-child-session",
-            spawnedBy: requesterKey,
-            childOwnerSessionKeys: [requesterKey],
-          },
-        },
-      });
-    }
-    const watch = vi.spyOn(sessionStateEvents, "registerSessionStateWatch").mockResolvedValue(true);
-    const result = await send(
-      config,
-      visibility === "tree"
-        ? { sessionKey: nativeChildKey, message: "Continue this exact child", watch: true }
-        : { agentId: "worker", watch: true },
-      bound ? { expectedTargetSessionId: "native-child-session" } : {},
-    );
-    if (visibility === "self") {
-      expect(result.details).toMatchObject({ status: "forbidden" });
+    ["sandbox", "all", true, workerRequesterKey, "main", workerKey, treeError],
+    ["self", "self", false, workerRequesterKey, "main", workerKey, selfError],
+    ["tree", "tree", false, workerRequesterKey, "main", workerKey, treeError],
+    ["missing main", "self", false, requesterKey, "main", "agent:main:main", selfError],
+    ["custom main", "all", true, requesterKey, "Primary", "agent:main:primary", treeError],
+  ] as const)(
+    "applies the same visibility to bare and qualified main keys (%s)",
+    async (_name, visibility, sandboxed, agentSessionKey, mainKey, qualifiedKey, error) => {
+      const config = configFor({ visibility });
+      config.session = { mainKey };
+      for (const sessionKey of [qualifiedKey, "main"]) {
+        const result = await send(config, { sessionKey }, { agentSessionKey, sandboxed });
+        expect(result.details).toMatchObject({ status: "forbidden", error });
+      }
+      expect(gatewayMethods()).not.toContain("sessions.create");
       expectNoDispatch();
-      expect(watch).not.toHaveBeenCalled();
-      expect((await send(config, { agentId: "worker" })).details).toMatchObject({
-        status: "ok",
-        reply: replyText,
-      });
-      expect(watch).not.toHaveBeenCalled();
-    } else {
-      expect(result.details).toMatchObject({ status: "ok", reply: replyText, watched: !bound });
-      expect(watch).toHaveBeenCalledTimes(bound ? 0 : 1);
-    }
-  });
+    },
+  );
 
-  it("reports a raw-target watch refusal without misreporting an accepted send", async () => {
-    const result = await send(configFor({ send: ["worker"], visibility: "all" }), {
-      label: "raw-worker",
-      agentId: "worker",
-      watch: true,
-    });
-    expect(result.details).toMatchObject({
-      status: "ok",
-      reply: replyText,
-      watched: false,
-      watchError: expect.stringContaining("agent-qualified"),
-    });
-    expect(gatewayMethods()).toContain("agent");
-    expect(gatewayMethods()).toContain("agent.wait");
+  it("sends to the resolved main session under all visibility", async () => {
+    const result = await send(
+      configFor({ visibility: "all" }),
+      { sessionKey: "main" },
+      { agentSessionKey: workerRequesterKey },
+    );
+    expect(result.details).toMatchObject({ status: "ok", reply: replyText });
+    expect(gatewayParams()).toMatchObject({ sessionKey: workerKey });
   });
 
   it.each([requesterKey, subagentRequesterKey])(
@@ -515,7 +488,6 @@ describe("sessions_send directed policy at the tool boundary", () => {
       expect(denied.details).toMatchObject({ status: "forbidden" });
       expectNoDispatch();
 
-      // The identical target and outbound edge work without the sandbox ceiling.
       const allowed = await send(config, { sessionKey: workerKey }, { agentSessionKey });
       expect(allowed.details).toMatchObject({ status: "ok", reply: replyText });
     },
@@ -549,7 +521,7 @@ describe("sessions_send directed policy at the tool boundary", () => {
     const target = { agentId: "worker", sessionKey: nativeChildKey };
     const entry = {
       sessionId: "native-child-session",
-      updatedAt: 1,
+      updatedAt: Date.now(),
       spawnedBy: requesterKey,
     };
     await replaceSessionEntry(target, { ...entry, status: "interrupted" });

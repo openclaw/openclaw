@@ -17,12 +17,12 @@ import { ProviderBrandIcon } from "../../../components/solid/provider-icon.tsx";
 import { registerModelControlsEnglish } from "../../../i18n/locales/en-model-controls.ts";
 import type { ChatModelCatalogState as ModelCatalogState } from "../../../lib/model-catalog-store.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
-import { createMediaQuery } from "../../../lib/reactive/platform.ts";
 import type { ChatContextWindowControlParams } from "./chat-context-window-control.tsx";
-import type { ChatEffortPickerParams } from "./chat-effort-picker.tsx";
 import type { ChatModelAccountSection } from "./chat-model-account-control.ts";
+import { isModelCatalogLoading } from "./chat-model-catalog-presentation.ts";
 import {
   compactModelOptionName,
+  hasModelPickerOptions,
   isModelPickerOptionSelected,
   type ChatModelPickerOption as ModelPickerOption,
   type ChatModelPickerTargetGroup,
@@ -37,7 +37,7 @@ import { createChatPickerOverlay } from "./chat-picker-overlay.ts";
 
 registerEnglishCatalog(registerModelControlsEnglish);
 
-const ChatModelPickerPanel = lazy(() => import("./chat-model-picker-panel.tsx"), {
+export const ChatModelPickerPanel = lazy(() => import("./chat-model-picker-panel.tsx"), {
   export: "ChatModelPickerPanel",
 });
 
@@ -46,12 +46,9 @@ export type ChatModelPickerParams = {
   authProfileId?: string;
   accountSection?: ChatModelAccountSection;
   contextWindow?: ChatContextWindowControlParams;
-  mobileSheet?: boolean;
-  sessionPreferences?: ChatEffortPickerParams;
   disabled: boolean;
   disabledReason?: string;
   modelCatalogState?: ModelCatalogState;
-  /** Lets a lazy route wrap catalog status without adding its read to Chat boot. */
   renderModelCatalogStatus?: (render: () => SolidElement) => SolidElement;
   modelSelectionLocked: boolean;
   selectionScopeDescription?: string;
@@ -60,7 +57,6 @@ export type ChatModelPickerParams = {
   targetGroups?: readonly ChatModelPickerTargetGroup[];
   selectedModelValue: string;
   selectedAgentRuntime?: string;
-  /** Pin recorded on the session row; only then does an unavailable Default row reset. */
   sessionModelPinned: boolean;
   sessionKey: string;
   triggerModelLabel: string;
@@ -87,11 +83,9 @@ export function ChatModelPicker(params: ChatModelPickerParams) {
         params.modelCatalogState?.status === "ready" &&
         params.modelCatalogState.hasSnapshot &&
         !params.modelCatalogState.pendingProviders?.length &&
-        params.modelOptions.length === 0 &&
-        // Automatic selection exists even before the first account is configured.
+        !hasModelPickerOptions(params) &&
         (!params.accountSection ||
           params.accountSection.viewProps(0).selectionKind === "automatic") &&
-        !params.targetGroups?.length &&
         !params.modelSelectionLocked &&
         params.onModelSetup,
       )}
@@ -112,23 +106,11 @@ export function ChatModelPicker(params: ChatModelPickerParams) {
 }
 
 function ModelPickerPopover(params: ChatModelPickerParams) {
-  // Narrow hosts without merged chrome still use the existing phone-sized picker.
-  const narrow = createMediaQuery("(max-width: 640px)");
   const search = createChatModelSearch();
-  // Retain the panel after first use so expanded model lists survive dismissal.
   const [choicesMounted, mountChoices] = createSignal(false);
-  let editingOrigin: HTMLElement | undefined;
   const pickerOverlay = createChatPickerOverlay((target) => {
     search.setOpen(target.open);
     if (target.open) {
-      const active = target.ownerDocument.activeElement;
-      editingOrigin =
-        params.mobileSheet &&
-        active instanceof HTMLElement &&
-        active.matches("textarea, [contenteditable=true]") &&
-        target.closest(".agent-chat__input")?.contains(active)
-          ? active
-          : undefined;
       mountChoices(true);
     }
     params.onOpenChange?.(target.open);
@@ -138,16 +120,9 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
       return;
     }
     void params.onOpen?.();
-    if (!params.mobileSheet) {
-      search.focusOnOpen();
-    }
+    search.focusOnOpen();
   }, "top");
-  const dismissSheet = () => {
-    const restore = editingOrigin && pickerOverlay.containsFocus();
-    if (pickerOverlay.close() && restore) {
-      editingOrigin?.focus({ preventScroll: true });
-    }
-  };
+  const controls = createMemo(() => (search.open() && search.inputView()?.controls()) || undefined);
   const triggerModel = createMemo(() => {
     const triggerModelValue = params.triggerModelValue;
     return triggerModelValue === ""
@@ -185,7 +160,9 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
     return Boolean(
       !params.triggerStatusLabel &&
       model &&
-      (model.presentation || hasProviderBrandIcon(model.provider)),
+      (model.presentation ||
+        hasProviderBrandIcon(model.provider) ||
+        (model.family !== undefined && hasProviderBrandIcon(model.family))),
     );
   };
   const brandedLabel = () => {
@@ -196,7 +173,6 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
       ? params.triggerBrandedLabel
       : undefined;
   };
-  // Beside the maker's mark the chip drops the family word; the accessible name keeps it.
   const visibleTriggerLabel = () => {
     const label = brandedLabel() ?? triggerLabel();
     const model = triggerModel();
@@ -210,19 +186,8 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
           pickerOverlay.details(element);
         }}
         onClick={pickerOverlay.onClick}
-        onMouseDown={(event) => {
-          if (
-            params.mobileSheet &&
-            event.button === 0 &&
-            event.target instanceof Element &&
-            !event.target.closest("[data-chat-model-search]")
-          ) {
-            event.preventDefault();
-          }
-        }}
         onToggle={pickerOverlay.onToggle}
         class="chat-controls__inline-select chat-controls__model-picker"
-        data-sheet-layout={params.mobileSheet || narrow() ? "" : undefined}
         data-chat-autotype-shortcuts
         prop:open={params.open === true}
         onKeyDown={handleModelPickerKeydown}
@@ -247,6 +212,7 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
             <ProviderBrandIcon
               provider={triggerModel()!.provider}
               presentation={triggerModel()!.presentation}
+              family={triggerModel()!.family}
               class={[
                 "chat-controls__trigger-provider-icon",
                 { "chat-controls__trigger-provider-icon--disambiguates": Boolean(brandedLabel()) },
@@ -269,34 +235,78 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
         <div
           ref={pickerOverlay.surface}
           class="oc-overlay chat-picker-overlay"
-          data-mobile-model-sheet={params.mobileSheet ? "" : undefined}
           data-anchored-overlay
-          onClick={(event) => {
-            // Only the exposed part of the sheet surface dismisses it.
-            if (params.mobileSheet && event.target === event.currentTarget) {
-              dismissSheet();
-            }
-          }}
           popover="manual"
         >
           <Show when={choicesMounted()}>
-            <Errored
-              fallback={(_error, reset) => (
-                <div
-                  class="chat-controls__model-menu chat-controls__model-catalog-state chat-controls__model-catalog-state--empty"
-                  role="alert"
-                >
-                  {t("chat.modelControls.modelsUnavailable")}
-                  <button class="chat-controls__model-catalog-action" type="button" onClick={reset}>
-                    {t("common.retry")}
-                  </button>
-                </div>
-              )}
+            <div
+              class="chat-controls__inline-select-menu chat-controls__model-menu"
+              aria-label={search.inputView() ? t("chat.selectors.model") : undefined}
+              data-chat-model-filtering={search.query().trim() ? "" : undefined}
+              data-chat-model-compact={
+                params.modelSelectionLocked ||
+                (!hasModelPickerOptions(params) &&
+                  params.modelCatalogState?.status === "ready" &&
+                  !isModelCatalogLoading(params.modelCatalogState) &&
+                  params.modelCatalogState.modelSelectionPolicy?.restricted)
+                  ? ""
+                  : undefined
+              }
             >
-              <Loading>
-                <ChatModelPickerPanel params={params} onDismiss={dismissSheet} />
-              </Loading>
-            </Errored>
+              <Show
+                when={
+                  !params.modelSelectionLocked &&
+                  (hasModelPickerOptions(params) ||
+                    params.accountSection ||
+                    isModelCatalogLoading(params.modelCatalogState))
+                }
+              >
+                <div class="chat-controls__model-search-wrap">
+                  <Icon name="search" />
+                  <input
+                    ref={search.inputRef()}
+                    class="chat-controls__model-search"
+                    data-chat-model-search="true"
+                    type="search"
+                    role="combobox"
+                    aria-autocomplete="list"
+                    aria-controls={controls()}
+                    aria-expanded={controls() ? "true" : "false"}
+                    aria-activedescendant={search.activeDescendant()}
+                    value={search.query()}
+                    autocomplete="off"
+                    spellcheck="false"
+                    placeholder={t("chat.modelControls.searchModels")}
+                    aria-label={t("chat.modelControls.searchModels")}
+                    disabled={params.disabled}
+                    onInput={(event) => search.updateQuery(event.currentTarget.value)}
+                    onKeyDown={(event) => search.inputView()?.onSearchKeydown(event)}
+                  />
+                  {search.inputView()?.status?.()}
+                </div>
+              </Show>
+              <Errored
+                fallback={(_error, reset) => (
+                  <div
+                    class="chat-controls__model-catalog-state chat-controls__model-catalog-state--empty"
+                    role="alert"
+                  >
+                    {t("chat.modelControls.modelsUnavailable")}
+                    <button
+                      class="chat-controls__model-catalog-action"
+                      type="button"
+                      onClick={reset}
+                    >
+                      {t("common.retry")}
+                    </button>
+                  </div>
+                )}
+              >
+                <Loading>
+                  <ChatModelPickerPanel params={params} />
+                </Loading>
+              </Errored>
+            </div>
           </Show>
         </div>
       </details>

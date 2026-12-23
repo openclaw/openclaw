@@ -184,7 +184,6 @@ function formatSlackErrorWithCauses(error: unknown, fallback: string, seen: Set<
     if (seen.has(error)) {
       return "[Circular]";
     }
-    // Error.cause can be cyclic or arbitrarily deep; reporting must not overflow the stack.
     if (seen.size >= MAX_ERROR_CAUSE_DEPTH) {
       return "[Cause chain truncated]";
     }

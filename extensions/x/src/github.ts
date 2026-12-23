@@ -23,7 +23,6 @@ type ProfileCache = {
 };
 
 const PERMISSION_RANK = { push: 1, maintain: 2, admin: 3 };
-// Enterprise-managed accounts append an underscore and enterprise shortcode.
 const LOGIN_PATTERN = /^[a-z\d][a-z\d_-]*$/i;
 
 function xHandle(value: unknown): string | undefined {

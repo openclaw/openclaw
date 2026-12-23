@@ -3,7 +3,6 @@ import type { ImageCompressionModelPolicy } from "../media/web-media.js";
 import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.js";
 
-/** Resolves the authoritative image limits for one selected provider/model. */
 export async function resolveImageCompressionModelPolicy(params: {
   cfg?: OpenClawConfig;
   provider: string;
@@ -46,6 +45,5 @@ export async function resolveImageCompressionModelPolicy(params: {
   if (typeof staticPolicy.maxSidePx === "number" || typeof staticPolicy.maxPixels === "number") {
     return staticPolicy;
   }
-  // Explicit static limits win; the selected provider's hooks supply missing limits.
   return { ...(await resolvePolicyWithHooks(false)), ...staticPolicy };
 }

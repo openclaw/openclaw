@@ -58,7 +58,6 @@ type RouteResolverOptions = {
 type RouteLookup = RouteObservation & { provider: string };
 type AuthRoutesResolver = (observed: RouteLookup) => ProviderModelRouteResolution | null;
 
-/** Resolves any provider while preserving OpenAI's inherited route-intent adapter. */
 export function resolveProviderModelAuthRoutes(
   params: RouteLookup & RouteResolverOptions,
   prepared?: { openai: ObservedRoutesResolver; provider: ProviderModelRoutesResolver },
@@ -77,7 +76,6 @@ export function resolveProviderModelAuthRoutes(
   });
 }
 
-/** Shares provider/config indexes, never credential or account decisions. */
 export function createProviderModelAuthRoutesResolver(
   params: RouteResolverOptions & {
     routeResolverFactory?: typeof createOpenAIModelRoutesResolver;
@@ -133,7 +131,6 @@ type StoredFenceContext = FenceContext & {
   now?: number;
 };
 
-/** Ended grants still choose the billing class, but can never supply credentials. */
 export function retainProviderModelRouteFenceProfiles(
   params: StoredFenceContext & {
     resolveProfile: (profileId: string) => ProviderModelAuthProfileSource;
@@ -265,7 +262,6 @@ export function matchesProviderModelRouteMaterialization(params: {
   );
 }
 
-/** A missing subscription entitlement cannot bypass an automatic billing fence. */
 export function resolveProviderModelRouteAccountEntitlement(
   params: FenceContext & {
     provider: string;
@@ -297,7 +293,6 @@ export function resolveProviderModelRouteAccountEntitlement(
   ) {
     return undefined;
   }
-  // Preserve unfenced API-key backup when the subscription listing does not entitle this id.
   const [first, ...rest] = resolution.routes.filter(
     (route) => route.authRequirement !== "subscription",
   );
@@ -314,7 +309,6 @@ export function resolveProviderModelRouteAccountEntitlement(
     platform?.kind !== "selected" ||
     platform.selection.kind !== "selected"
   ) {
-    // The account is signed in, so sign-in or API-key guidance would mislead.
     return {
       availability: false,
       routeResolution: resolution,

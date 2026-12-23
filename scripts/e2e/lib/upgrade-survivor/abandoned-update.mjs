@@ -42,7 +42,6 @@ function seed(stateDir, artifactRoot, postCore = false) {
       0,
       "previous update work must finish before seeding",
     );
-    // Deliberately older than the product's shared thirty-minute inactivity bound.
     const lastActivity = Date.now() - 60 * 60_000;
     const selectedRunId = postCore ? postCoreRunId : runId;
     const row = {
@@ -73,7 +72,6 @@ function seed(stateDir, artifactRoot, postCore = false) {
     );
     insert.run(...Object.values(row));
     if (postCore) {
-      // Released repair attempts could fail Doctor without recording a reason.
       const failed = {
         ...row,
         run_id: failedFinalizeRunId,

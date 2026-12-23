@@ -5,7 +5,6 @@ import type { BrowserRequest } from "./types.js";
 
 const SETTINGS_URL = "chrome://settings/payments";
 
-// What the Gateway attaches for the operator's authenticated Control UI socket.
 const operatorRequester = {
   signal: new AbortController().signal,
   isCurrent: () => true,
@@ -30,7 +29,6 @@ describe.runIf(process.env.OPENCLAW_BROWSER_OPERATOR_PAGES_E2E === "1")(
             input: Partial<BrowserRequest> = {},
           ) => request(method, path, { ...input, requester: operatorRequester });
 
-          // The agent cannot open the page, in a new tab or in its own tab.
           const agentOpen = await asAgent("post", "/tabs/open", { body: { url: SETTINGS_URL } });
           expect(agentOpen.statusCode, JSON.stringify(agentOpen.body)).toBe(400);
           expect(JSON.stringify(agentOpen.body)).toContain('unsupported protocol \\"chrome:\\"');
@@ -39,7 +37,6 @@ describe.runIf(process.env.OPENCLAW_BROWSER_OPERATOR_PAGES_E2E === "1")(
           });
           expect(agentNavigate.statusCode, JSON.stringify(agentNavigate.body)).toBe(400);
 
-          // The operator cannot turn an existing (agent) tab into one either: new tab only.
           const operatorNavigate = await asOperator("post", "/navigate", {
             body: { url: SETTINGS_URL, targetId: agentTabId },
           });
@@ -47,7 +44,6 @@ describe.runIf(process.env.OPENCLAW_BROWSER_OPERATOR_PAGES_E2E === "1")(
 
           const opened = await asOperator("post", "/tabs/open", { body: { url: SETTINGS_URL } });
           expect(opened.statusCode, JSON.stringify(opened.body)).toBe(200);
-          // The panel keeps the returned alias, else the raw id, as its handle for later calls.
           const openedTab = opened.body as { targetId: string; tabId?: string };
           const settingsTabId = openedTab.tabId ?? openedTab.targetId;
           expect(opened.body).toMatchObject({ url: SETTINGS_URL });
@@ -55,7 +51,6 @@ describe.runIf(process.env.OPENCLAW_BROWSER_OPERATOR_PAGES_E2E === "1")(
           const operatorTabs = await asOperator("get", "/tabs");
           expect(JSON.stringify(operatorTabs.body)).toContain(settingsTabId);
 
-          // While the operator has it open, the agent can neither list nor address it.
           const agentTabs = await asAgent("get", "/tabs");
           expect(agentTabs.statusCode).toBe(200);
           expect(JSON.stringify(agentTabs.body)).not.toContain(settingsTabId);
@@ -93,12 +88,10 @@ describe.runIf(process.env.OPENCLAW_BROWSER_OPERATOR_PAGES_E2E === "1")(
             expect(response.statusCode, `${name}: ${JSON.stringify(response.body)}`).toBe(404);
           }
 
-          // A targetless agent call keeps using the agent's tab, not the operator's newest one.
           const agentSnapshot = await asAgent("get", "/snapshot", { query: { format: "aria" } });
           expect(agentSnapshot.statusCode, JSON.stringify(agentSnapshot.body)).toBe(200);
           expect(agentSnapshot.body).toMatchObject({ targetId: agentTabId });
 
-          // The operator can watch and use it.
           const screencast = await asOperator("post", "/screencast", {
             body: { targetId: settingsTabId },
           });
@@ -114,7 +107,6 @@ describe.runIf(process.env.OPENCLAW_BROWSER_OPERATOR_PAGES_E2E === "1")(
           expect(closed.statusCode, JSON.stringify(closed.body)).toBe(200);
         },
         registerBrowserRoutes,
-        // The headless shell has no chrome:// pages; full Chromium does.
         { channel: "chromium" },
       );
     }, 60_000);

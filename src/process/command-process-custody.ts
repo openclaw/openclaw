@@ -4,7 +4,6 @@ import { readCommandProcessStartTime } from "./command-process-identity.js";
 import { waitForCommandProcessGroupExit } from "./exec-spawn.js";
 import { killProcessTree } from "./kill-tree.js";
 
-/** Join recorded groups after their original in-process cleanup owner was lost. */
 export async function settleCommandProcessGroups(
   identities: readonly CommandProcessIdentity[],
 ): Promise<{ settled: boolean; pids: number[]; reason?: string }> {
@@ -24,7 +23,6 @@ export async function settleCommandProcessGroups(
         if (!(await isChildProcessTreeAliveAsync(identity))) {
           return undefined;
         }
-        // An orphaned group has no leader whose start identity can authorize a signal.
         if (
           startedAt === null ||
           (await readCommandProcessStartTime(pid, { instance: true })) !== startedAt

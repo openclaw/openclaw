@@ -1,16 +1,3 @@
-/**
- * Real worker installer, two canonical build artifacts, retained older archive, and a shared
- * 1,400,000-byte/s loopback uplink. Fresh node state and compile cache for every sample.
- * node --import ./scripts/tsx.mjs scripts/perf/worker-bundle-delta-measure.mjs \
- *   --older /absolute/old/worker.json --newer /absolute/new/worker.json \
- *   --base <baseline-commit> --output /absolute/new-results
- * For a build-graph comparison, also pass --baseline-older and --baseline-newer worker.json
- * artifacts, --base HEAD (same installer), and --sqlite-open (fresh thread and first DB open).
- * One warm-up pair, five ABAB pairs. Acceptance: fewer response bytes, lower median/p95
- * install wall time, identical pinned tree, and successful first-turn prewarm.
- * Imports in each frozen installer source are rebased to unchanged current dependencies;
- * its module URL lives inside the sample runtime so real retained-archive discovery runs.
- */
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import fs from "node:fs/promises";
@@ -32,6 +19,7 @@ const { values } = parseArgs({
     base: { type: "string" },
     output: { type: "string" },
     runs: { type: "string", default: "5" },
+    "bytes-per-second": { type: "string", default: "1400000" },
     "baseline-older": { type: "string" },
     "baseline-newer": { type: "string" },
     "sqlite-open": { type: "boolean", default: false },
@@ -42,11 +30,12 @@ for (const key of ["older", "newer", "base", "output"]) {
 }
 const runs = Number(values.runs);
 assert(Number.isSafeInteger(runs) && runs >= 1);
+const bytesPerSecond = Number(values["bytes-per-second"]);
+assert(Number.isFinite(bytesPerSecond) && bytesPerSecond > 0);
 const repo = process.cwd();
 const output = path.resolve(values.output);
 await fs.mkdir(output);
 process.env.OPENCLAW_STATE_DIR = path.join(output, "gateway-state");
-// Artifact response staging uses the production secure-temp policy.
 delete process.env.OPENCLAW_INTERNAL_WORKER_TMPDIR;
 const read = async (file) => JSON.parse(await fs.readFile(file, "utf8"));
 const candidateOlder = await read(values.older);
@@ -59,7 +48,6 @@ const artifacts = {
   after: [candidateOlder, candidateNewer],
 };
 
-// A fresh native thread imports the sealed entry, then opens and closes a new shared database.
 async function measureSqliteOpen(bundleRoot, home) {
   const state = path.join(home, "sqlite-state");
   await fs.mkdir(state);
@@ -123,16 +111,18 @@ const sources = {
 const require = createRequire(path.join(repo, sourceFile));
 const aliases = require("json5").parse(await fs.readFile(path.join(repo, "tsconfig.json"), "utf8"))
   .compilerOptions.paths;
-const relocated = (source) =>
+const relocated = (source, file = sourceFile, overrides = {}) =>
   source.replace(/from "([^"]+)"/gu, (match, specifier) => {
     if (specifier.startsWith("node:")) {
       return match;
     }
-    const absolute = specifier.startsWith(".")
-      ? path.resolve(repo, path.dirname(sourceFile), specifier)
-      : aliases[specifier]?.[0]
-        ? path.resolve(repo, aliases[specifier][0])
-        : require.resolve(specifier);
+    const absolute =
+      overrides[specifier] ??
+      (specifier.startsWith(".")
+        ? path.resolve(repo, path.dirname(file), specifier)
+        : aliases[specifier]?.[0]
+          ? path.resolve(repo, aliases[specifier][0])
+          : require.resolve(specifier));
     return "from " + JSON.stringify(pathToFileURL(absolute).href);
   });
 const importRepo = (relative) => import(pathToFileURL(path.join(repo, relative)));
@@ -152,7 +142,40 @@ const { readWorkerBundleDirectoryManifest, DEFAULT_WORKER_BUNDLE_ARCHIVE_LIMITS:
   await importRepo("src/shared/worker-bundle-archive.ts");
 const { hashWorkerBundleManifest } = await importRepo("src/shared/worker-bundle-hash.ts");
 const service = createNodeWorkerBundleTransferService();
-const callback = createArtifactTransferHttpCallback(service);
+const beforeHttp = {};
+for (const name of ["artifact-transfer-delta", "artifact-transfer-http"]) {
+  const file = "src/gateway/worker-environments/" + name + ".ts";
+  const destination = path.join(output, name + ".mts");
+  await fs.writeFile(
+    destination,
+    relocated(
+      childProcess.execFileSync("git", ["show", values.base + ":" + file], { encoding: "utf8" }),
+      file,
+      beforeHttp,
+    ),
+  );
+  beforeHttp["./" + name + ".js"] = destination;
+}
+let beforeDelta;
+if (sources.before.includes('"./node-worker-bundle-delta.js"')) {
+  beforeDelta = path.join(output, "node-worker-bundle-delta.mts");
+  const deltaSource = "src/node-host/node-worker-bundle-delta.ts";
+  await fs.writeFile(
+    beforeDelta,
+    relocated(
+      childProcess.execFileSync("git", ["show", values.base + ":" + deltaSource], {
+        encoding: "utf8",
+      }),
+      deltaSource,
+    ),
+  );
+}
+const baselineHttp = await import(pathToFileURL(beforeHttp["./artifact-transfer-http.js"]));
+const callbacks = {
+  before: baselineHttp.createArtifactTransferHttpCallback(service),
+  after: createArtifactTransferHttpCallback(service),
+};
+let activeVariant = "before";
 let bytes = 0;
 let nextByteAt = 0;
 let requests = [];
@@ -162,7 +185,7 @@ const upstream = http.createServer((req, res) => {
     req,
     res,
     clientIp: "127.0.0.1",
-    callback,
+    callback: callbacks[activeVariant],
     classifyPath: classifyNodeWorkerBundleTransferPath,
     routePrefix: route + "/bundles/",
   }).catch((error) => res.destroy(error));
@@ -191,7 +214,7 @@ const proxy = http.createServer((req, res) => {
       const throttle = new Transform({
         transform(chunk, _encoding, done) {
           const now = performance.now();
-          nextByteAt = Math.max(now, nextByteAt) + (chunk.length / 1_400_000) * 1000;
+          nextByteAt = Math.max(now, nextByteAt) + (chunk.length / bytesPerSecond) * 1000;
           setTimeout(
             () => {
               bytes += chunk.length;
@@ -229,6 +252,7 @@ const samples = [];
 try {
   for (let pair = 0; pair <= runs; pair++) {
     for (const variant of ["before", "after"]) {
+      activeVariant = variant;
       const [older, newer] = artifacts[variant];
       const home = path.join(output, "home-" + pair + "-" + variant);
       const runtimes = path.join(home, ".openclaw-worker/node-runtimes");
@@ -247,7 +271,16 @@ try {
         '{"name":"openclaw","type":"module"}',
       );
       const module = path.join(packageRoot, "installer.ts");
-      await fs.writeFile(module, relocated(sources[variant]));
+      await fs.writeFile(
+        module,
+        relocated(
+          sources[variant],
+          sourceFile,
+          variant === "before" && beforeDelta
+            ? { "./node-worker-bundle-delta.js": beforeDelta }
+            : {},
+        ),
+      );
       const { NodeWorkerBundleInstaller } = await import(pathToFileURL(module));
       const nodeRoot = path.join(home, "fresh-node-state/node-host");
       const installer = new NodeWorkerBundleInstaller({
@@ -352,7 +385,6 @@ try {
   console.log(JSON.stringify(summary));
   assert(summary.after.bytes.every((value) => value < summary.before.bytes[0]));
   assert(summary.after.medianMs < summary.before.medianMs);
-  // Five samples make p95 the observed maximum; SQLite open timings are reported, not gated.
 } finally {
   childProcess.execFile = execFile;
   syncBuiltinESMExports();

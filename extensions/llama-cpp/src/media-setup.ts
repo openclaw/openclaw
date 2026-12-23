@@ -50,8 +50,6 @@ function modelDefinition(
     id: recipe.id,
     name: recipe.name,
     api: "openai-completions",
-    // Config persistence merges model rows by id. Explicitly replace an old
-    // per-model endpoint so a verified local candidate cannot publish remotely.
     baseUrl,
     reasoning: false,
     input: ["text", "image"],
@@ -90,8 +88,6 @@ export async function runLlamaCppMediaSetup(
     );
   }
   const previousMedia = ctx.config.tools?.media;
-  // Untagged entries infer capabilities from another plugin's runtime. Do not guess
-  // those capabilities or accidentally retain a remote image fallback.
   if (previousMedia?.models?.some((entry) => !entry.capabilities?.length)) {
     throw new Error(
       "Add explicit capabilities to your existing tools.media.models entries before local media setup, so audio/video routes can be preserved without a remote image fallback.",
@@ -103,7 +99,6 @@ export async function runLlamaCppMediaSetup(
     );
   }
   const cacheDir = resolveLlamaCppModelCacheDir(existing);
-  // Reclaim interrupted staging before free space constrains the recommendation.
   await cleanupLlamaCppSetupDownloads(cacheDir, ctx.signal);
   const hardware = await detectLlamaCppHardware({ cacheDir, signal: ctx.signal });
   if (hardware.platform !== "linux" || hardware.arch !== "x64") {
@@ -254,8 +249,6 @@ export async function runLlamaCppMediaSetup(
       ...existing?.params,
       mediaModels: { ocr: recommendation.ocr.id, vision: recommendation.vision.id },
     };
-    // The first media router is also usable by configured local memory. Record its
-    // model now so Doctor does not mistake a new EG2 index for an implicit 300M one.
     const embeddingConfig = existing
       ? preserveLlamaCppEmbeddingModel(ctx.config)
       : pinImplicitLlamaCppEmbeddingModel(ctx.config, DEFAULT_LLAMA_CPP_EMBEDDING_MODEL);
@@ -367,8 +360,6 @@ export async function runLlamaCppMediaSetup(
     progress.stop("Local media setup failed; previous configuration retained");
     throw error;
   } finally {
-    // Shared media runtime releases its service lease after each probe (also on
-    // cancellation). Its idle policy owns process shutdown; no second supervisor.
     if (!verified && presetPath) {
       await fs.rm(presetPath, { force: true });
     }

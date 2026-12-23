@@ -70,7 +70,12 @@ it("keeps successive exact-run rows limited to their own provider rollover linea
 });
 
 it("stamps the occurrence's parent only through cron run preparation", async () => {
-  const entry: SessionEntry = { sessionId: "base-session", updatedAt: 1000, chatType: "direct" };
+  const entry: SessionEntry = {
+    sessionId: "base-session",
+    updatedAt: 1000,
+    chatType: "direct",
+    communication: { receive: "never" },
+  };
   const cronSession: MutableCronSession = {
     storePath: path.join(sessionDirs.make(), "sessions.json"),
     store: {},
@@ -94,10 +99,18 @@ it("stamps the occurrence's parent only through cron run preparation", async () 
   const continuation = createCronRunContinuationSession({ cronSession, runSessionKey });
   await continuation.initialize();
   expect(load()?.scheduledMemoryParent).toBeUndefined();
+  expect(load()?.communication).toBeUndefined();
+  await applySessionEntryPatch({
+    storePath: cronSession.storePath,
+    sessionKey: runSessionKey,
+    patch: { communication: { send: "never" } },
+  });
+  cronSession.sessionEntry.compactionCount = 1;
+  await continuation.sync();
+  expect(load()?.communication).toEqual({ send: "never" });
   await continuation.recordScheduledMemoryParent(parent);
   expect(load()?.scheduledMemoryParent).toEqual(parent);
 
-  // Plugin session writes can neither forge nor replace the receipt.
   const forged: Partial<SessionEntry> = Object.assign(
     { label: "forged" },
     { scheduledMemoryParent: { ...parent, sessionId: "x" } },
@@ -114,12 +127,13 @@ it("stamps the occurrence's parent only through cron run preparation", async () 
   expect(load("agent:main:dashboard:forged")).toMatchObject({ label: "forged" });
   expect(load("agent:main:dashboard:forged")?.scheduledMemoryParent).toBeUndefined();
 
-  // A retried attempt whose occurrence has no parent clears the earlier receipt.
   await continuation.recordScheduledMemoryParent(undefined);
   expect(load()?.scheduledMemoryParent).toBeUndefined();
   await continuation.recordScheduledMemoryParent(parent);
   await continuation.seal();
   expect(load()?.scheduledMemoryParent).toEqual(parent);
+  expect(load()?.communication).toEqual({ send: "never" });
+  expect(cronSession.sessionEntry.communication).toEqual({ receive: "never" });
 });
 
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-cron-lineage-");

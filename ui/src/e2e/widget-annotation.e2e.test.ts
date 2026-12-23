@@ -85,7 +85,6 @@ suite.define(() => {
           await target.hover();
           await outline.waitFor();
           if (cancel === "pen") {
-            // Clicking the nested icon must reach the pen toggle, not dismiss and re-arm it.
             await pen.locator("svg").click();
           } else {
             await composer.click();
@@ -94,7 +93,6 @@ suite.define(() => {
           expect(await pen.getAttribute("aria-pressed")).toBe("false");
           expect(await dialog.count()).toBe(0);
         }
-        // The outside click hides the floating actions; keyboard focus reveals them again.
         await pen.focus();
         await pen.press("Space");
         await target.hover();

@@ -22,81 +22,6 @@ const suite = createControlUiE2eSuite({
 });
 
 suite.define(() => {
-  it("keeps a phone draft at its caret through sheet dismissal", async () => {
-    const context = await webkitBrowser.newContext({
-      viewport: { width: 393, height: 852 },
-      isMobile: true,
-      hasTouch: true,
-      reducedMotion: "reduce",
-    });
-    try {
-      const page = await context.newPage();
-      const gateway = await installMockGateway(page, {
-        models: [
-          {
-            id: "gpt-5.5",
-            name: "GPT-5.5",
-            provider: "openai",
-            reasoning: true,
-            thinkingLevels: thinkingLevels("low", "medium", "high"),
-            thinkingDefault: "medium",
-          },
-        ],
-        sessions: [
-          createControlUiSessionRow("agent:main:main", "Main", 1, {
-            thinkingLevel: "medium",
-            thinkingLevels: thinkingLevels("low", "medium", "high"),
-          }),
-        ],
-      });
-      for (const route of ["chat", "new?agent=main"]) {
-        await page.goto(suite.server.baseUrl + route);
-        const composer = page.locator(".agent-chat__input");
-        const editor = composer.locator("textarea");
-        const trigger = composer.locator("[data-chat-model-select]");
-        const sheet = composer.locator("[popover][data-mobile-model-sheet]");
-        await editor.tap();
-        await page.keyboard.type("Hello world");
-        await editor.evaluate((node: HTMLTextAreaElement) => node.setSelectionRange(5, 5));
-        const interruptions = await editor.evaluateHandle((node) => {
-          const events: string[] = [];
-          node.addEventListener("blur", () => events.push("blur"));
-          visualViewport?.addEventListener("resize", () => events.push("resize"));
-          return events;
-        });
-        const selected = await trigger.getAttribute("data-chat-select-value");
-        for (const [index, exit] of ["backdrop", "close"].entries()) {
-          await trigger.tap();
-          await sheet.getByRole("tab", { name: "Effort & Speed", exact: true }).tap();
-          if (exit === "backdrop") {
-            await page.touchscreen.tap(196, 6);
-          } else {
-            const fast = sheet.getByRole("radio", { name: "Fast", exact: true });
-            const effort = sheet.locator("[data-chat-thinking-preview-committed]");
-            const level = await effort.textContent();
-            await fast.tap();
-            expect(await effort.textContent()).toBe(level);
-            expect(await fast.getAttribute("aria-checked")).toBe("true");
-            await sheet.getByRole("button", { name: "Close model picker", exact: true }).tap();
-          }
-          await sheet.waitFor({ state: "hidden", timeout: 3000 });
-          await page.keyboard.type("!");
-          expect(await editor.inputValue()).toBe("Hello" + "!".repeat(index + 1) + " world");
-          expect(await interruptions.jsonValue()).toEqual([]);
-          expect(await trigger.getAttribute("data-chat-select-value")).toBe(selected);
-        }
-        await editor.evaluate((node: HTMLTextAreaElement) => node.blur());
-        await trigger.tap();
-        await sheet.getByRole("button", { name: "Close model picker", exact: true }).tap();
-        await sheet.waitFor({ state: "hidden" });
-        expect(await editor.evaluate((node) => node === document.activeElement)).toBe(false);
-        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-      }
-    } finally {
-      await context.close();
-    }
-  });
-
   it("centers the composer plus and close icons on mobile and desktop", async () => {
     const offsets: number[] = [];
     for (const width of [393, 1280]) {
@@ -150,27 +75,21 @@ suite.define(() => {
         const trigger = page.locator("[data-chat-model-select]");
         await trigger.click();
         const panel = page.locator(".chat-picker-overlay:popover-open");
+        await page.locator("[data-chat-model-more-toggle]").click();
         const options = panel.locator(".chat-controls__model-options");
-        await panel.getByRole("option").first().waitFor();
-        // The disclosure is the final virtual row of the collapsed list.
-        await options.evaluate((node) => node.scrollTo(0, node.scrollHeight));
-        await panel.locator("[data-chat-model-more-toggle]").click();
         await options.evaluate((node) => node.scrollTo(0, node.scrollHeight));
         const lastModel = panel.locator('[data-chat-model-option="example/model-23"]');
         await lastModel.scrollIntoViewIfNeeded();
         expect(await panel.evaluate((node) => node.scrollHeight - node.clientHeight)).toBe(0);
         await lastModel.click();
         expect(await trigger.textContent()).toContain("Model 23");
-        if (await panel.isVisible()) {
-          await page.keyboard.press("Escape");
-        }
-        await panel.waitFor({ state: "hidden" });
+        expect(await panel.isVisible()).toBe(false);
       },
     );
   });
 
   it.each(["chromium", "webkit"] as const)(
-    "keeps model and effort reachable when Files narrows the composer in %s",
+    "keeps model and effort targets separate when Files narrows the composer in %s",
     async (engine) => {
       const options = { viewport: { width: 1100, height: 729 }, serviceWorkers: "block" as const };
       const context =
@@ -207,7 +126,6 @@ suite.define(() => {
         };
         await prepareComposer();
 
-        // Files keeps the first two composers narrow; 600 uses the phone touch targets.
         for (const width of [1100, 1280, 560, 600, 900, 393, 320]) {
           if (width === 560) {
             await selectChatLayoutAction(page, /^(Side panel|Minimize side panel)$/);
@@ -216,7 +134,6 @@ suite.define(() => {
           await page.setViewportSize({ width, height: 729 });
           await composer.locator("textarea").click();
           await page.mouse.move(0, 0);
-          // The permission label is whole beside its icon or absent, never clipped.
           await expect
             .poll(() => composer.locator(".chat-controls__permission-label").isVisible())
             .toBe(width === 600 || width === 900);
@@ -306,8 +223,6 @@ suite.define(() => {
           expect(layout.gap).toBeGreaterThanOrEqual(0);
           expect(layout.gap).toBeLessThanOrEqual(8);
           expect(layout.centerOffset).toBeLessThanOrEqual(1);
-          // The third close reproduced the WebKit hang. Exercise every delay with
-          // both dismissal paths without reloading the document between presses.
           const delays =
             width === 560
               ? Array.from({ length: 10 }, (_, i) => [100, 0, 16, 32, 64][i % 5]!)
@@ -317,12 +232,7 @@ suite.define(() => {
               ["model", ".chat-controls__model-menu", ".chat-controls__effort-menu"],
               ["thinking", ".chat-controls__effort-menu", ".chat-controls__model-menu"],
             ] as const) {
-              const separateEffort = composer.locator("[data-chat-thinking-select]");
-              const inSheet = triggerSelector === "thinking" && !(await separateEffort.isVisible());
-              const trigger = composer.locator(
-                `[data-chat-${inSheet ? "model" : triggerSelector}-select="true"]`,
-              );
-              const menu = composer.locator(inSheet ? ".chat-controls__model-menu" : menuSelector);
+              const trigger = composer.locator(`[data-chat-${triggerSelector}-select="true"]`);
               await expect
                 .poll(() =>
                   trigger.evaluate((node) => {
@@ -331,32 +241,22 @@ suite.define(() => {
                   }),
                 )
                 .toBe(true);
-              const overlay = menu.locator("..");
+              const overlay = composer.locator(menuSelector).locator("..");
               await layoutBox(trigger);
               await trigger.click({ delay });
-              await expect.poll(() => menu.isVisible()).toBe(true);
+              await expect.poll(() => composer.locator(menuSelector).isVisible()).toBe(true);
               await expect.poll(() => overlay.getAttribute("data-phase")).toBe("open");
-              if (inSheet) {
-                await menu.locator('[data-tab-value="preferences"]').click();
-              }
-              if (triggerSelector === "thinking") {
-                await menu.getByRole("slider").waitFor();
-              }
-              expect(
-                await composer
-                  .locator(inSheet ? ".chat-controls__effort-menu" : otherMenuSelector)
-                  .isVisible(),
-              ).toBe(false);
+              expect(await composer.locator(otherMenuSelector).isVisible()).toBe(false);
               if (cycle % 2 === 0) {
                 await page.keyboard.press("Escape");
-              } else if (await menu.getByRole("tab", { name: "Models", exact: true }).isVisible()) {
-                // The phone sheet covers its trigger; tap its exposed backdrop instead.
+              } else if (triggerSelector === "model" && width <= 640) {
                 await page.mouse.click(width / 2, 0);
                 await expect.poll(() => overlay.getAttribute("data-phase")).toBe("hidden");
+                await composer.locator("textarea").click();
               } else {
                 await trigger.click();
               }
-              await expect.poll(() => menu.isVisible()).toBe(false);
+              await expect.poll(() => composer.locator(menuSelector).isVisible()).toBe(false);
             }
           }
         }

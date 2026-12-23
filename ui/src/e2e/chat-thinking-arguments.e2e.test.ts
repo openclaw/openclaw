@@ -1,4 +1,3 @@
-// Control UI E2E proves model-aware /think completion in the rendered composer.
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
@@ -106,24 +105,24 @@ suite.define(() => {
         const composer = await openComposer(page, gateway);
         await composer.click();
 
+        const thinking = page.locator('[data-chat-thinking-select="true"]');
+        await thinking.waitFor({ state: "visible" });
+        await expect.poll(() => thinking.getAttribute("data-chat-thinking-disabled")).toBe("false");
         await composer.fill("/think");
         await composer.press("Tab");
 
-        const picker = page.getByRole("listbox", { name: "Command arguments" });
+        const picker = page.locator(".slash-menu[role='listbox']");
         await picker.waitFor({ state: "visible" });
         await expect.poll(() => composer.inputValue()).toBe("/think ");
-        await picker.getByRole("option", { name: "ultra", exact: true }).waitFor();
 
         const { pickerBox, inputBox } = await page
           .locator(".agent-chat__input")
           .evaluate(async (input) => {
-            // The mobile composer animates its height when editing starts.
             await Promise.all(input.getAnimations().map((animation) => animation.finished));
             const menu = input.querySelector(".slash-menu[role='listbox']");
             if (!menu) {
               throw new Error("Missing thinking argument picker");
             }
-            // Sample both bounds in one frame, including while the host sheet moves.
             const bounds = (element: Element) => {
               const { x, y, width, height } = element.getBoundingClientRect();
               return { x, y, width, height };

@@ -16,7 +16,6 @@ function sourceSchema(string: z.ZodString) {
   });
 }
 
-/** Durable restriction evidence, never a live writer lease or an authorization grant. */
 export type SessionParticipationSource = Readonly<z.infer<ReturnType<typeof sourceSchema>>>;
 
 const execPolicySchema = z.strictObject({
@@ -26,7 +25,6 @@ const execPolicySchema = z.strictObject({
 });
 const permissionSchema = z.enum(["read-only", "guarded", "workspace", "full"]);
 
-/** Queued and delegated inputs share this exact bounded durable invitation dialect. */
 export const boundSessionParticipationSchema = z
   .strictObject({
     kind: z.literal("send"),
@@ -43,7 +41,6 @@ export const boundSessionParticipationSchema = z
     (ceiling) => parseAgentSessionKey(ceiling.sessionKey)?.agentId === ceiling.source.agentId,
   );
 
-/** Publication's retained wire contract keeps its own optional policy fields and bounds. */
 export const publicationSessionParticipationSchema = z.strictObject({
   kind: z.literal("send"),
   profileId: nonEmptyString.max(128),
@@ -77,7 +74,6 @@ type EntryTarget = {
 };
 type Invitation = { sessionKey: string; source?: SessionParticipationSource };
 
-/** Capture after the admitted input's initial transcript transition, before durable retention. */
 export function captureSessionParticipationSource(
   sessionKey: string,
   target: EntryTarget,
@@ -98,7 +94,6 @@ export function captureSessionParticipationSource(
   });
 }
 
-/** Intersect durable restrictions without adopting a different source from a continuation. */
 export function intersectSessionParticipationSources(
   retained: SessionParticipationSource | undefined,
   current: SessionParticipationSource | undefined,
@@ -118,11 +113,6 @@ export function intersectSessionParticipationSources(
   return source && Object.freeze({ ...source });
 }
 
-/**
- * An unbound conversation moves once into a managed checkout (session_project, which
- * participants may call) and records where it came from. Retained work for the same
- * invitation follows that recorded move; every other root change still ends it.
- */
 export function followSessionParticipationMove(
   invitation: { sessionKey: string; source: SessionParticipationSource },
   target: EntryTarget & {
@@ -151,7 +141,6 @@ export function followSessionParticipationMove(
   return Object.freeze({ ...source, root });
 }
 
-/** Current sharing facts must still name the original invitation, including creator and root. */
 export function matchesSessionParticipationSource(
   invitation: Invitation,
   target: EntryTarget,
@@ -171,7 +160,6 @@ export function matchesSessionParticipationSource(
   );
 }
 
-/** Route only the original source; child routes require their separately restored envelope. */
 export function isSessionParticipationSourceTarget(
   invitation: Invitation,
   target: EntryTarget,
@@ -205,7 +193,6 @@ export function matchesSessionParticipationTarget(
   );
 }
 
-/** Match persisted queued custody against a committed membership reduction. */
 export function matchesSessionParticipationRevocation(
   invitation: { profileId: string; sessionKey: string; source: SessionParticipationSource },
   target: { profileId: string; sessionKey: string; sessionId: string },

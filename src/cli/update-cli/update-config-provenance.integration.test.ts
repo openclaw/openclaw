@@ -1,4 +1,3 @@
-// Real config IO; update packages, provider authentication, and host actions are stubbed.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -113,7 +112,6 @@ const bindingRepairRuntimePath = fileURLToPath(
 let previousRegistry: ReturnType<typeof getActivePluginRegistry>;
 beforeEach(() => {
   const loadModule = pluginModuleLoader.getCachedPluginModuleLoader;
-  // Keep the real repair in the same graph as this fixture's channel registry.
   vi.spyOn(pluginModuleLoader, "getCachedPluginModuleLoader").mockImplementation((options) =>
     options.modulePath === bindingRepairRuntimePath
       ? () => legacyBindingRepair
@@ -222,13 +220,17 @@ it.each([
     [undefined, "beta" as const].map((requestedChannel) => ({ flow, requestedChannel })),
   ),
 ])(
-  "retains env refs through $flow (channel: $requestedChannel)",
+  "retains env refs and memory selections through $flow (channel: $requestedChannel)",
   async ({ flow, requestedChannel }) => {
     await withTempHome(async (home) => {
       controls.root = home;
       vi.stubEnv("UPDATE_PROVENANCE_TOKEN", "synthetic-before");
       vi.stubEnv(POST_CORE_UPDATE_REQUESTED_CHANNEL_ENV, requestedChannel);
+      const memory = {
+        search: { provider: "local", local: { modelPath: "hf:example/embedding.gguf" } },
+      };
       const prepared = await prepareConfig(home, {
+        memory,
         gateway: {
           mode: "local",
           ...(flow === "legacy" ? { bind: "localhost" } : {}),
@@ -280,7 +282,6 @@ it.each([
           }),
         );
       } else if (flow === "resume") {
-        // The real exit is a process boundary, not part of config persistence.
         vi.spyOn(defaultRuntime, "exit").mockImplementation(() => undefined as never);
         vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
         await resumePostCoreUpdate({
@@ -302,6 +303,7 @@ it.each([
         ...(flow === "legacy" ? { bind: "loopback" } : { port: 19001 }),
       });
       expect(saved.update?.channel).toBe(requestedChannel);
+      expect(saved.memory).toEqual(memory);
       const after = await configIO.readConfigFileSnapshot();
       expect(after.sourceConfig.gateway?.auth?.token).toBe("synthetic-after");
     });

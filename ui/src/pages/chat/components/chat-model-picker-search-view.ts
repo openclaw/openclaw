@@ -1,7 +1,6 @@
 import { createMemo, createProjection, createSignal, createStore, onSettled } from "solid-js";
 import { findMenuShortcut, registerMenuShortcuts } from "../../../components/menu-shortcuts.ts";
 import { findOverlayParent } from "../../../components/overlay-lifecycle.ts";
-import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import {
   chatModelSearchState,
   type createChatModelSearch,
@@ -10,16 +9,23 @@ import {
   type ChatModelSearchView,
 } from "./chat-model-picker-search.ts";
 
+const acpProviderTabs = new Map([
+  ["acp-copilot", "github-copilot"],
+  ["acp-opencode", "opencode"],
+  ["acp-qwen", "qwen"],
+  ["acp-vibe", "mistral"],
+]);
+
+export const modelProviderTab = (provider: string) => acpProviderTabs.get(provider) ?? provider;
+
 type SearchMatch = { row: ChatModelSearchRow; rank: number };
 
-// An unavailable favorite or recommendation does not outrank a selectable match.
 const preferenceRanks = { favorite: 0, recommended: 1, ordinary: 2, snapshot: 3 } as const;
 const preferenceCount = Object.keys(preferenceRanks).length;
 const normalizeSearch = (value: string) => value.toLocaleLowerCase().normalize("NFC");
 
 function modelMatchRank(row: ChatModelSearchRow, query: string, terms: string[]): number | null {
   const reference = normalizeSearch(row.reference);
-  // A provider-local ID can itself contain a slash, as with routed models.
   if (row.modelId !== undefined && reference === query && reference.includes("/")) {
     return 0;
   }
@@ -52,7 +58,6 @@ function modelMatchRank(row: ChatModelSearchRow, query: string, terms: string[])
   if (reference.includes(query)) {
     return 7;
   }
-  // Keep literal phrases ahead of matches spread across fields of the same row.
   if (terms.length > 1) {
     const text = [name, keywords, providerLabel, reference].join(" ");
     if (terms.every((term) => text.includes(term))) {
@@ -62,19 +67,17 @@ function modelMatchRank(row: ChatModelSearchRow, query: string, terms: string[])
   return null;
 }
 
-/** The retained lazy panel owns ranking, disclosure, row focus, and shortcuts. */
 export function createChatModelSearchView(
   search: ReturnType<typeof createChatModelSearch>,
   read: () => ChatModelSearchCatalog,
   reveal: (key: string) => void,
-  modelsActive: () => boolean = () => true,
+  status?: ChatModelSearchView["status"],
 ) {
   const query = search.query;
   const listId = search.listId;
   const scope = createMemo(() => ({ active: read().activeProvider, providers: read().providers }), {
     equals: (a, b) => a.active === b.active && a.providers.join("\0") === b.providers.join("\0"),
   });
-  // Closing and selection reset provider defaults; catalog refreshes retain each surviving choice.
   const [disclosure, updateDisclosure] = createStore<{
     active: string | undefined;
     selected?: string;
@@ -98,7 +101,9 @@ export function createChatModelSearchView(
     },
     { active: undefined, groups: {} },
   );
-  const providerOpen = (provider: string) => disclosure.selected === provider;
+  const providerOpen = (provider: string) =>
+    disclosure.selected !== undefined &&
+    modelProviderTab(disclosure.selected) === modelProviderTab(provider);
   const matches = createMemo(
     () => {
       const term = normalizeSearch(query().trim());
@@ -116,8 +121,6 @@ export function createChatModelSearchView(
             ? 0
             : null;
         if (score !== null) {
-          // Stable buckets retain provider/catalog order within each tier, without
-          // sorting the entire catalog on every keystroke.
           const bucket = term
             ? score * preferenceCount +
               preferenceRanks[row.disabled ? "ordinary" : (row.preference ?? "ordinary")]
@@ -139,7 +142,6 @@ export function createChatModelSearchView(
     },
   );
   const selectable = createMemo(() => matches().filter(({ row }) => !row.disabled));
-  // Browsing providers is neutral; typing or arrow navigation establishes a highlight.
   const [highlighted, highlight] = createSignal<string | undefined>((previous) => {
     const rows = selectable();
     return (
@@ -147,7 +149,6 @@ export function createChatModelSearchView(
       (query().trim() ? rows[0]?.row.key : undefined)
     );
   });
-  // A highlight move changes only its old and new rows, including offscreen choices.
   const highlightedRows = createProjection<Record<string, true | undefined>>(() => {
     const key = highlighted();
     return key === undefined ? {} : { [key]: true };
@@ -177,35 +178,9 @@ export function createChatModelSearchView(
   });
   const filtering = createMemo(() => Boolean(query().trim()));
   const view = {
-    focusSearch(this: void) {
-      const details = state.details;
-      if (state.pendingSearchFocus === undefined || !details) {
-        return;
-      }
-      if (
-        !details.isConnected ||
-        !details.open ||
-        details.ownerDocument.activeElement !== state.pendingSearchFocus
-      ) {
-        state.pendingSearchFocus = undefined;
-      } else if (state.input?.isConnected) {
-        state.pendingSearchFocus = undefined;
-        state.input.focus({ preventScroll: true });
-      }
-    },
-    inputRef() {
-      return elementRef<HTMLInputElement>((element) => {
-        state.input = element;
-        queueMicrotask(view.focusSearch);
-        return () => {
-          if (state.input === element) {
-            state.input = undefined;
-          }
-        };
-      });
-    },
+    onSearchKeydown: handleModelSearchKeydown,
+    status,
     closeAfterSelection(event: MouseEvent) {
-      // Option buttons live inside the picker overlay; its summary lives outside it.
       if (event.currentTarget instanceof Element) {
         findOverlayParent(event.currentTarget)?.request(false);
       }
@@ -214,10 +189,12 @@ export function createChatModelSearchView(
       }
     },
     onPickerKeydown: handleModelPickerKeydown,
+    focusOnRowMount(key: string) {
+      state.focusRow = key;
+    },
     rowRef(readKey: () => string) {
       let element: HTMLElement;
       onSettled(() => {
-        // The keyed row keeps this identity for its mounted lifetime.
         const initialKey = readKey();
         state.rows.set(initialKey, element);
         if (state.focusRow === initialKey) {
@@ -270,7 +247,6 @@ export function createChatModelSearchView(
         onSettled(() => {
           const next = selectable().find(({ row }) => row.provider === provider && row.more);
           if (next) {
-            // The ref completes keyboard focus when a virtual row mounts.
             state.focusRow = next.row.key;
             reveal(next.row.key);
             const element = state.rows.get(next.row.key);
@@ -289,16 +265,12 @@ export function createChatModelSearchView(
   onSettled(() =>
     state.details
       ? registerMenuShortcuts(state.details, () => {
-          if (!modelsActive()) {
-            return [];
-          }
           const items = selectable()
             .slice(0, 9)
             .flatMap(({ row }, index) => {
               const element = state.rows.get(row.key);
               return row.hasShortcut && element ? [{ element, key: String(index + 1) }] : [];
             });
-          // The document-level typing handler must leave search activation to this picker.
           if (state.input) {
             items.push({ element: state.input, key: "/" });
           }
@@ -309,15 +281,7 @@ export function createChatModelSearchView(
   return view;
 }
 
-export function updateModelSearch(input: HTMLInputElement): void {
-  const state = chatModelSearchState(input);
-  if (state) {
-    state.setQuery(input.value);
-    state.view?.highlight(undefined);
-  }
-}
-
-export function handleModelSearchKeydown(event: KeyboardEvent): void {
+function handleModelSearchKeydown(event: KeyboardEvent): void {
   if (
     event.isComposing ||
     event.keyCode === 229 ||

@@ -103,6 +103,7 @@ export type TelegramCommandDispatch = TelegramCommandExecutorParams &
     runtimeTelegramCfg: TelegramAccountConfig;
     nativeCommandRuntime: TelegramNativeCommandRuntime;
     deliveryOptions: DeliveryBaseOptions;
+    transcript: { storePath: string; sessionId?: string; authProfileId?: string };
     loadDeliveryRuntime: () => Promise<TelegramNativeCommandDeliveryRuntime>;
     recordDeliveredReply: (
       commandText: string,
@@ -189,8 +190,6 @@ async function resolveTelegramCommandAuth(params: {
   const messageId = String(msg.message_id);
   const rawBody = msg.text ?? "";
   const conversation = telegramConversation({ ...ingressParams, resolvedThreadId: ownerThreadId });
-  // Bind the transport identity to the real command route. Command and room
-  // policy still decide admission after this identity-only context is prepared.
   const channelIngress = await createTelegramIngressResolver({
     accountId,
     cfg,
@@ -266,8 +265,6 @@ async function resolveTelegramCommandAuth(params: {
     storeAllowFrom: isGroup ? [] : storeAllowFrom,
     dmPolicy: effectiveDmPolicy,
   });
-  // A DM sender the policy does not admit is ignored, as for ordinary messages.
-  // Owners and explicit command grants keep the refusal, as do admitted senders.
   const ignoreUnadmittedDmSender =
     !isGroup &&
     !preContextCommandAccess.senderIsOwner &&
@@ -456,13 +453,12 @@ export async function prepareTelegramCommandDispatch(
   const storePath = nativeCommandRuntime.resolveStorePath(runtimeCfg.session?.store, {
     agentId: route.agentId,
   });
-  let transcriptSessionId = (
-    await nativeCommandRuntime.getSessionEntryAsync({
-      agentId: route.agentId,
-      sessionKey: auth.targetSessionKey,
-      storePath,
-    })
-  )?.sessionId;
+  const entry = await nativeCommandRuntime.getSessionEntryAsync({
+    agentId: route.agentId,
+    sessionKey: auth.targetSessionKey,
+    storePath,
+  });
+  let transcriptSessionId = entry?.sessionId?.trim() || undefined;
   return {
     ...params,
     runtimeCfg,
@@ -470,6 +466,11 @@ export async function prepareTelegramCommandDispatch(
     ...auth,
     nativeCommandRuntime,
     deliveryOptions,
+    transcript: {
+      storePath,
+      sessionId: transcriptSessionId,
+      authProfileId: entry?.authProfileOverride,
+    },
     loadDeliveryRuntime: loadTelegramNativeCommandDeliveryRuntime,
     recordDeliveredReply: async (commandText, replyText, replyId) => {
       const result = await nativeCommandRuntime.recordDeliveredCommandExchange({

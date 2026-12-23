@@ -59,11 +59,13 @@ export const CORE_FIELD_HELP: Record<string, string> = {
   "logging.audit":
     "Bounded metadata-only audit history for operator review. Run and tool records are enabled by default; message lifecycle metadata is a separate privacy-sensitive opt-in. The background writer is best-effort rather than a lossless compliance archive.",
   "logging.audit.enabled":
-    "Records new run, tool, and enabled message audit events. Default: true. Changes apply immediately; accepted writes finish and retained rows remain queryable until they expire.",
+    "Records new run, tool, and enabled message and profile-change audit records. Default: true. Disabling stops new collection; accepted writes finish and retained records remain readable within their existing bounds.",
   "logging.audit.executionIdentity":
     "Retains bounded execution-identity attribution for exact-run inspection. Default: false. Requires logging.audit.enabled and applies to newly admitted runs; existing contexts remain unchanged.",
   "logging.audit.messages":
     'Controls content-free message lifecycle records: "off" (default), "direct" for known direct conversations only, or "all" for direct, group, channel, and unknown conversation kinds. Requires logging.audit.enabled. Changes apply to subsequent lifecycle events.',
+  "logging.audit.profileChanges":
+    "Records committed Gateway display-name changes in admin-only change history without storing old or new names. Default: false. Requires logging.audit.enabled.",
   diagnostics:
     "Diagnostics controls for targeted tracing, telemetry export, and cache inspection during debugging. Keep baseline diagnostics minimal in production and enable deeper signals only when investigating issues.",
   "diagnostics.otel":
@@ -127,7 +129,9 @@ export const CORE_FIELD_HELP: Record<string, string> = {
   "gateway.openclawId":
     "Experimental OpenClaw ID remote access (Labs). When enabled, the Gateway supervises a tunnel child that accepts iroh connections from admitted devices and proxies them to this Gateway. Off by default; while off the Gateway starts no child process, opens no tunnel sockets, and contacts no OpenClaw ID, Discovery or relay service.",
   "gateway.openclawId.enabled":
-    "Turns on experimental OpenClaw ID remote access (default: false). Changes apply without restarting the Gateway. Remote access also needs relayUrl; linking a claw additionally needs issuerUrl, discoveryUrl and loaderDomain.",
+    "Turns on experimental OpenClaw ID remote access (default: false). Turning it on or off applies without a restart; changing protocols or editing other OpenClaw ID settings while it is enabled requires a Gateway restart. Remote access also needs relayUrl or relayUrls; linking a claw additionally needs issuerUrl, discoveryUrl and loaderDomain.",
+  "gateway.openclawId.protocol":
+    "Protocol offered for new setups and upgrades (default: v1). Offering v2 keeps a linked v1 claw on v1 until the local owner upgrades it. Changing this setting cannot downgrade an active v2 claw or enable remote access.",
   "gateway.openclawId.issuerUrl":
     "OpenClaw ID issuer used to sign in for identity only while linking a claw. It is never trusted for membership, device approval or which server a client dials.",
   "gateway.openclawId.clientId":
@@ -135,7 +139,9 @@ export const CORE_FIELD_HELP: Record<string, string> = {
   "gateway.openclawId.discoveryUrl":
     "Discovery service that mirrors the claw descriptor and membership snapshot and relays mailbox messages. It is untrusted: every statement it returns is verified against the claw's pinned owner root.",
   "gateway.openclawId.relayUrl":
-    "The only iroh relay in the tunnel endpoint's relay map (no public n0 relays, DNS or pkarr). Browsers reach the claw only through this relay.",
+    "Single iroh relay used when relayUrls is unset (no public n0 relays, DNS or pkarr).",
+  "gateway.openclawId.relayUrls":
+    "Nonempty list of iroh relays; overrides relayUrl. iroh selects a home relay and Discovery follows home changes. The first entry is published until a home is known.",
   "gateway.openclawId.loaderDomain":
     "Bare DNS domain of the OpenClaw ID loader; a linked claw is reachable at https://<name>-<account tag>.<loaderDomain> and its server binding is signed for that hostname.",
   "gateway.openclawId.ownerDeviceInactivityDays":
@@ -395,9 +401,9 @@ export const CORE_FIELD_HELP: Record<string, string> = {
   "agents.defaults.skills":
     "Optional default skill allowlist inherited by agents that omit agents.entries.*.skills. Omit for unrestricted skills, set [] to give inheriting agents no skills, and remember explicit agents.entries.*.skills replaces this default instead of merging with it.",
   "agents.defaults.subagents.delegationMode":
-    'Prompt-only sub-agent delegation strength. Defaults to "prefer" in each agent\'s main session and "suggest" elsewhere; "prefer" strongly instructs the agent to delegate non-trivial work via sessions_spawn.',
+    'Prompt-only sub-agent delegation strength. Defaults to "prefer" in each agent\'s main session and "suggest" elsewhere; "prefer" adds a Delegation section: stay responsive, delegate via sessions_spawn when asked, for independent parallel work, or when the agent lacks the tool, and otherwise run its own builds and tests.',
   "agents.entries.*.subagents.delegateToolsTo":
-    "Exact configured native target agents that may omit this requester agent’s tools.deny at spawn. Requires allowAgents independently. Deny-only handoffs preserve all nonlocal restrictions; restrictive initial profiles/allowlists or unsupported transports refuse the handoff instead of widening them. Same-target native helpers preserve their own additional ceilings. Sender-restricted and ACP requests never use this grant. Revocation restores the original requester snapshot.",
+    "Add a worker by name to let it use tools this agent blocks. Also include the worker under Allow agents. If this agent allows only certain tools, first enable delegation beyond that list in the configuration file. A profile or a separate list of allowed tools can prevent the handoff. Tools blocked elsewhere stay blocked. The worker keeps its own limits.",
   "agents.entries.*.subagents.delegationMode":
     'Per-agent override for sub-agent delegation strength. Omit to use "prefer" in this agent\'s main session and "suggest" elsewhere; explicit "prefer" or "suggest" always wins.',
   "agents.entries.*.contextInjection":

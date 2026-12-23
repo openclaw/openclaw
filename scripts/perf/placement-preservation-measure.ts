@@ -1,8 +1,3 @@
-// Owner-level placement preservation probe (synthetic immutable replicas).
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/placement-preservation-measure.ts
-//   --operations 3000 --replicas 10000 --protected 64 --captures 2 --mode timing
-// Run allocation separately with --mode allocation; --owner-source selects a comparison owner.
-// This measures preservation work, not whole-Gateway latency.
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -64,7 +59,7 @@ let closeDatabase: (() => Promise<void>) | undefined;
 let authorityOwner: PlacementAuthorityOwner | undefined;
 if (values["authority-state-dir"]) {
   const root = path.resolve(values["authority-state-dir"]);
-  mkdirSync(root); // Each side owns a fresh fixture.
+  mkdirSync(root);
   const syntheticEnv = {
     PATH: process.env.PATH,
     HOME: root,
@@ -193,7 +188,6 @@ async function run(count: number, latencies?: number[]) {
       ));
     try {
       if (values["local-publication"]) {
-        // An unrelated local turn advances the owner without changing preservation membership.
         owner.sequence++;
       }
       for (let capture = 0; capture < captures; capture++) {

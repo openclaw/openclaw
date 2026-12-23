@@ -12,6 +12,7 @@ export type SystemRunDeniedReason =
   | "approval-required"
   | "auto-review-denied"
   | "approval-state-write-failed"
+  | "approval-store-unavailable"
   | "allowlist-miss"
   | "execution-plan-miss"
   | "companion-unavailable"
@@ -32,6 +33,7 @@ export function normalizeDeniedReason(reason: string | null | undefined): System
   switch (reason) {
     case "security=deny":
     case "approval-required":
+    case "approval-store-unavailable":
     case "allowlist-miss":
     case "execution-plan-miss":
     case "companion-unavailable":
@@ -68,7 +70,6 @@ export async function sendSystemRunDenied(
   });
   await opts.sendInvokeResult({
     ok: false,
-    // A missing or late companion reply can follow execution; it is not a policy denial.
     error: {
       code: permissionDetails
         ? "PERMISSION_MISSING"

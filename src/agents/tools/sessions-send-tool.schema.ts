@@ -16,11 +16,10 @@ export const SessionsSendToolSchema = Type.Object({
       maxLength: SESSIONS_SEND_DESCRIPTION_MAX_LENGTH,
       pattern: "\\S",
       description:
-        "Optional sender-written preview, up to 280 characters. Write one short paragraph without line breaks. The full message remains expandable.",
+        "Optional sender-written preview: one short paragraph of at most 280 characters. Without it, the preview shows the start of the message. The full message remains expandable.",
     }),
   ),
   timeoutSeconds: Type.Optional(Type.Integer({ minimum: 0 })),
-  watch: Type.Optional(Type.Boolean()),
   mode: Type.Optional(
     Type.Union([
       Type.Literal("notify"),
@@ -29,6 +28,12 @@ export const SessionsSendToolSchema = Type.Object({
       Type.Literal("resume"),
     ]),
   ),
+});
+
+export const WorkerSendSchema = Type.Object({
+  ...Type.Omit(SessionsSendToolSchema, ["user", "mode", "timeoutSeconds", "label", "agentId"])
+    .properties,
+  mode: Type.Optional(Type.Union([Type.Literal("steer"), Type.Literal("followup")])),
 });
 
 const SessionsSendDeliverySchema = Type.Object(
@@ -99,7 +104,6 @@ export const SessionsSendOutputSchema = Type.Union([
       ),
       sessionKey: Type.Optional(Type.String()),
       sentBeforeError: Type.Optional(Type.Literal(true)),
-      watched: Type.Optional(Type.Boolean()),
     },
     { additionalProperties: false },
   ),
@@ -116,7 +120,6 @@ export const SessionsSendOutputSchema = Type.Union([
           { additionalProperties: false },
         ),
       ),
-      watched: Type.Optional(Type.Boolean()),
     },
     { additionalProperties: false },
   ),
@@ -128,7 +131,6 @@ export const SessionsSendOutputSchema = Type.Union([
       sentBeforeError: Type.Literal(true),
       sessionKey: Type.String(),
       delivery: Type.Optional(SessionsSendDeliverySchema),
-      watched: Type.Optional(Type.Boolean()),
     },
     { additionalProperties: false },
   ),
@@ -138,7 +140,6 @@ export const SessionsSendOutputSchema = Type.Union([
       status: Type.Literal("no_reply"),
       sessionKey: Type.String(),
       message: Type.String(),
-      watched: Type.Optional(Type.Boolean()),
     },
     { additionalProperties: false },
   ),
@@ -151,7 +152,6 @@ export const SessionsSendOutputSchema = Type.Union([
       reply: Type.String(),
       replyTruncated: Type.Optional(Type.Literal(true)),
       note: Type.Optional(Type.String()),
-      watched: Type.Optional(Type.Boolean()),
     },
     { additionalProperties: false },
   ),

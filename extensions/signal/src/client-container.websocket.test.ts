@@ -24,7 +24,6 @@ vi.mock("openclaw/plugin-sdk/websocket-runtime", async (importOriginal) => ({
     close() {
       if (state.buffered && !this.flushed) {
         this.flushed = true;
-        // ws flushes buffered receiver frames before its final close event.
         this.emit("message", Buffer.from('{"envelope":{"timestamp":2}}'));
       }
       this.emit("close", 1000, Buffer.from("done"));
@@ -122,6 +121,17 @@ describe("container receive lifecycle", () => {
     expect(messages).not.toContain(account);
     expect(messages).not.toContain("%2B14259798283");
     expect(state.options).toEqual([{ maxPayload: 1024 * 1024, handshakeTimeout: 30_000 }]);
+  });
+  it.each([0, 1_500])("drains after a handler failure (stall timeout: %i ms)", async (ms) => {
+    const failure = new Error("admission failed");
+    const onEvent = vi.fn(() => (ms ? createDeferred<void>().promise : undefined));
+    const { stream, error } = buffered(onEvent.mockRejectedValueOnce(failure));
+    await Promise.all([expect(stream).rejects.toBe(failure), vi.advanceTimersByTimeAsync(ms)]);
+    expect(onEvent).toHaveBeenNthCalledWith(1, { envelope: { timestamp: 1 } });
+    expect(onEvent).toHaveBeenNthCalledWith(2, { envelope: { timestamp: 2 } });
+    expect(state.terminations).toBe(ms ? 1 : 0);
+    expect(/receive events.*may be lost/i.test(error.mock.calls.flat().join("\n"))).toBe(ms > 0);
+    expect(vi.getTimerCount()).toBe(0);
   });
   it("propagates a handler failure during shutdown", async () => {
     const delivery = createDeferred<void>();

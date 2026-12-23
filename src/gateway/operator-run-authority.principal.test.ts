@@ -3,9 +3,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { readAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import * as execNotify from "../agents/bash-tools.exec-notify.js";
+import {
+  createCatalogCodeModeHarness,
+  resetCodeModeTestState,
+} from "../agents/code-mode.test-support.js";
 import { acceptCompactionSuccessor } from "../agents/embedded-agent-runner/compaction-successor.js";
 import { runEmbeddedAgent } from "../agents/embedded-agent.js";
-import { resolveGatewayToolOperatorSelection } from "../agents/tools/gateway-caller-context.js";
+import {
+  resolveGatewayToolOperatorSelection,
+  withGatewayToolCallerIdentity,
+} from "../agents/tools/gateway-caller-context.js";
 import {
   captureSessionEventTargetForHost,
   enqueueSessionEventForHost,
@@ -15,6 +22,7 @@ import { readSessionEventTargetOperatorAuthority } from "../auto-reply/reply/ses
 import {
   configureEventState,
   openEventToolHost,
+  recordWatchEvents,
   runEventFixture,
   startEmbeddedTurn,
 } from "../auto-reply/reply/session-event.test-support.js";
@@ -28,6 +36,10 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { cronTestDeps } from "../cron/service.fixture-builders.test-support.js";
 import { CronService } from "../cron/service.js";
 import {
+  bindLegacyPluginSdkResourceHost,
+  LegacyPluginSdkResourceHost,
+} from "../plugins/legacy-sdk-resource-host.js";
+import {
   withPluginRuntimeGatewayContextResolver,
   withPluginRuntimeGatewayRequestScope,
 } from "../plugins/runtime/gateway-request-scope.js";
@@ -38,6 +50,7 @@ import {
   captureSessionTarget,
 } from "../sessions/session-controller.lifecycle.js";
 import { acknowledgeSessionEffectTransition } from "../sessions/session-controller.owner-context.js";
+import { registerSessionStateWatch } from "../sessions/session-state-events.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { prepareUserProfileRoleAuthority } from "../state/user-channel-identity-operations.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
@@ -49,6 +62,7 @@ import {
 } from "../state/user-profile-writes.js";
 import { linkEmail, setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../state/user-profiles.js";
+import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createFixture as createPrFixture } from "./control-ui-session-pr-access.test-support.js";
@@ -59,6 +73,7 @@ import {
 } from "./device-revocation.js";
 import { prepareGatewayRecipientProfile } from "./expected-profile.js";
 import { setOpenClawIdMemberAccountLookup } from "./openclaw-id/tunnel-principal.js";
+import { operatorRefusalText } from "./operator-refusal.js";
 import {
   isNamedOperatorRoleEnforcementEnabled,
   isOperatorRoleEnforcedFor,
@@ -73,10 +88,15 @@ import { pairedOperator, recoveryFixture } from "./operator-run-recovery.test-su
 import { continueSessionQueuedInputs } from "./queued-chat-inputs.js";
 import { createGatewayCronTargetResolver } from "./server-cron-targets.js";
 import { cronWakeHandler } from "./server-methods/cron-wake.js";
+import { dispatchGatewayMethodInProcess } from "./server-plugin-in-process-dispatch.js";
 import { createOperatorClient } from "./server-plugin-in-process-dispatch.test-support.js";
 import { createGatewayRequestContext } from "./server-request-context.js";
 import { makeContextParams } from "./server-request-context.test-support.js";
-import { getSessionRowProjection } from "./session-row-projection-access.js";
+import {
+  bindSessionRowProjection,
+  getSessionRowProjection,
+} from "./session-row-projection-access.js";
+import { createSessionRowProjection } from "./session-row-projection.js";
 import { prepareSessionPrincipalRunAuthority } from "./session-sharing-authorization-async.js";
 // mock-isolation: Only model execution and the final child launch are synthetic.
 vi.mock("../agents/embedded-agent-runner/run.js", () => ({ runEmbeddedAgent: vi.fn() }));
@@ -250,7 +270,6 @@ it("admits the recorded Gateway owner without roles and never substitutes it for
     expect(accepted.authority.profileId).toBe(owner.id);
     expect(accepted.authority.scopes).toEqual(["operator.admin"]);
     expect(accepted.authority.recoverySnapshot).toBeUndefined();
-    // Existing sessions may predate lifecycle revisions; reset still creates a new revision.
     const target = captureSessionTarget({
       storeScope: resolveSessionStorePathCore(undefined, { agentId: scope.agentId }),
       physicalStorePath: params.storePath,
@@ -280,8 +299,6 @@ it("admits the recorded Gateway owner without roles and never substitutes it for
           },
         });
         expect(compacted.entry.sessionId).toBe("legacy-compacted-transcript");
-        // Ordinary initialization also acknowledges unchanged identity. Its nested
-        // preparation must not take custody away from the retained outer turn.
         const preparation = await beginSessionEffect({ target });
         try {
           await preparation.run(() => {
@@ -338,7 +355,6 @@ it.for([
         if (effects.length) {
           setUserProfileRole(principal.id, "reader");
         }
-        // A role edit does not revoke an already admitted completion turn.
         context.assertActive();
         effects.push("spawned");
         return { status: "accepted", runId: "event-child" };
@@ -394,7 +410,239 @@ it.for([
   },
 );
 
-it.for(["disconnected", "revoked", "opaque", "narrowed"] as const)(
+it.for([false, true])(
+  "admits delayed plugin replies after their request ends without restoring revoked access: %s",
+  async (revoked, { signal, onTestFinished }) => {
+    await runEventFixture("delayed-plugin-requester", onTestFinished, async (state) => {
+      const cfg = await configureEventState(state, {
+        ...config,
+        tools: { profile: "coding", codeMode: false, toolSearch: false },
+      });
+      const profile = ensureProfileForEmail("delayed-plugin@example.test");
+      const source = await recoveryFixture(state.stateDir, profile.id, {
+        config: cfg,
+        device: pairedOperator(),
+        scopes: writerScopes,
+      });
+      const request = captureGatewayDeviceRevocation(
+        source.context,
+        { deviceId: pairedOperator().deviceId, role: "operator" },
+        () => true,
+      );
+      spawn.mockReset().mockImplementation(async (_input, context) => {
+        context.assertActive();
+        expect(resolveGatewayToolOperatorSelection().operatorAuthority).toMatchObject({
+          profileId: profile.id,
+          scopes: writerScopes,
+        });
+        return { status: "accepted", runId: "delayed-plugin-child" };
+      });
+      vi.mocked(runEmbeddedAgent)
+        .mockReset()
+        .mockImplementation(async (params) => {
+          const { tools, close } = await openEventToolHost(params, "delayed plugin reply", {
+            includeOpenClawTools: true,
+          });
+          try {
+            await expect(
+              tools
+                .find((tool) => tool.name === "sessions_spawn")!
+                .execute("delayed-spawn", {
+                  task: "Continue the original requested work",
+                }),
+            ).resolves.toMatchObject({ details: { status: "accepted" } });
+          } finally {
+            close();
+          }
+          return { payloads: [{ text: "Delayed event replied" }], meta: { durationMs: 1 } };
+        });
+      try {
+        await withPluginRuntimeGatewayRequestScope(
+          {
+            context: source.context,
+            resolveGatewayContext: source.context.resolveGatewayContext,
+            client: source.client,
+            hasCurrentClientAuthority: request.isCurrent,
+            isWebchatConnect: () => false,
+          },
+          () =>
+            withGatewayToolCallerIdentity(
+              {
+                agentId: source.target.agentId,
+                sessionKey: source.target.sessionKey,
+                operatorAuthority: source.sourceAuthority,
+                gatewayContextResolver: source.context.resolveGatewayContext,
+                requesterOrigin: {
+                  operatorProfileId: profile.id,
+                  sessionKey: source.target.sessionKey,
+                },
+              },
+              async () => {
+                const target = await captureSessionEventTargetForHost(
+                  source.target.agentId,
+                  source.target.sessionKey,
+                );
+                request.release();
+                expect(request.isCurrent()).toBe(false);
+                if (revoked) {
+                  setUserProfileRole(profile.id, "reader");
+                }
+                for (const text of ["First delayed event", "Second delayed event"]) {
+                  const receipt = enqueueSessionEventForHost(text, {
+                    ...source.target,
+                    source: "plugin",
+                    expectedTarget: target,
+                    abortSignal: signal,
+                    deliver: false,
+                  });
+                  const outcome = await withinTest(receipt.settled, signal);
+                  expect(outcome, outcome.terminalOutcome?.error ?? outcome.error).toMatchObject(
+                    revoked
+                      ? { status: "failed", executionStarted: false }
+                      : {
+                          status: "completed",
+                          executionStarted: true,
+                          summary: "Delayed event replied",
+                        },
+                  );
+                  if (revoked) {
+                    expect(outcome.error).toContain(
+                      operatorRefusalText("role-denies", "run your queued request"),
+                    );
+                  }
+                }
+              },
+            ),
+        );
+        expect(spawn).toHaveBeenCalledTimes(revoked ? 0 : 2);
+      } finally {
+        request.release();
+      }
+    });
+  },
+);
+
+it("lets a watched-session notice read the session its requester spawned", async ({
+  signal,
+  onTestFinished,
+}) => {
+  await runEventFixture("notice-requester", onTestFinished, async (state) => {
+    const cfg = await configureEventState(state, {
+      ...config,
+      tools: { profile: "coding", codeMode: false, toolSearch: false },
+    });
+    const profile = ensureProfileForEmail("notice-requester@example.test");
+    const context = principalContext(cfg);
+    const { createRequestGatewayMethodRegistry } = await import("./server-methods.js");
+    const methodRegistry = createRequestGatewayMethodRegistry();
+    context.getGatewayMethodRegistry = () => methodRegistry;
+    const source = await recoveryFixture(state.stateDir, profile.id, {
+      config: cfg,
+      context,
+      device: pairedOperator(),
+      scopes: writerScopes,
+    });
+    await using sdk = {
+      host: new LegacyPluginSdkResourceHost(),
+      scheduler: createTestGatewayScheduler(),
+      async [Symbol.asyncDispose]() {
+        try {
+          await this.host.close();
+        } finally {
+          await this.scheduler.stop();
+        }
+      },
+    };
+    sdk.host.bindScheduler(sdk.scheduler);
+    bindLegacyPluginSdkResourceHost(source.context.resolveGatewayContext!, sdk.host);
+    const child = "agent:main:notice-child";
+    replaceSessionEntrySync(
+      { agentId: "main", sessionKey: child },
+      {
+        sessionId: "notice-child",
+        updatedAt: 1,
+        spawnedBy: source.target.sessionKey,
+        createdActor: source.entry.createdActor,
+      },
+    );
+    await using rows = {
+      projection: await createSessionRowProjection({ cfg, context, modelCatalog: [] }),
+      async [Symbol.asyncDispose]() {
+        this.projection.dispose();
+        await this.projection.ensureMaterialized();
+      },
+    };
+    bindSessionRowProjection(context, () => rows.projection);
+    await rows.projection.ensureMaterialized();
+    await registerSessionStateWatch({
+      watcherSessionKey: source.target.sessionKey,
+      targetSessionKey: child,
+    });
+    const reads: unknown[] = [];
+    vi.mocked(runEmbeddedAgent)
+      .mockReset()
+      .mockImplementation(async (params) => {
+        const { admittedRunContext, tools, close } = await openEventToolHost(
+          params,
+          "watched-session notice",
+          { includeOpenClawTools: true },
+        );
+        try {
+          expect(readAdmittedRunOperatorAuthority(admittedRunContext)?.profileId).toBe(profile.id);
+          const history = tools.find((tool) => tool.name === "sessions_history")!;
+          reads.push((await history.execute("notice-history", { sessionKey: child })).details);
+          const codeMode = await createCatalogCodeModeHarness([history]).complete(
+            `return await sessions_history(${JSON.stringify({ sessionKey: child })});`,
+          );
+          reads.push(codeMode.value ?? codeMode);
+        } finally {
+          await resetCodeModeTestState();
+          close();
+        }
+        return { payloads: [{ text: "Notice handled" }], meta: { durationMs: 1 } };
+      });
+    using capture = vi.spyOn(eventHandoff, "captureSessionEventTargetForHost");
+    using enqueue = vi.spyOn(eventHandoff, "enqueueSessionEventForHost");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await withGatewayToolCallerIdentity(
+        {
+          agentId: source.target.agentId,
+          sessionKey: source.target.sessionKey,
+          operatorAuthority: source.sourceAuthority,
+          gatewayContextResolver: source.context.resolveGatewayContext,
+          requesterOrigin: {
+            operatorProfileId: profile.id,
+            sessionKey: source.target.sessionKey,
+          },
+        },
+        () => recordWatchEvents(child, "notice-child"),
+      );
+      await vi.waitUntil(() => capture.mock.settledResults[0]?.type === "fulfilled", 10_000);
+      await vi.advanceTimersByTimeAsync(20_000);
+    } finally {
+      vi.useRealTimers();
+    }
+    const receipt: ReturnType<typeof enqueueSessionEventForHost> = enqueue.mock.results[0]!.value;
+    const outcome = await withinTest(receipt.settled, signal);
+    expect(outcome, outcome.error).toMatchObject({ status: "completed", executionStarted: true });
+    const history = expect.objectContaining({ sessionKey: child, messages: [] });
+    expect(reads).toEqual([history, history]);
+  });
+});
+
+it.for([
+  "disconnected",
+  "revoked",
+  "opaque",
+  "narrowed",
+  "sdk-expired",
+  "sdk-revoked",
+  "sdk-refused",
+  "sdk-stopped",
+  "sdk-gateway-closed",
+  "sdk-narrowed",
+] as const)(
   "retains only the manual wake writer’s authority: %s",
   async (scenario, { onTestFinished, signal }) => {
     await runEventFixture("manual-wake-writer", onTestFinished, async (state) => {
@@ -427,7 +675,11 @@ it.for(["disconnected", "revoked", "opaque", "narrowed"] as const)(
       const contextParams = makeContextParams();
       const context = createGatewayRequestContext(contextParams);
       context.getRuntimeConfig = context.getCommittedRuntimeConfig = () => cfg;
-      const resolveGatewayContext = () => context;
+      const { createRequestGatewayMethodRegistry } = await import("./server-methods.js");
+      const methodRegistry = createRequestGatewayMethodRegistry();
+      context.getGatewayMethodRegistry = () => methodRegistry;
+      let gatewayCurrent = true;
+      const resolveGatewayContext = () => (gatewayCurrent ? context : undefined);
       const adapter = createGatewayCronTargetResolver(
         state.env,
         { warn: vi.fn() },
@@ -441,6 +693,8 @@ it.for(["disconnected", "revoked", "opaque", "narrowed"] as const)(
         }),
       );
       const connection = new AbortController();
+      const sdkInvocation = new AbortController();
+      const sdkStop = new AbortController();
       const request = captureGatewayDeviceRevocation(
         context,
         { deviceId: "wake-writer", role: "operator" },
@@ -504,21 +758,45 @@ it.for(["disconnected", "revoked", "opaque", "narrowed"] as const)(
       try {
         await expect(first.accepted).resolves.toEqual({ ok: true });
         await withinTest(firstStarted.promise, signal);
-        await withPluginRuntimeGatewayRequestScope(rpcScope, () =>
-          cronWakeHandler({
-            ...rpcScope,
-            req: { type: "req", id: "manual", method: "wake", params },
-            respond,
-            params,
-          }),
-        );
-        expect(respond).toHaveBeenCalledWith(true, { ok: true }, undefined);
+        if (scenario.startsWith("sdk-")) {
+          if (scenario === "sdk-refused") {
+            sdkInvocation.abort(new Error("SDK invocation ended"));
+          }
+          const dispatched = withPluginRuntimeGatewayRequestScope(rpcScope, () =>
+            dispatchGatewayMethodInProcess("wake", params, {
+              signal: sdkStop.signal,
+              sessionMutationCommitGuard: () => sdkInvocation.signal.throwIfAborted(),
+            }),
+          );
+          if (scenario === "sdk-refused") {
+            await expect(dispatched).rejects.toThrow("SDK invocation ended");
+          } else {
+            await expect(dispatched).resolves.toEqual({ ok: true });
+          }
+        } else {
+          await withPluginRuntimeGatewayRequestScope(rpcScope, () =>
+            cronWakeHandler({
+              ...rpcScope,
+              req: { type: "req", id: "manual", method: "wake", params },
+              respond,
+              params,
+            }),
+          );
+          expect(respond).toHaveBeenCalledWith(true, { ok: true }, undefined);
+        }
       } finally {
         request.release();
         connection.abort();
-        if (scenario === "revoked") {
+        sdkInvocation.abort(new Error("SDK invocation ended"));
+        if (scenario === "sdk-stopped") {
+          sdkStop.abort(new Error("SDK wake stopped"));
+        }
+        if (scenario === "sdk-gateway-closed") {
+          gatewayCurrent = false;
+        }
+        if (scenario === "revoked" || scenario === "sdk-revoked") {
           invalidateGatewayDeviceRevocation(context, "wake-writer", "operator");
-        } else if (scenario === "narrowed") {
+        } else if (scenario === "narrowed" || scenario === "sdk-narrowed") {
           setUserProfileRole(profile.id, "chatOnly");
         }
         releaseFirst.resolve();
@@ -526,12 +804,20 @@ it.for(["disconnected", "revoked", "opaque", "narrowed"] as const)(
       await expect(withinTest(first.settled, signal)).resolves.toMatchObject({
         status: "completed",
       });
+      if (scenario === "sdk-refused") {
+        expect(handoff).not.toHaveBeenCalled();
+        expect(observed).toEqual([]);
+        return;
+      }
       const handedOff = handoff.mock.results[0];
       expect.assert(handedOff?.type === "return");
       const receipt = handedOff.value;
       const outcome = await withinTest(receipt.settled, signal);
-      if (scenario !== "disconnected") {
-        expect(outcome).toMatchObject({ status: "failed", executionStarted: false });
+      if (scenario !== "disconnected" && scenario !== "sdk-expired") {
+        expect(outcome).toMatchObject({
+          status: scenario === "sdk-stopped" ? "cancelled" : "failed",
+          executionStarted: false,
+        });
         expect(runEmbeddedAgent).toHaveBeenCalledTimes(1);
         expect(observed).toEqual([]);
         return;
@@ -643,7 +929,6 @@ describe("canonical membership role admission", () => {
         using _ = { [Symbol.dispose]: catalog.release };
         let member = initiallyMember;
         setOpenClawIdMemberAccountLookup((accountId) => member && accountId === "recovery-member");
-        // A recovered start needs write; the subject under test is the role policy, not its scopes.
         const role = {
           ...reader,
           scopes: ["operator.read", "operator.write"],
@@ -731,8 +1016,6 @@ describe("canonical membership role admission", () => {
   });
 });
 
-// Durable exec wake after a restart: the requester's recorded source, admitted again. A requester
-// without session write (guest) is refused at start; the owed row then ends with a visible cause.
 it.each([
   { requester: "admin", scopes: ["operator.admin"], owner: true },
   { requester: "writer", scopes: ["operator.read", "operator.write"], owner: false },
@@ -747,7 +1030,6 @@ it.each([
       device: pairedOperator(),
       scopes: cell.scopes,
     });
-    // Another person's session: the session principal is not the command's requester.
     await patchSessionEntryCore(
       exec.target,
       () => ({ createdActor: { type: "human", source: "profile", id: owner.id } }),
@@ -778,7 +1060,6 @@ it.each([
 
 it.for([
   { source: "device", owner: false },
-  // A host-authored, unattributed event keeps the session person's grant.
   { source: "node", owner: true },
 ] as const)(
   "a source-less $source event turn runs as owner: $owner",
@@ -803,9 +1084,7 @@ it.for([
             includeOpenClawTools: true,
           });
           try {
-            // Owner-only tools stay listed; the gate refuses a turn without owner authority.
             const gateway = tools.find((tool) => tool.name === "gateway")!;
-            // An owner turn would reach the Gateway config; only refusal needs an executed call.
             const result = owner
               ? undefined
               : await gateway.execute("owner-only-read", {
@@ -821,7 +1100,6 @@ it.for([
           }
           return { payloads: [{ text: "Notification handled" }], meta: { durationMs: 1 } };
         });
-      // The node event handler captures its target with no originating caller.
       const target = await captureSessionEventTargetForHost(scope.agentId, scope.sessionKey);
       const context = principalContext(cfg);
       const receipt = withPluginRuntimeGatewayContextResolver(
@@ -857,6 +1135,7 @@ it.for([
   ["trusted-proxy", "pending-removed"],
   ["trusted-proxy", "pending-rescheduled"],
   ["trusted-proxy", "pending-one-shot"],
+  ["trusted-proxy", "failed-one-shot"],
   ["trusted-proxy", "demoted"],
   ["paired-token", "revoked"],
   ["local-none", "restart"],
@@ -1188,7 +1467,7 @@ it.for([
         );
         expect(ownerControl).toMatchObject({ ok: true, ran: true });
         expect(ensureProfileForEmail("owner-control@example.test").role).toBe("reader");
-        if (lifecycle === "pending-one-shot") {
+        if (lifecycle === "pending-one-shot" || lifecycle === "failed-one-shot") {
           const patch = {
             schedule: { kind: "at" as const, at: new Date(now + 60_000).toISOString() },
             payload: {
@@ -1275,6 +1554,62 @@ it.for([
           await withinTest(holdStarted.promise, signal);
         }
         now = (cron.getJob(job.id)?.state.nextRunAtMs ?? now + 60_000) + 1;
+        const openInbox = async () => {
+          const { sha256Hex } = await import("@openclaw/normalization-core/node-crypto");
+          const { resolveDefaultCronStorePath } = await import("../cron/store/paths.js");
+          const { createCorePluginStateKeyedStore } =
+            await import("../plugin-state/plugin-state-store.js");
+          return createCorePluginStateKeyedStore<{ text: string }>({
+            ownerId: "core:cron-deferred-notices",
+            namespace: sha256Hex(JSON.stringify([resolveDefaultCronStorePath(state.env), job.id])),
+            retention: "retained",
+            env: state.env,
+          });
+        };
+        if (lifecycle === "failed-one-shot") {
+          const worker = await import("../plugin-state/plugin-state-worker-client.js");
+          using read = vi
+            .spyOn(worker, "listPluginStateInWorker")
+            .mockRejectedValueOnce(new Error("Invalid input"));
+          await withPluginRuntimeGatewayContextResolver(
+            resolveGatewayContext,
+            () => cron.run(job.id, "due"),
+            { inheritRequestScope: false },
+          );
+          expect(read).toHaveBeenCalledOnce();
+          const failed = cron.getJob(job.id);
+          expect.assert(failed);
+          expect(failed).toMatchObject({
+            enabled: false,
+            state: { lastRunStatus: "error" },
+          });
+          expect(observed.some((entry) => entry.marker === "WAKE-DEFERRED")).toBe(false);
+          const store = await openInbox();
+          const before = await store.entries();
+          expect(before).toHaveLength(1);
+          const schedule = { kind: "every" as const, everyMs: 120_000 };
+          const edited = structuredClone(failed);
+          applyJobPatch(
+            edited,
+            { schedule },
+            { defaultAgentId: "main", scheduleValidationNowMs: now },
+          );
+          const mutation = await import("../cron/service/runtime-mutation.js");
+          using _ = vi
+            .spyOn(mutation, "runCronRuntimeMutation")
+            .mockRejectedValueOnce(new Error("edit rejected"));
+          await expect(
+            cron.update(
+              job.id,
+              { schedule },
+              {
+                operatorSource: ownerSource,
+                operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(edited),
+              },
+            ),
+          ).rejects.toThrow("edit rejected");
+          expect(await store.entries()).toEqual(before);
+        }
         const running = withPluginRuntimeGatewayContextResolver(
           resolveGatewayContext,
           () => cron.run(job.id, "force"),
@@ -1283,16 +1618,7 @@ it.for([
         if (held) {
           const receipt = await withinTest(deferredReceipt.promise, signal);
           await expect(withinTest(receipt.accepted, signal)).resolves.toEqual({ ok: true });
-          const { sha256Hex } = await import("@openclaw/normalization-core/node-crypto");
-          const { resolveDefaultCronStorePath } = await import("../cron/store/paths.js");
-          const { createCorePluginStateKeyedStore } =
-            await import("../plugin-state/plugin-state-store.js");
-          const store = createCorePluginStateKeyedStore<{ text: string }>({
-            ownerId: "core:cron-deferred-notices",
-            namespace: sha256Hex(JSON.stringify([resolveDefaultCronStorePath(state.env), job.id])),
-            retention: "retained",
-            env: state.env,
-          });
+          const store = await openInbox();
           expect((await store.entries()).map(({ value }) => value.text)).toEqual(["WAKE-DEFERRED"]);
           await adapter.restoreDeferredSessionEvents({
             ...job,
@@ -1331,6 +1657,11 @@ it.for([
           await withinTest(Promise.all([held.settled, beforeRetirement]), signal);
         }
         const runResult = await withinTest(running, signal);
+        if (lifecycle === "failed-one-shot") {
+          expect(handoff.mock.calls.filter(([text]) => text === "WAKE-DEFERRED")).toHaveLength(1);
+          const receipt = await withinTest(deferredReceipt.promise, signal);
+          await withinTest(receipt.settled, signal);
+        }
         if (lifecycle === "pending-rescheduled") {
           expect(observed.find((entry) => entry.marker === "WAKE-DEFERRED")).toBeUndefined();
           now = (cron.getJob(job.id)?.state.nextRunAtMs ?? now + 120_000) + 1;
@@ -1352,8 +1683,7 @@ it.for([
           lifecycle === "demoted" ||
           lifecycle === "revoked" ||
           lifecycle === "pending-disabled" ||
-          lifecycle === "pending-removed" ||
-          (lifecycle === "restart" && kind === "local-none")
+          lifecycle === "pending-removed"
         ) {
           expect(deferred).toBeUndefined();
         } else {

@@ -14,17 +14,11 @@ import { isImplicitPrimaryEraConfig } from "../../../config/implicit-primary-era
 import { resolveAgentModelPrimaryValue } from "../../../config/model-input.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { LEGACY_IMPLICIT_PRIMARY_MODEL_REF } from "../../../config/utility-model-separation-migration.js";
+import { collectNestedErrorCandidates } from "../../../infra/error-graph-internal.js";
+import { SqliteSnapshotCleanupError } from "../../../infra/sqlite-lifecycle-errors.js";
 
 const LEGACY_MODEL_ID = LEGACY_IMPLICIT_PRIMARY_MODEL_REF.slice("openai/".length);
 
-/**
- * Releases through 2026.11.6 picked a model when config named none: `openai/gpt-6-astra` when
- * OpenAI listed it or no provider row stood in, otherwise the first non-utility provider row.
- * Runtime no longer invents one, and its provider-row fallback ignores the OpenAI preference, so
- * a config last written by such a release gets the model it ran written as its primary. A config
- * from a newer release is left alone: missing intent there is the user's state, not a migration.
- * The OpenAI default is written only with usable OpenAI credentials; without them it ran nothing.
- */
 export async function preserveImplicitOpenAIPrimary(
   cfg: OpenClawConfig,
   options: { env: NodeJS.ProcessEnv },
@@ -45,7 +39,6 @@ export async function preserveImplicitOpenAIPrimary(
     cfg.models?.providers,
     "openai",
   )?.models?.some((model) => model?.id === LEGACY_MODEL_ID);
-  // Each agent ran its own implicit pick; the utility exclusion can differ per agent.
   const legacyFor = (agentId: string) => {
     const fallback = listsLegacyDefault
       ? null
@@ -75,7 +68,6 @@ export async function preserveImplicitOpenAIPrimary(
   }
   const refs = new Set(legacies.values());
   if (refs.size === 1) {
-    // Every affected agent ran the same model, so one default restores all of them.
     const [legacy] = refs;
     return {
       config: {
@@ -108,11 +100,19 @@ export async function preserveImplicitOpenAIPrimary(
 
 async function hasOpenAIAuth(cfg: OpenClawConfig, agentId: string, env: NodeJS.ProcessEnv) {
   const agentDir = resolveAgentDir(cfg, agentId, env);
-  // Doctor is best effort: an unreadable store is reported by its own repair, not here.
   const authStore = await loadAuthProfileStoreForSecretsRuntimeAsync(agentDir, {
     config: cfg,
     externalCli: { mode: "scoped", providerIds: ["openai"], allowKeychainPrompt: false },
-  }).catch(() => undefined);
+  }).catch((error: unknown) => {
+    if (
+      collectNestedErrorCandidates(error).some(
+        (failure) => failure instanceof SqliteSnapshotCleanupError,
+      )
+    ) {
+      throw error;
+    }
+    return undefined;
+  });
   if (!authStore) {
     return false;
   }
@@ -124,6 +124,5 @@ async function hasOpenAIAuth(cfg: OpenClawConfig, agentId: string, env: NodeJS.P
     env,
     externalCliProviderIds: ["openai"],
   }).evaluateModelAuth("openai", { modelId: LEGACY_MODEL_ID });
-  // Only positive evidence counts; an unknown credential leaves the setup message as the outcome.
   return evaluation.availability === true;
 }

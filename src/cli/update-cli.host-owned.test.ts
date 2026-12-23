@@ -6,15 +6,13 @@ import { createMacosAppInstallOwner } from "../commands/test-runtime-config-help
 import * as service from "../daemon/service.js";
 import * as exec from "../process/exec.js";
 import { defaultRuntime, ExitError } from "../runtime.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { writeFixtureJson } from "./cli-fixtures.test-support.js";
 import { registerUpdateCli } from "./update-cli.js";
 import * as shared from "./update-cli/shared.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 it.each([
   ["update", "--json"],

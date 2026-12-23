@@ -1,4 +1,3 @@
-/** Tests normalized agent run terminal outcomes and sticky timeout/cancel behavior. */
 import { describe, expect, it } from "vitest";
 import { extractAgentRunTerminalError } from "./agent-run-result.js";
 import {

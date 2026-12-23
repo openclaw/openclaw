@@ -109,7 +109,7 @@ it.skipIf(typeof connection !== "string")(
       using anchor = openNodeSqliteDatabase(":memory:");
       const namespace = `reader_${randomUUID().replaceAll("-", "")}`;
       const remote = new PostgresSyncConnection(connection!, namespace, anchor, namespace);
-      // Session owners still annotate handles as DatabaseSync; exercise their real PostgreSQL branch.
+
       // @ts-expect-error -- The PostgreSQL bridge deliberately lacks unused SQLite-only methods.
       const postgres: DatabaseSync = remote;
       const databases = [sqlite, postgres];
@@ -171,10 +171,8 @@ it.skipIf(typeof connection !== "string")(
               )
               .selectAll(),
           );
-        // Native rows never fall back to the JavaScript projection owner.
         const nativeLegacy = legacy.map((row) => ({ ...row, exceptional_json: null }));
         expect(native()).toEqual(nativeLegacy);
-        // Existing stored envelopes bypass canonical JSON parsing even when its text is unavailable.
         setEnvelope(
           JSON.stringify({
             model: JSON.parse(legacy[0]!.navigation_json),

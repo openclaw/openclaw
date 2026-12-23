@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.
+
 if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
   exec /bin/bash "$0" "$@"
 fi
@@ -143,43 +143,8 @@ read_setup_env_value() {
 }
 
 sync_gateway_config() {
-  local allowed_origin_json=""
-  local current_allowed_origins=""
-  local current_public_origin=""
-  local batch_json=""
-
-  if [[ "${OPENCLAW_GATEWAY_BIND}" != "loopback" ]]; then
-    allowed_origin_json="$(printf '["http://localhost:%s","http://127.0.0.1:%s"]' "$OPENCLAW_GATEWAY_PORT" "$OPENCLAW_GATEWAY_PORT")"
-    current_allowed_origins="$(
-      run_prestart_cli config get gateway.controlUi.allowedOrigins 2>/dev/null || true
-    )"
-    current_allowed_origins="${current_allowed_origins//$'\r'/}"
-    if [[ -z "$current_allowed_origins" ]]; then
-      current_public_origin="$(run_prestart_cli config get gateway.publicOrigin 2>/dev/null || true)"
-      if [[ -n "${current_public_origin//[[:space:]]/}" ]]; then
-        allowed_origin_json=""
-        echo "Control UI origins inherit gateway.publicOrigin; leaving allowedOrigins unset."
-      fi
-    fi
-  fi
-
-  batch_json="$(printf '[{"path":"gateway.mode","value":"local"},{"path":"gateway.bind","value":"%s"}' "$OPENCLAW_GATEWAY_BIND")"
-  if [[ -n "$allowed_origin_json" ]]; then
-    if [[ -n "$current_allowed_origins" && "$current_allowed_origins" != "null" && "$current_allowed_origins" != "[]" ]]; then
-      echo "Control UI allowlist already configured; leaving gateway.controlUi.allowedOrigins unchanged."
-    else
-      batch_json+=",{\"path\":\"gateway.controlUi.allowedOrigins\",\"value\":$allowed_origin_json}"
-    fi
-  fi
-  batch_json+="]"
-
-  run_prestart_cli config set --batch-json "$batch_json" >/dev/null
+  run_prestart_cli config set --batch-json "$(printf '[{"path":"gateway.mode","value":"local"},{"path":"gateway.bind","value":"%s"}]' "$OPENCLAW_GATEWAY_BIND")" >/dev/null
   echo "Pinned gateway.mode=local and gateway.bind=$OPENCLAW_GATEWAY_BIND for Docker setup."
-  if [[ -n "$allowed_origin_json" ]]; then
-    if [[ -z "$current_allowed_origins" || "$current_allowed_origins" == "null" || "$current_allowed_origins" == "[]" ]]; then
-      echo "Set gateway.controlUi.allowedOrigins to $allowed_origin_json for non-loopback bind."
-    fi
-  fi
 }
 
 run_compose_one_off() {
@@ -195,12 +160,12 @@ run_prestart_gateway() {
 }
 
 run_prestart_cli() {
-  # During setup, avoid the openclaw-cli service because it joins the gateway
-  # container's network and PID namespaces, which must already exist. That
-  # creates a circular dependency for config writes that are needed before the
-  # gateway can start cleanly.
-  # Host OPENCLAW_* paths are Compose bind-mount sources. Setup-time CLI writes
-  # must still resolve state/config paths inside the container.
+
+
+
+
+
+
   run_prestart_gateway \
     -e HOME=/home/node \
     -e OPENCLAW_HOME=/home/node \
@@ -261,13 +226,13 @@ run_gateway_up() {
 }
 
 wait_for_gateway_health() {
-  # Once the Gateway owns state, openclaw-cli writes route to its listener and
-  # fail until it accepts connections.
+
+
   local timeout_seconds=180
   local deadline=$((SECONDS + timeout_seconds))
   echo "Waiting for gateway health..."
   until openclaw_host_timeout_cmd 15s docker compose "${COMPOSE_ARGS[@]}" \
-    exec -T openclaw-gateway node dist/docker-healthcheck.js >/dev/null 2>&1; do
+    exec -T openclaw-gateway node dist/docker-healthcheck.js </dev/null >/dev/null 2>&1; do
     if ((SECONDS >= deadline)); then
       echo "WARNING: Gateway did not report healthy within ${timeout_seconds}s; config writes may fail." >&2
       echo "  Inspect it with: ${COMPOSE_HINT} logs openclaw-gateway" >&2
@@ -471,8 +436,8 @@ validate_mount_spec() {
   if contains_disallowed_chars "$mount"; then
     fail "OPENCLAW_EXTRA_MOUNTS entries cannot contain control characters."
   fi
-  # Keep mount specs strict to avoid YAML structure injection.
-  # Expected format: source:target[:options]
+
+
   if [[ ! "$mount" =~ ^[^,:]+:[^,:]+(:[^,:]+)?$ ]]; then
     fail "Invalid mount format '$mount'. Expected source:target[:options] without commas or control characters."
   fi
@@ -491,8 +456,8 @@ if ! docker compose version >/dev/null 2>&1; then
   exit 1
 fi
 
-# A previously generated overlay and its saved opt-in belong to the existing
-# setup. An omitted flag must not rewrite that sandbox policy or socket mount.
+
+
 if [[ -z "${OPENCLAW_SANDBOX+x}" && -f "$SANDBOX_COMPOSE_FILE" ]] &&
   is_truthy_value "$(read_setup_env_value "$ENV_FILE" OPENCLAW_SANDBOX)"; then
   PRESERVE_SANDBOX="1"
@@ -554,8 +519,8 @@ fi
 mkdir -p "$OPENCLAW_CONFIG_DIR"
 mkdir -p "$OPENCLAW_WORKSPACE_DIR"
 mkdir -p "$OPENCLAW_AUTH_PROFILE_SECRET_DIR"
-# Seed directory tree eagerly so bind mounts work even on Docker Desktop/Windows
-# where the container (even as root) cannot create new host subdirectories.
+
+
 mkdir -p "$OPENCLAW_CONFIG_DIR/identity"
 mkdir -p "$OPENCLAW_CONFIG_DIR/agents/main/agent"
 mkdir -p "$OPENCLAW_CONFIG_DIR/agents/main/sessions"
@@ -670,8 +635,8 @@ YAML
   fi
 }
 
-# When sandbox is requested, ensure Docker CLI build arg is set for local builds.
-# Docker socket mount is deferred until sandbox prerequisites are verified.
+
+
 if [[ -n "$SANDBOX_ENABLED" ]]; then
   if [[ -z "${OPENCLAW_INSTALL_DOCKER_CLI:-}" ]]; then
     export OPENCLAW_INSTALL_DOCKER_CLI=1
@@ -691,7 +656,7 @@ if [[ -n "$EXTRA_MOUNTS" ]]; then
 fi
 
 if [[ -n "$HOME_VOLUME_NAME" || ${#VALID_MOUNTS[@]} -gt 0 ]]; then
-  # Bash 3.2 + nounset treats "${array[@]}" on an empty array as unbound.
+
   if [[ ${#VALID_MOUNTS[@]} -gt 0 ]]; then
     write_extra_compose "$HOME_VOLUME_NAME" "${VALID_MOUNTS[@]}"
   else
@@ -702,8 +667,8 @@ fi
 for compose_file in "${COMPOSE_FILES[@]}"; do
   COMPOSE_ARGS+=("-f" "$compose_file")
 done
-# Keep a base compose arg set without sandbox overlay so rollback paths can
-# force a known-safe gateway service definition (no docker.sock mount).
+
+
 BASE_COMPOSE_ARGS=("${COMPOSE_ARGS[@]}")
 COMPOSE_HINT="docker compose"
 for compose_file in "${COMPOSE_FILES[@]}"; do
@@ -716,8 +681,8 @@ upsert_env() {
   local -a keys=("$@")
   local tmp
   tmp="$(mktemp)"
-  # Use a delimited string instead of an associative array so the script
-  # works with Bash 3.2 (macOS default) which lacks `declare -A`.
+
+
   local seen=" "
 
   if [[ -f "$file" ]]; then
@@ -821,21 +786,21 @@ if [[ -n "$TIMEZONE" ]] && ! is_valid_timezone_in_image "$TIMEZONE"; then
   fail "OPENCLAW_TZ must be supported by $IMAGE_NAME (e.g. Asia/Shanghai)."
 fi
 
-# Ensure bind-mounted data directories are writable by the container's `node`
-# user (uid 1000). Host-created dirs inherit the host user's uid which may
-# differ, causing EACCES when the container tries to mkdir/write.
-# Running a brief root container to chown is the portable Docker idiom --
-# it works regardless of the host uid and doesn't require host-side root.
+
+
+
+
+
 echo ""
 echo "==> Fixing data-directory permissions"
-# Prune workspace descendants explicitly: -xdev still crosses bind mounts on
-# the same filesystem. Repair the mount point itself so node can write there,
-# but leave user project file ownership unchanged.
-# Run a no-dereference chown from each entry's directory. This keeps ownership
-# repair for sockets/FIFOs while preventing a swapped symlink leaf from
-# redirecting the root operation outside the mounted tree.
-# After fixing the config dir, only the OpenClaw metadata subdirectory
-# (.openclaw/) inside the workspace gets chowned, not the user's project files.
+
+
+
+
+
+
+
+
 run_prestart_gateway --user root --entrypoint sh openclaw-gateway -c \
   'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; export PATH; \
    /usr/bin/find -P /home/node/.openclaw -xdev \( ! -path /home/node/.openclaw/workspace -o -prune \) -execdir /usr/bin/chown -h node:node {} +; \
@@ -869,6 +834,7 @@ else
     --no-install-daemon \
     --gateway-auth token \
     --gateway-token-ref-env OPENCLAW_GATEWAY_TOKEN \
+    --skip-health \
     --skip-ui \
     --suppress-gateway-token-output
 fi
@@ -923,7 +889,7 @@ if [[ -n "$SANDBOX_ENABLED" && -z "$OFFLINE_MODE" ]]; then
     echo "  Agent exec may fail if the configured sandbox image does not exist." >&2
   fi
 
-  # Verify the selected image can launch sandbox containers before mounting the socket.
+
   if [[ -n "$SANDBOX_ENABLED" ]] &&
     ! run_compose_one_off --rm --entrypoint docker openclaw-gateway --version >/dev/null 2>&1; then
     if [[ -n "$PRESERVE_SANDBOX" ]]; then
@@ -947,11 +913,11 @@ echo "==> Starting gateway"
 run_gateway_up current
 wait_for_gateway_health
 
-# Apply sandbox config only if prerequisites are met.
+
 if [[ -n "$SANDBOX_ENABLED" && -z "$PRESERVE_SANDBOX" ]]; then
-  # Mount Docker socket via a dedicated compose overlay. This overlay is
-  # created only after sandbox prerequisites pass, so the socket is never
-  # exposed when sandbox cannot actually run.
+
+
+
   cat >"$SANDBOX_COMPOSE_FILE" <<YAML
 services:
   openclaw-gateway:
@@ -980,7 +946,7 @@ YAML
   if [[ "$sandbox_config_ok" == true ]]; then
     echo "Sandbox enabled: mode=non-main, scope=agent, workspaceAccess=none"
     echo "Docs: https://docs.openclaw.ai/gateway/sandboxing"
-    # Restart gateway with sandbox compose overlay to pick up socket mount + config.
+
     run_gateway_up current
   else
     echo "WARNING: Sandbox config was partially applied. Check errors above." >&2
@@ -994,13 +960,13 @@ YAML
     if [[ -n "${SANDBOX_COMPOSE_FILE:-}" ]]; then
       rm -f "$SANDBOX_COMPOSE_FILE"
     fi
-    # Ensure gateway service definition is reset without sandbox overlay mount.
+
     run_gateway_up base --force-recreate
   fi
 elif [[ -z "$PRESERVE_SANDBOX" ]]; then
-  # Keep reruns deterministic: if sandbox is not active for this run, reset
-  # persisted sandbox mode so future execs do not require docker.sock by stale
-  # config alone.
+
+
+
   if ! run_runtime_cli current with-deps \
     config set agents.defaults.sandbox.mode "off" >/dev/null; then
     echo "WARNING: Failed to reset agents.defaults.sandbox.mode to off" >&2

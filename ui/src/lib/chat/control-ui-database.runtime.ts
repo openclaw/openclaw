@@ -1,4 +1,5 @@
 import { listen } from "../reactive/listener.ts";
+import type { DurableComposerDraftScope } from "./chat-types.ts";
 
 const DATABASE_NAME = "openclaw-control-ui";
 const DATABASE_VERSION = 2;
@@ -7,10 +8,21 @@ const OWNER_INDEX = "ownerKey";
 let databasePromise: Promise<IDBDatabase> | null = null;
 const once = { once: true };
 
-// Callers may observe the same handle independently; listeners stay additive.
 export function requestResult<T>(request: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
-    listen(request, "success", () => resolve(request.result), once);
+    listen(
+      request,
+      "success",
+      () => {
+        try {
+          resolve(request.result);
+        } catch (error) {
+          reject(error instanceof Error ? error : new Error(String(error)));
+          request.transaction?.abort();
+        }
+      },
+      once,
+    );
     listen(
       request,
       "error",
@@ -75,7 +87,6 @@ export function openControlUiDatabase(): Promise<IDBDatabase> {
           release();
           return;
         }
-        // Browser-forced closure does not emit versionchange; never reuse its dead handle.
         listen(database, "close", release, once);
         listen(database, "versionchange", () => {
           database.close();
@@ -98,8 +109,6 @@ export function openControlUiDatabase(): Promise<IDBDatabase> {
       request,
       "blocked",
       () => {
-        // Keep the rejected promise until this open finishes. A second open
-        // queues behind it and would otherwise wait forever without a blocked event.
         blocked = true;
         reject(new Error("IndexedDB upgrade was blocked"));
       },
@@ -108,4 +117,23 @@ export function openControlUiDatabase(): Promise<IDBDatabase> {
   });
   databasePromise = opening;
   return opening;
+}
+
+export function draftRecordKey(scope: DurableComposerDraftScope): string {
+  return JSON.stringify([scope.gatewayOwner, scope.recoveryScope, scope.scopeKey]);
+}
+
+export async function readStoredComposerRecord(key: string): Promise<unknown> {
+  const database = await openControlUiDatabase();
+  return requestResult(database.transaction(STORE_NAME).objectStore(STORE_NAME).get(key));
+}
+
+export async function hasStoredComposerDrafts(): Promise<boolean> {
+  try {
+    const database = await openControlUiDatabase();
+    const store = database.transaction(STORE_NAME).objectStore(STORE_NAME);
+    return (await requestResult(store.openKeyCursor())) !== null;
+  } catch {
+    return true;
+  }
 }

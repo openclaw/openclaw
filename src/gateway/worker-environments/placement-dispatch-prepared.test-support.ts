@@ -67,16 +67,13 @@ export async function preparedHarness(
       ? {
           requiresNodeEnrollment: true,
           resolveWorkspace: async () => ({ kind: "repository", repository: options.repository! }),
+          runReclaimBarrier: async ({ begin, reclaim }) =>
+            reclaim({ kind: "repository", repository: options.repository! }, await begin()),
         }
       : {}),
-    isCurrentNodePlacement: (proof, requirement, mode) =>
+    isCurrentNodePlacement: (proof, requirement) =>
       nodeCurrent &&
-      transport.isCurrent(
-        proof,
-        requirement.consumesWorkerSlot,
-        requirement.requiredNodeCommands,
-        mode === "worker-turn",
-      ),
+      transport.isCurrent(proof, requirement.consumesWorkerSlot, requirement.requiredNodeCommands),
   });
   const environmentId = reserve ? "prepared-spare" : harness.ready.environmentId;
   const preparation: WorkerProjectPreparationIdentity = options.preparation ?? {
@@ -285,10 +282,14 @@ ${options.lifecycleFailure ? "echo fixture failure >&2; exit 1" : ""}
   onTestFinished(() => {
     nodeRegistry.unregister(node.connId);
   });
-  const resolveAvailability = vi.fn(async () => ({
-    available: true,
-    node: (await transport.listCurrentNodes())[0],
-  }));
+  const resolveAvailability = vi.fn(async () => {
+    const currentNode = (await transport.listCurrentNodes())[0];
+    return {
+      available: Boolean(currentNode),
+      node: currentNode,
+      ...(!currentNode ? { unavailableReason: "disconnected" as const } : {}),
+    };
+  });
   bindDeviceWorkerAvailability(harness.environments, resolveAvailability);
   const request = {
     ...REQUEST,
@@ -307,6 +308,7 @@ ${options.lifecycleFailure ? "echo fixture failure >&2; exit 1" : ""}
     ready,
     request,
     transport,
+    nodeRegistry,
     resolveAvailability,
     setHostingAvailable,
     revokeNode: () => {

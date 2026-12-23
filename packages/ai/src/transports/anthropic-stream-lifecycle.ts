@@ -20,6 +20,7 @@ import { applyAnthropicRefusal } from "../providers/anthropic-refusal.js";
 import {
   applyAnthropicFallbackBoundary,
   readAnthropicFallbackBoundary,
+  resolveAnthropicBillingModel,
   resolveAnthropicFallbackServingModelCost,
 } from "../providers/anthropic-server-fallback.js";
 import {
@@ -60,13 +61,10 @@ import {
 
 type LifecycleOptions = AnthropicOptions & { authProfileId?: string };
 
-// Owner callbacks record learned facts; a failing recorder must not fail the request.
 function notifyOwner(callback: () => void): void {
   try {
     callback();
-  } catch {
-    // Best effort; this request already proceeds with the learned behavior.
-  }
+  } catch {}
 }
 
 type PreparedAnthropicRequest = {
@@ -85,19 +83,18 @@ type PreparedAnthropicRequest = {
 };
 
 type SentAnthropicRequest = {
+  billingModel: Model<"anthropic-messages">;
   prepared: PreparedAnthropicRequest;
   built: Awaited<ReturnType<typeof buildAnthropicRequest>>;
   events: AsyncIterable<object> | Iterable<object>;
   maxTokens: number;
 };
 
-/** Anthropic names a rejected item `messages.N`; only items before the newest message are history. */
 function readRejectedEarlierMessage(errorMessage: string | undefined, sentMessages: number) {
   const index = Number(/\bmessages\.(\d+)\./u.exec(errorMessage ?? "")?.[1]);
   return Number.isInteger(index) && index < sentMessages - 1 ? `messages.${index}` : undefined;
 }
 
-/** Entry points retain their SDK/fetch adapters; request and terminal ownership is shared. */
 export async function runAnthropicStreamLifecycle(params: {
   model: Model<"anthropic-messages">;
   stream: WritableTransportStream;
@@ -107,7 +104,6 @@ export async function runAnthropicStreamLifecycle(params: {
 }): Promise<void> {
   const { model, stream, options, profile } = params;
   const output = createAssistantOutput(model, "anthropic-messages");
-  // Classifier refusals can invalidate partial output until the terminal stop reason is known.
   const refusalBuffer = usesClaudeStreamingRefusalContract(model)
     ? createDeferredEventBuffer<AssistantMessageEvent>(stream)
     : undefined;
@@ -155,21 +151,18 @@ export async function runAnthropicStreamLifecycle(params: {
         await notifyProviderHttpResponse({ options: prepared.options, response, model });
         await prepared.checkResponse?.(response);
         return {
+          billingModel: resolveAnthropicBillingModel(model, wireBody.speed),
           prepared,
           built,
           events: prewarm ? anthropicMessageEvents(asRecord(await response.json())) : events,
           maxTokens: wireBody.max_tokens,
         };
       } catch (error) {
-        // Anthropic names the Claude Code version a model needs. Adopt it and
-        // resend once instead of shipping a release for every new model.
         const required = prepared.isOAuthToken ? readRequiredClaudeCodeVersion(error) : undefined;
         if (retry.version && required && raiseClaudeCodeVersionFloor(required)) {
           notifyOwner(() => prepared.options?.onClaudeCodeVersionRequired?.(required));
           return send({ ...retry, version: false });
         }
-        // New models are offered fast mode by default; one that lacks it answers
-        // with this 400. Resend at standard speed and let the owner stop offering it.
         if (
           retry.speed &&
           wireBody.speed !== undefined &&
@@ -181,7 +174,10 @@ export async function runAnthropicStreamLifecycle(params: {
         throw error;
       }
     };
-    const { prepared, built, events, maxTokens } = await send({ version: true, speed: true });
+    const { billingModel, prepared, built, events, maxTokens } = await send({
+      version: true,
+      speed: true,
+    });
     let terminalStopReason: string | undefined;
     await (async () => {
       const reducerOptions = prepared.options ?? {};
@@ -190,14 +186,14 @@ export async function runAnthropicStreamLifecycle(params: {
       type AnthropicStreamBlock = (typeof output.content)[number];
       const managed = profile === "transport";
       const eventSink = refusalBuffer ?? stream;
-      let costModel = model;
+      let costModel = billingModel;
       const applyServingModelCost = (servingModelId: string | null) => {
         costModel = {
           ...model,
           cost: resolveAnthropicFallbackServingModelCost({
             requestedModelId: model.id,
             servingModelId,
-            requestedCost: model.cost,
+            requestedCost: billingModel.cost,
           }),
         };
         calculateCost(costModel, output.usage);
@@ -207,7 +203,6 @@ export async function runAnthropicStreamLifecycle(params: {
       try {
         const blocks: AnthropicStreamBlock[] = output.content;
         const blockIndexes = new Map<number, number>();
-        // Preview schedules are per active tool call; WeakMap keys die with the block.
         const toolArgumentPreviewSchedules = new WeakMap<
           Extract<AnthropicStreamBlock, { type: "toolCall" }>,
           ToolArgumentPreviewSchedule
@@ -217,8 +212,6 @@ export async function runAnthropicStreamLifecycle(params: {
           block: Extract<AnthropicStreamBlock, { type: "toolCall" }>;
           contentIndex: number;
         }> = [];
-        // Signature deltas are opaque and only complete at content_block_stop.
-        // Keep partial bytes out of output so interrupted streams cannot poison replay.
         const pendingThinkingSignatures = new Map<number, string>();
         const allowReasoningContentReplay =
           managed && resolveProviderEndpoint(model).endpointClass === "xiaomi-native";
@@ -311,7 +304,6 @@ export async function runAnthropicStreamLifecycle(params: {
         };
         for await (const rawEvent of iterateModelStream(events, reducerOptions.signal)) {
           const event = asRecord(rawEvent);
-          // A serving-model fallback replaces the initial snapshot; report only once at completion.
           inputTransformations = readAnthropicInputTransformations(event) ?? inputTransformations;
           if (managed) {
             notifyLlmRequestActivity(reducerOptions.signal);
@@ -331,10 +323,6 @@ export async function runAnthropicStreamLifecycle(params: {
             output.responseModel = typeof message?.model === "string" ? message.model : undefined;
             messageStartPromptUsage = applyAnthropicMessageStartUsage(output.usage, usage, model);
             calculateCost(costModel, output.usage);
-            // Defer start until after message_start so that pre-stream SSE errors
-            // (e.g. invalid thinking signatures) arrive before any non-error event
-            // is yielded, keeping yieldedOutput=false in pumpStreamWithRecovery
-            // and allowing the thinking-block recovery retry to fire.
             eventSink.push({ type: "start", partial: output });
             continue;
           }
@@ -350,10 +338,6 @@ export async function runAnthropicStreamLifecycle(params: {
               : null;
             if (fallbackBoundary) {
               sawFallbackBoundary = true;
-              // Server-side fallback boundary: pre-boundary thinking/tool
-              // blocks must not replay or execute, and the buffered preview
-              // events reference them, so rebuild the deferred timeline from
-              // the surviving text prefix the fallback model continued from.
               refusalBuffer?.discard();
               sealedToolCalls.length = 0;
               blockIndexes.clear();
@@ -363,7 +347,6 @@ export async function runAnthropicStreamLifecycle(params: {
                 boundary: fallbackBoundary,
                 provider: model.provider,
               });
-              // Fallback-only iteration partials stay outside the serving-model estimate.
               applyServingModelCost(fallbackBoundary.toModel);
               eventSink.push({ type: "start", partial: output });
               for (const [i, block] of blocks.entries()) {
@@ -428,7 +411,6 @@ export async function runAnthropicStreamLifecycle(params: {
               };
               output.content.push(block);
               blockIndexes.set(index, output.content.length - 1);
-              // Standalone callers may supply encoded input; terminal validation owns its shape.
               seededToolArguments.set(
                 block,
                 managed ? block.arguments : (contentBlock.input ?? {}),
@@ -518,8 +500,6 @@ export async function runAnthropicStreamLifecycle(params: {
             ) {
               const partialJson = `${block.partialJson ?? ""}${delta.partial_json}`;
               block.partialJson = partialJson;
-              // Preview refresh is scheduled geometrically; content_block_stop
-              // re-parses the full buffer authoritatively either way.
               if (toolArgumentPreviewSchedules.get(block)?.(partialJson.length)) {
                 block.arguments = managed
                   ? coerceTransportToolCallArguments(
@@ -544,7 +524,6 @@ export async function runAnthropicStreamLifecycle(params: {
               const signatureIndex = eventIndexKey(event.index);
               const pendingSignature = pendingThinkingSignatures.get(signatureIndex);
               if (pendingSignature === undefined) {
-                // The streamed signature replaces any seed from content_block_start.
                 block.thinkingSignature = "";
                 pendingThinkingSignatures.set(signatureIndex, delta.signature);
               } else {
@@ -603,7 +582,6 @@ export async function runAnthropicStreamLifecycle(params: {
               if (delta.stop_reason === "refusal") {
                 applyAnthropicRefusal(output, delta.stop_details, model.provider);
               } else {
-                // A prewarm ends at its zero-token limit by design; it is a complete reply.
                 output.stopReason =
                   reducerOptions.cachePrewarm === true && delta.stop_reason === "max_tokens"
                     ? "stop"
@@ -621,8 +599,6 @@ export async function runAnthropicStreamLifecycle(params: {
             calculateCost(costModel, output.usage);
           }
         }
-        // Anthropic completes every SSE response with message_stop. Compatible
-        // proxy providers are not held to that first-party transport contract.
         if ((isDirectAnthropicModel(model) || (!managed && refusalBuffer)) && !sawMessageStop) {
           throw new Error("Anthropic stream ended before message_stop");
         }
@@ -633,20 +609,15 @@ export async function runAnthropicStreamLifecycle(params: {
           throw new Error(output.errorMessage ?? "An unknown error occurred");
         }
         if ([...blockIndexes.values()].some((index) => blocks[index]?.type === "toolCall")) {
-          // An output cap that cuts a tool call is a configuration limit, not a provider defect.
           throw new Error(
             terminalStopReason === "max_tokens"
               ? `Provider completed stream with an incomplete tool call: output token limit reached (max_tokens ${maxTokens}); raise the model's maxTokens`
               : "Provider completed stream with an incomplete tool call",
           );
         }
-        // Proxies may omit message_stop, but EOF cannot complete a started response
-        // without a terminal fact. Preserve their existing empty/ping-only behavior.
         if ((sawMessageStart || blocks.length > 0) && !sawMessageStop && !sawStopReason) {
           throw new Error("Anthropic stream ended before a terminal event");
         }
-        // Fine-grained tool streaming delivers tool input without server-side JSON
-        // validation, so repair invalid string literals before rejecting the turn.
         finalizeTerminalToolCallArguments(
           sealedToolCalls.map(({ block }) => block),
           (block) =>
@@ -656,8 +627,6 @@ export async function runAnthropicStreamLifecycle(params: {
           undefined,
           { repairStringLiterals: true },
         );
-        // Sticky fallback has no content boundary. Commit its explicit terminal identity
-        // only after validation; failed streams must not acquire a fallback diagnostic.
         if (refusalBuffer && terminalFallbackModel && !sawFallbackBoundary) {
           output.responseModel = terminalFallbackModel;
           applyServingModelCost(terminalFallbackModel);

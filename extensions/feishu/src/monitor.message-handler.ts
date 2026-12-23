@@ -45,11 +45,6 @@ type FeishuMessageReceiveHandlerContext = {
   hasProcessedMessage: typeof hasProcessedFeishuMessage;
   getBotOpenId?: (accountId: string) => string | undefined;
   resolveSequentialKey?: typeof getFeishuSequentialKey;
-  /**
-   * Optional status sink. When provided, the handler will publish `lastEventAt`
-   * on every inbound message for message recency. Transport liveness is
-   * published by the transport layer.
-   */
   statusSink?: import("./monitor.js").FeishuStatusSink;
   resolveIngressLifecycle?: (data: unknown) => FeishuIngressLifecycle | undefined;
 };
@@ -71,8 +66,6 @@ function parseFeishuMessageEventPayload(value: unknown): FeishuMessageEvent | nu
   const chatId = readString(message.chat_id);
   const chatType = normalizeFeishuEventChatType(message.chat_type);
   const messageType = readString(message.message_type);
-  // Feishu can deliver a legitimately empty message body; keep absent or
-  // non-string bodies malformed instead of inventing fallback content.
   if (!messageId || !chatId || !chatType || !messageType || typeof message.content !== "string") {
     return null;
   }
@@ -190,8 +183,6 @@ export function createFeishuMessageReceiveHandler({
         await turnAdoptionLifecycle.onAbandoned();
         return;
       }
-      // Core owns the turn once it adopts or defers it: free the chat lane then so a
-      // follow-up can steer, while same-chat messages still reach core in order.
       const admitted = createDeferred<void>();
       const handling = handleMessage({
         trackTask,
@@ -227,7 +218,6 @@ export function createFeishuMessageReceiveHandler({
       ]);
     };
     await enqueue(sequentialKey, task);
-    // An admitted turn is still awaited so its failure and replay settlement are unchanged.
     await admittedHandling;
   };
 
@@ -264,7 +254,6 @@ export function createFeishuMessageReceiveHandler({
       debounceMs: resolveDebounceMs(),
       resolveDebounceMs,
       buildKey: ({ event }) => {
-        // A pending ordinary batch must not serialize controls before their own lanes.
         if (
           event.message.message_type === "text" &&
           channelRuntime.commands.isControlCommandMessage(
@@ -321,7 +310,6 @@ export function createFeishuMessageReceiveHandler({
                 await settle();
                 return;
               }
-              // Admission already holds one exclusive claim for each logical message.
               const dispatchEntry = last;
               const dispatchDedupeKey = dispatchEntry.messageDedupeKey;
               if (!lifecycle) {
@@ -395,8 +383,6 @@ export function createFeishuMessageReceiveHandler({
       turnAdoptionLifecycle.onAdoptionFinalizing();
       await turnAdoptionLifecycle.onAdopted();
     };
-    // Publish message recency before dedupe/debounce; transport liveness is
-    // owned by the WebSocket/Webhook lifecycle monitors.
     const inboundAt = Date.now();
     statusSink?.({
       lastEventAt: inboundAt,
@@ -417,14 +403,10 @@ export function createFeishuMessageReceiveHandler({
     const botOpenId = getBotOpenId(accountId)?.trim();
     const senderOpenId = event.sender.sender_id.open_id?.trim();
     if (botOpenId && senderOpenId === botOpenId) {
-      // Feishu bot receive events identify their sender by open_id. Drop this
-      // account's bot before it can consume a claim or debounce slot.
       await completeSuppressedIngress();
       return undefined;
     }
     const messageDedupeKey = resolveFeishuMessageDedupeKey(event);
-    // Attachment-free posts used their raw message ID before retry-stable keys.
-    // Honor retained records until their normal replay TTL expires.
     if (
       event.message.message_type.trim() === "post" &&
       messageDedupeKey !== messageId &&
@@ -459,8 +441,6 @@ export function createFeishuMessageReceiveHandler({
       ...(turnAdoptionLifecycle ? { turnAdoptionLifecycle } : {}),
     };
     if (claim.kind === "claimed" && turnAdoptionLifecycle) {
-      // The durable drain can abandon before the debounce timer flushes. Tie
-      // the logical claim and queued entry to that earlier lifecycle.
       turnAdoptionLifecycle.onBeforeAbandon = () => {
         debounceEntry.abandoned = true;
         claim.handle.release({ error: new Error("feishu-ingress-abandoned-before-flush") });

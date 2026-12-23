@@ -1,6 +1,10 @@
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
-import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import {
+  controlUiSessionUrl,
+  installMockGateway,
+  pauseVirtualClock,
+} from "../test-helpers/control-ui-e2e.ts";
 import { chatSessionListResponse } from "./chat-flow.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -112,6 +116,40 @@ suite.define(() => {
     },
   );
 
+  it("returns keyboard focus to the Chat composer when the approval opener expires", async () => {
+    const { page, gateway } = await openChat();
+    await page.clock.install();
+    await pauseVirtualClock(page);
+    const now = await page.evaluate(() => Date.now());
+    const first = approval("first", "Preview first report", 1_000);
+    await gateway.emitGatewayEvent("exec.approval.requested", {
+      ...first,
+      expiresAtMs: now + 30_000,
+    });
+    await gateway.emitGatewayEvent("exec.approval.requested", {
+      ...approval("second", "Preview second report", 2_000),
+      expiresAtMs: now + 60_000,
+    });
+    const opener = inlineApproval(page, first.id).getByRole("button", {
+      name: "1 more pending",
+      exact: true,
+    });
+    await opener.press("Enter");
+    const dialog = page.locator("openclaw-exec-approval").getByRole("dialog");
+    await dialog.getByRole("button", { name: /: Preview second report$/ }).press("Enter");
+    await dialog.locator('[data-approval-id="second"]').waitFor();
+    await page.clock.fastForward(31_000);
+    await opener.waitFor({ state: "detached" });
+    await dialog
+      .getByRole("button", { name: /: Preview first report$/ })
+      .waitFor({ state: "detached" });
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    const composer = page.getByRole("textbox", { name: "Chat composer", exact: true });
+    await expect.poll(() => composer.evaluate((el) => el === document.activeElement)).toBe(true);
+    expect(await gateway.getRequests("approval.resolve")).toHaveLength(0);
+  });
+
   it("keeps approvals passive through detail review and queued decisions", async () => {
     const currentSession = {
       key: activeSessionKey,
@@ -155,7 +193,13 @@ suite.define(() => {
 
     await approvalInboxButton(page).waitFor();
     expect(await page.locator("openclaw-modal-dialog").count()).toBe(0);
-    expect(await page.getByText("echo other", { exact: true }).count()).toBe(0);
+    const command = page.getByText("echo other", { exact: true });
+    const preview = page.locator(
+      'openclaw-app-sidebar [data-session-key="agent:main:other"] .sidebar-session-attention-tooltip__preview',
+    );
+    await expect.poll(() => command.and(preview).count()).toBe(1);
+    expect(await command.count()).toBe(1);
+    expect(await command.isVisible()).toBe(false);
 
     await approvalInboxButton(page).click();
     const inboxPanel = approvalInboxPanel(page);
@@ -197,8 +241,61 @@ suite.define(() => {
     await gateway.resolveDeferred("approval.resolve");
     await expect.poll(() => modal.getAttribute("data-approval-id")).toBe("approval-inline");
     await expect.poll(() => modal.getByRole("button", { name: /echo other/ }).count()).toBe(0);
-    expect(await modal.locator(".exec-approval-source").count()).toBe(0);
   });
+
+  it.each([false, true])(
+    "keeps focus on the selected pending request (touch: %s)",
+    async (mobile) => {
+      const other = {
+        key: "agent:main:violet-review",
+        label: "Violet Survey Review",
+        kind: "direct",
+        updatedAt: 2_000,
+      };
+      const { page, gateway, request } = await openChat(
+        {
+          sessionKey: activeSessionKey,
+          sessions: [{ key: activeSessionKey, kind: "direct", updatedAt: 1_000 }, other],
+        },
+        mobile,
+      );
+      await request("amber", "Preview amber star chart", 1_000);
+      await request("violet", "Preview violet survey notes", 2_000, other.key);
+      const inline = mobile
+        ? page.locator('.agent-chat__mobile-approval [data-approval-id="amber"]')
+        : inlineApproval(page, "amber");
+      const opener = inline.getByRole("button", { name: "1 more pending", exact: true });
+      if (mobile) {
+        await opener.tap();
+      } else {
+        await opener.press("Enter");
+      }
+      const dialog = page.locator("openclaw-exec-approval").getByRole("dialog");
+      const pending = dialog.getByRole("button", { name: /: Preview violet survey notes$/ });
+      if (mobile) {
+        await pending.tap();
+      } else {
+        await pending.press("Enter");
+      }
+      const selectedHeading = dialog.locator(".exec-approval-heading");
+      const isFocused = (element: Element) => element === element.ownerDocument.activeElement;
+      await expect.poll(() => selectedHeading.textContent()).toContain(other.label);
+      await expect
+        .poll(() => dialog.locator(".exec-approval-command").textContent())
+        .toBe("Preview violet survey notes");
+      await expect.poll(() => selectedHeading.evaluate(isFocused)).toBe(true);
+      await page.keyboard.press("Tab");
+      const details = dialog.getByRole("button", { name: "Request details", exact: true });
+      await expect.poll(() => details.evaluate(isFocused)).toBe(true);
+      await page.keyboard.press("Shift+Tab");
+      const remaining = dialog.getByRole("button", { name: /: Preview amber star chart$/ });
+      await expect.poll(() => remaining.evaluate(isFocused)).toBe(true);
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "hidden" });
+      await expect.poll(() => opener.evaluate(isFocused)).toBe(true);
+      expect(await gateway.getRequests("approval.resolve")).toHaveLength(0);
+    },
+  );
 
   it("keeps the selected command and decisions available while scrolling a dense phone queue", async () => {
     const { page, gateway, request } = await openChat({}, true, { width: 390, height: 844 });
