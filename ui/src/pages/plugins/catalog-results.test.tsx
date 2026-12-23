@@ -136,8 +136,27 @@ describe("renderPluginCatalogResults", () => {
     expect(container.textContent).not.toContain("web-fetch");
     ui.node('[data-plugin-id="installed"]').not.toBeNull();
 
-    update(container, { ...props, capabilities: undefined });
-    await waitForSolid(() => ui.node('[data-plugin-id="installed"]').not.toBeNull());
+    const browse = { ...props, capabilities: undefined };
+    update(container, browse);
+    await waitForSolid(() => {
+      expect(cardIds(container)).toEqual([]);
+      expect(container.textContent).toContain(i18n.t("pluginsPage.allDiscoveryInstalled"));
+    });
+    const clearInstalled = container.querySelector<HTMLButtonElement>(".empty-state button");
+    expect(clearInstalled?.textContent).toBe("Clear filters");
+    clearInstalled?.click();
+    expect(props.onClearFilters).toHaveBeenCalledOnce();
+
+    const pinned = plugin("pin", {
+      catalog: { categoryRanks: { web: 0 }, categories: ["web"] },
+      local: installed.local,
+    });
+    update(container, { ...browse, category: "web", result: { items: [pinned, installed] } });
+    await waitForSolid(() => expect(cardIds(container)).toEqual([pinned.id]));
+    expect(container.querySelector("[data-plugin-state]")?.textContent).toBe("Installed");
+
+    update(container, { ...browse, query: "installed" });
+    await waitForSolid(() => expect(cardIds(container)).toEqual([installed.id]));
 
     update(container, { ...props, result: { items: [] } });
     await waitForSolid(() =>
@@ -147,7 +166,7 @@ describe("renderPluginCatalogResults", () => {
       (button) => button.textContent === "Clear filters",
     );
     clear?.click();
-    expect(props.onClearFilters).toHaveBeenCalledOnce();
+    expect(props.onClearFilters).toHaveBeenCalledTimes(2);
 
     update(container, { ...props, intent: "all", capabilities: undefined, result: { items: [] } });
     await waitForSolid(() =>

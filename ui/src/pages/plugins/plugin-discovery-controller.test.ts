@@ -503,6 +503,25 @@ it("keeps capability and category filters when searching", async () => {
   });
 });
 
+it("keeps Official category pins ahead of downloads across pages", async () => {
+  const pin = entry(1, { official: true, categoryRanks: { web: 0 }, downloads: 1 });
+  const popular = entry(2, { official: true, downloads: 100 });
+  const more = entry(3, { official: true, downloads: 200 });
+  const { discovery, read, request } = setup([
+    { items: [popular, pin], nextCursor: "curated-next" },
+    { items: [more] },
+  ]);
+  await discovery.select({ intent: "official", category: "web" });
+  expect(read().result?.items).toEqual([pin, popular]);
+  await discovery.loadMore();
+  expect(request.mock.lastCall?.[1]).toMatchObject({
+    intent: "official",
+    category: "web",
+    cursor: "curated-next",
+  });
+  expect(read().result?.items).toEqual([pin, more, popular]);
+});
+
 it("loads bounded pages only on expansion and preserves category pin ordering", async () => {
   const pinned = entry(1, { categoryRanks: { tools: 0 } });
   const popular = entry(2, { downloads: 100 });

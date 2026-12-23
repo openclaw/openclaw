@@ -115,12 +115,13 @@ describeControlUiE2e("Control UI installed plugin catalog", () => {
     },
   );
 
-  it("identifies when the published release, not the installed copy, matches the filter", async () => {
+  it("shows an installed published-only match for a capability but not ordinary Official browse", async () => {
     const published = {
       ...matrixDiscoveryPlugin,
       catalog: {
         ...matrixDiscoveryPlugin.catalog,
         name: "Page Reader",
+        official: true,
         summary: "Fetch the contents of a page by URL.",
         categories: ["web"],
         latestVersion: "2.0.0",
@@ -136,7 +137,7 @@ describeControlUiE2e("Control UI installed plugin catalog", () => {
         publishedOnlyCapabilityMatch: true,
       },
     };
-    const { page } = await setupPluginPage({
+    const { page, gateway } = await setupPluginPage({
       "plugins.list": inventory([]),
       "plugins.catalog.browse": { items: [published] },
     });
@@ -153,6 +154,20 @@ describeControlUiE2e("Control UI installed plugin catalog", () => {
       await page.getByRole("button", { name: "All", exact: true }).getAttribute("aria-pressed"),
     ).toBe("true");
     await captureScreenshot(page, "all-section-after.png", "content");
+
+    const reads = (await gateway.getRequests("plugins.list")).length;
+    await page.getByRole("button", { name: "Filter plugins, 1 active", exact: true }).click();
+    await page.getByRole("menuitemcheckbox", { name: "Official only", exact: true }).click();
+    await page.getByRole("menuitemcheckbox", { name: "Web fetching", exact: true }).click();
+    await page.keyboard.press("Escape");
+    await page.getByText("Everything here is already installed.", { exact: true }).waitFor();
+    expect(new URL(page.url()).search).toBe("?intent=official");
+    expect(await page.getByRole("link", { name: "Page Reader", exact: true }).count()).toBe(0);
+    await captureScreenshot(page, "official-all-installed.png", "content");
+    await page.getByRole("button", { name: "Clear filters", exact: true }).click();
+    await page.getByRole("button", { name: "Filter plugins", exact: true }).waitFor();
+    expect(new URL(page.url()).search).toBe("");
+    expect(await gateway.getRequests("plugins.list")).toHaveLength(reads);
   });
 
   it("clears a linked capability by keyboard and restores rapid filter changes on Back", async () => {

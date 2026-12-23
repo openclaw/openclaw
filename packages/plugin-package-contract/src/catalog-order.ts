@@ -8,6 +8,13 @@ type CatalogEntry = {
   };
 };
 
+export function usesPluginCatalogOrder(
+  intent: string | undefined,
+  category?: string | null,
+): boolean {
+  return intent === "all" || (intent === "official" && Boolean(category));
+}
+
 export function comparePluginCatalogEntries(
   left: CatalogEntry,
   right: CatalogEntry,

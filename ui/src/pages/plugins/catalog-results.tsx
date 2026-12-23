@@ -557,16 +557,19 @@ function renderCatalogEmptyState(
   filtered: boolean,
   onClearFilters?: () => void,
 ): JSX.Element {
-  return allInstalled ? (
+  return (
     <PanelEmptyState
-      heading={t("pluginsPage.allDiscoveryInstalled")}
-      description={t("pluginsPage.allDiscoveryInstalledHint")}
-    />
-  ) : (
-    <PanelEmptyState
-      icon={<Icon name="search" />}
-      heading={t("pluginsPage.noDiscoveryResults")}
-      description={filtered ? t("pluginsPage.noDiscoveryResultsHint") : undefined}
+      icon={allInstalled ? undefined : <Icon name="search" />}
+      heading={
+        allInstalled ? t("pluginsPage.allDiscoveryInstalled") : t("pluginsPage.noDiscoveryResults")
+      }
+      description={
+        allInstalled
+          ? t("pluginsPage.allDiscoveryInstalledHint")
+          : filtered
+            ? t("pluginsPage.noDiscoveryResultsHint")
+            : undefined
+      }
       action={onClearFilters ? renderClearFilters(onClearFilters) : undefined}
     />
   );
@@ -612,7 +615,6 @@ function RawResults(props: CatalogResultsState): JSX.Element {
                   contentRef={contentRef}
                   showInstalledLabel={
                     Boolean(props.capabilities) ||
-                    props.intent === "official" ||
                     props.intent === "featured" ||
                     isPinnedInCategory(plugin(), props.category)
                   }
@@ -747,7 +749,7 @@ export function renderPluginCatalogResults(props: PluginCatalogResultsProps): JS
   const listed = createMemo(
     () => {
       const items = props.result?.items ?? NO_ENTRIES;
-      return query() || props.capabilities || intent() === "official" || intent() === "featured"
+      return query() || props.capabilities || intent() === "featured"
         ? items
         : items.filter((plugin) => listable(plugin, category()));
     },

@@ -1,6 +1,9 @@
 import { sleepWithAbort } from "@openclaw/retry";
 import { onCleanup } from "solid-js";
-import { comparePluginCatalogEntries } from "../../../../packages/plugin-package-contract/src/catalog-order.js";
+import {
+  comparePluginCatalogEntries,
+  usesPluginCatalogOrder,
+} from "../../../../packages/plugin-package-contract/src/catalog-order.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { createPageRequest, type PageReadResult } from "../../lib/page-request.ts";
@@ -169,7 +172,7 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
         ...(incomplete ? { capabilityFilterIncomplete: incomplete } : {}),
         ...(page.manualContinuation ? { manualContinuation: true } : {}),
         items:
-          state.intent === "all" && !committedQuery
+          !committedQuery && usesPluginCatalogOrder(state.intent, state.category)
             ? items.toSorted((left, right) =>
                 comparePluginCatalogEntries(left, right, state.category),
               )
@@ -265,7 +268,7 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
       { signal: params.signal },
     );
     const items =
-      params.intent === "all" && !params.query
+      !params.query && usesPluginCatalogOrder(params.intent, params.category)
         ? page.items.toSorted((left, right) =>
             comparePluginCatalogEntries(left, right, params.category),
           )

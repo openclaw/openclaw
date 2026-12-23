@@ -16,6 +16,7 @@ import {
   isPluginCapabilityDefinition,
   parsePluginCapabilities,
 } from "../../packages/plugin-package-contract/src/capabilities.js";
+import { usesPluginCatalogOrder } from "../../packages/plugin-package-contract/src/catalog-order.js";
 import { validatePluginCategories } from "../../packages/plugin-package-contract/src/index.js";
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import { normalizeCatalogIconUrl } from "../plugins/catalog-icon-registry.js";
@@ -711,7 +712,8 @@ async function fetchClawHubPluginCatalogPage(
       }),
     };
   }
-  const curatedCategory = (params.intent ?? "all") === "all" && Boolean(params.category);
+  const curatedCategory =
+    Boolean(params.category) && usesPluginCatalogOrder(params.intent ?? "all", params.category);
   const value = await fetchClawHubJson<unknown>({
     ...shared,
     skipAuth:

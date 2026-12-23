@@ -463,6 +463,25 @@ it("stops scanning when an empty page repeats its input cursor", async () => {
   expect(fetch.fetch).toHaveBeenCalledOnce();
 });
 
+it.each([undefined, "next-page"])(
+  "keeps Official category pages curated at cursor %s",
+  async (cursor) => {
+    const { result, url } = await catalog(
+      { intent: "official", category: "web", cursor },
+      { items: [{ ...remotePlugin, isOfficial: true }], nextCursor: "more" },
+    );
+    expect(url.pathname).toBe("/api/v1/plugins");
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      category: "web",
+      curated: "true",
+      isOfficial: "true",
+      sort: "downloads",
+      ...(cursor ? { cursor } : {}),
+    });
+    expect(result.nextCursor).toBe("more");
+  },
+);
+
 it("uses plugin search with a publisher icon fallback and no invented pagination", async () => {
   const { result, url } = await catalog(
     { query: "memory", intent: "official", limit: 5 },
