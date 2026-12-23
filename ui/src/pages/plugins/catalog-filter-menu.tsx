@@ -48,7 +48,7 @@ export function PluginCatalogFilterMenu(props: {
     const known = PLUGIN_CAPABILITY_FAMILIES.flatMap(({ family, path, slug }) =>
       slug ? [{ slug, path, label: t(`pluginsPage.capabilityFamilies.${family}.name`) }] : [],
     );
-    const unlisted = selected()
+    const unlisted = [...new Set([...pinnedAtOpen(), ...selected()])]
       .filter((slug) => !known.some((option) => option.slug === slug))
       .map((slug) => ({ slug, path: undefined, label: slug }));
     return [...known, ...unlisted];

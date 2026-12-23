@@ -170,11 +170,23 @@ it("moves from the capability search into the list and returns focus on Escape",
   expect(menu.trigger.getAttribute("aria-label")).toBe("Filter plugins, 1 active");
 });
 
-it("keeps a linked capability without a label removable", async () => {
+it("keeps focus on a deselected link-only capability until the menu closes", async () => {
   const menu = mount("?capabilities=storage");
   expect(menu.trigger.getAttribute("aria-label")).toBe("Filter plugins, 1 active");
   menu.open();
   await waitForSolid(() => expect(menu.items()[0]).toEqual({ label: "storage", checked: "true" }));
-  menu.item("storage").click();
+  const storage = menu.item("storage");
+  storage.focus();
+  menu.press(storage, "Enter");
   expect(menu.current()).toEqual({ intent: "all", category: null, capabilities: undefined });
+  await waitForSolid(() => expect(menu.trigger.getAttribute("aria-label")).toBe("Filter plugins"));
+  expect(document.activeElement).toBe(storage);
+  expect(storage.getAttribute("aria-checked")).toBe("false");
+  menu.press(storage, "ArrowDown");
+  await waitForSolid(() => expect(document.activeElement).toBe(menu.item("Text to speech")));
+  menu.press(document.activeElement!, "Escape");
+  await waitForSolid(() => expect(document.activeElement).toBe(menu.trigger));
+  menu.open();
+  await waitForSolid(() => expect(menu.items()[0]?.label).toBe("Text to speech"));
+  expect(menu.items().some((item) => item.label === "storage")).toBe(false);
 });
