@@ -5,7 +5,6 @@ import {
 } from "openclaw/plugin-sdk/plugin-config-runtime";
 import { loadBrowserConfigForRuntimeRefresh } from "./browser/config-refresh-source.js";
 
-/** Retains the policy owner's refusal reason alongside browser enablement. */
 export function resolveBrowserPluginEnableState(cfg: OpenClawConfig) {
   return resolveEffectiveEnableState({
     id: "browser",
@@ -16,7 +15,6 @@ export function resolveBrowserPluginEnableState(cfg: OpenClawConfig) {
   });
 }
 
-/** Explain a refused control-service start using existing policy and runtime facts. */
 export async function describeBrowserControlUnavailable(
   cfg = loadBrowserConfigForRuntimeRefresh(),
 ): Promise<string> {

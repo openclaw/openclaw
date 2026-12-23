@@ -245,7 +245,7 @@ describe("GitHub identity view", () => {
     await vi.advanceTimersByTimeAsync(0);
     flush();
     expect(view.getByRole("alert").textContent).toContain("Synthetic GitHub status unavailable");
-    expect(view.getByText("Couldn’t load account status. Try again.")).toBeTruthy();
+    expect(view.getByText("Couldn’t load GitHub account status.")).toBeTruthy();
     expect(view.queryByText("No verified account")).toBeNull();
     expect(view.queryByText("Uses the shared agent account")).toBeNull();
     identity.showPatFallback();
@@ -384,7 +384,6 @@ describe("GitHub identity view", () => {
               identity = createGitHubIdentityView({
                 runExternalMutation: createMutationRunner(client),
               });
-              // Profile shows the account summary with its setup beneath it.
               return (
                 <>
                   <GitHubIdentity identity={identity} onOpenConnections={vi.fn()} />

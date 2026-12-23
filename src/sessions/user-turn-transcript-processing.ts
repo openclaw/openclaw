@@ -1,4 +1,5 @@
 import type { Result } from "@openclaw/normalization-core/result";
+import { isGatewayRestartUnavailableError } from "../../packages/gateway-protocol/src/restart-unavailable.js";
 import type { AgentRunTerminalOutcome } from "../agents/agent-run-terminal-outcome.types.js";
 import {
   isUserInitiatedAgentRunAbortReason,
@@ -15,7 +16,6 @@ import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-error
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import type { UserTurnTranscriptRecorder } from "./user-turn-transcript.types.js";
 
-/** Adapt the released synchronous callback only when no async companion is provided. */
 export async function completeUserTurnProcessing(
   recorder: UserTurnTranscriptRecorder | undefined,
   outcome: AgentRunTerminalOutcome,
@@ -33,11 +33,11 @@ export async function completeUserTurnProcessing(
   }
   return undefined;
 }
-/** Explicit terminal causes win; undefined leaves a transient outage queued. */
 export function resolvePendingInputEndCause(
   signal?: AbortSignal,
   failure?: unknown,
   defaultEndCause: SessionPendingInputEndCause = "failed",
+  awaitingChatAdmission = false,
 ): SessionPendingInputEndCause | undefined {
   const reason = resolveAgentRunErrorLifecycleFields(failure, signal).stopReason;
   if (isUserInitiatedAgentRunAbortReason(signal?.aborted ? signal.reason : failure)) {
@@ -57,6 +57,8 @@ export function resolvePendingInputEndCause(
     return "reset";
   }
   if (
+    (awaitingChatAdmission &&
+      (reason === "restart" || isGatewayRestartUnavailableError(failure))) ||
     isOperatorAuthorityUnavailable(failure) ||
     (failure instanceof GatewayDispatchUnavailableError && failure.retryable)
   ) {
@@ -65,11 +67,6 @@ export function resolvePendingInputEndCause(
   return reason === "restart" ? "restart-unrecoverable" : defaultEndCause;
 }
 
-/**
- * Accepted outages and restarts relinquish custody; pre-acceptance failures settle terminally.
- * Only the transcript commit consumes an accepted input, so an unconsumed one has not started:
- * its queued row replays after restart. A consumed one resumes from the transcript instead.
- */
 export async function settleUserTurnPendingInput(
   recorder: UserTurnTranscriptRecorder | undefined,
   signal?: AbortSignal,
@@ -96,7 +93,6 @@ export async function settleUserTurnPendingInput(
   }
 }
 
-/** The recorder owns one completion attempt, including its failure and native settlement. */
 export function createUserTurnProcessingCompletion(
   readPendingInput: () => SessionPendingInputReceipt | undefined,
   sources: readonly UserTurnTranscriptRecorder[] | undefined,

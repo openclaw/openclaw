@@ -18,8 +18,6 @@ export function nextSessionSnoozeWakeAt(rows: Iterable<SnoozeRow>, nowMs: number
   return next;
 }
 
-/** Wake label relative to today. `dayOnly` drops the clock time beyond today for
- *  compact rows, which keep the full label in their tooltip. */
 export function formatSessionSnoozeWakeTime(
   snoozedUntil: number,
   now = new Date(),

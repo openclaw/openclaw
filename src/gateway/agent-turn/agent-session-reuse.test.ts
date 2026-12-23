@@ -113,6 +113,14 @@ it.each(["killed", "failed"] as const)(
       const result = await buildReusePatch(patchParams);
       expect(result.isNewSession).toBe(status === "killed");
       expect(result.patch.sessionId).toBe(status === "killed" ? "after-append" : sessionId);
+
+      const followup = await buildReusePatch({
+        ...patchParams,
+        expectedExistingSessionId: sessionId,
+        visibleRequest: false,
+        touchInteraction: false,
+      });
+      expect(followup).toMatchObject({ isNewSession: false, patch: { sessionId } });
     });
   },
 );
@@ -157,7 +165,10 @@ it.each<[Partial<PatchParams>, string, boolean, boolean?]>([
   [{ freshEntry }, "original", false],
   [{ expectedExistingSessionId: "original" }, "original", false],
   [{ requestedSessionId: "original" }, "original", true],
-  [{ freshEntry: failedEntry }, "original", false],
+  [{ freshEntry: failedEntry }, "original", true],
+  [{ freshEntry: { ...expiredEntry, status: "killed" } }, "original", true],
+  [{ freshEntry: { ...expiredEntry, status: "timeout" } }, "original", true],
+  [{ freshEntry: { ...freshEntry, status: "killed" } }, "original", false],
   [{ freshEntry: failedEntry, visibleRequest: false }, "original", true],
   [{ freshEntry: { ...freshEntry, status: "failed" } }, "replacement", true, true],
   [{ ...requested, freshEntry: undefined, initialEntry: undefined }, "requested", true],
@@ -178,6 +189,7 @@ it.each<[Partial<PatchParams>, string, boolean, boolean?]>([
         expect(merged.lifecycleRevision).not.toBe("original-revision");
       } else {
         expect(merged.lifecycleRevision).toBe("original-revision");
+        expect(merged.status).toBeUndefined();
       }
     } finally {
       read.mockRestore();

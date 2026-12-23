@@ -53,7 +53,6 @@ it.each(["commit", "rollback", "revoked"])(
       const lifecycle = createNativeSessionBindingLifecycleV2(state, {
         ...bindingTestOptions,
         readRecord: (raw: unknown) => {
-          // Revoke the outer cleanup authority when the worker observation returns.
           if (settling && mode === "revoked") {
             authorityCurrent = false;
           }
@@ -89,7 +88,6 @@ it.each(["commit", "rollback", "revoked"])(
                     expiresAt: 1,
                   },
                 ]);
-                // Measure settlement after fixture seeding, including restoration's expiry cleanup.
                 sql.clear();
               }
               settling = true;

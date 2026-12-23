@@ -37,10 +37,6 @@ import type { WorktreeWorkerAuthority } from "./types.js";
 const preserved = (reason: string) =>
   new Error(`${reason}; remaining source and original snapshot preserved`);
 
-/** Explicit recovery: reconstitute a clean checkout without replacing any surviving file,
- * then let native non-force Git removal own deletion. Dirty/exact-state captures keep their
- * existing recovery owners; neither their index nor their snapshots can be reconstructed here.
- */
 export async function recoverManagedWorktreeRemoval(
   params: { id: string; snapshot: string; signal?: AbortSignal; commitGuard?: () => void },
   context: { env: NodeJS.ProcessEnv },
@@ -91,8 +87,6 @@ async function recoverRemovalWithAllocation(params: {
     for (const ref of removalRefs) {
       const filename = path.join(repository.commonDir, ref);
       const info = fsSync.lstatSync(filename, { throwIfNoEntry: false });
-      // Packed refs cannot be symbolic. A loose replacement must be an ordinary
-      // direct-ref file; no awaited work separates this check from Git admission.
       if (
         info &&
         (!info.isFile() ||
@@ -111,8 +105,6 @@ async function recoverRemovalWithAllocation(params: {
       }
     }
   };
-  // Listing may retire an absent path before Git finishes its administration.
-  // Keep that lifecycle removed, but resume its original metadata under a claim.
   const retiredRegistration =
     record.removedAt !== undefined &&
     (
@@ -123,8 +115,6 @@ async function recoverRemovalWithAllocation(params: {
       })
     ).some((entry) => path.resolve(entry.path) === record.path);
   if (record.removedAt !== undefined && !retiredRegistration) {
-    // A crash after registry publication can leave only the pending pin. The
-    // allocation lease excludes restore; revalidate its exact lifecycle before CAS.
     const assertTerminal = () => {
       params.commitGuard?.();
       assertDirectRefFiles();
@@ -222,7 +212,6 @@ async function recoverRemovalWithAllocation(params: {
     if (!provisioned || provisioned.length) {
       throw preserved("Provisioned-file recovery requires its original archive owner");
     }
-    // A projection can retain ignored guest data outside the ordinary Git capture.
     const { hasLocalWorkspaceProjection } =
       await import("../../gateway/worker-environments/local-workspace-store.js");
     if (await hasLocalWorkspaceProjection(record.id, params.env)) {
@@ -266,8 +255,6 @@ async function recoverRemovalWithAllocation(params: {
     if (state.kind === "live" || state.kind === "foreign") {
       throw preserved("Worktree is locked or in use");
     }
-    // A still-present administrative index is the authority for a partial checkout.
-    // Match the exact backlink, never infer administrative ownership from its basename.
     const registrations = await listGitWorktrees(record.repoRoot, options);
     const registered = registrations.some((entry) => path.resolve(entry.path) === record.path);
     const originalRoot = await rawPathStat(record.path);
@@ -442,8 +429,6 @@ async function recoverRemovalWithAllocation(params: {
         ],
         "interrupted removal recovery",
       );
-      // Exclusive creation repairs only this backlink. Never rebuild/replace the index,
-      // and never run repository-wide repair or prune as part of recovery.
       if (!(await rawPathStat(gitfile))) {
         assertIdentity();
         await fs.writeFile(gitfile, `gitdir: ${gitdir}\n`, { flag: "wx", mode: 0o600 });
@@ -451,8 +436,6 @@ async function recoverRemovalWithAllocation(params: {
       if (state.kind === "dead") {
         await requireGit(record.repoRoot, ["worktree", "unlock", record.path], options);
       }
-      // checkout-index without --force refuses to overwrite any concurrently created path.
-      // The trusted content view disables repository filters during reconstruction.
       if (missing.length) {
         await withWorktreeGitConfig(
           record.path,
@@ -485,8 +468,6 @@ async function recoverRemovalWithAllocation(params: {
             true,
             options,
             async (git) =>
-              // The trusted status view cannot execute repository filters.
-              // No await separates the final inventory from native admission.
               await removeManagedCheckout(
                 record,
                 git,

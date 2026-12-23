@@ -6,7 +6,41 @@ export const PickerNavigation = createContext<ReturnType<typeof createPickerNavi
   null,
 );
 
-/** Search owns focus; the existing row click remains the selection boundary. */
+export function createHostedReasonScroll() {
+  let reason: HTMLElement | undefined;
+  return {
+    content: (element: HTMLElement) => {
+      reason = element;
+    },
+    keydown: nativeListener("keydown", (event) => {
+      if (
+        !reason ||
+        event.defaultPrevented ||
+        isComposingKeyboardEvent(event) ||
+        event.altKey ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey
+      ) {
+        return;
+      }
+      if (
+        !["Home", "End", "PageUp", "PageDown"].includes(event.key) ||
+        !reason.clientHeight ||
+        reason.scrollHeight <= reason.clientHeight
+      ) {
+        return;
+      }
+      event.preventDefault();
+      if (event.key === "Home" || event.key === "End") {
+        reason.scrollTop = event.key === "Home" ? 0 : reason.scrollHeight;
+      } else {
+        reason.scrollTop += event.key === "PageUp" ? -reason.clientHeight : reason.clientHeight;
+      }
+    }),
+  };
+}
+
 export function createPickerNavigation() {
   const id = createUniqueId();
   const options = new Set<HTMLElement>();
@@ -21,7 +55,6 @@ export function createPickerNavigation() {
     if (row) {
       row.id ||= `${id}-option-${encodeURIComponent(row.dataset.value ?? `row-${nextId++}`)}`;
       row.setAttribute("data-highlighted", "");
-      // The active row remains a button (including Browse), owned by the focused searchbox.
       input?.setAttribute("aria-owns", row.id);
       input?.setAttribute("aria-activedescendant", row.id);
     } else {

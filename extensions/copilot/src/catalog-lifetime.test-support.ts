@@ -1,12 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { createServer, type Socket } from "node:net";
-import { CopilotClient, RuntimeConnection } from "@github/copilot-sdk";
+import {
+  CopilotClient,
+  type CopilotClientOptions,
+  RuntimeConnection,
+} from "@microsoft/copilot-sdk";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { listenOnLoopback } from "../../test-support/hanging-loopback-server.js";
 
 type Request = { id: number; method: string; params: Record<string, unknown> };
 
-/** A loopback CLI protocol peer; the client, session, and tool dispatch are the real SDK. */
 export async function createCopilotFaultPeer() {
   const sent = createDeferred<void>();
   const detaching = createDeferred<void>();
@@ -30,7 +33,7 @@ export async function createCopilotFaultPeer() {
   const handle = async (request: Request) => {
     switch (request.method) {
       case "connect":
-        return { protocolVersion: 3 };
+        return { protocolVersion: 4 };
       case "session.create":
         sessionId = String(request.params.sessionId);
         return { sessionId };
@@ -77,7 +80,6 @@ export async function createCopilotFaultPeer() {
             send({
               id: request.id,
               error: {
-                // This protocol-v3 peer uses the SDK's legacy send fallback.
                 code: request.method === "session.sendAndWait" ? -32601 : -32603,
                 message: error instanceof Error ? error.message : String(error),
               },
@@ -87,11 +89,12 @@ export async function createCopilotFaultPeer() {
     });
   });
   const port = await listenOnLoopback(server);
-  const client = new CopilotClient({
-    connection: RuntimeConnection.forUri(`127.0.0.1:${port}`),
-  });
+  let client: CopilotClient | undefined;
   return {
-    client,
+    sdkFactory: ({ mode }: CopilotClientOptions) => {
+      client = new CopilotClient({ mode, runtime: RuntimeConnection.forTcp("127.0.0.1", port) });
+      return client;
+    },
     sent: sent.promise,
     detaching: detaching.promise,
     releaseDetach: () => releaseDetach.resolve(),
@@ -106,7 +109,7 @@ export async function createCopilotFaultPeer() {
     },
     async close() {
       releaseDetach.resolve();
-      await client.stop();
+      await client?.stop();
       for (const connected of sockets) {
         connected.destroy();
       }

@@ -70,11 +70,6 @@ function RouteError(props: RouteErrorProps) {
       }
       return;
     }
-    // The Gateway may still be restarting or unreachable, so wait for it to answer
-    // and then reload instead of declining on the first failed probe — a silent no-op here is
-    // what drives people to a manual hard reload. Reloading against an
-    // unreachable gateway would replace the recoverable panel error with a
-    // fatal navigation error in app webviews, so the wait is still bounded.
     const button = event.currentTarget instanceof HTMLButtonElement ? event.currentTarget : null;
     const label = button?.textContent ?? null;
     if (button) {
@@ -83,13 +78,11 @@ function RouteError(props: RouteErrorProps) {
     }
     void retryStaleChunkReloadWhenReachable().then((reloading) => {
       if (!reloading && button) {
-        // Failed reloads leave this error view available for another attempt.
         button.disabled = false;
         button.textContent = label;
       }
     });
   };
-  // Resource errors alone cannot establish that a newer build exists.
   return (
     <>
       <Show when={staleChunk()}>
@@ -125,7 +118,6 @@ function RouteError(props: RouteErrorProps) {
   );
 }
 
-/** A page that throws while rendering fails alone: the shell around the outlet keeps working. */
 function RouteRenderError(props: {
   boundary: RouteRenderBoundary;
   error: unknown;
@@ -136,8 +128,6 @@ function RouteRenderError(props: {
   return (
     <Show when={props.boundary.key} keyed>
       {(_key) => {
-        // A page outlives navigation between routes that share it and refetches of its data, so
-        // a new destination or a finished load renders it again.
         const retryDestination = failed;
         failed = true;
         onSettled(() => {
@@ -235,7 +225,6 @@ type RouteContent =
     }
   | { state: "empty" | "startup"; error?: RouteErrorProps }
   | { state: "not-found"; href: string }
-  // A chat route's loading frame keeps the boot composer typeable.
   | { state: "loading"; composer?: boolean };
 
 type Presentation = { key: string; render: (presented: boolean) => RouteContent };
@@ -331,7 +320,6 @@ declare module "@solidjs/web" {
   }
 }
 
-/** Solid owns route presentation and retained page lifetimes. */
 export function RouterOutlet(props: RouterOutletProps): SolidJSX.Element {
   const elements = new RouteElements();
   let host!: HTMLElement;
@@ -406,7 +394,6 @@ export function RouterOutlet(props: RouterOutletProps): SolidJSX.Element {
       return;
     }
     scopeRefreshing = true;
-    // Retire the old scope's loader without changing its destination or history.
     void router
       .navigate(target.routeId, context, { history: "none", revalidate: true }, target.location)
       .finally(() => {
@@ -481,8 +468,6 @@ export function RouterOutlet(props: RouterOutletProps): SolidJSX.Element {
         return { state: "startup" };
       }
       if (snapshot.status === "notFound") {
-        // Single-segment plugin routes need hello's registry before recovery
-        // can decide whether the requested page exists.
         if (
           props.notFoundRecoveryReady === false &&
           pluginSlugCandidate(
@@ -548,7 +533,6 @@ export function RouterOutlet(props: RouterOutletProps): SolidJSX.Element {
     };
   });
 
-  // Readiness must observe the DOM commit, not just the preceding presentation calculation.
   createEffect(presentation, (value) => {
     committedSnapshot = value.snapshot;
     committedSettled = value.settled;
@@ -567,7 +551,6 @@ export function RouterOutlet(props: RouterOutletProps): SolidJSX.Element {
       if (disposed || !host.isConnected) {
         return false;
       }
-      // The island commits with Solid; descendants own their independent work.
       await Promise.resolve();
       if (disposed || !host.isConnected) {
         return false;
@@ -580,7 +563,6 @@ export function RouterOutlet(props: RouterOutletProps): SolidJSX.Element {
       ) {
         return isSettled();
       }
-      // Async render transactions may need a browser task before they can commit.
       await new Promise<void>((resolve) => {
         waiters.add(resolve);
       });
@@ -611,7 +593,7 @@ export function RouterOutlet(props: RouterOutletProps): SolidJSX.Element {
             value: elements.renderedElements.bind(elements),
           },
         }) as ControlUiReadinessOutlet; // SAFETY: These descriptors define the outlet contract.
-        // Publish this mount's element contract once, with its original ref callback.
+
         props.ref?.(readinessHost);
       }}
     >

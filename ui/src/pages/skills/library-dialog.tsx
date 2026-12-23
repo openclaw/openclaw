@@ -22,7 +22,6 @@ export function LibraryDialog(props: {
       label={props.editor?.title ?? t("skillLibrary.import")}
       style={props.editor ? { "--openclaw-modal-width": "960px" } : undefined}
       onModal-cancel={(event: Event) => {
-        // Native dismissal must not bypass the library's busy and discard checks.
         event.preventDefault();
         void props.library.close();
       }}

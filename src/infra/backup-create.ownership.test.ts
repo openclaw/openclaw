@@ -46,6 +46,37 @@ function expectSnapshotOwners(callback: unknown, globalPath: string, agentPath: 
 type HardlinkOwner = { role: string; journal: string };
 
 describe("backup SQLite ownership", () => {
+  it.each(["direct", "dot"])(
+    "backs up a registered database under its owner, not its former directory name (%s)",
+    backupCase({ prefix: "backup-former-owner-" })(async (state, spelling) => {
+      await isolateBackupScratch(state);
+      const sourcePath = path.join(state.agentDir("former"), "openclaw-agent.sqlite");
+      openOpenClawAgentDatabase({ agentId: "scribe", path: sourcePath, env: state.env });
+      closeOpenClawAgentDatabasesForTest();
+      if (spelling === "dot") {
+        const registration = { agentId: "scribe", path: sourcePath, env: state.env };
+        unregisterOpenClawAgentDatabase(registration);
+        registerOpenClawAgentDatabase({
+          ...registration,
+          path: `${state.agentDir("former")}${path.sep}.${path.sep}openclaw-agent.sqlite`,
+        });
+      }
+      closeOpenClawStateDatabase();
+
+      const snapshots = vi.fn();
+      const archive = await createVerifiedBackup(
+        state,
+        { onSqliteSnapshots: snapshots },
+        createTestRuntime(),
+      );
+      expect(archive.verified).toBe(true);
+      expect(snapshots).toHaveBeenCalledExactlyOnceWith([
+        expect.objectContaining({ role: "global" }),
+        expect.objectContaining({ role: "agent", agentId: "scribe", sourcePath }),
+      ]);
+    }),
+  );
+
   it.each(["dot", "symlink", ...(process.platform === "win32" ? ["namespace"] : [])])(
     "backs up registered %s aliases inside their workspace",
     backupCase({ layout: "home", prefix: "backup-workspace-alias-" })(async (state, alias) => {
@@ -110,6 +141,22 @@ describe("backup SQLite ownership", () => {
           [{ agent_id: "main" }],
         );
       }
+    }),
+  );
+
+  it(
+    "does not infer a new owner for a reserved system database",
+    backupCase({ prefix: "backup-reserved-owner-" })(async (state) => {
+      const sourcePath = path.join(state.agentDir("openclaw"), "openclaw-agent.sqlite");
+      openOpenClawAgentDatabase({ agentId: "scribe", path: sourcePath, env: state.env });
+      closeOpenClawAgentDatabasesForTest();
+      closeOpenClawStateDatabase();
+      await expect(
+        backupCreateCommand(createTestRuntime(), {
+          output: state.path("rejected.tar.gz"),
+          verify: true,
+        }),
+      ).rejects.toThrow(/SQLite path aliases multiple core database owners/iu);
     }),
   );
 
@@ -380,7 +427,6 @@ describe("backup Doctor migration originals", () => {
       closeOpenClawStateDatabase();
       const statePath = resolveOpenClawStateSqlitePath(state.env);
       const id = "0b6f3c1e-8f2a-4c1d-9e3b-5a7d2c4f6e81";
-      // Retained stores need no configured roster entry to be captured by a full backup.
       const retiredPath = path.join(state.agentDir("retired"), "openclaw-agent.sqlite");
       const registeredPath = state.statePath("registered-retired", "openclaw-agent.sqlite");
       for (const target of [
@@ -392,7 +438,6 @@ describe("backup Doctor migration originals", () => {
       closeOpenClawAgentDatabasesForTest();
       unregisterOpenClawAgentDatabase({ agentId: "retired", path: retiredPath, env: state.env });
       closeOpenClawStateDatabase();
-      // Doctor canonicalizes a file alias before naming its retained original.
       const physicalPath = state.statePath("backing.sqlite");
       const aliasPath = path.join(state.agentDir("aliased"), "openclaw-agent.sqlite");
       openOpenClawAgentDatabase({ agentId: "aliased", path: physicalPath, env: state.env });
@@ -402,7 +447,6 @@ describe("backup Doctor migration originals", () => {
       await fs.symlink(physicalPath, aliasPath);
       registerOpenClawAgentDatabase({ agentId: "aliased", path: aliasPath, env: state.env });
       closeOpenClawStateDatabase();
-      // A PostgreSQL original is a directory: omitted whole and reported once.
       const postgresOriginal = `${statePath}.pre-startup-migration-${id}.postgres.bak`;
       const originals = [
         `${agentPath}.pre-startup-migration-${id}.bak`,
@@ -415,7 +459,6 @@ describe("backup Doctor migration originals", () => {
         `${aliasPath}.pre-startup-migration-${id}.bak`,
         `${physicalPath}.pre-startup-migration-${id}.bak`,
       ];
-      // Similar names Doctor never writes stay ordinary agent files.
       const neighbors = [
         `${agentPath}.pre-startup-migration-notes.bak`,
         `${agentPath}.pre-startup-migration-restart-recovery-notes.bak`,

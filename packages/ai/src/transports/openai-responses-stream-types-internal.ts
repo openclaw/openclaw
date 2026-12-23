@@ -39,10 +39,8 @@ export type ResponsesStreamOptions = FirstStreamEventInternalOptions & {
   canRetryIdentityConflict?: () => boolean;
   asyncToolExecution?: boolean;
   onProviderToolResult?: ProviderToolResultObserver;
-  /** The HTTP attempt that delivered the event; recovery can replace it mid-stream. */
   getResponseHeaders?: () => Headers | undefined;
   serviceTier?: ResponseCreateParamsStreaming["service_tier"];
-  /** Lifetime from the dispatched payload, not the authored config (which a route may omit). */
   promptCacheTtl?: StreamOptions["promptCacheTtl"];
   onServiceTier?: (
     responseTier: CompletedResponse["service_tier"],

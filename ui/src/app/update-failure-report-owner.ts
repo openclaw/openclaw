@@ -1,4 +1,3 @@
-/** Owns replay-safe Control UI execution around the lazy report consent flow. */
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
@@ -9,8 +8,6 @@ import type { SubmittedUpdateReport } from "./update-failure-report.ts";
 type ReportResult = SubmittedUpdateReport | { message: string; status: "error" };
 
 export function canReportUpdateFailure(snapshot: ApplicationGatewaySnapshot): boolean {
-  // The Gateway selects browser handoff versus host publication; eligibility
-  // here never grants access to the host's GitHub account.
   return (
     Boolean(snapshot.selfUser?.id?.trim()) &&
     canCallGatewayMethod(snapshot, "update.report", "operator.admin", {

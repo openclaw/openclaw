@@ -80,7 +80,6 @@ suite.define(() => {
               sessionId: "reply-preview-history",
             },
           },
-          // Reconnect refreshes through chat.history, which owns the same tail cursor as startup.
           { response: tailPage(pageMessages) },
         ],
       });

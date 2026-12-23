@@ -45,7 +45,6 @@ describe("plugin state unknown settlement reconciliation", () => {
     settleUnknown(identity);
 
     expect(isPluginStatePublicationUnavailable(identity)).toBe(true);
-    // The latch is identity-wide, not limited to the uncertain write's scope.
     expect(() => assertPluginStatePublicationSettled(identity)).toThrow(unavailable);
     expect(() =>
       assertPluginStatePublicationSettled(identity, { ...scope, namespace: "other" }),
@@ -65,7 +64,6 @@ describe("plugin state unknown settlement reconciliation", () => {
     expect(isPluginStatePublicationUnavailable(identity)).toBe(false);
     expect(() => assertPluginStatePublicationSettled(identity, scope)).not.toThrow();
     expect(() => assertPluginStatePublicationPreserves(identity, scope, () => {})).not.toThrow();
-    // A recovered identity latches again on its next indeterminate outcome.
     settleUnknown(identity);
     expect(() => assertPluginStatePublicationSettled(identity, scope)).toThrow(unavailable);
   });
@@ -100,14 +98,12 @@ describe("plugin state unknown settlement reconciliation", () => {
           confirmed = resolve;
         }),
     );
-    // A second indeterminate write is unresolved by the read that was already in flight.
     settleUnknown(identity);
     confirmed();
 
     await expect(reconciling).resolves.toBe(false);
     expect(() => assertPluginStatePublicationSettled(identity, scope)).toThrow(unavailable);
 
-    // A confirmation that starts after the conflict re-validates both outcomes.
     await expect(reconcilePluginStatePublication(identity, async () => {})).resolves.toBe(true);
     expect(() => assertPluginStatePublicationSettled(identity, scope)).not.toThrow();
   });
@@ -159,7 +155,6 @@ describe("plugin state unknown settlement reconciliation", () => {
       try {
         native.delete("lease");
       } catch {
-        // The commit landed; only its facts were not delivered.
       } finally {
         stopFault();
       }

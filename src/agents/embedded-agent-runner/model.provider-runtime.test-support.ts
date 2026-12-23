@@ -1,4 +1,3 @@
-// Provider-runtime mock used by model resolution tests.
 import { lowercasePreservingWhitespace } from "@openclaw/normalization-core/string-coerce";
 import type { ModelProviderAuthMode } from "../../config/types.js";
 
@@ -39,8 +38,6 @@ function findTemplate(
   provider: string,
   templateIds: readonly string[],
 ) {
-  // Forward-compat fallbacks clone the nearest known catalog row from the
-  // registry before patching the requested id/provider.
   for (const templateId of templateIds) {
     const template = ctx.modelRegistry.find(provider, templateId) as ResolvedModelLike | null;
     if (template) {

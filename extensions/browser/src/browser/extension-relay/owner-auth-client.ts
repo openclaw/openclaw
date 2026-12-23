@@ -13,7 +13,6 @@ import {
 import { BROWSER_RELAY_CHALLENGE_TTL_MS, BROWSER_RELAY_EXTENSION_SUBPROTOCOL } from "./auth-v2.js";
 import { relayOwnerResource } from "./owner-protocol.js";
 
-/** Never send a key or client proof until the configured listener proves its resource. */
 export async function authenticateRelayOwner(params: {
   port: number;
   profile: string;
@@ -31,14 +30,13 @@ export async function authenticateRelayOwner(params: {
   const ws = new WebSocket(
     `ws://127.0.0.1:${params.port}${resource}`,
     BROWSER_RELAY_EXTENSION_SUBPROTOCOL,
-    { maxPayload: 64 * 1024 * 1024 },
+    { maxPayload: 64 * 1024 * 1024, headers: { "X-OpenClaw-Relay-Status": "3" } },
   );
   ws.once("close", () =>
     disconnected.abort(new Error("Relay owner authentication connection closed")),
   );
   const abort = () => ws.terminate();
   signal.addEventListener("abort", abort, { once: true });
-  // Install an error listener even when an abort wins a pending message read.
   ws.on("error", () => {});
   const read = async () => {
     const [raw] = await once(ws, "message", { signal });

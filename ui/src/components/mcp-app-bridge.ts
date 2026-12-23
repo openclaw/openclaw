@@ -17,7 +17,6 @@ import {
 const extensionRecordSchema = z.record(z.string(), z.unknown());
 const fileOpenResultSchema = z.object({ path: z.string(), name: z.string() });
 
-/** Validate unknown Gateway responses against the installed SDK contract without dropping metadata. */
 function requireMcpResult<T>(schema: StandardSchemaV1Sync<unknown, T>, value: unknown): T {
   const result = schema["~standard"].validate(value);
   if (result.issues) {
@@ -188,7 +187,6 @@ export function bindMcpAppResourceHandlers(owner: {
     });
   }
 
-  // The view starts notifications only after the App initialization handshake.
   return {
     async reconnect() {
       for (const uri of resourceSubscriptions) {

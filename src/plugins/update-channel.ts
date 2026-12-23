@@ -13,7 +13,7 @@ import {
 } from "./capability-consent.js";
 import { isUnavailableClawHubTarget } from "./clawhub-error-codes.js";
 import { buildClawHubPluginInstallRecordFields } from "./clawhub-install-records.js";
-import { installPluginFromClawHub } from "./clawhub.js";
+import type { installPluginFromClawHub } from "./clawhub.js";
 import {
   getExternalizedBundledPluginClawHubSpec,
   getExternalizedBundledPluginNpmSpec,
@@ -33,7 +33,7 @@ import {
   retainPluginInstallTransaction,
   withPluginInstallTransactions,
 } from "./install-transaction.js";
-import { installPluginFromNpmSpec } from "./install.js";
+import type { installPluginFromNpmSpec } from "./install.js";
 import { buildNpmResolutionInstallFields, recordPluginInstall } from "./installs.js";
 import { ManagedPluginLifecycleError } from "./management-lifecycle-error.js";
 import { withPluginLifecycleLease } from "./plugin-lifecycle-lease.js";
@@ -110,8 +110,6 @@ async function syncPluginsForUpdateChannelWithLease(
 
   let next = params.config;
   const loadHelpers = buildLoadPathHelpers(next.plugins?.load?.paths ?? [], env);
-  // Discovery loads packaged bundled roots without a load path, and Doctor removes
-  // these aliases (bundled-plugin-load-paths). Writing one would churn every update.
   const addBundledLoadPath = (localPath: string) => {
     if (buildBundledPluginLoadPathAliases(localPath).length === 0) {
       loadHelpers.addPath(localPath);
@@ -155,7 +153,6 @@ async function syncPluginsForUpdateChannelWithLease(
       continue;
     }
     if (buildBundledPluginLoadPathAliases(bundledInfo.localPath).length > 0) {
-      // Packaged bundles belong to the release, not a second path installation.
       retired.add(pluginId);
       summary.switchedToBundled.push(pluginId);
       continue;
@@ -225,8 +222,6 @@ async function syncPluginsForUpdateChannelWithLease(
         removeBridgeBundledLoadPaths({ bridge, loadPaths: loadHelpers, env });
         continue;
       }
-      // A registry record does not say whether the source was chosen explicitly.
-      // Only image-owned bundled paths authorize automatic source replacement.
       if (existing && !isBridgeBundledPathRecord({ bridge, record: existing.record, env })) {
         continue;
       }
@@ -271,15 +266,9 @@ async function syncPluginsForUpdateChannelWithLease(
         continue;
       }
 
-      const onFallback = (warning: string) => {
-        summary.warnings.push(warning);
-        logger.warn?.(warning);
-      };
       const install = async (source: "npm" | "clawhub", spec: string) => {
-        // A catalog digest authenticates only its original npm target, never another source/version.
         const expectedIntegrity =
           source === "npm" && spec === npmSpec ? bridge.expectedIntegrity?.trim() : undefined;
-        // Each source attempt owns its staged review; a registry fallback cannot inherit approval.
         const capabilityConsent = await prepareManagedPluginArtifactConsentHandler({
           config: next,
           env,
@@ -305,17 +294,24 @@ async function syncPluginsForUpdateChannelWithLease(
           | Awaited<ReturnType<typeof installPluginFromNpmSpec>>
           | Awaited<ReturnType<typeof installPluginFromClawHub>>;
         try {
-          result =
-            source === "clawhub"
-              ? await installPluginFromClawHub({ ...options, baseUrl: bridge.clawhubUrl, env })
-              : await installPluginFromNpmSpec({
-                  ...options,
-                  expectedIntegrity,
-                  trustedSourceLinkedOfficialInstall,
-                  npmMetadata: channelNpmSpecs?.npmResolution
-                    ? { spec: channelNpmSpecs.installSpec, metadata: channelNpmSpecs.npmResolution }
-                    : undefined,
-                });
+          if (source === "clawhub") {
+            const { installPluginFromClawHub } = await import("./clawhub.js");
+            result = await installPluginFromClawHub({
+              ...options,
+              baseUrl: bridge.clawhubUrl,
+              env,
+            });
+          } else {
+            const { installPluginFromNpmSpec } = await import("./install.js");
+            result = await installPluginFromNpmSpec({
+              ...options,
+              expectedIntegrity,
+              trustedSourceLinkedOfficialInstall,
+              npmMetadata: channelNpmSpecs?.npmResolution
+                ? { spec: channelNpmSpecs.installSpec, metadata: channelNpmSpecs.npmResolution }
+                : undefined,
+            });
+          }
           retainPluginInstallTransaction(params, result);
         } catch (error) {
           params.beforePersistentEffect?.();
@@ -349,7 +345,6 @@ async function syncPluginsForUpdateChannelWithLease(
           if (source.source === "npm") {
             return await install("npm", source.spec);
           }
-          // Reads ClawHub's release tags, so only when ClawHub is the source being tried.
           channelClawHubSpecs = await resolveClawHubInstallSpecsForUpdateChannel({
             spec: source.spec,
             updateChannel: params.channel,
@@ -366,11 +361,13 @@ async function syncPluginsForUpdateChannelWithLease(
             install: (spec) => install("clawhub", spec),
             isRetryable: (attempt) =>
               !attempt.result.ok && isUnavailableClawHubTarget(attempt.result),
-            onFallback,
           });
         },
         result: (attempt) => attempt.result,
-        onFallback,
+        onFallback: (warning) => {
+          summary.warnings.push(warning);
+          logger.warn?.(warning);
+        },
       });
       const installSource = installedSource.source;
 
@@ -472,8 +469,6 @@ async function syncPluginsForUpdateChannelWithLease(
       if (!userPathsEqual(record.sourcePath, bundledInfo.localPath, env)) {
         continue;
       }
-      // Keep explicit bundled installs on release channels. Replacing them with
-      // npm installs can reintroduce duplicate-id shadowing and packaging drift.
       addBundledLoadPath(bundledInfo.localPath);
       if (userPathsEqual(record.installPath, bundledInfo.localPath, env)) {
         continue;

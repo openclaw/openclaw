@@ -1,7 +1,9 @@
 import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { formatErrorMessage, hasErrnoCode } from "../infra/errors.js";
+import { ignoreMissingPath } from "../infra/errno.js";
+import { formatErrorMessage } from "../infra/errors.js";
+import { resolveExecutablePathAsync } from "../infra/executable-path.js";
 import { gitCommandArgv, gitReadOnlyEnvironment } from "../infra/git-exec.js";
 import {
   irohNativeBinaryName,
@@ -9,31 +11,28 @@ import {
   isIrohBuildCurrent,
 } from "../infra/iroh-native-build.js";
 import { hasPackageScript, readPackageVersion } from "../infra/package-json.js";
-import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
+import { applyPathPrepend } from "../infra/path-prepend.js";
 import { resolveUpdateBuildManager } from "../infra/update-package-manager.js";
 import {
   prepareCandidateCommandEnv,
+  resolveGitUpdateCommandEnv,
   shouldInstallWithoutScriptsOnWindows,
 } from "../infra/update-runner-git-commands.js";
-import { fetchGitUpdateTarget } from "../infra/update-runner-git-target.js";
+import { prepareGitCandidateNodeRuntime } from "../infra/update-runner-git-node-preflight.js";
 import type { RunStepOptions } from "../infra/update-runner-types.js";
-import type { UpdateStepResult } from "../infra/update-step-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
+import { runsOnBun } from "./preflight.js";
 import { addGitCandidateWorktree } from "./target.js";
 
 export type PrepareResult =
-  | { ok: true; releaseRoot: string; buildId?: string; version: string }
+  | { ok: true; releaseRoot: string; version: string }
   | { ok: false; reason: string; stderrTail: string };
 
 const IROH_CRATE = "crates/openclaw-iroh-node";
 const IROH_BUILD_STEP = "build:iroh";
+const GIT_STATUS_ARGS = ["status", "--porcelain=v1", "--untracked-files=all", "--"];
 async function hasNativeArtifact(file: string): Promise<boolean> {
-  const stat = await fs.lstat(file).catch((error: unknown) => {
-    if (!hasErrnoCode(error, "ENOENT")) {
-      throw error;
-    }
-    return undefined;
-  });
+  const stat = await fs.lstat(file).catch(ignoreMissingPath);
   return stat?.isFile() === true && stat.size > 0;
 }
 
@@ -50,23 +49,18 @@ async function selectIrohArtifact(
     }
   }
   if (candidates.length === 0) {
-    return undefined; // Native builds are opt-in.
+    return undefined;
   }
   const crateTree = ["rev-parse", "--verify", "--quiet", "HEAD:" + IROH_CRATE];
   const targetTree = await gitRead(releaseRoot, crateTree);
   if (targetTree) {
     for (const root of candidates) {
       const crate = path.join(root, IROH_CRATE);
-      // A pulled checkout may have a matching HEAD but a binary from before the pull.
       if ((await gitRead(root, crateTree)) !== targetTree || !isIrohBuildCurrent(crate, binary)) {
         continue;
       }
-      // The napi build can rewrite its generated JS loader; only inspect native inputs here.
       const dirty = await gitRead(root, [
-        "status",
-        "--porcelain=v1",
-        "--untracked-files=all",
-        "--",
+        ...GIT_STATUS_ARGS,
         ...irohNativeBuildInputs.map((file) => IROH_CRATE + "/" + file),
       ]);
       if (dirty === "") {
@@ -76,7 +70,6 @@ async function selectIrohArtifact(
   }
   return {};
 }
-/** One deadline includes fetch, dependencies and the full build, including opt-in iroh. */
 export async function prepareGit(params: {
   checkout: string;
   runningRoot: string;
@@ -84,26 +77,28 @@ export async function prepareGit(params: {
   staging: string;
   replayedRoot?: string;
   node: string;
+  nodeEngine?: string;
+  env?: NodeJS.ProcessEnv;
   timeoutMs: number;
   onStep?: (name: string, status: "in_progress" | "completed") => void | Promise<void>;
 }): Promise<PrepareResult> {
   const releaseRoot = params.replayedRoot ?? path.join(params.staging, "openclaw");
   const deadline = Date.now() + params.timeoutMs;
-  const env = {
-    ...process.env,
+  let env: NodeJS.ProcessEnv = {
+    ...resolveGitUpdateCommandEnv(params.env),
     OPENCLAW_UPDATE_IN_PROGRESS: "1",
     OPENCLAW_UPDATE_RESTART_CMD: "",
-    sourceRuntimePrepared: "false", // Detached candidates do not prepare installed-source artifacts.
+    sourceRuntimePrepared: "false",
     GIT_COMMIT: params.sha,
-    PATH: `${path.dirname(params.node)}${path.delimiter}${process.env.PATH ?? ""}`,
   };
-  const steps: UpdateStepResult[] = [];
-  let reason = "fetch-failed";
+  applyPathPrepend(env, [path.dirname(params.node)]);
+  let reason = "preflight-node-runtime-incompatible";
   let cleanupManager: (() => Promise<void>) | undefined;
   let restoreWorkspace: (() => Promise<void>) | undefined;
   const remaining = () => {
     const ms = deadline - Date.now();
     if (ms <= 0) {
+      reason = "timeout";
       throw new Error("Update preparation exceeded its deadline.");
     }
     return ms;
@@ -115,6 +110,11 @@ export async function prepareGit(params: {
       timeoutMs: remaining(),
       killProcessTree: true,
     });
+  const runReadOnlyGit = (cwd: string, args: string[]) =>
+    runCommand(gitCommandArgv(cwd, args), {
+      cwd,
+      env: gitReadOnlyEnvironment(args, { ...env, GIT_OPTIONAL_LOCKS: "0" }),
+    });
   const step = (name: string, argv: string[], cwd: string): RunStepOptions => ({
     name,
     argv,
@@ -122,9 +122,8 @@ export async function prepareGit(params: {
     runCommand,
     timeoutMs: remaining(),
     env,
-    stepIndex: steps.length,
-    totalSteps: 4,
-    results: steps,
+    stepIndex: 0,
+    totalSteps: 1,
     progress: {
       onStepStart: async ({ name: stepName }) => {
         await params.onStep?.(stepName, "in_progress");
@@ -137,38 +136,38 @@ export async function prepareGit(params: {
     },
   });
   try {
-    if (!params.replayedRoot) {
-      await fs.mkdir(params.staging, { recursive: true });
-      const fetched = await fetchGitUpdateTarget({
-        root: params.checkout,
-        channel: "dev",
-        devTarget: { mode: "detached", ref: params.sha },
-        name: "fetch",
-        step,
-        workStep: step,
-        steps,
-      });
-      if (!fetched.ok) {
-        throw new Error(steps.at(-1)?.stderrTail || "Could not fetch the selected Git revision.");
+    // Bun can shadow the Node that pnpm needs when its own directory leads PATH.
+    if (runsOnBun(params.node)) {
+      const runtime = await prepareGitCandidateNodeRuntime(
+        params.replayedRoot ?? params.checkout,
+        env,
+        "package-tooling",
+        params.nodeEngine ?? null,
+        () => Math.min(5_000, remaining()),
+      );
+      remaining();
+      if (runtime.step) {
+        const { stdoutTail, stderrTail } = runtime.step;
+        throw new Error([stdoutTail, stderrTail].filter(Boolean).join("\n"));
       }
-      reason = "worktree-failed";
+      env = runtime.env;
+    }
+    reason = "worktree-failed";
+    if (!params.replayedRoot) {
       await addGitCandidateWorktree(params.checkout, releaseRoot, params.sha, step);
     }
-    const run = async (
-      name: string,
-      argv: string[],
-      cwd: string,
-      commandEnv: NodeJS.ProcessEnv = env,
-    ) => {
+    const runPnpm = async (name: string, commandEnv: NodeJS.ProcessEnv, ...args: string[]) => {
       reason = `${name}-failed`;
       await params.onStep?.(name, "in_progress");
-      const result = await runCommand(argv, { cwd, env: commandEnv, timeoutMs: remaining() });
+      const result = await runCommand(["pnpm", name, ...args], {
+        cwd: releaseRoot,
+        env: commandEnv,
+      });
       if (result.code !== 0 || result.killed || result.signal) {
         throw new Error(result.stderr || result.stdout || `${name} exited ${result.code}`);
       }
       await params.onStep?.(name, "completed");
     };
-    // The target's packageManager pin selects pnpm; installers leave no global pnpm on PATH.
     reason = "package-manager-unavailable";
     const manager = await resolveUpdateBuildManager(runCommand, releaseRoot, remaining(), env, {
       timeoutMs: remaining(),
@@ -188,18 +187,6 @@ export async function prepareGit(params: {
     );
     restoreWorkspace = candidate.restoreWorkspace;
     const pnpmEnv = candidate.env;
-    await run(
-      "install",
-      [
-        "pnpm",
-        "install",
-        "--frozen-lockfile",
-        ...(shouldInstallWithoutScriptsOnWindows("pnpm") ? ["--ignore-scripts"] : []),
-      ],
-      releaseRoot,
-      pnpmEnv,
-    );
-    await run("build", ["pnpm", "build"], releaseRoot, pnpmEnv);
     reason = IROH_BUILD_STEP + "-failed";
     const binary = irohNativeBinaryName();
     const iroh = await selectIrohArtifact(
@@ -207,33 +194,42 @@ export async function prepareGit(params: {
       releaseRoot,
       binary,
       async (cwd, args) => {
-        const result = await runCommand(gitCommandArgv(cwd, args), {
-          cwd,
-          env: gitReadOnlyEnvironment(args, { ...env, GIT_OPTIONAL_LOCKS: "0" }),
-          timeoutMs: remaining(),
-        });
+        const result = await runReadOnlyGit(cwd, args);
         return result.code === 0 && !result.killed && !result.signal
           ? result.stdout.trim()
           : undefined;
       },
     );
+    const irohEnv: NodeJS.ProcessEnv = { ...pnpmEnv, RUSTUP_TOOLCHAIN: undefined };
+    if (iroh && !iroh.reuse) {
+      if (!(await hasPackageScript(releaseRoot, IROH_BUILD_STEP))) {
+        throw new Error(
+          "The target Git revision does not define pnpm build:iroh. Select a revision that can build the OpenClaw ID transport.",
+        );
+      }
+      if (!(await resolveExecutablePathAsync("cargo", { env: irohEnv, useCache: false }))) {
+        await params.onStep?.(IROH_BUILD_STEP, "in_progress");
+        throw new Error(
+          "Cargo was not found on the update build PATH. To rebuild the OpenClaw ID Iroh binding, make Cargo available to the updater. For a managed Gateway, check the service PATH, not your interactive shell.",
+        );
+      }
+    }
+    await runPnpm(
+      "install",
+      pnpmEnv,
+      "--frozen-lockfile",
+      ...(shouldInstallWithoutScriptsOnWindows("pnpm") ? ["--ignore-scripts"] : []),
+    );
+    await runPnpm("build", pnpmEnv);
     if (iroh) {
+      reason = IROH_BUILD_STEP + "-failed";
       const destination = path.join(releaseRoot, IROH_CRATE, binary);
       if (iroh.reuse) {
         remaining();
         await fs.copyFile(iroh.reuse, destination, fsConstants.COPYFILE_EXCL);
         remaining();
       } else {
-        if (!(await hasPackageScript(releaseRoot, IROH_BUILD_STEP))) {
-          throw new Error(
-            "The target Git revision does not define pnpm build:iroh. Select a revision that can build the OpenClaw ID transport.",
-          );
-        }
-        // The service can inherit an override that would otherwise win over the crate pin.
-        await run(IROH_BUILD_STEP, ["pnpm", IROH_BUILD_STEP], releaseRoot, {
-          ...pnpmEnv,
-          RUSTUP_TOOLCHAIN: undefined,
-        });
+        await runPnpm(IROH_BUILD_STEP, irohEnv);
         if (!(await hasNativeArtifact(destination))) {
           throw new Error(
             "pnpm build:iroh did not produce the expected OpenClaw ID binding: " + binary,
@@ -246,19 +242,7 @@ export async function prepareGit(params: {
       const restore = restoreWorkspace;
       restoreWorkspace = undefined;
       await restore();
-      // The restorer preserves build edits. Publish only after checking those edits.
-      const args = [
-        "status",
-        "--porcelain=v1",
-        "--untracked-files=all",
-        "--",
-        "pnpm-workspace.yaml",
-      ];
-      const status = await runCommand(gitCommandArgv(releaseRoot, args), {
-        cwd: releaseRoot,
-        env: gitReadOnlyEnvironment(args, { ...env, GIT_OPTIONAL_LOCKS: "0" }),
-        timeoutMs: remaining(),
-      });
+      const status = await runReadOnlyGit(releaseRoot, [...GIT_STATUS_ARGS, "pnpm-workspace.yaml"]);
       if (status.code !== 0 || status.killed || status.signal || status.stdout.trim()) {
         throw new Error(
           status.stderr || "The prepared release's pnpm-workspace.yaml is not clean.",
@@ -270,8 +254,7 @@ export async function prepareGit(params: {
     if (!version) {
       throw new Error("Prepared release has no package version.");
     }
-    const buildId = await readBuiltGatewayBuildId(releaseRoot);
-    return { ok: true, releaseRoot, version, ...(buildId ? { buildId } : {}) };
+    return { ok: true, releaseRoot, version };
   } catch (error) {
     return { ok: false, reason, stderrTail: formatErrorMessage(error).slice(-8192) };
   } finally {

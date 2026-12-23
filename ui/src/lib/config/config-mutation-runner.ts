@@ -8,7 +8,6 @@ type ConfigMutationRefusalReason = Extract<
   { ok: false }
 >["reason"];
 
-/** A config writer refused the mutation before its task started or failed. */
 export class ConfigMutationRefusedError extends Error {
   constructor(
     message: string,
@@ -19,7 +18,6 @@ export class ConfigMutationRefusedError extends Error {
   }
 }
 
-/** Serialize config writers while preserving structured Gateway failures for their callers. */
 export function createConfigMutationRunner(connectionError: string) {
   return async <T>(
     owner: ConfigMutationOwner,

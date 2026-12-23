@@ -87,17 +87,10 @@ function captureTelemetryStorage(): TelemetryStorage {
   try {
     return { databasePath, worker: captureOpenClawStateWorkerContext({ path: databasePath }) };
   } catch {
-    // Storage admission failures retain the same best-effort read and success-cache behavior.
     return { databasePath };
   }
 }
 
-/**
- * CI jobs are not installs. Left unchecked they outnumber operators by orders of
- * magnitude and make version and platform counts meaningless, and someone else's
- * pipeline should not report to us on every job either. Custom test receivers
- * can exercise the path in CI, but explicitly naming production is not an opt-in.
- */
 function isAutomatedEnvironment(endpoint = resolveTelemetryEndpoint()): boolean {
   if (!isTruthyEnvValue(process.env.CI)) {
     return false;
@@ -159,7 +152,6 @@ async function reportInstallationCount(
     ) {
       return;
     }
-    // This independent, payload-free request cannot enter the receiver's raw update analytics.
     const response = await fetch(endpoint, {
       method: "POST",
       headers: { "User-Agent": INSTALLATION_COUNT_USER_AGENT, [INSTALLATION_COUNT_HEADER]: count },
@@ -167,9 +159,7 @@ async function reportInstallationCount(
       signal: telemetryRequestSignal(signal),
     });
     await response.body?.cancel();
-  } catch {
-    // A lost count must never discard a valid version response or retry an ambiguous attempt.
-  }
+  } catch {}
 }
 
 function isDoNotTrackEnabled(): boolean {
@@ -195,7 +185,6 @@ async function readTelemetry<Type extends "telemetry.readState" | "telemetry.cou
       )) ?? fallback
     );
   } catch {
-    // Optional local telemetry storage must not prevent the update check.
     return fallback;
   }
 }
@@ -228,11 +217,8 @@ async function persistTelemetrySuccess(
         pendingSuccesses.delete(key);
         return persisted;
       });
-    } catch {
-      // Retain the accepted response below when its local write fails.
-    }
+    } catch {}
   }
-  // A failed local write must not discard an accepted response or trigger another daily report.
   pendingSuccesses.delete(key);
   pendingSuccesses.set(key, state);
   pruneMapToMaxSize(pendingSuccesses, TELEMETRY_PENDING_SUCCESS_LIMIT);
@@ -429,7 +415,6 @@ export async function checkTelemetryUpdate(
         delete init.body;
       }
       init.signal = telemetryRequestSignal(signal);
-      // A CI test receiver must not forward update or feature reports to production.
       init.redirect = isTruthyEnvValue(process.env.CI) ? "error" : "follow";
       const response = await fetch(endpoint, init);
       if (response.status === 200) {
@@ -458,16 +443,13 @@ export async function checkTelemetryUpdate(
           ...(persisted.note ? { note: persisted.note } : {}),
         };
       }
-    } catch {
-      // A failed check keeps the previous accepted update.
-    }
+    } catch {}
     if (!signal?.aborted) {
       lastFailedAttempt = { at: nowMs, endpoint, stateDirectory };
     }
     return cached;
   };
 
-  // Only callers for the same endpoint and physical installation share a check.
   const checking = check().finally(() => {
     flights?.delete(pendingKey);
   });

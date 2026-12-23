@@ -55,7 +55,6 @@ function connectTunnel() {
       hostname: proxyUrl.hostname,
       port: proxyUrl.port,
       method: "CONNECT",
-      // CONNECT targets this test proxy, never Node's environment proxy.
       agent: false,
       path: `localhost:${port}`,
       headers: {
@@ -206,8 +205,6 @@ beforeEach(async () => {
     }
     if (request.url === "/pending") {
       if (process.versions.bun) {
-        // oxlint-disable-next-line no-warning-comments -- remove after the upstream Bun fix ships.
-        // TODO(bun): Remove after https://github.com/oven-sh/bun/pull/42855.
         socket.once("end", () => socket.destroy());
       }
       socket.resume();
@@ -250,8 +247,6 @@ describe("secret egress WebSocket forwarding", () => {
     socket.resume();
     await once(socket, "connect");
     const closed = once(socket, "close");
-    // No proxy credentials: neither request may reach the origin. Both arrive
-    // before the first response finishes, while Node still owns its socket.
     socket.write(
       `GET https://localhost:${port}/ HTTP/1.1\r\nHost: localhost:${port}\r\n\r\n` +
         `GET https://localhost:${port}/socket HTTP/1.1\r\nHost: localhost:${port}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n`,
@@ -266,7 +261,6 @@ describe("secret egress WebSocket forwarding", () => {
     expect(observed).toEqual([
       { authorization: `Bearer ${value}`, url: `/socket?key=${value}`, proxyAuth: undefined },
     ]);
-    // Frames are opaque, not HTTP bodies: masked/fragmented payloads must not be rewritten.
     const payload = `opaque:${sentinel}`;
     client.socket.write(clientFrame(payload.slice(0, 10), { fin: false }));
     client.socket.write(clientFrame(payload.slice(10), { opcode: 0 }));

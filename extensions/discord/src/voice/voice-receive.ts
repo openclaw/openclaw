@@ -76,8 +76,6 @@ export class DiscordVoiceReceive {
   ) {}
 
   scheduleCaptureFinalize(entry: VoiceSessionEntry, userId: string): void {
-    // Before admission there is no worker subscription. Main expires only its
-    // reservation; subscribed stream deadlines are driven by the worker receiver.
     if (entry.capture.get(userId)?.stream) {
       return;
     }
@@ -117,8 +115,6 @@ export class DiscordVoiceReceive {
     const realtime =
       entry.realtimeLifecycle.status === "active" ? entry.realtimeLifecycle.instance : undefined;
     const playing = entry.audio.playerStatus === "playing";
-    // Scans cannot recover unsubscribed packets. Only a native start may admit
-    // conversation for a new receive stream; already-owned streams keep their admission.
     const conversationAllowed =
       origin === "native" &&
       !entry.captureOnly &&
@@ -129,13 +125,11 @@ export class DiscordVoiceReceive {
       );
       return;
     }
-    // A recorder can promote this reservation while native conversation admission
-    // waits, without repeating admission or subscribing before either authority exists.
     const reservation: VoiceCaptureEntry = {};
     entry.capture.set(userId, reservation);
     try {
       let realtimeIngress: Promise<DiscordVoiceIngressContext | null> | undefined;
-      if (realtime && !capture) {
+      if ((realtime || entry.pendingRealtime) && !capture) {
         realtimeIngress = this.resolveDiscordVoiceIngressContext(entry, userId);
         const admitted = await waitForVoiceCaptureAdmission({
           capture: reservation,
@@ -158,7 +152,6 @@ export class DiscordVoiceReceive {
       if (!stream) {
         finishVoiceCapture(entry.capture, userId, reservation);
       } else if (!stream.destroyed) {
-        // A bound subscription owns its reservation until physical finalization.
         stream.destroy();
       }
     }
@@ -201,16 +194,16 @@ export class DiscordVoiceReceive {
     conversationAllowed: boolean,
     admittedIngress?: Promise<DiscordVoiceIngressContext | null>,
   ): Promise<void> {
-    const realtime =
+    let activeRealtime =
       entry.realtimeLifecycle.status === "active" ? entry.realtimeLifecycle.instance : undefined;
+    const pendingRealtime = activeRealtime ? undefined : entry.pendingRealtime;
+    const realtime = activeRealtime !== undefined || pendingRealtime !== undefined;
     const protectedPlayback = () =>
-      entry.audio.playerStatus === "playing" && !realtime?.canReceiveDuringPlayback();
+      entry.audio.playerStatus === "playing" && !activeRealtime?.canReceiveDuringPlayback();
     entry.audio.enablePassthrough(
       `speaker ${userId} start`,
       DAVE_RECEIVE_PASSTHROUGH_REARM_EXPIRY_SECONDS,
     );
-    // Bind one budget before subscribing to the speaking edge. Frames already admitted
-    // retain their chunk size and realtime fallback when a later speaker sees a reload.
     const audioInputBudget = entry.readAudioInputBudget();
     if (!audioInputBudget.enabled && !realtime) {
       logger.warn(
@@ -235,8 +228,6 @@ export class DiscordVoiceReceive {
     } else {
       stream.once("finalized", finalizeReservation);
     }
-    // Reserve packets before identity/decoder awaits. Normal socket close ends this owned input
-    // without destroying packets already received under the source subscription.
     const input = new PassThrough({ objectMode: true });
     let failed = false;
     let resetReceiveRecovery = false;
@@ -251,8 +242,6 @@ export class DiscordVoiceReceive {
         stream.acknowledge(frame);
         return;
       }
-      // Reset in worker-message order, before asynchronous recording/admission.
-      // A queued healthy frame must not erase another speaker's later failure.
       if (!resetReceiveRecovery && pcm.byteLength > 0 && this.params.isEntryCurrent(entry)) {
         resetReceiveRecovery = true;
         this.resetDecryptFailureState(entry);
@@ -289,17 +278,29 @@ export class DiscordVoiceReceive {
     const realtimeRecording = realtime
       ? new DiscordRealtimeRecordingInput(!audioInputBudget.enabled)
       : undefined;
+    let speakerIngress = admittedIngress;
     const conversation = conversationAllowed
       ? entry.conversations.start({
-          authorize: () =>
-            admittedIngress ??
-            (realtime
+          authorize: async () => {
+            speakerIngress ??= realtime
               ? this.resolveDiscordVoiceIngressContext(entry, userId)
-              : resolveDiscordVoiceIngressContext(this.responseContext(entry, userId))),
+              : resolveDiscordVoiceIngressContext(this.responseContext(entry, userId));
+            const context = await speakerIngress;
+            if (!context || !pendingRealtime) {
+              return context;
+            }
+            activeRealtime = (await pendingRealtime) ?? undefined;
+            return activeRealtime ? context : null;
+          },
           isCurrent: () => this.params.isEntryCurrent(entry),
           canAdmit: () => !protectedPlayback(),
           createTurn: realtime
-            ? (context) => realtime.beginSpeakerTurn(context, userId, realtimeRecording)
+            ? (context) => {
+                if (!activeRealtime) {
+                  throw new Error("Discord realtime voice session is not active");
+                }
+                return activeRealtime.beginSpeakerTurn(context, userId, realtimeRecording);
+              }
             : undefined,
           warn: (message) => logger.warn(message),
         })
@@ -354,14 +355,18 @@ export class DiscordVoiceReceive {
             }
             const { pcm, receipt } = frame;
             if (!receipt.capture && conversation && !conversation.ingress) {
-              const admitted = await waitForVoiceCaptureAdmission({
-                capture: reservation,
-                conversationAuthorized: conversation.ready.then(
-                  () => conversation.ingress !== null,
-                ),
-                isRecordingCurrent: () => entry.transcripts?.isCurrent() === true,
-              });
-              if (!admitted) {
+              if (
+                conversation.retired ||
+                ((!pendingRealtime || !admittedIngress) &&
+                  !(await waitForVoiceCaptureAdmission({
+                    capture: reservation,
+                    conversationAuthorized: pendingRealtime
+                      ? (speakerIngress?.then((c) => c !== null && !conversation.retired) ??
+                        Promise.resolve(false))
+                      : conversation.ready.then(() => conversation.ingress !== null),
+                    isRecordingCurrent: () => entry.transcripts?.isCurrent() === true,
+                  })))
+              ) {
                 stream.destroy();
                 continue;
               }
@@ -371,6 +376,10 @@ export class DiscordVoiceReceive {
             }
             realtimeRecording?.noteReceipt(receipt);
             conversation?.sendAudio(pcm, receipt);
+            if (!receipt.capture && conversation?.retired && !entry.transcripts?.isCurrent()) {
+              stream.destroy();
+              continue;
+            }
             await recording.append(pcm, receipt);
           } finally {
             stream.acknowledge(frame.frame);
@@ -380,8 +389,6 @@ export class DiscordVoiceReceive {
         onError(error);
       }
       await recording.finish();
-      // Decoded EOF may precede SDK close. Only physical finalization releases
-      // the reservation; conversation completion has independent ownership.
       stream.destroy();
       if (conversation) {
         if (realtime) {
@@ -420,8 +427,6 @@ export class DiscordVoiceReceive {
         entry.conversations.release(conversation);
       }
       captureReceipts.close();
-      // Retain the one-shot finalization listener after decoded EOF: the SDK
-      // subscription can still be closing while recording work has finished.
       stream.off("data", acceptPacket);
       stream.off("end", endInput);
       stream.off("close", endInput);
@@ -441,8 +446,6 @@ export class DiscordVoiceReceive {
       return;
     }
     logger.warn(`discord voice: receive error: ${analysis.message}`);
-    // DAVE repair must execute beside the worker-owned native session. Only the
-    // classified failed transition returns to main's bounded rejoin policy.
     if (err instanceof Error && "daveRecoveryFailed" in err && err.daveRecoveryFailed === true) {
       this.startDecryptRecovery(entry, true);
       return;
@@ -541,7 +544,6 @@ export class DiscordVoiceReceive {
           { preserveFollowState: this.params.isFollowOwnedGuild(entry.guildId) },
         );
       } else {
-        // A partially invalidated DAVE session suppresses all later decrypt failures.
         this.daveRecoveryAttempts.set(entry.guildId, now);
         recovery = this.recoverFromDecryptFailures(entry);
       }

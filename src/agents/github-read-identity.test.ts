@@ -18,6 +18,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import {
   createGitHubReadIdentity,
   clearNativeGitHubTokenCache,
@@ -50,27 +51,23 @@ afterEach(() => {
 });
 
 function pausedAuthority() {
-  const entered = createDeferredCore();
-  const release = createDeferredCore();
+  const enteredGate = createEnteredGate();
   return {
-    wait: async () => {
-      entered.resolve();
-      await release.promise;
-    },
+    wait: enteredGate.wait,
     async reject(pending: Promise<unknown>, reason: string, revoke: () => void) {
       const outcome = pending.then(
         () => "delivered",
         () => "refused",
       );
       try {
-        expect(await Promise.race([entered.promise.then(() => "checking"), outcome])).toBe(
+        expect(await Promise.race([enteredGate.entered.then(() => "checking"), outcome])).toBe(
           "checking",
         );
         revoke();
-        release.resolve();
+        enteredGate.release();
         await expect(pending).rejects.toThrow(reason);
       } finally {
-        release.resolve();
+        enteredGate.release();
         await outcome;
       }
     },
@@ -101,6 +98,10 @@ const assertActive =
   };
 
 it("publishes only authoritative process-native configuration and retires an invalidated sample", async () => {
+  const configDir = tempDirs.make("github-native-config-");
+  vi.stubEnv("GH_CONFIG_DIR", configDir);
+  const rewriteHosts = (content: string) =>
+    fs.writeFile(path.join(configDir, "hosts.yml"), content);
   run
     .mockResolvedValueOnce(commandResult("", 1))
     .mockResolvedValueOnce(commandResult('{"hosts":{}}'));
@@ -108,6 +109,7 @@ it("publishes only authoritative process-native configuration and retires an inv
   expect(readNativeGitHubConfiguration("github.com")).toBe("unconfigured");
   expect(readNativeGitHubConfiguration("other.example.com")).toBe("unknown");
   run.mockResolvedValue(commandResult("", 1));
+  await rewriteHosts("github.com: {}\n");
   await refreshNativeGitHubConfiguration();
   expect(readNativeGitHubConfiguration("github.com")).toBe("unknown");
   run.mockResolvedValue(commandResult("synthetic-native-token"));
@@ -120,6 +122,23 @@ it("publishes only authoritative process-native configuration and retires an inv
   gate.resolve(commandResult("synthetic-native-token"));
   await sampling;
   expect(readNativeGitHubConfiguration("github.com")).toBe("unknown");
+});
+
+it("resamples a known native configuration only after gh rewrites hosts.yml", async () => {
+  const configDir = tempDirs.make("github-native-sample-");
+  vi.stubEnv("GH_CONFIG_DIR", configDir);
+  run.mockResolvedValue(commandResult("synthetic-native-token"));
+  await refreshNativeGitHubConfiguration();
+  await refreshNativeGitHubConfiguration();
+  expect(run).toHaveBeenCalledOnce();
+  expect(readNativeGitHubConfiguration("github.com")).toBe("configured");
+  await fs.writeFile(path.join(configDir, "hosts.yml"), "github.com:\n  user: synthetic\n");
+  await refreshNativeGitHubConfiguration();
+  await refreshNativeGitHubConfiguration();
+  expect(run).toHaveBeenCalledTimes(2);
+  clearNativeGitHubTokenCache();
+  await refreshNativeGitHubConfiguration();
+  expect(run).toHaveBeenCalledTimes(3);
 });
 
 describe("native GitHub identity absence", () => {
@@ -414,7 +433,6 @@ describe("prepared GitHub read authority", () => {
     const options = readOptions();
     const readers = Array.from({ length: 15 }, () => prepareRead(options));
     await entered.promise;
-    // Let all admitted callers reach the shared pending native read.
     await Promise.resolve();
     expect(run).toHaveBeenCalledOnce();
     clearGitHubCredentialVerificationCache();
@@ -634,7 +652,6 @@ describe("prepared GitHub read authority", () => {
       if (argv[2] !== "status") {
         return commandResult("", 1);
       }
-      // gh reports GH_HOST as an errored account even without stored credentials.
       const hosts = env.GH_HOST ? { [env.GH_HOST]: [{ state: "error" }] } : {};
       return commandResult(JSON.stringify({ hosts }));
     });

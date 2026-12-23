@@ -168,7 +168,6 @@ it.each([
 it.each([1280, 320] as const)(
   "centers a secondary Compact on the View context row at %spx and stays open while it runs",
   async (width) => {
-    // The breakdown module registers the View context label; measure the real copy, not its key.
     registerEnglishCatalog(registerChatDetailsEnglish);
     await page.viewport(width, 720);
     container.style.cssText = "position:fixed;bottom:16px;left:16px;right:16px";
@@ -178,6 +177,7 @@ it.each([1280, 320] as const)(
       container,
       createComposerProps({
         onCompact,
+        onOpenContext: vi.fn(),
         selectedSession: {
           key: "main",
           kind: "direct",
@@ -198,14 +198,11 @@ it.each([1280, 320] as const)(
     const linkText = labelBox(open);
     const actionText = labelBox(compact);
     expect(open.textContent).toBe("View context");
-    // One baseline for both labels, and the outline centered on that shared line
-    // (WebKit rounds text boxes to whole pixels).
     expect(Math.abs(linkText.bottom - actionText.bottom)).toBeLessThan(0.5);
     expect(Math.abs(center(action) - center(actionText))).toBeLessThanOrEqual(1);
     expect(open.parentElement!.getBoundingClientRect().height).toBe(24);
     expect(link.right).toBeLessThan(action.left);
     expect(action.right).toBeLessThanOrEqual(popover.getBoundingClientRect().right);
-    // 95% fresh usage still renders the outlined secondary treatment.
     expect(getComputedStyle(compact).backgroundColor).toBe("rgba(0, 0, 0, 0)");
 
     await page.elementLocator(compact).click();

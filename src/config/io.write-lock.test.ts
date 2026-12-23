@@ -196,7 +196,6 @@ it.each(["direct", "runtime", "detached"] as const)(
   "makes the %s writer wait for the canonical mutation scope",
   async (writerKind) => {
     const { configPath, io } = await fixture("writer-exclusion");
-    // Warm the existing dynamic writer import before scheduling the competing call.
     await import("./io.write.js");
     const startWriter = deferred();
     const schedule = () =>

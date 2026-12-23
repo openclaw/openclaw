@@ -27,14 +27,11 @@ const connection = typeof configured === "string" ? configured : undefined;
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const schemaPrefix = "state_bootstrap_deferral";
 
-// v2026.11.5's generated runtime eager DDL followed by its version-additive fragments,
-// in their original order. Keep this fixture independent of the candidate's schema.
 const releasedDdl = fs.readFileSync(
   new URL("./fixtures/state-postgres-v2026.11.5.sql", import.meta.url),
   "utf8",
 );
 
-// The eager DDL delta at caa978caae7 and its version-additive browser-pairing fragment.
 const v39Ddl = releasedDdl
   .replace(
     '  "shared_host" bigint,\n',

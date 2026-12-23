@@ -10,7 +10,6 @@ import {
   runSqliteImmediateTransactionSync,
 } from "./sqlite-runtime.js";
 
-// Released v2026.9.9 callers retain native callback visibility and result inference.
 it("keeps the released raw SDK transaction synchronous through its deprecation window", async () => {
   const warning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
   const database = openNodeSqliteDatabase(":memory:");

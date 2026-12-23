@@ -104,8 +104,12 @@ it.each([
   expect(tokenizeDocument(word)).toEqual([root]);
 });
 
-it("fires expansions for -ies plurals of a trigger word", () => {
-  expect(queryTerms("list directories")).toContain(tokenizeDocument("file")[0]);
+it.each([
+  ["list directories", "file"],
+  ["read these urls", "fetch"],
+  ["retry the failed runs", "exec"],
+])("fires expansions for plurals of a trigger word: %s", (query, expansion) => {
+  expect(queryTerms(query)).toContain(tokenizeDocument(expansion)[0]);
 });
 
 it("keeps capability verbs that name real operations", () => {
@@ -133,7 +137,6 @@ it("preserves exact scores for nonadjacent repeated terms and sparse document po
     document("beta-heavy", "beta alpha beta"),
   ]);
   expect(index.averageLength).toBe(1.5);
-  // Four documents, two matches per term, average length 1.5, matching length 3.
   const single = (Math.log(2) * 2.2) / (1 + 1.2 * 1.75);
   const repeated = (Math.log(2) * (2 * 2.2)) / (2 + 1.2 * 1.75);
   expect(scoreLexical(index, [{ term: "alpha", weight: 1 }])).toEqual([
@@ -151,6 +154,46 @@ it("indexes non-Latin text rather than discarding it", () => {
   const index = buildLexicalIndex([document("jp", "価格 lookup")]);
 
   expect(scoreLexical(index, tokenizeQuery("価格")).map((hit) => hit.value)).toEqual(["jp"]);
+});
+
+it.each([
+  ["a word inside a phrase", "导航", ["maps"]],
+  ["the start of a phrase", "百度网盘", ["storage"]],
+  ["the whole phrase", "百度网盘容量配额", ["storage"]],
+  ["a word next to Latin text", "接口", ["gitlab"]],
+  ["Latin text next to a Chinese word", "api", ["gitlab"]],
+  ["characters outside the basic plane", "𠮷野", ["restaurant"]],
+  ["an unrelated word", "天气", []],
+])("finds Chinese descriptions by %s", (_case, query, expected) => {
+  const index = buildLexicalIndex([
+    document("maps", "高德导航，规划驾车路线"),
+    document("storage", "百度网盘容量配额(查询)"),
+    document("gitlab", "代码托管API接口"),
+    document("restaurant", "预订𠮷野家"),
+  ]);
+
+  expect(scoreLexical(index, tokenizeQuery(query)).map((hit) => hit.value)).toEqual(expected);
+});
+
+it("ranks a full Chinese phrase ahead of a description sharing one of its words", async () => {
+  const search = catalogRuntime([
+    { name: "video_meeting", description: "视频会议" },
+    { name: "video_download", description: "批量视频下载工具" },
+  ]);
+
+  expect(await names(search, "视频下载")).toEqual(["video_download", "video_meeting"]);
+});
+
+it("adds no extra terms to text without Chinese", () => {
+  expect(tokenizeDocument("readHTTPFile 価 カタログ 검색도구")).toEqual([
+    "readhttpfil",
+    "read",
+    "http",
+    "fil",
+    "価",
+    "カタログ",
+    "검색도구",
+  ]);
 });
 
 it("marks literal overlap so callers can rank it ahead of expansion-only hits", () => {
@@ -249,7 +292,6 @@ it("preserves tool visibility and text across rebuilt search indexes", async () 
   allowedIds.add(catalog[2]!.id);
   expect(await names(runtime(catalog), "repository", { allowedIds })).toEqual(["issue_create"]);
 
-  // A revised description only affects its own catalog.
   const revised = catalog.map((item, index) =>
     index === 2 ? entry({ ...item, description: "Track asteroids" }) : item,
   );
@@ -301,6 +343,7 @@ it.each([
   { encoding: "ASCII", padding: " ", suffix: "" },
   { encoding: "Unicode", padding: " ", suffix: "価格 𐐀 \ud800" },
   { encoding: "Unicode word", padding: "λ", suffix: "" },
+  { encoding: "Chinese", padding: "汉", suffix: "" },
 ])(
   "shares oversized $encoding revisions while their indexes remain live",
   async ({ padding, suffix }) => {
@@ -310,7 +353,6 @@ it.each([
         description: `Retention ${padding.repeat(4 * 1024 * 1024)}${suffix}`,
       }),
     ];
-    // The spy retains built indexes, as another active catalog view would.
     const build = vi.spyOn(ranking, "buildLexicalIndex");
     expect(await names(runtime(catalog), "retention")).toEqual(["oversized_revision"]);
     const builds = build.mock.calls.length;
@@ -407,8 +449,6 @@ it("returns a tool named exactly like a stopword", async () => {
     { id: "other", name: "other", description: "Unrelated" },
   ]);
 
-  // "do" tokenizes to nothing; exact matches still retain catalog order,
-  // with visibility applied before the result limit.
   expect(await ids(search, " DO ")).toEqual(["z-local", "a-remote", "m-local"]);
   expect(await ids(search, "do", { limit: 2 })).toEqual(["z-local", "a-remote"]);
   expect(await ids(search, "do", { includeMcp: false, limit: 1 })).toEqual(["z-local"]);

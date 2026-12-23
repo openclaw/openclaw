@@ -60,7 +60,6 @@ export async function respawnWithoutOpenClawCompileCacheIfNeeded(params: {
   const env = params.env ?? process.env;
   const argv = process.argv;
   const platform = process.platform;
-  // A recovered Unix Gateway must not acquire another short-lived stop wrapper.
   if (platform !== "win32" && isForegroundGatewayRunArgv(argv)) {
     return false;
   }

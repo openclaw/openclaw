@@ -25,7 +25,6 @@ import { withOpenClawAgentDatabaseReadOnly } from "../../../../src/state/opencla
 import type { DB as AgentDatabase } from "../../../../src/state/openclaw-agent-db.generated.js";
 import { withOpenClawStateDatabaseReadOnly } from "../../../../src/state/openclaw-state-db-readonly.js";
 import type { DB as StateDatabase } from "../../../../src/state/openclaw-state-db.generated.js";
-import { parseNodeWorkerLaunchInput } from "../../../../src/worker/node-supervisor-protocol.js";
 import { parseNodeWorkerWorkspaceExecInput } from "../../../../src/worker/node-workspace-protocol.js";
 import { createDeferred, withinTest } from "../../../helpers/promise.js";
 import { stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
@@ -75,13 +74,6 @@ type Session = {
   placement?: { state: string; workspaceResultReconciling?: boolean };
 };
 type Changed = { sessionKey?: string; session?: Session; phase?: string; reason?: string };
-type Placement = NonNullable<ReturnType<typeof readSettlement>["placement"]>;
-
-function expectCursorAdvance(current: Placement, previous?: Placement) {
-  for (const cursor of ["last_transcript_ack_cursor", "last_live_event_ack_cursor"] as const) {
-    expect(current[cursor]).toBeGreaterThan(previous ? previous[cursor]! : 0);
-  }
-}
 
 function readSettlement(gateway: WireGateway, key: string) {
   return withOpenClawStateDatabaseReadOnly(
@@ -128,10 +120,25 @@ it.skipIf(process.platform === "win32")(
     const gatewayOwner = createQaGatewayChild();
     const requests: string[] = [];
     const providerErrors: unknown[] = [];
+    const unrelatedRequests: string[] = [];
     const observationFailure = createDeferred<never>();
-    // Fail immediately when an asynchronous observer's assertion fails.
-    const checkpoint = (promise: PromiseLike<void>) =>
-      withinTest(Promise.race([promise, observationFailure.promise]), signal);
+    let describeStall: (() => Promise<string>) | undefined;
+    const checkpoint = async (promise: PromiseLike<void>, label: string) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const stalled = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          void (describeStall?.() ?? Promise.resolve("")).then(
+            (state) => reject(new Error(`stalled at ${label}: ${state}`)),
+            (error: unknown) => reject(new Error(`stalled at ${label}: ${String(error)}`)),
+          );
+        }, 120_000);
+      });
+      try {
+        await withinTest(Promise.race([promise, observationFailure.promise, stalled]), signal);
+      } finally {
+        clearTimeout(timer);
+      }
+    };
     let onNativeRequest: ((marker: string) => void) | undefined;
     let nativeServer: ReturnType<typeof createServer> | undefined;
     let node: PairedNodeWorkerHost | undefined;
@@ -157,8 +164,13 @@ it.skipIf(process.platform === "win32")(
         const provider = (nativeServer = createNativeProvider(
           async (request, response, rawBody) => {
             const body = JSON.parse(rawBody) as {
-              messages: Array<{ role: string; content: string }>;
+              messages?: Array<{ role: string; content: string }>;
             };
+            if (request.url !== "/v1/chat/completions" || !body.messages) {
+              unrelatedRequests.push(request.url ?? "");
+              response.writeHead(400).end("unexpected request");
+              return;
+            }
             const marker = body.messages
               .filter((message) => message.role === "user")
               .map((message) => JSON.stringify(message.content).match(REPLY_MARKER)?.[1])
@@ -195,7 +207,7 @@ it.skipIf(process.platform === "win32")(
         };
         const gateway = await startPairedNodeWorkerGateway({
           owner: gatewayOwner,
-          providerBaseUrl: "http://127.0.0.1:1",
+          providerBaseUrl: baseUrl.replace(/\/v1$/u, ""),
           nativeWorkerDeviceId: identity.deviceId,
           requiredProfile: "native",
           mockAuthAgentIds: [],
@@ -220,9 +232,7 @@ it.skipIf(process.platform === "win32")(
               },
             };
             delete config.auth;
-            for (const modelProvider of Object.values(config.models?.providers ?? {})) {
-              delete modelProvider.apiKey;
-            }
+            ((config.models ??= {}).providers ??= {})[providerId!] = nativeProvider;
             return config;
           },
           command: {
@@ -263,7 +273,6 @@ it.skipIf(process.platform === "win32")(
         expect(await operator.request("sessions.subscribe", {})).toMatchObject({
           subscribed: true,
         });
-        // Node and Gateway have independent agent rosters; the configured path maps qa to node main.
         const nodeConfig = validateConfigObject({
           agents: { entries: { main: { workspace: remoteAgentWorkspace } } },
           plugins: { allow: ["file-transfer"], entries: { "file-transfer": { enabled: true } } },
@@ -286,10 +295,7 @@ it.skipIf(process.platform === "win32")(
           operator,
           root,
           capacity: 1,
-          nodeConfig: {
-            ...nodeConfig.config,
-            models: { providers: { [providerId!]: nativeProvider } },
-          },
+          nodeConfig: nodeConfig.config,
           beforeInvoke: async (frame, host) => {
             try {
               await beforeInvoke?.(frame, host);
@@ -358,41 +364,86 @@ it.skipIf(process.platform === "win32")(
             let finishReleased = false;
             let sawClear = false;
             const observedPhases = { acquire: false, release: false };
-            onChanged = (event) => {
-              if ((event.sessionKey ?? event.session?.key) !== key) {
+            describeStall = async () =>
+              JSON.stringify({
+                settlement: readSettlement(gateway, key),
+                observedPhases,
+                aClaim,
+                aRun,
+                bRun,
+                requests,
+                runs: await Promise.all(
+                  [markers.A, markers.B, bRun].flatMap((runId) =>
+                    runId
+                      ? [
+                          operator!
+                            .request("agent.wait", { runId, timeoutMs: 1 })
+                            .catch((error: unknown) => String(error)),
+                        ]
+                      : [],
+                  ),
+                ),
+                pendingInputs: (await history(key)).pendingInputs.items.length,
+                logs: gateway
+                  .logs()
+                  .split("\n")
+                  .filter((line) => /error|fail|abort|lost|refus|disabled|changed/iu.test(line))
+                  .slice(-40),
+              });
+            const observeSettlement = () => {
+              const current = readSettlement(gateway, key);
+              if (current.placement?.state !== "active") {
                 return;
               }
-              const placement = event.session?.placement;
-              if (event.phase === "error" || event.reason === "chat.dispatch-error") {
-                // Queued follow-up execution IDs are not known until native HTTP entry.
-                throw new Error(
-                  `${creation} ${timing} run failed before settlement: ${JSON.stringify({
-                    phase: event.phase,
-                    reason: event.reason,
-                  })}\n${gateway.logs().slice(-12_000)}`,
-                );
-              }
-              if (bRun && placement?.state === "active" && !placement.workspaceResultReconciling) {
-                // A delayed snapshot from A cannot prove that B released its workspace.
-                const current = readSettlement(gateway, key);
-                if (!current.pending && current.placement?.turn_claim_id === null) {
-                  bWorkspaceSettled.resolve();
-                }
+              if (bRun && !current.pending && current.placement.turn_claim_id === null) {
+                bWorkspaceSettled.resolve();
               }
               if (
-                !placement?.workspaceResultReconciling &&
                 finishReleased &&
                 !sawClear &&
-                placement?.state === "active"
+                current.pending?.claim_id !== aClaim &&
+                current.placement.turn_claim_id !== aClaim
               ) {
-                const settled = readSettlement(gateway, key);
-                expect(settled.pending?.claim_id).not.toBe(aClaim);
-                expect(settled.placement?.turn_claim_id).not.toBe(aClaim);
                 sawClear = true;
                 changedClear.resolve();
               }
             };
-            beforeInvoke = async (frame, host) => {
+            onChanged = (event) => {
+              if ((event.sessionKey ?? event.session?.key) !== key) {
+                return;
+              }
+              if (event.phase === "error" || event.reason === "chat.dispatch-error") {
+                const failure = { phase: event.phase, reason: event.reason };
+                void Promise.all([
+                  operator!
+                    .request<{ status?: string }>("agent.wait", {
+                      runId: markers.A,
+                      timeoutMs: 1000,
+                    })
+                    .then(({ status }) => status)
+                    .catch(() => "unavailable"),
+                  // Roles only: message bodies stay out of test output.
+                  history(key)
+                    .then(({ messages }) =>
+                      messages.slice(-3).map((message) => (message as { role?: string }).role),
+                    )
+                    .catch(() => "unavailable"),
+                ]).then(([snapshot, recent]) =>
+                  observationFailure.reject(
+                    new Error(
+                      `${creation} ${timing} run failed before settlement: ${JSON.stringify({
+                        ...failure,
+                        status: snapshot,
+                        recentRoles: recent,
+                      })}\n${gateway.logs().slice(-12_000)}`,
+                    ),
+                  ),
+                );
+                return;
+              }
+              observeSettlement();
+            };
+            beforeInvoke = async (frame) => {
               if (frame.command !== NODE_WORKER_WORKSPACE_EXEC_COMMAND) {
                 return;
               }
@@ -405,19 +456,15 @@ it.skipIf(process.platform === "win32")(
               ) {
                 return;
               }
-              // Ordinary node workspaces bind physical sessionId, not sessionKey.
               const state = readSettlement(gateway, key);
               if (input.sessionId !== state.placement?.session_id) {
                 return;
               }
-              const launch = host.frames
-                .filter((item) => item.command === NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND)
-                .map((item) => parseNodeWorkerLaunchInput(item.paramsJSON))
-                .findLast(
-                  (item) => item.descriptor.assignment.runId === state.placement?.turn_claim_run_id,
-                );
-              // Input refresh also quiesces; these barriers own completed-turn settlement.
-              if (!launch) {
+              if (
+                state.placement?.turn_claim_run_id !== markers.A ||
+                !requests.includes(markers.A) ||
+                (phase === "release" && !observedPhases.acquire)
+              ) {
                 return;
               }
               observedPhases[phase] = true;
@@ -432,14 +479,6 @@ it.skipIf(process.platform === "win32")(
                 staged_result_ref: null,
                 workspace_accepted_at_ms: acquiring ? null : expect.any(Number),
               });
-              if (acquiring) {
-                expectCursorAdvance(state.placement!);
-                expect(launch.descriptor.assignment.inference).toBe("runtime-local");
-                expect(await host.supervisor.status(launch.launchId)).toMatchObject({
-                  state: "completed",
-                  runId: aRun,
-                });
-              }
               (acquiring ? atQuiesce : atResume).resolve();
               await (acquiring ? continueQuiesce : continueResume).promise;
             };
@@ -448,9 +487,13 @@ it.skipIf(process.platform === "win32")(
                 return;
               }
               const state = readSettlement(gateway, key);
-              expect(state.pending).toBeUndefined();
               expect(state.placement?.turn_claim_id).not.toBe(aClaim);
-              expect(state.placement?.last_transcript_ack_cursor).toBeGreaterThan(0);
+              expect(state.placement?.turn_claim_run_id).toBe(markers.B);
+              expect(state.pending).toMatchObject({
+                claim_id: state.placement?.turn_claim_id,
+                run_id: markers.B,
+                staged_result_ref: null,
+              });
               if (retained) {
                 expect(state.placement?.environment_id).toBe(retained.environment_id);
               }
@@ -459,18 +502,15 @@ it.skipIf(process.platform === "win32")(
             };
             await send(key, markers.A);
             const aWait = wait(markers.A);
-            await checkpoint(atQuiesce.promise);
-            expect(await aWait).toMatchObject({ status: "ok" });
+            await checkpoint(atQuiesce.promise, `${creation} ${timing} atQuiesce`);
             const settlement = readSettlement(gateway, key);
             const placed = settlement.placement!;
-            // The display is advisory; the matching durable worker claim and result
-            // prove reconciliation is in progress while quiescence is held.
             expect(settlement).toMatchObject({
               placement: {
                 state: "active",
-                execution_mode: "worker-turn",
-                turn_claim_owner: "worker",
-                turn_claim_owner_epoch: placed.active_owner_epoch,
+                execution_mode: "remote-exec",
+                turn_claim_owner: "local",
+                turn_claim_owner_epoch: null,
                 turn_claim_id: aClaim,
                 turn_claim_run_id: aRun,
               },
@@ -486,15 +526,12 @@ it.skipIf(process.platform === "win32")(
               },
             });
             const current = await describe(key);
-            expect((await history(key)).messages.map(wireMessageText)).toContain(markers.A);
             if (retained) {
               expect(placed).toMatchObject({
                 session_id: retained.session_id,
                 environment_id: retained.environment_id,
               });
-              expectCursorAdvance(placed, retained);
             }
-            // An owned empty worktree has a real HEAD, but no source origin or user files.
             const workspace = current.workspaceDir!;
             const git = async (...args: string[]) =>
               (await execFileAsync("git", ["-C", workspace, ...args])).stdout.trim();
@@ -513,10 +550,18 @@ it.skipIf(process.platform === "win32")(
               );
             }
             continueQuiesce.resolve();
-            await checkpoint(atResume.promise);
+            await checkpoint(atResume.promise, `${creation} ${timing} atResume`);
             finishReleased = true;
             continueResume.resolve();
-            await checkpoint(changedClear.promise);
+            const aSnapshot = await aWait;
+            expect(
+              aSnapshot,
+              JSON.stringify({ aSnapshot, requests, providerErrors, unrelatedRequests }),
+            ).toMatchObject({
+              status: "ok",
+            });
+            observeSettlement();
+            await checkpoint(changedClear.promise, `${creation} ${timing} changedClear`);
             if (timing === "after-agent-wait") {
               const settled = readSettlement(gateway, key);
               expect(settled.pending).toBeUndefined();
@@ -527,10 +572,11 @@ it.skipIf(process.platform === "win32")(
               retained = settled.placement;
               await send(key, markers.B);
             }
-            await checkpoint(bEntered.promise);
-            // Wait on the adopted execution claim, not chat.send's queue-cancellation ID.
-            expect(await wait(bRun!)).toMatchObject({ status: "ok" });
-            await checkpoint(bWorkspaceSettled.promise);
+            await checkpoint(bEntered.promise, `${creation} ${timing} bEntered`);
+            const bSnapshot = await wait(bRun!);
+            expect(bSnapshot, JSON.stringify(bSnapshot)).toMatchObject({ status: "ok" });
+            observeSettlement();
+            await checkpoint(bWorkspaceSettled.promise, `${creation} ${timing} bWorkspaceSettled`);
             const final = readSettlement(gateway, key);
             expect(final.pending).toBeUndefined();
             expect(final.placement).toMatchObject({
@@ -539,7 +585,6 @@ it.skipIf(process.platform === "win32")(
               session_id: placed.session_id,
               environment_id: placed.environment_id,
             });
-            expectCursorAdvance(final.placement!, placed);
             expect((await describe(key)).placement?.workspaceResultReconciling).not.toBe(true);
             const messages = (await history(key)).messages.map(wireMessageText);
             for (const marker of Object.values(markers)) {
@@ -561,6 +606,9 @@ it.skipIf(process.platform === "win32")(
         expect(providerErrors).toEqual([]);
         expect(node.invokeErrors).toEqual([]);
         expect(await node.supervisor.hasActiveWork()).toBe(false);
+        expect(node.frames.map((frame) => frame.command)).not.toContain(
+          NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
+        );
       },
       async () => {
         for (const barrier of barriers) {

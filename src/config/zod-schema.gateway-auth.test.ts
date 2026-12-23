@@ -275,6 +275,17 @@ test.each(["2gb", 2 ** 31])("accepts trajectory byte budgets of %s", (value) => 
   });
 });
 
+test("keeps trajectory archive protection opt-in and rejects non-boolean values", () => {
+  expect(
+    SessionSchema.parse({ maintenance: {} })?.maintenance?.trajectoryArchiveGuard,
+  ).toBeUndefined();
+  expect(
+    SessionSchema.parse({ maintenance: { trajectoryArchiveGuard: true } })?.maintenance
+      ?.trajectoryArchiveGuard,
+  ).toBe(true);
+  expect(() => SessionSchema.parse({ maintenance: { trajectoryArchiveGuard: "true" } })).toThrow();
+});
+
 test("rejects inherited realtime provider keys", () => {
   expectSchemaIssue(
     { talk: { realtime: { provider: "constructor", providers: { elevenlabs: {} } } } },

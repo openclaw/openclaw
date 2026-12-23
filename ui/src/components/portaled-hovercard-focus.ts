@@ -1,14 +1,13 @@
 import { createContext, useContext } from "solid-js";
 import { elementRef } from "../lib/reactive/element-ref.ts";
 
-export type HovercardControls = {
+type HovercardControls = {
   registerSource: (read: () => readonly HTMLElement[]) => () => void;
   read: () => HTMLElement[];
 };
 
 const cards = new WeakMap<HTMLElement, HovercardControls>();
 
-/** A card retains its controls across renderer replacement, until their owners retire them. */
 export function controlsForHovercard(card: HTMLElement): HovercardControls {
   const existing = cards.get(card);
   if (existing) {
@@ -32,7 +31,6 @@ export function controlsForHovercard(card: HTMLElement): HovercardControls {
           ) {
             return false;
           }
-          // Rich inspection controls join the card's tab order only while revealed.
           const content = element.closest('[slot="content"]');
           return !content?.parentElement?.matches("openclaw-tooltip:not([open])");
         })
@@ -47,7 +45,6 @@ export function controlsForHovercard(card: HTMLElement): HovercardControls {
 
 export const HovercardControlsContext = createContext<HovercardControls | null>(null);
 
-/** Create under the control's owner; the ref itself runs without a Solid owner. */
 export function createHovercardControlRef(): (element: HTMLElement) => void {
   const controls = useContext(HovercardControlsContext);
   return elementRef((element: HTMLElement) => controls?.registerSource(() => [element]));

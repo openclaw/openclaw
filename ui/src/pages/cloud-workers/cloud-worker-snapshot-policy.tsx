@@ -80,6 +80,7 @@ export function CloudWorkerSnapshotPolicy() {
       }),
       note: "cloud workers: update snapshot retention policy",
       failed: () => t("cloudWorkersPage.snapshots.policySaveFailed"),
+      notStarted: () => t("cloudWorkersPage.errors.retentionNotStarted"),
       success: () => {
         resetDraft();
         return t("cloudWorkersPage.snapshots.policySaved");

@@ -1,3 +1,14 @@
+import { projectOpenAITools } from "@openclaw/ai/internal/openai";
+import { canReplayCompletionsTools } from "@openclaw/ai/internal/openai-completions-compat";
+import { isContextOverflow } from "@openclaw/ai/internal/runtime";
+import {
+  matchesContextOverflowMessage,
+  resolveFailedAssistantReplay,
+} from "@openclaw/ai/internal/shared";
+import {
+  PROVIDER_DEFERRED_TOOL_NAMES,
+  type ProviderStreamOptions,
+} from "@openclaw/ai/provider-types";
 import type {
   AssistantMessage,
   Message,
@@ -6,28 +17,48 @@ import type {
   StreamFn,
   Tool,
 } from "@openclaw/llm-core";
+import { isProviderRefusalAssistantError } from "@openclaw/llm-core/diagnostics";
 import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-chars";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type {
   CompactionPreparation,
   CompactionResult,
 } from "../../../../packages/agent-core/src/harness/compaction/compaction.js";
+import { SUMMARY_LANGUAGE_INSTRUCTION } from "../../../../packages/agent-core/src/harness/compaction/summarization-prompts.js";
 import {
   compactionUserRole,
   computeFileLists,
   extractCompactionMessageText,
+  formatFileOperations,
 } from "../../../../packages/agent-core/src/harness/compaction/utils.js";
 import {
   iterateSessionContextEntries,
   projectSessionContextMessage,
 } from "../../../../packages/agent-core/src/harness/session/session.js";
+import {
+  classifyToolPairingFacts,
+  resolveLegacyToolResultId,
+} from "../../../../packages/agent-core/src/harness/session/tool-pairing-facts.js";
+import {
+  collectToolPairingMessageFact,
+  isStoppedRunToolResultText,
+  isSyntheticMissingToolResult,
+} from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
-import { estimateMessageTokenPressure } from "../context-token-pressure.js";
+import { extractObservedOverflowTokenCount } from "../../embedded-agent-helpers/context-overflow-observation.js";
+import { isContextOverflowErrorFromTables } from "../../failover/context-overflow-tables.js";
+import { isRateLimitErrorMessage } from "../../failover/message-patterns.js";
+import {
+  hasNonzeroUsage,
+  hasRecordedUsageCost,
+  normalizeUsage,
+  type UsageLike,
+} from "../../usage.js";
+import { SAFETY_MARGIN, estimateMessageTokenPressure } from "../context-token-pressure.js";
 import type { SessionEntry } from "../session-manager-types.js";
 
-/** Default checkpoint budget stated in the request; replies up to 1.5x pass validation. */
 export const CHECKPOINT_BUDGET_TOKENS = 6_000;
 const CHECKPOINT_TOLERANCE = 1.5;
 
@@ -43,71 +74,64 @@ export const CHECKPOINT_SECTIONS = [
   "Unverified",
 ] as const;
 
-/** Opens the one checkpoint instruction, the last user item of every summary request. */
 export const CHECKPOINT_INSTRUCTION_MARKER = "Write the context checkpoint for this session now.";
 
+const CHECKPOINT_HEADINGS = CHECKPOINT_SECTIONS.map((section) => `## ${section}`).join("\n");
 const RECENT_MESSAGES_HEADING = "## Recent messages (verbatim)";
-// Names the tools without assuming they are top-level: a deferred tool catalog serves them too.
+const FILE_OPERATIONS_HEADING = "## Recorded file operations";
 const RECOVERY_FOOTER =
   'Older messages and tool output are archived in this session. To recover an exact detail, use the `sessions_search` tool (`sessionKey: "current"`), then the `sessions_history` tool with `includeTools: true` around the hit; if they are not listed directly, find them in the tool catalog. Do not guess.';
+
+function hasCheckpointRecoveryTools(tools: ReadonlySet<string>): boolean {
+  return tools.has("sessions_search") && tools.has("sessions_history");
+}
+
+// A held checkpoint can be shared across turns. Add guidance only after
+// resolving the current tools, and never displace the checkpoint to fit it.
+export function withCheckpointRecovery(
+  result: CompactionResult,
+  tools: ReadonlySet<string>,
+  fits: (candidate: CompactionResult) => boolean,
+): CompactionResult {
+  if (!hasCheckpointRecoveryTools(tools)) {
+    return result;
+  }
+  const guided = { ...result, summary: `${result.summary}\n\n${RECOVERY_FOOTER}` };
+  return fits(guided) ? guided : result;
+}
+
 const INDEX_PREVIEW_CHARS = 100;
 const QUOTE_PREFIX = "  > ";
-/** Indents a quoted message's later lines, so no text it holds reads back as a header or marker. */
 const CONTINUATION = "  ";
-/** Quoted text above this is rendered as its head and a transcript pointer, not verbatim. */
 const QUOTE_MAX_TOKENS = 2_000;
-/**
- * Verbatim quote text per summary, cited quotes first: later quotes render as head and pointer so
- * citations cannot refill the context. Replayed maximum was 13.4k (39 compactions, 2026-12-05).
- */
 const QUOTES_MAX_TOKENS = 16_000;
 const QUOTE_HEAD_CHARS = 300;
 
-/** Human and inter-session inputs are citable; cron, internal and synthetic inputs are not. */
 const CITABLE_ORIGINS: Record<string, true> = { User: true, "Inter-session input": true };
 const ORIGIN_PATTERN = "User|Inter-session input";
 const REF_PATTERN = /\[m:(\d+)\]/g;
 const QUOTE_START = new RegExp(`^${QUOTE_PREFIX}\\[m:(\\d+) (${ORIGIN_PATTERN})\\] ?(.*)$`, "s");
 const RECENT_START = new RegExp(`^\\[m:(\\d+) (${ORIGIN_PATTERN})\\] ?(.*)$`, "s");
 
-/**
- * One citable message: `ref` is its 1-based position in the loaded session branch, shifted past
- * the previous entry's refs when a bounded view restarts the positions. `entryId` is absent for
- * messages read back from a previous entry.
- */
 export type CheckpointMessage = { ref: number; origin: string; text: string; entryId?: string };
 
-/** What one compaction may cite and the previous checkpoint it updates. */
 export type CheckpointSource = {
-  /** Citable messages of the compacted region, oldest first. */
   messages: CheckpointMessage[];
-  /** The previous compaction summary, as stored. */
   previousSummary?: string;
-  /** The bounded view starts after older history and holds no earlier checkpoint for it. */
   historyDropped?: boolean;
 };
 
-/**
- * A summary reply; warm and cold variants both resolve to the provider's final message.
- * `historyDropped` marks a cold request that left out the oldest messages to fit the window.
- */
 export type CheckpointReply = Pick<AssistantMessage, "content" | "stopReason" | "errorMessage"> & {
+  api?: AssistantMessage["api"];
+  usage?: UsageLike;
   historyDropped?: boolean;
 };
-/**
- * Sends one summary request carrying `instruction` as its last user item; `onProgress` is called
- * on each streamed event.
- */
 export type CheckpointRequest = (
   instruction: string,
   signal: AbortSignal,
   onProgress?: () => void,
 ) => Promise<CheckpointReply>;
 
-/**
- * Citable messages of the compacted region. `entryOf` maps each prepared message to the
- * branch entry it came from (the preparation's message projection observer).
- */
 export function collectCheckpointMessages(
   pathEntries: readonly { id: string }[],
   preparation: Pick<CompactionPreparation, "messagesToSummarize" | "turnPrefixMessages">,
@@ -131,14 +155,11 @@ export function collectCheckpointMessages(
 }
 
 type PreviousCheckpoint = {
-  /** Sections without the rendered quotes, recent messages or footer. */
   checkpoint: string;
   legacy: boolean;
-  /** Messages the previous entry quoted or listed verbatim; their refs stay citable. */
   messages: CheckpointMessage[];
 };
 
-/** Splits a rendered entry back into the model-written checkpoint and its code-rendered messages. */
 function readPreviousCheckpoint(summary: string): PreviousCheckpoint {
   const recentStart = summary.indexOf(`\n${RECENT_MESSAGES_HEADING}\n`);
   const body = recentStart < 0 ? summary : summary.slice(0, recentStart);
@@ -158,9 +179,11 @@ function readPreviousCheckpoint(summary: string): PreviousCheckpoint {
     }
   }
   if (recentStart >= 0) {
+    const contentStart = recentStart + RECENT_MESSAGES_HEADING.length + 2;
+    const filesStart = summary.indexOf("\n" + FILE_OPERATIONS_HEADING + "\n", contentStart);
     let recent: CheckpointMessage | undefined;
     for (const line of summary
-      .slice(recentStart + RECENT_MESSAGES_HEADING.length + 2)
+      .slice(contentStart, filesStart < 0 ? undefined : filesStart)
       .split("\n")) {
       const start = RECENT_START.exec(line);
       if (start) {
@@ -192,10 +215,6 @@ function formatIndexLine(message: CheckpointMessage): string {
   }`;
 }
 
-/**
- * Index lines within `budgetTokens`: the refs the previous checkpoint cites, then the other
- * messages, each newest first. One line counts the messages left out.
- */
 function renderIndex(
   index: readonly CheckpointMessage[],
   cited: ReadonlySet<number>,
@@ -223,14 +242,10 @@ function renderIndex(
   );
 }
 
-/** The one summary instruction, shared by the warm and cold requests. */
 function buildCheckpointInstruction(params: {
-  /** Citable messages ordered by ref: the previous entry's and this region's. */
   index: readonly CheckpointMessage[];
-  /** Refs the previous checkpoint cites; they stay listed so it can keep them. */
   cited: ReadonlySet<number>;
   previous?: Pick<PreviousCheckpoint, "checkpoint" | "legacy">;
-  /** Bounded operator focus and resumed request, already wrapped as data. */
   additional?: string;
   budgetTokens: number;
 }): string {
@@ -238,7 +253,7 @@ function buildCheckpointInstruction(params: {
     `${CHECKPOINT_INSTRUCTION_MARKER} It replaces the conversation above except the most recent messages, which stay verbatim after it; another model continues the work from it alone. Do not continue the conversation, answer questions in it, or call tools. Reply with the checkpoint only.`,
     [
       `Budget: ${params.budgetTokens} tokens. Use exactly these headings, in this order, each on its own line. Write (none) under a heading with nothing to record; never drop a heading.`,
-      ...CHECKPOINT_SECTIONS.map((section) => `## ${section}`),
+      CHECKPOINT_HEADINGS,
     ].join("\n"),
     [
       "Rules:",
@@ -249,6 +264,7 @@ function buildCheckpointInstruction(params: {
       "- Cite only references listed in the message index. The exact text of each cited message is appended after your reply, so do not quote it.",
       "- Exact identifiers: copy file paths, commands, URLs, IDs, names, numbers and error messages character for character.",
       "- Unverified: claims, guesses and results that nobody checked.",
+      `- Language: ${SUMMARY_LANGUAGE_INSTRUCTION}`,
     ].join("\n"),
   ];
   if (params.previous?.legacy) {
@@ -263,8 +279,6 @@ function buildCheckpointInstruction(params: {
   if (params.additional) {
     parts.push(params.additional);
   }
-  // The index lets the model cite; one larger than the checkpoint it serves cannot be used,
-  // and on a small window it would leave the cold request no room for history.
   parts.push(
     `Message index ([m:<n> <origin>] <first ${INDEX_PREVIEW_CHARS} characters>):\n${
       params.index.length > 0
@@ -275,7 +289,10 @@ function buildCheckpointInstruction(params: {
   return parts.join("\n\n");
 }
 
-/** `complete` is false when a section is missing or the reply cannot fit its budget. */
+function checkpointReplyLimit(budgetTokens: number) {
+  return Math.floor(budgetTokens * CHECKPOINT_TOLERANCE);
+}
+
 function validateCheckpoint(
   text: string,
   refs: ReadonlySet<number>,
@@ -298,7 +315,7 @@ function validateCheckpoint(
     );
   }
   const tokens = estimateTokens(text);
-  const oversized = tokens > Math.floor(budgetTokens * CHECKPOINT_TOLERANCE);
+  const oversized = tokens > checkpointReplyLimit(budgetTokens);
   if (oversized) {
     problems.push(
       `the checkpoint is about ${tokens} tokens; keep it within the ${budgetTokens}-token budget`,
@@ -307,7 +324,6 @@ function validateCheckpoint(
   return { problems, complete: missing.length === 0 && !oversized };
 }
 
-/** The estimator the compacted-request check applies to the stored summary. */
 function estimateTokens(text: string): number {
   return Math.ceil(estimateStringTokenPressure(text));
 }
@@ -316,17 +332,11 @@ function omittedQuotesLine(count: number): string {
   return `(${count} more messages not quoted.)`;
 }
 
-/** Rendered text around the checkpoint that the summary budget must also hold. */
 function renderOverheadTokens(historyTools: boolean): number {
   const parts = [RECENT_MESSAGES_HEADING, omittedQuotesLine(99_999)];
   return estimateTokens((historyTools ? [...parts, RECOVERY_FOOTER] : parts).join("\n\n"));
 }
 
-/**
- * A message rendered as a quote, charged in full to the summary's remaining allowance: verbatim
- * while it fits the per-quote cap and the allowance, else its head and a transcript pointer, else
- * nothing.
- */
 function renderQuote(
   message: CheckpointMessage,
   historyTools: boolean,
@@ -343,7 +353,6 @@ function renderQuote(
       : [`${truncateUtf16Safe(message.text, QUOTE_HEAD_CHARS)}…${pointer}`];
   for (const candidate of candidates) {
     const rendered = render(candidate);
-    // The separator joining it to the summary is charged too.
     const tokens = estimateTokens(`${rendered}\n\n`);
     if (tokens <= allowance.tokens) {
       allowance.tokens -= tokens;
@@ -364,31 +373,19 @@ function citedQuoteLines(message: CheckpointMessage) {
       .join("\n");
 }
 
-/**
- * The stored summary: the checkpoint with each cited message after its first citation, every
- * other indexed human message newest first, and the recovery footer when the session can
- * search its own transcript. Quotes share one allowance: `QUOTES_MAX_TOKENS`, lowered to what
- * `summaryTokenBudget` leaves after the checkpoint and the rendered overhead. A quote over the
- * per-quote cap or the remaining allowance is its head and a pointer; one that cannot fit even
- * that is counted in a single omission line.
- */
 function renderCheckpointSummary(params: {
   checkpoint: string;
-  /** Every citable message by ref, the previous entry's included. */
   messages: ReadonlyMap<number, CheckpointMessage>;
-  /** Citable messages from the previous checkpoint and new region, oldest first. */
   index: readonly CheckpointMessage[];
   historyTools: boolean;
-  /** Room for the whole rendered summary in the compacted request, when budgeted. */
-  summaryTokenBudget?: number;
+  fileOperations: string;
+  summaryContentBudget?: number;
 }): string {
   const { historyTools } = params;
   const room =
-    params.summaryTokenBudget === undefined
+    params.summaryContentBudget === undefined
       ? QUOTES_MAX_TOKENS
-      : params.summaryTokenBudget -
-        estimateTokens(params.checkpoint) -
-        renderOverheadTokens(historyTools);
+      : params.summaryContentBudget - estimateTokens(params.checkpoint);
   const allowance = { tokens: Math.max(0, Math.min(QUOTES_MAX_TOKENS, room)) };
   let omitted = 0;
   const quoted = new Set<number>();
@@ -409,7 +406,6 @@ function renderCheckpointSummary(params: {
       }
     }
   }
-  // Human text is kept; inter-session text is reachable through citations.
   const rendered = new Set([...quoted].map((ref) => params.messages.get(ref)!.text));
   const recent: string[] = [];
   for (const message of params.index.toReversed()) {
@@ -436,6 +432,9 @@ function renderCheckpointSummary(params: {
     lines.join("\n"),
     `${RECENT_MESSAGES_HEADING}\n${recent.length > 0 ? recent.join("\n\n") : "(none)"}`,
   ];
+  if (params.fileOperations) {
+    sections.push(params.fileOperations);
+  }
   if (historyTools) {
     sections.push(RECOVERY_FOOTER);
   }
@@ -444,22 +443,21 @@ function renderCheckpointSummary(params: {
 
 const EARLIER_OMITTED = "[Earlier messages omitted.]";
 
-/**
- * Cold pre-pass: the oldest tool results become stubs, then the oldest messages are dropped,
- * until the history fits `maxTokens`. A tool result left without its call is dropped too.
- * Strict chat templates need a user message first, so a history that starts with an
- * assistant reply (a kept tail that begins mid-turn after an earlier compaction, or a cut
- * inside a turn) gets one short user line in front of it.
- */
 export function fitColdHistory(
   history: readonly { id: string; message: AgentMessage }[],
   maxTokens: number,
 ): { messages: AgentMessage[]; dropped: boolean } {
   const messages = history.map(({ message }) => message);
-  let tokens = messages.reduce(
-    (total, message) => total + estimateMessageTokenPressure(message),
-    0,
-  );
+  const costs = messages.map((message) => estimateMessageTokenPressure(message));
+  const totalCost = () => costs.reduce((total, cost) => total + cost, 0);
+  let tokens = totalCost();
+  const replaceMessage = (index: number, message: AgentMessage) => {
+    const cost = estimateMessageTokenPressure(message);
+    const delta = cost - costs[index]!;
+    costs[index] = cost;
+    messages[index] = message;
+    return delta;
+  };
   for (let index = 0; index < history.length && tokens > maxTokens; index += 1) {
     const { id, message } = history[index]!;
     if (message.role !== "toolResult") {
@@ -471,34 +469,76 @@ export function fitColdHistory(
         { type: "text", text: `[tool result omitted: ${message.toolName}, message ${id}]` },
       ],
     };
-    tokens += estimateMessageTokenPressure(stub) - estimateMessageTokenPressure(message);
-    messages[index] = stub;
+    tokens += replaceMessage(index, stub);
   }
   const leadTokens = estimateMessageTokenPressure({
     role: "user",
     content: EARLIER_OMITTED,
     timestamp: 0,
   });
+  const historyBudget = maxTokens - (messages[0]?.role === "assistant" ? leadTokens : 0);
+  for (let index = 0; index < messages.length && tokens > historyBudget; index += 1) {
+    const message = messages[index]!;
+    if (message.role !== "assistant" || !Array.isArray(message.content)) {
+      continue;
+    }
+    let changed = false;
+    const content = message.content.map((block) => {
+      if (block.type !== "toolCall" || JSON.stringify(block.arguments ?? {}).length <= 512) {
+        return block;
+      }
+      changed = true;
+      return { ...block, arguments: { omitted: "[arguments omitted for compaction]" } };
+    });
+    if (changed) {
+      tokens += replaceMessage(index, { ...message, content });
+    }
+  }
+  const needsCut = (index: number) =>
+    index < messages.length &&
+    (messages[index]!.role === "toolResult" ||
+      tokens + (messages[index]!.role === "assistant" ? leadTokens : 0) > maxTokens);
+  const owners = new Map<number, number>();
+  const trimResults = needsCut(0) && messages.some((message) => message.role === "toolResult");
+  if (trimResults) {
+    // Match the original messages so stubs cannot obscure synthetic replacements. A delayed
+    // result belongs to its call even if a new user turn arrived between them.
+    const facts = history.map(({ message }) => collectToolPairingMessageFact(message));
+    for (const frame of classifyToolPairingFacts(facts)) {
+      for (const { result } of frame.occurrences) {
+        if (result) {
+          owners.set(result.index, frame.startIndex);
+          costs[frame.startIndex]! += costs[result.index]!;
+        }
+      }
+    }
+    // Release the whole pair at the call. Superseded placeholders cost nothing.
+    for (const [index, message] of messages.entries()) {
+      if (message.role === "toolResult") {
+        costs[index] = 0;
+      }
+    }
+    tokens = totalCost();
+  }
   let start = 0;
-  while (
-    start < messages.length &&
-    (messages[start]!.role === "toolResult" ||
-      tokens + (messages[start]!.role === "assistant" ? leadTokens : 0) > maxTokens)
-  ) {
-    tokens -= estimateMessageTokenPressure(messages[start]!);
+  while (needsCut(start)) {
+    tokens -= costs[start]!;
     start += 1;
   }
-  const fitted = start > 0 ? messages.slice(start) : messages;
+  const fitted =
+    start > 0 || trimResults
+      ? messages.filter(
+          (message, index) =>
+            index >= start && (message.role !== "toolResult" || (owners.get(index) ?? -1) >= start),
+        )
+      : messages;
+  const dropped = fitted.length < messages.length;
   if (fitted[0]?.role === "assistant") {
     fitted.unshift({ role: "user", content: EARLIER_OMITTED, timestamp: fitted[0].timestamp });
   }
-  return { messages: fitted, dropped: start > 0 };
+  return { messages: fitted, dropped };
 }
 
-/**
- * The checkpoint is text, so images in its history become stubs. An image the provider
- * rejected in an earlier turn then cannot fail the summary that recovery compaction requests.
- */
 function withoutImages(message: AgentMessage, id: string): AgentMessage {
   if (
     (message.role !== "user" && message.role !== "toolResult") ||
@@ -517,11 +557,139 @@ function withoutImages(message: AgentMessage, id: string): AgentMessage {
   };
 }
 
-/**
- * The cold variant: the session's system prompt, tools and current context as messages,
- * minus the previous checkpoint (the instruction carries it) and images, fitted by
- * `fitColdHistory`.
- */
+type HistoryEntry = { id: string; message: AgentMessage };
+type NativeToolReplay = (
+  name: string,
+  assistant: Extract<AgentMessage, { role: "assistant" }>,
+) => boolean;
+
+function isPlaceholderResult(message: AgentMessage): boolean {
+  if (message.role !== "toolResult" || !isSyntheticMissingToolResult(message)) {
+    return false;
+  }
+  const [block] = message.content;
+  return !(
+    message.content.length === 1 &&
+    block?.type === "text" &&
+    isStoppedRunToolResultText(block.text)
+  );
+}
+
+function nativeResultFrames(messages: readonly AgentMessage[], isNative: NativeToolReplay) {
+  const facts = messages.map((message) => collectToolPairingMessageFact(message));
+  return classifyToolPairingFacts(facts).map((frame) => {
+    const call = messages[frame.startIndex];
+    const content = call?.role === "assistant" && Array.isArray(call.content) ? call.content : [];
+    return {
+      frame,
+      results: frame.occurrences.flatMap((occurrence) => {
+        const block = content[occurrence.contentIndex];
+        return occurrence.result &&
+          !occurrence.result.synthetic &&
+          block?.type === "toolCall" &&
+          !block.async &&
+          call?.role === "assistant" &&
+          isNative(block.name, call)
+          ? [{ index: occurrence.result.index, id: occurrence.id }]
+          : [];
+      }),
+    };
+  });
+}
+
+// A result recorded after a delivery message must still follow its call on native replay;
+// otherwise the transport adds a placeholder and strict endpoints reject both. Before
+// fitting, drop only placeholders that a real result for the same call occurrence
+// supersedes, so fitting cannot shorten one into something that looks real and so
+// results keep their recorded priority. Calls the transport quotes keep recorded order.
+function dropSupersededPlaceholders(
+  history: readonly HistoryEntry[],
+  isNative: NativeToolReplay,
+): readonly HistoryEntry[] {
+  const messages = history.map(({ message }) => message);
+  const frames = nativeResultFrames(messages, isNative);
+  const selected = new Set(
+    frames.flatMap(({ frame }) => frame.occurrences.flatMap((item) => item.result?.index ?? [])),
+  );
+  const settled = new Set(frames.flatMap(({ results }) => results.map(({ id }) => id)));
+  const kept = history.filter(({ message }, index) => {
+    if (selected.has(index) || !isPlaceholderResult(message)) {
+      return true;
+    }
+    const fact = collectToolPairingMessageFact(message);
+    if (fact?.role !== "toolResult") {
+      return true;
+    }
+    const frame = fact.id
+      ? undefined
+      : frames.find(
+          ({ frame: candidate }) => candidate.startIndex < index && index < candidate.endIndex,
+        )?.frame;
+    const id = resolveLegacyToolResultId(fact.id, fact.name, frame?.occurrences ?? []);
+    return !id || !settled.has(id);
+  });
+  return kept.length === history.length ? history : kept;
+}
+
+// After fitting, move each natively replayed call's result next to that call occurrence,
+// after any results already beside it, in recorded order.
+function pairNativeToolResults(
+  messages: AgentMessage[],
+  isNative: NativeToolReplay,
+): AgentMessage[] {
+  let paired = messages;
+  const moved = new Set<number>();
+  const placed = new Map<number, number[]>();
+  for (const { frame, results } of nativeResultFrames(messages, isNative)) {
+    let adjacent = frame.startIndex + 1;
+    while (messages[adjacent]?.role === "toolResult") {
+      adjacent += 1;
+    }
+    for (const { index, id } of results) {
+      const result = paired[index];
+      if (result?.role === "toolResult" && result.toolCallId !== id) {
+        if (paired === messages) {
+          paired = [...messages];
+        }
+        paired[index] = { ...result, toolCallId: id };
+      }
+      if (index >= adjacent) {
+        moved.add(index);
+        placed.set(adjacent - 1, [...(placed.get(adjacent - 1) ?? []), index]);
+      }
+    }
+  }
+  if (!moved.size) {
+    return paired;
+  }
+  return paired.flatMap((message, index) => {
+    const results = (placed.get(index) ?? [])
+      .toSorted((a, b) => a - b)
+      .map((result) => paired[result]!);
+    if (!moved.has(index)) {
+      results.unshift(message);
+    }
+    return results;
+  });
+}
+
+function nativeToolNames(
+  model: Pick<Model, "api" | "compat">,
+  tools: readonly Tool[] | undefined,
+  deferred: ReadonlySet<string> | undefined,
+): NativeToolReplay | undefined {
+  if (!canReplayCompletionsTools(model)) {
+    return undefined;
+  }
+  const projection = tools?.length ? projectOpenAITools(tools) : undefined;
+  const declared = projection?.inputToolCount
+    ? new Set([...projection.tools.map((tool) => tool.name), ...(deferred ?? [])])
+    : undefined;
+  return (name, assistant) =>
+    (!declared || declared.has(name)) &&
+    resolveFailedAssistantReplay(assistant, { pairingAware: false }) === "keep";
+}
+
 export function createColdCheckpointRequest(params: {
   pathEntries: readonly SessionEntry[];
   model: Model;
@@ -530,10 +698,7 @@ export function createColdCheckpointRequest(params: {
   systemPrompt: string;
   tools?: Tool[];
   options: SimpleStreamOptions;
-  /**
-   * Request-pressure tokens (`estimateMessageTokenPressure`, before the safety margin) the
-   * history and instruction may take beside the system prompt and tools.
-   */
+  getDeferredToolNames?: () => ReadonlySet<string> | undefined;
   promptTokens: number;
   onResponse?: (response: AssistantMessage) => void;
 }): CheckpointRequest {
@@ -545,24 +710,35 @@ export function createColdCheckpointRequest(params: {
         : [];
     },
   );
+  let retryHistoryLimit = Number.POSITIVE_INFINITY;
   return async (instruction, signal, onProgress) => {
     const request: AgentMessage = {
       role: "user",
       content: [{ type: "text", text: instruction }],
       timestamp: Date.now(),
     };
-    const { messages, dropped } = fitColdHistory(
-      history,
-      params.promptTokens - estimateMessageTokenPressure(request),
+    const deferred =
+      // SAFETY: Provider options may carry the optional pinned catalog symbol; otherwise use the checkpoint callback.
+      (params.options as ProviderStreamOptions)[PROVIDER_DEFERRED_TOOL_NAMES] ??
+      params.getDeferredToolNames?.();
+    const isNative = nativeToolNames(params.model, params.tools, deferred);
+    const paired = isNative ? dropSupersededPlaceholders(history, isNative) : history;
+    const { messages: fitted, dropped } = fitColdHistory(
+      paired,
+      Math.min(retryHistoryLimit, params.promptTokens - estimateMessageTokenPressure(request)),
     );
-    // A checkpoint written from no history would replace the conversation with nothing.
-    if (messages.length === 0 && history.length > 0) {
+    const messages = isNative ? pairNativeToolResults(fitted, isNative) : fitted;
+    if (messages.length === 0 && paired.length > 0) {
       throw new Error(
         "the system prompt, tools and checkpoint instruction leave no room for history in the context window",
       );
     }
-    // The summary is never executed; transports that read tool_choice forbid calls.
-    const options = { ...params.options, signal, toolChoice: "none" as const };
+    const options = {
+      ...params.options,
+      signal,
+      toolChoice: "none" as const,
+      ...(deferred ? { [PROVIDER_DEFERRED_TOOL_NAMES]: deferred } : {}),
+    };
     const response = await consumeAgentCoreStream(
       params.streamFn(
         params.model,
@@ -577,16 +753,45 @@ export function createColdCheckpointRequest(params: {
       onProgress,
     );
     params.onResponse?.(response);
+    if (
+      response.stopReason === "error" &&
+      !isProviderRefusalAssistantError(response) &&
+      !isRateLimitErrorMessage(response.errorMessage ?? "") &&
+      (isContextOverflow(response) ||
+        isContextOverflowErrorFromTables(response.errorMessage) ||
+        matchesContextOverflowMessage(response.errorMessage ?? "", "request-body-too-large")) &&
+      extractObservedOverflowTokenCount(response.errorMessage) === undefined
+    ) {
+      const sentHistory = messages.reduce(
+        (sum, message) => sum + estimateMessageTokenPressure(message),
+        0,
+      );
+      retryHistoryLimit = Math.floor(sentHistory / SAFETY_MARGIN);
+    }
     return dropped ? { ...response, historyDropped: true } : response;
   };
 }
 
-/** Thrown when neither variant produced a usable checkpoint; nothing was committed. */
+type CheckpointRequestFailure = { message: string; responseApi?: string };
+
 export class CheckpointSummaryError extends Error {
   override name = "CheckpointSummaryError";
+
+  constructor(
+    message: string,
+    readonly requestFailures: readonly CheckpointRequestFailure[] = [],
+  ) {
+    super(message);
+  }
+
+  get hasRequestFailure() {
+    return this.requestFailures.length > 0;
+  }
 }
 
-type Attempt = { text: string; historyDropped: boolean } | { failure: string };
+type Attempt =
+  | { text: string; historyDropped: boolean }
+  | { failure: string; requestFailure?: CheckpointRequestFailure };
 
 async function ask(
   request: CheckpointRequest,
@@ -598,12 +803,18 @@ async function ask(
     reply = await request(instruction, signal);
   } catch (error) {
     signal.throwIfAborted();
-    return { failure: formatErrorMessage(error) };
+    const failure = formatErrorMessage(error);
+    return { failure, requestFailure: { message: failure } };
   }
   signal.throwIfAborted();
   if (reply.stopReason !== "stop") {
+    const failure = `the reply ended with ${reply.stopReason}${reply.errorMessage ? `: ${reply.errorMessage}` : ""}`;
     return {
-      failure: `the reply ended with ${reply.stopReason}${reply.errorMessage ? `: ${reply.errorMessage}` : ""}`,
+      failure,
+      requestFailure:
+        reply.stopReason === "error" || reply.stopReason === "aborted"
+          ? { message: reply.errorMessage ?? failure, responseApi: reply.api }
+          : undefined,
     };
   }
   const text = readCheckpointReplyText(reply);
@@ -612,7 +823,6 @@ async function ask(
     : { failure: "the reply was empty" };
 }
 
-/** The reply's visible text, or undefined when it has none. */
 export function readCheckpointReplyText(reply: CheckpointReply): string | undefined {
   const text = reply.content
     .flatMap((block) => (block.type === "text" ? [block.text] : []))
@@ -621,15 +831,6 @@ export function readCheckpointReplyText(reply: CheckpointReply): string | undefi
   return text || undefined;
 }
 
-/**
- * Produces one checkpoint compaction without writing. Every compaction gets two attempts:
- * warm then cold, or cold twice when there is no warm request (an overflow cannot repeat
- * the request that overflowed). Without a cold variant the warm request is the only attempt
- * (an idle summary where a cold request would cost what it saves). A structural failure
- * regenerates once with the problem stated; an empty, refused or truncated reply, or a second
- * incomplete one, moves to the next attempt. A complete second reply that still fails
- * validation commits with `qualityDegraded`.
- */
 export async function runCheckpointCompaction(params: {
   preparation: CompactionPreparation;
   source: CheckpointSource;
@@ -638,15 +839,14 @@ export async function runCheckpointCompaction(params: {
   warm?: CheckpointRequest;
   cold?: CheckpointRequest;
   signal: AbortSignal;
+  recordUsage?: (usage: UsageLike) => void;
 }): Promise<CompactionResult> {
   const { preparation, source, signal } = params;
+  signal.throwIfAborted();
   const previous =
     source.previousSummary === undefined
       ? undefined
       : readPreviousCheckpoint(source.previousSummary);
-  // Region refs are branch positions; a bounded view restarts them, so shift them past the
-  // previous entry's refs instead of letting a reused number take over an old citation. A
-  // citation whose quote did not fit keeps its number reserved and stays citable.
   const previousCited = [...(previous?.checkpoint ?? "").matchAll(REF_PATTERN)].map((match) =>
     Number(match[1]),
   );
@@ -668,19 +868,28 @@ export async function runCheckpointCompaction(params: {
     messages.set(message.ref, message);
   }
   const refs = new Set([...messages.keys(), ...previousCited]);
-  const historyTools =
-    params.toolNames.has("sessions_search") && params.toolNames.has("sessions_history");
-  // A smaller prepared room lowers the requested budget so a valid reply always fits.
-  const budgetTokens =
+  const historyTools = hasCheckpointRecoveryTools(params.toolNames);
+  const { readFiles, modifiedFiles } = computeFileLists(preparation.fileOps);
+  const formattedFiles = formatFileOperations(readFiles, modifiedFiles);
+  const fileSection = formattedFiles ? FILE_OPERATIONS_HEADING + formattedFiles : "";
+  const fileSectionTokens = fileSection ? estimateTokens("\n\n" + fileSection) : 0;
+  const contentRoom =
     preparation.summaryTokenBudget === undefined
+      ? undefined
+      : preparation.summaryTokenBudget - renderOverheadTokens(historyTools);
+  const includeFiles = contentRoom === undefined || fileSectionTokens <= contentRoom / 4;
+  const summaryContentBudget =
+    contentRoom === undefined ? undefined : contentRoom - (includeFiles ? fileSectionTokens : 0);
+  const budgetTokens =
+    summaryContentBudget === undefined
       ? CHECKPOINT_BUDGET_TOKENS
-      : Math.min(
-          CHECKPOINT_BUDGET_TOKENS,
-          Math.floor(
-            (preparation.summaryTokenBudget - renderOverheadTokens(historyTools)) /
-              CHECKPOINT_TOLERANCE,
-          ),
-        );
+      : Math.min(CHECKPOINT_BUDGET_TOKENS, Math.floor(summaryContentBudget / CHECKPOINT_TOLERANCE));
+  // Even a rewrite must include every heading. Both request paths use the same reply limit.
+  if (checkpointReplyLimit(budgetTokens) < estimateTokens(CHECKPOINT_HEADINGS)) {
+    throw new CheckpointSummaryError(
+      "The checkpoint headings cannot fit in the remaining context. Shorten the request or select a larger context window.",
+    );
+  }
   const index = [...messages.values()].toSorted((left, right) => left.ref - right.ref);
   const instruction = buildCheckpointInstruction({
     index,
@@ -690,14 +899,14 @@ export async function runCheckpointCompaction(params: {
     budgetTokens,
   });
   const finish = (checkpoint: string, qualityDegraded: boolean): CompactionResult => {
-    const { readFiles, modifiedFiles } = computeFileLists(preparation.fileOps);
     return {
       summary: renderCheckpointSummary({
         checkpoint,
         messages,
         index,
         historyTools,
-        summaryTokenBudget: preparation.summaryTokenBudget,
+        fileOperations: includeFiles ? fileSection : "",
+        summaryContentBudget,
       }),
       firstKeptEntryId: preparation.firstKeptEntryId,
       tokensBefore: preparation.tokensBefore,
@@ -708,10 +917,14 @@ export async function runCheckpointCompaction(params: {
           ? { latestUnresolvedUserRequest: preparation.latestUnresolvedUserRequest }
           : {}),
         ...(qualityDegraded || source.historyDropped ? { qualityDegraded: true } : {}),
+        ...(source.historyDropped ? { historyDropped: true } : {}),
       },
     };
   };
   const failures: string[] = [];
+  // Warm and cold requests can use different APIs. Keep each error paired
+  // with its own route, without retaining the full provider response.
+  const requestFailures: CheckpointRequestFailure[] = [];
   const attempts = params.warm
     ? ([
         ["warm", params.warm],
@@ -721,12 +934,23 @@ export async function runCheckpointCompaction(params: {
         ["cold", params.cold],
         ["second cold", params.cold],
       ] as const);
-  for (const [variant, request] of attempts) {
-    if (!request) {
+  for (const [variant, summarize] of attempts) {
+    if (!summarize) {
       continue;
     }
+    const request: CheckpointRequest = async (...args) => {
+      const reply = await summarize(...args);
+      const { usage } = reply;
+      if (usage && (hasNonzeroUsage(normalizeUsage(usage)) || hasRecordedUsageCost(usage.cost))) {
+        params.recordUsage?.(usage);
+      }
+      return reply;
+    };
     let attempt = await ask(request, instruction, signal);
     if ("failure" in attempt) {
+      if (attempt.requestFailure) {
+        requestFailures.push(attempt.requestFailure);
+      }
       failures.push(`${variant} summary: ${attempt.failure}`);
       continue;
     }
@@ -740,6 +964,9 @@ export async function runCheckpointCompaction(params: {
       signal,
     );
     if ("failure" in attempt) {
+      if (attempt.requestFailure) {
+        requestFailures.push(attempt.requestFailure);
+      }
       failures.push(`${variant} summary retry: ${attempt.failure}`);
       continue;
     }
@@ -751,5 +978,6 @@ export async function runCheckpointCompaction(params: {
   }
   throw new CheckpointSummaryError(
     `Compaction could not produce a summary, so nothing was compacted (${failures.join("; ")}).`,
+    requestFailures,
   );
 }

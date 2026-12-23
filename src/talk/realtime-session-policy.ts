@@ -26,7 +26,6 @@ export type RealtimeVoiceSessionPolicy = {
   autoRespondToAudio: boolean;
 };
 
-/** Resolve generic consult, activation-name, and auto-response session policy. */
 export function resolveRealtimeVoiceSessionPolicy(params: {
   isAgentProxy: boolean;
   capabilities?: InternalRealtimeVoiceProviderCapabilities;

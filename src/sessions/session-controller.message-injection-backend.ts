@@ -5,7 +5,7 @@ import {
   createLegacyToolAuthorityQueuePreflight,
 } from "../agents/harness/tool-authority-preparation.js";
 import { createMessageInjectionAuthority } from "../auto-reply/reply/message-injection-authority.js";
-import { hasPromptImageInput } from "../media/prompt-image-input.js";
+import { promptAnswerMediaKind, promptInputMedia } from "../media/prompt-image-input.js";
 import {
   replyMessageInjectionTargetOwner,
   type ReplyMessageInjectionTarget,
@@ -57,9 +57,6 @@ function resolveReplyBackendMessageInjection(
     cancelPendingUserInput: backend.cancelPendingUserInput?.bind(backend),
     prepareQueueMessage: legacy?.prepareQueueMessage,
     isAvailable: () => {
-      // Legacy handles already expose the only capability that matters here:
-      // queueMessage. Let the runtime accept or reject instead of guessing from
-      // unrelated token-stream state.
       return injection ? injection.isAvailable() : !backend.isStopped?.();
     },
     queueMessage: (text, options) => {
@@ -73,9 +70,9 @@ function resolveReplyBackendMessageInjection(
   };
 }
 
-/** The source and concrete execution owner compose their authority at the same V2 sink. */
 export function resolveReplyBackendMessageInjectionRejection(params: {
   sessionId: string;
+  directTurn?: boolean;
   backend: ReplyBackendHandle | undefined;
   canInject: () => boolean;
   toolAuthorityFingerprint?: string;
@@ -138,8 +135,6 @@ export function resolveReplyBackendMessageInjectionRejection(params: {
     params.personalToolParticipant.operatorAuthority.profileId !==
       params.personalToolParticipants?.resolve(undefined, { allowTurnOwner: () => true })?.profileId
   ) {
-    // Question answers through injection also record participants. Leave another
-    // profile's input with followup custody before any question-only bypass.
     return { reason: "tool_authority_mismatch", backend };
   }
   const mismatch = resolveReplyBackendQueueMessageMismatch(backend, params.options, params);
@@ -152,8 +147,6 @@ export function resolveReplyBackendMessageInjectionRejection(params: {
   const pendingInputAuthorityProven =
     activeFingerprint !== undefined &&
     normalizeOptionalString(params.options?.pendingInputAuthorityFingerprint) === activeFingerprint;
-  // Hidden coordination can settle its own question, but cannot own the visible
-  // answer to a new human turn through ordinary steering.
   const hiddenPendingInputAuthorized =
     mismatch === "input_visibility_mismatch" &&
     params.options?.isInboundUserMessage === true &&
@@ -164,7 +157,7 @@ export function resolveReplyBackendMessageInjectionRejection(params: {
     ((mismatch === "tool_authority_mismatch" && pendingInputAuthorityProven) ||
       hiddenPendingInputAuthorized) &&
     params.allowPendingUserInputAnswer !== false &&
-    !hasPromptImageInput(params.options) &&
+    !promptAnswerMediaKind(params.options) &&
     injection.claimPendingUserInputAnswer
   ) {
     return {
@@ -186,7 +179,10 @@ export function resolveReplyBackendMessageInjectionRejection(params: {
         reason: mismatch,
         backend,
         cancelPendingUserInput:
-          mismatch !== "input_visibility_mismatch" || hiddenPendingInputAuthorized
+          (mismatch !== "input_visibility_mismatch" || hiddenPendingInputAuthorized) &&
+          (mismatch !== "tool_authority_mismatch" ||
+            pendingInputAuthorityProven ||
+            !promptInputMedia(params.options).audio)
             ? injection.cancelPendingUserInput
             : undefined,
       }
@@ -197,7 +193,6 @@ export function resolveReplyBackendMessageInjectionRejection(params: {
       };
 }
 
-/** Advisory only; injection still prepares and checks the captured owner at its effect. */
 export function canInjectReplyMessageTarget(
   target: ReplyMessageInjectionTarget,
   options?: ReplyMessageInjectionOptions,

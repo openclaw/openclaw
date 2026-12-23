@@ -123,8 +123,6 @@ function requireRecoveryJob(jobs, run, name) {
   return job;
 }
 
-// This publisher’s historical Actions archives can contain only whole-job logs.
-// These hashes bind exact canonical shell bodies, not arbitrary stdout patterns.
 const HISTORICAL_PUBLISH_TOOLING = new Set([
   "01403169248346f2a6d6dd02955fc956fa9e1fe9",
   "458f9980c2bfdcc4f15279d20db400815406f2e8",
@@ -214,8 +212,6 @@ function historicalPublishStepLog(logs, job, step) {
   return group.bytes;
 }
 
-// The exact attempt archive owns step names/numbers. Only the first runner
-// input group of that successful step is evidence; its stdout is not.
 function readRecoveryStepInputs(log, job, stepName) {
   const step = one(
     job.steps.filter((entry) => entry.name === stepName),
@@ -630,8 +626,6 @@ export async function verifyStablePublishRecovery({ evidence, manifest, sourceSh
     "Publish Docker images / Publish prepared Docker images",
   );
   const dockerLogs = attemptLogs(docker);
-  // The successful promotion consumed exactly the OCI tuple qualified by this
-  // FRV; no whole-job resolver output is needed to reconstruct its inputs.
   const prepared = manifest.publicationArtifacts?.docker;
   requireValue(
     prepared && DIGEST.test(prepared.preparedManifestSha256),
@@ -684,7 +678,6 @@ export async function verifyStablePublishRecovery({ evidence, manifest, sourceSh
       directory,
     );
     const dockerImages = verifyRecoveryDockerIndexes(dockerArtifact.value);
-    // Reruns cannot silently replace the publication attempts just verified.
     for (const run of [npm, docker]) {
       const current = api(`actions/runs/${run.id}`);
       validateRecoveryRun(current, {

@@ -1,12 +1,17 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Static } from "typebox";
-import { attachInternalToolResultAcknowledgement } from "../../packages/agent-core/src/internal-hooks.js";
+import {
+  acknowledgeInternalToolResult,
+  attachInternalToolResultAcknowledgement,
+} from "../../packages/agent-core/src/internal-hooks.js";
 import { getAgentToolExecutionContext } from "../../packages/agent-core/src/tool-execution-context.js";
 import { ToolInterruptedByUser } from "../../packages/agent-core/src/tool-interruption.js";
 import { createAbortError as createNamedAbortError } from "../infra/abort-signal.js";
 import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
 import { getDiagnosticSessionState } from "../logging/diagnostic-session-state.js";
 import type { ManagedRunStdin } from "../process/supervisor/types.js";
+import type { SessionControllerWatchdogAttempt } from "../sessions/session-controller.watchdog.types.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { cancelBackgroundExecSession, isConfirmedRequestedStop } from "./bash-process-control.js";
 import { missingProcessMessage } from "./bash-process-id.js";
 import {
@@ -17,8 +22,11 @@ import {
   getFinishedSession,
   getSession,
   listFinishedSessions,
+  listRunJobs,
+  releaseRunJob,
   listRunningSessions,
   prepareSessionPoll,
+  waitForExecSession,
   waitForSessionPoll,
 } from "./bash-process-registry.js";
 import { createProcessToolScope } from "./bash-process-scope.js";
@@ -31,6 +39,7 @@ import {
   hasExitWake,
   renderExecExitLabel,
 } from "./bash-tools.exec-output.js";
+import { PROCESS_ACTION_GUIDANCE, PROCESS_TOOL_ACTIONS } from "./bash-tools.process-actions.js";
 import { ProcessToolOutputSchema } from "./bash-tools.process-schema.js";
 import {
   isProcessObservationAction,
@@ -40,22 +49,21 @@ import {
 import {
   clampWithDefault,
   deriveSessionName,
+  formatProcessListLabel,
   readEnvInt,
   sliceLogLines,
-  truncateMiddle,
 } from "./bash-tools.shared.js";
 import { recordCommandPoll, resetCommandPollCount } from "./command-poll-backoff.js";
 import { encodeKeySequence, encodePaste, hasCursorModeSensitiveKeys } from "./pty-keys.js";
 import type { AgentToolResult } from "./runtime/index.js";
 import { markShellPollResult } from "./shell-call-receipt.js";
 import { PROCESS_TOOL_DISPLAY_SUMMARY } from "./tool-description-presets.js";
+import { waitForInFlightExecWorkIdle } from "./tool-search-scheduling.js";
 import { ToolInputError, type AgentToolWithMeta } from "./tools/common.js";
 import { failText, textResult } from "./tools/tool-results.js";
 
 export type ProcessToolDefaults = {
-  /** Observe existing processes without inheriting their launch authority. */
   readOnly?: boolean;
-  /** Session invites do not grant visibility into ancestor sessions. */
   includeAncestors?: boolean;
   hasCronTool?: boolean;
   inputWaitIdleMs?: number;
@@ -63,7 +71,6 @@ export type ProcessToolDefaults = {
   sessionKey?: string;
   agentId?: string;
   sessionStore?: string;
-  /** A sandboxed caller can reach ancestor processes only in this runtime. */
   sandboxContainerName?: string;
 };
 
@@ -71,11 +78,6 @@ const DEFAULT_LOG_TAIL_LINES = 200;
 const DEFAULT_INPUT_WAIT_IDLE_MS = 15_000;
 const MIN_INPUT_WAIT_IDLE_MS = 1_000;
 const MAX_INPUT_WAIT_IDLE_MS = 10 * 60 * 1000;
-const PROCESS_TOOL_ACTIONS = (
-  processSchema.properties.action as typeof processSchema.properties.action & {
-    enum: readonly string[];
-  }
-).enum;
 type ProcessToolAction = (typeof PROCESS_TOOL_ACTIONS)[number];
 const pollScopeByAssistantMessage = new WeakMap<object, object>();
 
@@ -88,7 +90,6 @@ function currentPollScope(): object | undefined {
   if (existing) {
     return existing;
   }
-  // Retained sessions must not keep a full assistant message alive after a dropped result.
   const scope = {};
   pollScopeByAssistantMessage.set(assistantMessage, scope);
   return scope;
@@ -157,7 +158,6 @@ function recordPollRetrySuggestion(
     const sessionState = getDiagnosticSessionState({ sessionId });
     return recordCommandPoll(sessionState, sessionId, hasNewOutput);
   } catch {
-    // Optional retry hints must not prevent observing the process result.
     return undefined;
   }
 }
@@ -166,9 +166,7 @@ function resetPollRetrySuggestion(sessionId: string): void {
   try {
     const sessionState = getDiagnosticSessionState({ sessionId });
     resetCommandPollCount(sessionState, sessionId);
-  } catch {
-    // Ignore diagnostics state failures for process tool behavior.
-  }
+  } catch {}
 }
 
 function finishedSessionDetails(sessionId: string, finished: ProcessSession) {
@@ -218,8 +216,6 @@ export function collectFinishedProcess(
   const delivery = prepareSessionPoll(finished, pollScope);
   const { output: unreadOutput, outputDropped } = delivery;
   const output = unreadOutput.trim();
-  // Omitted retained output is pageable only while this public id still owns
-  // the exact process; a reused slug must never point the model at successor logs.
   const retainedOutputNote = outputDropped
     ? getFinishedSession(finished.id) === finished
       ? "[earlier output is omitted from this poll; use action=log with offset and limit to inspect retained output]\n\n"
@@ -242,18 +238,79 @@ export function collectFinishedProcess(
   };
 }
 
+export async function awaitRunJob(
+  scopeKey: string,
+  params: {
+    signal?: AbortSignal;
+    watchdogAttempt?: SessionControllerWatchdogAttempt;
+    reader?: Pick<ProcessToolDefaults, "agentId" | "sessionKey">;
+  } = {},
+) {
+  const { signal } = params;
+  const exited = () =>
+    listRunJobs(scopeKey).filter((session) => session.exited && !session.finalizing);
+  if (!signal?.aborted) {
+    const wait = params.watchdogAttempt?.beginWait({
+      kind: "runtime_owned",
+      isCurrent: () => signal?.aborted !== true,
+    });
+    const aborted = createDeferredCore();
+    const onAbort = () => aborted.resolve();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      await Promise.race([aborted.promise, waitForInFlightExecWorkIdle()]);
+      const running = listRunJobs(scopeKey).filter(
+        (session) => !session.exited || session.finalizing,
+      );
+      if (exited().length === 0 && running.length > 0 && !signal?.aborted) {
+        for (const session of running) {
+          if (!session.exited && isWritableStdin(session.stdin)) {
+            session.stdin.end();
+          }
+        }
+        await Promise.race([aborted.promise, ...running.map(waitForExecSession)]);
+      }
+    } finally {
+      signal?.removeEventListener("abort", onAbort);
+      wait?.close();
+    }
+  }
+  const [session] = signal?.aborted ? [] : exited();
+  if (!session) {
+    return undefined;
+  }
+  const result = finishedProcessResult(session, params.reader, {});
+  return {
+    id: session.id,
+    status: finishedSessionText(session),
+    result,
+    acknowledge: () => {
+      acknowledgeInternalToolResult(result);
+      releaseRunJob(session);
+    },
+  };
+}
+
+function finishedProcessResult(
+  finished: ProcessSession,
+  reader: Pick<ProcessToolDefaults, "agentId" | "sessionKey"> | undefined,
+  pollScope: object | undefined,
+): AgentToolResult<unknown> {
+  const { text, details, acknowledge } = collectFinishedProcess(finished, reader, pollScope);
+  return attachInternalToolResultAcknowledgement(
+    textResult(text, { ...details, output: text, aggregated: finished.aggregated }),
+    acknowledge,
+  );
+}
+
 function finishedPollResult(
   finished: ProcessSession,
   pollScope: object | undefined,
   pollCallId: string,
   reader: ProcessToolDefaults | undefined,
 ): AgentToolResult<unknown> {
-  const { text, details, acknowledge } = collectFinishedProcess(finished, reader, pollScope);
   return markShellPollResult(
-    attachInternalToolResultAcknowledgement(
-      textResult(text, { ...details, output: text, aggregated: finished.aggregated }),
-      acknowledge,
-    ),
+    finishedProcessResult(finished, reader, pollScope),
     finished,
     pollCallId,
   );
@@ -266,7 +323,6 @@ function createAbortError(reason: unknown): Error {
   return createNamedAbortError(typeof reason === "string" ? reason : "Aborted");
 }
 
-// Unknown keys otherwise pass through the schema and silently turn a waiting poll into a no-wait poll.
 function assertSupportedProcessParams(args: unknown): void {
   if (isRecord(args) && Object.hasOwn(args, "timeoutMs")) {
     throw new ToolInputError('process parameter "timeoutMs" is unsupported; use "timeout" instead');
@@ -318,7 +374,7 @@ export function createProcessTool(
       const action = (args as { action?: unknown }).action;
       if (!PROCESS_TOOL_ACTIONS.includes(action as ProcessToolAction)) {
         return failText(
-          `Invalid process action. Expected one of: ${PROCESS_TOOL_ACTIONS.join(", ")}`,
+          `Invalid process action. Expected one of: ${PROCESS_TOOL_ACTIONS.join(", ")}. ${PROCESS_ACTION_GUIDANCE}`,
         );
       }
       if (defaults?.readOnly && !isProcessObservationAction(args)) {
@@ -366,7 +422,7 @@ export function createProcessTool(
             ),
           );
         const lines = sessions.map((s) => {
-          const label = s.name ? truncateMiddle(s.name, 80) : truncateMiddle(s.command, 120);
+          const label = formatProcessListLabel(s.command);
           const timeoutReason =
             "exitReason" in s &&
             (s.exitReason === "overall-timeout" || s.exitReason === "no-output-timeout")
@@ -465,7 +521,7 @@ export function createProcessTool(
             if (signal?.reason instanceof ToolInterruptedByUser) {
               return runningSessionResult(
                 scopedSession,
-                `Poll ended early for a new message. Background process ${sessionId} keeps running; use process poll to check it or process kill to stop it.`,
+                `Poll ended early for a new message. Background process ${sessionId} keeps running; poll this session again to check it, or kill it to stop it.`,
               );
             }
             if (signal?.aborted) {
@@ -473,8 +529,6 @@ export function createProcessTool(
             }
           }
           if (scopedSession.exited) {
-            // Retention admission survives clear/eviction on this exact object.
-            // A process removed before exit was never retained; never read a successor.
             if (scopedSession.endedAt !== undefined && isInScope(scopedSession)) {
               return finishedPollResult(scopedSession, pollScope, toolCallId, defaults);
             }
@@ -560,7 +614,6 @@ export function createProcessTool(
                   waitingForInput: runtime.waitingForInput,
                 }
               : finishedSessionDetails(sessionId, record)),
-            // Code Mode reads details, so preserve the requested page and its recovery hints.
             output,
             total: totalLines,
             totalLines,
@@ -611,7 +664,6 @@ export function createProcessTool(
               scopedSession.totalOutputChars === 0 &&
               hasCursorModeSensitiveKeys(request)
             ) {
-              // A starting TUI may still request application mode before its first output.
               return failText(
                 `Session ${sessionId} cursor key mode is not known yet. Poll or log until startup output appears, then retry send-keys.`,
               );
@@ -633,10 +685,11 @@ export function createProcessTool(
               (warnings.length ? `\nWarnings:\n- ${warnings.join("\n- ")}` : "");
             return runningSessionResult(scopedSession, text);
           }
-          let payload = inputAction === "submit" ? "\r" : (params.data ?? "");
-          if (inputAction === "paste") {
+          let payload = params.data ?? "";
+          if (inputAction === "submit") {
+            payload = stdin.terminalName === undefined ? "\n" : "\r";
+          } else if (inputAction === "paste") {
             const text = params.text ?? "";
-            // A terminal can interpret control characters as keystrokes; pipes carry data.
             const bracketed =
               params.bracketed ??
               (scopedSession.bracketedPasteEnabled !== undefined &&
@@ -656,7 +709,7 @@ export function createProcessTool(
             inputAction === "paste"
               ? `Pasted ${params.text?.length ?? 0} chars to session ${sessionId}.`
               : inputAction === "submit"
-                ? `Submitted session ${sessionId} (sent CR).`
+                ? `Submitted session ${sessionId} (sent ${payload === "\r" ? "CR" : "LF"}).`
                 : `Wrote ${Buffer.byteLength(params.data ?? "", "utf8")} bytes to session ${sessionId}${
                     params.eof ? " (stdin closed)" : ""
                   }.`;
@@ -664,8 +717,7 @@ export function createProcessTool(
         }
 
         case "kill":
-        case "clear":
-        case "remove": {
+        case "clear": {
           assertCurrent();
           if (scopedSession) {
             const controlError = sessionControlError(scopedSession);
@@ -674,33 +726,25 @@ export function createProcessTool(
             }
             if (params.action === "clear") {
               return failText(
-                `Session ${sessionId} is still running and cannot be cleared. Wait for it to finish, or use kill or remove to stop it.`,
+                `Session ${sessionId} is still running and cannot be cleared. Wait for it to finish, or use kill to stop it.`,
               );
             }
-            const removing = params.action === "remove";
             if (!cancelBackgroundExecSession(scopedSession.id)) {
               return failText(
-                `Unable to ${removing ? "remove" : "terminate"} session ${sessionId}: no active supervisor cancellation handle. Use process poll to check whether it is already exiting.`,
+                `Unable to terminate session ${sessionId}: no active supervisor cancellation handle. Poll this session to check whether it is already exiting.`,
               );
             }
             assertSelectedCurrent(scopedSession);
-            if (removing) {
-              // Hide the record now; the supervisor still owns process settlement.
-              scopedSession.backgrounded = false;
-              deleteSession(sessionId);
-            }
             resetPollRetrySuggestion(sessionId);
             return textResult(
-              removing
-                ? `Removed session ${sessionId} from the process list. Termination was requested but is not yet confirmed.`
-                : `Termination requested for session ${sessionId}. Use process poll to confirm exit and cleanup before reporting it stopped.`,
+              `Termination requested for session ${sessionId}. Poll this session to confirm exit and cleanup before reporting it stopped.`,
               {
                 status: "completed",
                 sessionId,
                 name: deriveSessionName(scopedSession.command),
                 cancellationRequested: true,
                 terminationConfirmed: false,
-                ...(!removing ? { followUp: { action: "poll", sessionId } } : {}),
+                followUp: { action: "poll", sessionId },
               },
             );
           }
@@ -720,10 +764,7 @@ export function createProcessTool(
             resetPollRetrySuggestion(sessionId);
             assertSelectedCurrent(scopedFinished);
             deleteSession(sessionId);
-            return textResult(
-              `${params.action === "clear" ? "Cleared" : "Removed"} session ${sessionId}.`,
-              { status: "completed" },
-            );
+            return textResult(`Cleared session ${sessionId}.`, { status: "completed" });
           }
           return failText(missingProcessMessage(sessionId));
         }

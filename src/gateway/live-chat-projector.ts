@@ -13,6 +13,7 @@ import {
   type TextFilter,
   type TextProjection,
 } from "../shared/text/text-projection.js";
+import { cleanDeferredFinalText } from "../tts/captioned-final.js";
 import {
   inlineDirectiveDisplayTextFilter,
   stripInlineDirectiveTagsForDisplay,
@@ -22,7 +23,6 @@ import { stripAssistantMediaDirectivesForDisplay } from "./chat-display-projecti
 
 export const MAX_LIVE_CHAT_BUFFER_CHARS = 500_000;
 
-/** Cap live display text without letting later snapshots resurrect the retired prefix. */
 export function capLiveAssistantText(snapshot: AssistantTextSnapshot): string {
   const { text, scope } = snapshot;
   if (text.length <= MAX_LIVE_CHAT_BUFFER_CHARS) {
@@ -32,8 +32,6 @@ export function capLiveAssistantText(snapshot: AssistantTextSnapshot): string {
   if (scope) {
     const retired = text.length - capped.length;
     const retiredAfterPrefix = Math.max(0, retired - scope.prefix.length);
-    // Retire padding with its prefix, including a cap that cuts through the
-    // separator. Later deltas must not recreate or consume those newlines.
     scope.boundaryNewlines =
       retiredAfterPrefix > scope.separatorLength
         ? 0
@@ -44,7 +42,10 @@ export function capLiveAssistantText(snapshot: AssistantTextSnapshot): string {
   return capped;
 }
 
-/** Removes runtime-only context/directive tags from the merged live assistant buffer. */
+function stripLiveSpeech(text: string): string {
+  return text.includes("[[") ? cleanDeferredFinalText(text) : text;
+}
+
 export function normalizeLiveAssistantBufferedText(
   text: string,
   options?: {
@@ -52,7 +53,8 @@ export function normalizeLiveAssistantBufferedText(
     managedMediaUrls?: readonly string[];
   },
 ): string {
-  const normalized = stripInternalRuntimeContext(stripInlineDirectiveTagsForDisplay(text).text);
+  const stripped = stripInternalRuntimeContext(stripInlineDirectiveTagsForDisplay(text).text);
+  const normalized = stripLiveSpeech(stripped);
   return stripAssistantMediaDirectivesForDisplay(
     options?.final ? normalized : stripPendingLiveAssistantTail(normalized),
     options?.managedMediaUrls ?? [],
@@ -66,8 +68,6 @@ function stripPendingLiveAssistantTail(text: string): string {
         extractAudioDirectives: false,
       })
     : undefined;
-  // Hold an ambiguous final line until it is either a client-renderable legacy
-  // reference or a relative pipeline directive that the display projection removes.
   return parsedTail?.mediaUrls?.length &&
     parsedTail.mediaUrls.every((url) => !isRelativeAssistantMediaReference(url))
     ? text
@@ -96,20 +96,20 @@ const pendingLiveAssistantTailFilter: TextFilter = {
           if (mediaPrefixLength === 0 && /\s/u.test(char)) {
             continue;
           }
+          if (mediaPrefixLength === 0 && "*_`".includes(char)) {
+            continue;
+          }
           possibleMediaLine = char.toUpperCase() === "MEDIA"[mediaPrefixLength];
           if (possibleMediaLine) {
             mediaPrefixLength += 1;
           }
         }
       }
-      // These are negative probes only. The canonical parser still decides whether
-      // a bracket or a MEDIA-prefixed line is an incomplete directive or visible text.
       return openBrackets || previousChar === "[" || (possibleMediaLine && mediaPrefixLength > 0);
     });
   },
 };
 
-/** One run-owned display chain; replacements rebuild every syntax and visibility probe. */
 export function createLiveAssistantTextProjection(options?: {
   managedMediaUrls?: readonly string[];
   final?: boolean;
@@ -125,6 +125,7 @@ export function createLiveAssistantTextProjection(options?: {
       ],
       transform: stripInternalRuntimeContext,
     },
+    { activationTokens: ["tts"], transform: stripLiveSpeech },
     ...(options?.final ? [] : [pendingLiveAssistantTailFilter]),
     ...(managedMediaUrls.length
       ? [
@@ -153,7 +154,6 @@ export function createLiveAssistantTextProjection(options?: {
   };
 }
 
-/** Projects already-prepared text without interpreting reply control tokens. */
 export function projectLiveAssistantBufferedText(rawText: string): {
   text: string;
   suppress: boolean;
@@ -161,7 +161,6 @@ export function projectLiveAssistantBufferedText(rawText: string): {
   return { text: rawText, suppress: !rawText };
 }
 
-/** Returns true when an assistant event phase should not appear in live chat. */
 export function shouldSuppressAssistantEventForLiveChat(data: unknown): boolean {
   return resolveAssistantEventPhase(data) === "commentary";
 }

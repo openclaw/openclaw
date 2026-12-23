@@ -10,37 +10,19 @@ read_when:
 
 ## Config RPC (programmatic updates)
 
-For tooling that writes config over the gateway API, prefer this flow:
+| Method                 | Use it to                                                                                                |
+| ---------------------- | -------------------------------------------------------------------------------------------------------- |
+| `config.schema.lookup` | Read the docs and constraints for one path. Agents should call this before editing a field.              |
+| `config.get`           | Read the current redacted config and its `hash`.                                                         |
+| `config.patch`         | Change part of the config with a JSON merge patch: objects merge, `null` deletes, arrays replace.        |
+| `config.set`           | Replace the entire config. Takes only `raw` and `baseHash`.                                              |
+| `config.apply`         | Replace the entire config, with the options below.                                                       |
+| `update.run`           | Update OpenClaw and restart.                                                                             |
+| `update.status`        | Check the last update and the running version. Needs admin scope, because it can include command output. |
 
-- `config.schema.lookup` to inspect one subtree (shallow schema node + child
-  summaries)
-- `config.get` to fetch the current snapshot plus `hash`
-- `config.patch` for partial updates (JSON merge patch: objects merge, `null`
-  deletes, arrays replace when explicitly confirmed with `replacePaths` if
-  entries would be removed)
-- `config.apply` only when you intend to replace the entire config
-- `update.run` for explicit self-update plus restart and a passive outcome report; a running session resumes through the ordinary graceful-shutdown marker
-- `update.status` to inspect the latest update restart sentinel and verify the running version after a restart
+`config.apply`, `config.patch`, and `update.run` are each limited to 30 requests per 60 seconds per device and IP. See [Rate limiting](/gateway/security/rate-limiting). Restarts are at least 30 seconds apart.
 
-Agents should treat `config.schema.lookup` as the first stop for exact
-field-level docs and constraints. Use [Configuration reference](/gateway/configuration-reference)
-when they need the broader config map, defaults, or links to dedicated
-subsystem references.
-
-The built-in `gateway` tool dispatches config reads directly through the Gateway
-that admitted the agent run, without opening a loopback WebSocket. Standalone
-local agents use the Gateway client with their configured connection. Both paths use the same config handlers and read scopes.
-
-<Note>
-Control-plane writes (`config.apply`, `config.patch`, `update.run`) are
-rate-limited to 30 requests per 60 seconds, per method, per
-`deviceId+clientIp`; see [Rate limiting](/gateway/security/rate-limiting). Restart
-requests coalesce and then enforce a 30-second cooldown between restart cycles.
-`update.status` is read-only but admin-scoped because the restart sentinel can
-include update step summaries and command output tails.
-</Note>
-
-Example partial patch:
+### Patch the config
 
 ```bash
 openclaw gateway call config.get --params '{}'  # capture payload.hash
@@ -50,99 +32,44 @@ openclaw gateway call config.patch --params '{
 }'
 ```
 
-`config.patch` records explicitly supplied values in the config file even when
-they equal the current runtime defaults. Unchanged runtime defaults stay omitted. Its
-successful response includes `changedPaths`, the effective runtime paths changed
-after validation and secret restoration, or `[]` for a no-op. Adding or removing
-an empty section includes its path even when no service needs to reload. These paths contain
-no configuration values; clients can use them to distinguish a channel change
-from an unrelated write even when secret values are redacted.
+| Param            | Methods                                      | Description                                                                                                     |
+| ---------------- | -------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `raw`            | `config.patch`, `config.apply`, `config.set` | The patch or the full config, as JSON5 text.                                                                    |
+| `baseHash`       | `config.patch`, `config.apply`, `config.set` | `hash` from `config.get`. Required once a config file exists. The write is refused if the config changed since. |
+| `sessionKey`     | `config.patch`, `config.apply`               | Session linked to the change.                                                                                   |
+| `note`           | `config.patch`, `config.apply`               | Note recorded with the change.                                                                                  |
+| `restartDelayMs` | `config.patch`, `config.apply`               | Delay before a restart, if one is needed.                                                                       |
+| `replacePaths`   | `config.patch`                               | Array paths that the patch may shrink, replace, or delete.                                                      |
+| `response`       | `config.patch`                               | `"summary"` leaves the full config out of the response.                                                         |
 
-Successful `config.set`, `config.patch`, and `config.apply` responses include
-`billingRouteWarnings` when the write moved a configured model consumer to
-another billing route: a metered API key, a subscription/OAuth or token
-profile, or a CLI runtime's own credentials. Each entry is one line naming the
-consumer path, the model, and the old and new route. The field is absent when
-nothing moved, and older Gateways never send it. It is advisory and never
-blocks the write. Every config write logs the same lines when it commits,
-including writes from other methods such as `agents.update`, whose responses
-do not carry the field. Changes to saved credentials alone are not compared
-by config writes; `models.authSetApiKey` compares the moves that storing its
-key causes and returns those lines in its own `billingRouteWarnings` field.
+### Remove array entries
 
-`config.patch` also accepts `response: "summary"` for callers that only need a
-commit acknowledgment. It omits the full config from the response. A summary
-for a change requiring no runtime reload work also omits the restart sentinel.
-Clients that maintain an editable config draft, including the Control UI, keep
-the default full response so they can adopt the committed revision without
-losing pending edits. Validation, persistence, and runtime application complete
-before acknowledgment in either mode.
+The Gateway rejects a patch that removes array entries unless the exact array path is in `replacePaths`. This stops a truncated `config.get` result from wiping an allowlist or routing table.
 
-Both `config.apply` and `config.patch` accept `raw`, `baseHash`, `sessionKey`,
-`note`, and `restartDelayMs`. `baseHash` is required for both methods once a
-config file already exists (a first write with no existing config skips the check).
+- Use exact keys, such as `agents.entries.main.skills`. Parent paths and `*` do not cover the arrays below them.
+- For arrays inside entries that merge by ID, use `[]`, such as `models.providers.custom.models[].input`.
+- To delete an object, list every array it contains, including empty ones. To delete an array, list only its own path.
+- To remove an agent, set `agents.entries.<agentId>` to `null`. List the arrays inside it too.
 
-For hot-applied changes, these RPCs wait until the active Gateway applies the
-exact write. Channel or plugin reloads may defer for unrelated active work.
-Policy-only writes covered by a plugin's dynamic-read contract, such as Discord
-allowlists and DM/group policies, publish without a channel restart or drain
-wait. Writes that also contain restart-required settings remain one deferred
-transaction. If
-the file watcher takes over the same unapplied write during that wait, the RPC stays pending
-through replay; persistence alone is not an application acknowledgment. If the watcher
-already applied the exact saved source before the managed notification arrives, the
-RPC acknowledges that completed application without resolving secrets or scanning
-skills again. Shutdown,
-supersession by different content, or failed application returns `UNAVAILABLE`
-with recovery guidance. `config.set` acknowledges persistence only. With
-`gateway.reload.mode: "off"`, a write that needs no restart is acknowledged once
-persisted and applies at the next restart; a write that needs a restart schedules one,
-except a `config.patch` from a CLI client (`openclaw config set/patch/unset` routed
-through the Gateway), which keeps the offline write's contract: it persists without
-a restart and the CLI prints `Restart the gateway to apply.` Likewise, when a CLI
-`config.patch` is accepted for a reloader restart (for example re-enabling reload after
-deferred changes), it succeeds with `restartPending: true` instead of `UNAVAILABLE`, and
-the CLI prints `The Gateway is restarting to apply it.`
+Arrays of objects with an `id` merge by ID unless you list their path in `replacePaths`. Entries you leave out stay unchanged.
 
-When a committed write cannot finish runtime application, the error's
-`details.persistedConfig` contains the redacted committed `config` and its public
-`hash` when available. This receipt confirms persistence, not application. Clients
-can preserve unrelated draft edits and use that revision for subsequent writes;
-the usual `baseHash` check still rejects intervening changes. Retrying an unchanged
-patch may return a no-op, which does not reapply the saved config. Follow the error's
-`config.apply` or restart guidance to recover application. Publication failures
-with a rollback outcome do not include this receipt.
+### Read the response
 
-`channels.status` reports active-work deferrals in `statusIssues`, alongside
-channel policy diagnostics shown in the Control UI and `openclaw channels status`.
-`channels.start` also returns a diagnostic when that channel's reload is deferred;
-manual stop/start continues to use the published runtime configuration. Wait for
-active work to finish and refresh status. These diagnostics describe deferred
-channel reloads, not every persisted-but-unapplied configuration state.
+- `changedPaths` lists the paths that changed, without values. It is `[]` when nothing changed.
+- `billingRouteWarnings` appears when the change moves a model to a different billing route, such as from a subscription to a metered API key. It never blocks the write. `models.authSetApiKey` can return it too.
 
-Once a reload has committed, it finishes its model and channel work before a
-newer config is applied. If that work needs restart recovery, the RPC returns
-`UNAVAILABLE`; wait for the Gateway to restart, then use `config.get` to verify
-the active revision.
+The response arrives after the active Gateway applies the change. It can wait for running plugin or channel work to finish.
 
-`config.patch` also accepts `replacePaths`, an array of config paths whose array
-replacement or deletion is intentional. If a patch removes existing array entries
-or deletes an array, the Gateway rejects the write unless that exact array path
-appears in `replacePaths`. Deleting a containing object requires its contained
-array paths, including empty arrays. Deleting a whole array requires only its own
-path, not paths to arrays nested inside its entries. Use exact record keys, such
-as `agents.entries.main.skills`. For ID-merged entry updates, nested array paths
-use `[]`, such as `models.providers.custom.models[].input`. Parent paths and `*`
-wildcards do not authorize descendant arrays. This prevents truncated
-`config.get` snapshots from silently clobbering routing or allowlist arrays. Use
-`config.apply` when you intend to replace the full config.
+With `gateway.reload.mode: "off"`, a change that needs no restart is saved and applies at the next restart. A change that needs one still schedules a restart, except when you make it with `openclaw config set`, `patch`, or `unset`: the CLI saves it and prints `Restart the gateway to apply.` CLI changes can also return `restartPending: true`, which means the Gateway is already restarting.
 
-For keyed agent rosters, setting an existing `agents.entries.<agentId>` entry to
-`null` in a revision-checked patch authorizes removing that entry. Multiple entries
-can be removed together; omitted siblings stay unchanged.
-Arrays inside removed entries still require their exact `replacePaths` acknowledgments.
+### Handle an UNAVAILABLE error
 
-Arrays of objects with stable `id` fields merge by ID unless their path appears
-in `replacePaths`. These updates preserve authored fields in untouched entries;
-runtime defaults, such as model catalog compatibility and context budgets, are
-not saved into sibling entries. Explicitly configured values remain authoritative.
+`UNAVAILABLE` can mean that the change was saved but not applied. Do not resend the same patch: it may return a no-op and does not apply the saved config.
+
+1. Check `details.persistedConfig`. When present, it holds the saved, redacted `config` and its `hash`. Use that hash for your next write.
+2. Follow the recovery step in the error: call `config.apply` or restart the Gateway.
+3. After a restart, call `config.get` and check that `appliedConfigHash` matches `configRevisionHash`.
+
+If a channel waits for running work before it reloads, `channels.status` says so in `statusIssues`, and so does `openclaw channels status`. Wait for the work to finish and check again.
+
+See [Config hot reload](/gateway/configuration/hot-reload) for which changes need a restart.

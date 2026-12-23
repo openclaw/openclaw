@@ -83,6 +83,21 @@ describe("renderPluginCatalogResults", () => {
     });
   });
 
+  it("offers a continuation instead of an empty state after a bounded sparse read", async () => {
+    const props = baseProps({
+      capabilities: "web-fetch",
+      result: { items: [], nextCursor: "sparse", manualContinuation: true },
+    });
+    const { container } = await mount(props);
+    const more = Array.from(container.querySelectorAll("button")).find(
+      (button) => button.textContent === "Show more",
+    );
+    expect(more).toBeDefined();
+    expect(container.textContent).not.toContain(i18n.t("pluginsPage.noDiscoveryResults"));
+    more?.click();
+    expect(props.onLoadMore).toHaveBeenCalledOnce();
+  });
+
   it("keeps first installed catalog matches current without replacing their cards", async () => {
     const installed: PluginCatalogItem = {
       id: "installed",
@@ -155,7 +170,6 @@ describe("renderPluginCatalogResults", () => {
     signIn()!.click();
     expect(onSignIn).toHaveBeenCalledExactlyOnceWith("installed", "docs");
 
-    // Operators who cannot sign in, and disabled or failing plugins, keep the plain status.
     update(container, { ...props, onSignIn: undefined });
     await waitForSolid(() => expect(card.querySelector("[data-plugin-state]")).not.toBeNull());
     expect(signIn()).toBeNull();
@@ -511,7 +525,6 @@ describe("renderPluginCatalogResults", () => {
       container.querySelectorAll<SVGElement>(".plugin-catalog-chip svg"),
     ).slice(3);
     expect(shapes(icons.slice(0, -1))).toEqual(shapes(expected.container.querySelectorAll("svg")));
-    // Entertainment keeps the popcorn artwork rather than the plugin-supplied box.
     expect(icons.at(-1)?.querySelector('path[d="M10 22 9 8"]')).toBeTruthy();
   });
 
@@ -578,7 +591,6 @@ describe("renderPluginCatalogResults", () => {
         expect(container.querySelector("openclaw-panel-empty-state") !== null).toBe(
           kind === "empty",
         );
-        ui.node(".plugin-catalog-pagination").toBeNull();
       }
     },
   );
