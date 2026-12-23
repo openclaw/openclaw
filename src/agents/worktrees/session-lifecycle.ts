@@ -8,6 +8,7 @@ import { emitSessionLifecycleEvent } from "../../sessions/session-lifecycle-even
 import { captureAgentWorkspaceReadiness } from "../workspace-readiness.js";
 import { WorktreeRestoreError, WorktreeSlotLimitError } from "./errors.js";
 import { worktreePathExists, WORKTREE_CHECKOUT_TIMEOUT_MS } from "./git.js";
+import { oweRecreatedNotice, readOwedRecreatedNotice } from "./recreated-notice.js";
 import { captureWorktreeRegistryReadGuard, readRegistryWorktree } from "./registry-read.js";
 import { retireMissingRegistryWorktree } from "./registry-retirement.js";
 import { captureWorktreeRunEndContext } from "./run-end-lifecycle.js";
@@ -54,9 +55,6 @@ export function sessionWorktreeAvailability(
   }
   return "unavailable";
 }
-
-export const WORKTREE_RECREATED_NOTICE =
-  "This session's workspace was recreated because its previous checkout was gone. Uncommitted files may be missing. Check the workspace before you continue, and tell the user if work is missing.";
 
 export type SessionWorktreeRestore = {
   signal?: AbortSignal;
@@ -247,14 +245,25 @@ export async function resolveSessionWorktree(params: {
       (await worktreePathExists(live.path))
     ) {
       assertCurrent();
-      return { worktree: live, assertCurrent, context, recreated: false };
+      return {
+        worktree: live,
+        assertCurrent,
+        context,
+        notice: readOwedRecreatedNotice(sessionKey, live.id),
+      };
     }
     worktree = await restoreSessionWorktree({
       ...params,
       restore: params.restore,
       registered: worktree !== undefined,
+      recreated,
     });
-    return { worktree, assertCurrent, context, recreated };
+    return {
+      worktree,
+      assertCurrent,
+      context,
+      notice: readOwedRecreatedNotice(sessionKey, worktree.id),
+    };
   }
   if (!worktree || availability !== "ready") {
     if (observation.missing && worktree?.removedAt === undefined) {
@@ -267,7 +276,12 @@ export async function resolveSessionWorktree(params: {
       observation.storageUnavailable === true,
     );
   }
-  return { worktree, assertCurrent, context, recreated: false };
+  return {
+    worktree,
+    assertCurrent,
+    context,
+    notice: readOwedRecreatedNotice(sessionKey, worktree.id),
+  };
 }
 
 async function restoreSessionWorktree(params: {
@@ -279,6 +293,7 @@ async function restoreSessionWorktree(params: {
   assertCurrent: () => void;
   restore: SessionWorktreeRestore;
   registered: boolean;
+  recreated: boolean;
 }): Promise<ManagedWorktreeRecord> {
   const { assertCurrent, binding, restore, sessionKey } = params;
   assertCurrent();
@@ -313,6 +328,9 @@ async function restoreSessionWorktree(params: {
       signal: restore.signal ? AbortSignal.any([restore.signal, deadline.signal]) : deadline.signal,
       commitGuard: assertCurrent,
     });
+    if (params.recreated) {
+      oweRecreatedNotice(sessionKey, restored.id);
+    }
     assertCurrent();
     log.info("Session worktree restored", { worktreeId: binding.id });
     return restored;

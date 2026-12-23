@@ -927,7 +927,7 @@ async function resolveReplyFromConfig(
       }
     }
     if (sessionKey && worktreeEntry.worktree) {
-      const { resolveSessionWorktree, WORKTREE_RECREATED_NOTICE } =
+      const { resolveSessionWorktree } =
         await import("../../agents/worktrees/session-lifecycle.js");
       try {
         const prepared = await resolveSessionWorktree({
@@ -971,7 +971,7 @@ async function resolveReplyFromConfig(
             },
           },
         });
-        workspaceNotice = prepared?.recreated ? WORKTREE_RECREATED_NOTICE : undefined;
+        workspaceNotice = prepared?.notice;
         baseline.resumeAfterRestore();
       } catch (error) {
         if (!isSessionWorkStartInvalidatedError(error)) {

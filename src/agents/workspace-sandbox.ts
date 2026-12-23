@@ -26,10 +26,7 @@ import type { SandboxToolPolicy } from "./sandbox/types.js";
 import { prepareRunSessionPermissionPolicy } from "./session-permission-policy.js";
 import { prepareSessionPlacementSandbox } from "./session-placement-admission.js";
 import { recordRegistryWorktreeActivity } from "./worktrees/registry.js";
-import {
-  resolveSessionWorktree,
-  WORKTREE_RECREATED_NOTICE,
-} from "./worktrees/session-lifecycle.js";
+import { resolveSessionWorktree } from "./worktrees/session-lifecycle.js";
 
 export type WorkspaceSandboxParams = Pick<
   EmbeddedRunAttemptParams,
@@ -209,9 +206,7 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
           ? {}
           : { restore: { signal: params.abortSignal, runId: params.runId } }),
       });
-      if (prepared?.recreated) {
-        workspaceNotice = WORKTREE_RECREATED_NOTICE;
-      }
+      workspaceNotice = prepared?.notice;
       if (prepared) {
         await recordRegistryWorktreeActivity(
           prepared.context.environment,

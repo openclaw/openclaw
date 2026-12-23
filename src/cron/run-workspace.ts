@@ -67,8 +67,7 @@ export async function prepareCronSessionWorktree(params: {
     }
     return { workspaceDir, cwd };
   };
-  const { resolveSessionWorktree, WORKTREE_RECREATED_NOTICE } =
-    await import("../agents/worktrees/session-lifecycle.js");
+  const { resolveSessionWorktree } = await import("../agents/worktrees/session-lifecycle.js");
   await readBoundWorktree();
   const prepared = await resolveSessionWorktree({
     binding,
@@ -80,7 +79,7 @@ export async function prepareCronSessionWorktree(params: {
     turn: true,
     restore: { signal: params.signal },
   });
-  const notice = prepared?.recreated ? WORKTREE_RECREATED_NOTICE : undefined;
+  const notice = prepared?.notice;
   await validateWorktree();
   const lease = await acquireWorktreeRunLease(binding.id);
   try {

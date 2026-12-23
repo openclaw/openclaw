@@ -22,6 +22,7 @@ import { LiveSessionModelSwitchError } from "../../agents/live-model-switch-erro
 import { leaseMcpAppModelContextForSessionTurn } from "../../agents/mcp-ui-resource.js";
 import { createAgentPatchedSessionModelRunGuard } from "../../agents/session-model-auto-revert.js";
 import { captureAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
+import { carriesRecreatedNotice } from "../../agents/worktrees/recreated-notice.js";
 import { prepareChildSessionPublication } from "../../channels/message-access/child-session-publication.js";
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
 import type { SessionEntry } from "../../config/sessions.js";
@@ -739,7 +740,7 @@ async function executeAgentTurnOutcome(
             workspaceLease = workspace.lease;
             run.workspaceDir = workspace.workspaceDir;
             run.cwd = workspace.cwd;
-            if (workspace.notice) {
+            if (workspace.notice && !carriesRecreatedNotice(executionParams.followupRun)) {
               executionParams.followupRun.currentInboundContext = appendCurrentInboundContext(
                 executionParams.followupRun.currentInboundContext,
                 [{ kind: "runtime-instruction", text: workspace.notice }],

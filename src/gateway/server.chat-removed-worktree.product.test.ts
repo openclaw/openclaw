@@ -18,6 +18,8 @@ import { dispatchInboundMessage } from "../auto-reply/dispatch.js";
 import { createReplyDispatcher } from "../auto-reply/reply/reply-dispatcher.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { abortActiveCronTaskRuns } from "../cron/service/active-run-cancellation.js";
+import * as providerBackoff from "../cron/service/provider-backoff.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
 import { closeProvider, listenProvider } from "./gateway-provider-fixture.test-support.js";
@@ -190,6 +192,8 @@ it.each([
   "scheduled-restore-fresh",
   "scheduled-restore-interrupt",
   "scheduled-restore-stop",
+  "scheduled-restore-requeued",
+  "scheduled-restore-cancelled",
   "archived-web",
   "archived-channel",
 ])(
@@ -322,7 +326,9 @@ it.each([
         });
         await fs.rm(created.worktree.path, { recursive: true });
       }
-      if (mode === "fresh" || mode === "scheduled-restore-fresh") {
+      const noticeLost =
+        mode === "scheduled-restore-requeued" || mode === "scheduled-restore-cancelled";
+      if (mode === "fresh" || mode === "scheduled-restore-fresh" || noticeLost) {
         await updateRegistryWorktree(process.env, created.worktree.id, { snapshotRef: undefined });
       }
       if (archived) {
@@ -372,6 +378,32 @@ it.each([
             await finishRestore.promise;
             return await materializeCheckout(...args);
           });
+        const slotRefused = vi.fn();
+        const createCharge = providerBackoff.createCronExtraRunCharge;
+        using chargeSpy = vi
+          .spyOn(providerBackoff, "createCronExtraRunCharge")
+          .mockImplementation((...args) => {
+            const charge = createCharge(...args);
+            return {
+              ...charge,
+              tryStart(target) {
+                if (mode === "scheduled-restore-requeued" && !slotRefused.mock.calls.length) {
+                  slotRefused();
+                  return false;
+                }
+                return charge.tryStart(target);
+              },
+            };
+          });
+        const restoreWorktree = managedWorktrees.restore.bind(managedWorktrees);
+        using restoreSpy =
+          mode === "scheduled-restore-cancelled"
+            ? vi.spyOn(managedWorktrees, "restore").mockImplementation(async (input) => {
+                const restored = await restoreWorktree(input);
+                abortActiveCronTaskRuns(new Error("Stopped after the restore"));
+                return restored;
+              })
+            : undefined;
         try {
           const job = await client.request<{ id: string }>("cron.add", {
             name: "Synthetic workspace check",
@@ -384,6 +416,17 @@ it.each([
           });
           await client.request("cron.run", { id: job.id, mode: "force" });
           await restoring.promise;
+          if (mode === "scheduled-restore-requeued") {
+            finishRestore.resolve();
+            await vi.waitFor(() => expect(requests).toHaveLength(requestsBeforeRemoval + 1), {
+              timeout: 30_000,
+            });
+            expect(chargeSpy).toHaveBeenCalled();
+            expect(slotRefused).toHaveBeenCalledOnce();
+            expect(requests.at(-1)).toContain("Run the scheduled check.");
+            expect(requests.at(-1)!.split("workspace was recreated")).toHaveLength(2);
+            return;
+          }
           if (mode === "scheduled-restore-interrupt") {
             using restore = vi.spyOn(managedWorktrees, "restore");
             const reply = sendChannelMessage(sessionKey, "Do this instead.");
@@ -444,6 +487,14 @@ it.each([
         expect(materialize).toHaveBeenCalledOnce();
         expect(failures).toEqual([]);
         const turns = requests.slice(requestsBeforeRemoval);
+        if (mode === "scheduled-restore-cancelled") {
+          expect(restoreSpy).toHaveBeenCalledOnce();
+          expect(turns).toHaveLength(1);
+          expect(turns[0]).toContain("Continue after the scheduled check.");
+          expect(turns[0]).not.toContain("Run the scheduled check.");
+          expect(turns[0]!.split("workspace was recreated")).toHaveLength(2);
+          return;
+        }
         expect(turns[0]).toContain("Run the scheduled check.");
         expect(turns[0]).not.toContain("Continue after the scheduled check.");
         expect(await fs.readFile(saved, "utf8")).toBe(changedContent);

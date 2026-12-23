@@ -63,10 +63,7 @@ import { resolveEffectiveAgentRuntime } from "../thinking-runtime.js";
 import { resolveAgentTimeoutMs } from "../timeout.js";
 import { ensureAgentWorkspace } from "../workspace.js";
 import { acquireWorktreeRunLease, resolveWorktreeForPath } from "../worktrees/run-lease.js";
-import {
-  resolveSessionWorktree,
-  WORKTREE_RECREATED_NOTICE,
-} from "../worktrees/session-lifecycle.js";
+import { resolveSessionWorktree } from "../worktrees/session-lifecycle.js";
 import { loadAcpManagerRuntime } from "./runtime-loaders.js";
 import { resolveSession } from "./session.js";
 import type { AgentCommandOpts } from "./types.js";
@@ -439,12 +436,12 @@ export async function prepareAgentCommandExecution(
               runId: commandOpts.runId?.trim() || sessionId,
             },
           }).then((prepared) => {
-            if (prepared?.recreated) {
+            if (prepared?.notice) {
               commandOpts = {
                 ...commandOpts,
                 runtimeContextFragments: [
                   ...(commandOpts.runtimeContextFragments ?? []),
-                  { kind: "runtime-instruction", text: WORKTREE_RECREATED_NOTICE },
+                  { kind: "runtime-instruction", text: prepared.notice },
                 ],
               };
             }

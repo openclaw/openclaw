@@ -3,10 +3,20 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { captureRuntimeConfigAsyncReader } from "../config/io.js";
-import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import {
+  deleteSessionEntryLifecycle,
+  resetSessionEntryLifecycle,
+  upsertSessionEntryCore,
+} from "../config/sessions/session-accessor.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { resolveAttemptWorkspaceSandbox } from "./workspace-sandbox.js";
 import * as checkout from "./worktrees/checkout-materialize.js";
+import {
+  oweRecreatedNotice,
+  readOwedRecreatedNotice,
+  settleRecreatedNotice,
+} from "./worktrees/recreated-notice.js";
 import { updateRegistryWorktree } from "./worktrees/registry.js";
 import { ManagedWorktreeService } from "./worktrees/service.js";
 import {
@@ -107,6 +117,8 @@ it.each([
           ? expect.stringContaining("workspace was recreated")
           : undefined,
       );
+      settleRecreatedNotice(sessionKey, { prompt: workspace.workspaceNotice });
+      expect(readOwedRecreatedNotice(sessionKey, record.id)).toBeUndefined();
       workspace[Symbol.dispose]();
     }
     expect(await fs.readFile(path.join(record.path, "README.md"), "utf8")).toBe(
@@ -116,5 +128,38 @@ it.each([
     expect(
       (await service.listRegistryRecords()).find(({ id }) => id === record.id)?.removedAt,
     ).toBeUndefined();
+  });
+});
+
+const other = "agent:main:other";
+
+it.each(["reset", "delete"])("forgets the owed notice when its chat is %s", async (action) => {
+  await withOpenClawTestState({ label: "recreated-notice" }, async () => {
+    const sessionKey = "agent:main:task";
+    const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey, storePath },
+      { sessionId: "before", updatedAt: 1 },
+    );
+    oweRecreatedNotice(sessionKey, "tree");
+    oweRecreatedNotice(other, "other-tree");
+    const target = { canonicalKey: sessionKey, storeKeys: [sessionKey] };
+    if (action === "reset") {
+      await resetSessionEntryLifecycle({
+        agentId: "main",
+        storePath,
+        target,
+        buildNextEntry: () => ({ sessionId: "after", updatedAt: 2 }),
+      });
+    } else {
+      await deleteSessionEntryLifecycle({
+        agentId: "main",
+        storePath,
+        target,
+        archiveTranscript: false,
+      });
+    }
+    expect(readOwedRecreatedNotice(sessionKey, "tree")).toBeUndefined();
+    expect(readOwedRecreatedNotice(other, "other-tree")).toBeDefined();
   });
 });

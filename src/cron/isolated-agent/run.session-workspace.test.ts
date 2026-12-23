@@ -34,7 +34,6 @@ vi.mock("../../agents/worktrees/run-lease.js", () => ({
 vi.mock("../../agents/worktrees/session-lifecycle.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../agents/worktrees/session-lifecycle.js")>()),
   resolveSessionWorktree: worktrees.resolve,
-  WORKTREE_RECREATED_NOTICE: "workspace was recreated",
 }));
 
 vi.doMock("../../skills/runtime/cron-snapshot.runtime.js", async (importOriginal) => ({
@@ -118,7 +117,7 @@ setupRunCronIsolatedAgentTurnSuite({ fast: true });
 beforeEach(() => {
   worktrees.read.mockReset();
   worktrees.acquire.mockReset();
-  worktrees.resolve.mockReset().mockResolvedValue({ recreated: false });
+  worktrees.resolve.mockReset().mockResolvedValue({});
   worktrees.release.mockClear();
   worktrees.acquire.mockResolvedValue({ release: worktrees.release });
   harness.ensureAgentWorkspaceMock.mockImplementation(async ({ dir }: { dir: string }) => ({
@@ -255,7 +254,9 @@ it("reports why a removed worktree could not be restored", async () => {
 
 it.each([true, false])("tells the agent when its worktree was recreated: %s", async (recreated) => {
   bindSession();
-  worktrees.resolve.mockResolvedValue({ recreated });
+  worktrees.resolve.mockResolvedValue({
+    notice: recreated ? "workspace was recreated" : undefined,
+  });
   expect(await run()).toMatchObject({ status: "ok" });
   const { prompt } = harness.runEmbeddedAgentMock.mock.calls[0]![0];
   expect(prompt.includes("workspace was recreated")).toBe(recreated);
