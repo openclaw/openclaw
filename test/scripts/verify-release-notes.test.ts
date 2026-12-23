@@ -649,6 +649,7 @@ syncBuiltinESMExports();
     expect(isEligibleHandle("human-contributor")).toBe(true);
     expect(isEligibleHandle("steipete")).toBe(true);
     expect(isEligibleHandle("copilot-contributor")).toBe(true);
+    expect(isEligibleHandle("cursoragent-dev")).toBe(true);
     for (const handle of [
       "steipete-oai",
       "hugin-bot",
@@ -657,6 +658,7 @@ syncBuiltinESMExports();
       "Copilot",
       "copilot",
       "COPILOT",
+      "CursorAgent",
     ]) {
       expect(isEligibleHandle(handle)).toBe(false);
     }
