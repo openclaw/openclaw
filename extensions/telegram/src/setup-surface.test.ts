@@ -217,6 +217,19 @@ describe("Telegram setup", () => {
     });
     expect(probeTelegram).not.toHaveBeenCalled();
   });
+  it("edits allowed senders without reading a protected token", async () => {
+    const { prompter } = createQueuedWizardPrompter({ textValues: ["123456789"] });
+    const next = await telegramSetupDmPolicy.promptAllowFrom?.({
+      cfg: {
+        channels: {
+          telegram: { botToken: { source: "file", provider: "vault", id: "/telegram" } },
+        },
+      },
+      prompter,
+      accountId: DEFAULT_ACCOUNT_ID,
+    });
+    expect(next?.channels?.telegram?.allowFrom).toEqual(["123456789"]);
+  });
   it("allows offline setup with a connection warning", async () => {
     vi.mocked(probeTelegram).mockResolvedValueOnce({ ok: false, status: null, elapsedMs: 1 });
     const { token, prompter } = await setupBot("bot-secret");
