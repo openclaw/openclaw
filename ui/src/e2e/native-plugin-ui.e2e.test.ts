@@ -173,6 +173,27 @@ async function returnFromCustomizeUi(page: Page) {
 }
 
 suite.define(() => {
+  it("activates plugin navigation on a cold New Session without loading Chat assets", async () => {
+    await withPluginPage(async ({ page }) => {
+      const gateway = await mockPlugin(page, "one");
+      await routePlugin(page);
+      const requests: string[] = [];
+      page.on("request", (request) => {
+        requests.push(new URL(request.url()).pathname);
+      });
+      await page.goto(`${suite.server.baseUrl}/new`);
+      await page.locator(".new-session-page__message").waitFor();
+      const activated = await gateway.waitForRequest("plugins.controlUi.report");
+      expect(activated.params).toMatchObject({ reports: [{ pluginId, status: "activated" }] });
+      await sidebar(page, "Pages").click();
+      await page.getByRole("link", { name: "UI fixture", exact: true }).waitFor();
+      expect(requests.some((path) => /\/control-ui-boot-new-/u.test(path))).toBe(true);
+      expect(
+        requests.filter((path) => /\/(?:control-ui-boot-chat|chat-route-entry)-/u.test(path)),
+      ).toEqual([]);
+    });
+  });
+
   it.each([400, 820, 1280])(
     "keeps the saved-answer action strip at 24px after late registration at %ipx",
     async (width) => {
