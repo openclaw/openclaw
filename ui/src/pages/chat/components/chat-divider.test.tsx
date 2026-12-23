@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { GatewayBrowserClient } from "../../../api/gateway.ts";
+import { markdownSessionLinkFromEvent } from "../../../components/markdown-session-links.ts";
 import "../../../components/session-progress-hovercard-registration.ts";
 import type { SessionProgressHovercardProvider } from "../../../components/session-progress-hovercard.runtime.tsx";
 import { gatewayHelloForMethods } from "../../../test-helpers/gateway-methods.ts";
@@ -146,11 +147,17 @@ it.each(["queued", "cancelled", "history"] as const)(
   },
 );
 
-it.for(["named", "unavailable"] as const)(
-  "names the worker without exposing routing IDs when its title is %s",
+it.for(["named", "unavailable", "global", "unscoped"] as const)(
+  "presents the %s destination without exposing routing IDs",
   async (outcome, { onTestFinished }) => {
     await loadNoticeContent.preload();
-    const sessionKey = "agent:main:launch checklist\nreview";
+    const sessionKey =
+      outcome === "global"
+        ? "agent:reviewer:home"
+        : outcome === "unscoped"
+          ? "global"
+          : "agent:main:launch checklist\nreview";
+    const agentId = outcome === "global" ? "reviewer" : "main";
     const runId = "unread-run";
     const content = `OpenClaw did not deliver a message this chat sent to ${sessionKey} (runId ${runId}), because the Gateway restarted before it ran. Send it again if it is still needed.`;
     const message = {
@@ -167,6 +174,12 @@ it.for(["named", "unavailable"] as const)(
     const client = new GatewayBrowserClient({ url: "ws://example.test" });
     const context = createInitializationContext(client);
     context.gateway.snapshot.hello = gatewayHelloForMethods(["controlUi.sessionPreview"]);
+    context.agents.state.agentsList = {
+      defaultId: "main",
+      mainKey: "home",
+      scope: "global",
+      agents: [],
+    };
     const preview = Promise.withResolvers<unknown>();
     const request = vi.spyOn(client, "request").mockReturnValue(preview.promise);
     const provider = Object.assign(
@@ -183,23 +196,47 @@ it.for(["named", "unavailable"] as const)(
       provider.remove();
       request.mockRestore();
     });
-    await vi.waitFor(() =>
-      expect(request).toHaveBeenCalledWith("controlUi.sessionPreview", { sessionKey }),
-    );
-    const link = view.container.querySelector<HTMLAnchorElement>("a.markdown-session-link")!;
-    expect(link.textContent).toBe("Chat");
-    expect(view.container.textContent).not.toContain(sessionKey);
-    expect(view.container.textContent).not.toContain(runId);
-    preview.resolve(
-      outcome === "named"
-        ? { status: "ok", sessionKey, agentId: "main", title: "Review the launch checklist" }
-        : { status: "forbidden" },
-    );
-    await provider.updateComplete;
-    await vi.waitFor(() =>
-      expect(link.textContent).toBe(outcome === "named" ? "Review the launch checklist" : "Chat"),
-    );
-    expect(link.dataset.sessionKey).toBe(sessionKey);
+    if (outcome === "unscoped") {
+      await provider.updateComplete;
+      expect(view.container.querySelector('a, [role="link"], [tabindex="0"]')).toBeNull();
+      expect(view.container.textContent).toContain("Chat");
+      expect(request).not.toHaveBeenCalled();
+    } else {
+      await vi.waitFor(() =>
+        expect(request).toHaveBeenCalledWith("controlUi.sessionPreview", { sessionKey }),
+      );
+      const link = view.container.querySelector<HTMLAnchorElement>("a.markdown-session-link")!;
+      expect(link.textContent).toBe("Chat");
+      expect(view.container.textContent).not.toContain(sessionKey);
+      expect(view.container.textContent).not.toContain(runId);
+      preview.resolve(
+        outcome === "unavailable"
+          ? { status: "forbidden" }
+          : {
+              status: "ok",
+              sessionKey: outcome === "global" ? "global" : sessionKey,
+              agentId,
+              title: "Review the launch checklist",
+            },
+      );
+      await provider.updateComplete;
+      await vi.waitFor(() =>
+        expect(link.textContent).toBe(
+          outcome === "unavailable" ? "Chat" : "Review the launch checklist",
+        ),
+      );
+      expect(link.dataset.sessionKey).toBe(sessionKey);
+      const open = vi.fn();
+      link.addEventListener("click", (event) => {
+        event.preventDefault();
+        open(markdownSessionLinkFromEvent(event));
+      });
+      link.click();
+      expect(open).toHaveBeenCalledExactlyOnceWith({ sessionKey, agentId });
+      if (outcome === "global") {
+        expect(link.getAttribute("href")).toBe("/chat/reviewer");
+      }
+    }
     expect(view.container.textContent).not.toContain(sessionKey);
     expect(view.container.textContent).not.toContain(runId);
     expect(view.container.textContent).toContain("Send it again if it is still needed.");

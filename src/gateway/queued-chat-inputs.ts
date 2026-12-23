@@ -5,6 +5,7 @@ import { captureOwedRequesterTarget, wakeOwedExec } from "../agents/bash-tools.e
 import type { ScriptWakeOrigin } from "../auto-reply/reply/session-event-contract.js";
 import { readMessageClientSources } from "../chat/message-client-source.js";
 import { readTranscriptSenderIdentity } from "../chat/sender-identity.js";
+import { resolveAgentMainSessionKey } from "../config/sessions/main-session.js";
 import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
 import { readSessionQueuedInputPage } from "../config/sessions/session-pending-input-history.js";
@@ -54,7 +55,7 @@ const UNDELIVERED_SEND_NOTICE_SOURCE = "restart-undelivered-send";
 /** Tells the chat that sent a queued `sessions_send` message that the restart dropped it. */
 export async function noticeUndeliveredSend(
   context: GatewayRequestContext,
-  target: Pick<Target, "sessionKey">,
+  target: Pick<Target, "sessionKey" | "agentId">,
   send: {
     provenance?: InputProvenance;
     sourceAgentId?: string;
@@ -74,8 +75,13 @@ export async function noticeUndeliveredSend(
   ) {
     return;
   }
+  const cfg = context.getRuntimeConfig();
+  const recipientKey =
+    target.sessionKey === "global" && cfg.session?.scope === "global"
+      ? resolveAgentMainSessionKey({ cfg, agentId: target.agentId })
+      : target.sessionKey;
   const sender = await resolveGatewaySessionStoreTargetInWorker({
-    cfg: context.getRuntimeConfig(),
+    cfg,
     key: sourceSessionKey,
     agentId: send.sourceAgentId,
     assertActive: assertCurrent,
@@ -109,7 +115,7 @@ export async function noticeUndeliveredSend(
             ? undefined
             : {
                 customType: "openclaw.system-note",
-                content: `OpenClaw did not deliver a message this chat sent to ${target.sessionKey} (runId ${send.runId}), because the Gateway restarted before it ran. Send it again if it is still needed.`,
+                content: `OpenClaw did not deliver a message this chat sent to ${recipientKey} (runId ${send.runId}), because the Gateway restarted before it ran. Send it again if it is still needed.`,
                 display: true,
                 details: {
                   source: UNDELIVERED_SEND_NOTICE_SOURCE,

@@ -44,7 +44,12 @@ valid only while its source is. Never relabel source-bound input as ordinary inp
 - If you batch input, keep each item's own assertion. Drop revoked items without
   cancelling the others.
 - Call `options.onQueueSettled()` once, after the input commits, is canceled, or is
-  finally rejected. `onQueueAccepted(true)` only reports admission.
+  finally rejected. `onQueueAccepted(true)` only reports admission. The callback
+  accepts optional `(error, closeReason)` arguments; the built-in runner supplies
+  its settlement error and steering-close reason. Existing no-argument callbacks
+  and backend calls remain supported. Missing arguments do not establish whether
+  an input was read or withdrawn. Observing settlement does not request a wait
+  for transcript commit.
 - If the provider confirms reading later than it receives the input, call
   `options.onInputSubmitted()` once it has the input. A waiting sender then knows it was
   sent, and the next queued input can follow.

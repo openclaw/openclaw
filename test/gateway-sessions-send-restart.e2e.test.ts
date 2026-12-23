@@ -15,14 +15,17 @@ import {
 import { createOpenClawTestInstance } from "./helpers/openclaw-test-instance.js";
 import { createDeferred } from "./helpers/promise.js";
 
-const chat = (name: string) => `agent:main:${name}`;
 const WAITING = "MESSAGE-THAT-WAITED";
 const STARTED = "MESSAGE-WHOSE-TURN-STARTED";
 
-it.skipIf(process.platform === "win32").for(["followup", "steer"] as const)(
+it.skipIf(process.platform === "win32").for(["followup", "steer", "steer-global"] as const)(
   "tells the sender once when its unread %s is dropped at restart and allows resending",
   { timeout: 600_000 },
-  async (mode) => {
+  async (variant) => {
+    const global = variant === "steer-global";
+    const mode = global ? "steer" : variant;
+    const chat = (name: string) =>
+      global && name === "busy" ? "agent:reviewer:home" : `agent:main:${name}`;
     const release = createDeferred();
     let holding = true;
     let step = 0;
@@ -106,8 +109,16 @@ it.skipIf(process.platform === "win32").for(["followup", "steer"] as const)(
       runtime: true,
     });
     delete config.agents!.defaults!.workspace;
+    if (global) {
+      config.session = { scope: "global", mainKey: "home" };
+      config.agents!.list = [{ id: "main", default: true }, { id: "reviewer" }];
+    }
     config.messages = { queue: { mode: "followup", debounceMsByChannel: { webchat: 0 } } };
-    config.tools = { ...config.tools, sessions: { visibility: "all" } };
+    config.tools = {
+      ...config.tools,
+      sessions: { visibility: "all" },
+      ...(global ? { agentToAgent: { enabled: true, allow: ["*"] } } : {}),
+    };
     const instance = await createOpenClawTestInstance({
       name: "session-message-restart",
       config: config as Record<string, unknown>,
@@ -178,7 +189,19 @@ it.skipIf(process.platform === "win32").for(["followup", "steer"] as const)(
       await instance.startGateway();
       client = await connect();
       for (const name of ["idle", "busy", "sender"]) {
-        await client.request("sessions.create", { key: chat(name), agentId: "main" });
+        await client.request("sessions.create", {
+          key: chat(name),
+          agentId: global && name === "busy" ? "reviewer" : "main",
+        });
+      }
+      if (global) {
+        expect(
+          await client.request("sessions.resolve", {
+            reference: { key: chat("busy") },
+            agentId: "reviewer",
+            includeGlobal: true,
+          }),
+        ).toMatchObject({ key: "global", agentId: "reviewer" });
       }
       await send("idle", "IDLE-TASK: a short first turn.");
       await vi.waitUntil(() => requests.length > 0, { timeout: 90_000 });
