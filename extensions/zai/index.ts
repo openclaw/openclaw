@@ -67,7 +67,12 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
       return streamFn(model, context, options);
     }
     const tiers = zaiReasoningEffortTiers(ctx.modelId);
-    const { allowed, mapped } = resolveOpenAICompatibleEffortTiers(model, ctx.thinkingLevel, tiers);
+    const { allowed, mapped, disabled } = resolveOpenAICompatibleEffortTiers(
+      model,
+      ctx.thinkingLevel,
+      tiers,
+    );
+    const turnOff = disableThinking || (disabled && !resolveZaiReasoningEffort(ctx.modelId, "off"));
     const effort =
       reasoningEffort &&
       (allowed.findLast(
@@ -80,7 +85,7 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
       context,
       options,
       (payload) => {
-        if (disableThinking) {
+        if (turnOff) {
           payload.thinking = { type: "disabled" };
           delete payload.reasoning_effort;
           return;
@@ -105,7 +110,7 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
       },
       ({ reasoning_effort }) =>
         reasoning_effort !== undefined &&
-        (disableThinking ||
+        (turnOff ||
           (reasoningEffort !== undefined && !allowed.some((tier) => tier === reasoning_effort))),
     );
   };

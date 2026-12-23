@@ -3,6 +3,7 @@ import {
   streamOpenAICompletions,
   streamSimpleOpenAICompletions,
 } from "@openclaw/ai/internal/openai";
+import { createOpenAICompletionsTransportStreamFn } from "@openclaw/ai/transports";
 import { assert, beforeAll, expect, it } from "vitest";
 import { expectedProfileThinking } from "../../test/helpers/expected-thinking-selection.js";
 import { loadBundledProviderPlugin } from "../../test/helpers/media-generation/bundled-provider-builders.js";
@@ -46,27 +47,25 @@ beforeAll(async () => {
   providerPolicySource = { providers: providers.map((entry) => ({ provider: entry })) };
 });
 
-function captureRequests(direct = false) {
+function captureHost(requests: Request[], id: string) {
+  return createAiTransportHost({
+    ...getAiTransportHost(),
+    buildModelFetch: () => async (input, init) => {
+      requests.push(new Request(input, init));
+      return new Response(completionChunk("ok", id), {
+        headers: { "content-type": "text/event-stream" },
+      });
+    },
+  });
+}
+
+function captureRequests() {
   const requests: Request[] = [];
   streamMocks.streamSimple.mockImplementation((wireModel, context, options) => {
     assert(wireModel.api === "openai-completions");
-    const host = createAiTransportHost({
-      ...getAiTransportHost(),
-      buildModelFetch: () => async (input, init) => {
-        requests.push(new Request(input, init));
-        return new Response(completionChunk("ok", wireModel.id), {
-          headers: { "content-type": "text/event-stream" },
-        });
-      },
-    });
     const model = { ...wireModel, api: "openai-completions" as const };
-    return runWithAiTransportHost(host, () =>
-      direct
-        ? streamOpenAICompletions(model, context, {
-            ...options,
-            reasoningEffort: options?.reasoning,
-          })
-        : streamSimpleOpenAICompletions(model, context, options),
+    return runWithAiTransportHost(captureHost(requests, model.id), () =>
+      streamSimpleOpenAICompletions(model, context, options),
     );
   });
   return requests;
@@ -85,6 +84,30 @@ it.each([
   ["xiaomi", "mimo-v2.6-pro", "max", { max: null }, "xhigh", "xhigh", "high"],
   ["xiaomi", "mimo-v2.6-pro", "max", { max: null, high: null }, "xhigh", "medium", undefined],
   ["xiaomi-token-plan", "mimo-v2.5-pro", "off", {}, "off", "off", undefined],
+  ["xiaomi", "mimo-v2.5", "max", {}, "max", "max", "max", undefined, ["off", "high", "max"]],
+  [
+    "xiaomi-token-plan",
+    "mimo-v2.5",
+    "xhigh",
+    {},
+    "xhigh",
+    "xhigh",
+    "max",
+    undefined,
+    ["off", "high", "xhigh"],
+  ],
+  [
+    "xiaomi",
+    "mimo-v2.5",
+    "high",
+    {},
+    "high",
+    "high",
+    undefined,
+    { high: "none" },
+    undefined,
+    "disabled",
+  ],
 ] as const)(
   "selects %s/%s preference %s with map %j as %s, projects %s and sends %s (#%#)",
   async (
@@ -96,6 +119,8 @@ it.each([
     sessionLevel,
     effort,
     reasoningEffortMap?: Record<string, string>,
+    thinkingLevels?: readonly string[],
+    mode: "enabled" | "disabled" = effective === "off" ? "disabled" : "enabled",
   ) => {
     const plugin = requireRegisteredProvider(providers, providerId);
     const route = { provider: providerId, modelId: id };
@@ -108,7 +133,10 @@ it.each([
       thinkingLevelMap,
       compat: reasoningEffortMap ? { reasoningEffortMap } : undefined,
     });
-    const model = plugin.normalizeResolvedModel?.({ ...route, model: row }) ?? row;
+    const configured = thinkingLevels
+      ? { ...row, compat: { ...row.compat, thinkingLevels: [...thinkingLevels] } }
+      : row;
+    const model = plugin.normalizeResolvedModel?.({ ...route, model: configured }) ?? configured;
     const selection = resolveThinkingSelectionForModel({
       provider: providerId,
       model: id,
@@ -144,7 +172,7 @@ it.each([
     const body: unknown = await request.json();
     expect(body).toMatchObject({
       model: id,
-      thinking: { type: effective === "off" ? "disabled" : "enabled" },
+      thinking: { type: mode },
     });
     if (effort === undefined) {
       expect(body).not.toHaveProperty("reasoning_effort");
@@ -171,20 +199,28 @@ it.each([
       reasoning: true,
       compat: { supportsReasoningEffort: false },
     });
-    const requests = captureRequests(direct);
+    const requests: Request[] = [];
     const wrap = direct ? zai.wrapSimpleCompletionStreamFn : zai.wrapStreamFn;
     const wrapped = wrap?.({
       provider: model.provider,
       modelId: model.id,
       model,
       thinkingLevel: level,
-      streamFn: streamMocks.streamSimple,
+      streamFn: direct
+        ? (_model, context, options) =>
+            streamOpenAICompletions(model, context, {
+              ...options,
+              reasoningEffort: options?.reasoning,
+            })
+        : createOpenAICompletionsTransportStreamFn(),
     });
     assert(wrapped);
-    const response = await wrapped(
-      model,
-      { messages: [{ role: "user", content: "hello", timestamp: 1 }] },
-      { apiKey: "fixture", reasoning: level },
+    const response = await runWithAiTransportHost(captureHost(requests, id), () =>
+      wrapped(
+        model,
+        { messages: [{ role: "user", content: "hello", timestamp: 1 }] },
+        { apiKey: "fixture", reasoning: level },
+      ),
     );
     expect((await response.result()).stopReason).toBe("stop");
     expect(requests).toHaveLength(1);

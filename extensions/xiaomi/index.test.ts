@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import type { Context, Model } from "openclaw/plugin-sdk/llm";
 import { createAssistantMessageEventStream } from "openclaw/plugin-sdk/llm";
+import type { ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
 import {
   registerProviderPlugin,
   requireRegisteredProvider,
@@ -177,7 +178,7 @@ it("marks resolved MiMo models for empty array items omission", async () => {
 it("only supplies missing upper aliases on eligible MiMo chat models", async () => {
   const plugin = await getXiaomiProvider();
   const base = mimoReasoningModel("mimo-v2.5");
-  const normalize = (model: Model) =>
+  const normalize = (model: ProviderRuntimeModel) =>
     plugin.normalizeResolvedModel?.({
       model,
       provider: model.provider,
@@ -185,6 +186,9 @@ it("only supplies missing upper aliases on eligible MiMo chat models", async () 
     })?.thinkingLevelMap;
   expect(normalize(base)).toEqual({ max: "max", xhigh: "max" });
   expect(base.thinkingLevelMap).toBeUndefined();
+  expect(normalize({ ...base, compat: { thinkingLevels: ["off", "high", "max"] } })).toEqual({
+    max: "max",
+  });
   expect(normalize({ ...base, compat: { reasoningEffortMap: { max: "high" } } })).toEqual({
     xhigh: "max",
   });
@@ -211,6 +215,8 @@ it("only supplies missing upper aliases on eligible MiMo chat models", async () 
     { ...base, id: "mimo-v2.6-pro-ultraspeed", provider: "xiaomi-token-plan" },
     { ...base, compat: { supportedReasoningEfforts: ["low"] } },
     { ...base, compat: { supportsReasoningEffort: false } },
+    { ...base, compat: { thinkingLevels: ["off", "high"] } },
+    { ...base, compat: { thinkingLevels: ["high", "max"], supportedReasoningEfforts: ["high"] } },
     { ...base, compat: { reasoningEffortMap: { max: "high", xhigh: "high" } } },
     {
       ...base,
@@ -218,7 +224,7 @@ it("only supplies missing upper aliases on eligible MiMo chat models", async () 
     },
     { ...base, thinkingLevelMap: { high: null, max: null } },
     { ...base, thinkingLevelMap: { xhigh: "high", max: "high" } },
-  ] satisfies Model[]) {
+  ] satisfies ProviderRuntimeModel[]) {
     expect(normalize(row)).toEqual(row.thinkingLevelMap);
   }
 });

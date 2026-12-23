@@ -66,12 +66,12 @@ function resolveQwenThinking(
   const level = normalizeQwenThinkingLevel(raw, thinkingLevel);
   const enabled = forceThinking || isOpenAICompatibleThinkingEnabled({ thinkingLevel, options });
   if (contract?.family === "qwen" && !format) {
-    const { allowed, mapped } = resolveOpenAICompatibleEffortTiers(
+    const { allowed, mapped, disabled } = resolveOpenAICompatibleEffortTiers(
       model,
       level,
       contract.modelGeneration === "3.8" ? ["low", "medium", "xhigh"] : ["low", "high", "xhigh"],
     );
-    return { level: mapped ?? level, enabled, format, allowed };
+    return { level: mapped ?? level, enabled: enabled && !disabled, format, allowed, disabled };
   }
   if (!isTokenPlanEffortContract(contract)) {
     return { level, enabled, format };
@@ -455,7 +455,8 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
                     : selection.level;
               if (
                 !forceThinking &&
-                (rawThinkingLevel === "off" ||
+                (selection.disabled ||
+                  rawThinkingLevel === "off" ||
                   (tokenPlanContract?.family === "qwen" && rawThinkingLevel === "none"))
               ) {
                 enableThinking = false;

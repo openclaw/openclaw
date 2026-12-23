@@ -79,14 +79,14 @@ function isMiMoRoute(provider: string, modelId: string) {
 function normalizeMiMoModel({ model }: { model: ProviderRuntimeModel }) {
   const normalized = applyModelCompatPatch(model, { omitEmptyArrayItems: true });
   const { compat, thinkingLevelMap } = model;
+  const levels = compat?.thinkingLevels;
   if (
     !model.reasoning ||
     model.api !== "openai-completions" ||
     !isMiMoRoute(model.provider, model.id) ||
     resolveOpenAIModelReasoningEfforts({ compat })?.includes("max") === false ||
     compat?.thinkingFormat ||
-    compat?.thinkingLevels ||
-    compat?.defaultThinkingLevel ||
+    (!levels && compat?.defaultThinkingLevel) ||
     (thinkingLevelMap?.max !== undefined && thinkingLevelMap.xhigh !== undefined)
   ) {
     return normalized;
@@ -96,9 +96,13 @@ function normalizeMiMoModel({ model }: { model: ProviderRuntimeModel }) {
     return normalized;
   }
   const needsXhigh =
-    thinkingLevelMap?.xhigh === undefined && clampThinkingLevel(model, "xhigh") !== "xhigh";
+    (!levels || levels.includes("xhigh")) &&
+    thinkingLevelMap?.xhigh === undefined &&
+    clampThinkingLevel(model, "xhigh") !== "xhigh";
   const needsMax =
-    thinkingLevelMap?.max === undefined && clampThinkingLevel(model, "max") !== "max";
+    (!levels || levels.includes("max")) &&
+    thinkingLevelMap?.max === undefined &&
+    clampThinkingLevel(model, "max") !== "max";
   if (!needsXhigh && !needsMax) {
     return normalized;
   }
@@ -126,9 +130,12 @@ function wrapMiMoStream({
     ) {
       return streamFn(model, context, options);
     }
-    const enabled = isOpenAICompatibleThinkingEnabled({ thinkingLevel, options });
     const level = options?.reasoning ?? thinkingLevel;
-    const { allowed, mapped } = resolveOpenAICompatibleEffortTiers(model, level, ["high", "max"]);
+    const { allowed, mapped, disabled } = resolveOpenAICompatibleEffortTiers(model, level, [
+      "high",
+      "max",
+    ]);
+    const enabled = !disabled && isOpenAICompatibleThinkingEnabled({ thinkingLevel, options });
     const hint = mapped ?? (level === "max" || level === "xhigh" ? "max" : "high");
     const accepts = (effort: unknown) => enabled && allowed.some((tier) => tier === effort);
     return streamWithPayloadPatch(

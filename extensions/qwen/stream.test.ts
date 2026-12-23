@@ -367,6 +367,11 @@ describe("Qwen streams", () => {
       thinking_budget: 512,
     });
     const remapped = { ...model, compat: { reasoningEffortMap: { max: "low" } } };
+    const disabled = { ...model, compat: { reasoningEffortMap: { max: "none" } } };
+    const sendDisabled = createAsyncPayloadCapture(disabled, "max", () => ({}), id);
+    expect(
+      await sendDisabled(async () => ({ enable_thinking: true, reasoning_effort: "xhigh" })),
+    ).toEqual({ enable_thinking: false });
     expect(captureProviderPayload(remapped, "max", {}, {}, id)).toEqual({
       enable_thinking: true,
       reasoning_effort: "low",

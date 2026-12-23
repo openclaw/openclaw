@@ -425,13 +425,13 @@ export function resolveOpenAICompatibleEffortTiers<
         )?.trim()
       : undefined;
   const mapped = tiers.find((tier) => tier === alias);
-  const allowed =
-    alias === "none" || alias === "off"
-      ? []
-      : tiers.filter(
-          (tier) => efforts?.includes(tier) !== false && (map?.[tier] !== null || mapped === tier),
-        );
-  return { allowed, mapped };
+  const disabled = alias === "none" || alias === "off";
+  const allowed = disabled
+    ? []
+    : tiers.filter(
+        (tier) => efforts?.includes(tier) !== false && (map?.[tier] !== null || mapped === tier),
+      );
+  return { allowed, mapped, disabled };
 }
 
 /** @deprecated OpenAI-compatible provider stream helper; do not use from third-party plugins. */

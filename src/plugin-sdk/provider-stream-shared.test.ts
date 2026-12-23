@@ -32,11 +32,13 @@ it("intersects declared aliases with every subset of account efforts", () => {
     };
     expect(resolveOpenAICompatibleEffortTiers(row, "max", tiers)).toEqual({
       mapped: "xhigh",
+      disabled: false,
       allowed: supportedReasoningEfforts,
     });
     const excluded = { ...row, thinkingLevelMap: { max: null, xhigh: null } };
     expect(resolveOpenAICompatibleEffortTiers(excluded, "max", tiers)).toEqual({
       mapped: undefined,
+      disabled: false,
       allowed: supportedReasoningEfforts.filter((tier) => tier !== "xhigh"),
     });
     expect(
@@ -47,10 +49,11 @@ it("intersects declared aliases with every subset of account efforts", () => {
       ).allowed,
     ).toEqual([]);
   }
-  expect(
-    resolveOpenAICompatibleEffortTiers({ thinkingLevelMap: { high: "none" } }, "high", tiers)
-      .allowed,
-  ).toEqual([]);
+  for (const alias of ["none", "off"]) {
+    expect(
+      resolveOpenAICompatibleEffortTiers({ thinkingLevelMap: { high: alias } }, "high", tiers),
+    ).toMatchObject({ allowed: [], disabled: true });
+  }
 });
 
 type AssistantContent = string | Array<Record<string, unknown>>;
