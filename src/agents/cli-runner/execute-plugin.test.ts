@@ -336,6 +336,9 @@ describe("plugin-owned CLI execution host boundary", () => {
     });
     await vi.advanceTimersByTimeAsync(250);
     await refused;
+    await expect(runPlugin(context, execute, { liveSession: true })).rejects.toMatchObject({
+      code: CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
+    });
     expect(execute).not.toHaveBeenCalled();
   });
 
@@ -438,11 +441,13 @@ describe("plugin-owned CLI execution host boundary", () => {
   it("rechecks host memory after a slot opens and releases a failed reservation", async () => {
     const { context: owner } = await createExecution();
     const busy = fillLiveSessions(owner);
-    const { context } = await createExecution();
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    const { context } = await createExecution({ timeoutMs: 0 });
     const execute = vi.fn(async function* () {
       yield SUCCESS_RESULT;
     });
     const waiting = runPlugin(context, execute, { liveSession: true });
+    await vi.advanceTimersByTimeAsync(9_000);
     hostMemory.freeBytes.mockReturnValue(LOW_MEMORY);
     const [first] = busy;
     assert(first);
@@ -450,6 +455,20 @@ describe("plugin-owned CLI execution host boundary", () => {
     await expect(waiting).rejects.toMatchObject({ code: "cli_live_session_host_memory" });
     expect(execute).not.toHaveBeenCalled();
     hostMemory.freeBytes.mockReturnValue(8 * 1024 ** 3);
+    owner.params.sessionId = "replacement";
+    const replacement = registerOwnerSession(owner, "replacement", false);
+    const settled = vi.fn();
+    const retry = runPlugin(context, execute, { liveSession: true }).finally(settled);
+    const refused = expect(retry).rejects.toMatchObject({
+      code: CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
+    });
+    await vi.advanceTimersByTimeAsync(999);
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await refused;
+    replacement.handle.close("abort");
+    await replacement.handle.waitForExit();
+    await vi.advanceTimersByTimeAsync(0);
     await runPlugin(context, execute, { liveSession: true });
     expect(execute).toHaveBeenCalledOnce();
   });

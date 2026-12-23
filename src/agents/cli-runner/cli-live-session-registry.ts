@@ -48,7 +48,7 @@ const retiredSessionCleanup = new Map<string, Promise<void>>();
 const retiringSessionHandles = new WeakSet<CliBackendLiveSessionHandle>();
 
 const starting = new Set<AbortSignal>();
-const expiredSlotWaits = new WeakSet<OperationalRunInstanceRef>();
+const slotDeadlines = new WeakMap<OperationalRunInstanceRef, number>();
 const waiters: Array<{
   signal: AbortSignal;
   foreground: boolean;
@@ -92,38 +92,46 @@ export async function prepareCliLiveSessionStart(
   }
   const run = context.params;
   const instance = run.admittedRunContext.operationalRunInstance;
-  if (expiredSlotWaits.has(instance)) {
+  const foreground =
+    run.lane !== AGENT_LANE_SUBAGENT &&
+    !run.sessionEntry?.swarmCollector &&
+    run.inputProvenance?.sourceTool !== "sessions_send" &&
+    run.inputProvenance?.sourceTool !== "sessions_spawn" &&
+    resolveModelCallUrgency(run) === "foreground";
+  const now = performance.now();
+  const deadline = slotDeadlines.get(instance) ?? now + INTERNAL_SLOT_WAIT_MS;
+  if (!foreground && deadline <= now) {
     throw createSessionLimitError(context);
   }
-  const entry = {
-    signal,
-    foreground:
-      run.lane !== AGENT_LANE_SUBAGENT &&
-      !run.sessionEntry?.swarmCollector &&
-      run.inputProvenance?.sourceTool !== "sessions_send" &&
-      run.inputProvenance?.sourceTool !== "sessions_spawn" &&
-      resolveModelCallUrgency(run) === "foreground",
-    ready: createDeferredCore(),
-  };
+  const entry = { signal, foreground, ready: createDeferredCore() };
   waiters.push(entry);
   admitWaitingStarts();
   if (!starting.has(signal)) {
-    const timeout = entry.foreground
+    if (!foreground) {
+      slotDeadlines.set(instance, deadline);
+    }
+    const timeout = foreground
       ? undefined
-      : setTimeout(() => {
-          const index = waiters.indexOf(entry);
-          if (index !== -1) {
-            waiters.splice(index, 1);
-            expiredSlotWaits.add(instance);
-            entry.ready.reject(createSessionLimitError(context));
-          }
-        }, INTERNAL_SLOT_WAIT_MS);
+      : setTimeout(
+          () => {
+            const index = waiters.indexOf(entry);
+            if (index !== -1) {
+              waiters.splice(index, 1);
+              slotDeadlines.set(instance, 0);
+              entry.ready.reject(createSessionLimitError(context));
+            }
+          },
+          Math.ceil(deadline - now),
+        );
     try {
       onWait(true);
       await racePromiseWithAbortSignal(entry.ready.promise, signal);
       signal.throwIfAborted();
     } finally {
       clearTimeout(timeout);
+      if (!foreground && signal.aborted) {
+        slotDeadlines.set(instance, 0);
+      }
       const index = waiters.indexOf(entry);
       if (index !== -1) {
         waiters.splice(index, 1);
