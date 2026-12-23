@@ -852,9 +852,14 @@ it("keeps ordinary node timeouts when background is requested", async () => {
 
 it("refuses standalone assignments before node dispatch", async () => {
   const run = (command: string) => execute({ command, security: "allowlist" });
-  await expect(run("HOME=other\ntrue")).rejects.toThrow("allowlist");
-  await expect(run("ZDOTDIR=profile\nzsh -c true")).rejects.toThrow("allowlist");
-  await expect(run("localValue=$HOME\ntrue")).rejects.toThrow("allowlist");
+  for (const command of [
+    "HOME=other\ntrue",
+    "ZDOTDIR=profile\nzsh -c true",
+    "localValue=$HOME\ntrue",
+  ]) {
+    await expect(run(command)).rejects.toThrow("cannot safely bind this interpreter");
+  }
+  expect(calledRpc("exec.approval.request")).toBe(false);
   expect(invokeCount).toBe(0);
   expect((await run("true")).details.status).toBe("completed");
   expect(invokeCount).toBe(1);
@@ -875,18 +880,20 @@ it.each([
   },
 );
 
-it("rejects an unbound script after a substitution before asking for approval", async () => {
-  const command = "value=$(PATH=bin)\nsh task.sh";
-  await expect(executeWithApproval({ command })).rejects.toThrow(
-    "cannot safely bind this interpreter",
-  );
-  expect(calledRpc("exec.approval.request")).toBe(false);
-  expect(invokeCount).toBe(0);
-});
+it.each(["value=$(PATH=bin)\nsh task.sh", "value=$(PATH=bin)\nsh -c true"])(
+  "rejects an unbound shell after a substitution before asking for approval for %j",
+  async (command) => {
+    await expect(executeWithApproval({ command })).rejects.toThrow(
+      "cannot safely bind this interpreter",
+    );
+    expect(calledRpc("exec.approval.request")).toBe(false);
+    expect(invokeCount).toBe(0);
+  },
+);
 
 it("keeps lookup changes inside the substitution while requiring approval", async () => {
   resolveDecision({ decision: "deny" });
-  const command = "value=$(PATH=bin)\nsh -c true";
+  const command = "value=$(PATH=bin) true";
   await expect(executeWithApproval({ command })).rejects.toThrow("user-denied");
   expect(calledRpc("exec.approval.request")).toBe(true);
   expect(invokeCount).toBe(0);

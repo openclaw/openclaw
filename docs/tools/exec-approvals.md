@@ -42,10 +42,9 @@ headless node).
 - Authenticated Gateway callers are trusted operators. Paired nodes extend that trust to the node host.
 - Approvals reduce accidental damage. They are **not** a per-user security boundary, and an approved command can
   still change files.
-- An approval covers one exact command, working directory, environment, and executable. If one of these changes
-  before the command starts, for example a new executable earlier on `PATH`, the run is denied.
-- For scripts, OpenClaw also checks that the script file did not change. See
-  [Interpreter and runtime commands](/tools/exec-approvals#interpreter%2Fruntime-commands).
+- Approval covers the command, working directory and environment. OpenClaw blocks changes to
+  the [selected script](/tools/exec-approvals#interpreter%2Fruntime-commands), writable executables
+  and launcher paths (including earlier `PATH` matches) before launch.
 
 ### macOS split
 
@@ -299,8 +298,8 @@ Commands that OpenClaw cannot analyze never match automatically. Some are reject
 
 ### Restricting arguments with argPattern
 
-`argPattern` limits an entry to certain arguments. It is a JavaScript regular expression, tested against the arguments
-joined with single spaces. Use `^` and `$` for an exact match:
+`argPattern` tests a JavaScript regular expression against arguments joined with single spaces.
+Use `^` and `$` for an exact match.
 
 ```json
 {
@@ -313,12 +312,11 @@ joined with single spaces. Use `^` and `$` for an exact match:
 }
 ```
 
-This allows `python3 safe.py` but not `python3 other.py`. If a path-only entry for the same program exists, that entry still
-allows everything, so replace it.
+This allows only `python3 safe.py`. Replace any path-only entry for `python3`, which still allows all arguments.
 
-**Always allow here** saves the exact arguments and the working directory. The command is then allowed only in that
-directory. Change these entries through the UI. Entries saved by versions before 2026.8.1 are inactive, and
-`openclaw update` or `openclaw doctor --fix` removes them; approve the command again.
+**Always allow here** requires the same arguments and working directory. Edit entries in the UI.
+Reapprove entries saved before 2026.8.1. They are inactive and `openclaw update` or
+`openclaw doctor --fix` removes them.
 
 | Field              | Meaning                                                              |
 | ------------------ | -------------------------------------------------------------------- |
@@ -343,12 +341,26 @@ In allowlist mode:
 - Shell wrappers such as `bash -c` keep only these environment overrides: `TERM`, `LANG`, `LC_*`, `COLORTERM`,
   `NO_COLOR`, and `FORCE_COLOR`.
 
-`allow-always` looks through `env`, `flock`, `nice`, `nohup`, `stdbuf`, `timeout`, `busybox`, and `toybox`, and saves the
-real program. If that is not safe, it saves nothing.
+`allow-always` can unwrap `env`, `flock`, `nice`, `nohup`, `stdbuf`, `timeout` and
+BusyBox/Toybox shell applets. Approve non-system wrappers by exact path.
+After `-` or `--`, only the selected script counts. Commands like `sh - -x report`
+or those with blank arguments may offer only **Allow once** or **Deny**.
 
-For `npx`, `npm exec`, `pnpm exec|dlx|node`, `yarn exec|dlx`, and `bunx`, the entry is for the package manager itself.
-**Always allow here** saves the full arguments. A manual path-only entry for `npx` gives broad access: it can run any
-package.
+Upgrades can stop unattended jobs without deleting rules. For an unverified
+interpreter such as a private Bash installation, separately approve the exact
+executable, arguments and working directory.
+
+Linux node login startup can change directories, affecting relative launchers,
+`PATH` lookups, scripts after `-` or `--` and `./-x`. Even absolute paths can fail
+preparation through `exec` with `host=node`, which sends shell text.
+
+For direct integrations, verify both paths. Send `command: ["/bin/sh", "-", "/work/-x", "report"]`
+and `cwd: "/work"` to `system.run.prepare`. Follow normal approval and pass the
+returned plan to `system.run`. Direct invocation skips login startup.
+Absolute script paths can change `$0`.
+
+Entries for `npx`, `npm exec`, `pnpm exec|dlx|node`, `yarn exec|dlx`, and `bunx` cover the package manager.
+**Always allow here** saves all arguments. A path-only `npx` entry allows any package.
 
 If you allowlist interpreters such as `python3` or `node`, also set `tools.exec.strictInlineEval=true`.
 
@@ -441,13 +453,10 @@ Set `safeBins`, `safeBinTrustedDirs`, and `safeBinProfiles` under `tools.exec.*`
 
 ## Interpreter/runtime commands
 
-Script approvals require one local file to check for changes. This includes `python3 script.py`, `pnpm exec`,
-`pnpm node`, `npm exec`, and `npx` when they resolve to one script.
-
-On the Gateway, you can approve supported inline programs by command text. When OpenClaw prepares a command
-for a paired device, it can refuse the request if it can’t verify the script.
-
-If OpenClaw can’t verify which program runs, remove the `PATH` change or use absolute paths for every executable.
+Script approvals require one verifiable local file, including for `python3 script.py`, `pnpm exec`,
+`pnpm node`, `npm exec`, and `npx`. For multiple files, use an explicit allowlist or sandbox.
+The Gateway can approve supported inline code by command text. After changing `PATH`, use absolute
+executable paths.
 
 In `mode=auto`, some commands always go to a human instead of the reviewer:
 
@@ -458,8 +467,7 @@ In `mode=auto`, some commands always go to a human instead of the reviewer:
 
 Interactive shells (`-i`, `--interactive`, `-ic`) are rejected.
 
-For node commands, only the main executable and one script are checked for changes while you decide, not every program inside
-a shell wrapper.
+Nodes check the executable and script for changes. If a wrapper hides the script, a node can refuse before prompting.
 
 ## MCP tool grants
 

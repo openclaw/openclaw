@@ -51,6 +51,7 @@ export function hasTopLevelShellControlOperator(raw: string): boolean {
 
 type ShellSyntaxOptions = {
   rejectShellSyntax?: boolean;
+  allowLiteralTilde?: boolean;
   onUnquotedGlob?: (argvIndex: number) => void;
   onUnquotedTilde?: (argvIndex: number) => void;
   onUnquotedZshExpansion?: (argvIndex: number) => void;
@@ -160,9 +161,16 @@ function splitQuotedArgs(
     ) {
       options?.onUnquotedZshExpansion?.(tokens.length);
     }
-    if (rejectShellSyntax && ch === "~" && options?.onUnquotedTilde) {
+    if (
+      rejectShellSyntax &&
+      ch === "~" &&
+      (!options?.allowLiteralTilde || !wordStarted || /[=:]$/u.test(buf))
+    ) {
+      if (!options?.onUnquotedTilde) {
+        return null;
+      }
       options.onUnquotedTilde(tokens.length);
-    } else if (rejectShellSyntax && /[;&|<>$`\r\n(){}~]/u.test(ch)) {
+    } else if (rejectShellSyntax && /[;&|<>$`\r\n(){}]/u.test(ch)) {
       return null;
     }
     if (/\s/.test(ch)) {

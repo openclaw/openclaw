@@ -1,6 +1,7 @@
 import { getLoadedChannelPlugin, normalizeChannelId } from "../../channels/plugins/index.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type { ChannelId } from "../../channels/plugins/types.public.js";
+import { isTerminalInteractive } from "../../cli/terminal-interactivity.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { RuntimeEnv } from "../../runtime.js";
 import { createClackPrompter } from "../../wizard/clack-prompter.js";
@@ -22,6 +23,7 @@ export async function resolveInstallableChannelPlugin(params: {
   channelId?: ChannelId;
   agentId?: string;
   allowInstall?: boolean;
+  json?: boolean;
   preferRegisteredPlugin?: boolean;
   prompter?: WizardPrompter;
   supports?: (plugin: ChannelPlugin) => boolean;
@@ -90,7 +92,12 @@ export async function resolveInstallableChannelPlugin(params: {
     };
     plugin = await loadPlugin(catalogEntry.pluginId);
 
-    if (!plugin && params.allowInstall !== false) {
+    if (
+      !plugin &&
+      params.allowInstall !== false &&
+      params.json !== true &&
+      isTerminalInteractive()
+    ) {
       const installResult = await ensureChannelSetupPluginInstalled({
         cfg: nextCfg,
         entry: catalogEntry,

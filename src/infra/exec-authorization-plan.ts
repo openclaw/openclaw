@@ -43,7 +43,7 @@ import {
   hasPosixShellStartupBeforeInlineCommand,
   POSIX_PARSEABLE_SHELL_WRAPPERS,
 } from "./shell-wrapper-resolution.js";
-import { resolvePosixShellScriptOperandIndex } from "./system-run-shell-file-operand.js";
+import { resolvePosixShellScriptOperand } from "./system-run-shell-file-operand.js";
 
 type ExecAuthorizationDialect = "argv" | "posix-shell" | "windows-cmd" | "powershell";
 
@@ -191,7 +191,7 @@ async function commandSegmentFromStep(
   const scriptIndex =
     programIndex ??
     (POSIX_PARSEABLE_SHELL_WRAPPERS.has(shell) && (assignment || step.text.includes("~"))
-      ? resolvePosixShellScriptOperandIndex(argv, shell)
+      ? (resolvePosixShellScriptOperand(argv, shell)?.index ?? null)
       : null);
   const index = typeof scriptIndex === "number" ? offset + scriptIndex : -1;
   const script = step.argv[index];
@@ -515,7 +515,10 @@ function createCandidate(params: {
             ? "prompt-only"
             : "executable";
   return {
-    sourceSegment: params.segment,
+    sourceSegment:
+      params.transport.kind === "shell-wrapper"
+        ? { ...params.segment, shellWrapper: params.transport.wrapperSegment }
+        : params.segment,
     sourceStep: params.step,
     transport: params.transport,
     trustMode,

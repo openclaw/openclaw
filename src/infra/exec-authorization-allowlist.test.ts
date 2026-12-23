@@ -209,12 +209,20 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
 
   it("does not authorize an assignment by matching a literal script operand", async () => {
     const cwd = makeExecApprovalsTempDir();
-    const env = makePathEnv(cwd);
-    makeExecutable(cwd, "bash");
+    const env = makePathEnv("/bin:/usr/bin");
     makeExecutable(cwd, "sh");
     const script = makeExecutable(cwd, "[ab].sh");
     const options = { cwd, env, allowlist: [{ pattern: script }] };
     const literal = 'sh "[ab].sh"';
+    const untrusted = await evaluate(literal, { ...options, env: makePathEnv(cwd) });
+    expect(untrusted.allowlistSatisfied).toBe(false);
+    expect(
+      await resolveAllowAlwaysPatternEntries({
+        segments: untrusted.segments,
+        cwd,
+        env: makePathEnv(cwd),
+      }),
+    ).toEqual([]);
     const direct = await evaluate(literal, options);
     expect(direct.allowlistSatisfied).toBe(true);
     expect(
@@ -269,8 +277,7 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
 
   it("uses the exact script operand for a grant and for persistence", async () => {
     const cwd = makeExecApprovalsTempDir();
-    const env = makePathEnv(cwd);
-    makeExecutable(cwd, "sh");
+    const env = makePathEnv("/bin:/usr/bin");
     const script = makeExecutable(cwd, "task.sh");
     makeExecutable(cwd, "task.sh ");
     const options = { cwd, env, allowlist: [{ pattern: script }] };
@@ -295,8 +302,7 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
 
   it("distinguishes literal and expanded home paths for grants and persistence", async () => {
     const cwd = makeExecApprovalsTempDir();
-    const env = { ...makePathEnv(cwd), HOME: cwd };
-    makeExecutable(cwd, "sh");
+    const env = { ...makePathEnv("/bin:/usr/bin"), HOME: cwd };
     const directory = path.join(cwd, "~");
     fs.mkdirSync(directory);
     const literal = makeExecutable(directory, "task.sh");
@@ -319,6 +325,8 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     expect((await evaluate(command, { cwd, env, allowlist })).allowlistSatisfied).toBe(false);
     const { segments, allowlistSatisfied } = await evaluate(command, options);
     expect(allowlistSatisfied).toBe(true);
+    expect((await evaluate("sh ~/task.sh report~", options)).allowlistSatisfied).toBe(true);
+    expect((await evaluate("sh ~/task.sh ~/report", options)).allowlistSatisfied).toBe(false);
     const saved = await resolveAllowAlwaysPatternEntries({ segments, cwd, env });
     expect(saved).toMatchObject([{ pattern: script }]);
     expect((await evaluate(command, { cwd, env, allowlist: saved })).allowlistSatisfied).toBe(true);

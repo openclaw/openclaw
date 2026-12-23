@@ -121,8 +121,11 @@ export async function processGatewayAllowlist(
   });
   const fallbackSecurity = minSecurity(hostSecurity, askFallback);
   const shell = process.platform === "win32" ? undefined : await getShellConfig();
+  const shouldPrepareAllowlistExecution =
+    hostSecurity === "allowlist" || fallbackSecurity === "allowlist";
   const allowlistEval = await evaluateShellAllowlistWithAuthorization({
     command: params.command,
+    enforcePlannedArgv: shouldPrepareAllowlistExecution,
     shellArgv: shell && [shell.shell, ...shell.args],
     allowlist: approvals.allowlist,
     safeBins: params.safeBins,
@@ -218,8 +221,6 @@ export async function processGatewayAllowlist(
     allowlist: approvals.allowlist,
     commandText: allowlistEval.uncertainCwd ? undefined : params.command,
   });
-  const shouldPrepareAllowlistExecution =
-    hostSecurity === "allowlist" || fallbackSecurity === "allowlist";
   const gatewayEnforcedCommand =
     shouldPrepareAllowlistExecution && analysisOk
       ? process.platform === "win32"

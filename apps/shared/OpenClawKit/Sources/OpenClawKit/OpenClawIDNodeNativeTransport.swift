@@ -114,6 +114,10 @@ final class OpenClawIDNodeNativeConnection: OpenClawIDNodeChannelConnection, Sen
         return try ("iroh:" + localID, "iroh:" + self.native.remoteId(), self.native.tlsExporterBinding())
     }
 
+    func receivedDatagrams() -> UInt64 {
+        self.native.receivedDatagrams()
+    }
+
     func openBi() async throws -> any OpenClawIDNodeStream {
         let token = OpenClawIroh.CancelToken()
         return try await withTaskCancellationHandler {

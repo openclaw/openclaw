@@ -15,6 +15,7 @@ export type ExecCommandSegment = {
     | "program-search"
     | "dispatch"
     | "multiple-programs";
+  shellWrapper?: Pick<ExecCommandSegment, "raw" | "argv">;
   resolution: CommandResolution | null;
 };
 
