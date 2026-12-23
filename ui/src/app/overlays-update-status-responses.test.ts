@@ -379,7 +379,7 @@ describe("application update status response ownership", () => {
       } else {
         expectState({
           recordedUpdateAttempt: { timestampMs: 1_000 },
-          updateStatusBanner: { text: expect.stringContaining("build-failed") },
+          updateStatusBanner: { text: expect.stringContaining("Couldn’t build the update") },
         });
       }
     },

@@ -26,9 +26,7 @@ function requireReleaseTagCommit(root, tag, commit, verifiedCommit) {
   }
 }
 
-/** Use the publication owner's tag/version identity, including same-source corrections. */
 export function desktopRuntimeReleaseTag(root, version, commit) {
-  // Release jobs check out a verified SHA without necessarily fetching tags.
   const releaseTag = process.env.RELEASE_TAG;
   const releaseSha = process.env.RELEASE_SHA;
   if (releaseTag !== undefined || releaseSha !== undefined) {
@@ -115,7 +113,6 @@ function runtimeDependencies(root, seen = new Set()) {
   return seen;
 }
 
-/** Select all official source plugins unless their additional installed payload exceeds 300 MiB. */
 export function planDesktopRuntimePlugins(root, { pluginIds: selectedIds } = {}) {
   const manifest = readJson(path.join(root, "package.json"));
   const commit = git(root, ["rev-parse", "HEAD"]);
@@ -173,7 +170,6 @@ export function planDesktopRuntimePlugins(root, { pluginIds: selectedIds } = {})
   return { commit, releaseTag: null, pluginIds, allPluginBytes };
 }
 
-/** Stamp installed artifacts only, preserving release source and build-info bytes. */
 export function stampDesktopRuntimePlugins(packageRoot, plan) {
   if (plan.pluginIds.length === 0) {
     return;
@@ -191,8 +187,6 @@ export function stampDesktopRuntimePlugins(packageRoot, plan) {
       }
     }
   }
-  // Staged plugins keep bare SDK imports. App publication moves the package out of
-  // node_modules, so they need the relative host alias inside the package.
   ensureOpenClawExtensionAlias({
     repoRoot: packageRoot,
     distExtensionsRoot: path.join(packageRoot, "dist/extensions"),
@@ -201,9 +195,6 @@ export function stampDesktopRuntimePlugins(packageRoot, plan) {
   fs.writeFileSync(file, `${JSON.stringify(build, null, 2)}\n`);
 }
 
-// Node resolves the module URL through symlinks (macOS /tmp is /private/tmp),
-// so compare the real path or a symlinked checkout silently does nothing.
-// Importers may pass a non-path argv[1] (for example `node --eval ... <url>`).
 const entry = process.argv[1];
 if (entry && fs.existsSync(entry) && fs.realpathSync(entry) === fileURLToPath(import.meta.url)) {
   const [operation, root, planFile] = process.argv.slice(2);

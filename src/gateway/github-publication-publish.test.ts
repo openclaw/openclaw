@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -37,6 +38,13 @@ vi.mock("../process/exec.js", async (original) => {
       argv: string[],
       options: Parameters<typeof actual.runCommandBuffered>[1],
     ) => {
+      if (argv.includes(`file://${github.bare}`)) {
+        expect(options?.env?.GIT_ALLOW_PROTOCOL).toBe("https");
+        return await actual.runCommandBuffered(argv, {
+          ...options,
+          env: { ...options?.env, GIT_ALLOW_PROTOCOL: "file" },
+        });
+      }
       if (argv[0] !== "gh") {
         return await actual.runCommandBuffered(argv, options);
       }
@@ -54,7 +62,17 @@ vi.mock("../process/exec.js", async (original) => {
       }
       if (endpoint.startsWith("repos/openclaw/openclaw/pulls?head=")) {
         const head = decodeURIComponent(/head=([^&]+)/u.exec(endpoint)![1]!);
-        return reply(github.pulls.filter((pull) => pull.head === head));
+        const repo = { full_name: "OpenClaw/OpenClaw" };
+        const ref = head.split(":")[1]!;
+        return reply(
+          github.pulls
+            .filter((pull) => pull.head === head)
+            .map((pull) => ({
+              html_url: pull.html_url,
+              head: { ref, sha: git(github.bare, "rev-parse", "refs/heads/" + ref), repo },
+              base: { ref: pull.base, repo },
+            })),
+        );
       }
       if (endpoint === "repos/openclaw/openclaw/pulls" && argv.includes("POST")) {
         github.posts += 1;
@@ -101,6 +119,7 @@ async function withPublication(
     publish: (
       lastPublishedHead?: string | null,
       confirmed?: { sourceHeadCommit: string; workspaceTree: string },
+      updateTargetDigest?: string,
     ) => ReturnType<typeof publishGitHubWorktree>;
     remoteHead: () => string;
   }) => Promise<void>,
@@ -125,6 +144,7 @@ async function withPublication(
     const publish = (
       lastPublishedHead?: string | null,
       confirmed?: { sourceHeadCommit: string; workspaceTree: string },
+      updateTargetDigest?: string,
     ) =>
       publishGitHubWorktree({
         row: {
@@ -157,6 +177,7 @@ async function withPublication(
         },
         lastPublishedHead,
         confirmed,
+        updateTargetDigest,
         assertWorkflowChangesAllowed: () => {},
       });
     const remoteHead = () => git(github.bare, "rev-parse", `refs/heads/${BRANCH}`);
@@ -180,6 +201,21 @@ it("commits the remaining change, pushes HEAD to the session branch and opens on
   });
 });
 
+it("keeps a named update local when the PR is no longer open", async () => {
+  await withPublication(async ({ cwd, publish, remoteHead }) => {
+    const initial = await publish();
+    github.pulls = [];
+    await fs.writeFile(path.join(cwd, "file.txt"), "follow-up\n");
+    await expect(publish(initial.headCommit, undefined, sha256Hex(initial.url))).rejects.toThrow(
+      "The requested PR is not open on this publishing branch",
+    );
+    expect(remoteHead()).toBe(initial.headCommit);
+    expect(git(cwd, "rev-parse", "HEAD")).toBe(initial.headCommit);
+    expect(await fs.readFile(path.join(cwd, "file.txt"), "utf8")).toBe("follow-up\n");
+    expect(github.posts).toBe(1);
+  });
+});
+
 it("retries after a crash between push and PR creation without a duplicate PR", async () => {
   await withPublication(async ({ cwd, publish, remoteHead }) => {
     const approved = await captureGitHubPublicationWorkspaceSnapshot({ cwd });
@@ -198,7 +234,7 @@ it("retries after a crash between push and PR creation without a duplicate PR", 
   });
 });
 
-it("finds the PR GitHub created when the create response is lost", async () => {
+it("finds the PR after a lost response even when GitHub canonicalizes repository casing", async () => {
   await withPublication(async ({ publish, remoteHead }) => {
     github.loseCreateResponse = true;
 

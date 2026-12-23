@@ -20,7 +20,7 @@ registerAgentCreationEnglish();
 export async function createApplicationAgent(
   context: ApplicationContext,
   identity?: AgentCreationIdentity,
-): Promise<boolean> {
+): Promise<void> {
   const snapshot = context.gateway.snapshot;
   if (!canCallGatewayMethod(snapshot, "agents.create", "operator.admin")) {
     const reason =
@@ -30,7 +30,7 @@ export async function createApplicationAgent(
           ? "agentChip.creationUnsupported"
           : "agentChip.creationUnavailable";
     showToast({ severity: "error", message: t(reason), durationMs: 12_000 });
-    return false;
+    return;
   }
   const client = context.gateway.snapshot.client;
   const gatewayUrl = context.gateway.connection.gatewayUrl;
@@ -86,7 +86,7 @@ export async function createApplicationAgent(
       if (context.gateway.snapshot.client === client) {
         restoreUncreatedChat();
       }
-      return false;
+      return;
     }
     created = true;
     const { agentId, onboarding } = result;
@@ -114,13 +114,10 @@ export async function createApplicationAgent(
     }
   } catch (error) {
     if (context.gateway.snapshot.client !== client) {
-      return false;
+      return;
     }
     if (!created) {
       restoreUncreatedChat();
-      if (identity?.accessPreset === "inherit-main") {
-        throw error;
-      }
     }
     showToast({
       severity: created ? "warning" : "error",
@@ -135,5 +132,4 @@ export async function createApplicationAgent(
   } finally {
     clearPending();
   }
-  return created;
 }

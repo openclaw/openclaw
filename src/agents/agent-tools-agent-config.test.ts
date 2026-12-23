@@ -9,6 +9,7 @@ import "./test-helpers/fast-openclaw-tools.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { createSessionConversationTestRegistry } from "../test-utils/session-conversation-registry.js";
+import { creationAccess } from "./agent-creation-access.js";
 import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
 import { expectOwnerGated } from "./agent-tools.turn-authority.test-support.js";
@@ -230,6 +231,28 @@ describe("Agent-specific tool filtering", () => {
         modelId: "claude-opus-4-6-thinking",
       },
     );
+  });
+
+  it("keeps resolved restricted tools minimal across fleet, provider and sender additions", () => {
+    const cfg: OpenClawConfig = {
+      tools: {
+        alsoAllow: ["read"],
+        byProvider: { openai: { profile: "full", alsoAllow: ["write"] } },
+        toolsBySender: { "id:guest": { alsoAllow: ["browser"] } },
+      },
+    };
+    cfg.agents = { entries: { scout: creationAccess(cfg, "restricted")! } };
+    const tools = createMainSessionTools(cfg, {
+      sessionKey: "agent:scout:main",
+      modelProvider: "openai",
+      messageProvider: "discord",
+      senderId: "guest",
+    });
+    expect(tools.map((tool) => tool.name).toSorted()).toEqual([
+      "gateway",
+      "message",
+      "session_status",
+    ]);
   });
 
   it("should apply provider-specific tool profile overrides", () => {

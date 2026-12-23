@@ -137,6 +137,7 @@ export function createInitializationContext(client?: GatewayBrowserClient): Appl
     placementStartup: {
       get: () => null,
       hasPendingTurn: () => false,
+      hasPendingStoredTurn: () => false,
       retry: () => undefined,
       pause: () => undefined,
       subscribe: () => () => {},
@@ -207,6 +208,7 @@ export function createSessionContext(
     placementStartup: {
       get: vi.fn(() => null),
       hasPendingTurn: () => false,
+      hasPendingStoredTurn: () => false,
       pause: vi.fn(),
       subscribe: () => () => {},
     },

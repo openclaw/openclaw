@@ -1,3 +1,9 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { safeRealpathSync } from "@openclaw/fs-safe/path";
+import { getStandaloneRuntimeBuild, isEmbeddedStandaloneModule } from "../../cli-invocation.mjs";
+import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { toSafeImportPath } from "../shared/import-specifier.js";
@@ -18,9 +24,54 @@ const state = resolveGlobalSingleton(Symbol.for("openclaw.sharedPluginModuleIden
 }));
 const log = createSubsystemLogger("plugins");
 
+function hashBundledEntryContent(content: Buffer | null): string {
+  const hash = crypto.createHash("sha256");
+  hash.update("openclaw-bundled-entry-v1\0");
+  if (content === null) {
+    const imageBuild = getStandaloneRuntimeBuild();
+    if (!imageBuild?.build) {
+      throw new Error("plugin runtime image build is unavailable");
+    }
+    hash.update("embedded\0");
+    hash.update(JSON.stringify([imageBuild.build.id, imageBuild.mode, imageBuild.build.flavor]));
+  } else {
+    hash.update(content);
+  }
+  return hash.digest("hex");
+}
+
+function captureBundledEntryIdentitySync(
+  rootDir: string,
+  sourcePath: string,
+): BundledPluginRuntimeIdentity {
+  const root = safeRealpathSync(rootDir) ?? path.resolve(rootDir);
+  try {
+    const content = isEmbeddedStandaloneModule(sourcePath) ? null : fs.readFileSync(sourcePath);
+    return { root, digest: hashBundledEntryContent(content) };
+  } catch (error) {
+    return { root, warning: formatErrorMessage(error) };
+  }
+}
+
+export async function captureBundledEntryIdentityAsync(
+  rootDir: string,
+  sourcePath: string,
+): Promise<BundledPluginRuntimeIdentity> {
+  const root = await fs.promises.realpath(rootDir).catch(() => path.resolve(rootDir));
+  try {
+    const content = isEmbeddedStandaloneModule(sourcePath)
+      ? null
+      : await fs.promises.readFile(sourcePath);
+    return { root, digest: hashBundledEntryContent(content) };
+  } catch (error) {
+    return { root, warning: formatErrorMessage(error) };
+  }
+}
+
 export function bindSharedPluginModuleLoader(params: {
   instance: PluginModuleLoaderOwner;
   rootDir: string;
+  sourcePath: string;
   preparedIdentity?: BundledPluginRuntimeIdentity;
   cache: PluginCache;
   loader: PluginModuleLoader;
@@ -32,7 +83,9 @@ export function bindSharedPluginModuleLoader(params: {
   const { instance, cache, loader } = params;
   const { root, digest, warning } =
     params.preparedIdentity ??
-    captureBundledPluginRuntimeIdentity(instance.pluginId, params.rootDir);
+    (params.source && !isEmbeddedStandaloneModule(params.sourcePath)
+      ? captureBundledPluginRuntimeIdentity(instance.pluginId, params.rootDir)
+      : captureBundledEntryIdentitySync(params.rootDir, params.sourcePath));
   if (warning !== undefined) {
     log.warn(`Bundled plugin ${instance.pluginId} identity unavailable: ${warning}`);
   }

@@ -6,6 +6,7 @@ import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { WhatsAppConfig } from "../config/types.whatsapp.js";
 import { createWarnLogCapture } from "../logging/test-helpers/warn-log-capture.js";
+import { creationAccess } from "./agent-creation-access.js";
 import {
   resolveEffectiveToolPolicy,
   resolveGroupToolPolicy,
@@ -150,6 +151,25 @@ describe("resolveGroupToolPolicy group context validation", () => {
     expect(
       requesterPolicy({ sessionKey: `agent:main:${session}`, groupId, spawnedBy, admitted }),
     ).toEqual(allow ? { allow } : undefined);
+  });
+
+  it("honors the Telegram account deny in a routed group session", () => {
+    const tools = { deny: ["exec"] };
+    const cfg = {
+      channels: {
+        telegram: {
+          groups: { "*": { tools: { allow: ["exec"] } } },
+          accounts: { "Ops.Team": { groups: { "-1001": { tools } } } },
+        },
+      },
+    };
+    expect(
+      resolveGroupToolPolicy({
+        config: cfg,
+        sessionKey: "agent:main:telegram:group:-1001",
+        accountId: "ops-team",
+      }),
+    ).toEqual(tools);
   });
 
   it("prefers the topic policy over the base group for a topic-sender session", () => {
@@ -309,6 +329,22 @@ describe("resolveEffectiveToolPolicy", () => {
       tools: { profile: "messaging", exec: { host: "sandbox" }, fs: { workspaceOnly: false } },
     };
     expect(resolveEffectiveToolPolicy({ config }).profileAlsoAllow).toBeUndefined();
+  });
+
+  it("warns about missing exec tools only when execution is not denied", async () => {
+    const logs = createWarnLogCapture("openclaw-agent-tools-policy-test");
+    try {
+      const scout = creationAccess({}, "restricted")!;
+      const config = { agents: { entries: { scout } } };
+      const advice = 'Add alsoAllow: ["exec", "process"]';
+      resolveEffectiveToolPolicy({ config, agentId: "scout" });
+      expect(await logs.findText(advice)).toBeUndefined();
+      scout.tools!.exec!.mode = "ask";
+      resolveEffectiveToolPolicy({ config, agentId: "scout" });
+      expect(await logs.findText(advice)).toBeDefined();
+    } finally {
+      logs.cleanup();
+    }
   });
 
   it("does not warn about a provider wildcard deny", async () => {

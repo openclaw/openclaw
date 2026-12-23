@@ -634,14 +634,17 @@ describe("agents add command", () => {
     },
   );
 
-  it("rejects an unsafe inherit choice before asking for workspace, auth or channels", async () => {
-    setConfigSnapshot({ agents: { entries: { main: { tools: { exec: { ask: "off" } } } } } });
+  it("reports an expected CLI error for interactive inheritance without main", async () => {
+    setConfigSnapshot({ agents: { entries: { ops: {} } } });
     const wizard = useWizard([], [], ["inherit-main"]);
-    await expect(add({ name: "work" })).rejects.toThrow("tools.exec.ask");
-    expectUnused(wizard.text, prepareAuth, setupChannels, createAgent, writeConfig);
+    await expectRootFailure(
+      add({ name: "work" }),
+      "Cannot inherit agents.entries.main; create restricted and configure explicitly.",
+    );
+    expectUnused(wizard.text, createAgent);
   });
 
-  it("leaves an existing agent's working access alone when main has a nonportable policy", async () => {
+  it("leaves an existing agent's working access alone when main has a sandbox", async () => {
     const access = { tools: { profile: "messaging" }, newSessionPermissionMode: "guarded" };
     setConfigSnapshot({
       agents: { entries: { main: { sandbox: { mode: "all" } }, work: access } },

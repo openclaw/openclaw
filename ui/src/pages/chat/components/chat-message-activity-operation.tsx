@@ -105,7 +105,7 @@ export function PreparedActivityRow(props: {
                   resolveToolDisplayIdentity(props.activity.name ?? "").label))}
           </span>
         </span>
-        <Show when={!isDeliveryReport()}>
+        <Show when={!isDeliveryReport() && props.activity.kind !== "helper-update"}>
           <span
             class={{
               "chat-tool-failure": props.activity.status === "failed",

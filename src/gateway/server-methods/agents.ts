@@ -9,6 +9,7 @@ import {
 import { validateAgentIdInput } from "../../agents/agent-create.js";
 import { AgentCreationAccessError, creationAccess } from "../../agents/agent-creation-access.js";
 import { AgentSharedStoreOwnerError } from "../../agents/agent-delete-databases.js";
+import { resolveAgentIdForDeletion } from "../../agents/agent-delete-safety.js";
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import {
   createAgentIdentityConfig,
@@ -34,7 +35,7 @@ import {
   captureGatewayRootWorkAdmissionContinuationScope,
   runWithGatewayDetachedWorkContinuation,
 } from "../../process/gateway-work-admission.js";
-import { normalizeAgentIdStrict } from "../../routing/session-key.js";
+import { normalizeAgentIdSelectorStrict } from "../../routing/session-key.js";
 import { resolveUserPath } from "../../utils.js";
 import { readGatewayDeviceSourceAuthority } from "../device-revocation.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
@@ -78,9 +79,10 @@ function respondAgentNotFound(respond: RespondFn, agentId: string): void {
   respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, `agent "${agentId}" not found`));
 }
 
-function createAgentConfigApplication(respond: RespondFn) {
+function createAgentConfigApplication(respond: RespondFn, allowDeferredAcknowledgement = false) {
   const application = createRuntimeConfigWriteApplication(
     captureGatewayRootWorkAdmissionContinuationScope()?.run,
+    { allowDeferredAcknowledgement },
   );
   return {
     attach: <T extends object>(options: T) =>
@@ -135,12 +137,10 @@ export const agentsHandlers: GatewayRequestHandlers = {
       return;
     }
 
-    if (params.accessPreset && isSyntheticGatewayCaller(client)) {
-      return respondError(
-        respond,
-        ErrorCodes.INVALID_REQUEST,
-        "Working access requires a direct operator.",
-      );
+    const inherit = params.accessPreset === "inherit-main";
+    const directRequired = "inherit-main requires a current direct operator with admin access.";
+    if (inherit && isSyntheticGatewayCaller(client)) {
+      return respondError(respond, ErrorCodes.INVALID_REQUEST, directRequired);
     }
     let assertOwnerCurrent: (() => void) | undefined;
     try {
@@ -152,10 +152,8 @@ export const agentsHandlers: GatewayRequestHandlers = {
       return;
     }
     try {
-      const inherit = params.accessPreset === "inherit-main";
       using leases = new DisposableStack();
       const operatorArgs = { client, context, hasCurrentClientAuthority };
-      const directRequired = "Working access requires a current direct operator.";
       const retainOperator = async (failure: string) => {
         const op = await prepareGatewayOperatorRunAuthority(operatorArgs);
         if (!op) {
@@ -166,12 +164,15 @@ export const agentsHandlers: GatewayRequestHandlers = {
       };
       let operator = inherit ? await retainOperator(directRequired) : undefined;
       const source = readGatewayDeviceSourceAuthority(hasCurrentClientAuthority);
+      let preparation: PreparedAgentOnboarding | undefined;
       const request = readGatewayRequestMutationAuthority(options);
       const assertPresetCurrent = () => {
         if (!params.accessPreset) {
           return;
         }
-        request.assertCurrent();
+        if (!preparation) {
+          request.assertCurrent();
+        }
         if (
           inherit &&
           (!source?.() ||
@@ -186,7 +187,6 @@ export const agentsHandlers: GatewayRequestHandlers = {
         assertPresetCurrent();
         creationAccess(context.getRuntimeConfig(), "inherit-main");
       }
-      let preparation: PreparedAgentOnboarding | undefined;
       if (params.onboarding) {
         const identity = validateAgentIdInput(params.agentId ?? params.name, {
           displayName: params.name,
@@ -206,7 +206,7 @@ export const agentsHandlers: GatewayRequestHandlers = {
           return;
         }
       }
-      const application = createAgentConfigApplication(respond);
+      const application = createAgentConfigApplication(respond, !preparation);
       diagnostics?.mark("persistAgent");
       const result = await createAgentConfigEntry(
         {
@@ -350,7 +350,7 @@ export const agentsHandlers: GatewayRequestHandlers = {
       }
     };
     const cfg = context.getRuntimeConfig();
-    const normalized = normalizeAgentIdStrict(params.agentId);
+    const normalized = normalizeAgentIdSelectorStrict(params.agentId);
     if (!normalized.ok) {
       respondAgentNotFound(respond, params.agentId);
       return;
@@ -484,12 +484,11 @@ export const agentsHandlers: GatewayRequestHandlers = {
       return;
     }
 
-    const normalized = normalizeAgentIdStrict(params.agentId);
-    if (!normalized.ok) {
+    const agentId = resolveAgentIdForDeletion(params.agentId);
+    if (!agentId) {
       respondAgentNotFound(respond, params.agentId);
       return;
     }
-    const agentId = normalized.value;
 
     const requestedDeleteFiles = params.deleteFiles ?? true;
     const application = createAgentConfigApplication(respond);

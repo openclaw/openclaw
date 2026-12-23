@@ -22,6 +22,7 @@ import type { ReplyDispatchOperation } from "../../auto-reply/reply/reply-dispat
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { waitForSessionTranscriptProjection } from "../../config/sessions/session-accessor.js";
 import { readSessionTranscriptAnchorsAsync } from "../../config/sessions/session-transcript-anchor-read.js";
+import { describeTranscriptCorrectionFailure } from "../../config/sessions/session-transcript-cold-error.js";
 import { retainSessionHistoryWorkerDatabase } from "../../config/sessions/session-transcript-worker-runtime.js";
 import type { PrepareAssistantTranscriptMessage } from "../../config/sessions/transcript-assistant-delivery.js";
 import { getOwnedSessionTranscriptReader } from "../../config/sessions/transcript-write-context.js";
@@ -63,7 +64,10 @@ import { resolveChatReplyDeliveryFromAnchors } from "./chat-send-reply-delivery.
 import { retainCommittedChatReplyMedia } from "./chat-send-reply-finalization.js";
 import { createChatReplySessionReader, type ChatReplySession } from "./chat-send-reply-session.js";
 import { appendInjectedAssistantMessageToTranscript } from "./chat-transcript-inject.js";
-import { rewriteAssistantTranscriptMessageById } from "./chat-transcript-media-enrichment.js";
+import {
+  settleCommittedAssistantMedia,
+  type BoundCommittedMediaSettlement,
+} from "./chat-transcript-media-enrichment.js";
 import {
   assistantTranscriptScope,
   publishAssistantTranscriptRewrite,
@@ -112,6 +116,18 @@ export function createChatSendReplyDispatch(params: {
     const transcriptStart = captureTranscriptStart(prepared);
     assistantTranscriptRewriteState = transcriptStart;
     return transcriptStart !== undefined;
+  };
+  const settleBoundCommittedMedia: BoundCommittedMediaSettlement = async (settlement) => {
+    const transcriptStart = assistantTranscriptRewriteState;
+    const settled = await settleCommittedAssistantMedia({
+      ...settlement,
+      runId: agentRunId,
+      expectedLifecycleRevision: transcriptStart?.lifecycleRevision ?? null,
+    });
+    if (settled && transcriptStart) {
+      transcriptStart.generation = settled.generation;
+    }
+    return settled;
   };
   const { onModelSelected, ...replyPipeline } = createChannelMessageReplyPipeline({
     cfg,
@@ -308,9 +324,14 @@ export function createChatSendReplyDispatch(params: {
       retainedSource?.release();
     }
   };
-  const needsAgentMediaTranscriptFinalization = (payload: ReplyPayload): boolean =>
-    isMediaBearingPayload(payload) ||
-    Boolean(getReplyPayloadMetadata(payload)?.assistantMediaFailures?.length);
+  const needsAgentMediaTranscriptFinalization = (payload: ReplyPayload): boolean => {
+    const metadata = getReplyPayloadMetadata(payload);
+    return Boolean(
+      isMediaBearingPayload(payload) ||
+      metadata?.assistantMediaFailures?.length ||
+      metadata?.ttsTextFallback,
+    );
+  };
   const agentMediaTranscriptKey = (payload: ReplyPayload): string => {
     const metadata = getReplyPayloadMetadata(payload);
     const ownedIdempotencyKey =
@@ -391,8 +412,12 @@ export function createChatSendReplyDispatch(params: {
       const transcriptPayloadMetadata = getReplyPayloadMetadata(transcriptPayload);
       const mediaFailures = transcriptPayloadMetadata?.assistantMediaFailures ?? [];
       const mediaNormalizationFailed = mediaFailures.length > 0;
+      const payloadMetadata = getReplyPayloadMetadata(payload);
+      const speechFallback = payloadMetadata?.ttsTextFallback;
       const persistedContentForAppend =
-        hasAssistantDisplayMediaContent(persistedAssistantContent) || mediaNormalizationFailed
+        hasAssistantDisplayMediaContent(persistedAssistantContent) ||
+        mediaNormalizationFailed ||
+        speechFallback
           ? persistedAssistantContent
           : undefined;
       if (!persistedContentForAppend?.length) {
@@ -402,7 +427,6 @@ export function createChatSendReplyDispatch(params: {
         mediaMessage?.transcriptText ??
         extractAssistantDisplayText(assistantContent) ??
         buildTranscriptReplyTextFromInputs(transcriptInputs);
-      const payloadMetadata = getReplyPayloadMetadata(payload);
       const sourceMediaUrls = uniqueStrings(
         payloadMetadata?.assistantTranscriptMediaUrls?.length
           ? payloadMetadata.assistantTranscriptMediaUrls
@@ -449,17 +473,16 @@ export function createChatSendReplyDispatch(params: {
           return;
         }
       } else if (assistantTranscriptMessageId && transcriptScope && !ttsSupplementMarker) {
-        const exactRewrite = await rewriteAssistantTranscriptMessageById({
+        const exactRewrite = await settleBoundCommittedMedia({
           messageId: assistantTranscriptMessageId,
-          runId: agentRunId,
           content: persistedContentForAppend,
           responseUsageLine: payloadMetadata?.responseUsageLine,
           mediaBySource,
           mediaUrls: sourceMediaUrls,
-          expectedLifecycleRevision: assistantTranscriptRewriteState?.lifecycleRevision ?? null,
           scope: transcriptScope,
           assertCurrent: mediaScope.assertCurrent,
           abortSignal: params.abortSignal,
+          attachBlocks: assistantContent,
         });
         if (!exactRewrite) {
           logGateway.warn(
@@ -467,10 +490,8 @@ export function createChatSendReplyDispatch(params: {
           );
           return;
         }
-        if (assistantTranscriptRewriteState) {
-          assistantTranscriptRewriteState.generation = exactRewrite.generation;
-        }
-        rewritten = exactRewrite;
+        finalizedAgentMediaTranscriptKeys.add(finalizationKey);
+        return;
       } else if (assistantMessageIndex !== undefined && transcriptScope) {
         if (assistantTranscriptRewriteState?.sessionId !== sessionId) {
           return;
@@ -539,8 +560,9 @@ export function createChatSendReplyDispatch(params: {
         : persistedContentForAppend;
       const appended = await appendInjectedAssistantMessageToTranscript({
         sessionKey,
-        message: isRuntimeMediaSupplement ? "" : transcriptReply,
-        content: appendContent,
+        ...(speechFallback
+          ? { message: "", displayMessage: transcriptReply }
+          : { message: isRuntimeMediaSupplement ? "" : transcriptReply, content: appendContent }),
         sessionId,
         storePath: latestStorePath,
         agentId,
@@ -641,7 +663,9 @@ export function createChatSendReplyDispatch(params: {
       try {
         await appendWebchatAgentMediaTranscriptIfNeeded(input);
       } catch (error) {
-        logGateway.warn(`webchat media finalization failed: ${formatForLog(error)}`);
+        logGateway.warn(
+          describeTranscriptCorrectionFailure("webchat media finalization", error, formatForLog),
+        );
       }
     }
   };
@@ -677,5 +701,6 @@ export function createChatSendReplyDispatch(params: {
       (await resolveReplyDeliveryFacts(minimumAssistantMessageIndex)).terminal,
     resolveReplyDeliveryFacts,
     runAgentMediaTranscript,
+    settleBoundCommittedMedia,
   };
 }

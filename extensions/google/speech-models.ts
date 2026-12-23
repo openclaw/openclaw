@@ -1,8 +1,7 @@
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { GOOGLE_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 
 export const DEFAULT_GOOGLE_TTS_MODEL = "gemini-3.1-flash-tts-preview";
-
-const DEFAULT_GOOGLE_TTS_VOICE = "Kore";
 
 export const GOOGLE_TTS_SAMPLE_RATE = 24_000;
 
@@ -51,7 +50,7 @@ export function assertSupportedGoogleTtsModel(model: string): void {
 }
 
 export function normalizeGoogleTtsVoiceName(voiceName: unknown): string {
-  return normalizeOptionalString(voiceName) ?? DEFAULT_GOOGLE_TTS_VOICE;
+  return normalizeOptionalString(voiceName) ?? GOOGLE_SPEECH_DEFAULTS.voice;
 }
 
 export function normalizeGooglePromptTemplate(

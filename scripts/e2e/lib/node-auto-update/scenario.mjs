@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Installed-package proof: real Gateway, paired node, npm, and supervisor processes.
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -8,6 +7,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
@@ -286,7 +286,6 @@ async function startNode(name, registryUrl, options = {}) {
     const connected = await nodeRow(name);
     assert(connected, `${name} is not paired and connected yet`);
     if (options.defaultPlugins) {
-      // Gateway policy filters both status and pairing commands; the node logs its declaration.
       const advertisedCommands = fs
         .readFileSync(running.logPath, "utf8")
         .match(/\[node-host\] advertised commands: (.*)/)?.[1]
@@ -440,7 +439,6 @@ try {
   const globalManifest = path.join(prefix, "lib/node_modules/openclaw/package.json");
   const globalHash = fileHash(globalManifest);
   let gateway = await startGateway("gateway");
-  // A release published after the first check is found when the Gateway comes back.
   selectedVersion = manifest.version;
   metadataReleased = true;
   const reconnecting = await startNode("node-reconnect", proxyUrl);
@@ -484,8 +482,16 @@ try {
   await stop(reconnecting);
   selectedVersion = versions[0];
   metadataReleased = false;
+  const leftoverAgentDatabase = path.join(
+    root,
+    "node-positive/.openclaw/agents/main/agent/openclaw-agent.sqlite",
+  );
+  fs.mkdirSync(path.dirname(leftoverAgentDatabase), { recursive: true });
+  const leftover = new DatabaseSync(leftoverAgentDatabase);
+  leftover.exec("PRAGMA user_version = 47; CREATE TABLE leftover (value TEXT);");
+  leftover.close();
+  const leftoverHash = fileHash(leftoverAgentDatabase);
   const positive = await startNode("node-positive", proxyUrl);
-  // Runtimes left by earlier automatic updates: activation keeps one for rollback.
   const positiveReleases = path.join(positive.env.OPENCLAW_STATE_DIR, "node-runtime/releases");
   const seededReleases = ["2026.1.1", "2026.2.1", "2026.3.1"].map(
     (version) => `${version}-${"0".repeat(64)}`,
@@ -612,7 +618,9 @@ try {
   assert.equal(prunedReleases[0], seededReleases[2]);
   assert(prunedReleases[1].startsWith(`${versions[0]}-`));
   record("old-runtimes-pruned", { seeded: seededReleases, retained: prunedReleases });
+  assert.equal(fileHash(leftoverAgentDatabase), leftoverHash);
   record("automatic-update-reconnected", {
+    leftoverAgentDatabaseUntouched: true,
     before: manifest.version,
     after: updated.version,
     sameNodeId: true,
@@ -643,7 +651,6 @@ try {
     globalVersion: manifest.version,
   });
   await stop(positive);
-  // A restarted supervisor past the activation interval takes a second update.
   const backdated = new Date(Date.now() - 13 * 60 * 60 * 1000);
   fs.lutimesSync(currentPath, backdated, backdated);
   selectedVersion = versions[1];
@@ -665,6 +672,9 @@ try {
   assert(fs.readlinkSync(currentPath).includes(`${versions[1]}-`));
   record("second-update-pruned", { retained: secondReleases });
   await stop(restarted);
+  assert.equal(fileHash(leftoverAgentDatabase), leftoverHash);
+  // Backup rejects this stub because it has no ownership metadata.
+  fs.rmSync(leftoverAgentDatabase);
   const backupPath = path.join(root, "node-backup.tar.gz");
   await command(
     "node-backup-create",
@@ -762,7 +772,6 @@ try {
     120_000,
     requireLegacyRuntime,
   );
-  // Cross the next idle retry with no command or child work left to mask the missing hook.
   await delay(35_000);
   await assertLegacyRetained();
   record("legacy-plugin-missing-idle-hook-stays-deferred", {

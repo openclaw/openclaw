@@ -1,6 +1,7 @@
 import { createRouter, type RouteLocation } from "@openclaw/uirouter";
 import { createComponent, createSignal, flush } from "solid-js";
 import { onTestFinished, vi } from "vitest";
+import { createPluginDeclaredSurface } from "../../../../test/helpers/plugin-declared-surface.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type {
   ApplicationContext,
@@ -22,7 +23,6 @@ import {
 } from "../../test-helpers/application-context-fixtures.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { mountSolid, cleanupSolid } from "../../test-helpers/mount-solid.ts";
-import { createPluginDeclaredSurface } from "../../test-helpers/plugins-e2e-fixtures.test-support.ts";
 import { createSolidApplicationContextProvider } from "../../test-helpers/solid-application-context.tsx";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { PluginsPage } from "./plugins-page.tsx";
@@ -61,7 +61,7 @@ type TestPluginsPage = HTMLElement & {
   readonly updateComplete: Promise<boolean>;
 };
 
-export type RuntimeConfigTestState = {
+type RuntimeConfigTestState = {
   connected?: boolean;
   configFormDirty: boolean;
   lastError: string | null;

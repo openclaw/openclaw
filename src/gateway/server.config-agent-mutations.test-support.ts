@@ -28,7 +28,7 @@ export function registerAgentConfigMutationTests({
     const { ok, error } = await result;
     expect(ok, error?.message).toBe(true);
   };
-  it("refuses nonportable working access before onboarding and persists a portable policy", async () => {
+  it("persists only main's saved access, leaving fleet settings unset", async () => {
     const original = await getCurrentConfigObject();
     const name = "access-worker";
     const create = { name, workspace: workspacePath(name), accessPreset: "inherit-main" };
@@ -42,25 +42,11 @@ export function registerAgentConfigMutationTests({
         60_000,
       ),
     );
-    const refused = await rpc("agents.create", { ...create, onboarding: true }, 60_000);
-    expect(refused).toMatchObject({
-      ok: false,
-      error: {
-        code: "INVALID_REQUEST",
-        message: "Cannot inherit tools.elevated; create restricted and configure explicitly.",
-      },
-    });
-    const rejected = JSON.parse(await fs.readFile(original.path, "utf8")).agents.entries;
-    expect(rejected).not.toHaveProperty(name);
-    await expectOk(patch(await getConfigHash(), { tools: { elevated: null } }, 60_000));
     await expectOk(rpc("agents.create", create, 60_000));
     const saved = JSON.parse(await fs.readFile(original.path, "utf8")).agents.entries[name];
-    expect(saved.tools).toEqual({
-      profile: "full",
-      fs: { workspaceOnly: true },
-      exec: { mode: "deny" },
-    });
-    expect(saved.newSessionPermissionMode).toBe("read-only");
+    expect(saved.tools).toEqual({ profile: "full" });
+    expect(saved).not.toHaveProperty("newSessionPermissionMode");
+    expect(saved).not.toHaveProperty("sandbox");
   }, 180_000);
 
   it("preserves main's omitted creation entry and refuses an explicit preset at the running Gateway", async () => {
@@ -81,7 +67,11 @@ export function registerAgentConfigMutationTests({
     );
     expect(refused).toMatchObject({
       ok: false,
-      error: { code: "INVALID_REQUEST", message: "Access presets apply only to new agents." },
+      error: {
+        code: "INVALID_REQUEST",
+        message:
+          "Access presets apply only to new agents without their own tools, sandbox or permission settings.",
+      },
     });
     expect(await fs.readFile(original.path, "utf8")).toBe(before);
   }, 180_000);

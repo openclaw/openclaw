@@ -10,7 +10,7 @@ import {
   validateAgentIdInput,
   type CreateAgentSuccess,
 } from "../agents/agent-create.js";
-import { creationAccess } from "../agents/agent-creation-access.js";
+import { AgentCreationAccessError, creationAccess } from "../agents/agent-creation-access.js";
 import { loadAgentRole } from "../agents/agent-roles.js";
 import {
   resolveAgentDir,
@@ -631,6 +631,9 @@ async function runInteractiveAgentsAdd(opts: AgentsAddOptions, wizardOutput: Nod
     }
     await prompter.outro(terminalText`Agent "${agentId}" ready.`);
   } catch (err) {
+    if (err instanceof AgentCreationAccessError) {
+      throwExpectedCliError(err.message);
+    }
     if (err instanceof WizardCancelledError) {
       runtime.exit(1);
       return;

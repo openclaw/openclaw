@@ -95,7 +95,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
   const archiveActor = gatewayClientSessionCreator(client);
   const callerScopes = client?.connect.scopes ?? [];
   const callerIsAdmin = client === null || callerScopes.includes(ADMIN_SCOPE);
-  const directPermissionSelection = client !== null && !isSyntheticGatewayCaller(client);
+  const directClient = client !== null && !isSyntheticGatewayCaller(client);
   const commandSelection = getGatewayToolCallerIdentity();
   const pluginOwnerId = client?.internal?.pluginRuntimeOwnerId;
   const discovery = await discoverSessionPatchTargets(cfg, params);
@@ -263,8 +263,10 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
         loadCatalog: catalogs.load,
       });
       timing?.mark("lifecycleAdmission");
+      const { kind, byPatch } = patchGroups.resolveSessionPatchLifecycleTargets(activePrepared);
       await runSessionMutation({
-        ...patchGroups.resolveSessionPatchLifecycleTargets(activePrepared),
+        kind,
+        targets: [...byPatch.values()],
         prepare: async () => {
           for (const target of activePrepared) {
             target.archivePreparation?.drain.handoffToMutation();
@@ -420,6 +422,10 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                         });
                         continue;
                       }
+                      let archivedLabelConflict: Extract<
+                        MutationOutcome,
+                        { ok: false }
+                      >["archivedLabelConflict"];
                       const projection = await catalogs.project({
                         agentId: target.targetAgentId,
                         mode:
@@ -429,13 +435,29 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                           cfg,
                           creation,
                           existingEntry,
-                          isLabelInUse: (label) => labelOwners.isLabelInUse(label, candidateKeys),
+                          isLabelInUse: (label) => {
+                            let inUse = false;
+                            let hasActiveOwner = false;
+                            const archivedKeys: string[] = [];
+                            for (const key of labelOwners.findOwners(label, candidateKeys)) {
+                              inUse = true;
+                              if (workingStore[key]?.archivedAt !== undefined) {
+                                archivedKeys.push(key);
+                              } else {
+                                hasActiveOwner = true;
+                              }
+                            }
+                            if (!hasActiveOwner && archivedKeys.length > 0) {
+                              archivedLabelConflict = { label, keys: archivedKeys };
+                            }
+                            return inUse;
+                          },
                           storeKey: primaryKey,
                           agentId: target.requestedAgentId,
                           patch: target.fullPatch,
                           recordFullAccessConsent:
                             callerIsAdmin &&
-                            (directPermissionSelection ||
+                            (directClient ||
                               isSessionPermissionSelectionTarget(
                                 commandSelection,
                                 target.targetAgentId,
@@ -452,7 +474,11 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                       }
                       const projected = projection.result;
                       if (!projected.ok) {
-                        projectedOutcomes.push(projected);
+                        projectedOutcomes.push(
+                          archivedLabelConflict
+                            ? { ...projected, archivedLabelConflict }
+                            : projected,
+                        );
                         continue;
                       }
                       groupTiming?.mark("runtimeSelection");
@@ -670,9 +696,11 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                   if (outcome.ok && outcome.applied) {
                     modelSelection.refreshSessionPatchQueuedSelection({
                       cfg,
+                      operatorPolicy: operatorAuthority?.modelPolicy,
                       entry: outcome.entry,
+                      directClient,
                       patch: target.fullPatch,
-                      sessionKey: target.canonicalKey,
+                      target: byPatch.get(target)!,
                       agentId: target.targetAgentId,
                       catalog: (await catalogs.available(target.targetAgentId))?.entries,
                     });
@@ -753,6 +781,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
   return {
     ok: true as const,
     archivedSessionsCommitted,
+    operatorPolicy: operatorAuthority?.modelPolicy,
     cfg,
     outcomes: outcomes as MutationOutcome[],
     preparedByIndex,

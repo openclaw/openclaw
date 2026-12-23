@@ -20,6 +20,7 @@ import {
   promptCacheKeepWarmCandidateKey,
   promptCacheKeepWarmState,
 } from "../prompt-cache-keep-warm-candidates.js";
+import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../usage.js";
 import { agentSessionSetContextReplacementHook } from "./agent-session-compaction.js";
 import {
   createAssistant,
@@ -131,9 +132,14 @@ it.each([
           : expect(pending).rejects.toBeInstanceOf(SqliteTranscriptMutationConflictError);
       held.release();
       await settled;
+      const receipt = expect.objectContaining({
+        type: "custom",
+        customType: COMPACTION_ATTEMPT_CUSTOM_TYPE,
+        data: expect.objectContaining({ provider: testModel.provider, model: testModel.id }),
+      });
 
       if (change !== "append") {
-        expect(await loadTranscriptEvents(scope)).toEqual(before);
+        expect(await loadTranscriptEvents(scope)).toEqual([...before, receipt]);
         expect(requests).toHaveLength(1);
         return;
       }
@@ -141,8 +147,9 @@ it.each([
       expect(requests).toHaveLength(1);
       expect(requests[0]).not.toContain("NEW ARRIVAL");
       const saved = await loadTranscriptEvents(scope);
-      expect(saved.at(-2)).toEqual(appended);
-      expect(saved.at(-1)).toMatchObject({ type: "compaction", parentId: appendedId });
+      expect(saved.at(-3)).toEqual(appended);
+      expect(saved.at(-2)).toMatchObject({ type: "compaction", parentId: appendedId });
+      expect(saved.at(-1)).toEqual(receipt);
       const fresh = await SessionManager.openAsync(scope, dir);
       const messages = fresh.buildSessionContext().messages;
       expect(messages[0]).toMatchObject({ role: "compactionSummary" });

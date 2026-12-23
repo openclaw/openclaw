@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-// Materializes the generated docs map only while npm assembles a package tarball.
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -32,7 +31,6 @@ function sha256(content) {
   return createHash("sha256").update(content).digest("hex");
 }
 
-/** Restore the source map stub after prepack replaced it with generated content. */
 export async function restorePackageDocsMap(cwd = process.cwd()) {
   const receiptPath = path.join(cwd, RECEIPT_PATH);
   if (!existsSync(receiptPath)) {
@@ -68,7 +66,6 @@ export async function restorePackageDocsMap(cwd = process.cwd()) {
   return true;
 }
 
-/** Generate the shipped docs map for npm while recording the source state for cleanup. */
 export async function preparePackageDocsMap(cwd = process.cwd()) {
   const receiptPath = path.join(cwd, RECEIPT_PATH);
   if (existsSync(receiptPath)) {
@@ -77,8 +74,6 @@ export async function preparePackageDocsMap(cwd = process.cwd()) {
   const mapPath = path.join(cwd, DOCS_MAP_PATH);
   const content = renderDocsHeadingMap(path.join(cwd, "docs"));
   const original = existsSync(mapPath) ? await readFile(mapPath, "utf8") : null;
-  // The receipt owns every source-mutating pack step, even when the map is
-  // already generated; skipping it lets another pack restore our prepared files.
   await mkdir(path.dirname(receiptPath), { recursive: true });
   try {
     await writeFile(

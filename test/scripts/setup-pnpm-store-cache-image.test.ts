@@ -91,6 +91,7 @@ describe("pnpm image archive consumer", () => {
       const preparation = steps.find((step: { run?: string }) =>
         step.run?.includes("corepack prepare"),
       );
+      expect(preparation.run).toContain("seed-pnpm-from-image.mjs");
       expect(preparation.run.indexOf("seed-pnpm-from-image.mjs")).toBeLessThan(
         preparation.run.indexOf("corepack prepare"),
       );

@@ -128,6 +128,73 @@ async function observeSql(run: (queries: string[]) => Promise<void>) {
   }
 }
 
+it("preserves authored access references in the saved agent entry", async () => {
+  const token = randomUUID();
+  const state = await createState("inherit-authored", {
+    env: { TEST_AGENT_TOKEN: token, TEST_AGENT_MODE: "guarded" },
+  });
+  const ref = "${TEST_AGENT_TOKEN}";
+  const access = {
+    newSessionPermissionMode: "${TEST_AGENT_MODE}",
+    tools: {
+      exec: { pathPrepend: [`/opt/${ref}`] },
+      github: {
+        kind: "app-installation",
+        profileId: "ghp_" + "a".repeat(32),
+        app: {
+          appId: 1,
+          installationId: 2,
+          accountId: 3,
+          keyVersion: "v1",
+          repositories: [{ id: 4, fullName: "example/project" }],
+          permissions: { contents: "read" },
+          privateKey: { source: "store", provider: "default", id: "TEST_AGENT_KEY" },
+        },
+      },
+    },
+    sandbox: {
+      mode: "all",
+      workspaceRoot: `/tmp/${ref}`,
+      docker: {
+        env: {
+          TOKEN: ref,
+          SHORT: "$TEST_AGENT_TOKEN",
+          ESCAPED: "$${TEST_AGENT_TOKEN}",
+          DEFAULT: "${TEST_AGENT_TOKEN:-offline}",
+        },
+        binds: [`/tmp/${ref}:/data:ro`],
+      },
+      browser: { binds: [`/tmp/${ref}:/browser:ro`] },
+      ssh: {
+        target: `test@${ref}.example.test`,
+        identityData: { source: "env", provider: "default", id: "TEST_AGENT_TOKEN" },
+        certificateData: { source: "file", provider: "default", id: "/test/cert" },
+        knownHostsData: { source: "exec", provider: "default", id: "test-hosts" },
+      },
+    },
+  };
+  await state.writeConfig({ agents: { entries: { main: access } } });
+  await expectCreation({ name: "worker", accessPreset: "inherit-main" }, { status: "created" });
+  const saved = await state.readConfig();
+  const { worker } = JSON.parse(saved).agents.entries;
+  expect(worker.sandbox.docker.env.TOKEN === token).toBe(false);
+  expect(saved.includes(token)).toBe(false);
+  expect(worker).toMatchObject(access);
+});
+
+it("does not overwrite an explicit sandbox with Main's sandbox", async () => {
+  const state = await createState("authored-sandbox");
+  await state.writeConfig({ agents: { entries: { main: { sandbox: { mode: "off" } } } } });
+  const before = await state.readConfig();
+  await expect(
+    createAgent({
+      entry: { id: "worker", sandbox: { mode: "all" } },
+      accessPreset: "inherit-main",
+    }),
+  ).rejects.toThrow(AgentCreationAccessError);
+  expect(await state.readConfig()).toBe(before);
+});
+
 it.each([
   { bootstrapFirstAgent: true },
   { bootstrapMain: true },
@@ -140,7 +207,11 @@ it.each([
   const before = await state.readConfig();
   await expect(
     createAgent({ name: "worker", ...input, accessPreset: "restricted" }),
-  ).rejects.toThrow(new AgentCreationAccessError("Access presets apply only to new agents."));
+  ).rejects.toThrow(
+    new AgentCreationAccessError(
+      "Access presets apply only to new agents without their own tools, sandbox or permission settings.",
+    ),
+  );
   expect(await state.readConfig()).toBe(before);
 });
 it("restores only the configured held store after explicit creation, never through bootstrap or retargeting", async () => {

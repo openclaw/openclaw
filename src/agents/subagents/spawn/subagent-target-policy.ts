@@ -2,6 +2,7 @@ import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { isValidAgentId, normalizeAgentId } from "../../../routing/session-key.js";
 import { summarizeStringEntries } from "../../../shared/string-sample.js";
 import { resolveAgentConfig } from "../../agent-scope-config.js";
+import { describeAgentIdForName } from "../../identity.js";
 import { resolveSenderRestrictedSpawnError } from "../../spawn-requester-policy.js";
 
 const MAX_LISTED_TARGET_IDS = 20;
@@ -147,7 +148,14 @@ export function resolveRequesterSpawnTargetPolicy(params: {
     };
   }
   const policy = resolveSubagentTargetPolicy({ ...params, allowAgents });
-  return policy.ok ? policy : { ok: false, error: policy.error };
+  if (policy.ok) {
+    return policy;
+  }
+  const { allowedIds } = resolveSubagentAllowedTargetIds({ ...params, allowAgents });
+  const hint = params.requestedAgentId
+    ? describeAgentIdForName(params.cfg, params.requestedAgentId, (id) => allowedIds.includes(id))
+    : undefined;
+  return { ok: false, error: hint ? `${policy.error}. ${hint}` : policy.error };
 }
 
 export function resolveSubagentTargetPolicy(params: {

@@ -4,6 +4,7 @@ import { makeBootRoster } from "../../app/bootstrap.test-support.ts";
 import { createApplicationGateway } from "../../test-helpers/application-context-fixtures.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
+import { holdReconnectReply } from "../../test-helpers/reconnect-reply.ts";
 import {
   createGatewayHarness,
   sessionsResult,
@@ -41,6 +42,21 @@ function agentFixture(request: TestRequest) {
 }
 
 describe("createAgentCapability lifecycle", () => {
+  it("defers listener hydration without a warm list and lets an explicit refresh replace it", async () => {
+    const request = vi.fn(async () => ({ agents: [] }));
+    const { agents, publish } = agentFixture(request);
+    agents.subscribe(() => {});
+    const client = createTestGatewayClient(request);
+    const release = holdReconnectReply(client);
+    publish(true, client);
+    expect(request).not.toHaveBeenCalled();
+    await agents.refreshList();
+    expect(request).toHaveBeenCalledOnce();
+    release();
+    await Promise.resolve();
+    expect(request).toHaveBeenCalledOnce();
+  });
+
   it.each(["account", "recovery scope"])(
     "retires catalogs when the same client's %s changes",
     async (change) => {
@@ -344,21 +360,6 @@ describe("agent creation", () => {
       locale: "en",
     });
     expect(agents.state.agentsList).toEqual(roster);
-    expect(agents.state.pendingAgent).toBeUndefined();
-  });
-
-  it("does not open the new chat when the Gateway rejects inheritance", async () => {
-    const request = vi
-      .fn<TestRequest>()
-      .mockResolvedValueOnce({ defaultId: "main", agents: [{ id: "main" }] })
-      .mockRejectedValueOnce(agentCreationRejection("main.tools.exec.ask is not portable"))
-      .mockResolvedValueOnce({ exists: true, valid: true, sourceConfig: {} });
-    const { agents } = agentFixture(request);
-    const opened = vi.fn();
-    await expect(agents.create("Scout", opened, { accessPreset: "inherit-main" })).rejects.toThrow(
-      "main.tools.exec.ask",
-    );
-    expect(opened).not.toHaveBeenCalled();
     expect(agents.state.pendingAgent).toBeUndefined();
   });
 

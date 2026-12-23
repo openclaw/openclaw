@@ -21,6 +21,7 @@ import { createAgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal
 import { resolveTerminalReplyDelivery } from "./agent-runner-core.js";
 import {
   createAgentRunEventHandler,
+  type CompactionNoticeState,
   type MessageToolDeliveryState,
 } from "./agent-runner-event-handler.js";
 import type { CompletedAgentAuthSelection } from "./agent-runner-execution.types.js";
@@ -44,7 +45,7 @@ export async function runEmbeddedFallbackCandidate(
     directBlockDeliveries: DirectBlockDelivery[];
     getLifecycleGeneration: () => string;
     onLifecycleGeneration: (generation: string) => void;
-    notifyUserAboutCompaction: boolean;
+    compactionNotices: CompactionNoticeState;
     messageToolDeliveryState: MessageToolDeliveryState;
     onCompactionFacts: (facts: {
       accounting?: CompactionAccountingFact;
@@ -92,7 +93,7 @@ export async function runEmbeddedFallbackCandidate(
     provider: params.provider,
     runId: params.runId,
     promptCacheKey: turn.opts?.promptCacheKey,
-    allowTransientCooldownProbe: params.allowTransientCooldownProbe,
+    cooldownProbe: params,
     model: params.model,
     agentRuntime: params.plan.runtime,
   });
@@ -164,6 +165,7 @@ export async function runEmbeddedFallbackCandidate(
             storePath: turn.storePath,
             replyOperation: turn.replyOperation,
             abortSignal: params.runAbortSignal,
+            attemptSignal: recovery.signal,
             opts: { runId: params.runId },
           });
           return flushed.outcome;
@@ -203,13 +205,10 @@ export async function runEmbeddedFallbackCandidate(
           turn.followupRun.run.suppressTranscriptOnlyAssistantPersistence,
         assistantErrorTranscript: params.assistantErrorTranscript,
         authProfileFailurePolicy: params.authProfileFailurePolicy,
-        ...(params.cyberAccessProgram
-          ? {
-              cyberAccessProgram: params.cyberAccessProgram,
-              ...(params.authProfileId
-                ? { authProfileId: params.authProfileId, authProfileIdSource: "user" as const }
-                : {}),
-            }
+        ...(params.cyberAccessProgram ? { cyberAccessProgram: params.cyberAccessProgram } : {}),
+        ...(params.authProfileId &&
+        (params.cyberAccessProgram || runBaseParams.authProfileIdSource !== "user")
+          ? { authProfileId: params.authProfileId, authProfileIdSource: "user" as const }
           : {}),
         onAutoCompactionSucceeded: (count) => {
           attemptCompactionCount = Math.max(attemptCompactionCount, count);
@@ -319,7 +318,7 @@ export async function runEmbeddedFallbackCandidate(
             provider: params.provider,
             model: params.model,
             effectiveSessionId: params.effectiveRun.sessionId,
-            notifyUserAboutCompaction: params.notifyUserAboutCompaction,
+            compactionNotices: params.compactionNotices,
             onCompactionCompleted: () => {
               attemptCompactionCount += 1;
               return attemptCompactionCount;

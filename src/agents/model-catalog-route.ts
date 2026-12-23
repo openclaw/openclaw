@@ -5,6 +5,7 @@ import {
   createConfiguredProviderModelResolver,
   resolveMergedModelProviderConfig,
 } from "../config/model-provider-config.js";
+import { hasDefaultedInput } from "../config/model-provider-rows.js";
 import { projectOmlxModelDefaults } from "../config/omlx-model-defaults.js";
 import type { ModelDefinitionConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -89,7 +90,7 @@ export function createConfiguredModelCatalogOverridesResolver(params: {
       ...(model?.reasoning !== undefined ? { reasoning: model.reasoning } : {}),
       ...(model?.reasoning !== undefined ? { configuredReasoning: model.reasoning } : {}),
       ...(model?.thinkingLevelMap ? { thinkingLevelMap: model.thinkingLevelMap } : {}),
-      ...(model?.input !== undefined ? { input: model.input } : {}),
+      ...(model?.input !== undefined && !hasDefaultedInput(model) ? { input: model.input } : {}),
     };
     return Object.keys(overrides).length > 0 ? overrides : undefined;
   };
@@ -125,7 +126,9 @@ function applyLogicalOverrides(
     return entry;
   }
   const thinkingLevelMap = mergeConfiguredThinkingLevelMap(entry, overrides);
-  const merged = { ...entry, ...overrides, ...(thinkingLevelMap ? { thinkingLevelMap } : {}) };
+  const { catalogReasoningEfforts: _catalogReasoningEfforts, ...rest } = entry;
+  const base = overrides.thinkingLevelMap !== undefined ? rest : entry;
+  const merged = { ...base, ...overrides, ...(thinkingLevelMap ? { thinkingLevelMap } : {}) };
   const servingWindow = effectiveModelServingContextWindow(merged);
   return servingWindow === undefined ? merged : { ...merged, contextTokens: servingWindow };
 }
@@ -200,6 +203,7 @@ export function projectModelCatalogEntryForRoute(params: {
         : {}),
       ...(donor?.reasoning !== undefined ? { reasoning: donor.reasoning } : {}),
       ...(donor?.thinkingLevelMap ? { thinkingLevelMap: donor.thinkingLevelMap } : {}),
+      ...(donor?.catalogReasoningEfforts ? { catalogReasoningEfforts: true } : {}),
       ...(donor?.thinkingPolicyProvider
         ? { thinkingPolicyProvider: donor.thinkingPolicyProvider }
         : {}),

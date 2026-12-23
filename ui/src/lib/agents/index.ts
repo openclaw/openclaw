@@ -9,16 +9,19 @@ import type {
   GatewayAgentRow,
   ToolsEffectiveResult,
 } from "../../api/types.ts";
+import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { hasOperatorReadAccess, hasOperatorSelfReadAccess } from "../../app/operator-access.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
+import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../format-error.ts";
 import type { GatewayConnectionSnapshot } from "../gateway-connection-lifecycle.ts";
 import {
   formatMissingOperatorReadScopeMessage,
   isMissingOperatorReadScopeError,
 } from "../gateway-errors.ts";
+import { showToast } from "../toast.ts";
 import type { AgentCreationAttempt, AgentCreationResult } from "./creation-recovery.ts";
 import type { AgentsPanel } from "./panels.ts";
 import type { ToolsEffectiveModelState } from "./tools-effective.ts";
@@ -289,6 +292,13 @@ export function createAgentCapability(gateway: AgentGateway) {
     state.connected = connected;
     if ((connectionChanged && (identityChanged || !connected)) || accessLost) {
       pendingDeletions = new Set();
+      if (!connected && state.pendingAgent && creationAttempts.has(state.pendingAgent.id)) {
+        showToast({
+          severity: "error",
+          message: t("agentChip.creationUncertain"),
+          durationMs: 12_000,
+        });
+      }
       state.pendingAgent = undefined;
       state.recentlyCreatedAgentId = undefined;
       retireAgentsRequest();
@@ -307,15 +317,40 @@ export function createAgentCapability(gateway: AgentGateway) {
     if (connectionChanged || accessLost || filesAccessLost) {
       publish();
       if (connectionChanged && connected && !accessLost) {
-        if (!agentsRequest && (hadList || (identityChanged && listeners.size > 0))) {
-          void loadList(true);
-        }
-        if (!identityChanged) {
-          for (const [agentId, status] of files) {
-            if (status.list && !status.request) {
-              void loadFiles(agentId, true);
+        const nextClient = state.client;
+        const previousRead = listRead;
+        const refresh = () => {
+          if (
+            !agentsRequest &&
+            previousRead === listRead &&
+            (hadList || (identityChanged && listeners.size > 0))
+          ) {
+            void loadList(true);
+          }
+          if (!identityChanged) {
+            for (const [agentId, status] of files) {
+              if (status.list && !status.request) {
+                void loadFiles(agentId, true);
+              }
             }
           }
+        };
+        const reply = nextClient && pendingReconnectReply(nextClient);
+        if (reply) {
+          void reply.then((resume) => {
+            if (
+              resume &&
+              state.client === nextClient &&
+              state.connected &&
+              !disposed &&
+              presentationKey === nextPresentationKey &&
+              hasOperatorSelfReadAccess(gateway.snapshot.hello?.auth ?? null)
+            ) {
+              refresh();
+            }
+          });
+        } else {
+          refresh();
         }
       }
     }
@@ -348,8 +383,15 @@ export function createAgentCapability(gateway: AgentGateway) {
       if (!client || !state.connected || disposed || state.pendingAgent) {
         return null;
       }
-      const previous = creationAttempts.get(client.gatewayUrl);
+      const previous = [...creationAttempts.values()].find(
+        (entry) =>
+          entry.gatewayUrl === client.gatewayUrl &&
+          entry.name === name &&
+          entry.avatar === (identity?.avatar || undefined) &&
+          entry.accessPreset === identity?.accessPreset,
+      );
       const attempt = previous ?? {
+        gatewayUrl: client.gatewayUrl,
         agentId: `bot-${crypto.randomUUID()}`,
         name,
         ...(identity?.avatar ? { avatar: identity.avatar } : {}),
@@ -361,10 +403,7 @@ export function createAgentCapability(gateway: AgentGateway) {
         return null;
       }
       try {
-        const deferStart = attempt.accessPreset === "inherit-main";
-        if (!deferStart) {
-          onStarted?.(agentId);
-        }
+        onStarted?.(agentId);
         const { createAgentInRoster, completeAgentCreation } = await retryControlUiImport(
           () => import("./creation-recovery.runtime.ts"),
         );
@@ -375,9 +414,6 @@ export function createAgentCapability(gateway: AgentGateway) {
           pending.isCurrent,
         );
         if (created) {
-          if (deferStart) {
-            onStarted?.(agentId);
-          }
           completeAgentCreation(state, pending, { id: created.agentId, name: created.name });
         }
         return created;

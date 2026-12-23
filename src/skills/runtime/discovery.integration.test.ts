@@ -1,6 +1,5 @@
 import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
-import { writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { setImmediate as nextImmediate } from "node:timers/promises";
@@ -71,29 +70,10 @@ const descriptions = async (input = request(), watch = true) =>
   );
 const write = (description: string, dir = workspace, relative = "skills/guide") =>
   writeSkill({ dir: path.join(dir, relative), name: path.basename(relative), description });
-async function waitForLiveWatch(directory: string, workspaceDir = workspace) {
-  const tasks = vi.spyOn(WorkerTaskPool.prototype, "run");
-  const marker = path.join(directory, ".watch-ready");
-  // Native registration can miss startup writes. Establish the live stream before
-  // the single edit under test; missed events are covered by safety reconciliation.
-  // A marker changes no synced skill bytes, so wait for this workspace's passive scan.
-  const scanned = () =>
-    tasks.mock.calls.some(([input]) => {
-      const serialized = JSON.stringify(input);
-      return (
-        serialized.includes('"kind":"scan"') && serialized.includes(JSON.stringify(workspaceDir))
-      );
-    });
-  const pulse = setInterval(() => writeFileSync(marker, "ready"), 100);
-  try {
-    await expect.poll(scanned, { timeout: 10_000 }).toBe(true);
-  } finally {
-    clearInterval(pulse);
-    tasks.mockRestore();
-    await fs.rm(marker, { force: true });
-  }
-}
-function observeWatchAdmission() {
+const workspaceWatchRoot = (dir: string) =>
+  process.platform === "win32" ? dir : path.join(dir, "skills");
+function observeWatchAdmission(...directories: string[]) {
+  const pending = new Set(directories);
   const admitted = Promise.withResolvers<void>();
   const open = directoryWatch.watchDirectory;
   const watch = vi
@@ -104,7 +84,10 @@ function observeWatchAdmission() {
         (event, filename) => {
           listener(event, filename);
           if (event === "change" && filename === undefined) {
-            admitted.resolve();
+            pending.delete(dir);
+            if (pending.size === 0) {
+              admitted.resolve();
+            }
           }
         },
         recursive,
@@ -166,7 +149,6 @@ it("serves published skills while discovery is scanning another workspace", asyn
   const other = temporary.make("skills-pending-discovery-");
   await write("New workspace", other);
   const blocked = pauseAfter(() => Promise.resolve());
-  // The wrapper below forwards the original receiver with apply.
   // oxlint-disable-next-line typescript/unbound-method
   const run = WorkerTaskPool.prototype.run;
   vi.spyOn(WorkerTaskPool.prototype, "run").mockImplementationOnce(async function (
@@ -212,10 +194,11 @@ it("discovers external edits without waiting for a periodic scan and shares one 
   const other = temporary.make("skills-discovery-other-");
   await write("Original");
   await write("Other original", other);
+  const { ready } = observeWatchAdmission(workspaceWatchRoot(workspace), workspaceWatchRoot(other));
   expect(await descriptions()).toEqual(["Original"]);
   expect(await descriptions(request(other))).toEqual(["Other original"]);
-  await waitForLiveWatch(path.join(workspace, "skills"));
-  await waitForLiveWatch(path.join(other, "skills"), other);
+  await withinTest(ready, AbortSignal.timeout(10_000));
+  await refreshSkillsDiscovery();
   expect(discoveryPools()).toEqual([expect.objectContaining({ workerCount: 1 })]);
   await write("First");
   await write("Final");
@@ -279,8 +262,10 @@ it("observes edits inside an admitted external symlink target", async () => {
   await fs.symlink(target, path.join(workspace, "skills", "guide"), "junction");
   const input = request();
   input.sourcePlan.allowSymlinkTargets = [external];
+  const { ready } = observeWatchAdmission(workspaceWatchRoot(workspace), await fs.realpath(target));
   expect(await descriptions(input)).toEqual(["Original target"]);
-  await waitForLiveWatch(target);
+  await withinTest(ready, AbortSignal.timeout(10_000));
+  await refreshSkillsDiscovery();
   await writeSkill({ dir: target, name: "guide", description: "Edited target" });
   await expect.poll(() => descriptions(input), { timeout: 10_000 }).toEqual(["Edited target"]);
 });
@@ -315,6 +300,8 @@ it("batches fresh agent discovery without separate root-planning passes", async 
   vi.stubEnv("OPENCLAW_BUNDLED_SKILLS_DIR", temporary.make("skills-batch-bundled-"));
   const config = agentConfig({ main: { workspace }, second: { workspace: other } });
   await Promise.all([write("Original"), write("Other", other)]);
+  // oxlint-disable-next-line typescript/unbound-method
+  const original = WorkerTaskPool.prototype.run;
   const tasks = vi.spyOn(WorkerTaskPool.prototype, "run");
   const instructions = async (workspaceDir: string, agentId: string) => {
     const prepared = await plannedSource(workspaceDir, { config, agentId });
@@ -324,9 +311,19 @@ it("batches fresh agent discovery without separate root-planning passes", async 
   for (const description of ["Original", "Edited"]) {
     await write(description);
     tasks.mockClear();
-    await refreshSkillsDiscovery({ config, reason: "config-change" });
-    expect(tasks).toHaveBeenCalledTimes(1);
-    expect(await instructions(workspace, "main")).toBe(description);
+    const scanning = createDeferred();
+    tasks.mockImplementationOnce(function (
+      this: WorkerTaskPool<unknown, unknown>,
+      ...args: Parameters<WorkerTaskPool<unknown, unknown>["run"]>
+    ) {
+      scanning.resolve();
+      return original.apply(this, args);
+    });
+    const refresh = refreshSkillsDiscovery({ config, reason: "config-change" });
+    await scanning.promise;
+    const first = instructions(workspace, "main");
+    await refresh;
+    expect(await first).toBe(description);
     expect(await instructions(other, "second")).toBe("Other");
     expect(tasks).toHaveBeenCalledTimes(1);
   }
@@ -407,7 +404,6 @@ it("keeps watching disabled after config refresh supersedes a skill status read"
     run.mockRestore();
     return this.run(...args);
   });
-  // skills.status first ensures discovery, then reads status using its captured config.
   const read = ensureSkillsWatcher({ workspaceDir: workspace, config, agentId: "main" }).then(() =>
     prepareWorkspaceSkillStatus(workspace, { config, agentId: "main" }),
   );
@@ -452,7 +448,6 @@ it("still fails a read whose registration a shutdown retired mid-scan", async ()
   const read = descriptions();
   await scanning.promise;
   const closed = closeSkillsWatchers();
-  // A shutdown retires the worker, so the resumed scan fails instead of republishing.
   const outcome = expect(read).rejects.toThrow("worker task pool closed");
   release.resolve();
   await outcome;
@@ -545,8 +540,6 @@ it("rediscovers replaced workspaces and roots that disappear and return", async 
   expect(await descriptions(request(), false)).toEqual(["Original"]);
   const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
   const { watch, ready } = observeWatchAdmission();
-  // Register the Windows observation on an already prepared source, so this
-  // exercises its handle boundary without changing worker launch semantics.
   Object.defineProperty(process, "platform", { ...platform, value: "win32" });
   try {
     expect(await descriptions()).toEqual(["Original"]);
@@ -635,7 +628,6 @@ it("recopies sandbox skill files after a safety pass only when their bytes chang
   const synced = path.join(target, "skills", "guide");
   await write("Guide");
   await fs.writeFile(path.join(skill, "helper.txt"), "before");
-  // Without native events, only the 30-minute safety pass can observe these edits.
   vi.spyOn(directoryWatch, "watchDirectory").mockReturnValue({ close() {}, on() {} });
   const sync = () =>
     syncWorkspaceSkills({
@@ -646,7 +638,6 @@ it("recopies sandbox skill files after a safety pass only when their bytes chang
       managedSkillsDir: path.join(workspace, ".managed"),
     });
   await sync();
-  // Reconciliation removes files the source lacks, so the marker survives only a reuse.
   const marker = path.join(synced, "marker.txt");
   await fs.writeFile(marker, "kept");
 

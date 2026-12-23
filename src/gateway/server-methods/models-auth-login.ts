@@ -1,5 +1,9 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+} from "../../../packages/gateway-protocol/src/client-info.js";
+import {
   ErrorCodes,
   errorShape,
   validateSystemAgentSetupAuthStartParams,
@@ -13,6 +17,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { resolveManifestDeclaredProviderAuthChoices } from "../../plugins/provider-auth-choices.js";
 import {
   formatProviderLoginChoiceRef,
+  groupedApiKeyChoices,
   isProviderCliLoginChoiceStartable,
   isProviderLoginChoiceStartable,
 } from "../../plugins/provider-login-options.js";
@@ -55,6 +60,10 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
         );
         return;
       }
+      const offerAccountName = hasGatewayClientCap(
+        client.connect.caps,
+        GATEWAY_CLIENT_CAPS.OPTIONAL_AUTH_ACCOUNT_NAME,
+      );
       let assertOwner: (() => void) | undefined;
       if (params.expectedOwnerId) {
         try {
@@ -67,18 +76,25 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
         }
       }
       const resolveChoice = () => {
-        const matches = resolveManifestDeclaredProviderAuthChoices({
+        const choices = resolveManifestDeclaredProviderAuthChoices({
           config: context.getRuntimeConfig(),
           includeUntrustedWorkspacePlugins: false,
           includeWorkspacePlugins: false,
-        }).filter((entry) => formatProviderLoginChoiceRef(entry) === params.authChoice);
-        return matches.length === 1 ? matches[0] : undefined;
+        });
+        const matches = choices.filter(
+          (entry) => formatProviderLoginChoiceRef(entry) === params.authChoice,
+        );
+        const entry = matches.length === 1 ? matches[0] : undefined;
+        if (!entry) {
+          return undefined;
+        }
+        const startable = params.expectedOwnerId
+          ? isProviderCliLoginChoiceStartable(entry)
+          : isProviderLoginChoiceStartable(entry) || groupedApiKeyChoices(choices).has(entry);
+        return startable ? entry : undefined;
       };
-      const isStartable = params.expectedOwnerId
-        ? isProviderCliLoginChoiceStartable
-        : isProviderLoginChoiceStartable;
       const choice = resolveChoice();
-      if (!choice || !isStartable(choice)) {
+      if (!choice) {
         respond(
           false,
           undefined,
@@ -94,7 +110,6 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
         const current = resolveChoice();
         if (
           !current ||
-          !isStartable(current) ||
           current.pluginId !== choice.pluginId ||
           current.providerId !== choice.providerId ||
           current.methodId !== choice.methodId
@@ -185,6 +200,28 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
         createSession: (assertCurrent) =>
           new WizardSession(
             async (prompter, signal, runner) => {
+              if (!params.expectedOwnerId && choice.appGuidedSecret && !choice.credentialOnly) {
+                const apiKey = await prompter.text({
+                  message: choice.choiceLabel,
+                  sensitive: true,
+                });
+                assertCurrent();
+                await runSetupActivation({
+                  activation: {
+                    kind: "api-key",
+                    authChoice: choice.choiceId,
+                    apiKey,
+                    agentId: params.agentId,
+                    selectModel: params.selectModel === true,
+                    requireUnconfiguredPrimary: params.selectModel,
+                  },
+                  prompter,
+                  signal,
+                  runnerSession: runner,
+                  assertCurrent,
+                });
+                return;
+              }
               const runtime = createNonExitingRuntime();
               const openUrl = async (url: string) => {
                 assertFlowCurrent();
@@ -213,28 +250,31 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
               };
               let result: Awaited<ReturnType<typeof runModelsAuthLoginFlowForGateway>>;
               try {
-                result = await runModelsAuthLoginFlowForGateway({
-                  provider: choice.providerId,
-                  method: choice.methodId,
-                  ownerPluginId: choice.pluginId,
-                  credentialOnly: true,
-                  agent: params.agentId,
-                  config: context.getRuntimeConfig(),
-                  runtime,
-                  prompter,
-                  signal: browser?.signal ?? signal,
-                  isRemote: !params.expectedOwnerId,
-                  openUrl,
-                  nodes: createProviderAuthNodes(),
-                  browserAuthorization: browser?.available ? browser.authorize : undefined,
-                  assertCurrent: assertFlowCurrent,
-                  beforePersistentEffect: () => {
-                    assertFlowCurrent();
-                    runner.lockCancellationForPreparation();
+                result = await runModelsAuthLoginFlowForGateway(
+                  {
+                    provider: choice.providerId,
+                    method: choice.methodId,
+                    ownerPluginId: choice.pluginId,
+                    credentialOnly: true,
+                    agent: params.agentId,
+                    config: context.getRuntimeConfig(),
+                    runtime,
+                    prompter,
+                    signal: browser?.signal ?? signal,
+                    isRemote: !params.expectedOwnerId,
+                    openUrl,
+                    nodes: createProviderAuthNodes(),
+                    browserAuthorization: browser?.available ? browser.authorize : undefined,
+                    assertCurrent: assertFlowCurrent,
+                    beforePersistentEffect: () => {
+                      assertFlowCurrent();
+                      runner.lockCancellationForPreparation();
+                    },
+                    refreshAfterLogin: (agentId) =>
+                      refreshModelAuthStateAfterMutation(context.getRuntimeConfig, agentId),
                   },
-                  refreshAfterLogin: (agentId) =>
-                    refreshModelAuthStateAfterMutation(context.getRuntimeConfig, agentId),
-                });
+                  offerAccountName,
+                );
                 if (result.profiles.length === 0) {
                   throw new Error(`${choice.choiceLabel} did not return a credential profile.`);
                 }

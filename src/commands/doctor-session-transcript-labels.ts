@@ -43,7 +43,7 @@ function labelScanParams(params: SessionTranscriptLabelParams) {
       target.agentId,
       target.storePath,
       params.shouldRepair,
-      params.integrityCheck ?? "quick",
+      params.integrityCheck ?? null,
     ],
   };
 }
@@ -136,7 +136,7 @@ export async function noteSessionTranscriptLabelHealth(
             {
               operationLabel: "doctor.session-transcript-labels",
               repairAdmission: {
-                integrityCheck: params.integrityCheck ?? "quick",
+                integrityCheck: params.integrityCheck,
                 integrityTables: [
                   "transcript_events",
                   "transcript_rewrite_watermarks",

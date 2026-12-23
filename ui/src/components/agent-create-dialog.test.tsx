@@ -3,10 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { ApplicationContext } from "../app/context.ts";
 import { registerSettingsEnglish } from "../i18n/locales/en-settings.ts";
-import { AgentCreationUncertainError } from "../lib/agents/creation-recovery.runtime.ts";
 import { registerEnglishCatalog } from "../lib/reactive/i18n.ts";
-import * as toast from "../lib/toast.ts";
-import { createApplicationGateway } from "../test-helpers/application-context.ts";
 import { mountSolid } from "../test-helpers/solid-render.tsx";
 import { waitForSolid } from "../test-helpers/solid-settle.ts";
 import { AgentCreateDialog } from "./agent-create-dialog.tsx";
@@ -72,8 +69,7 @@ vi.mock("../pages/agents/avatar-picker.tsx", async (importOriginal) => ({
 afterEach(() => document.body.replaceChildren());
 
 function mountDialog() {
-  const { gateway } = createApplicationGateway();
-  const context = { gateway, agents: { state: { agentsList: null } } } as ApplicationContext;
+  const context = { agents: { state: { agentsList: null } } } as ApplicationContext;
   const onCancel = vi.fn();
   const onCreate = vi.fn();
   const view = mountSolid(AgentCreateDialog, { context, onCancel, onCreate });
@@ -118,75 +114,6 @@ it.each(["", "restricted", "inherit-main"] as const)(
   },
 );
 
-it("keeps the entered name and permits a restricted retry after rejected inheritance", async () => {
-  const { view, name, onCreate, onCancel } = mountDialog();
-  const pending = createDeferred<boolean>();
-  onCreate.mockImplementationOnce(() => pending.promise);
-  name.value = "Scout";
-  name.dispatchEvent(new Event("input", { bubbles: true }));
-  const access = view.container.querySelector<HTMLSelectElement>('select[name="accessPreset"]')!;
-  const submit = view.container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
-  access.value = "inherit-main";
-  flush();
-  submit.click();
-  pending.reject(new Error("main.tools.exec.ask is not portable"));
-  await waitForSolid(() => expect(submit.disabled).toBe(false));
-  expect(onCancel).not.toHaveBeenCalled();
-  expect(view.container.querySelector('[role="alert"]')?.textContent).toContain(
-    "main.tools.exec.ask",
-  );
-  expect(name.value).toBe("Scout");
-  access.value = "restricted";
-  submit.click();
-  expect(onCreate.mock.lastCall?.[0]).toMatchObject({ accessPreset: "restricted" });
-  view.dispose();
-});
-
-it.each(["dismissed", "uncertain"] as const)(
-  "toasts a %s failure and disables duplicate submit",
-  async (kind) => {
-    const notification = vi.spyOn(toast, "showToast").mockReturnValue(true);
-    const { view, name, onCreate, onCancel } = mountDialog();
-    onCancel.mockImplementation(() => view.dispose());
-    const pending = createDeferred<boolean>();
-    onCreate.mockReturnValue(pending.promise);
-    try {
-      name.value = "Scout";
-      name.dispatchEvent(new Event("input", { bubbles: true }));
-      const form = view.container.querySelector("form")!;
-      const submit = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
-      form.querySelector<HTMLSelectElement>('[name="accessPreset"]')!.value = "inherit-main";
-      flush();
-      submit.click();
-      flush();
-      expect(submit.disabled).toBe(true);
-      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-      expect(onCreate).toHaveBeenCalledOnce();
-      if (kind === "dismissed") {
-        view.dispose();
-      }
-      const error =
-        kind === "uncertain"
-          ? new AgentCreationUncertainError()
-          : new Error("Refused working access");
-      pending.reject(error);
-      await waitForSolid(() =>
-        expect(notification).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({ message: error.message }),
-        ),
-      );
-      expect(onCancel).toHaveBeenCalledTimes(kind === "uncertain" ? 1 : 0);
-      expect(form.isConnected).toBe(false);
-      expect(onCreate).toHaveBeenCalledOnce();
-      expect(form.querySelector('[role="alert"]')).toBeNull();
-    } finally {
-      notification.mockRestore();
-      if (view.container.isConnected) {
-        view.dispose();
-      }
-    }
-  },
-);
 it("cancels without creating an agent", () => {
   const { view, onCancel, onCreate } = mountDialog();
   view.container.querySelector<HTMLButtonElement>('[data-action="cancel"]')!.click();

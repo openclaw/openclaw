@@ -91,7 +91,6 @@ esac
   },
 );
 const contextRef = "release/2026.9.7";
-// The workflow verifies this descriptor before the request and dispatch steps.
 const qualificationAdmission = JSON.stringify({ runId: "55", runAttempt: 1 });
 const qualificationBaselines = JSON.stringify({
   upgradeBaseline: "openclaw@2026.9.6",
@@ -168,8 +167,6 @@ function writeChildWaiverFixture(root: string, waivers: unknown[] = []) {
 }
 
 function canonicalRequest(root: string, distinct: boolean, admitted: boolean) {
-  // The real CLI checks its physical entrypoint; a symlink would import it
-  // without executing main and would not model an Actions checkout.
   for (const path of [
     "scripts/full-release-candidate-contract.mjs",
     "scripts/lib/canonical-json.mjs",
@@ -199,7 +196,6 @@ function canonicalRequest(root: string, distinct: boolean, admitted: boolean) {
         QUALIFICATION_BASELINES_JSON: admitted ? qualificationBaselines : "",
         ALLOW_UNRELEASED_CHANGELOG: "true",
         PACKAGE_PUBLISHED: "false",
-        // This is the original workflow expression's value for a nonempty release context.
         ALLOW_FROZEN_TARGET_SCENARIO_OMISSIONS: "true",
       },
     },

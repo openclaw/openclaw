@@ -401,6 +401,10 @@ describe("setupWizardCommand", () => {
 
   it.each([
     ["unsupported flow", { flow: "bogus" as never }, "Invalid --flow"],
+    ["empty import provider", { importFrom: "" }, "--import-from is required"],
+    ["blank import provider", { importFrom: "   ", json: true }, "--import-from is required"],
+    ["empty import source", { importSource: "" }, "--import-source"],
+    ["blank import source", { importFrom: "hermes", importSource: "   " }, "--import-source"],
     ["out-of-range Gateway port", { gatewayPort: 70_000 }, "Invalid --gateway-port"],
     ["unsupported Gateway auth", { gatewayAuth: "bogus" as never }, "Invalid --gateway-auth"],
     [
@@ -547,6 +551,23 @@ describe("setupWizardCommand", () => {
     );
     expect(mocks.handleReset).not.toHaveBeenCalled();
     expect(mocks.runInteractiveSetup).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { authChoice: "", nonInteractive: true },
+    { authChoice: "   ", nonInteractive: true },
+    { authChoice: "", nonInteractive: true, openaiApiKey: "o" },
+    { authChoice: "", nonInteractive: false },
+    { authChoice: "", nonInteractive: false, openaiApiKey: "o" },
+  ])("rejects blank auth choice before reset %j", async (opts) => {
+    const runtime = await runSetup({ reset: true, acceptRisk: true, json: true, ...opts });
+
+    expect(mocks.handleReset).not.toHaveBeenCalled();
+    expect(runtime.exit).toHaveBeenCalledExactlyOnceWith(1);
+    expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining('"phase": "options"'));
+    expect(runtime.error).toHaveBeenCalledWith(
+      expect.stringContaining(`Auth choice "${opts.authChoice}"`),
+    );
   });
 
   it.each([
@@ -763,6 +784,27 @@ describe("setupWizardCommand", () => {
     );
   });
 
+  it.each([
+    { importFrom: "", nonInteractive: true },
+    { importFrom: "   ", nonInteractive: false },
+    { importSource: "", nonInteractive: true },
+    { importSource: "   ", nonInteractive: false },
+  ])("rejects blank import options before reset %j", async (opts) => {
+    const runtime = await runSetup({ reset: true, acceptRisk: true, json: true, ...opts });
+
+    expect(runtime.exit).toHaveBeenCalledExactlyOnceWith(1);
+    expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining('"phase": "options"'));
+    expect(mocks.readConfigFileSnapshot).not.toHaveBeenCalled();
+    expect(mocks.handleReset).not.toHaveBeenCalled();
+  });
+
+  it("runs local setup when import flags are omitted", async () => {
+    const runtime = await runSetup({ nonInteractive: true, acceptRisk: true });
+
+    expect(runtime.exit).not.toHaveBeenCalled();
+    expect(mocks.runNonInteractiveSetup).toHaveBeenCalledOnce();
+  });
+
   it("rejects migration import before reset because provider input is not preplanned", async () => {
     const runtime = await runSetup({
       reset: true,
@@ -787,7 +829,7 @@ describe("setupWizardCommand", () => {
   ])("keeps %s on guided onboarding", async (_label, opts) => {
     const runtime = await runSetup(opts);
 
-    expect(mocks.runGuidedOnboarding).toHaveBeenCalledWith(opts, runtime);
+    expect(mocks.runGuidedOnboarding).toHaveBeenCalledWith(opts, runtime, expect.any(Object));
     expect(mocks.runInteractiveSetup).not.toHaveBeenCalled();
   });
 

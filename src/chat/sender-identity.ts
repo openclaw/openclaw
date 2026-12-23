@@ -6,7 +6,6 @@ import {
 
 export type { TranscriptSenderIdentity };
 
-/** Transcript attribution uses the closed product vocabulary, never raw-id inference. */
 export function readTranscriptSenderIdentity(value: unknown): TranscriptSenderIdentity | undefined {
   return isSessionParticipantIdentity(value) ? normalizeTranscriptSenderIdentity(value) : undefined;
 }

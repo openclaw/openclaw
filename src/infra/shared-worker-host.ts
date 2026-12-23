@@ -146,8 +146,10 @@ class SharedWorkerHost {
   readonly worker: RetainedNativeWorker;
   readonly control: MessagePort;
   readonly endpoints = new Map<number, HostedWorkerEndpoint>();
+  private readonly referenced = new Set<number>();
   private readonly activeWork = new Int32Array(new SharedArrayBuffer(8));
   failure?: Error;
+  failedBy?: HostedWorkerEndpoint;
   private physicalStop?: RetainedOperation<void>;
   private servicing = false;
 
@@ -238,6 +240,20 @@ class SharedWorkerHost {
     }
   }
 
+  setReferenced(id: number, referenced: boolean): void {
+    if (this.failure) {
+      return;
+    }
+    if (referenced) {
+      if (this.referenced.size === 0) {
+        this.worker.ref();
+      }
+      this.referenced.add(id);
+    } else if (this.referenced.delete(id) && this.referenced.size === 0) {
+      this.worker.unref();
+    }
+  }
+
   hasEndpoint(key: string): boolean {
     for (const endpoint of this.endpoints.values()) {
       if (endpoint.key === key) {
@@ -296,8 +312,11 @@ class SharedWorkerHost {
     return false;
   }
 
-  fail(cause: Error): void {
-    this.failure ??= new Error(`Shared worker host failed: ${cause.message}`, { cause });
+  fail(cause: Error, endpoint?: HostedWorkerEndpoint): void {
+    if (!this.failure) {
+      this.failure = new Error(`Shared worker host failed: ${cause.message}`, { cause });
+      this.failedBy = endpoint;
+    }
     this.stopPhysically();
   }
 
@@ -319,7 +338,7 @@ class SharedWorkerHost {
       this.failure = new Error("Shared worker host retired after its last endpoint stopped");
       this.stopPhysically();
     } else if (reply.type === "failed") {
-      this.fail(new Error(`${endpoint.kind} endpoint failed: ${reply.reason}`));
+      this.fail(new Error(`${endpoint.kind} endpoint failed: ${reply.reason}`), endpoint);
     }
   }
 
@@ -386,6 +405,7 @@ export class HostedWorkerEndpoint extends EventEmitter implements RetainedNative
       { type: "attach", id: this.id, kind, port: port2, workerData: options.workerData, ready },
       [port2, ...(options.transferList ?? [])],
     );
+    this.ref();
   }
 
   get threadId(): number {
@@ -407,11 +427,15 @@ export class HostedWorkerEndpoint extends EventEmitter implements RetainedNative
   }
 
   ref(): this {
-    this.port.ref();
+    if (!this.executionStopped) {
+      this.host.setReferenced(this.id, true);
+      this.port.ref();
+    }
     return this;
   }
 
   unref(): this {
+    this.host.setReferenced(this.id, false);
     this.port.unref();
     return this;
   }
@@ -429,6 +453,11 @@ export class HostedWorkerEndpoint extends EventEmitter implements RetainedNative
 
   isStopping(): boolean {
     return this.stopRequested;
+  }
+
+  get stoppedByCoTenant(): boolean {
+    const responsible = this.host.failedBy;
+    return responsible !== undefined && responsible !== this;
   }
 
   canDeferLogicalStop(): boolean {
@@ -484,7 +513,7 @@ export class HostedWorkerEndpoint extends EventEmitter implements RetainedNative
         this.host.send({ type: "stop", id: this.id });
         this.armStopDeadline(now);
       } else {
-        this.host.fail(new Error(`${this.kind} endpoint required physical termination`));
+        this.host.fail(new Error(`${this.kind} endpoint required physical termination`), this);
       }
     }
     return this.stopped.operation;
@@ -517,7 +546,7 @@ export class HostedWorkerEndpoint extends EventEmitter implements RetainedNative
       return;
     }
     this.clearStopDeadline();
-    this.host.fail(new Error(`${this.kind} endpoint did not stop`));
+    this.host.fail(new Error(`${this.kind} endpoint did not stop`), this);
   }
 
   private clearStopDeadline(): void {
@@ -550,6 +579,7 @@ export class HostedWorkerEndpoint extends EventEmitter implements RetainedNative
     this.executionStopped = true;
     this.executionExitCode = code;
     this.terminalFailure = failure;
+    this.host.setReferenced(this.id, false);
     this.host.endpoints.delete(this.id);
     this.port.close();
     if (failure && this.listenerCount("error") > 0) {

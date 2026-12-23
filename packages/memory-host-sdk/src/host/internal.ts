@@ -32,6 +32,7 @@ import {
 } from "./openclaw-runtime-paths.js";
 import { retryTransientMemoryRead } from "./read-retry.js";
 import type { MemoryExtraPath } from "./types.js";
+import type { MemoryWorkspaceMaintenance } from "./workspace-files.js";
 
 export const hashText: (value: string) => string = sha256Hex;
 export { encodeMemoryEmbedding, decodeMemoryEmbedding } from "./embedding-vector.js";
@@ -224,7 +225,6 @@ export function isMemoryPath(relPath: string): boolean {
   return (
     normalized === MEMORY_HOST_ROOT_FILENAME ||
     normalized === "USER.md" ||
-    normalized.toLowerCase() === "dreams.md" ||
     normalized.startsWith("memory/")
   );
 }
@@ -271,33 +271,78 @@ async function scanMemorySource<T>(sourcePath: string, run: () => Promise<T>): P
   }
 }
 
+type MemoryDiscoveryStat = Pick<
+  Awaited<ReturnType<MemoryWorkspaceMaintenance["stat"]>>,
+  "isFile" | "isDirectory" | "isSymbolicLink"
+>;
+
+type MemoryFileDiscovery = Pick<MemoryWorkspaceMaintenance, "listDirectory"> & {
+  stat: (filePath: string, followSymlinks: false) => Promise<MemoryDiscoveryStat>;
+  realpaths: (filePaths: readonly string[]) => Promise<string[]>;
+};
+
 async function collectMemoryFilesFromDir(
   dir: string,
   files: string[],
   multimodal?: MemoryMultimodalSettings,
   shouldSkipPath?: (absPath: string) => boolean,
   extraPathEntries?: NormalizedExtraMemoryPath[],
+  discovery?: MemoryFileDiscovery,
 ): Promise<void> {
+  const descend = (entry: { path: string; name: string; kind: string }) =>
+    !shouldSkipPath?.(entry.path) &&
+    entry.kind === "directory" &&
+    entry.name !== ".openclaw-repair" &&
+    (!extraPathEntries ||
+      extraPathEntries.some((extraPathEntry) =>
+        matchesExtraMemoryPathEntry(extraPathEntry, entry.path, { directory: true }),
+      ));
+  const include = (entry: { path: string; kind: string }) =>
+    !shouldSkipPath?.(entry.path) &&
+    entry.kind === "file" &&
+    isAllowedMemoryFilePath(entry.path, multimodal) &&
+    (!extraPathEntries ||
+      extraPathEntries.some((extraPathEntry) =>
+        matchesExtraMemoryPathEntry(extraPathEntry, entry.path),
+      ));
+  if (discovery) {
+    const paths: string[] = [];
+    const pending = [dir];
+    while (pending.length) {
+      const directory = pending.pop()!;
+      let entries: Awaited<ReturnType<MemoryFileDiscovery["listDirectory"]>>;
+      try {
+        entries = await scanMemorySource(directory, () => discovery.listDirectory(directory));
+      } catch (error) {
+        if (isFileMissingError(error)) {
+          continue;
+        }
+        throw error;
+      }
+      for (const entry of entries) {
+        if (entry.isSymbolicLink) {
+          continue;
+        }
+        const candidate = {
+          name: entry.name,
+          path: path.join(directory, entry.name),
+          kind: entry.isDirectory ? "directory" : entry.isFile ? "file" : "other",
+        };
+        if (include(candidate)) {
+          paths.push(candidate.path);
+        }
+        if (descend(candidate)) {
+          pending.push(candidate.path);
+        }
+      }
+    }
+    for (const file of paths.toSorted()) {
+      files.push(file);
+    }
+    return;
+  }
   const scan = await scanMemorySource(dir, () =>
-    walkDirectory(dir, {
-      symlinks: "skip",
-      descend: (entry) =>
-        !shouldSkipPath?.(entry.path) &&
-        entry.kind === "directory" &&
-        entry.name !== ".openclaw-repair" &&
-        (!extraPathEntries ||
-          extraPathEntries.some((extraPathEntry) =>
-            matchesExtraMemoryPathEntry(extraPathEntry, entry.path, { directory: true }),
-          )),
-      include: (entry) =>
-        !shouldSkipPath?.(entry.path) &&
-        entry.kind === "file" &&
-        isAllowedMemoryFilePath(entry.path, multimodal) &&
-        (!extraPathEntries ||
-          extraPathEntries.some((extraPathEntry) =>
-            matchesExtraMemoryPathEntry(extraPathEntry, entry.path),
-          )),
-    }),
+    walkDirectory(dir, { symlinks: "skip", descend, include }),
   );
   const operationalFailure = scan.failedDirs.find((failure) => !isFileMissingError(failure.error));
   if (operationalFailure) {
@@ -316,33 +361,72 @@ export async function listMemoryFiles(
   multimodal?: MemoryMultimodalSettings,
   onSkippedSymlinkRoot?: (root: string) => void,
   excludePaths?: readonly string[] | false,
+  discovery?: MemoryFileDiscovery,
 ): Promise<string[]> {
   const result: string[] = [];
   const memoryDir = path.join(workspaceDir, "memory");
+  const lstat = async (filePath: string): Promise<MemoryDiscoveryStat> => {
+    if (discovery) {
+      return discovery.stat(filePath, false);
+    }
+    const stat = await fs.lstat(filePath);
+    return {
+      isFile: stat.isFile(),
+      isDirectory: stat.isDirectory(),
+      isSymbolicLink: stat.isSymbolicLink(),
+    };
+  };
 
   const shouldSkipWorkspaceMemoryPath = (absPath: string): boolean =>
     shouldSkipRootMemoryAuxiliaryPath({ workspaceDir, absPath }) ||
     (excludePaths !== false && shouldSkipMemorySearchPath({ workspaceDir, absPath, excludePaths }));
 
   const addMarkdownFile = async (absPath: string) => {
-    const stat = await scanMemorySource(absPath, () => statEnumerableMemoryFile(absPath));
-    if (!stat || !absPath.endsWith(".md") || shouldSkipWorkspaceMemoryPath(absPath)) {
+    if (shouldSkipWorkspaceMemoryPath(absPath)) {
       return;
     }
-    result.push(absPath);
+    try {
+      const stat = await scanMemorySource(absPath, () => lstat(absPath));
+      if (stat.isFile && !stat.isSymbolicLink && absPath.endsWith(".md")) {
+        result.push(absPath);
+      }
+    } catch (error) {
+      if (!isFileMissingError(error)) {
+        throw error;
+      }
+    }
   };
 
   const memoryFile = await scanMemorySource(workspaceDir, () =>
-    resolveCanonicalRootMemoryFile(workspaceDir),
+    resolveCanonicalRootMemoryFile(
+      workspaceDir,
+      discovery
+        ? async (directory) =>
+            (await discovery.listDirectory(directory)).map((entry) => ({
+              name: entry.name,
+              isFile: () => entry.isFile,
+              isSymbolicLink: () => entry.isSymbolicLink,
+            }))
+        : undefined,
+    ),
   );
   if (memoryFile) {
     await addMarkdownFile(memoryFile);
   }
   await addMarkdownFile(path.join(workspaceDir, "USER.md"));
   try {
-    const dirStat = await scanMemorySource(memoryDir, () => fs.lstat(memoryDir));
-    if (!dirStat.isSymbolicLink() && dirStat.isDirectory()) {
-      await collectMemoryFilesFromDir(memoryDir, result, undefined, shouldSkipWorkspaceMemoryPath);
+    if (!shouldSkipWorkspaceMemoryPath(memoryDir)) {
+      const dirStat = await scanMemorySource(memoryDir, () => lstat(memoryDir));
+      if (!dirStat.isSymbolicLink && dirStat.isDirectory) {
+        await collectMemoryFilesFromDir(
+          memoryDir,
+          result,
+          undefined,
+          shouldSkipWorkspaceMemoryPath,
+          undefined,
+          discovery,
+        );
+      }
     }
   } catch (error) {
     if (!isFileMissingError(error)) {
@@ -361,23 +445,24 @@ export async function listMemoryFiles(
       continue;
     }
     try {
-      const stat = await scanMemorySource(inputPath, () => fs.lstat(inputPath));
-      if (stat.isSymbolicLink()) {
+      const stat = await scanMemorySource(inputPath, () => lstat(inputPath));
+      if (stat.isSymbolicLink) {
         onSkippedSymlinkRoot?.(inputPath);
         continue;
       }
-      if (stat.isDirectory()) {
+      if (stat.isDirectory) {
         await collectMemoryFilesFromDir(
           inputPath,
           result,
           multimodal,
           shouldSkipWorkspaceMemoryPath,
           entries,
+          discovery,
         );
         continue;
       }
       if (
-        stat.isFile() &&
+        stat.isFile &&
         (isExplicitExtraMarkdownFilePath(inputPath) ||
           isAllowedMemoryFilePath(inputPath, multimodal))
       ) {
@@ -392,10 +477,15 @@ export async function listMemoryFiles(
   if (result.length <= 1) {
     return result;
   }
-  const canonicalPaths = await runWithConcurrency(
-    result.map((entry) => () => fs.realpath(entry).catch(() => entry)),
-    4,
-  );
+  const canonicalPaths = discovery
+    ? await scanMemorySource(workspaceDir, () => discovery.realpaths(result))
+    : await runWithConcurrency(
+        result.map((entry) => () => fs.realpath(entry).catch(() => entry)),
+        4,
+      );
+  if (canonicalPaths.length !== result.length) {
+    throw new MemorySourceScanError(workspaceDir, new Error("Incomplete canonical memory paths"));
+  }
   const seen = new Set<string>();
   const deduped: string[] = [];
   for (const [index, entry] of result.entries()) {

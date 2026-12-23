@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { TemplatesAddApplyResult } from "../../../packages/gateway-protocol/src/schema/templates.js";
 import { getRuntimeConfigWriteApplication } from "../../config/runtime-write-application.js";
 import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
 import type { CronJob } from "../../cron/types.js";
@@ -13,6 +14,7 @@ import { TemplateGatewayConsentError } from "../../templates/gateway-plugin-cons
 import { TemplateSkillConsentError } from "../../templates/gateway-skill-consent.js";
 import { TemplateProjectError } from "../../templates/project.js";
 import { authorizeOperatorScopesForMethod } from "../method-scopes.js";
+import * as onboarding from "./agents-onboarding.js";
 import { coreGatewayHandlers } from "./core-handlers.js";
 import { templatesAddHandlers } from "./templates-add.js";
 import type { RespondFn } from "./types.js";
@@ -81,8 +83,19 @@ vi.mock("../../plugins/management-service.js", async (importOriginal) => ({
 const agentId = "workflow-operator";
 const enabled = { gateway: { controlUi: { experimental: { templates: true } } } };
 const source = { packageName: "@openclaw/workflow-operator", version: "1.0.0" };
-const complete = { agentId, status: "complete" };
-const ready = { ...complete, readiness: { ready: true, requirements: [] } };
+const ready = {
+  agentId,
+  sessionKey: "agent:workflow-operator:main",
+  status: "complete",
+  readiness: { ready: true, requirements: [] },
+} satisfies TemplatesAddApplyResult;
+const partial = {
+  ...ready,
+  status: "partial",
+  agentRetained: true,
+  readiness: { ready: false, requirements: [] },
+  error: { code: "add_failed", message: "Could not install the skill." },
+} satisfies TemplatesAddApplyResult;
 const onDisk = { ...enabled, agents: { list: [{ id: agentId }] } };
 
 beforeEach(() => {
@@ -109,17 +122,21 @@ async function callAdd(
   operation: "plan" | "apply",
   getRuntimeConfig: () => unknown = () => enabled,
   options: {
+    caps?: string[];
     hasCurrentClientAuthority?: () => boolean;
     source?: TemplateAddSource;
     cron?: unknown;
     applyPluginLifecycleChange?: unknown;
     applyParams?: Record<string, unknown>;
+    scopes?: string[];
   } = {},
 ) {
   const {
+    caps,
     hasCurrentClientAuthority,
     source: sourceOverride = source,
     applyParams = params,
+    scopes,
     ...runtime
   } = options;
   const method = `templates.add.${operation}`;
@@ -134,8 +151,8 @@ async function callAdd(
     respond,
     context: { getRuntimeConfig, ...runtime } as never,
     client:
-      operation === "apply" || "kind" in sourceOverride
-        ? ({ connect: { role: "operator", scopes: ["operator.admin"] } } as never)
+      scopes || operation === "apply" || "kind" in sourceOverride
+        ? ({ connect: { role: "operator", scopes: scopes ?? ["operator.admin"], caps } } as never)
         : null,
     hasCurrentClientAuthority,
     isWebchatConnect: () => false,
@@ -149,12 +166,15 @@ async function applyThrough(
       typeof import("../../templates/gateway-add-apply.js").applyTemplateAddForGateway
     >[0],
   ) => unknown,
-  options: Parameters<typeof callAdd>[2] = {},
+  {
+    result = ready,
+    ...options
+  }: Parameters<typeof callAdd>[2] & { result?: TemplatesAddApplyResult } = {},
   config = enabled,
 ) {
   applyAdd.mockImplementation(async (input) => {
     await run(input);
-    return complete;
+    return result;
   });
   return callAdd("apply", () => config, options);
 }
@@ -178,6 +198,36 @@ it.each(["plan", "apply"] as const)(
   },
 );
 
+it.each([
+  { supportsGreeting: false, result: ready, expected: ready },
+  { supportsGreeting: true, result: ready, expected: { ...ready, greetingPending: true } },
+  { supportsGreeting: true, result: partial, expected: partial },
+])(
+  "returns $result.status after a late greeting with support $supportsGreeting",
+  async ({ supportsGreeting, result, expected }) => {
+    const opening = vi
+      .spyOn(onboarding, "startAgentOnboardingConversation")
+      .mockResolvedValueOnce("greeting-pending");
+    try {
+      const reply = await applyThrough(
+        async (input) => {
+          if (input.mode === "chat") {
+            throw new Error("Expected a reviewed import");
+          }
+          await input.onAgentReady!({ agentId, sessionKey: result.sessionKey });
+        },
+        {
+          result: structuredClone(result),
+          caps: supportsGreeting ? ["template-greeting-pending"] : undefined,
+        },
+      );
+      expect(reply).toStrictEqual([[true, expected]]);
+    } finally {
+      opening.mockRestore();
+    }
+  },
+);
+
 it("plans from the persisted roster, not a stale Gateway cache", async () => {
   readPolicy.mockResolvedValue(onDisk);
   planAdd.mockResolvedValue(plan);
@@ -192,6 +242,18 @@ it("plans from the persisted roster, not a stale Gateway cache", async () => {
   expect(listMcp).not.toHaveBeenCalled();
   expect(request).toEqual([[true, plan]]);
 });
+
+it.each([
+  [["operator.read"], false],
+  [["operator.read", "operator.admin"], undefined],
+])(
+  "prepares bundled plugin dependencies only for callers that can apply (%j)",
+  async (scopes, prepareDependencies) => {
+    planAdd.mockResolvedValue(plan);
+    expect(await callAdd("plan", () => enabled, { scopes })).toEqual([[true, plan]]);
+    expect(planAdd.mock.calls[0]?.[0]?.prepareDependencies).toBe(prepareDependencies);
+  },
+);
 
 it("drops a preview if Templates availability is switched off mid-request", async () => {
   let calls = 0;
@@ -247,7 +309,7 @@ it("applies the reviewed coordinate against the persisted roster", async () => {
 });
 
 it("routes to chat-based creation only on its explicit mode", async () => {
-  applyAdd.mockResolvedValue(complete);
+  applyAdd.mockResolvedValue(ready);
   const chat = { mode: "chat", source, agentId };
   await callAdd("apply");
   await callAdd("apply", () => enabled, { applyParams: chat });
@@ -312,9 +374,24 @@ it.each(["applied", "applied-restart-required", "restart-pending"] as const)(
         await expect(input.waitForAgentRuntime!()).resolves.toBe(outcome);
       }
     });
-    expect(response).toEqual([[true, complete]]);
+    expect(response).toEqual([[true, ready]]);
   },
 );
+
+it("explains when to retry an upload if plugin reload is deferred", async () => {
+  applyAdd.mockResolvedValue(ready);
+  await callAdd("apply", () => enabled, { source: { kind: "upload", archiveBase64: "YWJj" } });
+  const [input] = expectDefined(applyAdd.mock.calls[0], "reviewed upload");
+  const application = getRuntimeConfigWriteApplication(input.configWriteOptions);
+  expectDefined(application?.claim(), "upload claim").settle({
+    status: "deferred",
+    reason: "Plugin reload is waiting for previous-generation cleanup.",
+    appliesWhen: "After cleanup finishes.",
+  });
+  await expect(input.waitForAgentRuntime()).rejects.toThrow(
+    new Error("OpenClaw is busy. Try importing again shortly or when any running chats finish."),
+  );
+});
 
 it("uses separate exact-write runtime receipts for admission and verified Template initialization", async () => {
   const response = await applyThrough(async (input) => {
@@ -335,7 +412,7 @@ it("uses separate exact-write runtime receipts for admission and verified Templa
     );
     await expect(input.waitForAgentRuntime!()).resolves.toBe("applied-restart-required");
   });
-  expect(response).toEqual([[true, complete]]);
+  expect(response).toEqual([[true, ready]]);
 });
 
 it.each(["matching", "stale"] as const)(
@@ -363,7 +440,7 @@ it.each(["matching", "stale"] as const)(
       {},
       runtime,
     );
-    expect(response).toEqual([[true, complete]]);
+    expect(response).toEqual([[true, ready]]);
   },
 );
 
@@ -622,7 +699,7 @@ it("records local source authority rejection without resolving the source", asyn
 });
 
 it("records a partial Add as a non-success outcome", async () => {
-  applyAdd.mockResolvedValueOnce({ ...complete, status: "partial" });
+  applyAdd.mockResolvedValueOnce(partial);
   await callAdd("apply");
   expect(diagnosticLog.info).not.toHaveBeenCalled();
   expect(diagnosticLog.warn).toHaveBeenCalledExactlyOnceWith(

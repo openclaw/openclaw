@@ -1,9 +1,10 @@
 import type { PerformanceEntry } from "node:perf_hooks";
 
-// The observer callback and its final takeRecords drain use the same window.
+type GcCollection = { kind: number; ms: number };
+
 export function recordGcCollections(
   entries: readonly PerformanceEntry[],
-  collections: { kind: number; ms: number }[],
+  collections: GcCollection[],
   start: number,
   end: number,
 ) {
@@ -15,4 +16,16 @@ export function recordGcCollections(
       });
     }
   }
+}
+
+export function createGcSummarizer<T>(
+  collections: readonly GcCollection[],
+  summarize: (samples: number[]) => T,
+) {
+  return (kind?: number) =>
+    summarize(
+      collections
+        .filter((entry) => kind === undefined || entry.kind === kind)
+        .map((entry) => entry.ms),
+    );
 }

@@ -31,6 +31,7 @@ import {
   canSplitSessionView,
   runSessionNavigationAction,
 } from "../lib/sessions/session-menu-navigation.ts";
+import { canPromoteSidebarSession } from "../lib/sessions/sidebar-placement.ts";
 import { showToast } from "../lib/toast.ts";
 import { shareAgentAsTemplate } from "../pages/templates/creator-owner.ts";
 import { canCreateTemplateDraft } from "../pages/templates/draft-navigation.ts";
@@ -53,6 +54,7 @@ import {
 import "../styles/sidebar-menus.css";
 import { canRetryGatewayStatus } from "./gateway-status.ts";
 import { sessionMenuReasons } from "./session-menu-access.ts";
+import { moveSessionFromMenu } from "./session-menu-move.ts";
 import { SessionMenu, type SessionMenuAction } from "./session-menu-solid.tsx";
 import {
   createNestedSession,
@@ -60,7 +62,7 @@ import {
   runSessionAction,
   runBatchSessionAction,
 } from "./session-organizer-menu.runtime.ts";
-import { moveSessionFromMenu, sessionMenuPlacementAction } from "./session-placement-action.ts";
+import { sessionMenuPlacementAction } from "./session-placement-action.ts";
 import { resolveAgentMenuSessionKey } from "./sidebar-agent-menu-session-key.ts";
 import { isUpdateAttentionForced } from "./sidebar-attention-dismissals.ts";
 import { isReleaseUpdateAvailable } from "./sidebar-attention-update.ts";
@@ -72,7 +74,7 @@ import type { MenuEntry } from "./solid/menu.tsx";
 export { SidebarCatalogMenu as CatalogSessionMenu } from "./app-sidebar-catalog-menu.runtime.tsx";
 export { createSessionMenuWork } from "./session-menu-work.ts";
 
-const OpenClawIdIdentityMenu = lazy(() => import("./openclaw-id/identity-menu.tsx"), {
+export const OpenClawIdIdentityMenu = lazy(() => import("./openclaw-id/identity-menu.tsx"), {
   export: "OpenClawIdIdentityMenu",
 });
 
@@ -224,7 +226,6 @@ function renderSidebarMenus(
                   view.sessionDataContext?.navigation.update({ navCollapsed: false });
                   patchSettings({ sidebarAgentsMode: "roster" });
                   view.sessionDataContext?.agentSelection.setScope(null);
-                  view.onNavigate?.("sessions");
                   void projected.commit().then((committed) => {
                     if (!committed) {
                       return;
@@ -282,29 +283,18 @@ function renderSidebarMenus(
                   }
                 : undefined
             }
-            onCancel={() => {
-              projected.closeAgentCreateDialog();
-              return view.updateComplete;
-            }}
+            onCancel={() => projected.closeAgentCreateDialog()}
             onCreate={(identity) => {
-              const keepOpen = identity.accessPreset === "inherit-main";
-              if (!keepOpen) {
-                projected.closeAgentCreateDialog();
-              }
-              const creation = retryControlUiImport(() => import("../app/create-agent.ts")).then(
-                ({ createApplicationAgent }) => createApplicationAgent(context, identity),
-              );
-              if (keepOpen) {
-                return creation;
-              }
-              return creation.catch((error: unknown) => {
-                showToast({
-                  severity: "error",
-                  message: t("agentChip.creationFailed", { error: formatUiError(error) }),
-                  durationMs: 12_000,
-                });
-                return false;
-              });
+              projected.closeAgentCreateDialog();
+              void retryControlUiImport(() => import("../app/create-agent.ts"))
+                .then(({ createApplicationAgent }) => createApplicationAgent(context, identity))
+                .catch((error: unknown) =>
+                  showToast({
+                    severity: "error",
+                    message: t("agentChip.creationFailed", { error: formatUiError(error) }),
+                    durationMs: 12_000,
+                  }),
+                );
             }}
           />
         </Loading>
@@ -479,7 +469,7 @@ function renderSidebarMenus(
               ),
               target: { key: session().key, agentId: session().agentId },
               sessionId: session().sessionId ?? null,
-              isChild: session().isChild,
+              isChild: canPromoteSidebarSession(session()),
               pinned: view.sessionOrganizer.isPersonalSessionPin(session().key),
               pinnable: session().pinnable,
               unread: allUnread(),

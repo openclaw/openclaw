@@ -5,7 +5,11 @@ import {
   projectAgentHarnessTranscriptMessageForDisplay,
   type AgentMessage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { createNativeSessionBindingScope } from "openclaw/plugin-sdk/agent-harness-session-runtime";
+import {
+  type ContextHandoffRecord,
+  createNativeSessionBindingScope,
+  withContextHandoff,
+} from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import type {
   TranscriptEntryAnchor,
   SessionTranscriptWriteLockParams,
@@ -75,6 +79,8 @@ export async function importCodexThreadHistoryToTranscript(params: {
 
 async function mirrorBestEffort(params: {
   assertWriteCurrent?: () => void;
+  /** The switch view this turn seeded; the terminal reply records it. */
+  contextHandoff?: ContextHandoffRecord;
   settlementWarning?: AttemptSettlementWarning;
   params: CodexRunAttemptParams;
   agentId?: string;
@@ -84,6 +90,7 @@ async function mirrorBestEffort(params: {
   cwd: string;
   threadId: string;
   turnId: string;
+  omittedMirrorIdentities?: Set<string>;
 }): Promise<{
   assistantTranscriptOwned: boolean;
   assistantTranscriptIdempotencyKey?: string;
@@ -100,6 +107,8 @@ async function mirrorBestEffort(params: {
       turnId: params.turnId,
     });
     const recorder = params.params.userTurnTranscriptRecorder;
+    const { contextHandoff } = params;
+    const prepare = params.params.prepareAssistantTranscriptMessage;
     const admittedPromptIdentity = recorder?.getAdmissionReceipt()
       ? `${params.turnId}:prompt`
       : undefined;
@@ -118,6 +127,7 @@ async function mirrorBestEffort(params: {
       idempotencyScope: `codex-app-server:${params.threadId}`,
       runId: params.params.runId,
       runMirrorIdentityPrefix: `${params.turnId}:`,
+      omittedMirrorIdentities: params.omittedMirrorIdentities,
       terminalAssistantOwner:
         params.params.deferTerminalLifecycle && params.result.terminal.kind === "failed"
           ? undefined
@@ -126,7 +136,10 @@ async function mirrorBestEffort(params: {
               runId: params.params.runId,
               settlementWarning: params.settlementWarning,
             },
-      prepareAssistantTranscriptMessage: params.params.prepareAssistantTranscriptMessage,
+      prepareAssistantTranscriptMessage: contextHandoff
+        ? (message, sourceText) =>
+            withContextHandoff(prepare ? prepare(message, sourceText) : message, contextHandoff)
+        : prepare,
       config: params.params.config,
     });
     for (const receipt of mirrorResult.userMessageReceipts) {
@@ -144,7 +157,9 @@ async function mirrorBestEffort(params: {
           return [];
         }
         const identity = readMirrorIdentity(message);
-        return identity ? [[identity, fingerprintCodexMirrorSourceMessage(message)] as const] : [];
+        return identity && !mirrorResult.omittedMirrorIdentities?.has(identity)
+          ? [[identity, fingerprintCodexMirrorSourceMessage(message)] as const]
+          : [];
       }),
     );
     const mirroredMessages = [
@@ -300,6 +315,7 @@ async function deliverAsyncMessageBestEffort(params: {
   text: string;
   threadId: string;
   turnId: string;
+  omittedMirrorIdentities?: Set<string>;
 }): Promise<CodexAsyncDeliverySettlement> {
   const mirrorIdentity = `${params.turnId}:async:${params.itemId}`;
   const deliveryIntentId = `block-reply:v1:codex-app-server:${[
@@ -311,7 +327,9 @@ async function deliverAsyncMessageBestEffort(params: {
     .join(":")}`;
   const target = params.params.sessionTarget;
   let text: string | undefined;
-  if (target) {
+  let unreadable = false;
+  let omitted = params.omittedMirrorIdentities?.has(mirrorIdentity) === true;
+  if (target && !omitted) {
     let result: CodexAppServerTranscriptMirrorResult;
     try {
       result = await mirror({
@@ -325,6 +343,7 @@ async function deliverAsyncMessageBestEffort(params: {
         idempotencyScope: `codex-app-server:${params.threadId}`,
         runId: params.params.runId,
         runMirrorIdentityPrefix: `${params.turnId}:`,
+        omittedMirrorIdentities: params.omittedMirrorIdentities,
       });
     } catch (error) {
       embeddedAgentLog.warn("failed to persist codex async agent message", {
@@ -337,32 +356,40 @@ async function deliverAsyncMessageBestEffort(params: {
       return "retry";
     }
 
-    if (!result.assistantMirrorIdentitiesOwned.includes(mirrorIdentity)) {
+    omitted = result.omittedMirrorIdentities?.has(mirrorIdentity) === true;
+    unreadable = result.unreadableMirrorIdentities?.has(mirrorIdentity) === true;
+    if (!omitted && !result.assistantMirrorIdentitiesOwned.includes(mirrorIdentity)) {
       return "retry";
     }
     text = readMirroredAssistantText(
       result.messagesPresent.find((message) => readMirrorIdentity(message) === mirrorIdentity),
     );
-  } else {
+  } else if (!omitted) {
     if (!params.params.onBlockReply) {
       return "retry";
     }
     text = params.text;
   }
 
+  const replyText = omitted
+    ? "OpenClaw couldn’t deliver a Codex update after a problem saving it to chat history."
+    : unreadable
+      ? "OpenClaw couldn’t load a saved Codex update to send it here."
+      : text;
   const onBlockReply = params.params.onBlockReply;
-  if (onBlockReply && text !== undefined) {
+  if (onBlockReply && replyText !== undefined) {
     try {
       await deliverAgentHarnessUserInputPrompt(
         { onBlockReply: (payload) => onBlockReply(payload, { deliveryIntentId }) },
         [],
-        { intro: text },
+        { intro: replyText },
       );
     } catch (error) {
+      const warning = target
+        ? "failed to deliver persisted codex async agent message"
+        : "failed to deliver codex async agent message";
       embeddedAgentLog.warn(
-        target
-          ? "failed to deliver persisted codex async agent message"
-          : "failed to deliver codex async agent message",
+        omitted || unreadable ? "failed to deliver codex async storage notice" : warning,
         {
           error: formatErrorMessage(error),
           itemId: params.itemId,

@@ -153,11 +153,11 @@ const SessionsHistoryOutputSchema = Type.Union([
       pendingInputs: Type.Optional(
         Type.Object(
           {
-            ...Type.Omit(ChatPendingInputsPageSchema, ["hasQueuedInput"]).properties,
+            ...Type.Omit(ChatPendingInputsPageSchema, ["hasQueuedInput", "waitingFor"]).properties,
             items: Type.Array(
               Type.Omit(
                 ChatPendingInputsPageSchema.properties.items.items,
-                ["steerNow", "steerOutcome"],
+                ["steerNow", "steerOutcome", "stuck"],
                 ObjectOptions(ChatPendingInputsPageSchema.properties.items.items),
               ),
               ArrayOptions(ChatPendingInputsPageSchema.properties.items),
@@ -313,6 +313,7 @@ function boundPendingInputs(page: ChatPendingInputsPage) {
   const pendingInputs = {
     items,
     total: page.total,
+    ...(page.queuedCount !== undefined ? { queuedCount: page.queuedCount } : {}),
     ...(page.nextBefore !== undefined ? { nextBefore: page.nextBefore } : {}),
   };
   return { pendingInputs, truncated };
@@ -332,13 +333,17 @@ function measureHistoryPayload(payload: { bytes: number }, boundProjection = fal
   return bytes;
 }
 
-function historyWindow(messages: unknown[], after: number | undefined) {
-  return after === undefined
-    ? messages
-    : messages.filter((message) => {
-        const stamp = asOptionalRecord(message)?.timestamp;
-        return typeof stamp !== "number" || stamp > after;
-      });
+function historyWindow(messages: unknown[], after: number | undefined, recoverBoundary = false) {
+  if (after === undefined) {
+    return messages;
+  }
+  const newer = messages.filter((message) => {
+    const stamp = asOptionalRecord(message)?.timestamp;
+    return typeof stamp !== "number" || stamp > after;
+  });
+  return recoverBoundary && !newer.length && asOptionalRecord(messages.at(-1))?.timestamp === after
+    ? messages.slice(-1)
+    : newer;
 }
 
 async function readMatchingActivityPages(options: {
@@ -485,6 +490,7 @@ async function readMatchingActivityPages(options: {
 
 export function createSessionsHistoryTool(opts?: {
   historyAfter?: (key: string) => number | undefined;
+  recoverBoundary?: (key: string, offset: number) => boolean;
   agentSessionKey?: string;
   sessionReadScopeKey?: string;
   sessionReadAgentOnly?: boolean;
@@ -729,11 +735,19 @@ export function createSessionsHistoryTool(opts?: {
               readOffset = page.offset ?? 0;
             }
             const raw = page.messages;
-            const windowMessages = historyWindow(raw, after);
-            const visible =
+            const pageOffset = messageId || cursor ? undefined : (page.offset ?? readOffset);
+            const messages =
               view || includeTools
-                ? windowMessages
-                : stripToolMessages(windowMessages, { allResultRoles: conversationOnly });
+                ? raw
+                : stripToolMessages(raw, { allResultRoles: conversationOnly });
+            const visible = historyWindow(
+              messages,
+              after,
+              conversationOnly &&
+                pageOffset !== undefined &&
+                !windowReset &&
+                opts?.recoverBoundary?.(displayKey, pageOffset),
+            );
             const activity = projection
               ? projectActivityHistory(visible, { ...projection, activity: page.activity })
               : undefined;
@@ -751,7 +765,6 @@ export function createSessionsHistoryTool(opts?: {
               activity?.incomplete === true ||
               sanitized.some((item) => item.truncated) ||
               pending?.truncated === true;
-            const pageOffset = messageId || cursor ? undefined : (page.offset ?? readOffset);
             initialVisibleCount ??= visible.length;
             const droppedMessages = visible.length < initialVisibleCount;
             const oldest = asOptionalRecord(raw[0])?.timestamp;

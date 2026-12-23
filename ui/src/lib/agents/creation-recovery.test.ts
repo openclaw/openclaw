@@ -43,6 +43,53 @@ function savedAgent(agentId: string) {
 const absentAgent = { exists: true, valid: true, sourceConfig: {} };
 
 describe("agent creation outcome recovery", () => {
+  it.each(["restricted", "name", "avatar", "same"] as const)(
+    "matches a disconnected inherit-main attempt by request: %s",
+    async (change) => {
+      const { agents, request, harness, roster } = await fixture();
+      const first = { accessPreset: "inherit-main", avatar: "first" } as const;
+      const response = createDeferred<unknown>();
+      const sent = createDeferred();
+      request.mockImplementationOnce(() => {
+        sent.resolve();
+        return response.promise;
+      });
+      const original = agents.create("Scout", undefined, first);
+      const id = agents.state.pendingAgent!.id;
+      await sent.promise;
+      harness.publish(false);
+      response.reject(new Error("Connection lost"));
+      await expect(original).resolves.toBeNull();
+
+      request.mockResolvedValueOnce(roster);
+      harness.publish(true);
+      request.mockImplementation(async (method, params) =>
+        method === "config.get" ? savedAgent(id) : createResponse(method, params),
+      );
+      const name = change === "name" ? "Other" : "Scout";
+      const identity = {
+        accessPreset: change === "restricted" ? ("restricted" as const) : first.accessPreset,
+        avatar: change === "avatar" ? "second" : first.avatar,
+      };
+      const result = await agents.create(name, undefined, identity);
+      if (change !== "same") {
+        expect(result!.agentId).not.toBe(id);
+        expect(request).toHaveBeenCalledWith(
+          "agents.create",
+          expect.objectContaining({ agentId: result!.agentId, name, ...identity }),
+        );
+        await expect(agents.create("Scout", undefined, first)).resolves.toMatchObject({
+          agentId: id,
+        });
+      } else {
+        expect(result!.agentId).toBe(id);
+      }
+      expect(request.mock.calls.filter(([method]) => method === "agents.create")).toHaveLength(
+        change === "same" ? 1 : 2,
+      );
+    },
+  );
+
   it("does not retain an unsent attempt after disconnecting before dispatch", async () => {
     const { agents, request, harness, roster } = await fixture();
     const original = agents.create("New agent");

@@ -35,7 +35,6 @@ export interface SidebarRouteView {
 }
 
 export interface SidebarMenusOwner extends SidebarRouteView {
-  readonly updateComplete: Promise<boolean>;
   prepareSessionNavigation(
     sessionKey: string,
     pathname: string,
@@ -95,7 +94,8 @@ export interface SidebarMenusOwner extends SidebarRouteView {
     identities: ReadonlyMap<string, AgentIdentityResult>;
   };
   agentUnreadCount(agentId: string): number;
-  ensureAgentIdentities(agentIds: readonly string[]): void;
+  selectableAgents(): readonly GatewayAgentRow[];
+  ensureAgentMenuIdentities(): void;
   findSidebarMenuSessionByKey(sessionKey: string): SidebarRecentSession | undefined;
   getSessionNavigationState(): { selectedAgentId: string };
   visibleSessionRowsInOrder(): SidebarRecentSession[];

@@ -12,6 +12,7 @@ import { prepareSessionPendingInputDedupeRecovery } from "../../config/sessions/
 import { logVerbose } from "../../globals.js";
 import { toPluginConversationBinding } from "../../plugins/conversation-binding.js";
 import { resolveSendPolicy } from "../../sessions/send-policy.js";
+import { createExactToolMatcher } from "../../shared/tool-grant.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import {
   isExplicitCommandTurnContext,
@@ -31,6 +32,7 @@ import { claimInboundDedupe } from "./inbound-dedupe.js";
 import { emitMessageReceivedHooks as emitSharedMessageReceivedHooks } from "./message-received-hooks.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
 import { recordReplyOperationAgentTurn } from "./reply-operation-run-state.js";
+import { readReplyInputLane } from "./reply-source-binding.types.js";
 import { resolveInboundConversationToolPolicy } from "./reply-tool-authority-inbound.js";
 import { resolveDispatchConversationBinding } from "./session-conversation-binding.js";
 import {
@@ -206,15 +208,18 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
     config: cfg,
     sessionKey: acpDispatchSessionKey,
   });
-  const messageToolAvailable = await withPreparedSessionCapabilityRead(() =>
-    resolveReplyMessageToolAvailability({
-      cfg,
-      sessionAgentId,
-      sessionKey: acpDispatchSessionKey,
-      groupPolicy,
-      prefersMessageToolDelivery,
-    }),
-  );
+  const grant = params.replyOptions?.exactToolGrant;
+  const messageToolAvailable =
+    (!grant || createExactToolMatcher(grant)("message")) &&
+    (await withPreparedSessionCapabilityRead(() =>
+      resolveReplyMessageToolAvailability({
+        cfg,
+        sessionAgentId,
+        sessionKey: acpDispatchSessionKey,
+        groupPolicy,
+        prefersMessageToolDelivery,
+      }),
+    ));
   const sessionStableMessageToolAvailable =
     effectiveVisibleReplies === "message_tool"
       ? await withPreparedSessionCapabilityRead(() =>
@@ -376,6 +381,10 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
   };
   const releaseInboundDedupeIfClaimed = () => inboundDedupeClaim.release?.();
   if (lifecycle && inboundDedupeClaim.status === "claimed") {
+    const lane = readReplyInputLane(lifecycle);
+    if (lane) {
+      lane.releaseDedupe = inboundDedupeClaim.release;
+    }
     const onAdopted = lifecycle.onAdopted;
     lifecycle.onAdopted = async () => {
       await onAdopted();
@@ -442,7 +451,7 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
     recordProcessed("skipped", { reason: "reply_operation_aborted" });
     markIdle("message_completed");
     state.completeDispatchReplyOperation();
-    throwAgentRunRestartAbortReason(operation?.abortSignal.reason);
+    throwAgentRunRestartAbortReason(state.getDispatchAbortSignal()?.reason);
     const result = attachSourceReplyDeliveryMode({
       ...baseDispatchResult(queuedFinal),
       ...(state.turnLedger.hasObservedDelivery() ? { observedReplyDelivery: true } : {}),

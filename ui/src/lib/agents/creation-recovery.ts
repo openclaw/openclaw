@@ -11,6 +11,7 @@ export type AgentCreationIdentity = Pick<AgentsCreateParams, "name" | "accessPre
 
 export type AgentCreationAttempt = Pick<AgentsCreateParams, "accessPreset"> & {
   agentId: string;
+  gatewayUrl: string;
   name: string;
   avatar?: string;
   receipt?: AgentCreationResult;

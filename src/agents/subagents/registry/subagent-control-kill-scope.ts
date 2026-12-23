@@ -8,11 +8,15 @@ import {
 } from "../../../infra/agent-events.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
-import { getCurrentSessionControllerOwner } from "../../../sessions/session-controller.context.js";
+import {
+  getCurrentSessionControllerOwner,
+  isCurrentSessionControllerTurnInput,
+} from "../../../sessions/session-controller.context.js";
 import {
   SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
   waitForSessionControllerSettlement,
 } from "../../../sessions/session-controller.lifecycle.js";
+import { isDashboardSessionKey } from "../../../sessions/session-key-utils.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import { holdQueuedSwarmRun } from "../swarm/swarm-scheduler.js";
@@ -45,6 +49,7 @@ import { listRunsForControllerFromRuns } from "./subagent-registry-queries.js";
 import { resolveControllerSessionKey } from "./subagent-registry-read-topology.js";
 import { withSubagentRunReadSnapshot } from "./subagent-registry-state.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import { sameRequesterSettleRunIdentity } from "./subagent-requester-settle-identity.js";
 import { compareSubagentRunGeneration, isSameSubagentRunOwner } from "./subagent-run-generation.js";
 
 type KillBinding = {
@@ -58,6 +63,7 @@ type KillBinding = {
 
 export type KillTree = KillBinding & {
   children: KillTree[];
+  detachRequester?: boolean;
   errors: Set<string>;
   completedCleanupError?: string;
   cleanupPending?: true;
@@ -68,6 +74,7 @@ export type KillTree = KillBinding & {
 export type KillSelection = {
   cfg: OpenClawConfig;
   runs: Iterable<SubagentRunRecord>;
+  includeInteractive?: "root" | "all";
   exactRunSelection?: boolean;
   assertCurrent?: () => void;
   prepareRead?: () => Promise<void> | undefined;
@@ -143,6 +150,17 @@ export async function withSubagentKillScope<T>(
       ) {
         continue;
       }
+      const detachRequester =
+        params.includeInteractive !== "all" &&
+        (parent !== undefined || params.includeInteractive !== "root") &&
+        isDashboardSessionKey(snapshot.childSessionKey);
+      if (
+        detachRequester &&
+        !snapshot.requesterSettleWake &&
+        (snapshot.expectsCompletionMessage !== true || snapshot.cleanupCompletedAt !== undefined)
+      ) {
+        continue;
+      }
       const authority = resolveSubagentChildAuthority(snapshot);
       if (authority.status === "mismatch") {
         if (
@@ -182,6 +200,7 @@ export async function withSubagentKillScope<T>(
       }
       const ownerCurrent = (candidate: SubagentRunRecord) =>
         isAgentEventLifecycleGenerationCurrent(lifecycleGeneration) &&
+        (!detachRequester || sameRequesterSettleRunIdentity(candidate, snapshot)) &&
         parent?.canTraverse() !== false &&
         ownsRoot?.(candidate) !== false &&
         (!controller ||
@@ -241,12 +260,16 @@ export async function withSubagentKillScope<T>(
         canTraverse,
         prepareRead,
         session,
+        detachRequester,
         children: [],
         errors,
         discoveryFailed: false,
       };
-      hold(tree);
       trees.push(tree);
+      if (detachRequester) {
+        continue;
+      }
+      hold(tree);
       pending.push({
         tree,
         prepare: async () => {
@@ -329,7 +352,7 @@ export async function withSubagentKillScope<T>(
     }
   };
   const refreshTree = async (tree: KillTree) => {
-    if (tree.discoveryFailed) {
+    if (tree.discoveryFailed || tree.detachRequester) {
       return;
     }
     try {
@@ -558,6 +581,7 @@ export async function withSubagentKillScope<T>(
     }
     if (
       capturedExecution &&
+      !isCurrentSessionControllerTurnInput(capturedExecution.execution.input) &&
       (!currentOperation || currentOperation !== capturedExecution.execution.input.claim?.operation)
     ) {
       try {

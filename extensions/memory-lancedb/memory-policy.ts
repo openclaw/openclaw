@@ -170,7 +170,7 @@ export function looksLikePromptInjection(text: string): boolean {
   return PROMPT_INJECTION_PATTERNS.some((pattern) => pattern.test(normalized));
 }
 
-function isRecallableMemoryText(text: string): boolean {
+export function isRecallableMemoryText(text: string): boolean {
   return text.trim().length > 0 && !looksLikeEnvelopeSludge(text);
 }
 

@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { registerAgentWorkspaceAccess } from "../../agents/workspace-access.js";
+import { formatErrorMessage } from "../../infra/errors.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import { buildWorkspaceSkillStatus, prepareWorkspaceSkillStatus } from "../discovery/status.js";
 import { installSkill } from "./install.js";
@@ -429,6 +430,31 @@ describe("installSkillFromSource", () => {
       fs.access(path.join(workspaceDir, "skills", "frontmatter-skill", ".clawhub")),
     ).rejects.toThrow();
   });
+
+  it("reports a missing path without the raw system error", async () => {
+    const spec = path.join(root, "missing-skill");
+    const error: unknown = await install({ spec }).catch((caught: unknown) => caught);
+    expect(formatErrorMessage(error)).toBe(`Skill path not found: ${spec}`);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "keeps ENOTDIR when a parent of the skill path is a file",
+    async () => {
+      await fs.writeFile(sourceDir, "not a directory");
+      const spec = path.join(sourceDir, "child");
+      const error: unknown = await install({ spec }).catch((caught: unknown) => caught);
+      expect(formatErrorMessage(error)).toContain("ENOTDIR");
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "keeps the system error when a path cannot be read for another reason",
+    async () => {
+      const spec = path.join(root, "x".repeat(300));
+      const error: unknown = await install({ spec }).catch((caught: unknown) => caught);
+      expect(formatErrorMessage(error)).toContain("ENAMETOOLONG");
+    },
+  );
 
   it.each(["missing path", "git option injection"] as const)(
     "rejects a source spec containing %s",

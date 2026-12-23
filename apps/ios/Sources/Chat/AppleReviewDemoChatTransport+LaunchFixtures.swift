@@ -88,7 +88,18 @@ enum ScreenshotFixtureMode {
 
     static func clockMediaHistory() throws -> [AnyCodable]? {
         guard ProcessInfo.processInfo.arguments.contains("--openclaw-clock-media-fixture") else { return nil }
-        let yesterday = Int(Date.now.timeIntervalSince1970 * 1000) - 86_400_000
+        let yesterday = Int(Calendar.current.startOfDay(for: .now).timeIntervalSince1970 * 1000) - 51_540_000
+        if ProcessInfo.processInfo.arguments.contains("--openclaw-clock-long-fixture") {
+            let rows = (0..<24).map { index in
+                OpenClawChatMessage(
+                    role: "user",
+                    content: [.init(type: "text", text: "Field note \(index + 1)")],
+                    // The first note is from the day before, so a day boundary can sit at the top edge.
+                    timestamp: Double(yesterday + index * 60000 - (index == 0 ? 86_400_000 : 0)),
+                    transcriptMessageID: "field-note-\(index)")
+            }
+            return try JSONDecoder().decode([AnyCodable].self, from: JSONEncoder().encode(rows))
+        }
         // Exercise the sent-photo path with a synthetic mountain scene.
         let landscape = "iVBORw0KGgoAAAANSUhEUgAAAEgAAAAwCAIAAAA9/qu8AAAA90lEQVR42u3WTQoCMQwF4HdAjyOMV3Gh"
             + "Z5k7uBW8hyuRgUHoj2mbtkkm8JblkW8RGqzPl8nAYQ5z2NFh78d9ix3YTvqNelhURbc5TIyKaHOYw3zH"
@@ -99,9 +110,9 @@ enum ScreenshotFixtureMode {
         return try JSONDecoder().decode([AnyCodable].self, from: Data(#"""
         [{"role":"user","timestamp":\#(yesterday),"__openclaw":{"id":"earlier"},
           "content":[{"type":"text","text":"From yesterday"}]},
-         {"role":"user","timestamp":\#(yesterday + 1000),"__openclaw":{"id":"view"},
+         {"role":"user","timestamp":\#(yesterday + 60000),"__openclaw":{"id":"view"},
           "content":[{"type":"text","text":"Here’s the view"}]},
-         {"role":"user","timestamp":\#(yesterday + 2000),"__openclaw":{"id":"landscape"},
+         {"role":"user","timestamp":\#(yesterday + 180_000),"__openclaw":{"id":"landscape"},
           "content":[{"type":"image","mimeType":"image/png","fileName":"landscape.png","alt":"Mountain view",
                       "width":72,"height":48,"content":"\#(landscape)"}]}]
         """#.utf8))
@@ -178,12 +189,13 @@ enum ScreenshotFixtureMode {
         return read()
     }
 
-    static func infoAutomations(_ query: CronListParams) -> ChatInfoRead<[ChatInfoAutomation]> {
+    static func infoAutomations(_ query: CronListParams) -> ChatInfoRead<ChatInfoAutomationPage> {
         let args = ProcessInfo.processInfo.arguments
         if args.contains("--openclaw-info-loading") { return .loading }
         if args.contains("--openclaw-info-failed") { return .failed }
         guard args.contains("--openclaw-info-populated"),
-              query.agentid == "main" || query.sessionkey == self.chatSwitchSecondSessionKey else { return .loaded([]) }
+              query.agentid == "main" || query.sessionkey == self.chatSwitchSecondSessionKey
+        else { return .loaded(.init(jobs: [], total: 0)) }
         let jobs: [ChatInfoAutomation] = [
             .init(
                 id: "sweep",
@@ -204,7 +216,8 @@ enum ScreenshotFixtureMode {
                 schedule: .init(kind: "cron", expr: "30 8 * * 1"),
                 lastRunStatus: "ok"),
         ]
-        return .loaded(Array(jobs.prefix(query.limit ?? 0)))
+        let total = jobs.count + (query.agentid == "main" ? self.longListJobs.count : 0)
+        return .loaded(.init(jobs: Array(jobs.prefix(query.limit ?? 0)), total: total))
     }
 
     static func infoMedia(for key: String) -> ChatInfoRead<[ArtifactSummary]> {

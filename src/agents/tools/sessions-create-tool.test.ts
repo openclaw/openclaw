@@ -120,6 +120,7 @@ describe("sessions_create", () => {
   });
 
   it("never creates a session less contained than the creating turn", async () => {
+    expect(createSessionsCreateTool({ config }).parameters).not.toHaveProperty("properties.asUser");
     await createFromChannel(
       {},
       {

@@ -36,6 +36,7 @@ import {
 } from "../infra/exec-approvals.js";
 import { planShellAuthorization } from "../infra/exec-authorization-plan.js";
 import { extractShellWrapperCommand } from "../infra/exec-wrapper-resolution.js";
+import { isExecutableFile } from "../infra/executable-path.js";
 import { listHostDirectories } from "../infra/host-directory-listing.js";
 import { sanitizeHostExecEnv } from "../infra/host-env-security.js";
 import {
@@ -220,7 +221,7 @@ async function handleSystemWhich(rawBins: unknown[], env?: Record<string, string
     for (const dir of directories) {
       for (const ext of extensions) {
         const candidate = path.join(dir, bin + ext);
-        if (fs.existsSync(candidate)) {
+        if (process.platform === "win32" ? fs.existsSync(candidate) : isExecutableFile(candidate)) {
           found[bin] = candidate;
           continue bins;
         }
@@ -294,6 +295,7 @@ export async function handleInvoke(
       gatewayUrl: runtime.gatewayUrl,
       gatewayTlsFingerprint: runtime.gatewayTlsFingerprint,
       gatewayCloudflareAccess: runtime.gatewayCloudflareAccess,
+      io: runtime.pluginCommandIo,
       signal: runtime.signal,
     });
     const result = workerSupervisorResult.handled
@@ -520,6 +522,7 @@ export async function handleInvoke(
             ? await invokeNodeWorkerComputerCommand({
                 paramsJSON: frame.paramsJSON,
                 computer: runtime.workerComputer!,
+                serverCapabilities: invocationClient.serverCapabilities,
                 invoke: (innerCommand, paramsJSON) =>
                   invokePlugin(innerCommand, paramsJSON, undefined, invokeContext),
               })
@@ -591,6 +594,7 @@ export async function handleInvoke(
         };
         await response.json({
           plan,
+          ...(preferMacAppExecHost ? { execHost: "app" } : {}),
           execPolicy: {
             security: execPolicy.security,
             ask: execPolicy.ask,

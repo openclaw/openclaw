@@ -55,7 +55,7 @@ export function registerAgentCreateTests({
 
     const create = (params: Record<string, unknown>) => call("agents.create", params);
     it.each(["inherit-main", "restricted"])(
-      "rejects a synthetic caller selecting %s before writing",
+      "checks synthetic caller selecting %s",
       async (accessPreset) => {
         const respond = vi.fn();
         await agentsHandlers["agents.create"]!({
@@ -66,12 +66,19 @@ export function registerAgentCreateTests({
           respond,
           isWebchatConnect: () => false,
         });
-        expectRespondErrorContaining(respond, "direct operator");
+        if (accessPreset === "restricted") {
+          expectRespondOk(respond, { ok: true });
+          expect(mocks.loadConfigReturn).toMatchObject({
+            agents: { entries: { scout: { tools: { profile: "minimal", alsoAllow: [] } } } },
+          });
+          return;
+        }
+        expectRespondErrorContaining(respond, "inherit-main");
         expect(respond.mock.calls[0]?.[2]?.code).toBe("INVALID_REQUEST");
         expect(mocks.writeConfigFile).not.toHaveBeenCalled();
       },
     );
-    it.each(["admit", "missing", "unportable", "revoked", "policy changed", "stale"] as const)(
+    it.each(["admit", "missing", "non-admin", "revoked", "stale"] as const)(
       "checks direct operator inheritance: %s",
       async (scenario) => {
         let current = true;
@@ -85,27 +92,19 @@ export function registerAgentCreateTests({
         const release = vi.fn();
         if (scenario !== "missing") {
           mocks.prepareGatewayOperatorRunAuthority.mockResolvedValueOnce({
-            authority: { scopes: ["operator.admin"] },
+            authority: { scopes: [scenario === "non-admin" ? "operator.write" : "operator.admin"] },
             release,
           });
         }
         const respond = vi.fn();
         const source = {
           profile: "full",
-          exec: { mode: scenario === "unportable" ? "full" : "ask" },
+          exec: { mode: "full" },
         };
         mocks.loadConfigReturn = { agents: { entries: { main: { tools: source } } } };
-        if (scenario === "revoked" || scenario === "policy changed") {
+        if (scenario === "revoked") {
           mocks.prepareAgentOnboarding.mockImplementationOnce(async () => {
-            current = scenario !== "revoked";
-            if (scenario === "policy changed") {
-              mocks.loadConfigReturn = {
-                agents: {
-                  entries: { main: { tools: { ...source, fs: { workspaceOnly: false } } } },
-                },
-              };
-            }
-
+            current = false;
             return {
               expectedConfigHash: "test-hash",
               assertCurrent: vi.fn(),
@@ -142,19 +141,13 @@ export function registerAgentCreateTests({
           } else {
             expectRespondErrorContaining(
               respond,
-              scenario === "stale"
-                ? "stale operator grant"
-                : scenario === "unportable"
-                  ? "tools.exec.mode"
-                  : scenario === "policy changed"
-                    ? "tools.fs.workspaceOnly"
-                    : "direct operator",
+              scenario === "stale" ? "stale operator grant" : "inherit-main",
             );
             expect(respond.mock.calls[0]?.[2]?.code).toBe(
               scenario === "stale" ? "FORBIDDEN" : "INVALID_REQUEST",
             );
             expect(mocks.writeConfigFile).not.toHaveBeenCalled();
-            if (scenario === "missing" || scenario === "unportable" || scenario === "stale") {
+            if (scenario === "missing" || scenario === "non-admin" || scenario === "stale") {
               expect(mocks.prepareAgentOnboarding).not.toHaveBeenCalled();
             }
           }

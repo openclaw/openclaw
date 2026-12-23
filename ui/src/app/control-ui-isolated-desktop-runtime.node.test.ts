@@ -75,6 +75,7 @@ it.each([false, true])(
     const sidebar = modulePath("../components/app-sidebar.tsx");
     const outbox = modulePath("../lib/chat/outbox-store-projection.ts");
     const chat = modulePath("../pages/chat/route-loader.ts");
+    const newSession = modulePath("../pages/new-session/new-session-page-entry.ts");
     const composer = modulePath("../pages/chat/components/chat-composer.tsx");
     const composerInteraction = modulePath("../pages/chat/components/chat-composer-slash-menu.tsx");
     const sidebarValue = "sidebar-value-".repeat(12_000);
@@ -86,6 +87,8 @@ it.each([false, true])(
       [chat]: `${hasComposer ? 'import "fixture:composer";' : ""} globalThis.desktopBuildFixture.events.push("chat"); export const value = ${JSON.stringify(chatValue)};`,
       [composer]: 'globalThis.desktopBuildFixture.events.push("composer");',
       [composerInteraction]: 'globalThis.desktopBuildFixture.events.push("composer-interaction");',
+      [newSession]:
+        'import "fixture:composer-interaction"; globalThis.desktopBuildFixture.events.push("new");',
     };
     const files = {
       "package.json": '{"type":"module"}',
@@ -95,6 +98,7 @@ it.each([false, true])(
       "main.js": `globalThis.desktopBuildFixture.loadSidebar = () => import("fixture:sidebar");
        globalThis.desktopBuildFixture.loadOutbox = () => import("fixture:outbox");
        globalThis.desktopBuildFixture.loadChat = () => import("fixture:chat");
+       globalThis.desktopBuildFixture.loadNew = () => import("fixture:new");
        globalThis.desktopBuildFixture.loadComposerInteraction = () => import("fixture:composer-interaction");
        globalThis.desktopBuildFixture.loadDesktop = () => import("@novnc/novnc");`,
       "desktop.js": `globalThis.desktopBuildFixture.events.push("desktop");
@@ -110,6 +114,7 @@ it.each([false, true])(
       "fixture:sidebar": sidebar,
       "fixture:outbox": outbox,
       "fixture:chat": chat,
+      "fixture:new": newSession,
       "fixture:composer": composer,
       "fixture:composer-interaction": composerInteraction,
     };
@@ -121,6 +126,7 @@ it.each([false, true])(
       (chunk) => sidebar in chunk.modules && outbox in chunk.modules,
     );
     const chatChunk = isolated.chunks.find((chunk) => chat in chunk.modules);
+    const newChunk = isolated.chunks.find((chunk) => newSession in chunk.modules);
     const interactionChunk = isolated.chunks.find((chunk) => composerInteraction in chunk.modules);
     for (const route of ["chat", "new"] as const) {
       const before = routePreloads(original.html, route);
@@ -128,11 +134,11 @@ it.each([false, true])(
       expect(after).toEqual(
         expect.arrayContaining(
           route === "chat"
-            ? [shared!.fileName, chatChunk!.fileName, interactionChunk!.fileName]
-            : [shared!.fileName, interactionChunk!.fileName],
+            ? [shared!.fileName, chatChunk!.fileName]
+            : [shared!.fileName, newChunk!.fileName, interactionChunk!.fileName],
         ),
       );
-      expect(after).toHaveLength(route === "chat" ? 3 : 2);
+      expect(after).toHaveLength(route === "chat" ? 2 : 3);
       expect(before.length).toBeGreaterThan(after.length);
       const routeHints = new RegExp(
         `<template data-openclaw-route-preloads="${route}">([\\s\\S]*?)</template>`,
@@ -142,13 +148,12 @@ it.each([false, true])(
       expect(hints.find((hint) => hint.includes(shared!.fileName))).not.toContain(
         'fetchpriority="low"',
       );
-      expect(hints.find((hint) => hint.includes(interactionChunk!.fileName))).toContain(
-        'fetchpriority="low"',
-      );
-      expect(hints.find((hint) => hint.includes(interactionChunk!.fileName))).toContain(
-        'rel="preload" as="script"',
-      );
-      if (route === "chat") {
+      const interactionHint = hints.find((hint) => hint.includes(interactionChunk!.fileName));
+      if (route === "new") {
+        expect(interactionHint).toContain('rel="modulepreload"');
+        expect(interactionHint).not.toContain('fetchpriority="low"');
+      } else {
+        expect(interactionHint).toBeUndefined();
         const chatHint = hints.find((hint) => hint.includes(chatChunk!.fileName));
         expect(chatHint).toBeDefined();
         expect(chatHint).not.toContain('fetchpriority="low"');
@@ -170,6 +175,7 @@ it.each([false, true])(
       loadSidebar: notLoaded<{ value: string }>,
       loadOutbox: notLoaded<{ value: string }>,
       loadChat: notLoaded<{ value: string }>,
+      loadNew: notLoaded<void>,
       loadDesktop: notLoaded<{ default: { codec: string } }>,
     };
     vi.stubGlobal("desktopBuildFixture", fixture);
@@ -199,6 +205,8 @@ it.each([false, true])(
       codec.resolve("h264");
     }
     expect((await loadingDesktop).default.codec).toBe("h264");
+    await fixture.loadNew();
+    expect(fixture.events).toEqual([...chatEvents, "desktop", "composer-interaction", "new"]);
   },
 );
 
@@ -310,4 +318,52 @@ it("prioritizes signing and route dependencies over unevaluated interaction hint
   expect(fixture.events).toEqual(["common", "online"]);
   expect((await fixture.load.placement!()).value).toBe("placement");
   expect(fixture.events).toEqual(["common", "online", "placement-dependency", "placement"]);
+});
+
+it("keeps shared path labels out of the chat presentation chunk", async () => {
+  const root = tempDirs.make("control-ui-shared-path-labels-");
+  const local = (name: string) => path.join(root, name);
+  const modulePath = (name: string) => fileURLToPath(new URL(name, import.meta.url));
+  const fileKind = modulePath("../components/file-kind.ts");
+  const labels = modulePath("../lib/shortest-suffix-labels.ts");
+  const catalog = modulePath("../pages/plugins/plugin-icon-owner.ts");
+  const chat = modulePath("../pages/chat/components/chat-thread-view.tsx");
+  const sources = {
+    [catalog]:
+      'import { shortestFileLabels } from "fixture:file-kind"; export const labels = shortestFileLabels(["/catalog/item.md"]);',
+    [chat]:
+      'import { shortestFileLabels } from "fixture:file-kind"; export const labels = shortestFileLabels(["/chat/item.md"]);',
+  };
+  await fs.writeFile(local("package.json"), '{"type":"module"}');
+  await fs.writeFile(
+    local("index.html"),
+    '<html><head></head><body><script type="module" src="./main.js"></script></body></html>',
+  );
+  await fs.writeFile(
+    local("main.js"),
+    'globalThis.loadCatalog = () => import("fixture:catalog"); globalThis.loadChat = () => import("fixture:chat");',
+  );
+  const { chunks } = await buildFixture(root, local("dist"), sources, {
+    "fixture:file-kind": fileKind,
+    "fixture:catalog": catalog,
+    "fixture:chat": chat,
+  });
+  const chunkFor = (id: string) => {
+    const chunk = chunks.find((entry) => id in entry.modules);
+    if (!chunk) {
+      throw new Error(`Missing fixture chunk for ${id}`);
+    }
+    return chunk;
+  };
+  expect(chunkFor(labels).fileName).toBe(chunkFor(fileKind).fileName);
+  const dependencies = new Set<string>();
+  const pending = [chunkFor(catalog).fileName];
+  for (let file = pending.pop(); file !== undefined; file = pending.pop()) {
+    if (dependencies.has(file)) {
+      continue;
+    }
+    dependencies.add(file);
+    pending.push(...(chunks.find((chunk) => chunk.fileName === file)?.imports ?? []));
+  }
+  expect(dependencies.has(chunkFor(chat).fileName)).toBe(false);
 });
