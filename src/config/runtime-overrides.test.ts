@@ -35,13 +35,21 @@ it("captures an immutable override applier", () => {
   expect(applyConfigOverrides({}).gateway?.auth?.token).toBe("later-token");
 });
 
-it("preserves a shorthand primary when overriding model fallbacks", () => {
-  const primary = "openai/gpt-4o";
-  const fallbacks = ["anthropic/claude-sonnet-4-5"];
-  const cfg = { agents: { defaults: { model: primary } } };
-  setConfigOverride("agents.defaults.model.fallbacks", fallbacks);
+it("preserves a shorthand primary on child overrides and replaces on whole-model overrides", () => {
+  const [primary, worker] = ["openai/gpt-4o", "anthropic/claude-sonnet-4-5"];
+  const cfg = { agents: { defaults: { model: primary }, entries: { worker: { model: worker } } } };
+  setConfigOverride("agents.defaults.model.fallbacks", [worker]);
+  setConfigOverride("agents.entries.worker.model", { fallbacks: [] });
+  const captured = captureConfigOverrideApplier();
+  for (const apply of [applyConfigOverrides, captured]) {
+    expect(apply(cfg).agents?.defaults?.model).toEqual({ primary, fallbacks: [worker] });
+    expect(apply(cfg).agents?.entries?.worker?.model).toEqual({ fallbacks: [] });
+  }
+  unsetConfigOverride("agents.entries.worker.model");
+  setConfigOverride("agents.entries.worker.model.fallbacks", []);
+  expect(captured(cfg).agents?.entries?.worker?.model).toEqual({ fallbacks: [] });
   for (const apply of [applyConfigOverrides, captureConfigOverrideApplier()]) {
-    expect(apply(cfg).agents?.defaults?.model).toEqual({ primary, fallbacks });
+    expect(apply(cfg).agents?.entries?.worker?.model).toEqual({ primary: worker, fallbacks: [] });
   }
 });
 
