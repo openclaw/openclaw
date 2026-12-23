@@ -436,21 +436,9 @@
   white-space: nowrap;
 }
 
-.chat-message-plugins {
-  display: contents;
-  font-size: 12px;
-  --menu-padding: 4px;
-  @media (pointer: fine) {
-    --menu-item-height: 24px;
-  }
-  --menu-surface: color-mix(in srgb, var(--card) 85%, transparent);
-  --menu-backdrop: blur(12px);
-
-  /* Late plugin registration must not grow the existing answer footer. */
-  & .oc-menu-trigger.chat-footer-btn {
-    height: 24px;
-    vertical-align: top;
-  }
+.chat-plugin-action.oc-menu-trigger {
+  height: 24px;
+  vertical-align: top;
 }
 :is(.chat-group-footer-actions, .chat-message-actions-row) .chat-footer-btn,
 .chat-comment-preview__actions button {
@@ -491,10 +479,6 @@
 :is(.chat-group-footer-actions, .chat-message-actions-row) .chat-footer-btn {
   opacity: var(--chat-message-action-opacity, 0);
   pointer-events: var(--chat-message-action-pointer-events, none);
-}
-
-.chat-message-actions-row .chat-footer-btn {
-  min-height: 24px;
 }
 
 .chat-message-footer {
@@ -1623,6 +1607,7 @@ button.chat-reply-attribution__target:disabled {
   }
 }
 
+.chat-message-plugins,
 .chat-message-avatar-anchor {
   display: contents;
 }
