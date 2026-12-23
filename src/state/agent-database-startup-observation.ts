@@ -56,28 +56,31 @@ export function createAgentDatabaseStartupObservation(
           ? normalizeSessionKeyPreservingOpaquePeerIds(options.sessionKey)
           : undefined;
         const selected = sessionKey ? recovery?.sessions.get(sessionKey) : recovery?.completion;
-        const stalled =
+        const priority =
           selected && sessionKey && !signal.aborted
             ? recovery?.prioritize?.(sessionKey)
             : undefined;
-        const admitted =
-          selected && recovery
-            ? racePromiseWithAbortSignal(
-                selected === recovery.completion
+        const interactive = options.rejectWhenStalled ? priority : undefined;
+        if (!interactive) {
+          priority?.release();
+        }
+        return selected && recovery
+          ? racePromiseWithAbortSignal(
+              interactive?.admitted ??
+                (selected === recovery.completion
                   ? selected
-                  : Promise.race([selected, recovery.completion]),
-                signal,
-              ).then(async () => {
+                  : Promise.race([selected, recovery.completion])),
+              signal,
+            )
+              .finally(interactive?.release)
+              .then(async () => {
                 const resume = sessionKey ? recovery.deferred?.get(sessionKey) : undefined;
                 if (resume) {
                   const replay = resume().then(() => retireWhenComplete(key, recovery));
                   await racePromiseWithAbortSignal(replay, signal);
                 }
               })
-            : undefined;
-        return admitted && options.rejectWhenStalled && stalled
-          ? Promise.race([admitted, stalled])
-          : admitted;
+          : undefined;
       };
       if (!pending || readAgentDatabaseAdmissionRefusal(agentId, options) !== pending.refusal) {
         return waitForInputs();

@@ -53,8 +53,14 @@ import {
 } from "./operator-run-recovery.test-support.js";
 import * as queuedInputs from "./queued-chat-inputs.js";
 import { continueSessionQueuedInputs } from "./queued-chat-inputs.js";
+import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import * as gatewayDispatch from "./server-in-process-dispatch.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
+import {
+  createDispatchTestHarness,
+  createOperatorWsClient,
+  requestFrame,
+} from "./server/ws-connection/authenticated-request-dispatch.test-support.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
 import {
   persistRunningSessionsForRestart,
@@ -377,6 +383,137 @@ it.for(["cleared", "sustained"] as const)(
         await withinTest(recovery, signal);
       } finally {
         release.resolve();
+        admission.mockRestore();
+        sleep.mockRestore();
+        enqueue.mockRestore();
+      }
+    }),
+);
+
+it.for(["chat.send", "agent", "sessions.send", "sessions.steer"] as const)(
+  "rejects %s before acceptance during a sustained outage and accepts the same key after it",
+  (method, { signal }) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const cfg = {
+        agents: { defaults: { model: "offline/model" }, entries: { main: {} } },
+        commands: { ownerAllowFrom: ["discord:111"] },
+        models: {
+          providers: {
+            offline: {
+              api: "openai-completions" as const,
+              apiKey: "test",
+              baseUrl: "http://127.0.0.1:9/v1",
+              models: [
+                {
+                  id: "model",
+                  name: "model",
+                  reasoning: false,
+                  input: ["text" as const],
+                  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                  contextWindow: 128_000,
+                  maxTokens: 4_096,
+                },
+              ],
+            },
+          },
+        },
+      };
+      setRuntimeConfigSnapshot(cfg);
+      const target = {
+        agentId: "main",
+        sessionKey: "agent:main:restart-access-rpc",
+        sessionId: "restart-access-rpc",
+      };
+      replaceSessionEntrySync(target, { sessionId: target.sessionId, updatedAt: 1 });
+      replaceSessionEntrySync(target, {
+        ...loadExactSessionEntry(target)!.entry,
+        resumeAfterRestart: {
+          operatorSource: {
+            kind: "channel-owner",
+            sender: { channelId: "discord", accountId: "default", senderId: "111" },
+          },
+        },
+      });
+      let unavailable = true;
+      const admission = vi
+        .spyOn(systemTurnAuthority, "prepareSessionSystemTurnAuthority")
+        .mockImplementation(async () => {
+          if (unavailable) {
+            throw new GatewayOperatorAccessUnavailableError();
+          }
+          return undefined;
+        });
+      const sleep = vi
+        .spyOn(backoff, "sleepWithAbort")
+        .mockImplementation(() => new Promise<void>(() => {}));
+      const enqueue = vi.spyOn(sessionEvents, "enqueueSessionEventForHost").mockReturnValue({
+        accepted: Promise.resolve({ ok: true }),
+        id: "restart-access-rpc",
+        settled: Promise.resolve({ status: "completed", executionStarted: true, delivered: false }),
+        cancel: () => false,
+      });
+      const listeners = new Map<EventListenerOrEventListenerObject, AbortSignal>();
+      const { addEventListener, removeEventListener } = EventTarget.prototype;
+      const added = vi
+        .spyOn(AbortSignal.prototype, "addEventListener")
+        .mockImplementation(function (this: AbortSignal, type, listener, options) {
+          if (type === "abort" && listener) {
+            listeners.set(listener, this);
+          }
+          addEventListener.call(this, type, listener, options);
+        });
+      const removed = vi
+        .spyOn(AbortSignal.prototype, "removeEventListener")
+        .mockImplementation(function (this: AbortSignal, type, listener, options) {
+          if (type === "abort" && listener) {
+            listeners.delete(listener);
+          }
+          removeEventListener.call(this, type, listener, options);
+        });
+      const owner = createAgentDatabaseStartupObservation(new Map(), signal);
+      const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
+      context.agentDatabaseStartup = owner;
+      context.resolveGatewayContext = () => context;
+      const loadRuntime = vi.fn(async () => undefined);
+      context.loadReplyDispatchRuntime = loadRuntime;
+      const harness = createDispatchTestHarness({ buildRequestContext: () => context });
+      const client = createOperatorWsClient();
+      const params = {
+        idempotencyKey: "restart-access-rpc-key",
+        message: "Are you there?",
+        ...(method === "sessions.send" || method === "sessions.steer"
+          ? { key: target.sessionKey }
+          : { sessionKey: target.sessionKey }),
+      };
+      const send = async (id: string) => {
+        await harness.dispatcher.dispatch(requestFrame(id, method, params), client);
+        return await withinTest(harness.awaitResponseFrame(id), signal);
+      };
+      try {
+        await withinTest(resumeMarkedSessions({ context, signal, log: { warn() {} } }), signal);
+        const baseline = listeners.size;
+        for (const id of ["first", "second", "third"]) {
+          expect((await send(id)).error).toMatchObject({
+            retryable: true,
+            details: { code: "OPERATOR_ACCESS_UNAVAILABLE" },
+          });
+        }
+        await vi.waitFor(() => expect(listeners.size).toBeLessThanOrEqual(baseline));
+        expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeDefined();
+        expect(loadRuntime).not.toHaveBeenCalled();
+        unavailable = false;
+        const retried = await send("retried");
+        if (method === "agent") {
+          expect(loadRuntime).toHaveBeenCalledOnce();
+        } else {
+          expect(retried).toMatchObject({ ok: true, payload: { status: "started" } });
+        }
+        await vi.waitFor(() =>
+          expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined(),
+        );
+      } finally {
+        added.mockRestore();
+        removed.mockRestore();
         admission.mockRestore();
         sleep.mockRestore();
         enqueue.mockRestore();

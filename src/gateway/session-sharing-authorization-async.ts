@@ -450,8 +450,11 @@ export async function resolveSessionMutationAuthorizationAsync({
     params.method === "sessions.send" ||
     params.method === "sessions.dispatch" ||
     (params.method === "sessions.goal.update" && requestPreparation.authorizesAgentRun);
-  const chatParams =
-    params.method === "chat.send" ? asOptionalRecord(params.requestParams) : undefined;
+  const sendsChatInput =
+    params.method === "chat.send" ||
+    params.method === "sessions.send" ||
+    params.method === "sessions.steer";
+  const chatParams = sendsChatInput ? asOptionalRecord(params.requestParams) : undefined;
   const chatMessage =
     typeof chatParams?.message === "string"
       ? sanitizeChatSendMessageInput(chatParams.message)
@@ -525,7 +528,7 @@ export async function resolveSessionMutationAuthorizationAsync({
         release();
         return { error: input.error };
       }
-      if (params.method === "chat.send" && !stopCommand) {
+      if ((sendsChatInput || params.method === "agent") && !stopCommand) {
         await waitForAgentInputAdmission(input.agentId, {
           cfg,
           sessionKey: target.sessionKey,

@@ -6,7 +6,7 @@ import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 export type AgentInputRecoveryAdmission = {
   sessions: ReadonlyMap<string, Promise<void>>;
   completion: Promise<void>;
-  prioritize?: (sessionKey: string) => Promise<never> | undefined;
+  prioritize?: (sessionKey: string) => { admitted: Promise<void>; release: () => void } | undefined;
   deferred?: ReadonlyMap<string, () => Promise<void>> & {
     readonly pending?: ReadonlySet<Promise<void>>;
   };

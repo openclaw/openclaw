@@ -444,26 +444,45 @@ function createPreparedRestartRecovery(
     }
   }
   const ready = getRestartRecovery(context).ready.promise;
+  const waiters = new Map<string, Set<Deferred>>();
+  const finished = new Set<string>();
+  const settleWaiters = (sessionKey: string, settle: (waiter: Deferred) => void) => {
+    const waiting = waiters.get(sessionKey);
+    waiters.delete(sessionKey);
+    waiting?.forEach(settle);
+  };
+  const finish = (sessionKey: string) => {
+    finished.add(sessionKey);
+    settleWaiters(sessionKey, (waiter) => waiter.resolve());
+  };
+  for (const [key, admitted] of sessions) {
+    void admitted.then(() => finish(key));
+    for (const store of prepared) {
+      const session = store.sessions.get(key);
+      if (session) {
+        session.stall = () =>
+          settleWaiters(key, (waiter) =>
+            waiter.reject(new GatewayOperatorAccessUnavailableError()),
+          );
+      }
+    }
+  }
   return {
     sessions,
     deferred,
     prioritize: (sessionKey: string) => {
-      const stalled: Promise<never>[] = [];
       for (const store of prepared) {
         const session = store.sessions.get(sessionKey);
-        if (session) {
-          prioritizeRestartSession(session);
-          session.stalled ??= createDeferredCore<never>();
-          stalled.push(session.stalled.promise);
-          session.wake?.();
-        }
+        prioritizeRestartSession(session);
+        session?.wake?.();
       }
-      if (stalled.length === 0) {
+      if (!sessions.has(sessionKey) || finished.has(sessionKey)) {
         return undefined;
       }
-      const outcome = Promise.race(stalled);
-      void outcome.catch(() => {});
-      return outcome;
+      const waiter = createDeferredCore();
+      const waiting = waiters.get(sessionKey) ?? new Set<Deferred>();
+      waiters.set(sessionKey, waiting.add(waiter));
+      return { admitted: waiter.promise, release: () => void waiting.delete(waiter) };
     },
     run: async () => {
       await racePromiseWithAbortSignal(ready, signal);
@@ -480,7 +499,12 @@ function createPreparedRestartRecovery(
           }),
         "startup:agent-session-resume",
         signal,
-      );
+      ).catch((error: unknown) => {
+        for (const key of sessions.keys()) {
+          finish(key);
+        }
+        throw error;
+      });
     },
   };
 }
@@ -1130,12 +1154,8 @@ async function resumeRestartStore(
       isHuman: () => boolean,
     ) => {
       let wake = createDeferredCore();
-      const reportStalled = () => {
-        session.stalled?.reject(new GatewayOperatorAccessUnavailableError());
-        session.stalled = undefined;
-      };
       session.wake = () => wake.resolve();
-      reportStalled();
+      session.stall?.();
       const attempt = async () => {
         const release = await admissions.acquire(signal, isHuman);
         try {
@@ -1144,7 +1164,7 @@ async function resumeRestartStore(
               withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, async () => {
                 const custody = await own.prepare();
                 if ((await resumeEntry(sessionKey, entry, custody)) === "authority-unavailable") {
-                  reportStalled();
+                  session.stall?.();
                   return false;
                 }
                 const queued = queuedByKey.get(sessionKey);
