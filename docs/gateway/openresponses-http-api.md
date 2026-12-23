@@ -261,6 +261,7 @@ Set `stream: true` to receive Server-Sent Events:
 - `Content-Type: text/event-stream`
 - Each event line is `event: <type>` and `data: <json>`
 - Stream ends with `data: [DONE]`
+- While the agent is silent, the Gateway sends an SSE comment line (`: keepalive`) every 15 seconds so idle-timeout proxies and clients keep the connection open; clients should ignore comment lines
 
 Event types currently emitted: `response.created`, `response.in_progress`, `response.output_item.added`, `response.content_part.added`, `response.output_text.delta`, `response.output_text.done`, `response.content_part.done`, `response.output_item.done`, `response.completed`, `response.incomplete` (on output-budget truncation), `response.failed` (on error).
 
