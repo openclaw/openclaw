@@ -846,6 +846,9 @@ describe("createChatSendDispatchErrorLifecycle", () => {
       expect(relinquish).toHaveBeenCalledTimes(replay ? 1 : 0);
       expect(persist).toHaveBeenCalledOnce();
       const data = persist.mock.calls[0]?.[0].event.data;
+      if (stopReason === "aborted") {
+        expect(data?.executionStarted).toBe(false);
+      }
       if (stopReason) {
         expect(data).toMatchObject({ aborted: true, stopReason });
         expect(recordFailureNotice).not.toHaveBeenCalled();

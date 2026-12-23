@@ -179,6 +179,29 @@ it("retains missed shutdown markers in terminal writes without marking resets or
         entry: { resumeAfterRestart: retained },
         marker: retained,
       },
+      {
+        name: "cancelled-staged-writer",
+        unstarted: true,
+        unstartedRunId: "running",
+        stopReason: "aborted",
+        entry: {
+          lifecycleRunId: undefined,
+          activeWriterRunId: "running",
+          resumeAfterRestart: sameRun,
+        },
+      },
+      {
+        name: "cancelled-staged-other-writer",
+        unstarted: true,
+        unstartedRunId: "running",
+        stopReason: "aborted",
+        entry: {
+          lifecycleRunId: undefined,
+          activeWriterRunId: "another",
+          resumeAfterRestart: sameRun,
+        },
+        marker: sameRun,
+      },
       { name: "stale", shutdown: true, stale: true },
       { name: "unstarted", shutdown: true, unstarted: true },
       {
