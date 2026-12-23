@@ -61,6 +61,7 @@ function resolveQwenThinking(
   contract: QwenThinkingContract | undefined,
   format: QwenThinkingFormat,
   defaultLevel?: QwenThinkingLevel,
+  extraParams?: ProviderWrapStreamFnContext["extraParams"],
 ) {
   const runtimeOptions = (options ?? {}) as { reasoningEffort?: unknown; reasoning?: unknown };
   // Keep a generated default out of the selected-level alias lookup when
@@ -76,17 +77,25 @@ function resolveQwenThinking(
     contract?.family === "qwen" &&
     (!format || format === "qwen" || format === "qwen-chat-template")
   ) {
-    const { allowed, mapped, disabled } = resolveOpenAICompatibleEffortTiers(
+    const { allowed, mapped, disabled, override } = resolveOpenAICompatibleEffortTiers(
       model,
       level,
       contract.modelGeneration === "3.8" ? ["low", "medium", "xhigh"] : ["low", "high", "xhigh"],
       thinkingLevel,
+      extraParams,
     );
     // An explicit transport chooses the encoding, but an off alias still
     // belongs to the selected level before the session narrows its choices.
     return format
       ? { level, enabled: enabled && !disabled, format, disabled }
-      : { level: mapped ?? level, enabled: enabled && !disabled, format, allowed, disabled };
+      : {
+          level: mapped ?? level,
+          enabled: enabled && !disabled,
+          format,
+          allowed,
+          disabled,
+          override,
+        };
   }
   if (!isTokenPlanEffortContract(contract)) {
     return { level, enabled, format };
@@ -206,6 +215,7 @@ function patchQwenEffortPayload(
   enableThinking: boolean,
   modelGeneration: "3.8" | "4",
   allowed: ReturnType<typeof resolveQwenThinking>["allowed"],
+  override?: string,
 ): void {
   delete payload.thinking;
   if (!enableThinking || payload.thinking_budget !== undefined) {
@@ -221,8 +231,12 @@ function patchQwenEffortPayload(
   } else {
     effort = thinkingLevel === "xhigh" || thinkingLevel === "max" ? "xhigh" : "high";
   }
+  // Hiding a generated level does not veto an account-approved wire
+  // override. Only accept it if the configured value survived the hook.
   const selected =
-    !allowed || allowed.includes(effort)
+    !allowed ||
+    allowed.includes(effort) ||
+    (effort === override && payload.reasoning_effort === override)
       ? effort
       : effort === "xhigh" && allowed.includes(middle)
         ? middle
@@ -450,6 +464,7 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
         tokenPlanContract,
         thinkingFormat ?? readQwenThinkingFormatFromModel(model, wireSourceApi),
         defaultLevel,
+        ctx.extraParams,
       );
       return underlying(model, context, {
         ...options,
@@ -506,6 +521,7 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
                   enableThinking,
                   tokenPlanContract.modelGeneration,
                   selection.allowed,
+                  selection.override,
                 );
               } else if (isTokenPlanEffortContract(tokenPlanContract)) {
                 if (

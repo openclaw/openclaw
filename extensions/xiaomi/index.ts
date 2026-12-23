@@ -135,8 +135,12 @@ function wrapMiMoStream({
     const { allowed, mapped, disabled, override, configuredThinking } =
       resolveOpenAICompatibleEffortTiers(model, level, ["high", "max"], thinkingLevel, extraParams);
     const overrideOff = override === "none" || override === "off";
+    const switchOff = isRecord(configuredThinking) && configuredThinking.type === "disabled";
     const enabled =
-      !disabled && !overrideOff && isOpenAICompatibleThinkingEnabled({ thinkingLevel, options });
+      !disabled &&
+      !overrideOff &&
+      !switchOff &&
+      isOpenAICompatibleThinkingEnabled({ thinkingLevel, options });
     const hint = mapped ?? (level === "max" || level === "xhigh" ? "max" : "high");
     const accepts = (effort: unknown) => enabled && allowed.some((tier) => tier === effort);
     const generated =

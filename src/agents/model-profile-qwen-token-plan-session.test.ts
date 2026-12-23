@@ -213,6 +213,11 @@ const explicitOff = { reasoning_effort: "none", thinking: { type: "disabled" } }
 const explicitHigh = { reasoning_effort: "high", thinking: { type: "enabled" } };
 const disabledDefault = { reasoningEffortMap: { xhigh: "none" } };
 const explicitThinking = { type: "enabled", clear_thinking: false };
+const hiddenUpper = { xhigh: null };
+const qwenUpper = { supportsReasoningEffort: true, supportedReasoningEfforts: ["medium", "xhigh"] };
+const explicitUpper = { reasoning_effort: "xhigh" };
+const highOnly = { supportsReasoningEffort: true, supportedReasoningEfforts: ["high"] };
+const disabledSwitch = { thinking: { type: "disabled" } };
 
 it.each([
   [
@@ -249,6 +254,26 @@ it.each([
   ],
   ["qwen", "qwen3.8-flash", "low", disabledDefault, {}, { enable_thinking: true }, "low"],
   [
+    "qwen",
+    "qwen3.8-flash",
+    "medium",
+    qwenUpper,
+    explicitUpper,
+    { enable_thinking: true },
+    "xhigh",
+    hiddenUpper,
+  ],
+  [
+    "qwen",
+    "qwen3.8-flash",
+    "medium",
+    lowOnly,
+    explicitUpper,
+    { enable_thinking: true },
+    "low",
+    hiddenUpper,
+  ],
+  [
     "qwen-token-plan",
     "qwen3.8-max",
     "medium",
@@ -260,7 +285,16 @@ it.each([
   ["qwen", "qwen3.8-flash", undefined, disabledDefault, {}, { enable_thinking: false }, undefined],
 ] as const)(
   "resolves direct completion overrides for %s/%s at %s with %j and %j",
-  async (providerId, id, reasoning, compat, extraBody, expected, effort) => {
+  async (
+    providerId,
+    id,
+    reasoning,
+    compat,
+    extraBody,
+    expected,
+    effort,
+    thinkingLevelMap?: typeof hiddenUpper,
+  ) => {
     const plugin = requireRegisteredProvider(providers, providerId);
     const model = attachModelProviderRuntimePluginHandle(
       makeProviderModelFixture<"openai-completions">({
@@ -270,6 +304,7 @@ it.each([
         baseUrl: "https://example.invalid/v1",
         reasoning: true,
         compat,
+        thinkingLevelMap,
       }),
       { provider: providerId, modelId: id, plugin },
     );
@@ -317,9 +352,30 @@ it.each([
   ["xiaomi", "mimo-v2.5", "high", "extra_body", offOrHigh, explicitOff],
   ["xiaomi", "mimo-v2.5", "off", "extraBody", offOrHigh, explicitHigh],
   ["xiaomi-token-plan", "mimo-v2.5", "high", "extraBody", lowOnly, { reasoning_effort: "low" }],
+  ["qwen", "qwen3.8-flash", "medium", "extra_body", qwenUpper, explicitUpper, hiddenUpper],
+  ["xiaomi", "mimo-v2.5", "high", "extra_body", highOnly, disabledSwitch],
+  [
+    "xiaomi",
+    "mimo-v2.5",
+    "high",
+    "extra_body",
+    highOnly,
+    { ...disabledSwitch, reasoning_effort: "max" },
+    undefined,
+    disabledSwitch,
+  ],
 ] as const)(
-  "preserves configured effort on %s/%s at %s from %s",
-  async (providerId, id, reasoning, key, compat, body) => {
+  "preserves configured effort on %s/%s at %s from %s with %j and %j",
+  async (
+    providerId,
+    id,
+    reasoning,
+    key,
+    compat,
+    body,
+    thinkingLevelMap?: typeof hiddenUpper,
+    expected: Record<string, unknown> = body,
+  ) => {
     const model = makeProviderModelFixture<"openai-completions">({
       id,
       provider: providerId,
@@ -327,6 +383,7 @@ it.each([
       reasoning: true,
       baseUrl: "https://example.invalid/v1",
       compat,
+      thinkingLevelMap,
     });
     const extraParams = { [key]: body };
     const wrapped = requireRegisteredProvider(providers, providerId).wrapStreamFn?.({
@@ -349,7 +406,11 @@ it.each([
     );
     expect((await response.result()).stopReason).toBe("stop");
     expect(requests).toHaveLength(1);
-    expect(await requests[0]!.json()).toMatchObject(body);
+    const payload: unknown = await requests[0]!.json();
+    expect(payload).toMatchObject(expected);
+    if (!("reasoning_effort" in expected)) {
+      expect(payload).not.toHaveProperty("reasoning_effort");
+    }
   },
 );
 
