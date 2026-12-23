@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
+import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import {
   getDatabaseEngineSelection,
   withDatabaseEngineSelection,
@@ -74,8 +75,10 @@ function stampWebFetchProviderMigration(cfg: OpenClawConfig, previous: unknown):
   if (
     getConfigValueAtPath(prev, ["meta", "lastTouchedVersion"]) !== undefined &&
     getConfigValueAtPath(prev, ["meta", "migrations", "webFetchProvider"]) !== true &&
-    getConfigValueAtPath(prev, ["tools", "web", "fetch", "provider"]) === undefined &&
-    cfg.tools?.web?.fetch?.provider === undefined
+    !normalizeLowercaseStringOrEmpty(
+      getConfigValueAtPath(prev, ["tools", "web", "fetch", "provider"]),
+    ) &&
+    !normalizeLowercaseStringOrEmpty(cfg.tools?.web?.fetch?.provider)
   ) {
     return cfg;
   }

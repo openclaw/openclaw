@@ -54,6 +54,21 @@ describe("legacy credential-ordered fetch provider migration", () => {
     },
   );
 
+  it.each(["", " \t "])(
+    "preserves the pre-upgrade fallback for a blank field (%j) without repinning an opt-out",
+    async (provider) => {
+      const old = { ...legacy, tools: { web: { fetch: { provider, maxChars: 4321 } } } };
+      const touched = stampConfigWriteMetadata(old, VERSION, old);
+      expect(touched.meta?.migrations?.webFetchProvider).not.toBe(true);
+      const pinned = await preserveLegacyWebFetchProvider(old, { FIRECRAWL: "fixture" });
+      expect(pinned.config.tools?.web?.fetch).toEqual({ provider: "firecrawl", maxChars: 4321 });
+      const cleared = { ...pinned.config, tools: old.tools };
+      expect((await preserveLegacyWebFetchProvider(cleared, { FIRECRAWL: "fixture" })).config).toBe(
+        cleared,
+      );
+    },
+  );
+
   it("does not replay plugin priorities or invent a previous winner when several providers were eligible", async () => {
     const first = entry("firecrawl", 50),
       second = entry("tinyfish", 60);

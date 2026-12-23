@@ -1,3 +1,4 @@
+import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { compareOpenClawVersions } from "../config/version.js";
@@ -54,7 +55,7 @@ export function isLegacyWebFetchRepairCandidate(config: OpenClawConfig | undefin
     !config.meta?.migrations?.webFetchProvider &&
     config.plugins?.enabled !== false &&
     fetch?.enabled !== false &&
-    fetch?.provider === undefined,
+    !normalizeLowercaseStringOrEmpty(fetch?.provider),
   );
 }
 
