@@ -493,7 +493,10 @@ describe("restart recovery of queued continuation deliveries", () => {
     {
       name: "refuses an ownerless requester that gained an owner",
       expected: { sessionId: "ownerless-s1", ownerAbsent: true as const },
-      current: { sessionId: "ownerless-s1", owner: { actor: { type: "human", id: "alice" } } },
+      current: {
+        sessionId: "ownerless-s1",
+        owner: { actor: { type: "human" as const, id: "alice" } },
+      },
       delivered: 0,
     },
     {
@@ -544,7 +547,7 @@ describe("restart recovery of queued continuation deliveries", () => {
     { name: "delivers to the unchanged ownerless source", owner: undefined, delivered: 1 },
     {
       name: "refuses an ownerless source that gained an owner",
-      owner: { actor: { type: "human", id: "alice" } },
+      owner: { actor: { type: "human" as const, id: "alice" } },
       delivered: 0,
     },
   ])("post-compaction queue-entry interrupted notice $name", async ({ owner, delivered }) => {
